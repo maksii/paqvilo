@@ -88,6 +88,7 @@ export function permissionOrderGraphFingerprint(permissions) {
       relationship: permission.relationship ?? null,
       identityRelationship: permission.identityRelationship ?? null,
       observedOrphanParent: permission.observedOrphanParent ?? null,
+      ...(permission.observedUnlinkedParent && { observedUnlinkedParent: permission.observedUnlinkedParent }),
       ...(permission.scope === 'custom' && { permissionFetchXml: permission.permissionFetchXml ?? null }),
     }))
     .sort((a, b) => a.id.localeCompare(b.id));

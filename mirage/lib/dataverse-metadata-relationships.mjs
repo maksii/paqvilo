@@ -16,13 +16,14 @@ import { DataError } from './data-error.mjs';
 import { contextUrl, entityUrl } from './dataverse-odata.mjs';
 import { grantTablePrivileges, privilegeDeniedError, revokeTablePrivileges } from './dataverse-security.mjs';
 import { customIntersectSetName, pluralizeEntitySetName } from './solution-standard.mjs';
-import { relationshipsOf, standardGlobalOptionSets } from './dataverse-standard.mjs';
+import { activityRelationshipTemplates, relationshipsOf, standardGlobalOptionSets } from './dataverse-standard.mjs';
 import { assertElasticManyToMany, assertElasticOneToMany, isElastic, partitionColumnOf } from './dataverse-elastic.mjs';
 import { metadataComponentId } from './dataverse-metadata.mjs';
 import { cascadeAction } from './relationship-cascade.mjs';
 import { OPTION_LIST, applyStateDefaults, copyOptions, withEditedOptions } from './column-options.mjs';
 import { pickLabel } from './solution-xml.mjs';
-import { SCHEMA_NAME, schemaNameError } from './dataverse-metadata-tables.mjs';
+import { SCHEMA_NAME, attributeExists, schemaNameError } from './dataverse-metadata-tables.mjs';
+import { metadataIdAsName, missingDefinition } from './dataverse-metadata-paths.mjs';
 
 const ROUTE = /^\/api\/data\/v[\d.]+\/(RelationshipDefinitions|GlobalOptionSetDefinitions)(?:\(([^()]*)\))?\/?$/i;
 const FIRST_VALUE = 100000000; // option values start from a publisher prefix base; the base is not modelled
@@ -31,10 +32,12 @@ const LCID = 1033; // assumed language code for labels without a LanguageCode
 const lower = (value) => String(value ?? '').toLowerCase();
 const bad = (message) => new DataError(message, 400, 'InvalidRequest');
 const missing = (what) => new DataError(`${what} does not exist.`, 404, 'NotFound');
+const notFound = (message) => new DataError(message, 404, 'NotFound', { innerCode: '0x80040217' });
 const orgId = (api) => api.settings.organizationId;
 // Every metadata id is the reader's MetadataId (dataverse-metadata.mjs metadataComponentId).
 const relationshipId = (api, schemaName) => metadataComponentId(orgId(api), 'relationship', schemaName);
-const attributeId = (api, logical, name) => metadataComponentId(orgId(api), 'attribute', logical, name);
+const attributeId = (api, logical, name) =>
+  metadataComponentId(orgId(api), 'attribute', logical, name, api.store.state.mappings);
 const globalId = (api, name) => metadataComponentId(orgId(api), 'optionset', name);
 const mappings = (api) => api.store.state.mappings;
 const globalSets = (api) => {
@@ -74,11 +77,13 @@ export function logMetadataChange(api, op, kind, logical, name = null) {
 // Deleted components leave the solutions they were in.
 export function leaveSolutions(api, entries) {
   const { tables, dataverse } = api.store.state;
-  const gone = new Set(entries.map((entry) => componentObjectId(entry, orgId(api))));
+  const gone = new Set(entries.map((entry) => componentObjectId(entry, orgId(api), mappings(api))));
   const members = dataverse?.solutionComponents ?? {};
   for (const [solution, list] of Object.entries(members))
     members[solution] = list.filter(
-      (item) => SOLUTION_COMPONENT_TYPE[item.kind] === undefined || !gone.has(componentObjectId(item, orgId(api))),
+      (item) =>
+        SOLUTION_COMPONENT_TYPE[item.kind] === undefined ||
+        !gone.has(componentObjectId(item, orgId(api), mappings(api))),
     );
   const rows = tables?.solutioncomponent ?? [];
   for (let at = rows.length - 1; at >= 0; at -= 1) if (gone.has(lower(rows[at].objectid))) rows.splice(at, 1);
@@ -89,7 +94,8 @@ export function leaveSolutions(api, entries) {
 // stack is the ordered managed layers [{ solutionid, version, body, seq }], the last entry on top. A non-empty stack makes the
 // component managed (managedOwner); dataverse-solutions.mjs pushes on a managed import and dataverse-solution-messages.mjs pops on
 // uninstall and promote. A record in the legacy single-layer shape ({ body, solutionid }) reads as a one-entry stack.
-export const managedLayerId = (api, kind, logical, name = null) => metadataComponentId(orgId(api), kind, logical, name);
+export const managedLayerId = (api, kind, logical, name = null) =>
+  metadataComponentId(orgId(api), kind, logical, name, api.store.state.mappings);
 export function layerStack(layer) {
   if (!layer) return [];
   if (!Array.isArray(layer.stack)) {
@@ -196,6 +202,9 @@ function projectMappingManagedFlags(state, logical, mapping, has, mark) {
 // Solution membership. A metadata write that names a solution in the MSCRM.SolutionUniqueName header adds the components it
 // creates to that solution: state.dataverse.solutionComponents[uniqueName] = [{ kind, logical, name }]. The components are
 // the "add" entries the write appended to metadataLog (kinds: entity, attribute, relationship, optionset).
+// A DELETE ignores the solution header: one that names no solution still deletes (live cov12-operations 1797711799942
+// r12-solution-header-unknown-on-put-and-delete: the PUT 404, the DELETE 204 and its gone read 404).
+export const solutionHeadersOf = (c) => (c.method === 'DELETE' ? undefined : c.headers);
 const solutionHeaderOf = (headers) =>
   String(
     Object.entries(headers ?? {}).find(([name]) => lower(name) === 'mscrm.solutionuniquename')?.[1] ?? '',
@@ -230,8 +239,14 @@ export const SOLUTION_COMPONENT_TYPE = { entity: 1, attribute: 2, optionset: 9, 
 export const DEFAULT_SOLUTION = 'Default';
 const DEFAULT_SOLUTION_ID = 'fd140aaf-4df4-11dd-bd17-0019b9312238'; // the Default solution's fixed id
 /** The solution component id (MetadataId) of a metadata component entry { kind, logical, name } in an organization. */
-export const componentObjectId = (entry, organizationId) =>
-  metadataComponentId(organizationId, entry.kind, lower(entry.logical), entry.name == null ? null : lower(entry.name));
+export const componentObjectId = (entry, organizationId, mappings = null) =>
+  metadataComponentId(
+    organizationId,
+    entry.kind,
+    lower(entry.logical),
+    entry.name == null ? null : lower(entry.name),
+    mappings,
+  );
 export function solutionRowOf(store, uniquename, { create = false } = {}) {
   const rows = (store.state.tables.solution ??= []);
   let row = rows.find((s) => lower(s.uniquename) === lower(uniquename));
@@ -264,7 +279,7 @@ function addSolutionComponentRow(api, rows, solution, entry) {
   const metadata = SOLUTION_COMPONENT_TYPE[entry.kind] !== undefined;
   const componenttype = metadata ? SOLUTION_COMPONENT_TYPE[entry.kind] : entry.type;
   if (componenttype === undefined) return;
-  const objectid = metadata ? componentObjectId(entry, orgId(api)) : lower(entry.id);
+  const objectid = metadata ? componentObjectId(entry, orgId(api), mappings(api)) : lower(entry.id);
   if (
     rows.some(
       (r) =>
@@ -301,9 +316,17 @@ export function withSolutionMembership(api, headers, fn) {
   const before = lastMetadataSeq(api);
   const solution = solutionHeaderOf(headers);
   if (solution) {
-    const base = (api.store.state.tables.solution ?? []).find(
-      (s) => lower(s.uniquename) === lower(solution) && s.parentsolutionid == null,
-    );
+    const solutions = api.store.state.tables.solution ?? [];
+    // A header naming no solution is refused before the write (live cov4-operations 1797644103755
+    // r4-solution-header-unknown-solution).
+    const known = [
+      DEFAULT_SOLUTION,
+      ...solutions.map((s) => s.uniquename),
+      ...(schemaOfApi(api)?.layers ?? []).map((layer) => layer.solution),
+    ];
+    if (!known.some((name) => lower(name) === lower(solution)))
+      throw notFound(`The given solution unique name (${solution}) is not valid`);
+    const base = solutions.find((s) => lower(s.uniquename) === lower(solution) && s.parentsolutionid == null);
     if (base) assertUnpatched(api.store, base);
   }
   const result = fn();
@@ -358,6 +381,8 @@ const labelsOf = (block) =>
   );
 // MergeLabels keeps the languages the write does not name; without it the write replaces them.
 const mergedLabels = (previous, block, merge) => (merge ? { ...previous, ...labelsOf(block) } : labelsOf(block));
+// The option messages take it as a parameter too.
+const mergesLabels = (c, body) => body.MergeLabels === true || mergeLabelsHeader(c);
 const mergeLabelsHeader = (c) =>
   Object.entries(c.headers ?? {}).some(
     ([name, value]) => lower(name) === 'mscrm.mergelabels' && lower(value) === 'true',
@@ -368,6 +393,31 @@ function tableOf(api, name) {
   if (!Object.hasOwn(mappings(api), logical)) throw missing(`Table ${logical}`);
   return mappings(api)[logical];
 }
+
+// A relationship create names its tables by logical name; an unknown one answers the service's text (live cov6-operations
+// 1797653526063 r6-relationship-create-refusals.unknown-referenced).
+function relationshipTable(api, name) {
+  const logical = lower(requiredText(name, 'Table logical name'));
+  if (!Object.hasOwn(mappings(api), logical))
+    throw new DataError(`Could not find an entity with specified entity logicalname: ${logical}`, 404, 'NotFound', {
+      innerCode: '0x80040217',
+    });
+  return mappings(api)[logical];
+}
+// A relationship name already taken (live cov6-operations 1797653526063 r6-relationship-create-refusals.many-to-many-rerun).
+const relationshipNameTaken = (schemaName) =>
+  new DataError(
+    `The schema name ${schemaName} for type EntityRelationship is not unique. An ${schemaName} with same name already exists.`,
+    400,
+    'InvalidRequest',
+    { innerCode: '0x80044363' },
+  );
+// A navigation name taken on either table (live cov6-operations 1797653526063 r6-relationship-create-refusals.rerun and
+// .same-navigation).
+const navigationTaken = (nav) =>
+  new DataError(`NavigationPropertyName ${nav} is not unique within an entity`, 400, 'InvalidRequest', {
+    innerCode: '0x80072551',
+  });
 
 // Only tables this API created are changed here; seeded and Solution tables keep their mappings.
 function writable(table, logical) {
@@ -380,7 +430,19 @@ const hasField = (table, name) => name === table.idColumn || Object.hasOwn(table
 const navTaken = (api, table, nav) =>
   Object.hasOwn(relationshipsOf(api.store, table.logicalName, table.relationships), nav);
 const pathOf = (c) => new URL(String(c.url), c.origin).pathname;
-const location = (c, set, id) => entityUrl(c.origin, c.version, set, id);
+/** A definition PUT names the definition by the request's own path in both headers, by id or by name (live
+ * cov-operations-defs, cov3-operations-defs, cov4-operations and cov10-operations PUTs, cov12-operations 1797711799942
+ * r12-put-table-and-column-by-metadataid.table and .column). */
+export function echoedDefinition(c, result) {
+  if (c.method !== 'PUT' || result?.status !== 204) return result;
+  const url = `${c.origin}${pathOf(c)}`;
+  return { ...result, headers: { ...result.headers, 'OData-EntityId': url, Location: url } };
+}
+// A created definition is named in both headers (live open54).
+const createdDefinition = (c, set, id) => {
+  const url = entityUrl(c.origin, c.version, set, id);
+  return { status: 204, headers: { 'OData-EntityId': url, Location: url } };
+};
 // The schema name of a relationship entry; entries without one use the metadata default (dataverse-metadata.mjs).
 const schemaOf = (logical, nav, rel) => rel.schemaName ?? (rel.intersect ? rel.intersect.entity : `${logical}_${nav}`);
 
@@ -449,7 +511,8 @@ const PARENTAL_ACTIONS = ['assign', 'delete', 'reparent', 'share', 'unshare'];
 const CASCADING = new Set(['Cascade', 'Active', 'UserOwned']);
 const parental = (cascade) => PARENTAL_ACTIONS.some((action) => CASCADING.has(cascadeAction(cascade, action)));
 
-// A table has one parental relationship: a second one through another lookup is refused (native, hosted probe 2026-11-26:
+// A table has one parental relationship: a second one through another lookup is refused (native, hosted probe 2026-11-26, and
+// live cov6-operations 1797653526063 r6-second-parental-relationship-conflict, three fresh attempts and a Delete-only one:
 // 400 0x80047007 MultipleParentsNotSupported with this text, naming the existing parent table by its MetadataId). The
 // lookups of one polymorphic or customer column are one relationship each and may all be parental (Learn).
 function assertSingleParent(api, referencingLogical, referencedLogical, lookupName, cascade) {
@@ -458,7 +521,7 @@ function assertSingleParent(api, referencingLogical, referencedLogical, lookupNa
     for (const reference of references)
       if (reference.entity === referencingLogical && reference.column !== lookupName && parental(reference.cascade))
         throw new DataError(
-          `Entity: ${referencingLogical} is parented to Entity with id: ${metadataComponentId(orgId(api), 'entity', parent)} and name ${parent}. Cannot create another parental relation with Entity: ${referencedLogical}`,
+          `Entity: ${referencingLogical} is parented to Entity with id: ${metadataComponentId(orgId(api), 'entity', parent, null, mappings(api))} and name ${parent}. Cannot create another parental relation with Entity: ${referencedLogical}`,
           400,
           'MultipleParentsNotSupported',
           { innerCode: '0x80047007' },
@@ -471,32 +534,24 @@ function planOneToMany(api, body, { lookupName, referencingNav, extend = false }
   const schemaName = requiredText(body.SchemaName, 'SchemaName');
   const referencedLogical = lower(requiredText(body.ReferencedEntity, 'ReferencedEntity'));
   const referencingLogical = lower(requiredText(body.ReferencingEntity, 'ReferencingEntity'));
-  const referenced = tableOf(api, referencedLogical);
-  const referencing = tableOf(api, referencingLogical);
+  const referenced = relationshipTable(api, referencedLogical);
+  const referencing = relationshipTable(api, referencingLogical);
   writable(referencing, referencingLogical);
-  prefixedName(schemaName, 'Relationship');
+  prefixedName(schemaName, 'EntityRelationship');
   const cascade = assertElasticOneToMany({ referencing, referenced, cascade: body.CascadeConfiguration }); // elastic rules (dataverse-elastic.mjs)
   const referencedAttribute = lower(body.ReferencedAttribute ?? referenced.idColumn); // assumed default: the key
   const referencedNav = identifierOf(body.ReferencedEntityNavigationPropertyName ?? schemaName, 'Navigation property');
-  if (entriesOf(api, schemaName).length) throw bad(`A relationship named ${schemaName} already exists.`);
+  // The service checks the referenced navigation name, then the lookup column (live cov6-operations 1797653526063: a re-run
+  // of a create is refused for its navigation name, a reused lookup, whose navigation is named after it, for the column).
+  // Assumed: the referencing navigation next, and the relationship name after the parental rule.
+  if (navTaken(api, referenced, referencedNav)) throw navigationTaken(referencedNav);
+  if (!extend && hasField(referencing, lookupName)) throw attributeExists(lookupName, referencingLogical);
+  if (navTaken(api, referencing, referencingNav)) throw navigationTaken(referencingNav);
   assertSingleParent(api, referencingLogical, referencedLogical, lookupName, cascade ?? body.CascadeConfiguration);
+  if (entriesOf(api, schemaName).length) throw relationshipNameTaken(schemaName);
   if (!hasField(referenced, referencedAttribute))
     throw missing(`Attribute ${referencedLogical}.${referencedAttribute}`);
-  if (!extend && hasField(referencing, lookupName)) throw bad(`${referencingLogical}.${lookupName} already exists.`);
-  if (navTaken(api, referenced, referencedNav))
-    throw bad(`${referencedLogical} already has navigation ${referencedNav}.`);
-  if (navTaken(api, referencing, referencingNav))
-    throw bad(`${referencingLogical} already has navigation ${referencingNav}.`);
   const hierarchical = body.IsHierarchical === true;
-  // Assumed: IsHierarchical is allowed once per table.
-  if (
-    hierarchical &&
-    Object.values(relationshipsOf(api.store, referencing.logicalName, referencing.relationships)).some(
-      (rel) => rel.hierarchical,
-    )
-  ) {
-    throw bad(`${referencingLogical} already has a hierarchical relationship.`);
-  }
   return {
     schemaName,
     referencedLogical,
@@ -507,9 +562,48 @@ function planOneToMany(api, body, { lookupName, referencingNav, extend = false }
     referencingNav,
     hierarchical,
     ...(cascade ? { cascade } : {}),
-    ...(body.AssociatedMenuConfiguration ? { associatedMenu: body.AssociatedMenuConfiguration } : {}),
+    ...(body.AssociatedMenuConfiguration ? { associatedMenu: menuOf(body.AssociatedMenuConfiguration) } : {}),
   };
 }
+
+// An AssociatedMenuConfiguration as the relationship stores it: the members a body names, the label by language.
+const MENU_MEMBERS = {
+  Behavior: 'behavior',
+  Group: 'group',
+  Order: 'order',
+  IsCustomizable: 'isCustomizable',
+  AvailableOffline: 'availableOffline',
+  Icon: 'icon',
+  MenuId: 'menuId',
+  QueryApi: 'queryApi',
+  ViewId: 'viewId',
+};
+function menuOf(block) {
+  const menu = {};
+  for (const [property, member] of Object.entries(MENU_MEMBERS))
+    if (block?.[property] !== undefined) menu[member] = block[property];
+  if (block?.Label !== undefined) menu.labels = labelsOf(block.Label);
+  return menu;
+}
+
+// The menus a many-to-many body names, customizable as the service stores them (live cov9-operations 1797672111399
+// r9-relationship-create-learn-menu-and-navigation-names.many.read: UseLabel, Order 10000, IsCustomizable true).
+function manyToManyMenus(body) {
+  const menus = {};
+  if (body.Entity1AssociatedMenuConfiguration)
+    menus.menu1 = { isCustomizable: true, ...menuOf(body.Entity1AssociatedMenuConfiguration) };
+  if (body.Entity2AssociatedMenuConfiguration)
+    menus.menu2 = { isCustomizable: true, ...menuOf(body.Entity2AssociatedMenuConfiguration) };
+  return menus;
+}
+
+// What the service gives a 1:N relationship the Web API creates (live cov4-operations 1797644103755 setup.relationship.read):
+// behavior 1 (SecurityTypes Append), version 1.0 and a menu shown under the collection name.
+const CREATED_ONE_TO_MANY = {
+  relationshipBehavior: 1,
+  introducedVersion: '1.0',
+  associatedMenu: { behavior: 'UseCollectionName', order: 10000, isCustomizable: true },
+};
 
 // Writes the plan: the lookup column (when this plan creates it) and both navigation entries.
 function writeOneToMany(api, plan, field) {
@@ -531,8 +625,13 @@ function writeOneToMany(api, plan, field) {
     isManaged: false,
     isCustomizable: true, // created through the metadata API: a custom component
 
-    ...(plan.cascade ? { cascade: plan.cascade } : {}),
-    ...(plan.associatedMenu ? { associatedMenu: plan.associatedMenu } : {}),
+    // A created relationship archives by removing the link unless the caller names another action (live cov-operations-defs
+    // def-put-relationship.read).
+    cascade: { Archive: 'RemoveLink', ...plan.cascade },
+    ...(plan.created ? { ...CREATED_ONE_TO_MANY } : {}),
+    ...(plan.associatedMenu || plan.created
+      ? { associatedMenu: { ...(plan.created ? CREATED_ONE_TO_MANY.associatedMenu : {}), ...plan.associatedMenu } }
+      : {}),
     ...(plan.hierarchical ? { hierarchical: true } : {}),
   };
   let referencedRelationships = referenced.relationships;
@@ -564,14 +663,59 @@ function writeOneToMany(api, plan, field) {
   logMetadataChange(api, 'add', 'relationship', plan.referencingLogical, plan.schemaName);
 }
 
+/**
+ * The relationships a table created with HasActivities gets to each activity table the organization has: the activity's
+ * regarding lookup (its column stays, the table becomes one more target) and the table's collection of them
+ * (dataverse-standard.mjs activityRelationshipTemplates).
+ */
+export function addActivityRelationships(api, logical) {
+  const table = mappings(api)[logical];
+  const schema = table.dataverseMetadata?.schemaName ?? logical;
+  for (const t of activityRelationshipTemplates()) {
+    const activity = mappings(api)[t.activity];
+    if (!activity) continue;
+    const plan = {
+      schemaName: `${schema}_${t.suffix}`,
+      referencedLogical: logical,
+      referencingLogical: t.activity,
+      referencedAttribute: table.idColumn,
+      lookupName: t.attribute,
+      referencedNav: `${schema}_${t.suffix}`,
+      referencingNav: `${t.head}${logical}${t.tail}`,
+      cascade: { ...t.cascade },
+    };
+    writeOneToMany(api, plan, null);
+    const field = activity.fields?.[t.attribute];
+    if (Array.isArray(field?.targets) && !field.targets.includes(logical)) field.targets.push(logical);
+  }
+}
+
 // extend: an imported relationship of a polymorphic lookup adds its table to the column an earlier one created.
-export function createOneToMany(api, body, { extend = false } = {}) {
+// One relationship per table is the hierarchical one, so a new one takes the designation over (live cov2-operations-defs
+// 1797636574826 def-second-parental-relationship.hierarchical-again answers 204; Learn: "only one relationship per table
+// can be defined as the hierarchical relationship").
+function takeOverHierarchy(api, logical) {
+  const table = mappings(api)[logical];
+  const held = Object.entries(table.relationships ?? {}).filter(([, rel]) => rel.hierarchical);
+  for (const schema of new Set(held.map(([nav, rel]) => schemaOf(logical, nav, rel))))
+    for (const { rel } of entriesOf(api, schema)) delete rel.hierarchical;
+}
+
+// created: the Web API creates the relationship (a Solution import keeps what its source gives).
+export function createOneToMany(api, body, { extend = false, created = false } = {}) {
   const lookupName = lookupNameOf(body.Lookup);
   const plan = planOneToMany(api, body, {
     lookupName,
-    referencingNav: identifierOf(body.ReferencingEntityNavigationPropertyName ?? lookupName, 'Navigation property'),
+    // The lookup's navigation is named by its SchemaName as sent, case kept (live cov9-operations 1797672111399
+    // r9-relationship-create-learn-menu-and-navigation-names.read: pqwp_ParentOne).
+    referencingNav: identifierOf(
+      body.ReferencingEntityNavigationPropertyName ?? body.Lookup?.SchemaName ?? lookupName,
+      'Navigation property',
+    ),
     extend,
   });
+  plan.created = created;
+  if (plan.hierarchical) takeOverHierarchy(api, plan.referencingLogical);
   writeOneToMany(api, plan, extend ? null : lookupField(body.Lookup, [plan.referencedLogical], 'lookup'));
   if (extend) {
     const field = mappings(api)[plan.referencingLogical].fields[lookupName];
@@ -627,11 +771,11 @@ export function createManyToMany(api, body) {
     lower(requiredText(body.IntersectEntityName, 'IntersectEntityName')),
     'Intersect table',
   );
-  const e1 = tableOf(api, l1);
-  const e2 = tableOf(api, l2);
+  const e1 = relationshipTable(api, l1);
+  const e2 = relationshipTable(api, l2);
   assertElasticManyToMany(e1, e2); // no N:N with an elastic table (dataverse-elastic.mjs)
-  prefixedName(schemaName, 'Relationship');
-  if (entriesOf(api, schemaName).length || mappings(api)[intersect]) throw bad(`${schemaName} already exists.`);
+  prefixedName(schemaName, 'EntityRelationship');
+  if (entriesOf(api, schemaName).length || mappings(api)[intersect]) throw relationshipNameTaken(schemaName);
   const attr1 = identifierOf(lower(body.Entity1IntersectAttribute ?? e1.idColumn), 'Intersect attribute');
   const attr2 = identifierOf(lower(body.Entity2IntersectAttribute ?? e2.idColumn), 'Intersect attribute');
   const nav1 = identifierOf(body.Entity1NavigationPropertyName ?? schemaName, 'Navigation property');
@@ -645,7 +789,8 @@ export function createManyToMany(api, body) {
       'A self-referencing many-to-many relationship needs distinct Entity1 and Entity2 intersect attributes and navigation names.',
     );
   }
-  if (navTaken(api, e1, nav1) || navTaken(api, e2, nav2)) throw bad('A navigation property is already in use.');
+  if (navTaken(api, e1, nav1)) throw navigationTaken(nav1);
+  if (navTaken(api, e2, nav2)) throw navigationTaken(nav2);
 
   mappings(api)[intersect] = {
     logicalName: intersect,
@@ -669,7 +814,9 @@ export function createManyToMany(api, body) {
     relationships1 = {};
     e1.relationships = relationships1;
   }
+  const menus = manyToManyMenus(body);
   relationships1[nav1] = {
+    ...menus,
     entity: l2,
     from: e1.idColumn,
     to: e2.idColumn,
@@ -686,6 +833,7 @@ export function createManyToMany(api, body) {
     e2.relationships = relationships2;
   }
   relationships2[nav2] = {
+    ...menus,
     entity: l1,
     from: e2.idColumn,
     to: e1.idColumn,
@@ -703,7 +851,7 @@ export function createManyToMany(api, body) {
 
 // Key of a PUT or DELETE: the MetadataId the create response named, or the SchemaName alternate key (SchemaName='x').
 function schemaByKey(api, key) {
-  const named = /^SchemaName=['"]?([^'"]+)['"]?$/i.exec(String(key ?? ''))?.[1];
+  const named = /^SchemaName=['"]?([^'"]+)['"]?$/i.exec(metadataIdAsName(key, 'SchemaName'))?.[1];
   const wanted = lower(named ?? key);
   for (const [logical, table] of Object.entries(mappings(api))) {
     for (const [nav, rel] of Object.entries(table.relationships ?? {})) {
@@ -711,19 +859,34 @@ function schemaByKey(api, key) {
       if (lower(named ? schema : relationshipId(api, schema)) === wanted) return schema;
     }
   }
-  throw missing(`Relationship ${key}`);
+  // Live cov2-operations-defs cleanup.relationship.ac: a relationship named by SchemaName that is not there.
+  if (named) throw notFound(`Could not find an Entity Relationship with specified schema name: ${named}`);
+  throw missingDefinition('RelationshipMetadataBase', key);
+}
+
+// A PUT replaces the whole configuration: a member it leaves out has no value to take (live cov-operations-defs
+// def-put-relationship).
+const CASCADE_MEMBERS = ['Assign', 'Delete', 'Merge', 'Reparent', 'Share', 'Unshare', 'RollupView', 'Archive'];
+function assertWholeCascade(cascade) {
+  if (cascade && CASCADE_MEMBERS.some((name) => cascade[name] == null))
+    throw new DataError('Nullable object must have a value.', 400, 'InvalidRequest', { innerCode: '0x80060888' });
 }
 
 function updateRelationship(api, c, key) {
   const schema = schemaByKey(api, key);
   const body = c.body ?? {};
   const merge = mergeLabelsHeader(c);
-  if (body.SchemaName && lower(body.SchemaName) !== lower(schema)) throw bad('SchemaName cannot change.');
+  // The service finds the relationship by the SchemaName the body gives (live cov4-operations 1797644103755
+  // r4-relationship-put-success.schema-name-change).
+  if (body.SchemaName && lower(body.SchemaName) !== lower(schema))
+    throw notFound(`Could not find an Entity Relationship with specified schema name: ${body.SchemaName}`);
   const hits = entriesOf(api, schema);
   guardHits(api, schema, hits);
+  assertWholeCascade(body.CascadeConfiguration);
   for (const { rel } of hits) {
     if (body.CascadeConfiguration) rel.cascade = body.CascadeConfiguration;
-    if (body.AssociatedMenuConfiguration) rel.associatedMenu = body.AssociatedMenuConfiguration;
+    if (body.AssociatedMenuConfiguration)
+      rel.associatedMenu = { ...rel.associatedMenu, ...menuOf(body.AssociatedMenuConfiguration) };
     if (body.DisplayName) rel.displayLabels = mergedLabels(rel.displayLabels, body.DisplayName, merge);
     if (body.Description) rel.descriptionLabels = mergedLabels(rel.descriptionLabels, body.Description, merge);
   }
@@ -760,10 +923,30 @@ export function dropRelationship(api, schema) {
   }
 }
 
-function deleteRelationship(api, key) {
+// The calculated and rollup columns whose formula names a component (live cov-writes-defs cleanup.relationship: one rollup
+// column over the relationship kept it, 0x8004f01f).
+function formulaUsers(api, name) {
+  const named = new RegExp(`(^|[^A-Za-z0-9_])${name.replace(/\W/g, '')}($|[^A-Za-z0-9_])`, 'i');
+  return Object.values(mappings(api)).flatMap((table) =>
+    Object.values(table.fields ?? {}).filter((field) =>
+      named.test(String(field?.formulaDefinition ?? field?.columnMetadata?.formulaDefinition ?? '')),
+    ),
+  );
+}
+
+/** DELETE of a relationship by MetadataId or SchemaName='x', with the managed, writable and dependency checks. */
+export function deleteRelationship(api, key) {
   const schema = schemaByKey(api, key);
   assertNotManaged(api, 'relationship', null, schema, schema);
   guardHits(api, schema, entriesOf(api, schema));
+  const users = formulaUsers(api, schema);
+  if (users.length)
+    throw new DataError(
+      `The EntityRelationship(${relationshipId(api, schema)}) component cannot be deleted because it is referenced by ${users.length} other components. For a list of referenced components, use the RetrieveDependenciesForDeleteRequest.`,
+      400,
+      'InvalidRequest',
+      { innerCode: '0x8004f01f' },
+    );
   dropRelationship(api, schema);
   return { status: 204 };
 }
@@ -825,11 +1008,15 @@ function writableSet(api, name) {
 }
 
 function setByKey(api, key) {
-  const named = /^Name=['"]?([^'"]+)['"]?$/i.exec(String(key ?? ''));
+  const named = /^Name=['"]?([^'"]+)['"]?$/i.exec(metadataIdAsName(key, 'Name'));
   const names = [...Object.keys(globalSets(api)), ...[...declaredSets(api).values()].map((set) => set.name)];
   const name = named ? named[1] : names.find((item) => lower(globalId(api, item)) === lower(key));
   const set = name && writableSet(api, name);
-  if (!set) throw missing(`Global option set ${key}`);
+  // Live cov2-operations-defs def-put-global-choice-options and cleanup.choice: a set named by Name that is not there.
+  if (!set && named && !names.some((item) => lower(item) === lower(named[1])))
+    throw notFound(`Could not find an option set with specified name: ${named[1]}`);
+  if (!set) throw missingDefinition('OptionSetMetadataBase', key);
+
   return set;
 }
 
@@ -870,12 +1057,21 @@ export function createGlobalSet(api, body, { imported = false } = {}) {
   // brings its own definition of a Solution's choice.
   const taken = imported ? Object.keys(standardGlobalOptionSets()) : [...declaredSets(api).keys()];
   if (findSet(api, name) || taken.some((set) => lower(set) === lower(name)))
-    throw bad(`A global option set named ${name} already exists.`);
+    throw new DataError(
+      `The schema name ${name} for type OptionSet is not unique. An ${name} with same name already exists.`,
+      400,
+      'InvalidRequest',
+      { innerCode: '0x80044363' }, // live cov6-operations 1797653526063 r6-global-choice-create-refusals.rerun
+    );
   if (!imported && !SCHEMA_NAME.test(name)) throw schemaNameError(name, 'OptionSet');
   if (body.OptionSetType !== undefined && lower(body.OptionSetType) !== 'picklist') {
     throw bad('Only Picklist global option sets are supported.');
   }
-  const options = optionsFrom(body.Options ?? []);
+  // The options of a set the Web API creates have an empty external value (live cov3-operations-defs 1797639826792
+  // r3-def-put-global-choice-existing.read); a Solution's keep what their source gives.
+  const options = optionsFrom(body.Options ?? []).map((option) =>
+    imported ? option : { ...option, externalValue: '' },
+  );
   const replaces = deletedChoices(api).includes(lower(name)); // a deleted choice its source still declares
   globalSets(api)[name] = {
     name,
@@ -895,7 +1091,14 @@ function updateGlobalSet(api, c, key) {
   const set = setByKey(api, key);
   const body = c.body ?? {};
   const merge = mergeLabelsHeader(c);
-  if (body.Name && lower(body.Name) !== lower(set.name)) throw bad('Name cannot change.');
+  // A rename is refused (live cov6-operations 1797653526063 r6-global-choice-create-refusals.rename).
+  if (body.Name && lower(body.Name) !== lower(set.name))
+    throw new DataError(
+      `Cannot Update Option set- Name:${body.Name}, Id: ${globalId(api, set.name)} because Option set name (${body.Name}) doesn't match with the one stored in DB (${set.name}).`,
+      400,
+      'InvalidRequest',
+      { innerCode: '0x80048403' },
+    );
   if (body.OptionSetType !== undefined && lower(body.OptionSetType) !== 'picklist')
     throw bad('OptionSetType cannot change.');
   // Only base properties are updated. Options are not part of OptionSetMetadataBase; the option actions change them.
@@ -1152,7 +1355,7 @@ function insertOption(api, c) {
 function updateOption(api, c) {
   const body = c.body ?? {};
   const { holder, key } = choiceHolder(api, body, ['picklist']);
-  applyLabels(findOption(holder[key] ?? [], body.Value), body, mergeLabelsHeader(c));
+  applyLabels(findOption(holder[key] ?? [], body.Value), body, mergesLabels(c, body));
   logChoice(api, body);
   return { status: 204 };
 }
@@ -1214,7 +1417,7 @@ function updateState(api, c) {
   const body = c.body ?? {};
   const { holder, key } = choiceHolder(api, body, ['state']);
   const option = findOption(holder[key] ?? [], body.Value);
-  applyLabels(option, body, mergeLabelsHeader(c));
+  applyLabels(option, body, mergesLabels(c, body));
   if (body.DefaultStatusCode != null) option.defaultStatus = Number(body.DefaultStatusCode);
   logChoice(api, body);
   return { status: 204 };
@@ -1226,7 +1429,7 @@ const privilegeOf = (method) =>
 
 function runMetadataWrite(api, c, privilege, fn) {
   requireMetadataPrivilege(api, c, privilege, 'attribute');
-  return api.change(() => api.store.transact(() => withSolutionMembership(api, c.headers, () => fn(c))));
+  return api.change(() => api.store.transact(() => withSolutionMembership(api, solutionHeadersOf(c), () => fn(c))));
 }
 
 /** Routes for api.addRoute: RelationshipDefinitions and GlobalOptionSetDefinitions writes. */
@@ -1244,7 +1447,8 @@ export function metadataWriteRoutes(api) {
       throw bad(`The key ${key} is not valid percent-encoded text.`);
     }
   };
-  const run = (fn) => async (c) => runMetadataWrite(api, c, privilegeOf(c.method), fn);
+  const run = (fn) => async (c) => echoedDefinition(c, await runMetadataWrite(api, c, privilegeOf(c.method), fn));
+
   return [
     { match: is('RelationshipDefinitions', false), handle: run((c) => relationshipCreate(api, c)) },
     {
@@ -1255,10 +1459,7 @@ export function metadataWriteRoutes(api) {
     },
     {
       match: is('GlobalOptionSetDefinitions', false),
-      handle: run((c) => ({
-        status: 204,
-        headers: { 'OData-EntityId': location(c, 'GlobalOptionSetDefinitions', createGlobalSet(api, c.body ?? {})) },
-      })),
+      handle: run((c) => createdDefinition(c, 'GlobalOptionSetDefinitions', createGlobalSet(api, c.body ?? {}))),
     },
     {
       match: is('GlobalOptionSetDefinitions', true),
@@ -1271,16 +1472,13 @@ function relationshipCreate(api, c) {
   const body = c.body ?? {};
   const type = lower(body['@odata.type']);
   let schemaName;
-  if (type.endsWith('onetomanyrelationshipmetadata')) schemaName = createOneToMany(api, body);
+  if (type.endsWith('onetomanyrelationshipmetadata')) schemaName = createOneToMany(api, body, { created: true });
   else if (type.endsWith('manytomanyrelationshipmetadata')) schemaName = createManyToMany(api, body);
   else
     throw bad(
       'RelationshipDefinitions needs a OneToManyRelationshipMetadata or ManyToManyRelationshipMetadata @odata.type.',
     );
-  return {
-    status: 204,
-    headers: { 'OData-EntityId': location(c, 'RelationshipDefinitions', relationshipId(api, schemaName)) },
-  };
+  return createdDefinition(c, 'RelationshipDefinitions', relationshipId(api, schemaName));
 }
 
 /** Operations for the registry: unbound actions. Each checks its privilege, then runs in one store transaction. */

@@ -15,6 +15,7 @@ import {
 } from '../lib/dataverse-security.mjs';
 import { dataverseError, encodeSkipToken, parseDataverseRoute, parsePrefer } from '../lib/dataverse-odata.mjs';
 import { createRecordHandlers, createRecordHooks } from '../lib/dataverse-records.mjs';
+import { createMetadataService } from '../lib/dataverse-metadata.mjs';
 import { fieldSecurity } from '../lib/dataverse-fls.mjs';
 import { DataError } from '../lib/data-error.mjs';
 import { createChangeLog } from '../lib/dataverse-changes.mjs';
@@ -115,6 +116,8 @@ function fixtureState() {
 
 async function setup(options = {}) {
   const store = new DataStore({ state: fixtureState() });
+  const { configure, ...handlerOptions } = options;
+  configure?.(store.state);
   await ensureSecurityModel(store, SETTINGS);
   const principals = createPrincipals(store, SETTINGS);
   const changes = createChangeLog(store);
@@ -124,11 +127,15 @@ async function setup(options = {}) {
     principals,
     metadataFields: () => undefined,
     changes,
-    ...options,
+    ...handlerOptions,
   });
   const admin = principals.byObjectId(ADMIN_OID);
   const basic = principals.byObjectId(BASIC_OID);
-  const send = async (method, path, { user = admin, caller = user, body, headers = {}, bodyBuffer } = {}) => {
+  const send = async (
+    method,
+    path,
+    { user = admin, caller = user, body, headers = {}, bodyBuffer, dataverseHttpReader } = {},
+  ) => {
     const url = new URL(path, ORIGIN);
     const lowered = Object.fromEntries(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]));
     return handlers.handle({
@@ -141,6 +148,7 @@ async function setup(options = {}) {
       headers: lowered,
       body,
       bodyBuffer,
+      dataverseHttpReader,
       user,
       caller,
       identity: { admin: true, id: user.systemuserid, systemUserId: user.systemuserid },
@@ -367,6 +375,7 @@ test('maxpagesize pages through rows with $skiptoken until no nextLink remains',
   assert.deepEqual(seen.sort(), ids.sort());
 });
 
+// @test-kind observation: the recorded native delta-link read sent with Prefer odata.track-changes answers no Preference-Applied
 test('change tracking: a delta link follows the full read, and the delta reports changed and deleted rows', async () => {
   const t = await setup();
   const first = await create(t, 'widgets', { name: 'First' });
@@ -383,7 +392,7 @@ test('change tracking: a delta link follows the full read, and the delta reports
   const nothing = await t.send('GET', link, { headers: { prefer: 'odata.track-changes' } });
   assert.equal(nothing.body['@odata.context'], `${ORIGIN}/api/data/${VERSION}/$metadata#widgets(name)/$delta`);
   assert.deepEqual(nothing.body.value, []);
-  assert.equal(nothing.headers['Preference-Applied'], 'odata.track-changes');
+  assert.equal(nothing.headers['Preference-Applied'], undefined, 'a delta does not echo odata.track-changes');
   await t.send('PATCH', `/api/data/${VERSION}/widgets(${first})`, { body: { name: 'Changed' } });
   await t.send('DELETE', `/api/data/${VERSION}/widgets(${second})`);
   const third = await create(t, 'widgets', { name: 'Third' });
@@ -413,13 +422,16 @@ test('change tracking: a delta link follows the full read, and the delta reports
   );
 });
 
+// @test-kind observation: the recorded native tracked read with $filter answers 501 0x8006088a, and a token that does not parse
+// answers 400 0x80040203 "Unable to parse the data token: <token>"; the other options are assumed to share the $filter answer
 test('change tracking rejects the unsupported query options and a bad token', async () => {
   const t = await setup();
   for (const option of ["$filter=name eq 'x'", '$orderby=name', '$top=1', '$expand=widget_gadgets']) {
     const error = await failure(
       t.send('GET', `/api/data/${VERSION}/widgets?${option}`, { headers: { prefer: 'odata.track-changes' } }),
     );
-    assert.equal(error.status, 400);
+    assert.equal(error.status, 501);
+    assert.equal(error.details.innerCode, '0x8006088a');
     assert.equal(
       error.message,
       `The "${option.split('=')[0]}" query parameter isn't supported when Change Tracking is enabled.`,
@@ -427,7 +439,7 @@ test('change tracking rejects the unsupported query options and a bad token', as
   }
   const bad = await failure(t.send('GET', `/api/data/${VERSION}/widgets?$deltatoken=nope`));
   assert.equal(bad.status, 400);
-  assert.equal(bad.message, 'The $deltatoken is not valid.');
+  assert.equal(bad.message, 'Unable to parse the data token: nope');
   const plain = await t.send('GET', `/api/data/${VERSION}/widgets?$top=1`);
   assert.equal(plain.status, 200, 'without the preference the options still work');
   assert.equal(plain.body['@odata.deltaLink'], undefined);
@@ -586,6 +598,254 @@ test('single-valued navigation returns the target entity, or 204 when unset', as
   assert.equal(res.body.name, 'Owner');
   assert.equal(res.body['@odata.context'], `${ORIGIN}/api/data/${VERSION}/$metadata#widgets(name)/$entity`);
   assert.equal((await t.send('GET', `/api/data/${VERSION}/gadgets(${bare})/widgetid`)).status, 204);
+});
+
+// @test-kind contract: typed lookups disambiguate identical primary keys across target tables.
+test('navigation and expansion use the referenced table when a lookup ID collides', async () => {
+  const t = await setup();
+  const widget = await create(t, 'widgets', { name: 'Widget' });
+  await create(t, 'tags', { tagid: widget, name: 'Tag' });
+  const child = await create(t, 'gadgets', { name: 'Child' });
+  const mapping = t.store.state.mappings.gadget;
+  mapping.fields.widgetid = { ...lookup, targets: ['tag', 'widget'] };
+  mapping.relationships.tagid = { entity: 'tag', from: 'widgetid', to: 'tagid', many: false };
+  t.store.state.tables.gadget[0].widgetid = { id: widget, logical_name: 'tag' };
+  const parent = `/api/data/${VERSION}/widgets(${widget})`;
+  const member = `/api/data/${VERSION}/gadgets(${child})`;
+  assert.deepEqual((await t.send('GET', parent + '/widget_gadgets?$select=name')).body.value, []);
+  assert.equal((await t.send('GET', member + '/widgetid')).status, 204);
+  assert.equal((await t.send('GET', member + '/tagid')).body.name, 'Tag');
+  const expanded = await t.send('GET', member + '?$select=name&$expand=widgetid($select=name),tagid($select=name)');
+  assert.equal(expanded.body.widgetid, null);
+  assert.equal(expanded.body.tagid.name, 'Tag');
+});
+
+function configureWidgetPeers({ mappings, tables }) {
+  const relation = { entity: 'widget', from: 'widgetid', to: 'widgetid', many: true };
+  mappings.widget.relationships.peers = {
+    ...relation,
+    intersect: { entity: 'widget_peer', from: 'leftid', to: 'rightid' },
+  };
+  mappings.widget.relationships.incoming = {
+    ...relation,
+    intersect: { entity: 'widget_peer', from: 'rightid', to: 'leftid' },
+  };
+  mappings.widget_peer = {
+    logicalName: 'widget_peer',
+    entitySet: 'widget_peers',
+    idColumn: 'widget_peerid',
+    fields: { leftid: lookup, rightid: lookup },
+  };
+  tables.widget_peer = [];
+}
+
+// @test-kind observation: Dataverse 2026-12-15 direct peer-order captures, both inverse directions, two sets of six owned peer rows.
+test('self-peer collections order by the related GUID before limiting results in both directions', async () => {
+  const t = await setup();
+  configureWidgetPeers(t.store.state);
+  t.store.state.mappings.widget_peer.fields.widget_peerid = { dataverseType: 'primarykey' };
+  const widgets = '/api/data/' + VERSION + '/widgets';
+  const ids = [
+    '20000000-0000-4000-8000-000000000004',
+    '40000000-0000-4000-8000-000000000001',
+    '10000000-0000-4000-8000-000000000003',
+    '30000000-0000-4000-8000-000000000002',
+  ];
+  const names = ['Alpha', 'Zulu', 'Beta', 'Delta'];
+  for (const [i, id] of ids.entries()) await create(t, 'widgets', { widgetid: id, name: names[i] });
+  const expected = [ids[1], ids[3], ids[2], ids[0]];
+  for (const [nav, from, to] of [
+    ['peers', 'leftid', 'rightid'],
+    ['incoming', 'rightid', 'leftid'],
+  ]) {
+    const parent = await create(t, 'widgets', { name: nav });
+    const base = widgets + '(' + parent + ')';
+    for (const i of [2, 0, 1, 3]) {
+      const link = await t.send('POST', base + '/' + nav + '/$ref', {
+        body: { '@odata.id': ORIGIN + widgets + '(' + ids[i] + ')' },
+      });
+      assert.equal(link.status, 204);
+    }
+    const read = async (opts = '', list = false) => {
+      const route = list ? widgets + '?$filter=widgetid eq ' + parent + '&' : base + '?';
+      const answer = await t.send('GET', route + '$select=name&$expand=' + nav + '($select=name' + opts + ')');
+      assert.equal(answer.status, 200);
+      return (list ? answer.body.value[0] : answer.body)[nav].map((x) => x.widgetid);
+    };
+    assert.deepEqual(await read(), expected);
+    assert.deepEqual(await read('', true), expected);
+    assert.deepEqual(await read(';$top=1'), expected.slice(0, 1));
+    assert.deepEqual(await read(';$top=1', true), expected.slice(0, 1));
+    assert.deepEqual(await read(';$top=3'), expected.slice(0, 3));
+    assert.deepEqual(await read(';$orderby=name'), [ids[0], ids[2], ids[3], ids[1]]);
+    assert.deepEqual(await read(';$orderby=widgetid desc'), expected.toReversed());
+    const xml = `<fetch><entity name="widget"><attribute name="widgetid"/><filter><condition attribute="widgetid" operator="eq" value="${parent}"/></filter><link-entity name="widget_peer" from="${from}" to="widgetid" intersect="true" alias="edge"><link-entity name="widget" from="widgetid" to="${to}" alias="peer"><attribute name="widgetid"/></link-entity></link-entity></entity></fetch>`;
+    const result = t.store.fetchXml(xml, { admin: true }, { dataverseWebApi: true });
+    assert.deepEqual(
+      result.entities.map((row) => row['peer.widgetid']),
+      expected,
+    );
+  }
+});
+
+// @test-kind security: An inferred inverse N:N navigation must use the existing row filters and append authorization.
+test('self N:N inverse reads and writes reverse only the intersect columns under caller permissions', async () => {
+  const t = await setup();
+  const { mappings, tables } = t.store.state;
+  mappings.widget.relationships.peers = {
+    schemaName: 'peers',
+    entity: 'widget',
+    from: 'widgetid',
+    to: 'widgetid',
+    many: true,
+    partner: 'peers',
+    type: 'many-to-many',
+    intersect: { entity: 'widget_peer', from: 'leftid', to: 'rightid' },
+  };
+  mappings.widget_peer = {
+    logicalName: 'widget_peer',
+    entitySet: 'widget_peers',
+    idColumn: 'widget_peerid',
+    fields: { leftid: lookup, rightid: lookup },
+  };
+  tables.widget_peer = [];
+  const first = await create(t, 'widgets', { name: 'Hidden' });
+  const second = await create(t, 'widgets', { name: 'Visible' }, t.basic);
+  const path = (id) => `/api/data/${VERSION}/widgets(${id})`;
+  const inverse = path(second) + '/peers_referenced';
+  const body = { '@odata.id': ORIGIN + path(first) };
+  const denied = await failure(t.send('POST', inverse + '/$ref', { body, user: t.basic }));
+  assert.equal(denied.status, 403);
+  assert.deepEqual(t.store.tableRows('widget_peer'), []);
+  const added = await t.send('POST', inverse + '/$ref', { body });
+  assert.equal(added.status, 204);
+  const edges = () => t.store.tableRows('widget_peer').map((e) => [lowerId(e.leftid), lowerId(e.rightid)]);
+  assert.deepEqual(edges(), [[first, second]]);
+  const rows = async (url, user) => (await t.send('GET', url, { user })).body.value.map((r) => r.widgetid);
+  assert.deepEqual(await rows(inverse), [first]);
+  assert.deepEqual(await rows(path(first) + '/peers'), [second]);
+  assert.deepEqual(await rows(inverse, t.basic), []);
+  const expand = async (user) =>
+    (await t.send('GET', path(second) + '?$select=name&$expand=peers_referenced($select=name)', { user })).body
+      .peers_referenced;
+  assert.deepEqual(
+    (await expand()).map((r) => r.widgetid),
+    [first],
+  );
+  assert.ok((await expand())[0]['@odata.etag']);
+  assert.deepEqual(await expand(t.basic), []);
+  const member = `${inverse}(${first})/$ref`;
+  assert.equal((await failure(t.send('DELETE', member, { user: t.basic }))).status, 403);
+  assert.deepEqual(edges(), [[first, second]]);
+  assert.equal((await t.send('DELETE', member)).status, 204);
+  assert.deepEqual(edges(), []);
+  const source = t.store.resolveMapping('widget');
+  assert.equal(t.store.relationshipsFor(source, {}).peers_referenced, undefined);
+  assert.equal(source.relationships.peers.partner, 'peers');
+});
+
+// @test-kind contract: generated inverse routes cannot take over column reads or use invalid expansion identifiers.
+test('a generated self inverse respects columns and the expand grammar', async () => {
+  const t = await setup();
+  const mapping = t.store.state.mappings.widget;
+  mapping.fields.parentid = lookup;
+  const peer = {
+    schemaName: 'name',
+    entity: 'widget',
+    from: 'widgetid',
+    to: 'widgetid',
+    many: true,
+    intersect: { entity: 'widget_peer', from: 'firstid', to: 'secondid' },
+  };
+  mapping.relationships.peers = peer;
+  const id = await create(t, 'widgets', { name: 'Marker' });
+  const path = `/api/data/${VERSION}/widgets(${id})`;
+  assert.equal((await t.send('GET', path + '/name')).body.value, 'Marker');
+  for (const key of [
+    'name',
+    'widgetid',
+    '_parentid_value',
+    'matches.list',
+    'two-ways',
+    '2nodes',
+    'createdon',
+    '_createdby_value',
+    'versionnumber',
+  ]) {
+    peer.partner = key;
+    assert.equal(t.store.relationshipsFor(mapping, { dataverseWebApi: true })[key], undefined);
+  }
+  for (const key of ['name', 'widgetid', '_parentid_value', '_createdby_value']) {
+    peer.partner = key;
+    const err = await failure(t.send('POST', path + '/' + key + '/$ref', { body: { '@odata.id': ORIGIN + path } }));
+    assert.equal(err.status, 404);
+  }
+  for (const key of ['createdon', 'versionnumber']) {
+    peer.partner = key;
+    const err = await failure(t.send('POST', path + '/' + key + '/$ref', { body: { '@odata.id': ORIGIN + path } }));
+    assert.equal(err.status, 400);
+  }
+  assert.equal((await t.send('GET', path + '/widgetid')).body.value, id);
+});
+
+// @test-kind contract: The Web API must resolve both ends it advertises for a one-sided self N:N mapping.
+test('a named or default inverse uses the reversed intersection for reads and writes without changing mappings', async () => {
+  for (const [schemaName, partner] of [
+    ['peers', 'incoming'],
+    ['incoming', undefined],
+  ]) {
+    const t = await setup();
+    const { mappings, tables } = t.store.state;
+    mappings.widget.relationships.peers = {
+      entity: 'widget',
+      from: 'widgetid',
+      to: 'widgetid',
+      many: true,
+      schemaName,
+      ...(partner ? { partner } : {}),
+      intersect: { entity: 'widget_peer', from: 'sourceid', to: 'targetid' },
+    };
+    mappings.widget_peer = {
+      logicalName: 'widget_peer',
+      entitySet: 'widget_peers',
+      idColumn: 'widget_peerid',
+      fields: { sourceid: lookup, targetid: lookup },
+    };
+    tables.widget_peer = [];
+    const original = structuredClone(mappings.widget.relationships);
+    const first = await create(t, 'widgets', { name: 'First' });
+    const second = await create(t, 'widgets', { name: 'Second' });
+    const paths = (id) => `/api/data/${VERSION}/widgets(${id})`;
+    const inverse = paths(second) + '/incoming';
+    const body = { '@odata.id': ORIGIN + paths(first) };
+    assert.equal((await t.send('POST', inverse + '/$ref', { body })).status, 204);
+    assert.deepEqual(
+      t.store.tableRows('widget_peer').map((r) => [lowerId(r.sourceid), lowerId(r.targetid)]),
+      [[first, second]],
+    );
+    const read = async (url) => (await t.send('GET', url)).body;
+    assert.deepEqual(
+      (await read(paths(first) + '/peers')).value.map((r) => r.widgetid),
+      [second],
+    );
+    assert.deepEqual(
+      (await read(inverse)).value.map((r) => r.widgetid),
+      [first],
+    );
+    const expanded = await read(paths(second) + '?$select=name&$expand=incoming($select=name)');
+    assert.deepEqual(
+      expanded.incoming.map((r) => r.widgetid),
+      [first],
+    );
+    assert.equal((await t.send('DELETE', `${inverse}(${first})/$ref`)).status, 204);
+    assert.deepEqual(t.store.tableRows('widget_peer'), []);
+    assert.deepEqual(t.store.state.mappings.widget.relationships, original);
+    const relations = t.store.state.mappings.widget.relationships;
+    relations.also = { ...relations.peers, schemaName: 'also', partner: 'incoming' };
+    const refused = await failure(t.send('POST', inverse + '/$ref', { body }));
+    assert.equal(refused.status, 400);
+    assert.deepEqual(t.store.tableRows('widget_peer'), []);
+  }
 });
 
 test('collection navigation and $ref cover N:N associate, list and disassociate', async () => {
@@ -874,6 +1134,156 @@ test('create defaults statecode to 0 and statuscode to the state-0 status, keepi
   assert.equal(kept.statuscode, 2);
 });
 
+// @test-kind observation: Dataverse Web API, 2026-12-15, dec15-status captures 176bd575 and 8440d434, PATCH and property readbacks
+test('state changes select a matching default, -1 requests it, and invalid transitions leave the row unchanged', async () => {
+  const t = await setup();
+  const { fields } = t.store.state.mappings.widget;
+  fields.statecode = {
+    dataverseType: 'state',
+    options: [
+      { value: 0, label: 'Active' },
+      { value: 1, label: 'Inactive' },
+    ],
+  };
+  fields.statuscode.dataverseType = 'status';
+  const id = await create(t, 'widgets', { name: 'Original' });
+  const path = `/api/data/${VERSION}/widgets(${id})`;
+  for (const [body, expected] of [
+    [{ statecode: 1 }, [1, 2]],
+    [{ statuscode: -1 }, [1, 2]],
+    [{ statecode: 0, statuscode: -1 }, [0, 1]],
+    [{ statuscode: null }, [0, null]],
+    [{ statecode: 1, statuscode: null }, [1, 2]],
+  ]) {
+    assert.equal((await t.send('PATCH', path, { body })).status, 204);
+    const row = (await t.send('GET', path + '?$select=statecode,statuscode')).body;
+    assert.deepEqual([row.statecode, row.statuscode], expected);
+  }
+  const before = structuredClone(t.store.state.tables.widget);
+  for (const [body, message] of [
+    [{ statuscode: 1 }, `1 is not a valid status code for state code widgetState.Inactive on widget with Id ${id}.`],
+    [{ statuscode: 9 }, `9 is not a valid status code on widget with Id ${id}.`],
+    [{ statecode: null }, 'Attribute: statecode cannot be set to NULL'],
+  ]) {
+    const error = await failure(t.send('PATCH', path, { body: { ...body, name: 'Rejected' } }));
+    assert.equal(error.message, message);
+    assert.equal(error.details.innerCode, body.statecode === null ? '0x80040203' : '0x80048408');
+    assert.deepEqual(t.store.state.tables.widget, before);
+  }
+});
+
+// @test-kind contract: beforeWrite handlers own table-specific state transitions such as cancellation of a ready async job
+test('a state transition handler chooses its status before the ordinary default applies', async () => {
+  const hooks = createRecordHooks();
+  hooks.add('beforeWrite', (_c, _mapping, info) => {
+    if (info.operation !== 'update') return;
+    assert.equal(Object.hasOwn(info.data, 'statuscode'), false);
+    info.data.statuscode = 3;
+  });
+  const t = await setup({ hooks });
+  const { fields } = t.store.state.mappings.widget;
+  fields.statecode = { dataverseType: 'state' };
+  fields.statuscode.options.push({ value: 3, label: 'Canceled', state: 1 });
+  const id = await create(t, 'widgets', { name: 'Ready' });
+  const path = `/api/data/${VERSION}/widgets(${id})`;
+  assert.equal((await t.send('PATCH', path, { body: { statecode: 1 } })).status, 204);
+  assert.equal((await t.send('GET', path)).body.statuscode, 3);
+});
+
+// @test-kind observation: Dataverse Web API, 2026-12-15, dec15-status 251293ec, POST and missing-row PATCH with state/status pairs
+test('a read-only create state is ignored before the status is checked on create and upsert', async () => {
+  const t = await setup();
+  const { fields } = t.store.state.mappings.widget;
+  fields.statecode = { dataverseType: 'state', validForCreate: false };
+  fields.statuscode.dataverseType = 'status';
+  for (const method of ['POST', 'PATCH']) {
+    for (const [body, allowed] of [
+      [{ statecode: 1 }, true],
+      [{ statecode: 1, statuscode: 1 }, true],
+      [{ statecode: 1, statuscode: 2 }, false],
+      [{ statecode: 7, statuscode: -1 }, true],
+      [{ statecode: null, statuscode: null }, true],
+    ]) {
+      const widgetid = randomUUID();
+      const path = `/api/data/${VERSION}/widgets${method === 'PATCH' ? '(' + widgetid + ')' : ''}`;
+      const write = t.send(method, path, { body: { widgetid, ...body } });
+      if (allowed) assert.equal((await write).status, 204);
+      else assert.equal((await failure(write)).details.innerCode, '0x80048408');
+      const row = t.store.state.tables.widget.find((item) => item.widgetid === widgetid);
+      assert.deepEqual(row && [row.statecode, row.statuscode], allowed ? [0, 1] : undefined);
+    }
+  }
+});
+
+// @test-kind observation: Dataverse Web API, 2026-12-15, dec15-status 8440d434, property body checks and PATCH
+test('a scalar property PATCH sets its value and rejects malformed property writes without touching the row', async () => {
+  const t = await setup();
+  t.store.state.mappings.widget.fields.quantity = { dataverseType: 'int' };
+  const id = await create(t, 'widgets', { name: 'before', quantity: 5 });
+  const path = `/api/data/${VERSION}/widgets(${id})`;
+  assert.equal((await t.send('PATCH', path + '/name', { body: { value: 'after' } })).status, 204);
+  assert.equal((await t.send('GET', path + '/name')).body.value, 'after');
+  const before = structuredClone(t.store.state.tables.widget);
+  for (const body of [{ name: 'wrong' }, { value: 'wrong', other: true }]) {
+    const error = await failure(t.send('PUT', path + '/name', { body }));
+    assert.equal(error.details.innerCode, '0x80048d19');
+    assert.match(error.message, /must always have a top-level property with name 'value'/);
+  }
+  const error = await failure(t.send('PUT', path + '/quantity', { body: { value: '22' } }));
+  assert.equal(error.message, 'Incorrect attribute value type System.String');
+  assert.deepEqual(t.store.state.tables.widget, before);
+});
+
+// @test-kind observation: Dataverse Web API, 2026-12-15, dec15-status 6b685822, rejected property payloads and conditional writes
+test('property writes reject incompatible primitives, unknown segments and version headers', async () => {
+  const t = await setup();
+  const { fields } = t.store.state.mappings.widget;
+  fields.quantity = { dataverseType: 'int' };
+  fields.flag = { dataverseType: 'bit' };
+  fields.statecode = { dataverseType: 'state' };
+  const id = await create(t, 'widgets', { name: 'A', quantity: 10, flag: false });
+  const before = structuredClone(t.store.state.tables.widget);
+  for (const [method, column, body, status, code, headers] of [
+    ['PUT', 'name', {}, 400, '0x80048d19'],
+    ['PATCH', 'name', { value: 1 }, 400, '0x80040203'],
+    ['PUT', 'quantity', { value: true }, 400, '0x80040203'],
+    ['PUT', 'quantity', { value: 4.5 }, 400, '0x80040203'],
+    ['PUT', 'flag', { value: 1 }, 400, '0x80044354'],
+    ['PUT', 'statecode', { value: '1' }, 400, '0x80060888'],
+    ['PUT', 'unknown', { value: 'B' }, 404, '0x80060888'],
+    ['PUT', 'name', { value: 'B' }, 405, '0x80060888', { 'if-none-match': '*' }],
+    ['DELETE', 'name', undefined, 405, '0x80060888', { 'if-match': 'W/"123"' }],
+  ]) {
+    const error = await failure(t.send(method, `/api/data/${VERSION}/widgets(${id})/${column}`, { body, headers }));
+    assert.equal(error.status, status);
+    assert.equal(error.details.innerCode, code);
+    assert.deepEqual(t.store.state.tables.widget, before);
+  }
+});
+
+// @test-kind observation: Dataverse Web API, 2026-12-15, dec15-status 8440d434, stale If-Match reads and If-None-Match on GET and PATCH
+test('conditional record reads and updates reject incompatible validators without changing the record', async () => {
+  const t = await setup();
+  const id = await create(t, 'widgets', { name: 'before' });
+  const path = `/api/data/${VERSION}/widgets(${id})`;
+  const etag = (await t.send('GET', path)).body['@odata.etag'];
+  const before = structuredClone(t.store.state.tables.widget);
+  for (const [method, headers, status] of [
+    ['GET', { 'if-none-match': '*' }, 400],
+    ['GET', { 'if-match': 'W/"999999"' }, 412],
+    ['PATCH', { 'if-none-match': etag }, 400],
+    ['PATCH', { 'if-none-match': 'W/"999999"' }, 400],
+  ]) {
+    const error = await failure(
+      t.send(method, path, { headers, body: method === 'PATCH' ? { name: 'no' } : undefined }),
+    );
+    assert.equal(error.status, status);
+    assert.equal(error.details.innerCode, '0x80060888');
+    assert.deepEqual(t.store.state.tables.widget, before);
+  }
+  assert.equal((await t.send('GET', path, { headers: { 'if-match': etag } })).status, 200);
+});
+
 test('create answers 204 with OData-EntityId and the same Location; a 201 representation has neither', async () => {
   const t = await setup();
   const created = await t.send('POST', `/api/data/${VERSION}/widgets`, { body: { name: 'H' } });
@@ -1155,7 +1565,8 @@ test('$count with a delta token counts the changed and deleted rows', async () =
   assert.deepEqual(count, { status: 200, body: '2' });
 });
 
-test('a delta never echoes maxpagesize, because it is not paged', async () => {
+// @test-kind observation: the recorded native delta read sent with odata.maxpagesize=2 and odata.track-changes applies only odata.maxpagesize=2
+test('a delta echoes only the page size preference', async () => {
   const t = await setup();
   await create(t, 'widgets', { name: 'a' });
   const full = await t.send('GET', `/api/data/${VERSION}/widgets?$select=name`, {
@@ -1164,7 +1575,7 @@ test('a delta never echoes maxpagesize, because it is not paged', async () => {
   const delta = await t.send('GET', full.body['@odata.deltaLink'], {
     headers: { prefer: 'odata.maxpagesize=2, odata.track-changes' },
   });
-  assert.equal(delta.headers['Preference-Applied'], 'odata.track-changes');
+  assert.equal(delta.headers['Preference-Applied'], 'odata.maxpagesize=2');
 });
 
 test('tables whose metadata disables change tracking refuse it with 0x80072491', async () => {
@@ -1358,6 +1769,117 @@ test('deep insert authorizes each nested child as a create, append and appendto,
   });
   assert.equal(t.store.state.tables.widget.length, 1);
   assert.equal(t.store.state.tables.gadget.length, 1);
+});
+
+// @test-kind observation: Dataverse 2026-12-15, dec15-status 3051559c, invalid and inactive state on direct and nested child creates
+test('deep inserts apply the same read-only state and status checks to each child as a direct create', async () => {
+  const t = await setup();
+  const gadget = t.store.state.mappings.gadget;
+  gadget.fields.statecode = { dataverseType: 'state', validForCreate: false };
+  gadget.fields.statuscode = {
+    dataverseType: 'status',
+    options: [
+      { value: 1, state: 0 },
+      { value: 2, state: 1 },
+    ],
+  };
+  gadget.stateStatusDefaults = { 0: 1, 1: 2 };
+  const send = (deep, child) =>
+    t.send('POST', '/api/data/v9.2/' + (deep ? 'widgets' : 'gadgets'), {
+      body: deep ? { name: 'Parent', widget_gadgets: [child] } : child,
+    });
+  for (const deep of [false, true]) {
+    const gadgetid = randomUUID();
+    assert.equal((await send(deep, { gadgetid, name: 'Child', statecode: 99 })).status, 204);
+    const stored = t.store.state.tables.gadget.find((item) => item.gadgetid === gadgetid);
+    assert.deepEqual([stored.statecode, stored.statuscode], [0, 1]);
+    const before = structuredClone(t.store.state.tables);
+    const rejected = await failure(send(deep, { gadgetid: randomUUID(), statecode: 1, statuscode: 2 }));
+    assert.equal(rejected.status, 400);
+    assert.equal(rejected.details.innerCode, '0x80048408');
+    assert.deepEqual(t.store.state.tables, before);
+  }
+});
+
+// @test-kind observation: Dataverse 2026-12-15, dec15-status 3051559c, empty lookup on POST and missing GUID PATCH with and without If-None-Match
+test('an empty lookup bind is ignored on POST but rejected on a missing-row PATCH with or without a pipeline', async () => {
+  for (const pipeline of [false, true]) {
+    const t = await setup();
+    if (pipeline) t.store.setPluginPipeline(() => ({}));
+    const body = { name: 'Child', 'widgetid@odata.bind': '' };
+    await create(t, 'gadgets', body);
+    for (const headers of [{}, { 'if-none-match': '*' }]) {
+      const failed = await failure(t.send('PATCH', '/api/data/v9.2/gadgets(' + MISSING + ')', { body, headers }));
+      assert.equal(failed.status, 400);
+      assert.equal(failed.details.innerCode, '0x80060888');
+      assert.equal(
+        failed.message,
+        'The supplied reference link --  -- is invalid. Expecting a reference link of the form /entityset(key).',
+      );
+      assert.equal(t.store.state.tables.gadget.length, 1);
+    }
+  }
+});
+
+// @test-kind unproven: model the direct Create target timing for each nested row; no nested PreValidation capture
+test('a blank child stores the same state defaults as a direct create without record defaults', async () => {
+  const t = await setup();
+  const mapping = t.store.state.mappings.gadget;
+  mapping.fields.statecode = { dataverseType: 'state', validForCreate: false };
+  mapping.fields.statuscode = { dataverseType: 'status', options: [{ value: 4, state: 0 }] };
+  mapping.stateStatusDefaults = { 0: 4 };
+  await create(t, 'gadgets', {});
+  await create(t, 'widgets', { widget_gadgets: [{}] });
+  assert.deepEqual(
+    t.store.state.tables.gadget.map(({ statecode, statuscode }) => [statecode, statuscode]),
+    [
+      [0, 4],
+      [0, 4],
+    ],
+  );
+});
+
+// @test-kind unproven: a nested Create should distinguish derived and authored columns in the same way as a direct Create
+test('each nested create keeps its own state inputs at stage 10 and gets the default pair at stage 20', async () => {
+  const t = await setup();
+  const seen = [];
+  const columns = (target) =>
+    Object.fromEntries(
+      ['statecode', 'statuscode'].filter((key) => Object.hasOwn(target, key)).map((key) => [key, target[key]]),
+    );
+  for (const logical of ['widget', 'gadget', 'tag']) {
+    const mapping = t.store.state.mappings[logical];
+    mapping.fields.statecode = { dataverseType: 'state', validForCreate: false };
+    mapping.fields.statuscode = {
+      dataverseType: 'status',
+      options: [
+        { value: 1, state: 0 },
+        { value: 3, state: 0 },
+      ],
+    };
+    mapping.stateStatusDefaults = { 0: 1 };
+  }
+  t.store.setPluginPipeline(({ operation, stage, target }) => {
+    if (operation === 'create' && (stage === 10 || stage === 20) && target.name)
+      seen.push([target.name, stage, columns(target)]);
+  });
+  await create(t, 'gadgets', { name: 'Direct', statecode: 99 });
+  await create(t, 'widgets', {
+    widget_gadgets: [{ name: 'Blank' }, { name: 'Ignored', statecode: 99 }, { name: 'Authored', statuscode: 3 }],
+    widget_tags: [{ name: 'Intersect', statecode: 99 }],
+  });
+  await create(t, 'gadgets', { widgetid: { name: 'Lookup', statecode: 99 } });
+  for (const name of ['Direct', 'Ignored', 'Blank', 'Authored', 'Intersect', 'Lookup']) {
+    const authored = name === 'Authored';
+    assert.deepEqual(
+      seen.filter(([label]) => label === name),
+      [
+        [name, 10, authored ? { statuscode: 3 } : {}],
+        [name, 20, { statecode: 0, statuscode: authored ? 3 : 1 }],
+      ],
+      name,
+    );
+  }
 });
 
 // A gadget child that can bind to a vault through its own navigation, independent of the widget parent link.
@@ -1556,13 +2078,110 @@ test('system columns in a payload are ignored on create and update; overriddencr
   );
 });
 
+// @test-kind observation: regular custom Dataverse HTTP creates and later ordinary updates, captured 2026-12-15
+test('a declared creation override keeps the original import time and rejects future instants', async () => {
+  const metadata = {
+    recordFields: () => ({
+      overriddencreatedon: { dataverseType: 'datetime', validForCreate: true, validForUpdate: false },
+      timezoneruleversionnumber: { dataverseType: 'int' },
+    }),
+  };
+  const t = await setup({ metadata });
+  let now = '2025-06-01T08:01:02Z';
+  t.store.clock = { now: () => Date.parse(now) };
+  const original = '2021-07-05T02:03:04Z';
+  const id = await create(t, 'widgets', {
+    name: 'Imported',
+    createdon: '2018-09-10T12:00:00Z',
+    overriddencreatedon: original,
+  });
+  const row = () => t.store.state.tables.widget.find((item) => lowerId(item.widgetid) === id.toLowerCase());
+  assert.equal(Date.parse(row().createdon), Date.parse(original));
+  assert.equal(Date.parse(row().modifiedon), Date.parse(now));
+  assert.equal(Date.parse(row().overriddencreatedon), Date.parse(now));
+  assert.equal(row().timezoneruleversionnumber, 4);
+  const imported = row().overriddencreatedon;
+  now = '2025-06-04T15:00:00Z';
+  const updated = await t.send('PATCH', `/api/data/${VERSION}/widgets(${id})`, {
+    body: { name: 'Edited', overriddencreatedon: '2030-01-01T00:00:00Z' },
+  });
+  assert.equal(updated.status, 204);
+  assert.equal(row().name, 'Edited');
+  assert.equal(row().overriddencreatedon, imported);
+  assert.equal(Date.parse(row().createdon), Date.parse(original));
+  assert.equal(Date.parse(row().modifiedon), Date.parse(now));
+
+  const before = structuredClone(t.store.state.tables.widget);
+  const error = await failure(
+    t.send('POST', `/api/data/${VERSION}/widgets`, {
+      body: { name: 'Too late', overriddencreatedon: '2025-06-05T00:00:00Z' },
+    }),
+  );
+  assert.equal(error.status, 400);
+  assert.equal(error.details.innerCode, '0x80040239');
+  assert.equal(error.message, 'System date cannot be set to a date in the future');
+  assert.deepEqual(t.store.state.tables.widget, before);
+});
+
+// @test-kind observation: Dataverse v9.2 on 2026-12-15 refused the raw creator lookup on POST and PATCH without a write.
+test('raw creator lookup refuses the entire create and update with the entity reference error', async () => {
+  const t = await setup();
+  const set = `/api/data/${VERSION}/widgets`;
+  const id = await create(t, 'widgets', { name: 'Keep' });
+  for (const [method, path] of [
+    ['POST', set],
+    ['PATCH', `${set}(${id})`],
+  ]) {
+    const error = await failure(
+      t.send(method, path, { body: { name: 'Refused', _createdby_value: t.basic.systemuserid } }),
+    );
+    assert.equal(error.status, 400);
+    assert.equal(error.details.innerCode, '0x80060888');
+    assert.equal(
+      error.message,
+      'CRM do not support direct update of Entity Reference properties, Use Navigation properties instead.',
+    );
+    assert.deepEqual(
+      t.store.tableRows('widget').map((row) => row.name),
+      ['Keep'],
+    );
+  }
+});
+
+// @test-kind observation: Dataverse v9.2 on 2026-12-15 accepted createdby null and preserved the creator on readback.
+test('null creator navigation leaves the system stamp intact on create and update', async () => {
+  const t = await setup();
+  const id = await create(t, 'widgets', { name: 'Before', createdby: null }, t.basic);
+  const path = `/api/data/${VERSION}/widgets(${id})`;
+  const read = async () => (await t.send('GET', path + '?$select=name,_createdby_value')).body;
+  assert.equal((await read())._createdby_value, t.basic.systemuserid);
+  const result = await t.send('PATCH', path, { body: { name: 'After', createdby: null } });
+  assert.equal(result.status, 204);
+  const row = await read();
+  assert.equal(row.name, 'After');
+  assert.equal(row._createdby_value, t.basic.systemuserid);
+});
+
+// @test-kind observation: the recorded native create with _ownerid_value answers 400 0x80060888 "CRM do not support direct update of
+// Entity Reference properties, Use Navigation properties instead."; the plain navigation forms are the local model
 test('a plain lookup, owner or audit property answers 400 0x0 and writes nothing; its bind form is accepted and ignored', async () => {
   const t = await setup();
   const id = await create(t, 'widgets', { name: 'Plain' }, t.basic);
+  const value = await failure(
+    t.send('POST', `/api/data/${VERSION}/widgets`, {
+      body: { name: 'x', _ownerid_value: t.admin.systemuserid },
+      user: t.basic,
+    }),
+  );
+  assert.equal(value.status, 400);
+  assert.equal(value.details.innerCode, '0x80060888');
+  assert.equal(
+    value.message,
+    'CRM do not support direct update of Entity Reference properties, Use Navigation properties instead.',
+  );
   const refused = [
     { name: 'x', ownerid: { id: t.admin.systemuserid, logical_name: 'systemuser' } },
     { name: 'x', createdby: t.admin.systemuserid },
-    { name: 'x', _ownerid_value: t.admin.systemuserid },
   ];
   for (const body of refused) {
     const create400 = await failure(t.send('POST', `/api/data/${VERSION}/widgets`, { body, user: t.basic }));
@@ -1625,6 +2244,20 @@ test('$expand, navigation $filter and FetchXML link-entity trim rows the caller 
   assert.ok(!JSON.stringify(linked.body).includes('AdminWidget'));
 });
 
+// @test-kind observation: live cov2-operations delta-follow-with-annotations writes no metadata version on a delta page.
+test('a delta page carries no global metadata version, even when all annotations are asked for', async () => {
+  const t = await setup();
+  await create(t, 'widgets', { name: 'a' });
+  const full = await t.send('GET', `/api/data/${VERSION}/widgets?$select=name`, {
+    headers: { prefer: 'odata.track-changes' },
+  });
+  const delta = await t.send('GET', full.body['@odata.deltaLink'], {
+    headers: { prefer: 'odata.track-changes,odata.include-annotations="*"' },
+  });
+  assert.equal(delta.status, 200);
+  assert.equal(delta.body['@Microsoft.Dynamics.CRM.globalmetadataversion'], undefined);
+});
+
 test('collection responses carry the global metadata version after the count, when requested', async () => {
   const t = await setup();
   await create(t, 'widgets', { name: 'a' });
@@ -1672,7 +2305,8 @@ test('savedQuery and userQuery answer 501 when no query hook answers them, on co
   assert.equal(nav.status, 501);
 });
 
-test('UpdateMultiple keeps the first target per key; UpsertMultiple refuses a repeated key before writing', async () => {
+// @test-kind observation: live 2026-12-17 (open10 repeat.link): two targets named by one @odata.id answer 0x80060890.
+test('UpdateMultiple keeps the first target per key; UpsertMultiple refuses rows named by @odata.id', async () => {
   const t = await setup();
   const id = await create(t, 'widgets', { name: 'orig' });
   const res = await t.send('POST', `/api/data/${VERSION}/widgets/Microsoft.Dynamics.CRM.UpdateMultiple`, {
@@ -1696,8 +2330,8 @@ test('UpdateMultiple keeps the first target per key; UpsertMultiple refuses a re
     }),
   );
   assert.equal(dup.status, 400);
-  assert.equal(dup.details.innerCode, '0x80040203');
-  assert.equal(dup.message, 'Duplicate key in Targets.');
+  assert.equal(dup.details.innerCode, '0x80060890');
+  assert.equal(dup.message, 'The specified key attributes are not a defined key for the widget entity');
   assert.equal(t.store.state.tables.widget[0].name, 'first', 'nothing is written');
 });
 
@@ -1838,6 +2472,215 @@ test('the raw request body reaches the stream and write hooks as c.bodyBuffer', 
   ]);
 });
 
+// @test-kind observation: Dataverse 2026-12-15 direct aggregate probes reversed root and linked columns, aliases, keys and explicit order across two fixtures.
+test('direct Dataverse aggregate aliases precede groups and scalar groups respect explicit orders', async () => {
+  const t = await setup();
+  const ids = ['10000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000002'];
+  for (const [i, id] of ids.entries())
+    await create(t, 'widgets', { widgetid: id, name: i === 0 ? 'Zulu' : 'Alpha', code: i === 0 ? 'First' : 'Second' });
+  const name = '<attribute name="name" alias="a" groupby="true"/>';
+  const code = '<attribute name="code" alias="b" groupby="true"/>';
+  const counted = '<attribute name="widgetid" alias="z" aggregate="countcolumn"/>';
+  const min = '<attribute name="name" alias="m" aggregate="min"/>';
+  const read = (columns, options = { dataverseWebApi: true }) =>
+    t.store.fetchXml(
+      '<fetch aggregate="true"><entity name="widget">' + columns + '</entity></fetch>',
+      { admin: true },
+      options,
+    ).entities;
+  const rows = read(name + counted + min);
+  assert.deepEqual(
+    rows.map((x) => x.a),
+    ['Alpha', 'Zulu'],
+  );
+  assert.deepEqual(Object.keys(rows[0]), ['z', 'm', 'a']);
+  assert.deepEqual(Object.keys(read(min + name + counted)[0]), ['m', 'z', 'a']);
+  assert.deepEqual(
+    read(code + counted + name).map((x) => x.a),
+    ['Alpha', 'Zulu'],
+  );
+  assert.deepEqual(
+    read(name + counted + code).map((x) => x.a),
+    ['Zulu', 'Alpha'],
+  );
+  assert.deepEqual(
+    read(name + counted + '<order alias="a" descending="true"/>').map((x) => x.a),
+    ['Zulu', 'Alpha'],
+  );
+  const key = '<attribute name="widgetid" alias="id" groupby="true"/>';
+  assert.deepEqual(
+    read(key + name + counted).map((x) => x.a),
+    ['Alpha', 'Zulu'],
+  );
+  assert.deepEqual(
+    read(name + key).map((x) => x.a),
+    ['Alpha', 'Zulu'],
+  );
+  const link =
+    '<link-entity name="gadget" from="widgetid" to="widgetid" link-type="outer"><attribute name="gadgetid" alias="children" aggregate="countcolumn"/></link-entity>';
+  assert.deepEqual(Object.keys(read(name + link)[0]), ['children', 'a']);
+  const portal = read(name + counted + min, { portalRequest: true });
+  assert.deepEqual(Object.keys(portal[0]), ['a', 'z', 'm']);
+  assert.deepEqual(
+    portal.map((x) => x.a),
+    ['Zulu', 'Alpha'],
+  );
+});
+
+async function primaryNameGroups(t) {
+  const runtime = await securedSetup();
+  ownedFixture(t).add(() => runtime.handlers.close());
+  const ids = [
+    '40000000-0000-4000-8000-000000000001',
+    '10000000-0000-4000-8000-000000000002',
+    '30000000-0000-4000-8000-000000000003',
+  ];
+  for (const i of [2, 0, 1])
+    await create(
+      runtime,
+      'widgets',
+      { widgetid: ids[i], name: ['Mike', 'Alpha', 'Zulu'][i], code: ['B', 'C', 'A'][i] },
+      runtime.basic,
+    );
+  const read = async (extra = '', user = runtime.basic) => {
+    const xml =
+      '<fetch aggregate="true"><entity name="widget"><attribute name="widgetid" alias="grouped" groupby="true"/>' +
+      extra +
+      '</entity></fetch>';
+    const result = await runtime.send('GET', '/api/data/' + VERSION + '/widgets?fetchXml=' + encodeURIComponent(xml), {
+      user,
+      dataverseHttpReader: true,
+    });
+    assert.equal(result.status, 200);
+    for (const row of result.body.value) assert.ok(Object.keys(row).every((key) => key === 'grouped' || key === 'n'));
+    return result.body.value.map((row) => row.grouped);
+  };
+  return { runtime, read, ids };
+}
+
+// @test-kind observation: Dataverse 2026-12-15 two permuted direct aggregate cohorts, one.2 and key.0 controls distinguish name, GUID, insertion order and counted fields.
+test('implicit primary name ordering is limited to direct key groups with matching count columns', async (t) => {
+  const { read, ids } = await primaryNameGroups(t);
+  const byName = [ids[1], ids[0], ids[2]];
+  const count = (column) => '<attribute name="' + column + '" alias="n" aggregate="countcolumn"/>';
+  assert.deepEqual(await read(), byName);
+  assert.deepEqual(await read(count('widgetid')), byName);
+  assert.deepEqual(await read(count('name')), byName);
+  assert.deepEqual(await read(count('code')), ids);
+  assert.deepEqual(await read('<order alias="grouped" descending="true"/>'), ids.toReversed());
+});
+
+// @test-kind security: Unselected secured and unreadable names may not influence key ordering, including for administrators.
+test('implicit primary name ordering skips secured or unreadable columns', async (t) => {
+  const { read, runtime, ids } = await primaryNameGroups(t);
+  const fields = runtime.store.state.mappings.widget.fields;
+  fields.name = { ...fields.name, columnMetadata: { isSecured: true } };
+  assert.deepEqual(await read(), ids);
+  assert.deepEqual(await read('', runtime.admin), ids);
+  for (const hidden of [
+    { validForRead: false },
+    { dataverseMetadata: { IsValidForRead: false } },
+    { columnMetadata: { validForRead: false } },
+  ]) {
+    fields.name = { dataverseType: 'nvarchar', ...hidden };
+    assert.deepEqual(await read(), ids);
+    assert.deepEqual(await read('', runtime.admin), ids);
+  }
+  fields.name = { dataverseType: 'nvarchar' };
+  const mapping = runtime.store.state.mappings.widget;
+  mapping.fieldMetadata = { name: { dataverseMetadata: { IsSecured: { Value: true } } } };
+  assert.deepEqual(await read('', runtime.admin), ids);
+  mapping.fieldMetadata = {};
+  assert.deepEqual(await read(), [ids[1], ids[0], ids[2]]);
+});
+
+// @test-kind observation: Dataverse 2026-12-15 four missing aliases on direct grouped and aggregate attributes including an unaliased linked attribute.
+test('direct Dataverse aggregate attributes require aliases and identify the offending XML node', async () => {
+  const t = await setup();
+  const read = (columns, options) =>
+    t.store.fetchXml(
+      '<fetch aggregate="true"><entity name="widget">' + columns + '</entity></fetch>',
+      { admin: true },
+      options,
+    );
+  const group = '<attribute name="name" groupby="true"/>';
+  const count = '<attribute name="widgetid" aggregate="countcolumn"/>';
+  const linked = '<link-entity name="gadget" from="widgetid" to="widgetid">' + count + '</link-entity>';
+  for (const [columns, node] of [
+    [group, group],
+    [count, count],
+    [group + count, group],
+    [linked, count],
+  ]) {
+    assert.throws(
+      () => read(columns, { dataverseWebApi: true }),
+      (error) => {
+        const response = dataverseError(error);
+        assert.equal(response.status, 400);
+        assert.equal(response.body.error.code, '0x8004110b');
+        assert.equal(
+          response.body.error.message,
+          'An alias must be specified for every attribute in an aggregate query. NodeXml: ' + node.replace('/>', ' />'),
+        );
+        return true;
+      },
+    );
+  }
+  assert.throws(
+    () => read(group, { portalRequest: true }),
+    /An alias is required for the aggregate query attribute name/,
+  );
+});
+
+// @test-kind observation: Dataverse 2026-12-15 direct FetchXML annotations with authored and generated link aliases, term filters and linked-only projections.
+test('direct FetchXML linked columns retain only the root key and requested link annotations', async () => {
+  const t = await setup();
+  const id = await create(t, 'widgets', { name: 'Unselected', code: 'hidden' });
+  const xml = (attrs, alias = '', root = '', aggregate = false) =>
+    '<fetch' +
+    (aggregate ? ' aggregate="true"' : '') +
+    '><entity name="widget">' +
+    root +
+    '<link-entity name="gadget" from="widgetid" to="widgetid" link-type="outer"' +
+    (alias ? ' alias="' + alias + '"' : '') +
+    '>' +
+    attrs +
+    '</link-entity></entity></fetch>';
+  const get = (source, terms = '*') =>
+    t.send('GET', '/api/data/' + VERSION + '/widgets?fetchXml=' + encodeURIComponent(source), {
+      headers: annotate(terms),
+      dataverseHttpReader: {},
+    });
+  const rank = '<attribute name="name" alias="child"/>';
+  const counted = '<attribute name="gadgetid" aggregate="countcolumn" alias="n"/>';
+  const group = '<attribute name="name" groupby="true" alias="g"/>';
+  const term = 'OData.Community.Display.V1.CurrentEntityField';
+  for (const alias of ['Details', '']) {
+    const name = alias || 'gadget1';
+    const key = '@' + name + '.' + term;
+    const source = xml(rank, alias);
+    const plain = await get(source);
+    assert.equal(plain.body[key], 'widgetid');
+    assert.equal(plain.body.value[0].widgetid, id);
+    assert.ok(!Object.hasOwn(plain.body.value[0], 'name'));
+    assert.ok(!Object.hasOwn(plain.body.value[0], 'code'));
+    assert.equal((await get(source, name + '.*')).body[key], 'widgetid');
+    assert.ok(!Object.hasOwn((await get(source, term)).body, key));
+    assert.ok(!Object.hasOwn((await get(source, '*,-' + name + '.' + term)).body, key));
+    assert.equal((await get(xml(rank, alias, '<all-attributes/>'))).body.value[0].name, 'Unselected');
+    const agg = await get(xml(group + counted, alias, '', true));
+    assert.equal(agg.body[key], 'widgetid');
+    assert.equal(agg.body.value[0].n, 0);
+    const rejected = dataverseError(await failure(get(xml(group, alias, '', true))));
+    assert.equal(rejected.status, 400);
+    assert.equal(rejected.body.error.code, '0x80060888');
+    assert.match(rejected.body.error.message, /'select' and 'expand' cannot be both null or empty/);
+    const portal = t.store.fetchXml(source, { admin: true }, { portalRequest: true });
+    assert.equal(portal.entities[0].name, 'Unselected');
+  }
+});
+
+// @test-kind observation: the recorded native FetchXML sum of a money column formats it as money, with the currency symbol
 test('FetchXML aggregates answer a formatted value for count and sum when annotations are requested', async () => {
   const t = await setup();
   await create(t, 'widgets', { name: 'a', price: 1.5 });
@@ -1851,7 +2694,7 @@ test('FetchXML aggregates answer a formatted value for count and sum when annota
   const [row] = res.body.value;
   assert.equal(row.n, 2);
   assert.equal(row['n@OData.Community.Display.V1.FormattedValue'], '2');
-  assert.equal(row['total@OData.Community.Display.V1.FormattedValue'], '3.75');
+  assert.equal(row['total@OData.Community.Display.V1.FormattedValue'], '$3.75');
 });
 
 test('an expanded collection over 5000 rows answers the first page and a nav@odata.nextLink that pages on', async () => {
@@ -1872,7 +2715,7 @@ test('expansion options are checked: $skip is refused, and a paged many-valued e
   const id = await create(t, 'widgets', { name: 'P' });
   const skip = await failure(t.send('GET', `/api/data/${VERSION}/widgets(${id})?$expand=widget_gadgets($skip=1)`));
   assert.equal(skip.details.innerCode, '0x80060888');
-  assert.equal(skip.message, '$skip, $count, $search, and $levels are not supported inside $expand');
+  assert.equal(skip.message, 'Skip Clause is not supported in CRM');
   const nested = await failure(
     t.send('GET', `/api/data/${VERSION}/gadgets?$expand=widgetid($expand=widget_gadgets($top=1))`),
   );
@@ -1907,10 +2750,10 @@ test('$apply aggregate aliases carry a formatted value when annotations are requ
 
 // Column-level security over the record handlers: the handlers read api.fieldSecurity through the getter.
 // The widget and gadget secret columns are secured; BASIC has no field permissions, the admin bypasses them.
-async function securedSetup() {
+async function securedSetup(options = {}) {
   let api;
   const hooks = createRecordHooks();
-  const t = await setup({ fieldSecurity: () => api?.fieldSecurity, hooks });
+  const t = await setup({ ...options, fieldSecurity: () => api?.fieldSecurity, hooks });
   api = {
     store: t.store,
     principals: t.principals,
@@ -1925,6 +2768,41 @@ async function securedSetup() {
   t.store.state.mappings.gadget.fields.secret = secured;
   return t;
 }
+
+// @test-kind security: A grouping or aggregate over a secured field must be refused before checking the order expression, even for an empty table.
+test('HTTP $apply refuses secured operands before ordering their keys or aliases', async (t) => {
+  const runtime = await securedSetup();
+  ownedFixture(t).add(() => runtime.handlers.close());
+  for (const [set, key, order] of [
+    ['widgets', 'groupby((secret))', 'secret'],
+    ['widgets', 'groupby((secret),aggregate($count as records))', 'records'],
+    ['gadgets', 'groupby((widgetid/secret))', 'widgetid/secret'],
+    ['gadgets', 'aggregate(widgetid/secret with max as latest)', 'latest'],
+  ]) {
+    const params = new URLSearchParams({ $apply: key, $orderby: order });
+    const error = await failure(
+      runtime.send('GET', `/api/data/${VERSION}/${set}?${params}`, { user: runtime.basic, dataverseHttpReader: true }),
+    );
+    assert.equal(error.status, 403, key);
+    assert.equal(error.details.innerCode, '0x8004f508', key);
+  }
+});
+
+// @test-kind unproven: Local HTTP aggregate order precedence for unknown source columns.
+test('HTTP $apply validates aggregate sources before ordering their aliases', async (t) => {
+  const runtime = await setup();
+  ownedFixture(t).add(() => runtime.handlers.close());
+  const aggregate = 'aggregate(missing with sum as total)';
+  for (const key of [aggregate, `groupby((name),${aggregate})`]) {
+    const params = new URLSearchParams({ $apply: key, $orderby: 'total desc' });
+    const error = await failure(
+      runtime.send('GET', `/api/data/${VERSION}/widgets?${params}`, { dataverseHttpReader: true }),
+    );
+    assert.equal(error.status, 400, key);
+    assert.equal(error.details.innerCode, '0x80060888', key);
+    assert.equal(error.message, "Could not find a property named 'missing' on type 'Microsoft.Dynamics.CRM.widget'.");
+  }
+});
 
 // Rows are created by the basic user, who owns them, so the basic user reads them; the secret values are set in state
 // (the basic user holds no field permission to write them).
@@ -2290,8 +3168,253 @@ test('an expanded collection links its children and an unselected expansion answ
     id,
     'a child with no $select carries its parent lookup',
   );
-  const single = await runtime.send('GET', `/api/data/${VERSION}/gadgets?$expand=widgetid($select=name)`);
-  assert.match(single.body.value[0].widgetid['@odata.etag'], /^W\/"\d+"$/);
+});
+
+// @test-kind observation: Dataverse Web API v9.2 keyed and collection lookup expansions captured 2026-12-15
+test('only a keyed read includes an ETag on an expanded lookup', async () => {
+  const runtime = await setup();
+  const id = await create(runtime, 'widgets', { name: 'Parent' });
+  const child = await create(runtime, 'gadgets', { name: 'Child', 'widgetid@odata.bind': `/widgets(${id})` });
+  const path = `/api/data/${VERSION}/gadgets`;
+  const single = await runtime.send('GET', `${path}(${child})?$expand=widgetid($select=name)`);
+  assert.match(single.body.widgetid['@odata.etag'], /^W\/"\d+"$/);
+  for (const select of ['', '$select=name&']) {
+    const listed = await runtime.send('GET', `${path}?${select}$expand=widgetid($select=name)`);
+    assert.deepEqual(listed.body.value[0].widgetid, { name: 'Parent', widgetid: id });
+    assert.equal(listed.body.value[0]._widgetid_value, select ? undefined : id);
+  }
+});
+
+// @test-kind observation: Dataverse v9.2 one-to-many $ref and $expand default order across three GUID pairs captured 2026-12-15
+test('unqualified child references and expansions use SQL GUID order before limiting rows', async () => {
+  const t = await setup();
+  const widget = await create(t, 'widgets', { name: 'Parent' });
+  const later = '01000000-0000-4000-8000-000000000002';
+  const earlier = '02000000-0000-4000-8000-000000000001';
+  for (const id of [later, earlier])
+    await create(t, 'gadgets', { gadgetid: id, name: id, 'widgetid@odata.bind': `/widgets(${widget})` });
+  const path = `/api/data/${VERSION}/widgets(${widget})`;
+  const refs = await t.send('GET', path + '/widget_gadgets/$ref');
+  assert.deepEqual(
+    refs.body.value,
+    [earlier, later].map((id) => ({ '@odata.id': `${ORIGIN}/api/data/${VERSION}/gadgets(${id})` })),
+  );
+  const first = await t.send('GET', path + '?$expand=widget_gadgets($select=name;$top=1)');
+  assert.equal(first.body.widget_gadgets[0].gadgetid, earlier);
+  const ordered = await t.send('GET', path + '?$expand=widget_gadgets($select=name;$orderby=name;$top=1)');
+  assert.equal(ordered.body.widget_gadgets[0].gadgetid, later);
+});
+
+// @test-kind contract: the portal uses the Dataverse expression dialect with its own expansion grammar and ordering
+test('portal expansions preserve source order and reject Dataverse-only options', async () => {
+  const t = await setup();
+  const widget = await create(t, 'widgets', { name: 'Parent' });
+  for (const key of ['2', '1'])
+    await create(t, 'gadgets', {
+      name: key,
+      gadgetid: '00000000-0000-4000-8000-00000000000' + key,
+      'widgetid@odata.bind': `/widgets(${widget})`,
+    });
+  const query = ($expand) =>
+    t.store.query('widget', { $expand }, { admin: true }, null, {
+      dialect: 'dataverse',
+      portalRequest: true,
+    });
+  assert.deepEqual(
+    query('widget_gadgets($select=name)').value[0].widget_gadgets.map((g) => g.name),
+    ['2', '1'],
+  );
+  assert.throws(() => query('widget_gadgets($count=true)'), /Unsupported expand option/);
+  assert.throws(() => query('widget_gadgets/$ref'), /Malformed expand/);
+});
+
+// @test-kind observation: Dataverse v9.2 keyed lookup, nested inverse and reference expansions captured 2026-12-15
+test('lookup expansion accepts paging on a keyed read and returns the inverse collection on list reads', async () => {
+  const t = await setup();
+  const widget = await create(t, 'widgets', { name: 'Parent' });
+  const gadget = await create(t, 'gadgets', { name: 'Child', 'widgetid@odata.bind': `/widgets(${widget})` });
+  const path = `/api/data/${VERSION}/gadgets`;
+  const single = `${path}(${gadget})?$select=name&$expand=widgetid`;
+  for (const option of ['$count=true', '$top=1', '$orderby=name desc']) {
+    const res = await t.send('GET', `${single}($select=name;${option})`);
+    assert.equal(res.body.widgetid.name, 'Parent');
+    const error = await failure(t.send('GET', `${path}?$expand=widgetid($select=name;${option})`));
+    assert.equal(error.status, 400);
+    assert.equal(error.details.innerCode, '0x80060888');
+  }
+  const inverse = '($select=name;$expand=widget_gadgets($select=name))';
+  assert.deepEqual((await t.send('GET', single + inverse)).body.widgetid.widget_gadgets, []);
+  const list = await t.send('GET', `${path}?$select=name&$expand=widgetid${inverse}`);
+  assert.deepEqual(list.body.value[0].widgetid.widget_gadgets, [{ gadgetid: gadget, name: 'Child' }]);
+  for (const suffix of ['$ref', '$count']) {
+    const result = await t.send('GET', `${single}/${suffix}`);
+    assert.equal(result.body._widgetid_value, widget);
+    assert.deepEqual(result.body.widgetid, { '@odata.id': `${ORIGIN}/api/data/${VERSION}/widgets(${widget})` });
+    const fields = suffix === '$ref' ? 'name,widgetid,widgetid/$ref()' : 'name,widgetid/$ref()';
+    assert.equal(result.body['@odata.context'], `${ORIGIN}/api/data/${VERSION}/$metadata#gadgets(${fields})/$entity`);
+  }
+});
+
+// @test-kind observation: Dataverse v9.2 keyed nested expansion, parent paging cookie and property errors captured 2026-12-15
+test('a keyed nested collection page includes its parent in the continuation and validates related columns', async () => {
+  const t = await setup();
+  const widget = await create(t, 'widgets', { name: 'Parent' });
+  for (const name of ['1', '2', '3'])
+    await create(t, 'gadgets', {
+      name,
+      gadgetid: '00000000-0000-4000-8000-00000000000' + name,
+      'widgetid@odata.bind': `/widgets(${widget})`,
+    });
+  const path = `/api/data/${VERSION}/widgets(${widget})?$select=name&$expand=widget_gadgets`;
+  const result = await t.send('GET', path + '($select=name;$top=1;$expand=widgetid($select=name))');
+  assert.equal(result.body.widget_gadgets.length, 1);
+  assert.equal(result.body.widget_gadgets[0].widgetid.name, 'Parent');
+  const next = new URL(result.body['widget_gadgets@odata.nextLink']);
+  const token = decodeURIComponent(decodeURIComponent(next.searchParams.get('$skiptoken')));
+  assert.ok(token.includes(`parentEntityId="${widget}" parentAttributeName="widgetid"`));
+  assert.ok(token.includes(`last="{${result.body.widget_gadgets[0].gadgetid.toUpperCase()}}"`));
+  assert.equal(result.body.widget_gadgets[0].name, '1');
+  const continued = await t.send('GET', next.href);
+  assert.equal(continued.status, 200);
+  assert.deepEqual(
+    continued.body.value.map((g) => [g.name, g.widgetid.name]),
+    [['2', 'Parent']],
+  );
+  assert.equal(Object.hasOwn(continued.body, '@odata.nextLink'), false);
+  for (const option of ['$select=missing', '$filter=missing eq 3', '$orderby=missing', '$expand=missing']) {
+    const error = await failure(t.send('GET', `${path}(${option})`));
+    assert.equal(error.status, 400);
+    assert.equal(error.details.innerCode, '0x80060888');
+    assert.equal(error.message, "Could not find a property named 'missing' on type 'Microsoft.Dynamics.CRM.gadget'.");
+  }
+});
+
+// @test-kind observation: Dataverse v9.2 GET navigation paths, keyed collections, counts and references captured 2026-12-15
+test('GET rejects invalid relationship paths with distinct route errors', async () => {
+  const t = await setup();
+  const widget = await create(t, 'widgets', { name: 'Parent' });
+  const gadget = await create(t, 'gadgets', { name: 'Child', 'widgetid@odata.bind': `/widgets(${widget})` });
+  const lookupPath = `/api/data/${VERSION}/gadgets(${gadget})/widgetid`;
+  const many = `/api/data/${VERSION}/widgets(${widget})/widget_gadgets`;
+  const cases = [
+    [`${lookupPath}/$count`, 404, /\$count cannot be applied/],
+    [`${lookupPath}/name`, 405, /does not support http method/],
+    [`${lookupPath}/widget_gadgets/$count`, 405, /does not support http method/],
+    [`${lookupPath}/missing`, 404, /Resource not found/],
+    [`${many}(${gadget})`, 400, /NavigationKey/],
+    [`${many}/$count?$filter=gadgetid eq ${gadget}`, 400, /Edm.Int32/],
+    [`${many}/name`, 400, /Error in query syntax/],
+    [`/api/data/${VERSION}/widgets(${widget})/name/$ref`, 404, /primitive property/],
+    [`/api/data/${VERSION}/widgets(${widget})/missing/$ref`, 400, /invalid after the segment/],
+  ];
+  for (const [path, status, pattern] of cases) {
+    const error = await failure(t.send('GET', path));
+    assert.equal(error.status, status, path);
+    assert.match(error.message, pattern, path);
+  }
+});
+
+// @test-kind observation: Dataverse Web API v9.2 POST, PUT and DELETE collection references captured 2026-12-15
+test('collection reference writes reject wrong entity sets before touching a matching key', async () => {
+  const t = await setup();
+  const a = await create(t, 'widgets', { name: 'A' });
+  const b = await create(t, 'widgets', { name: 'B' });
+  const child = await create(t, 'gadgets', {
+    name: 'Child',
+    'widgetid@odata.bind': `/widgets(${a})`,
+  });
+  const base = `/api/data/${VERSION}/`;
+  const read = async () => (await t.send('GET', base + `gadgets(${child})?$select=_widgetid_value`)).body;
+  const before = await read();
+  assert.equal(before._widgetid_value, a);
+  for (const method of ['PUT', 'POST', 'DELETE']) {
+    const deleting = method === 'DELETE';
+    const route = base + `widgets(${deleting ? a : b})/widget_gadgets/$ref`;
+    for (const [set, key, code] of [
+      ['unknownSet', child, '0x80060888'],
+      ['widgets', child, deleting ? '0x80060888' : '0x80041103'],
+      ['widgets', b, deleting ? '0x80060888' : '0x80041103'],
+      ['gadgets', MISSING, '0x80040217'],
+    ]) {
+      const ref = ORIGIN + base + `${set}(${key})`;
+      const error = await failure(
+        deleting
+          ? t.send(method, route + '?$id=' + encodeURIComponent(ref))
+          : t.send(method, route, { body: { '@odata.id': ref } }),
+      );
+      assert.equal(error.status, key === MISSING ? 404 : 400);
+      assert.equal(error.details.innerCode, code);
+      assert.deepEqual(await read(), before);
+    }
+  }
+});
+
+// @test-kind observation: Dataverse v9.2 single-valued references with a wrong or unknown set captured 2026-12-15
+test('a lookup reference requires a recognized set and resolves the key on the declared target', async () => {
+  const t = await setup();
+  const a = await create(t, 'widgets', { name: 'A' });
+  const child = await create(t, 'gadgets', { name: 'Child' });
+  const base = `/api/data/${VERSION}/`;
+  const route = base + `gadgets(${child})/widgetid/$ref`;
+  const send = (method, set, key) =>
+    t.send(method, route, {
+      body: { '@odata.id': ORIGIN + base + `${set}(${key})` },
+    });
+  for (const method of ['PUT', 'POST']) {
+    const unknown = await failure(send(method, 'unknownSet', a));
+    assert.equal(unknown.status, 400);
+    assert.equal(unknown.details.innerCode, '0x80060888');
+    const missing = await failure(send(method, 'gadgets', child));
+    assert.equal(missing.status, 404);
+    assert.equal(missing.details.innerCode, '0x80040217');
+    assert.equal((await send(method, 'gadgets', a)).status, 204);
+    assert.equal((await t.send('GET', route)).body['@odata.id'], ORIGIN + base + `widgets(${a})`);
+    assert.equal(
+      (await t.send('DELETE', route + '?$id=' + encodeURIComponent(ORIGIN + base + `unknownSet(${a})`))).status,
+      204,
+    );
+    assert.equal((await t.send('GET', route)).status, 204);
+  }
+});
+
+// @test-kind observation: Dataverse v9.2 bind PATCH, POST and PUT references and repeated disassociation captured 2026-12-15
+test('reference writes persist, invalid binds preserve the lookup, and collection DELETE always writes null', async () => {
+  const t = await setup();
+  const widget = await create(t, 'widgets', { name: 'Parent' });
+  const other = await create(t, 'widgets', { name: 'Other' });
+  const gadget = await create(t, 'gadgets', { name: 'Child' });
+  const path = `/api/data/${VERSION}/gadgets(${gadget})`;
+  const parent = `/api/data/${VERSION}/widgets(${widget})`;
+  const ref = path + '/widgetid/$ref';
+  const read = async () => (await t.send('GET', path + '?$select=_widgetid_value')).body;
+  const posted = await t.send('POST', ref, { body: { '@odata.id': ORIGIN + parent } });
+  assert.equal(posted.status, 204);
+  const before = await read();
+  assert.equal(before._widgetid_value, widget);
+  for (const [method, url, body, code] of [
+    ['PUT', ref, { '@odata.id': parent }, '0x80048d19'],
+    ['PUT', ref, {}, '0x80048d19'],
+    ['PATCH', path, { 'widgetid@odata.bind': '' }, '0x80060888'],
+    ['PATCH', path, { 'widgetid@odata.bind': `/widgets(${MISSING})` }, '0x80040217'],
+  ]) {
+    const error = await failure(t.send(method, url, { body }));
+    assert.equal(error.details.innerCode, code);
+    assert.deepEqual(await read(), before);
+  }
+  assert.equal((await t.send('PATCH', path, { body: { widgetid: null } })).status, 204);
+  assert.equal((await read())._widgetid_value, null);
+  const associated = await t.send('PUT', parent + '/widget_gadgets/$ref', { body: { '@odata.id': ORIGIN + path } });
+  assert.equal(associated.status, 204);
+  let previous = await read();
+  assert.equal(previous._widgetid_value, widget);
+  for (const id of [other, widget]) {
+    const res = await t.send('DELETE', `/api/data/${VERSION}/widgets(${id})/widget_gadgets(${gadget})/$ref`);
+    assert.equal(res.status, 204);
+    const current = await read();
+    assert.equal(current._widgetid_value, null);
+    assert.notEqual(current['@odata.etag'], previous['@odata.etag']);
+    previous = current;
+  }
 });
 
 test('query options Dataverse refuses answer 400 0x80060888 with its message', async () => {
@@ -2454,6 +3577,31 @@ test('owner lookups carry the annotations native gives each owner column', async
   assert.equal(res.body[`_owninguser_value@Microsoft.Dynamics.CRM.lookuplogicalname`], 'systemuser');
   assert.equal(res.body[`_owningbusinessunit_value${nav}`], 'owningbusinessunit');
   assert.equal(res.body[`_ownerid_value${nav}`], 'ownerid');
+});
+
+// @test-kind observation: Dataverse v9.2 on 2026-12-15 returned the selected organization lookup on an organization-owned row.
+test('explicit organization lookup selection accepts an implicit organization-owned field', async () => {
+  const t = await setup();
+  const id = await create(t, 'tags', { name: 'Shared' });
+  const result = await t.send('GET', `/api/data/${VERSION}/tags(${id})?$select=_organizationid_value`);
+  assert.equal(result.status, 200);
+  assert.equal(result.body._organizationid_value, ORG);
+  assert.equal(result.body.tagid, id);
+  assert.equal(Object.hasOwn(result.body, 'name'), false);
+});
+
+// @test-kind contract: implicit organization lookup selection respects ownership and declared read restrictions.
+test('explicit organization lookup selection excludes user-owned and unreadable columns', async () => {
+  const t = await setup({
+    metadata: {
+      recordFields: (logical) => (logical === 'tag' ? { organizationid: { ...lookup, validForRead: false } } : {}),
+    },
+  });
+  for (const set of ['widgets', 'tags']) {
+    const error = await failure(t.send('GET', `/api/data/${VERSION}/${set}?$select=_organizationid_value`));
+    assert.equal(error.status, 400);
+    assert.equal(error.details.innerCode, '0x80060888');
+  }
 });
 
 test('organization-owned key reads retain the organization lookup while a selected collection omits it', async (t) => {
@@ -2692,4 +3840,319 @@ test("a $orderby paging cookie carries the order column's first and last values 
     next.body.value.map((row) => row.name),
     ['c'],
   );
+});
+async function peerExpansionFixture(options) {
+  const t = await setup(options);
+  configureWidgetPeers(t.store.state);
+  const root = await create(t, 'widgets', { name: 'Root' });
+  const peer = await create(t, 'widgets', { name: 'Peer' });
+  const previous = await create(t, 'widgets', { name: 'Previous' });
+  const widgets = '/api/data/' + VERSION + '/widgets';
+  const path = (id) => widgets + '(' + id + ')';
+  for (const [from, to] of [
+    [root, peer],
+    [previous, root],
+  ]) {
+    const link = await t.send('POST', path(from) + '/peers/$ref', { body: { '@odata.id': ORIGIN + path(to) } });
+    assert.equal(link.status, 204);
+  }
+  for (const name of ['First', 'Second'])
+    await create(t, 'gadgets', { name, 'widgetid@odata.bind': '/widgets(' + root + ')' });
+  const read = (expand, list = false) =>
+    t.send('GET', (list ? widgets : path(root)) + '?$select=name&$expand=' + expand);
+  return { root, read };
+}
+
+// @test-kind observation: Dataverse v9.2, 2026-12-15 direct controls limits.solo, parallel-basic, parallel-nested and mix.foreignKey.
+test('a sibling self-peer expansion changes the child lookup and paging on a keyed read', async () => {
+  const { root, read } = await peerExpansionFixture();
+  const children = 'widget_gadgets($select=name;$orderby=name;$top=1;$expand=widgetid($select=name))';
+  const direct = await read(children);
+  assert.equal(direct.body.widget_gadgets[0].widgetid.widgetid, root);
+  assert.ok(direct.body['widget_gadgets@odata.nextLink']);
+  for (const peer of [
+    'peers($select=name)',
+    'incoming($select=name)',
+    'peers($select=name;$expand=widget_gadgets($select=name))',
+  ]) {
+    const parallel = await read(children + ',' + peer);
+    assert.equal(parallel.status, 200);
+    assert.equal(parallel.body.widget_gadgets[0].widgetid, null);
+    assert.equal(Object.hasOwn(parallel.body, 'widget_gadgets@odata.nextLink'), false);
+  }
+  const explicit = await read(children.replace('name;', 'name,_widgetid_value;') + ',peers($select=name)');
+  assert.deepEqual(explicit.body.widget_gadgets[0].widgetid, {
+    widgetid: root,
+    name: null,
+    __DisplayName__: 'Root',
+    IsReferencedQueryCall: true,
+  });
+  assert.equal(Object.hasOwn(explicit.body, 'widget_gadgets@odata.nextLink'), false);
+  const unbounded = await read('peers($select=name),widget_gadgets($select=name;$expand=widgetid($select=name))');
+  assert.deepEqual(
+    unbounded.body.widget_gadgets.map((x) => x.widgetid),
+    [null, null],
+  );
+});
+
+// @test-kind observation: Dataverse v9.2, 2026-12-15 direct controls three.row.in, three.row.outIn, parallel.reverse and three.list.childOut.
+test('nested opposite self-peer roles distinguish an empty inverse collection from a duplicate key', async () => {
+  const { read } = await peerExpansionFixture();
+  const incoming = 'incoming($select=name;$expand=peers($select=name))';
+  const outgoing = 'peers($select=name;$expand=widget_gadgets($select=name))';
+  const child = 'widget_gadgets($select=name;$expand=widgetid($select=name))';
+  const single = await read(incoming);
+  assert.equal(single.status, 200);
+  assert.deepEqual(
+    single.body.incoming.map((x) => [x.name, x.peers]),
+    [['Previous', []]],
+  );
+  const sibling = await read(incoming + ',peers($select=name)');
+  assert.equal(sibling.status, 200);
+  assert.deepEqual(sibling.body.incoming[0].peers, []);
+  for (const branches of [
+    [incoming, outgoing],
+    [outgoing, incoming],
+    [child, outgoing, incoming],
+  ]) {
+    const error = await failure(read(branches.join(',')));
+    assert.equal(error.status, 500);
+    assert.equal(error.details.innerCode, '0x0');
+    assert.equal(error.message, 'An item with the same key has already been added.');
+  }
+  const list = await failure(read(child + ',' + outgoing, true));
+  assert.equal(list.status, 400);
+  assert.equal(list.details.innerCode, '0x80060888');
+  assert.match(list.message, /navigation property 'widgetid'/);
+});
+
+// @test-kind security: A parallel self-peer expansion cannot synthesize a label from a masked name or a hidden child lookup.
+test('the sibling self-peer lookup only uses fields that survive projection', async () => {
+  const hooks = createRecordHooks();
+  let hideLookup = false;
+  hooks.add('project', (_context, mapping, formatted) => {
+    if (hideLookup && mapping.logicalName === 'gadget') formatted._widgetid_value = null;
+    if (!hideLookup && mapping.logicalName === 'widget') formatted.name = null;
+  });
+  const { read } = await peerExpansionFixture({ hooks });
+  const expand = 'widget_gadgets($select=name,_widgetid_value;$expand=widgetid($select=name)),peers($select=name)';
+  const masked = await read(expand);
+  assert.equal(masked.status, 200);
+  const lookup = masked.body.widget_gadgets[0].widgetid;
+  assert.equal(lookup.name, null);
+  assert.equal(Object.hasOwn(lookup, '__DisplayName__'), false);
+  hideLookup = true;
+  const hidden = await read(expand);
+  assert.equal(hidden.status, 200);
+  assert.equal(hidden.body.widget_gadgets[0].widgetid, null);
+});
+
+// @test-kind observation: Dataverse v9.2 self-referencing N:N reads on 2026-12-15, peer.nested-order and parallel.empty
+test('a keyed peer expansion leaves its nested child collection empty and accepts ordering and a limit', async () => {
+  const t = await setup();
+  const { mappings, tables } = t.store.state;
+  mappings.widget.relationships.peers = {
+    entity: 'widget',
+    from: 'widgetid',
+    to: 'widgetid',
+    many: true,
+    intersect: { entity: 'widget_peer', from: 'leftid', to: 'rightid' },
+  };
+  mappings.widget_peer = {
+    logicalName: 'widget_peer',
+    entitySet: 'widget_peers',
+    idColumn: 'widget_peerid',
+    fields: { leftid: lookup, rightid: lookup },
+  };
+  tables.widget_peer = [];
+  const root = await create(t, 'widgets', { name: 'Root' });
+  const peer = await create(t, 'widgets', { name: 'Peer' });
+  await create(t, 'gadgets', { name: 'Owned by peer', 'widgetid@odata.bind': `/widgets(${peer})` });
+  const widgets = `/api/data/${VERSION}/widgets`;
+  const url = `${widgets}(${root})`;
+  const link = await t.send('POST', url + '/peers/$ref', { body: { '@odata.id': `${ORIGIN}${widgets}(${peer})` } });
+  assert.equal(link.status, 204);
+  const direct = await t.send('GET', `${widgets}(${peer})?$select=name&$expand=widget_gadgets($select=name)`);
+  assert.deepEqual(
+    direct.body.widget_gadgets.map((g) => g.name),
+    ['Owned by peer'],
+  );
+  for (const options of ['', ';$orderby=name desc;$top=1']) {
+    const response = await t.send(
+      'GET',
+      `${url}?$select=name&$expand=peers($select=name;$expand=widget_gadgets($select=name${options}))`,
+    );
+    assert.equal(response.status, 200);
+    assert.deepEqual(
+      response.body.peers.map((p) => [p.name, p.widget_gadgets]),
+      [['Peer', []]],
+    );
+  }
+  const badOrder = await failure(t.send('GET', url + '?$expand=peers($expand=widget_gadgets($orderby=unknown))'));
+  assert.equal(badOrder.details.innerCode, '0x80060888');
+  assert.match(badOrder.message, /unknown/);
+});
+
+// @test-kind observation: Direct Web API collection reads on 2026-12-15 omitted @odata.etag from all twelve edge rows across two self relationships.
+test('an intersect collection has no row ETag and the related records keep theirs', async () => {
+  const t = await setup({
+    configure(state) {
+      configureWidgetPeers(state);
+      state.mappings.widget_peer.intersect = true;
+    },
+  });
+  const a = await create(t, 'widgets', { name: 'First' }),
+    b = await create(t, 'widgets', { name: 'Second' });
+  const prefix = '/api/data/' + VERSION + '/';
+  const created = await t.send('POST', prefix + 'widgets(' + a + ')/peers/$ref', {
+    body: { '@odata.id': ORIGIN + prefix + 'widgets(' + b + ')' },
+  });
+  assert.equal(created.status, 204);
+  const read = async (set) => {
+    const result = await t.send('GET', prefix + set, { dataverseHttpReader: true });
+    assert.equal(result.status, 200);
+    return result.body.value;
+  };
+  const rows = await read('widget_peers');
+  assert.equal(rows.length, 1);
+  assert.equal(Object.hasOwn(rows[0], '@odata.etag'), false);
+  const widgets = await read('widgets');
+  assert.equal(widgets.length, 2);
+  for (const widget of widgets) assert.match(widget['@odata.etag'], /^W\//);
+});
+
+// @test-kind security: Inferred self navigation must not expose hidden related rows, linked fields, or either end of a secured lookup.
+test('HTTP self lookup reads apply row and field security before exposing a link', async (t) => {
+  let state;
+  const runtime = await securedSetup({
+    configure: (value) => {
+      state = value;
+    },
+    metadata: createMetadataService({ organizationId: ORG, mappings: () => state.mappings }),
+  });
+  ownedFixture(t).add(() => runtime.handlers.close());
+  const parent = await securedRow(runtime, 'widgets', { name: 'Parent', secret: 'Hidden' });
+  const child = await securedRow(runtime, 'widgets', { name: 'Child', secret: 'Hidden' });
+  const other = await securedRow(runtime, 'widgets', { name: 'Other' }, runtime.admin);
+  const mapping = runtime.store.state.mappings.widget;
+  mapping.fields.parentid = { dataverseType: 'lookup', target: 'widget' };
+  mapping.fields.peerid = { dataverseType: 'lookup', targets: ['widget'] };
+  mapping.relationships.parent = { entity: 'widget', many: false, from: 'parentid', to: 'widgetid' };
+  const row = (id) => runtime.store.tableRows('widget').find((item) => lowerId(item.widgetid) === id.toLowerCase());
+  row(child).parentid = parent;
+  row(other).parentid = parent;
+  row(child).peerid = other;
+  const get = (id, path, user = runtime.basic) =>
+    runtime.send('GET', '/api/data/' + VERSION + '/widgets(' + id + ')' + path, { user, dataverseHttpReader: true });
+  const query = '?$select=name&$expand=widget_parent($select=name,secret;$expand=peerid($select=name))';
+  const expanded = (await get(parent, query)).body.widget_parent;
+  assert.deepEqual(
+    expanded.map((item) => [item.name, item.secret, item.peerid]),
+    [['Child', null, null]],
+  );
+  assert.equal((await get(parent, '/widget_parent/$count')).body, '1');
+  assert.equal((await get(parent, '/widget_parent/$ref')).body.value.length, 1);
+  assert.equal((await get(child, '/peerid')).status, 204);
+  assert.equal((await get(child, '/peerid/$ref')).status, 204);
+  assert.equal((await get(parent, query, runtime.admin)).body.widget_parent.length, 2);
+  for (const name of ['parentid', 'peerid']) mapping.fields[name].columnMetadata = { isSecured: true };
+  for (const path of [
+    '/widget_parent',
+    '/widget_parent/$ref',
+    '/widget_parent/$count',
+    '?$expand=widget_parent',
+    '/peerid/$ref',
+    '?$expand=peerid',
+  ]) {
+    const error = await failure(get(path.includes('peerid') ? child : parent, path));
+    assert.ok([400, 404].includes(error.status), path);
+  }
+  assert.equal((await get(parent, '/widget_parent/$count', runtime.admin)).body, '2');
+  mapping.relationships.peers = { entity: 'widget', many: true, from: 'widgetid', to: 'peerid', partner: 'peer' };
+  for (const path of ['/peer', '/peer/$ref', '?$expand=peer($select=name)']) {
+    const error = await failure(get(child, path));
+    assert.ok([400, 404].includes(error.status), path);
+  }
+  assert.equal((await get(child, '/peer?$select=name', runtime.admin)).body.name, 'Other');
+});
+
+// @test-kind security: A duplicate row must not bypass validation of authorized values or disclose the type of a secured field.
+test('bulk validation respects row-scoped access and field security before duplicate suppression', async (t) => {
+  const runtime = await securedSetup();
+  ownedFixture(t).add(() => runtime.handlers.close());
+  const user = runtime.basic;
+  const id = await create(runtime, 'widgets', { name: 'before' }, user);
+  const row = { '@odata.type': 'Microsoft.Dynamics.CRM.widget', widgetid: id, name: 'changed' };
+  for (const action of ['UpdateMultiple', 'UpsertMultiple']) {
+    const post = (data) =>
+      runtime.send('POST', `/api/data/${VERSION}/widgets/Microsoft.Dynamics.CRM.${action}`, {
+        user,
+        body: { Targets: [row, { ...row, ...data }] },
+        dataverseHttpReader: { method: 'POST', entitySet: 'widgets' },
+      });
+    const denied = await failure(post({ secret: 42 }));
+    assert.equal(denied.status, 403);
+    assert.equal(denied.details.innerCode, '0x8004f507');
+    const invalid = await failure(post({ name: 42 }));
+    assert.equal(invalid.status, 400);
+    assert.equal(invalid.details.innerCode, '0x80048d19');
+    assert.equal(runtime.store.tableRows('widget')[0].name, 'before');
+  }
+});
+
+// @test-kind security: Explicit navigation reads must not join on a hidden lookup, even for administrators.
+test('direct navigation, counts and references respect the visibility of the mapped join column', async (t) => {
+  let state;
+  const runtime = await securedSetup({
+    configure: (value) => {
+      state = value;
+    },
+    metadata: createMetadataService({ organizationId: ORG, mappings: () => state.mappings }),
+  });
+  ownedFixture(t).add(() => runtime.handlers.close());
+  const parent = await securedRow(runtime, 'widgets', { name: 'Parent' });
+  const child = await securedRow(runtime, 'widgets', { name: 'Child' });
+  const other = await securedRow(runtime, 'widgets', { name: 'Other' }, runtime.admin);
+  const mapping = runtime.store.state.mappings.widget;
+  const key = { dataverseType: 'lookup', targets: ['widget'] };
+  mapping.relationships.parent = { entity: 'widget', many: false, from: 'parentid', to: 'widgetid' };
+  mapping.relationships.children = { entity: 'widget', many: true, from: 'widgetid', to: 'parentid' };
+  for (const id of [child, other])
+    runtime.store.tableRows('widget').find((row) => lowerId(row.widgetid) === id.toLowerCase()).parentid = parent;
+  const base = '/api/data/' + VERSION + '/widgets(';
+  const up = base + child + ')/parent';
+  const down = base + parent + ')/children';
+  for (const user of [runtime.basic, runtime.admin]) {
+    const read = (path) => runtime.send('GET', path, { user, dataverseHttpReader: true });
+    for (const hidden of [
+      { validForRead: false },
+      { dataverseMetadata: { IsValidForRead: false } },
+      { columnMetadata: { validForRead: false } },
+    ]) {
+      mapping.fields.parentid = { ...key, ...hidden };
+      assert.equal((await read(up)).status, 204);
+      assert.equal((await read(up + '/$ref')).status, 204);
+      assert.deepEqual((await read(down)).body.value, []);
+      assert.deepEqual((await read(down + '/$ref')).body.value, []);
+      assert.equal((await read(down + '/$count')).body, '0');
+      assert.deepEqual((await read(base + parent + ')?$expand=children')).body.children, []);
+    }
+    mapping.fields.parentid = {
+      ...key,
+      columnMetadata: { validForRead: false },
+      dataverseMetadata: { IsValidForRead: true },
+    };
+    const visible = user === runtime.basic ? [child] : [child, other];
+    assert.equal((await read(up + '?$select=name')).body.name, 'Parent');
+    assert.equal((await read(up + '/$ref')).body['@odata.id'], ORIGIN + base + parent + ')');
+    assert.deepEqual(
+      (await read(down + '?$select=name')).body.value.map((row) => row.widgetid).sort(),
+      [...visible].sort(),
+    );
+    assert.deepEqual(
+      (await read(down + '/$ref')).body.value.map((row) => row['@odata.id']).sort(),
+      visible.map((id) => ORIGIN + base + id + ')').sort(),
+    );
+    assert.equal((await read(down + '/$count')).body, String(visible.length));
+  }
 });

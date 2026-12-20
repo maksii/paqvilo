@@ -190,21 +190,20 @@ test('functions are GET and actions are POST: another verb is the generic 404', 
   await assert.rejects(call('sample_Unbound', { method: 'GET' }), (e) => e.status === 404);
 });
 
-test('a lone collection response property is the collection type itself', async () => {
+// @test-kind observation: live cov5-operations 1797647698206 r5-custom-api-csdl-accept-xml.call.lone-collection: a lone EntityCollection left without a value answers 204 with no body
+test('a lone collection response property left without a value answers no body', async () => {
   const { call, grants } = harness();
   grants.set('prvSampleRun', 1);
   const res = await call('sample_Collection');
-  assert.deepEqual(res.body, {
-    '@odata.context': `${ORIGIN}/api/data/v9.2/$metadata#Collection(mscrm.sample_item)`,
-    value: [],
-  });
+  assert.equal(res.status, 204);
+  assert.equal(res.body, undefined);
 });
 
 test('executeprivilegename is checked: a missing privilege is a 403 0x80040220', async () => {
   const { call, grants } = harness();
   await assert.rejects(call('sample_Collection'), innerCode('0x80040220'));
   grants.set('prvSampleRun', 1);
-  assert.equal((await call('sample_Collection')).status, 200);
+  assert.equal((await call('sample_Collection')).status, 204);
 });
 
 // @test-kind parity: native live baseline case custom.no-output-function: a function with no response property is absent (404 0x80060888)
@@ -213,20 +212,22 @@ test('a function with no response property is absent: 404 0x80060888 (native cus
   await assert.rejects(call('sample_Empty'), innerCode('0x80060888'));
 });
 
+// @test-kind observation: live cov5-operations 1797647698206 r5-custom-api-csdl-accept-xml: Nullable on the binding and required parameters and on ReturnType, Unicode on strings, OptionalParameter on a function's optional parameter, the import of an unbound API
 test('CSDL: entity-bound function, unbound action, collection-bound function; private and empty functions left out', () => {
   const { op } = harness();
   assert.equal(
     op('sample_Bound').csdl,
     '<ComplexType Name="sample_BoundResponse"><Property Name="Score" Type="Edm.Int32" /><Property Name="Labels" Type="Collection(Edm.String)" /><Property Name="Enabled" Type="Edm.Boolean" /><Property Name="Stamp" Type="Edm.DateTimeOffset" /><Property Name="Id" Type="Edm.Guid" /></ComplexType>' +
-      '<Function Name="sample_Bound" IsBound="true"><Parameter Name="entity" Type="mscrm.account" /><Parameter Name="Flag" Type="Edm.Boolean" /><ReturnType Type="mscrm.sample_BoundResponse" /></Function>',
+      '<Function Name="sample_Bound" IsBound="true"><Parameter Name="entity" Type="mscrm.account" Nullable="false" /><Parameter Name="Flag" Type="Edm.Boolean" Nullable="false" /><ReturnType Type="mscrm.sample_BoundResponse" Nullable="false" /></Function>',
   );
   assert.equal(
     op('sample_Unbound').csdl,
-    '<Action Name="sample_Unbound"><Parameter Name="Message" Type="Edm.String" /><Parameter Name="Count" Type="Edm.Int32" /></Action>',
+    '<Action Name="sample_Unbound"><Parameter Name="Message" Type="Edm.String" Nullable="false" Unicode="false" /><Parameter Name="Count" Type="Edm.Int32" /></Action>' +
+      '<ActionImport Name="sample_Unbound" Action="Microsoft.Dynamics.CRM.sample_Unbound" />',
   );
   assert.equal(
     op('sample_Collection').csdl,
-    '<Function Name="sample_Collection" IsBound="true"><Parameter Name="entityset" Type="Collection(mscrm.sample_item)" /><ReturnType Type="Collection(mscrm.sample_item)" /></Function>',
+    '<Function Name="sample_Collection" IsBound="true"><Parameter Name="entityset" Type="Collection(mscrm.sample_item)" Nullable="false" /><ReturnType Type="Collection(mscrm.sample_item)" Nullable="false" /></Function>',
   );
   assert.equal(op('sample_Private').csdl, '');
   assert.equal(op('sample_Empty').csdl, '');

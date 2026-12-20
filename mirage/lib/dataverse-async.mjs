@@ -12,6 +12,7 @@
 // scheduler inherited, under a `job` span parented by the remembered span (staged-by link; the staging span gets a triggered
 // link), else a new root. Callbacks are http-out spans (tracedFetch). A bulk delete's per-row deletes run under one `bulk`
 // span and end in one `rows` event, never one span per row.
+import { METHODS } from 'node:http';
 import { DataError } from './data-error.mjs';
 import { fromBulkDeleteJson, toFetchXml } from './dataverse-soap-query.mjs';
 import { dataverseIdentity, ownerColumns } from './dataverse-security.mjs';
@@ -21,6 +22,7 @@ import { createScheduler, stampMs, systemIds } from './runtime-clock.mjs';
 import { committedJobs, detached, jobOrigin } from './committed-work.mjs';
 import { tracedFetch } from './trace-hosts.mjs';
 import { queryExpressionToFetch } from './plugin-sdk-query.mjs';
+import { responsePropertyTypes } from './dataverse-customapi.mjs';
 
 const BULK_DELETE_TYPE = 13; // asyncoperation.operationtype: Bulk Delete
 // asyncoperation.operationtype: Bulk Duplicate Detection. Used by dataverse-duplicates.mjs.
@@ -97,9 +99,58 @@ const BACKGROUND_RETRY_DELAYS = [1000, 2000, 4000];
 const MONITOR = /^\/api\/backgroundoperation\/([^/]+)$/;
 
 const invalid = (message, code = 'InvalidRequest', details) => new DataError(message, 400, code, details);
-const json = (status, body) => ({ status, headers: { 'content-type': 'application/json; charset=utf-8' }, body });
+// The status monitor is a service of its own outside the Web API: indented JSON with a lower-case message, no OData-Version and
+// no service-protection headers; its routing refusals are compact {"Message"} (live cov9-cross 1797673239750
+// cross.background-status-monitor-get, .unknown-id, .malformed-id, .options, .post, cross.background-status-monitor-delete).
+const MONITOR_HEADERS = {
+  'content-type': 'application/json; charset=utf-8',
+  'OData-Version': null,
+  'x-ms-dop-hint': null,
+};
+const MONITOR_ALLOW = 'GET,DELETE,OPTIONS,GET,HEAD,POST';
+const MONITOR_RETRY_AFTER = '120';
+const INVALID = 'The request is invalid.';
+const NO_OPERATION = 'Did not find background operation record.';
+const GUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const monitorValue = (value, decimal) =>
+  decimal && Number.isInteger(value) ? `${value}.0` : JSON.stringify(value, null, 2).replaceAll('\n', '\r\n  ');
+// Newtonsoft's indented writer on Windows: CRLF, two spaces, ": " and a Decimal written with its fraction (0.0).
+function monitorText(members, decimals = new Set()) {
+  const lines = Object.entries(members).map(
+    ([name, value]) => `  ${JSON.stringify(name)}: ${monitorValue(value, decimals.has(name))}`,
+  );
+  return `{\r\n${lines.join(',\r\n')}\r\n}`;
+}
+const monitorAnswer = (status, body, headers = {}) => ({
+  status,
+  unmetered: true,
+  headers: { ...MONITOR_HEADERS, ...headers },
+  body,
+});
+// The monitor's refusals are its own answers, returned, never an exception's text: each is built from fixed recorded text.
+const monitorMessage = (status, message) => monitorAnswer(status, monitorText({ message }));
+// The verb named in a 405 is Node's own spelling of it: the HTTP parser accepts only the methods it lists.
+const methodNotAllowed = (verb) => {
+  const known = METHODS.find((method) => method === verb) ?? 'UNKNOWN';
+  const message = `The requested resource does not support http method '${known}'.`;
+  return monitorAnswer(405, JSON.stringify({ Message: message }), { Allow: MONITOR_ALLOW });
+};
 // Parameters are stored as a JSON array of { Key, Value } (backgroundoperation inputparameters and outputparameters).
-const keyValues = (obj) => JSON.stringify(Object.entries(obj).map(([Key, Value]) => ({ Key, Value })));
+// A Decimal output keeps its decimal point (live cov10-cross 1797697671590 cross.background-cancel-before-start.row-later:
+// {"Key":"AmountReply","Value":0.0}).
+const keyValue = ([Key, Value], decimals) =>
+  decimals.has(Key) && Number.isInteger(Value)
+    ? `{"Key":${JSON.stringify(Key)},"Value":${Value}.0}`
+    : JSON.stringify({ Key, Value });
+const keyValues = (obj, decimals = new Set()) =>
+  `[${Object.entries(obj)
+    .map((entry) => keyValue(entry, decimals))
+    .join(',')}]`;
+// The names of a custom API's Decimal response properties.
+const decimalOutputs = (store, name) =>
+  new Set(
+    [...responsePropertyTypes(store, name)].filter(([, type]) => type === 'Decimal').map(([property]) => property),
+  );
 // The errorcode columns hold the Dataverse error number as a signed int; 0 when the error carries no Dataverse code.
 const errorNumber = (error) => {
   const code = dataverseError(error, {}).body?.error?.code;
@@ -590,12 +641,16 @@ function finishBulkDeleteSpan(span, done) {
 }
 
 // The operation's result as row values: its output, or its error. The @odata.context annotation is not an output.
-async function invokeOutcome(op, call) {
+async function invokeOutcome(op, call, decimals) {
   try {
     const result = await op.handle(call);
     const output = { ...result?.body };
     delete output['@odata.context'];
-    return { backgroundoperationstatuscode: STATUS.Succeeded, outputparameters: keyValues(output) };
+    // An output the operation left unset is null on the monitor, not the Web API's default (live cov9-cross
+    // cross.background-status-monitor-get: StringsReply null).
+    for (const [name, value] of Object.entries(result?.sdkOutputs?.values ?? {}))
+      if (value === null && name in output) output[name] = null;
+    return { backgroundoperationstatuscode: STATUS.Succeeded, outputparameters: keyValues(output, decimals) };
   } catch (error) {
     return {
       backgroundoperationstatuscode: STATUS.Failed,
@@ -878,7 +933,8 @@ export async function install(
         statecode: STATE.Completed,
         statuscode,
         completedon: stamp(),
-        message: error.message,
+        // An error may carry the job's own message apart from its friendly one (the index job of a key does).
+        message: error.jobMessage ?? error.message,
         friendlymessage: error.message,
         errorcode: errorNumber(error),
       });
@@ -1246,8 +1302,8 @@ export async function install(
     },
   });
 
-  // Cascades run synchronously here, so no cascade job row exists and the answer is the empty id.
-  // The response property name and the empty-id answer are a guess.
+  // Cascades run synchronously here, so no cascade job row exists: the answer is an empty job name and id (recorded
+  // native operations-functions RetrieveCascade*AsyncJobId).
   const NO_CASCADE_JOB = '00000000-0000-0000-0000-000000000000';
   const requiredGuid = (value, name) => {
     if (value == null || value === '') throw invalid(`${name} is required.`); // Native message text not known.
@@ -1257,21 +1313,21 @@ export async function install(
     name: 'RetrieveCascadeAssignAsyncJobId',
     kind: 'function',
     binding: 'unbound',
-    csdl: `<ComplexType Name="RetrieveCascadeAssignAsyncJobIdResponse"><Property Name="AsyncJobId" Type="Edm.Guid" /></ComplexType>
+    csdl: `<ComplexType Name="RetrieveCascadeAssignAsyncJobIdResponse"><Property Name="AsyncJobName" Type="Edm.String" Unicode="false" /><Property Name="AsyncJobId" Type="Edm.Guid" /></ComplexType>
 <Function Name="RetrieveCascadeAssignAsyncJobId">
   <Parameter Name="ParentEntityId" Type="Edm.Guid" Nullable="false" />
   <ReturnType Type="mscrm.RetrieveCascadeAssignAsyncJobIdResponse" Nullable="false" />
 </Function>`,
     async handle(ctx) {
       requiredGuid(ctx.params?.ParentEntityId, 'ParentEntityId');
-      return { status: 200, body: { AsyncJobId: NO_CASCADE_JOB } };
+      return { status: 200, body: { AsyncJobName: '', AsyncJobId: NO_CASCADE_JOB } };
     },
   });
   api.registry.register({
     name: 'RetrieveCascadeDeleteAsyncJobId',
     kind: 'function',
     binding: 'unbound',
-    csdl: `<ComplexType Name="RetrieveCascadeDeleteAsyncJobIdResponse"><Property Name="AsyncJobId" Type="Edm.Guid" /></ComplexType>
+    csdl: `<ComplexType Name="RetrieveCascadeDeleteAsyncJobIdResponse"><Property Name="AsyncJobName" Type="Edm.String" Unicode="false" /><Property Name="AsyncJobId" Type="Edm.Guid" /></ComplexType>
 <Function Name="RetrieveCascadeDeleteAsyncJobId">
   <Parameter Name="ParentEntityIds" Type="Collection(Edm.Guid)" Nullable="false" />
   <ReturnType Type="mscrm.RetrieveCascadeDeleteAsyncJobIdResponse" Nullable="false" />
@@ -1279,7 +1335,7 @@ export async function install(
     async handle(ctx) {
       const ids = ctx.params?.ParentEntityIds;
       if (!Array.isArray(ids)) throw invalid('ParentEntityIds must be a collection of ids.'); // Native message text not known.
-      return { status: 200, body: { AsyncJobId: NO_CASCADE_JOB } };
+      return { status: 200, body: { AsyncJobName: '', AsyncJobId: NO_CASCADE_JOB } };
     },
   });
   // A business event the platform raises when a background operation completes; the docs say not to call it directly.
@@ -1322,29 +1378,33 @@ export async function install(
     attempt < BACKGROUND_RETRY_DELAYS.length &&
     rowOf(store, 'backgroundoperation', id)?.backgroundoperationstatuscode !== CANCELING;
 
-  // The row waits for its retry, with the retry count raised; the retry is queued on the backoff for this attempt.
+  // The row waits for its retry Locked and In Progress (2/20), with its start time and the retry count raised; the retry is
+  // queued on the backoff for this attempt (live cov10-cross 1797697671590 cross.background-operation-failure-monitor.row
+  // and .row-later: 2/20, retrycount 1, for each failure mode, 65 s and 5 min after the start).
   async function queueRetry(id, op, call, callback, location, attempt) {
-    await setRow('backgroundoperation', id, {
-      backgroundoperationstatecode: STATE.Ready,
-      backgroundoperationstatuscode: STATUS.WaitingForResources,
-      retrycount: attempt + 1,
-    });
-    queueBackground(id, op, call, callback, location, BACKGROUND_RETRY_DELAYS[attempt]);
+    await setRow('backgroundoperation', id, { retrycount: attempt + 1 });
+    queueBackground(id, op, call, callback, location, { delayMs: BACKGROUND_RETRY_DELAYS[attempt], retry: true });
   }
+  // A queued run starts on a Ready row, or on a row that waits In Progress for its retry.
+  const runnable = (row, retry) =>
+    row.backgroundoperationstatecode === STATE.Ready ||
+    (retry &&
+      row.backgroundoperationstatecode === STATE.Locked &&
+      row.backgroundoperationstatuscode === STATUS.InProgress);
 
-  async function runBackground(id, op, call, callback, location, span = null) {
+  async function runBackground(id, op, call, callback, location, { span = null, retry = false } = {}) {
     const current = rowOf(store, 'backgroundoperation', id);
     if (!current) return;
     let patch = { backgroundoperationstatuscode: STATUS.Canceled };
     if (current.backgroundoperationstatuscode !== CANCELING) {
-      if (current.backgroundoperationstatecode !== STATE.Ready) return;
+      if (!runnable(current, retry)) return;
       await setRow('backgroundoperation', id, {
         backgroundoperationstatecode: STATE.Locked,
         backgroundoperationstatuscode: STATUS.InProgress,
         starttime: stamp(),
       });
       // A cancel that arrives while the operation runs does not stop it: Dataverse keeps the started result.
-      patch = await invokeOutcome(op, call);
+      patch = await invokeOutcome(op, call, decimalOutputs(store, op.name));
       const attempt = current.retrycount ?? 0;
       if (retryable(id, patch, attempt)) {
         await queueRetry(id, op, call, callback, location, attempt);
@@ -1391,14 +1451,11 @@ export async function install(
   }
 
   // Queues a background operation's run on a later tick, or after delayMs for a retry. A row a reset removed, or one no
-  // longer Ready (and not being canceled), runs nothing and opens no job span.
-  function queueBackground(id, op, call, callback, location, delayMs = 0) {
+  // longer runnable (and not being canceled), runs nothing and opens no job span.
+  function queueBackground(id, op, call, callback, location, { delayMs = 0, retry = false } = {}) {
     defer(() => {
       const queued = rowOf(store, 'backgroundoperation', id);
-      if (
-        !queued ||
-        (queued.backgroundoperationstatuscode !== CANCELING && queued.backgroundoperationstatecode !== STATE.Ready)
-      )
+      if (!queued || (queued.backgroundoperationstatuscode !== CANCELING && !runnable(queued, retry)))
         return Promise.resolve();
       return runJob(
         store,
@@ -1409,7 +1466,7 @@ export async function install(
           actor: userActor(call.user),
           attributes: { backgroundOperationId: id, message: op.name, callback: callback !== null },
         },
-        (span) => runBackground(id, op, call, callback, location, span),
+        (span) => runBackground(id, op, call, callback, location, { span, retry }),
       );
     }, delayMs);
   }
@@ -1429,6 +1486,8 @@ export async function install(
       const mapping = store.resolveMapping('backgroundoperation');
       api.principals.authorize({ user: call.user, entity: 'backgroundoperation', operation: 'read', mapping });
       api.principals.authorize({ user: call.user, entity: 'backgroundoperation', operation: 'write', mapping });
+      // The request is validated before it is queued: a refusal answers now and creates no row.
+      op.prepare?.(call);
       const id = uuid();
       const owner = ownerColumns(store, { id: call.caller.systemuserid, logical_name: 'systemuser' });
       const location = monitorOf(call.origin, id);
@@ -1453,7 +1512,18 @@ export async function install(
         'Preference-Applied': callback === null ? 'respond-async' : 'callback',
       };
       return callback === null
-        ? { status: 202, headers }
+        ? {
+            status: 202,
+            // The operation answers for the service, without the Web API's own headers (live gaps headers.prefer-respond-async).
+            headers: {
+              ...headers,
+              'Content-Type': 'text/html; charset=utf-8',
+              'Cache-Control': 'private',
+              Expires: null,
+              'OData-Version': null,
+              'X-Content-Type-Options': null,
+            },
+          }
         : { status: 202, headers, body: { backgroundOperationId: id, location } };
     },
   };
@@ -1461,23 +1531,36 @@ export async function install(
   // The status monitor sits outside /api/data, so the router passes the caller it resolved from the bearer token (c.caller).
   async function statusMonitor(c) {
     if (!c.caller) throw new DataError('Authentication is required.', 401, 'Unauthorized');
+    // The verb as sent: HEAD reaches the extension routes as GET (live cov9-cross cross.background-status-monitor-get.head).
+    const verb = c.req?.method ?? c.method;
+    if (verb !== 'GET' && verb !== 'DELETE') return methodNotAllowed(verb);
     const id = MONITOR.exec(c.url.pathname)[1];
+    if (!GUID.test(id)) return monitorAnswer(400, JSON.stringify({ Message: INVALID }));
     const mapping = store.resolveMapping('backgroundoperation');
     const operation = c.method === 'DELETE' ? 'write' : 'read';
     api.principals.authorize({ user: c.caller, entity: 'backgroundoperation', operation, mapping });
     const row = rowOf(store, 'backgroundoperation', id);
-    if (!row) throw new DataError(`Could not find item '${id}'.`, 404, 'NotFound');
+    if (!row) return monitorMessage(404, NO_OPERATION);
     // The operation's own row decides, as a record read or write of the row does (owner or sufficient access level).
     api.principals.authorize({ user: c.caller, entity: 'backgroundoperation', operation, mapping, row });
     if (c.method === 'DELETE') {
-      if (row.backgroundoperationstatecode === STATE.Completed) throw invalid(TERMINAL_CANCEL);
+      if (row.backgroundoperationstatecode === STATE.Completed) return monitorMessage(409, TERMINAL_CANCEL);
       await setRow('backgroundoperation', id, CANCEL_PATCH);
-      return json(200, {
-        backgroundOperationStateCode: CANCEL_PATCH.backgroundoperationstatecode,
-        backgroundOperationStatusCode: CANCEL_PATCH.backgroundoperationstatuscode,
-      });
+      return monitorAnswer(
+        200,
+        monitorText({
+          backgroundOperationStateCode: CANCEL_PATCH.backgroundoperationstatecode,
+          backgroundOperationStatusCode: CANCEL_PATCH.backgroundoperationstatuscode,
+        }),
+      );
     }
+    // The output parameters come first, then the state and status (live cov9-cross cross.background-status-monitor-get).
+    const outputs =
+      row.backgroundoperationstatuscode === STATUS.Succeeded && row.outputparameters
+        ? Object.fromEntries(JSON.parse(row.outputparameters).map((param) => [param.Key, param.Value]))
+        : {};
     const body = {
+      ...outputs,
       backgroundOperationStateCode: row.backgroundoperationstatecode,
       backgroundOperationStatusCode: row.backgroundoperationstatuscode,
     };
@@ -1486,18 +1569,14 @@ export async function install(
         backgroundOperationErrorCode: row.errorcode,
         backgroundOperationErrorMessage: row.errormessage,
       });
-    if (row.backgroundoperationstatuscode === STATUS.Succeeded && row.outputparameters) {
-      Object.assign(
-        body,
-        Object.fromEntries(JSON.parse(row.outputparameters).map((param) => [param.Key, param.Value])),
-      );
-    }
-    return json(200, body);
+    const decimals = decimalOutputs(store, row.name);
+    // An operation still queued or running tells the poller when to ask again (live cov9-cross 1797673239750
+    // cross.background-status-monitor-get.early at 0/0 and cross.background-status-monitor-delete.fresh.after at 2/20).
+    const pending = row.backgroundoperationstatecode === STATE.Completed ? {} : { 'Retry-After': MONITOR_RETRY_AFTER };
+    return monitorAnswer(200, monitorText(body, decimals), pending);
   }
-  api.addRoute(
-    (pathname, method) => MONITOR.test(pathname) && (method === 'GET' || method === 'DELETE'),
-    statusMonitor,
-  );
+  // Every method reaches the monitor, which answers the ones it does not serve itself.
+  api.addRoute((pathname) => MONITOR.test(pathname), statusMonitor);
 
   function checkAsyncSystemWrite(existing, operation, data) {
     if (operation === 'create') throw invalid('System jobs are created by their actions, not through the Web API.'); // Native message and status not known.

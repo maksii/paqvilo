@@ -7,59 +7,38 @@ import { organizationRecord } from './organization-context.mjs';
 // 0x80040203 and their texts are guesses.
 import { createHash, randomUUID } from 'node:crypto';
 import { DataError } from './data-error.mjs';
-import { idOf, registerInternalMessage, registerAddon, STAMPED_COLUMNS } from './dataverse-addon-common.mjs';
+import { idOf, registerAddon, STAMPED_COLUMNS } from './dataverse-addon-common.mjs';
 import { contextUrl, parseDataverseRoute, parsePrefer } from './dataverse-odata.mjs';
 import { privilegeName, uuidV5 } from './dataverse-security.mjs';
 import { valueRowOf } from './dataverse-org-messages.mjs';
 import { messageCollection } from './dataverse-message-context.mjs';
 import { toFetchXml } from './dataverse-soap-query.mjs';
 import { parseXmlDocument, planFetch } from './fetchxml-engine.mjs';
+import { assertNativeFetchXml, nativeFetchSchema, nativeNodeXml } from './fetchxml-native.mjs';
+import { globalMetadataVersion } from './metadata-version.mjs';
+import { metadataCacheMiss, unsupportedTable } from './dataverse-operation-signatures.mjs';
+import { conditionGuid, dateTimeBehavior, fieldKind, isDateOnlyField, parseDateValue } from './dataverse-values.mjs';
+import {
+  assertConditionValue,
+  conditionClrType,
+  platformOperatorName,
+  QUERY_FAULTS,
+} from './dataverse-condition-checks.mjs';
+import { readConditionDate } from './condition-dates.mjs';
+import { CRM_FUNCTIONS } from './dataverse-conditions.mjs';
+import { dataverseAttributeErrorContext } from './dataverse-attribute-context.mjs';
+import { lexicalNumeric } from './exact-numeric.mjs';
+import { queryExpressionFetchXml, queryHints } from './dataverse-query-expression.mjs';
 
 const invalid = (message, innerCode = '0x80040203') => new DataError(message, 400, 'InvalidRequest', { innerCode });
 const contextFor = (ctx, suffix) => contextUrl(ctx.origin, ctx.version, suffix);
 
-// FetchXML operator to the SDK ConditionOperator name (the inverse of dataverse-soap-query.mjs for the common operators).
-const OPERATORS = {
-  eq: 'Equal',
-  ne: 'NotEqual',
-  gt: 'GreaterThan',
-  lt: 'LessThan',
-  ge: 'GreaterEqual',
-  le: 'LessEqual',
-  like: 'Like',
-  'not-like': 'NotLike',
-  in: 'In',
-  'not-in': 'NotIn',
-  between: 'Between',
-  'not-between': 'NotBetween',
-  null: 'Null',
-  'not-null': 'NotNull',
-  'begins-with': 'BeginsWith',
-  'not-begin-with': 'DoesNotBeginWith',
-  'ends-with': 'EndsWith',
-  'not-end-with': 'DoesNotEndWith',
-  today: 'Today',
-  yesterday: 'Yesterday',
-  tomorrow: 'Tomorrow',
-  on: 'On',
-  'on-or-before': 'OnOrBefore',
-  'on-or-after': 'OnOrAfter',
-  'eq-userid': 'EqualUserId',
-  'ne-userid': 'NotEqualUserId',
-  'eq-businessid': 'EqualBusinessId',
-  'ne-businessid': 'NotEqualBusinessId',
-  'contain-values': 'ContainValues',
-  'not-contain-values': 'DoesNotContainValues',
-  under: 'Under',
-  'not-under': 'NotUnder',
-  'eq-or-under': 'UnderOrEqual',
-  above: 'Above',
-  'eq-or-above': 'AboveOrEqual',
-};
 // FetchXML link-type to JoinOperator, as dataverse-soap-query.mjs writes them.
 const JOINS = {
   inner: 'Inner',
   outer: 'LeftOuter',
+  natural: 'Natural',
+  matchfirstrowusingcrossapply: 'MatchFirstRowUsingCrossApply',
   in: 'In',
   exists: 'Exists',
   any: 'Any',
@@ -67,7 +46,7 @@ const JOINS = {
   all: 'All',
   'not all': 'NotAll',
 };
-const FETCH_ENTITY_CHILDREN = new Set(['attribute', 'all-attributes', 'order', 'filter', 'link-entity']);
+const FETCH_ENTITY_CHILDREN = new Set(['attribute', 'all-attributes', 'no-attrs', 'order', 'filter', 'link-entity']);
 
 // ---- QueryExpression JSON
 
@@ -80,7 +59,10 @@ const filterOf = (filter = {}) => ({
     entityName: c.EntityName,
     attributeName: c.AttributeName,
     operator: c.Operator,
-    values: c.Values ?? [],
+    // A typed value ({ Type, Value }, as FetchXmlToQueryExpression writes it) converts as its Value.
+    values: (c.Values ?? []).map((value) =>
+      value && typeof value === 'object' && 'Type' in value && 'Value' in value ? value.Value : value,
+    ),
     compareColumns: c.CompareColumns === true,
   })),
   filters: (filter.Filters ?? []).map(filterOf),
@@ -128,79 +110,207 @@ export function modelOf(json) {
 
 // ---- FetchXML parse tree (fetchxml-engine.mjs parseXmlDocument: { name, attrs, children, text }) to QueryExpression JSON
 
+// The SDK ConditionOperator of a FetchXML operator; the conversion refuses a name it does not know.
 const sdkOperator = (op) => {
-  const name = OPERATORS[op];
-  if (!name) throw invalid(`FetchXML operator '${op}' has no QueryExpression equivalent in this simulator.`);
+  const name = platformOperatorName(op);
+  if (name === op) throw invalid(`Unknown Condition Operator: ${op}`, '0x80041120');
   return name;
 };
+// Operators whose values are counts (the X and fiscal operators) and operators that take none.
+const isCountOperator = (operator) => /X[A-Z]/.test(operator) || /Fiscal(?:Year|Period)(?:AndYear)?$/.test(operator);
+const NO_VALUE = new Set(
+  Object.entries(CRM_FUNCTIONS)
+    .filter(([, { values }]) => values === 'none')
+    .map(([name]) => name)
+    .concat(['Null', 'NotNull']),
+);
 
-function conditionJson(node) {
-  if (node.attrs.valueof !== undefined)
-    throw invalid("FetchXML condition 'valueof' has no QueryExpression equivalent in this simulator.");
+const pad = (n) => String(n).padStart(2, '0');
+const wallText = (ms) => {
+  const d = new Date(ms);
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}T${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
+};
+// A condition value as the platform types it from the column (the CLR type name): it converts the text and refuses one the
+// column type cannot hold. A date is written as its DateTime text, with the UTC offset for a user-local column.
+function typedValue(text, column) {
+  const definition = column?.();
+  if (!definition) return { Type: 'System.String', Value: String(text) };
+  if (text === '') return emptyTypedValue(definition);
+  assertConditionValue({ value: text, definition, attribute: column.attribute, table: column.table });
+  const value = String(text).trim();
+  switch (fieldKind(definition)) {
+    case 'integer':
+    case 'choice':
+      return { Type: 'System.Int32', Value: Number(value) };
+    case 'boolean':
+      return { Type: 'System.Boolean', Value: ['1', 'true'].includes(value.toLowerCase()) };
+    case 'guid':
+    case 'lookup':
+      return { Type: 'System.Guid', Value: conditionGuid(value) };
+    case 'double': {
+      // The platform writes a Double with its fraction digit (1000.0).
+      const number = Number(value);
+      return {
+        Type: 'System.Double',
+        Value: Number.isInteger(number) ? lexicalNumeric(number, number.toFixed(1)) : number,
+      };
+    }
+    case 'decimal':
+    case 'money':
+      return { Type: 'System.Decimal', Value: Number(value) };
+    case 'datetime': {
+      // A form the strict reader does not take is written as .NET reads it (live cov7-fetchxml
+      // date-value-forms.to-query-expression.*: 05.01.2026 is 2026-05-01T00:00:00+00:00).
+      const lenient = readConditionDate(value);
+      const parsed = parseDateValue(value) ?? (lenient && { ms: lenient.wall - (lenient.offset ?? 0) * 60000 });
+      if (!parsed) return { Type: 'System.String', Value: value };
+      const local =
+        !['dateonly', 'timezoneindependent'].includes(dateTimeBehavior(definition)) && !isDateOnlyField(definition);
+      return { Type: 'System.String', Value: wallText(parsed.ms) + (local ? '+00:00' : '') };
+    }
+    default:
+      return { Type: 'System.String', Value: String(text) };
+  }
+}
+
+// An empty value converts to Guid.Empty for a GUID and to a null parameter for another converted type, which the response
+// cannot write: it fails while written (live cov9-fetchxml empty-value-typed-columns.to-query-expression.key, .integer).
+function emptyTypedValue(definition) {
+  const kind = fieldKind(definition);
+  if (kind === 'guid' || kind === 'lookup') return { Type: 'System.Guid', Value: ZERO_GUID };
+  if (!conditionClrType(definition) && kind !== 'datetime') return { Type: 'System.String', Value: '' };
+  throw new DataError(
+    "An ODataPrimitiveValue was instantiated with a value of type 'System.DBNull'. ODataPrimitiveValue can only wrap values which can be represented as primitive EDM types.",
+    400,
+    'InvalidRequest',
+    { innerCode: '0x80060888', stage: 'writer' },
+  );
+}
+
+function conditionJson(node, kindOf) {
+  // A column comparison names the other column as a string value (live open11 fx.filter.valueof, fx.filter.valueofLink).
+  const compare = node.attrs.valueof !== undefined;
+  const operator = sdkOperator(node.attrs.operator);
   let values = [];
-  if (node.children.some((c) => c.name === 'value'))
+  if (compare) values = [node.attrs.valueof];
+  else if (node.children.some((c) => c.name === 'value'))
     values = node.children.filter((c) => c.name === 'value').map((c) => c.text ?? '');
-  else if (node.attrs.value !== undefined) values = [node.attrs.value];
+  // A list operator reads only its <value> elements (live q17 s.function.FetchXmlToQueryExpression.42).
+  else if (node.attrs.value !== undefined && CRM_FUNCTIONS[operator]?.values !== 'list') values = [node.attrs.value];
+  if (NO_VALUE.has(operator)) values = [];
+  const column = Object.assign(() => kindOf(node.attrs.entityname ?? null, node.attrs.attribute), {
+    attribute: node.attrs.attribute,
+    table: kindOf.table?.(node.attrs.entityname ?? null),
+  });
   return {
-    '@odata.type': 'Microsoft.Dynamics.CRM.ConditionExpression',
-    AttributeName: node.attrs.attribute ?? null,
     EntityName: node.attrs.entityname ?? null,
-    Operator: sdkOperator(node.attrs.operator),
-    Values: values,
-    CompareColumns: false,
+    CompareColumns: compare,
+    AttributeName: node.attrs.attribute ?? null,
+    Operator: operator,
+    Values: values.map((value) => {
+      if (compare) return { Type: 'System.String', Value: value };
+      return isCountOperator(operator) ? { Type: 'System.Int32', Value: Number(value) } : typedValue(value, column);
+    }),
   };
 }
 
-function filterJson(node) {
+const emptyFilter = (operator, conditions, filters, hint = null, link = null) => ({
+  FilterOperator: operator,
+  FilterHint: hint,
+  IsQuickFindFilter: false,
+  AnyAllFilterLinkEntity: link,
+  Conditions: conditions,
+  Filters: filters,
+});
+
+// The link types a filter may hold: the filter carries the link, and the entity's criteria wrap that filter (live open11
+// fx.join.*.filter).
+const FILTER_LINKS = new Set(['any', 'not any', 'all', 'not all']);
+function filterLinkJson(child, owner, kindOf) {
+  if (!FILTER_LINKS.has(child.attrs['link-type'] ?? 'inner'))
+    throw invalid(
+      `Invalid Child Node. Link node can only be any or all type. NodeName = link-entity NodeXml = ${nativeNodeXml(child)}`,
+      '0x8004111c',
+    );
+  return linkJson(child, owner, kindOf);
+}
+function filterJson(node, kindOf, owner) {
   const type = (node.attrs.type ?? 'and').toLowerCase();
   if (type !== 'and' && type !== 'or') throw invalid(`Unknown filter type '${node.attrs.type}'.`);
   const conditions = [],
     filters = [];
+  let link = null;
   for (const child of node.children) {
-    if (child.name === 'condition') conditions.push(conditionJson(child));
-    else if (child.name === 'filter') filters.push(filterJson(child));
-    else throw invalid(`FetchXML element '${child.name}' is not allowed in a filter.`);
+    if (child.name === 'condition') conditions.push(conditionJson(child, kindOf));
+    else if (child.name === 'filter') filters.push(filterJson(child, kindOf, owner));
+    else if (child.name === 'link-entity') {
+      const json = filterLinkJson(child, owner, kindOf);
+      if (link) filters.push(emptyFilter('And', [], [], null, json));
+      else link = json;
+    } else throw invalid(`FetchXML element '${child.name}' is not allowed in a filter.`);
   }
-  return {
-    '@odata.type': 'Microsoft.Dynamics.CRM.FilterExpression',
-    FilterOperator: type === 'or' ? 'Or' : 'And',
-    Conditions: conditions,
-    Filters: filters,
-  };
+  // isquickfindfields is not carried over (live open11 fx.filter.quick, fx.filter.quickOne).
+  return emptyFilter(type === 'or' ? 'Or' : 'And', conditions, filters, node.attrs.hint ?? null, link);
 }
 
-// A root entity with no attribute returns every column in FetchXML; a link-entity with none returns nothing from the link.
+// Plain attributes are columns; one with an alias, aggregate or grouping is an attribute expression, aggregates before
+// groupings (live open11 fx.alias, fx.aggregate, fx.aggregates, fx.groupings, fx.distinctCount). A root entity with no
+// attribute returns every column, unless it says <no-attrs/> (live open11 fx.noAttrs); a link-entity with none returns none.
+const AGGREGATE_TYPES = { count: 'Count', countcolumn: 'CountColumn', sum: 'Sum', avg: 'Avg', min: 'Min', max: 'Max' };
+const DATE_GROUPINGS = {
+  day: 'Day',
+  week: 'Week',
+  month: 'Month',
+  quarter: 'Quarter',
+  year: 'Year',
+  'fiscal-period': 'FiscalPeriod',
+  'fiscal-year': 'FiscalYear',
+};
+const expressed = (c) => c.attrs.alias != null || c.attrs.aggregate != null || c.attrs.groupby === 'true';
 function columnSetJson(children, { noAttributesMeansAll }) {
+  const attributes = children.filter((c) => c.name === 'attribute');
   const all =
     children.some((c) => c.name === 'all-attributes') ||
-    (noAttributesMeansAll && !children.some((c) => c.name === 'attribute'));
+    (noAttributesMeansAll && !attributes.length && !children.some((c) => c.name === 'no-attrs'));
+  const expressions = attributes.filter(expressed);
+  const grouped = (c) => c.attrs.groupby === 'true';
   return {
-    '@odata.type': 'Microsoft.Dynamics.CRM.ColumnSet',
     AllColumns: all,
-    Columns: all ? [] : children.filter((c) => c.name === 'attribute').map((c) => c.attrs.name),
+    Columns: all ? [] : attributes.filter((c) => !expressed(c)).map((c) => c.attrs.name),
+    AttributeExpressions: [...expressions.filter((c) => !grouped(c)), ...expressions.filter(grouped)].map((c) => ({
+      AttributeName: c.attrs.name,
+      AggregateType: AGGREGATE_TYPES[c.attrs.aggregate] ?? 'None',
+      Alias: c.attrs.alias ?? null,
+      HasGroupBy: grouped(c),
+      DateTimeGrouping: DATE_GROUPINGS[c.attrs.dategrouping] ?? 'None',
+    })),
   };
 }
 
-// Criteria is the one top-level filter when the entity has exactly one, otherwise the entity's filters wrapped in And.
-function criteriaJson(children) {
-  const filters = children.filter((c) => c.name === 'filter').map(filterJson);
-  if (filters.length === 1) return filters[0];
-  return {
-    '@odata.type': 'Microsoft.Dynamics.CRM.FilterExpression',
-    FilterOperator: 'And',
-    Conditions: [],
-    Filters: filters,
-  };
+// Criteria is the entity's one plain and-filter; any other filters are wrapped in an And. A link-entity takes its one
+// filter as it is (live open11 fx.filter.or, fx.filter.hint, fx.link.filter, fx.join.any.filter).
+function criteriaJson(node, kindOf, owner, { link = false } = {}) {
+  const nodes = node.children.filter((c) => c.name === 'filter');
+  const plain = (c) =>
+    (c.attrs.type ?? 'and').toLowerCase() === 'and' && !c.children.some((child) => child.name === 'link-entity');
+  const filters = nodes.map((c) => filterJson(c, kindOf, owner));
+  if (filters.length === 1 && (link || plain(nodes[0]))) return filters[0];
+  return emptyFilter('And', [], filters);
 }
 
-function ordersJson(children, entityName) {
+// An order by alias names the aliased attribute (live open11 fx.aggregate). A root order keeps its entityname, a link's
+// order has none (live open11 fx.orderEntity, fx.link.order).
+function ordersJson(children, { link = false } = {}) {
+  const attributes = children.filter((c) => c.name === 'attribute');
   return children
     .filter((c) => c.name === 'order')
     .map((c) => ({
-      '@odata.type': 'Microsoft.Dynamics.CRM.OrderExpression',
-      AttributeName: c.attrs.attribute,
-      EntityName: entityName,
-      OrderType: c.attrs.descending === 'true' ? 'Descending' : 'Ascending', // the enum's JSON form is a guess
+      AttributeName:
+        c.attrs.attribute ??
+        (c.attrs.alias != null ? (attributes.find((a) => a.attrs.alias === c.attrs.alias)?.attrs.name ?? null) : null),
+      OrderType: c.attrs.descending === 'true' ? 'Descending' : 'Ascending',
+      Alias: c.attrs.alias ?? null,
+      EntityName: link ? null : (c.attrs.entityname ?? null),
     }));
 }
 
@@ -210,66 +320,187 @@ function checkChildren(node, allowed) {
       throw invalid(`FetchXML element '${child.name}' has no QueryExpression equivalent in this simulator.`);
 }
 
-function linkJson(node, parentName) {
+// A link without from or to joins on the primary key of that side; without both it asks for a many-to-many relationship
+// (live open11 fx.link.noFrom, fx.link.noTo, fx.link.neither).
+function linkJson(node, parentName, kindOf) {
   checkChildren(node, FETCH_ENTITY_CHILDREN);
   const join = JOINS[node.attrs['link-type'] ?? 'inner'];
   if (!join) throw invalid(`Unknown link-type '${node.attrs['link-type']}'.`);
   const name = node.attrs.name;
-  const alias = node.attrs.alias ?? null;
+  let { from, to } = node.attrs;
+  if (from == null && to == null)
+    throw invalid(
+      `No system many-to-many relationship exists between ${parentName} and ${name}.  If attempting to link through a custom many-to-many relationship ensure that you provide the from and to attributes.`,
+      '0x80041102',
+    );
+  from ??= kindOf.primaryKey?.(name) ?? null;
+  to ??= kindOf.primaryKey?.(parentName) ?? null;
+  const linkKind = Object.assign((entity, attribute) => kindOf(entity ?? name, attribute), {
+    table: (entity) => entity ?? name,
+    primaryKey: kindOf.primaryKey,
+  });
   return {
-    '@odata.type': 'Microsoft.Dynamics.CRM.LinkEntity',
+    LinkFromAttributeName: to,
     LinkFromEntityName: parentName,
-    LinkFromAttributeName: node.attrs.to ?? null,
     LinkToEntityName: name,
-    LinkToAttributeName: node.attrs.from ?? null,
+    LinkToAttributeName: from,
     JoinOperator: join,
-    EntityAlias: alias,
+    EntityAlias: node.attrs.alias ?? null,
+    ForceSeek: null,
+    LinkCriteria: criteriaJson(node, linkKind, name, { link: true }),
+    LinkEntities: node.children.filter((c) => c.name === 'link-entity').map((c) => linkJson(c, name, kindOf)),
     Columns: columnSetJson(node.children, { noAttributesMeansAll: false }),
-    LinkCriteria: criteriaJson(node.children),
-    LinkEntities: node.children.filter((c) => c.name === 'link-entity').map((c) => linkJson(c, name)),
-    Orders: ordersJson(node.children, alias ?? name),
+    Orders: ordersJson(node.children, { link: true }),
   };
 }
 
-// The FetchXML fetch element as a QueryExpression JSON body.
-export function queryJson(fetch) {
+const HIERARCHY = new Set(['under', 'eq-or-under', 'not-under', 'above', 'eq-or-above']);
+const hierarchical = (node) =>
+  node.children.some((child) =>
+    child.name === 'condition' ? HIERARCHY.has(child.attrs.operator) : child.name === 'filter' && hierarchical(child),
+  );
+
+// The FetchXML fetch element as a QueryExpression JSON body, in the member order the platform writes it.
+// kindOf(entity, attribute) is the column's definition, which types and converts the condition values; kindOf.primaryKey
+// (logical) names a table's primary key.
+export function queryJson(fetch, kindOf = () => null) {
   checkChildren(fetch, new Set(['entity']));
   const entity = fetch.children.find((c) => c.name === 'entity');
   if (!entity) throw invalid('FetchXML requires an entity element.');
   checkChildren(entity, FETCH_ENTITY_CHILDREN);
   const { attrs } = fetch;
-  const hasPaging =
-    attrs.page !== undefined ||
-    attrs.count !== undefined ||
-    attrs['paging-cookie'] !== undefined ||
-    attrs.returntotalrecordcount !== undefined;
+  if (attrs.top !== undefined && attrs.page !== undefined)
+    throw invalid("The top attribute can't be specified with paging attribute page");
+  const root = entity.attrs.name;
+  const rootKind = Object.assign((name, attribute) => kindOf(name ?? root, attribute), {
+    table: (name) => name ?? root,
+    primaryKey: kindOf.primaryKey,
+  });
   return {
-    '@odata.type': 'Microsoft.Dynamics.CRM.QueryExpression',
-    EntityName: entity.attrs.name,
-    ColumnSet: columnSetJson(entity.children, { noAttributesMeansAll: true }),
-    Criteria: criteriaJson(entity.children),
     Distinct: attrs.distinct === 'true',
-    NoLock: attrs['no-lock'] === 'true',
-    LinkEntities: entity.children.filter((c) => c.name === 'link-entity').map((c) => linkJson(c, entity.attrs.name)),
-    Orders: ordersJson(entity.children, entity.attrs.name),
-    PageInfo: hasPaging
-      ? {
-          Count: attrs.count !== undefined ? Number(attrs.count) : null,
-          PageNumber: attrs.page !== undefined ? Number(attrs.page) : null,
-          PagingCookie: attrs['paging-cookie'] ?? null,
-          ReturnTotalRecordCount: attrs.returntotalrecordcount === 'true',
-        }
-      : null,
+    // no-lock is not carried over; the hints are their known names (live open11 fx.head, fx.hintUnknown).
+    NoLock: false,
+    // A hierarchy condition makes the query recursive (live q17 s.function.FetchXmlToQueryExpression.84).
+    QueryHints: queryHintsOf(attrs, entity),
+    ForceSeek: null,
+    DataSource: attrs.datasource ?? null,
+    EntityName: root,
     TopCount: attrs.top !== undefined ? Number(attrs.top) : null,
+    SubQueryExpression: null,
+    PageInfo: {
+      // Without a page attribute: 1, or 0 for a top-limited query (live operations-functions FetchXmlToQueryExpression.success,
+      // q17 s.function.FetchXmlToQueryExpression.94).
+      PageNumber: Number(attrs.page ?? (attrs.top === undefined ? 1 : 0)),
+      Count: Number(attrs.count ?? 0),
+      ReturnTotalRecordCount: attrs.returntotalrecordcount === 'true',
+      ReturnRecordCountLessThanMarv: false,
+      PagingCookie: attrs['paging-cookie'] ?? null,
+    },
+    LinkEntities: entity.children.filter((c) => c.name === 'link-entity').map((c) => linkJson(c, root, rootKind)),
+    Criteria: criteriaJson(entity, rootKind, root),
+    Orders: ordersJson(entity.children),
+    ColumnSet: columnSetJson(entity.children, { noAttributesMeansAll: true }),
   };
 }
 
-// Parses and checks FetchXML the way Dataverse's Web API does (schema and limits). Malformed input raises the parser's 400.
-export function parsedFetch(xml) {
+// The query hints a fetch names, or MaxRecursion for a hierarchy condition.
+function queryHintsOf(attrs, entity) {
+  if (attrs.options !== undefined) return queryHints(attrs.options);
+  return hierarchical(entity) ? 'MaxRecursion' : '';
+}
+
+// Text that does not parse as XML: the platform's "Invalid XML." (0x80040201), before any FetchXML schema check.
+const INVALID_XML = 'Invalid XML.';
+const invalidXml = () => invalid(INVALID_XML, '0x80040201');
+
+// Parses and checks FetchXML the way Dataverse's Web API does (the native refusals against the organization's tables,
+// then the schema and limits), as a FetchXML read does (dataverse-records.mjs). Malformed input raises the parser's 400.
+// The refusals a FetchXML read makes when its query runs, not when the document converts: the operator checks against the
+// column type, an empty value list, a hierarchy operator off the primary key, the retained store and the paging cookie.
+// FetchXmlToQueryExpression converts such a document (live q17 s.function.FetchXmlToQueryExpression .41, .49, .53, .60,
+// .80, .81, .84; open11 fx.head, fx.cookie).
+const QUERY_REFUSALS = new Set(['0x80041120', '0x80048415', '0x8004034b', '0x80044150', '0x80097528', '0x80041129']);
+const runsWithQuery = (error) =>
+  QUERY_REFUSALS.has(error?.details?.innerCode) ||
+  /^The value passed for ConditionOperator\.|^The attribute passed for the hierarchy ConditionOperator/.test(
+    error?.message ?? '',
+  );
+
+function parseFetchDocument(xml, convert) {
+  if (!convert) return parseXmlDocument(xml, { root: 'fetch' });
+  try {
+    return parseXmlDocument(xml);
+  } catch (error) {
+    if (error?.code === 'InvalidRequest') throw invalidXml();
+    throw error;
+  }
+}
+
+// The native refusals of a converted document, except those a read makes only when its query runs.
+function assertConvertedFetch(fetch, api) {
+  try {
+    assertNativeFetchXml(
+      fetch,
+      nativeFetchSchema(api.store, (logical) => api.metadataFields?.(logical), {
+        now: () => api.store.clock?.now?.() ?? Date.now(),
+        attributeId: (logical, name) => api.metadata?.metadataId?.('attribute', logical, name),
+        hasRetainedStore: () => api.store.state.dataverse?.retained !== undefined,
+      }),
+    );
+  } catch (error) {
+    if (!runsWithQuery(error)) throw error;
+  }
+}
+
+// convert: the reading of FetchXmlToQueryExpression and ValidateFetchXmlExpression, which convert the document as a read
+// does (the root element, the entity name, the columns and values) but do not plan it as a query.
+export function parsedFetch(xml, api, { convert = false } = {}) {
+  if (xml === '') throw invalid('Expected non-empty string.');
   if (typeof xml !== 'string' || !xml.trim()) throw invalid('FetchXml is required.');
-  const fetch = parseXmlDocument(xml, { root: 'fetch' });
-  planFetch(fetch, { profile: 'webapi' });
+  if (!xml.trim().startsWith('<')) throw invalidXml();
+  const fetch = parseFetchDocument(xml, convert);
+  if (convert && api?.store) assertConvertedFetch(fetch, api);
+  if (!convert) planFetch(fetch, { profile: 'webapi' });
+  else if (!fetch.children.find((c) => c.name === 'entity')?.attrs.name)
+    throw invalid('Entity Name was not specified in FetchXml String.', '0x80041102');
   return fetch;
+}
+
+// The performance notes of ValidateFetchXmlExpression: a like on a column too long to index, and a leading wildcard.
+function performanceMessages(api, fetch) {
+  const messages = [];
+  const visit = (node, table) => {
+    for (const child of node.children ?? []) {
+      if (child.name === 'link-entity') visit(child, child.attrs.name);
+      else if (child.name === 'filter' || child.name === 'entity') visit(child, table);
+      else if (child.name === 'condition' && ['like', 'not-like'].includes(child.attrs.operator)) {
+        const attribute = child.attrs.attribute;
+        const operator = platformOperatorName(child.attrs.operator);
+        const raw = String(columnKindOf(api)(child.attrs.entityname ?? table, attribute)?.dataverseType ?? '');
+        if (['memo', 'ntext', 'textarea'].includes(raw.toLowerCase()))
+          messages.push({
+            TypeCode: 3,
+            Severity: 1,
+            LocalizedMessageText: `Like Condition on Attribute ${attribute} will not perform well because the attribute is too long to be indexed. Attribute Type: Memo`,
+            OptionalPropertyBag: {
+              Count: 3,
+              Keys: ['Attribute', 'Reason', 'ConditionOperator'],
+              Values: [attribute, 'Memo', operator],
+            },
+          });
+        if (String(child.attrs.value ?? '').startsWith('%'))
+          messages.push({
+            TypeCode: 2,
+            Severity: 1,
+            LocalizedMessageText: `Leading wild card on like/notlike conditions can lead to slow performance. Attribute ${attribute}`,
+            OptionalPropertyBag: { Count: 2, Keys: ['Attribute', 'ConditionOperator'], Values: [attribute, operator] },
+          });
+      }
+    }
+  };
+  const entity = fetch.children.find((c) => c.name === 'entity');
+  visit(entity, entity.attrs.name);
+  return messages;
 }
 
 // ---- Knowledge and search helpers
@@ -312,8 +543,63 @@ const collection = (ctx, rows) => ({
 
 // ---- Handlers
 
+// The kind of a column, or null when Mirage does not know the table or the column.
+// The columns every table carries, which Solution metadata does not list.
+const SYSTEM_LOOKUPS = new Set([
+  'createdby',
+  'modifiedby',
+  'createdonbehalfby',
+  'modifiedonbehalfby',
+  'ownerid',
+  'owninguser',
+  'owningteam',
+  'owningbusinessunit',
+]);
+const SYSTEM_DATES = new Set(['createdon', 'modifiedon', 'overriddencreatedon']);
+const columnKindOf = (api) =>
+  Object.assign(
+    (entity, attribute) => {
+      try {
+        const found = api.store.fieldDefinition(entity, attribute, (logical) => api.metadataFields?.(logical));
+        if (found) return found;
+        if (attribute === api.store.resolveMapping(entity).idColumn) return { dataverseType: 'primarykey' };
+        if (SYSTEM_LOOKUPS.has(attribute)) return { dataverseType: 'lookup' };
+        if (SYSTEM_DATES.has(attribute)) return { dataverseType: 'datetime' };
+        return null;
+      } catch {
+        return null;
+      }
+    },
+    { primaryKey: (logical) => primaryIdOf(api, logical) },
+  );
+function primaryIdOf(api, logical) {
+  try {
+    return api.store.resolveMapping(logical).idColumn ?? null;
+  } catch {
+    return null;
+  }
+}
+
+// A value the column's type cannot hold is refused by the query service, with its annotations, where a FetchXML read
+// refuses it without them (live cov9-fetchxml boolean-literal-case.to-query-expression.yes, eq.yes).
+function convertedForQuery(xml, api) {
+  try {
+    return parsedFetch(xml, api, { convert: true });
+  } catch (error) {
+    if (error instanceof DataError && error.details?.operand)
+      error.details = {
+        ...error.details,
+        unannotated: false,
+        platformName: QUERY_FAULTS[error.details.innerCode],
+        service: 'Microsoft.Crm.ObjectModel.QueryService',
+        serviceMessage: 'FetchXmlToQueryExpression',
+      };
+    throw error;
+  }
+}
+
 function fetchXmlToQueryExpression(api, ctx) {
-  const query = queryJson(parsedFetch(ctx.params?.FetchXml));
+  const query = queryJson(convertedForQuery(ctx.params?.FetchXml, api), columnKindOf(api));
   return {
     status: 200,
     body: {
@@ -323,30 +609,69 @@ function fetchXmlToQueryExpression(api, ctx) {
   };
 }
 
+// The platform's own rendering of the query (dataverse-query-expression.mjs); a FetchExpression's text converts first.
 function queryExpressionToFetchXml(api, ctx) {
-  if (!ctx.body?.Query) throw invalid('Query is required.');
-  const primaryIdOf = (entity) => {
-    try {
-      return api.store.resolveMapping(entity).idColumn ?? null;
-    } catch {
-      return null;
-    }
-  };
-  const FetchXml = toFetchXml(modelOf(ctx.body.Query), { primaryIdOf });
+  const schema = nativeFetchSchema(api.store, (logical) => api.metadataFields?.(logical));
+  const FetchXml = queryExpressionFetchXml(ctx.body?.Query, {
+    schema,
+    allColumns: (logical) => readableColumns(api, logical),
+    fetchQuery: (xml) => queryJson(parsedFetch(xml, api, { convert: true }), columnKindOf(api)),
+  });
   return {
     status: 200,
     body: { '@odata.context': contextFor(ctx, 'Microsoft.Dynamics.CRM.QueryExpressionToFetchXmlResponse'), FetchXml },
   };
 }
 
+// The columns AllColumns names: every readable OData column but an image and the row version, sorted (live open11
+// qe.columns.all, qe.link.all).
+function readableColumns(api, logical) {
+  return (api.metadata?.attributes?.(logical) ?? [])
+    .filter(
+      (attribute) =>
+        attribute.IsValidODataAttribute !== false &&
+        attribute.IsValidForRead !== false &&
+        attribute['@odata.type'] !== '#Microsoft.Dynamics.CRM.ImageAttributeMetadata' &&
+        attribute.LogicalName !== 'versionnumber',
+    )
+    .map((attribute) => attribute.LogicalName)
+    .sort();
+}
+
+// The validation's help page, the same for every answer.
+const FETCH_VALIDATION_HELP = 'https://go.microsoft.com/fwlink/?linkid=2161205';
+// A FetchXML the platform cannot handle is a validation message (TypeCode 1, Severity 3), not a refusal. The documented
+// performance checks are not simulated, so a FetchXML that parses reports no messages.
 function validateFetchXmlExpression(api, ctx) {
-  parsedFetch(ctx.params?.FetchXml);
-  // The documented performance checks are not simulated, so no messages are reported.
+  const xml = ctx.params?.FetchXml;
+  if (typeof xml !== 'string') throw invalid('FetchXml is required.');
+  const Messages = [];
+  try {
+    const fetch = parsedFetch(xml, api, { convert: true });
+    queryJson(fetch, columnKindOf(api));
+    Messages.push(...performanceMessages(api, fetch));
+  } catch (error) {
+    if (!(error instanceof DataError) || error.status !== 400) throw error;
+    // The validation does not check a condition's value count or form (live q17 s.function.ValidateFetchXmlExpression .62,
+    // .66, .87, .90); it names an unknown column as the read does, with the table's context.
+    if (!error.message.startsWith("Attribute 'value'")) {
+      const context = dataverseAttributeErrorContext(error, api.store.observed, api.store);
+      const suffix = context
+        ? `orgIndex: ${context.organizationIndex}, id: ${context.metadataId}, logicalName: ${context.entity}`
+        : '';
+      Messages.push({
+        TypeCode: 1,
+        Severity: 3,
+        LocalizedMessageText: `Error handling FetchXML: ${error.message}${suffix}`,
+        OptionalPropertyBag: { Count: 0, Keys: [], Values: [] },
+      });
+    }
+  }
   return {
     status: 200,
     body: {
       '@odata.context': contextFor(ctx, 'Microsoft.Dynamics.CRM.ValidateFetchXmlExpressionResponse'),
-      ValidationResults: { Helplink: null, Messages: [] },
+      ValidationResults: { Helplink: FETCH_VALIDATION_HELP, Messages },
     },
   };
 }
@@ -360,31 +685,39 @@ function validateSavedQuery(api, ctx) {
     mapping: api.store.resolveMapping('savedquery'),
   });
   const body = ctx.body ?? {};
-  parsedFetch(body.FetchXml);
+  try {
+    parsedFetch(body.FetchXml, api);
+  } catch (error) {
+    // The saved query's fetchxml column is what fails: the platform names it ("Error : " with its double space).
+    if (error instanceof DataError && error.message === INVALID_XML)
+      throw invalid(`The column, fetchxml, has invalid fetch.  Error : ${error.message}`, '0x80040303');
+    throw error;
+  }
   if (body.QueryType == null) throw invalid('QueryType is required.');
   return null;
 }
 
+// The timestamp is the organization's metadata version (the value of the globalmetadataversion annotation).
 function retrieveTimestamp(api, ctx) {
-  const now = api.clock ? api.clock() : Date.now();
   return {
     status: 200,
     body: {
       '@odata.context': contextFor(ctx, 'Microsoft.Dynamics.CRM.RetrieveTimestampResponse'),
-      Timestamp: new Date(now).toISOString(),
+      Timestamp: String(globalMetadataVersion(api.store)),
     },
-  }; // the timestamp format is a guess
+  };
 }
 
-// ponytail: plain containment over the article text columns; UseInflection is ignored and QueryExpression refused. Add stem matching when a project's search needs it.
-function fullTextSearch(api, ctx) {
+// ponytail: plain containment over the article text columns; UseInflection is ignored. Add stem matching when a project's
+// search needs it. The QueryExpression narrows the articles as the same query read through records would.
+async function fullTextSearch(api, ctx) {
   const body = ctx.body ?? {};
   if (typeof body.SearchText !== 'string' || !body.SearchText) throw invalid('SearchText is required.');
-  if (body.QueryExpression != null)
-    throw new DataError('QueryExpression is not simulated for FullTextSearchKnowledgeArticle.', 501, 'NotImplemented');
+  const queried = body.QueryExpression == null ? null : await queriedIds(api, ctx, body.QueryExpression);
   let rows = readRows(api, ctx, 'knowledgearticle').filter((row) =>
     ['title', 'description', 'keywords', 'content'].some((column) => contains(row[column], body.SearchText)),
   );
+  if (queried) rows = rows.filter((row) => queried.has(String(row.knowledgearticleid).toLowerCase()));
   if (body.StateCode != null) rows = rows.filter((row) => Number(row.statecode) === Number(body.StateCode));
   if (body.RemoveDuplicates === true) {
     // One row per article family: the latest version, else the first seen (which version wins natively is undocumented).
@@ -397,6 +730,30 @@ function fullTextSearch(api, ctx) {
     rows = [...kept.values()];
   }
   return collection(ctx, rows);
+}
+
+// The ids of the knowledge articles a QueryExpression selects, read as FetchXML through records.
+async function queriedIds(api, ctx, json) {
+  const model = modelOf(json);
+  if (model.entityName !== 'knowledgearticle')
+    throw invalid(`The QueryExpression must query knowledgearticle, not ${model.entityName}.`);
+  const mapping = api.store.resolveMapping('knowledgearticle');
+  const fetchXml = toFetchXml(
+    { ...model, columnSet: { allColumns: false, columns: [mapping.idColumn] } },
+    { primaryIdOf: () => mapping.idColumn },
+  );
+  const url = new URL(`${ctx.origin}/api/data/${ctx.version}/${mapping.entitySet}`);
+  url.searchParams.set('fetchXml', fetchXml);
+  const read = await api.records.handle({
+    ...ctx,
+    method: 'GET',
+    url,
+    route: parseDataverseRoute(url.pathname),
+    body: undefined,
+    payload: undefined,
+    prefer: parsePrefer(undefined),
+  });
+  return new Set((read.body?.value ?? []).map((row) => String(row[mapping.idColumn]).toLowerCase()));
 }
 
 // The kbarticle searches read one column each: Title the title, Keywords the keywords, Body the content.
@@ -412,7 +769,18 @@ function kbSearch(column) {
 }
 
 // The top ten articles about the bound subject, in the table's order (the native order is a guess).
+// The message joins the organization's case table: one without it (no incident table) fails in SQL with an invalid object
+// name, before the subject is read (live operations-functions RetrieveByTopIncidentSubjectKbArticle.subject.empty.absent).
 function retrieveByTopIncidentSubject(api, ctx) {
+  if (!api.store.state.mappings?.incident)
+    throw new DataError(
+      ' Sql error: Generic SQL error. CRM ErrorCode: -2147204784 Sql ErrorCode: -2146232060 Sql Number: 208',
+      500,
+      'PluginQueryBackendFailure',
+      { innerCode: '0x80044150', httpStatus: 500 },
+    );
+  if (!ctx.target?.row)
+    throw new DataError(`subject With Id = ${ctx.target?.id} Does Not Exist`, 404, 'NotFound', { id: ctx.target?.id });
   const rows = readRows(api, ctx, 'kbarticle').filter((row) => sameId(row.subjectid, ctx.target?.id));
   return collection(ctx, rows.slice(0, 10));
 }
@@ -533,6 +901,14 @@ function clearLatest(rows, root, language) {
 async function incrementViews(api, c) {
   need(api, c, 'knowledgearticle', 'Read');
   const { Source, ViewDate, Location, Count } = argsOf(c);
+  const location = Number(Location);
+  if (!(location === 1 || location === 2))
+    throw new DataError(
+      `A validation error occurred. The value ${Location} of 'location' on record of type 'knowledgearticleviews' is outside the valid range. Accepted Values: 1,2`,
+      400,
+      'InvalidRequest',
+      { innerCode: '0x80040265' },
+    );
   const articleId = idOf(Source);
   authorizeRow(
     api,
@@ -541,11 +917,9 @@ async function incrementViews(api, c) {
     'read',
     mustRow(api.store, 'knowledgearticle', 'knowledgearticleid', articleId),
   );
-  const location = Number(Location),
-    count = Number(Count),
+  const count = Number(Count),
     date = new Date(ViewDate);
-  if (!(location === 1 || location === 2) || !Number.isInteger(count) || count < 0 || Number.isNaN(date.getTime()))
-    throw invalid('Invalid argument.');
+  if (!Number.isInteger(count) || count < 0 || Number.isNaN(date.getTime())) throw invalid('Invalid argument.');
   const day = date.toISOString().slice(0, 10);
   let view;
   await write(api, async () => {
@@ -712,8 +1086,13 @@ async function rollup(api, c) {
   const args = argsOf(c);
   const target = refOf(api, args.Target);
   const query = typeof args.Query === 'string' ? JSON.parse(args.Query) : args.Query;
-  const entity = query?.EntityName;
-  if (!Object.hasOwn(ROLLUP_RULES, entity)) throw notForRollup(entity);
+  // A FetchExpression names its table in the document's entity element.
+  const entity =
+    query?.EntityName ??
+    (typeof query?.Query === 'string' ? /<entity\s+name\s*=\s*["']([^"']+)["']/i.exec(query.Query)?.[1] : undefined);
+  // The message has processors for the tables it rolls up; any other table has none (live q17 s.raw.rollup,
+  // s.raw.rollup-extended, s.raw.rollup-fetch).
+  if (!Object.hasOwn(ROLLUP_RULES, entity)) throw unsupportedTable('Rollup', entity);
   const allowed = Object.hasOwn(ROLLUP_RULES[entity], target.logical) ? ROLLUP_RULES[entity][target.logical] : null;
   if (!allowed) throw notForRollup(target.logical); // the target check is a guess
   const type = rollupTypeOf(args.RollupType);
@@ -809,10 +1188,6 @@ const definitionIdOf = (store, schema) =>
   definitionRowOf(store, schema)?.environmentvariabledefinitionid ??
   uuidV5(orgIdOf(store), `environmentvariabledefinition:${key(schema)}`);
 const valueIdOf = (store, schema) => uuidV5(orgIdOf(store), `environmentvariablevalue:${key(schema)}`);
-const missingComposite = (schema) =>
-  new DataError(`Failed to find environment variables with schema name(s) '${schema}'.`, 404, 'NotFound', {
-    innerCode: '0x80095004',
-  });
 
 // The privileges of an upsert of one definition and its value, checked before anything is written: write on an existing
 // row, create for a new one. An existing definition that is not a data source is refused with 412 0x80040237.
@@ -941,31 +1316,42 @@ async function upsertComposite(api, c) {
   return { status: 204 };
 }
 
+// The definitions answered as the environmentvariabledefinition collection they are.
+const definitions = (api, c, rows) => ({
+  status: 200,
+  body: {
+    '@odata.context': contextFor(
+      c,
+      api.store.state.mappings[ENV_DEFINITION]?.entitySet ?? 'environmentvariabledefinitions',
+    ),
+    value: readableRows(api, c.user, ENV_DEFINITION, rows).map((row) => expanded(api, c, row)),
+  },
+});
+
+// The parent and the child when both exist; otherwise nothing is found and the answer is empty.
 function retrieveComposite(api, c) {
   authorizeRow(api, c, ENV_DEFINITION, 'read');
   const a = argsOf(c);
-  const parent = definitionOf(api.store, a.ParentSchemaName) ?? throwMissing(a.ParentSchemaName);
-  const child = definitionOf(api.store, a.ChildSchemaName) ?? throwMissing(a.ChildSchemaName);
-  return collection(
-    c,
-    readableRows(api, c.user, ENV_DEFINITION, [parent, child]).map((row) => expanded(api, c, row)),
-  );
+  const parent = definitionOf(api.store, a.ParentSchemaName);
+  const child = definitionOf(api.store, a.ChildSchemaName);
+  return definitions(api, c, parent && child ? [parent, child] : []);
 }
 
 function retrieveAllComposite(api, c) {
   authorizeRow(api, c, ENV_DEFINITION, 'read');
   const { ParentSchemaName } = argsOf(c);
-  const parent = definitionOf(api.store, ParentSchemaName) ?? throwMissing(ParentSchemaName);
+  const parent = definitionOf(api.store, ParentSchemaName);
+  if (!parent)
+    throw new DataError(
+      `No environment variable definition with data source type was found with schema name ${ParentSchemaName}`,
+      400,
+      'InvalidRequest',
+      { innerCode: '0x80040265' },
+    );
   const children = api.store
     .tableRows(ENV_DEFINITION)
     .filter((row) => sameId(row.parentdefinitionid, parent.environmentvariabledefinitionid));
-  return collection(
-    c,
-    readableRows(api, c.user, ENV_DEFINITION, [parent, ...children]).map((row) => expanded(api, c, row)),
-  );
-}
-function throwMissing(schema) {
-  throw missingComposite(schema);
+  return definitions(api, c, [parent, ...children]);
 }
 
 // Certificate credentials belong to a managed identity (powerpagesmanagedidentity is absent, so only managedidentity is served).
@@ -1117,6 +1503,7 @@ async function processInstances(api, c) {
   const a = argsOf(c);
   const logical = a.EntityLogicalName;
   const entityId = idOf(a.EntityId);
+  if (!api.store.state.mappings[key(logical)]?.logicalName) throw metadataCacheMiss(api.store, logical);
   need(api, c, logical, 'Read');
   authorizeRow(
     api,
@@ -1139,7 +1526,8 @@ async function processInstances(api, c) {
   // Equal modifiedon (whole seconds) lists the later inserted row first (table order; across flows, the later flow's).
   found.reverse();
   found.sort((x, y) => (Date.parse(y.modifiedon) || 0) - (Date.parse(x.modifiedon) || 0));
-  return collection(c, found);
+  const set = api.store.state.mappings.businessprocessflowinstance?.entitySet ?? 'businessprocessflowinstances';
+  return { status: 200, body: { '@odata.context': contextFor(c, set), value: found } };
 }
 
 // The instance row with this id, in the instance table that holds it, with its flow definition.
@@ -1160,10 +1548,7 @@ function activePath(api, c) {
   need(api, c, 'processstage', 'Read');
   const id = idOf(argsOf(c).ProcessInstanceId);
   const found = instanceById(api.store, id);
-  if (!found)
-    throw new DataError(`Supplied process instance ${id} does not match any existing instance.`, 404, 'NotFound', {
-      innerCode: '0x80060370',
-    });
+  if (!found) return { status: 200, body: { '@odata.context': contextFor(c, 'processstages'), value: [] } };
   authorizeRow(api, c, found.logical, 'read', found.instance);
   const { definition, instance } = found;
   const stages = api.store.tableRows('processstage').filter((stage) => sameId(stage.processid, definition.workflowid));
@@ -1179,12 +1564,13 @@ function activePath(api, c) {
 }
 
 function install(api) {
-  const op = (name, kind, binding, handle, csdl, entity) =>
+  const op = (name, kind, binding, handle, csdl, entity, options = {}) =>
     api.registry.register({
       name,
       kind,
       binding,
       ...(entity ? { entity } : {}),
+      ...options,
       csdl,
       handle: (ctx) => handle(api, ctx),
     });
@@ -1225,6 +1611,7 @@ function install(api) {
     retrieveByTopIncidentSubject,
     CSDL.RetrieveByTopIncidentSubjectKbArticle,
     'subject',
+    { acceptsTargetReference: true },
   );
   // Each is unbound and declared from its native signature (the registry builds the CSDL from it). Edm.Untyped stands in
   // for the QueryBase and the RollupType enum, which are not declared here.
@@ -1375,8 +1762,15 @@ function install(api) {
     returns: 'Collection(mscrm.processstage)',
   });
   // SetProcess is internal-only (the public SetProcess message is retired): in $metadata, answers 501 by default.
-  registerInternalMessage(api, {
+  registerAddon(api, {
     name: 'SetProcess',
+    handle: (c) => {
+      const { NewProcess, NewProcessInstance } = argsOf(c);
+      if (NewProcess == null && NewProcessInstance == null) return null;
+      throw new DataError('SetProcess is for internal use only and is not simulated.', 501, 'NotImplemented', {
+        innerCode: '0x80040216',
+      });
+    },
     kind: 'action',
     binding: 'unbound',
     signature: {
@@ -1386,6 +1780,14 @@ function install(api) {
         ['NewProcessInstance', 'mscrm.crmbaseentity'],
       ],
     },
+  });
+  // Synchronises the knowledge management settings with the knowledge service; Mirage has none, so nothing changes (204).
+  registerAddon(api, {
+    name: '_SyncKnowledgeManagementSettings',
+    kind: 'action',
+    binding: 'unbound',
+    signature: {},
+    handle: () => null,
   });
   // These platform contracts are discoverable but have no public behavioral
   // contract. Trusted packs can supply their implementation; unknown behavior
@@ -1402,7 +1804,6 @@ function install(api) {
       },
     ],
     ['_InvokeHideReserveEntities', { response: [['output', 'Edm.String']] }],
-    ['_SyncKnowledgeManagementSettings', {}],
     ['cascadeAsync_SuccessAPI', { params: [['casadeAsync_JobName', 'Edm.String']] }],
   ])
     registerAddon(api, {

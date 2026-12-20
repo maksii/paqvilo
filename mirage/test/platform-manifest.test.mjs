@@ -1180,7 +1180,7 @@ test("a direct post to the map list search URL answers the platform's 500 error 
   assert.equal(response.headers.get('content-type'), 'text/html; charset=utf-8');
   assert.equal(response.headers.get('cache-control'), 'no-cache, no-store, must-revalidate');
   assert.equal(response.headers.get('x-sim-route'), 'entitylist-map-search-local');
-  assert.match(await response.text(), /<title>We&#39;re sorry, but something went wrong \(500\)<\/title>/);
+  assert.match(await response.text(), /<title>We're sorry, but something went wrong \(500\)<\/title>/);
 });
 
 test("the captcha challenge image and audio answer as the platform's resource handler does", async (t) => {

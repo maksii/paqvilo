@@ -136,12 +136,12 @@ function fixture({ cascadeDelete } = {}) {
   };
 }
 
-async function start(t, { state = fixture(), settings = SETTINGS } = {}) {
+async function start(t, { state = fixture(), settings = SETTINGS, observed } = {}) {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'pp-write-semantics-'));
   ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
   await fs.writeFile(path.join(directory, 'website.yml'), 'adx_websiteid: site\nadx_name: Write semantics\n');
   await fs.writeFile(path.join(directory, 'sitesetting.yml'), settingsYaml(settings));
-  const app = await createSimulator({ sourceDir: directory, initial: state, watch: false });
+  const app = await createSimulator({ sourceDir: directory, initial: state, watch: false, observed });
   ownedFixture(t).add(() => app.close());
   // app.state() clones the whole state, so read the token once.
   const csrf = app.csrf;
@@ -230,6 +230,109 @@ test('Prefer return=representation is checked before the write; nothing commits 
   });
   assert.equal(created.status, 201);
   assert.equal(created.body.name, 'Fabrikam');
+});
+
+function polymorphicFixture() {
+  const state = enforced([
+    {
+      id: 'accounts',
+      entity: 'account',
+      scope: 'global',
+      roles: ['Writer'],
+      operations: ['read', 'update', 'appendTo'],
+    },
+    { id: 'contacts', entity: 'contact', scope: 'global', roles: ['Writer'], operations: ['read', 'update', 'append'] },
+  ]);
+  const contact = state.mappings.contact;
+  contact.fields.parentcustomerid = { dataverseType: 'customer', targets: ['account', 'contact'] };
+  contact.relationships = {
+    parentcustomerid_account: contact.relationships.parentcustomerid,
+    parentcustomerid_contact: { entity: 'contact', from: 'parentcustomerid', to: 'contactid', many: false },
+  };
+  state.tables.contact.push({ contactid: G(1), fullname: 'Contact with account ID' });
+  state.tables.contact[0].parentcustomerid = { id: G(1), logical_name: 'contact' };
+  state.tables.contact[1].parentcustomerid = { id: G(1), logical_name: 'account' };
+
+  return state;
+}
+
+// @test-kind security: a same-ID relationship on a different table cannot supply parent access or expanded records.
+test('portal expansion and parent grants distinguish equal IDs on different tables', async (t) => {
+  const settings = {
+    ...SETTINGS,
+    'Webapi/contact/fields': 'fullname,parentcustomerid,parentcustomerid_account,parentcustomerid_contact',
+  };
+  const { json } = await start(t, { state: polymorphicFixture(), settings });
+  const parent = await json(`/_api/accounts(${G(1)})?$select=name&$expand=contact_customer_accounts($select=fullname)`);
+  assert.equal(parent.status, 200);
+  assert.deepEqual(
+    parent.body.contact_customer_accounts.map((row) => row.fullname),
+    ['Bob'],
+  );
+  const child = await json(
+    `/_api/contacts(${G(11)})?$select=fullname&$expand=parentcustomerid_account($select=name),parentcustomerid_contact($select=fullname)`,
+  );
+  assert.equal(child.status, 200);
+  assert.equal(child.body.parentcustomerid_account, null);
+  assert.equal(child.body.parentcustomerid_contact.fullname, 'Contact with account ID');
+  const state = polymorphicFixture();
+  Object.assign(state.permissions[1], {
+    scope: 'parent',
+    parentPermissionId: 'accounts',
+    relationship: { entity: 'account', from: 'parentcustomerid', to: 'accountid' },
+  });
+  const restricted = await start(t, { state, settings });
+  const visible = await restricted.json('/_api/contacts?$select=fullname');
+  assert.equal(visible.status, 200);
+  assert.deepEqual(
+    visible.body.value.map((row) => row.fullname),
+    ['Bob'],
+  );
+});
+
+// @test-kind security: a typed customer ID cannot qualify through a grant for the other target.
+test('contact and account grants check the type of a polymorphic lookup', () => {
+  const identity = { roles: ['Writer'], id: G(1), contactId: G(1), accountId: G(1) };
+  for (const [scope, expected] of [
+    ['account', 'Bob'],
+    ['contact', 'Ada'],
+  ]) {
+    const state = polymorphicFixture();
+    Object.assign(state.permissions[1], { scope, field: 'parentcustomerid' });
+    const store = new DataStore({ state });
+    const names = store.query('contact', { $select: 'fullname' }, identity).value.map((row) => row.fullname);
+    assert.deepEqual(names, [expected]);
+  }
+});
+
+// @test-kind security: an inverse grant via a contact's parent must identify an account, even when IDs overlap.
+test('an inverse contact grant checks the referenced table as well as the parent ID', () => {
+  const state = polymorphicFixture();
+  state.permissions[0] = {
+    entity: 'account',
+    roles: ['Writer'],
+    scope: 'contact',
+    operations: ['read'],
+    identityRelationship: { entity: 'contact', from: 'accountid', to: 'parentcustomerid', many: true },
+  };
+  const store = new DataStore({ state });
+  const accounts = (contactId) =>
+    store.query('account', { $select: 'name' }, { roles: ['Writer'], contactId }).value.map((row) => row.name);
+  assert.deepEqual(accounts(G(11)), []);
+  assert.deepEqual(accounts(G(12)), ['Contoso']);
+});
+
+// @test-kind security: a collection unlink cannot clear another table's lookup when IDs collide.
+test('a portal unlink checks a polymorphic parent by table and ID', async (t) => {
+  const state = polymorphicFixture();
+  const { json, rows } = await start(t, { state });
+  const child = (id) => rows('contact').find((row) => row.contactid === id);
+  const unlink = (id) => json(`/_api/accounts(${G(1)})/contact_customer_accounts(${id})/$ref`, { method: 'DELETE' });
+  const before = child(G(11));
+  assert.equal((await unlink(G(11))).status, 204);
+  assert.deepEqual(child(G(11)), before);
+  assert.equal((await unlink(G(12))).status, 204);
+  assert.equal(child(G(12)).parentcustomerid, null);
 });
 
 test("one-to-many associations update the referencing row's version and modifiedon", async (t) => {
@@ -408,4 +511,114 @@ test('a PATCH upsert whose key is not a GUID answers 400 and stores no row; an e
   assert.deepEqual(rows('account'), before, 'no row was stored under the non-GUID key');
   assert.equal((await json('/_api/tags(i1)', { method: 'PATCH', body: { name: 'Ink 2' } })).status, 204);
   assert.equal(rows('tag').find((row) => row.tagid === 'i1').name, 'Ink 2');
+});
+
+// @test-kind observation: Repeated portal status faults distinguish an unknown reason from a reason for another state.
+test('the OData portal error wrapper uses the schema name and committed state for a rejected status', async (t) => {
+  const state = fixture();
+  state.mappings.account.dataverseMetadata = { schemaName: 'Account' };
+  const { json, rows } = await start(t, {
+    state,
+    observed: { webApiErrorDetails: 'odata-wrapper', evidence: 'Invented status schema and portal errors' },
+  });
+  for (const [statuscode, detail] of [
+    [2, ' for state code AccountState.Active'],
+    [55, ''],
+  ]) {
+    const response = await json('/_api/accounts(' + G(1) + ')', { method: 'PATCH', body: { statuscode } });
+    assert.equal(response.status, 400);
+    assert.equal(response.body.error.innererror.code, '0x80048408');
+    assert.equal(
+      response.body.error.innererror.message,
+      statuscode + ' is not a valid status code' + detail + ' on account with Id ' + G(1) + '.',
+    );
+    assert.equal(rows('account')[0].statuscode, 1);
+  }
+});
+
+// @test-kind observation: 2026-12-15 hosted keyed collection navigation refused the parent projection before reading the child.
+test('a keyed collection member uses the parent all-columns refusal without revealing a child', async (t) => {
+  const { json } = await start(t);
+  for (const key of [G(11), G(42)]) {
+    const path = `/_api/accounts(${G(1)})/contact_customer_accounts(${key})?$select=fullname`;
+    const { status, body } = await json(path);
+    assert.equal(status, 403);
+    assert.equal(body.error.code, '90040101');
+    assert.equal(body.error.message, 'Attribute All Columns in table account is not enabled for Web Api.');
+    assert.equal((await json(path, { method: 'DELETE' })).status, 404);
+  }
+});
+
+// @test-kind security+observation: 2026-12-15 hosted collection DELETE cleared a listed lookup even though POST was refused. Check both endpoints.
+test('observed one-to-many unlink checks both listed columns and preserves the association if denied', async (t) => {
+  const settings = { ...SETTINGS, 'Webapi/account/fields': 'accountid,name' };
+  const observed = {
+    webApiCollectionUnlink: 'lookup',
+    webApiWriteResponse: 'portal-empty-204',
+    evidence: 'Invented portal with observed lookup unlinking',
+  };
+  const base = `/_api/accounts(${G(1)})/contact_customer_accounts`;
+  const keyed = `${base}(${G(11)})/$ref`;
+  const remove = (sim, path) => sim.json(path, { method: 'DELETE' });
+  const parent = (sim) => sim.rows('contact').find((row) => row.contactid === G(11)).parentcustomerid;
+  for (const options of [
+    { settings },
+    { settings: { ...settings, 'Webapi/account/fields': 'name' }, observed },
+    { settings: { ...settings, 'Webapi/contact/fields': 'fullname' }, observed },
+    { settings, observed, state: enforced([]) },
+  ]) {
+    const denied = await start(t, options);
+    assert.equal((await remove(denied, keyed)).status, 403);
+    assert.equal(parent(denied).id, G(1));
+  }
+  for (const byId of [false, true]) {
+    const sim = await start(t, { settings, observed });
+    const id = sim.app.url + `/_api/contacts(${G(11)})`;
+    const result = await remove(sim, byId ? base + '/$ref?$id=' + encodeURIComponent(id) : keyed);
+    assert.equal(result.status, 204, JSON.stringify(result.body));
+    assert.equal(result.headers.has('content-type'), false);
+    assert.equal(parent(sim), null);
+    const create = await sim.json(base + '/$ref', { method: 'POST', body: { '@odata.id': id } });
+    assert.equal(create.status, 403);
+    assert.equal(parent(sim), null);
+  }
+});
+
+// @test-kind observation+security: 2026-12-15 portal recorded a new child ETag for DELETE $ref?$id after a prior unlink and denied relink.
+test('observed $id removal touches an already null lookup only after authorization', async (t) => {
+  const settings = { ...SETTINGS, 'Webapi/account/fields': 'accountid,name' };
+  const observed = { webApiCollectionUnlink: 'lookup', evidence: 'Hosted second removal by ID' };
+  const base = `/_api/accounts(${G(1)})/contact_customer_accounts`;
+  const child = `/_api/contacts(${G(11)})`;
+  const byId = (sim) => sim.json(base + '/$ref?$id=' + encodeURIComponent(sim.app.url + child), { method: 'DELETE' });
+  const row = (sim) => sim.rows('contact').find((item) => item.contactid === G(11));
+  const sim = await start(t, { settings, observed });
+  const etag = async () => (await sim.json(child + '?$select=fullname')).body['@odata.etag'];
+  assert.equal((await sim.json(`${base}(${G(11)})/$ref`, { method: 'DELETE' })).status, 204);
+  const cleared = await etag();
+  assert.ok(cleared);
+  assert.equal(row(sim).parentcustomerid, null);
+  const rebound = await sim.json(base + '/$ref', { method: 'POST', body: { '@odata.id': sim.app.url + child } });
+  assert.equal(rebound.status, 403);
+  assert.equal(await etag(), cleared);
+  assert.equal((await byId(sim)).status, 204);
+  assert.equal(row(sim).parentcustomerid, null);
+  assert.notEqual(await etag(), cleared);
+
+  const unrelated = fixture();
+  unrelated.tables.contact[0].parentcustomerid.id = G(2);
+  const denied = enforced([]);
+  denied.tables.contact[0].parentcustomerid = null;
+  const ordinary = fixture();
+  ordinary.tables.contact[0].parentcustomerid = null;
+  for (const [options, status] of [
+    [{ state: denied, settings, observed }, 403],
+    [{ state: ordinary }, 204],
+    [{ state: unrelated, settings, observed }, 204],
+  ]) {
+    const other = await start(t, options);
+    const before = row(other);
+    assert.equal((await byId(other)).status, status);
+    assert.deepEqual(row(other), before);
+  }
 });

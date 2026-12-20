@@ -163,10 +163,16 @@ async function setup({ pageSize, state, retained = false } = {}) {
     requestId: 'test',
   });
   // The status monitor, as the router calls an extension route with the caller it resolved.
-  const monitor = (method, id, user = admin) => {
+  const monitor = async (method, id, user = admin) => {
     const path = `/api/backgroundoperation/${id}`;
     const route = routes.find((r) => r.match(path, method));
-    return route.handler({ method, url: new URL(`${ORIGIN}${path}`), caller: user, requestId: 'test' });
+    const answer = await route.handler({ method, url: new URL(`${ORIGIN}${path}`), caller: user, requestId: 'test' });
+    // The monitor answers indented JSON text; the tests read its members. Its own refusals (404, 409) are answers, not
+    // exceptions; the helper raises them so a test reads every refusal, its own or the privilege check's, the same way.
+    const body = JSON.parse(answer.body);
+    if (answer.status >= 400)
+      throw Object.assign(new Error(body.message ?? body.Message), { status: answer.status, body });
+    return { ...answer, body };
   };
   return {
     store,
@@ -546,7 +552,8 @@ test('cancel: DELETE on the monitor or a PATCH stops a queued operation; a finis
   await runInBackground(t.api, t.callOf(op), op);
   await t.flush();
   const done = bgRows(t).find((row) => row.backgroundoperationstatuscode === 30);
-  assert.equal((await failure(t.monitor('DELETE', done.backgroundoperationid))).status, 400);
+  // Live cov9-cross cross.background-status-monitor-delete: 409.
+  assert.equal((await failure(t.monitor('DELETE', done.backgroundoperationid))).status, 409);
   assert.equal(
     (
       await failure(
@@ -1044,11 +1051,14 @@ test('the cascade job ids answer the empty id, and a missing or malformed parame
     kind: 'function',
     binding: 'unbound',
   });
+  // Recorded native RetrieveCascade*AsyncJobId answers carry an empty AsyncJobName beside the empty id.
   assert.deepEqual((await assign.handle({ params: { ParentEntityId: BG_ID }, user: t.admin })).body, {
+    AsyncJobName: '',
     AsyncJobId: EMPTY_ID,
   });
   assert.equal((await failure(assign.handle({ params: {}, user: t.admin }))).status, 400);
   assert.deepEqual((await deleted.handle({ params: { ParentEntityIds: [BG_ID] }, user: t.admin })).body, {
+    AsyncJobName: '',
     AsyncJobId: EMPTY_ID,
   });
   assert.equal((await failure(deleted.handle({ params: { ParentEntityIds: BG_ID }, user: t.admin }))).status, 400);
@@ -1247,7 +1257,9 @@ test('a failed background operation is retried on a backoff, and the retry count
   await t.flush();
   assert.equal(calls, 1);
   assert.equal(bgRow(t, id).retrycount, 1);
-  assert.equal(bgRow(t, id).backgroundoperationstatecode, 0, 'waits for its retry');
+  // The retry waits Locked and In Progress (live cov10-cross 1797697671590 cross.background-operation-failure-monitor.row).
+  assert.equal(bgRow(t, id).backgroundoperationstatecode, 2, 'waits for its retry');
+  assert.equal(bgRow(t, id).backgroundoperationstatuscode, 20);
   assert.deepEqual(
     t.tasks.map((task) => task.due - t.time.now),
     [1000],

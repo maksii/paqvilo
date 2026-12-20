@@ -174,6 +174,7 @@
     });
     return result;
   };
+  const WEB_API_ACCEPT = { Accept: 'application/json, text/plain, */*' };
   const ajaxError = (message, status, body, requestId) =>
     Object.assign(new Error(message), { name: 'AjaxError', status, body, requestId });
   const canceled = (error, signal) =>
@@ -237,11 +238,23 @@
     return { data, status: response.status, ok: true, headers: headerObject(response.headers) };
   }
 
-  // ---- webAPI over the local portal Web API (/_api); errors are the AjaxError of the request.
+  // ---- webAPI over the local portal Web API (/_api), with the requests the platform library sends (dec17-portal
+  // r4-spare-a-1797651277754 and r4-spare-b-1797651408711 pages-client-webapi-wire:calls): Accept and the OData version
+  // headers on every record request, the anti-forgery token and x-requested-with only on a write, the path as given. A
+  // refused request rejects with the answer's error object (code, message and cdscode when sent), not an Error.
   const query = (options) => (options ? '?' + String(options).replace(/^\?/, '') : '');
   const key = (id) => String(id ?? '').replace(/[{}]/g, '');
-  const api = (method, path, body) =>
-    request({ method, url: '/_api/' + path, ...(body === undefined ? {} : { body }) });
+  async function api(method, path, body) {
+    const headers = { ...WEB_API_ACCEPT, 'OData-MaxVersion': '4.0', 'OData-Version': '4.0' };
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (method !== 'GET') Object.assign(headers, await writeHeaders());
+    const response = await webApiFetch(method, path, {
+      headers,
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const data = await parse(response);
+    return { data, status: response.status, ok: true, headers: headerObject(response.headers) };
+  }
   const FILE_CHUNK_SIZE = 4 * 1024 * 1024;
   const webAPI = {
     async createRecord(entitySetName, data) {
@@ -276,21 +289,31 @@
         '@odata.id': `${location.origin}/_api/${relatedEntitySetName}(${key(relatedId)})`,
       });
     },
-    async disassociateRecord(entitySetName, id, navigationProperty, _relatedEntitySetName, relatedId) {
-      await api('DELETE', `${entitySetName}(${key(id)})/${navigationProperty}(${key(relatedId)})/$ref`);
+    // The platform library names the related row in $id, for a collection-valued and a single-valued navigation alike
+    // (dec17-portal r7-spare-config-ab-1797662242300 pages-client-associate-disassociate listed.a and listed.b).
+    async disassociateRecord(entitySetName, id, navigationProperty, relatedEntitySetName, relatedId) {
+      await api(
+        'DELETE',
+        `${entitySetName}(${key(id)})/${navigationProperty}/$ref?$id=${location.origin}/_api/${relatedEntitySetName}(${key(relatedId)})`,
+      );
     },
     async getRecordCount(entitySetName) {
       return Number((await api('GET', `${entitySetName}/$count`)).data);
     },
     // File and image columns (Learn, client-api/dataverse) over the portal Web API's file-column routes
-    // (webapi-handler.mjs fileColumnRequest). The name goes in the x-ms-file-name query parameter, which carries
-    // names outside ASCII (Learn, file-column-data). ponytail: one request per file, no 4-MB chunks.
+    // (webapi-handler.mjs fileColumnRequest). ponytail: one request per file, no 4-MB chunks.
+    // The platform library PUTs the bytes with the name in the x-ms-file-name header (dec17-portal
+    // r4-spare-config-ab-1797651643360 pages-client-file-columns:calls after.a and after.b), without the characters a header
+    // cannot carry (above U+00FF): pqgap-ä€.txt went as pqgap-ä.txt (r7-spare-config-ab-1797662242300
+    // pages-client-upload-sizes:non-ascii listed.a and listed.b).
     async uploadFileToColumn(entitySetName, id, columnName, file) {
       if (!(file instanceof Blob)) throw new TypeError('$pages.webAPI.uploadFileToColumn needs a File.');
-      const name = encodeURIComponent(file.name || columnName);
-      await binary('PATCH', `${entitySetName}(${key(id)})/${columnName}?x-ms-file-name=${name}`, {
+      const name = Array.from(file.name || columnName)
+        .filter((character) => character.codePointAt(0) <= 0xff)
+        .join('');
+      await binary('PUT', `${entitySetName}(${key(id)})/${columnName}`, {
         body: file,
-        headers: { 'content-type': 'application/octet-stream' },
+        headers: { 'Content-Type': 'application/octet-stream', 'x-ms-file-name': name },
       });
     },
     async downloadFileFromColumn(entitySetName, id, columnName, options) {
@@ -308,11 +331,9 @@
       binary('GET', path, {
         headers: { Range: `bytes=${start}-${start + FILE_CHUNK_SIZE - 1}`, ...(etag ? { 'If-Match': etag } : {}) },
       });
-    const first = await read(0).catch((error) => {
-      // A stored zero-byte file cannot satisfy even the first range.
-      if (error?.status === 416) return binary('GET', path);
-      throw error;
-    });
+    const read0 = await binary('GET', path, { headers: { Range: `bytes=0-${FILE_CHUNK_SIZE - 1}` } }, [416]);
+    // A stored zero-byte file cannot satisfy even the first range.
+    const first = read0.status === 416 ? await binary('GET', path) : read0;
     const responseType = (response) => response.headers.get('mimetype') ?? response.headers.get('content-type') ?? '';
     const type = responseType(first);
     const firstBytes = await fileBytes(first);
@@ -355,23 +376,33 @@
     return total;
   }
 
-  async function binary(method, path, init = {}) {
-    const headers = { 'x-requested-with': 'XMLHttpRequest', ...init.headers };
-    if (method !== 'GET') headers.__RequestVerificationToken = await token();
+  // A file read sends Accept and its Range only; an upload adds the write headers (pages-client-file-columns:calls).
+  async function binary(method, path, init = {}, tolerated = []) {
+    const headers = { ...WEB_API_ACCEPT, ...init.headers };
+    if (method !== 'GET') Object.assign(headers, await writeHeaders());
+    return webApiFetch(method, path, { ...init, headers }, tolerated);
+  }
+  async function writeHeaders() {
+    return { 'x-requested-with': 'XMLHttpRequest', __RequestVerificationToken: await token() };
+  }
+  async function webApiFetch(method, path, init, tolerated = []) {
     let response;
     try {
-      response = await fetch('/_api/' + path, { method, credentials: 'same-origin', ...init, headers });
+      response = await fetch('/_api/' + path, { method, credentials: 'same-origin', ...init });
     } catch {
       throw ajaxError(`Network request to /_api/${path.split('?')[0]} failed.`, 0, null, undefined);
     }
-    if (!response.ok)
-      throw ajaxError(
-        `Request failed with status ${response.status}.`,
-        response.status,
-        await parse(response),
-        response.headers.get('x-ms-request-id') ?? undefined,
-      );
+    if (!response.ok && !tolerated.includes(response.status)) throw webApiFailure(response, await parse(response));
     return response;
+  }
+  function webApiFailure(response, data) {
+    if (data?.error && typeof data.error === 'object' && !Array.isArray(data.error)) return { ...data.error };
+    return ajaxError(
+      `Request failed with status ${response.status}.`,
+      response.status,
+      data,
+      response.headers.get('x-ms-request-id') ?? undefined,
+    );
   }
 
   // ---- Lists (Learn, client-api/lists).

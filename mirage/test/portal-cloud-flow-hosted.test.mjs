@@ -274,7 +274,7 @@ test('requests without the anti-forgery token or X-Requested-With, or with a bod
   ]) {
     assert.equal(response.status, 500, label);
     assert.equal(response.headers.get('content-type'), 'text/html; charset=utf-8', label);
-    assert.match(await response.text(), /<title>We&#39;re sorry, but something went wrong \(500\)<\/title>/, label);
+    assert.match(await response.text(), /<title>We're sorry, but something went wrong \(500\)<\/title>/, label);
   }
   const invalid = await post(FLOWS.echo.id, JSON.stringify({ eventData: '{not json' }));
   assert.deepEqual([invalid.status, invalid.headers.get('content-type'), await invalid.text()], [500, null, '']);

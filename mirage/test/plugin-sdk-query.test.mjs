@@ -909,7 +909,9 @@ test('SDK Mask, NotMask and MasksSelect filter on the bits of an integer column,
       .sort();
   for (const topCount of [null, 5]) {
     assert.deepEqual(titles('Mask', topCount), ['Five']);
-    assert.deepEqual(titles('NotMask', topCount), ['Four', 'Two']);
+    // NotMask keeps the rows that share no bit with the mask (FetchXML not-mask, live cov6-fetchxml
+    // mask-operators.integer.not-mask.single: 1 is no match of 3).
+    assert.deepEqual(titles('NotMask', topCount), ['Two']);
     assert.deepEqual(titles('MasksSelect', topCount), ['Five', 'Four']);
   }
 });

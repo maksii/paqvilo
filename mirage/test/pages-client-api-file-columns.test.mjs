@@ -373,18 +373,17 @@ test("a file column round-trips through the portal Web API with the visitor's ta
     'again',
     'refused uploads leave the file',
   );
-  // A nameless upload (as in the documented Power Pages sample) keeps the stored name.
+  // A nameless upload (as in the documented Power Pages sample) is stored as Untitled.txt, also over a named file
+  // (dec17-portal r7-spare-config-ab-1797662242300 file-upload-without-name:repatch listed.a and listed.b).
   assert.equal((await call('PATCH', `x_items(${ITEM})/x_doc`, 'third', octet)).status, 204);
   const kept = await call('GET', `x_items(${ITEM})/x_doc/$value`);
-  assert.deepEqual([await kept.text(), kept.headers.get('x-ms-file-name')], ['third', 'b.txt']);
-  // A file name is never a path: refused before anything is stored.
-  for (const name of ['..%2F..%2Fevil.txt', 'a%5Cb.txt', '..'])
-    assert.equal(
-      (await call('PATCH', `x_items(${ITEM})/x_doc?x-ms-file-name=${name}`, 'evil', octet)).status,
-      400,
-      name,
-    );
+  assert.deepEqual([await kept.text(), kept.headers.get('x-ms-file-name')], ['third', 'Untitled.txt']);
+  // A dot name is refused before anything is stored; a backslash is part of the stored name
+  // (dec17-portal r4-spare-config-ab-1797651643360 file-name-backslash-and-dot-segments after.a and after.b).
+  assert.equal((await call('PATCH', `x_items(${ITEM})/x_doc?x-ms-file-name=..`, 'evil', octet)).status, 400);
   assert.equal(await (await call('GET', `x_items(${ITEM})/x_doc/$value`)).text(), 'third');
+  assert.equal((await call('PATCH', `x_items(${ITEM})/x_doc?x-ms-file-name=a%5Cb.txt`, 'kept', octet)).status, 204);
+  assert.equal((await call('GET', `x_items(${ITEM})/x_doc/$value`)).headers.get('x-ms-file-name'), 'a\\b.txt');
   // An uploaded page never comes back as HTML on the portal origin.
   assert.equal(
     (await call('PATCH', `x_items(${ITEM})/x_doc?x-ms-file-name=a.html`, '<script>1</script>', octet)).status,
@@ -410,6 +409,38 @@ test("a file column round-trips through the portal Web API with the visitor's ta
     204,
   );
   assert.equal(await (await call('GET', `x_items(${ITEM})/x_name/$value`)).text(), 'Renamed');
+});
+
+// @test-kind observation: dec17-portal r4-spare-config-ab-1797651643360 file-name-backslash-and-dot-segments, after.a and after.b (paqvilo-developer webapi-contract-parity): a backslash name is stored and served as sent; probe-fields-more-ab-1797630461873 file-name-with-path:put after.a and after.b: a slash name (dir/pqgap.txt) answers 204; "." and ".." answer 400 9004010D cdscode 0x80043e09 and keep the stored file
+test('a file column keeps a backslash or slash in the file name and refuses a dot name as a blocked attachment', async (t) => {
+  const { call } = await simulator(t);
+  const octet = { 'content-type': 'application/octet-stream' };
+  const file = `x_items(${ITEM})/x_doc`;
+  const name = String.raw`..\kept.txt`;
+  assert.equal((await call('PUT', file, 'kept', { ...octet, 'x-ms-file-name': name })).status, 204);
+  for (const dots of ['..', '.']) {
+    const refused = await call('PUT', file, 'dots', { ...octet, 'x-ms-file-name': dots });
+    assert.equal(refused.status, 400, dots);
+    assert.deepEqual(await refused.json(), {
+      error: { code: '9004010D', message: 'Common Data Service error occurred.', cdscode: '0x80043e09' },
+    });
+  }
+  const download = await call('GET', `${file}/$value`);
+  assert.equal(await download.text(), 'kept');
+  // The backslash stays inside the quoted name, as recorded.
+  assert.equal(download.headers.get('x-ms-file-name'), name);
+  assert.equal(download.headers.get('content-disposition'), `inline; filename="${name}"`);
+  // A name ending in a backslash would escape the closing quote: it keeps the safe RFC 6266 form.
+  const trailing = 'kept\\';
+  assert.equal((await call('PUT', file, 'kept', { ...octet, 'x-ms-file-name': trailing })).status, 204);
+  assert.equal(
+    (await call('GET', `${file}/$value`)).headers.get('content-disposition'),
+    `inline; filename="kept_"; filename*=UTF-8''kept%5C`,
+  );
+  // A slash name is accepted and kept as sent (the recording does not read it back; the safe header form stays).
+  assert.equal((await call('PUT', file, 'slash', { ...octet, 'x-ms-file-name': 'dir/kept.txt' })).status, 204);
+  const slash = await call('GET', `${file}/$value`);
+  assert.deepEqual([await slash.text(), slash.headers.get('x-ms-file-name')], ['slash', 'dir/kept.txt']);
 });
 
 // @test-kind contract: portal range reads expose a stable validator and cannot mix file versions
@@ -575,4 +606,56 @@ test('closing the runtime drains an accepted blob release before its state direc
     await app.close();
     await remove(dir, { recursive: true, force: true });
   }
+});
+
+// @test-kind observation: dec17-portal r2-probe-window-ab-1797640660728 (paqvilo-developer webapi-contract-parity) types and expand phases of runs a and b: GET <file>/$value with Range bytes=0-3 and If-Match "0000" answered 206 with the bytes
+test('observed portal file range reads no If-Match', async (t) => {
+  const { call } = await simulator(t, {
+    observed: { webApiFileDownload: 'portal-range', evidence: 'invented site' },
+  });
+  const file = `x_items(${ITEM})/x_doc`;
+  const upload = await call('PATCH', file, 'invented bytes', {
+    'content-type': 'application/octet-stream',
+    'x-ms-file-name': 'invented.txt',
+  });
+  assert.equal(upload.status, 204);
+  const ranged = await call('GET', `${file}/$value`, undefined, { Range: 'bytes=0-3', 'If-Match': '"0000"' });
+  assert.equal(ranged.status, 206);
+  assert.equal(await ranged.text(), 'inve');
+});
+
+// @test-kind observation: dec17-portal r2-probe-window-ab-1797640660728 and probe-fields-more-ab-1797630461873 (paqvilo-developer webapi-contract-parity), runs a and b behind the indented JSON.NET gateway: a 206 file range exposed only the gateway's own x-ms-user-trace, and the refusal of a ranged download answered Cache-Control no-cache (an unranged one and uploads no-cache, no-store, must-revalidate)
+test('observed portal file range behind the JSON.NET gateway passes its cache and exposed headers through', async (t) => {
+  const { call } = await simulator(t, {
+    observed: {
+      webApiFileDownload: 'portal-range',
+      webApiReadResponse: 'jsonnet-indented',
+      headers: { webApi: { 'cache-control': 'no-cache, no-store, must-revalidate' } },
+      evidence: 'invented site',
+    },
+  });
+  const file = `x_items(${ITEM})/x_doc`;
+  const upload = await call('PATCH', file, 'invented bytes', {
+    'content-type': 'application/octet-stream',
+    'x-ms-file-name': 'invented.txt',
+  });
+  assert.equal(upload.status, 204);
+  const ranged = await call('GET', `${file}/$value`, undefined, { Range: 'bytes=0-3' });
+  assert.equal(ranged.status, 206);
+  assert.equal(ranged.headers.get('access-control-expose-headers'), null);
+  assert.equal(ranged.headers.get('cache-control'), 'no-cache');
+  const missing = `x_items(00000000-0000-4000-8000-0000000000ff)/x_doc/$value`;
+  const ranged404 = await call('GET', missing, undefined, { Range: 'bytes=0-3' });
+  assert.ok(ranged404.status >= 400, String(ranged404.status));
+  assert.equal(ranged404.headers.get('cache-control'), 'no-cache');
+  // An upload refusal and an unranged download refusal keep the gateway's header.
+  const plain404 = await call('GET', missing);
+  assert.equal(plain404.headers.get('cache-control'), 'no-cache, no-store, must-revalidate');
+  const chunked = await call('PATCH', file, 'invented bytes', {
+    'content-type': 'application/octet-stream',
+    'x-ms-file-name': 'invented.txt',
+    'x-ms-transfer-mode': 'chunked',
+  });
+  assert.ok(chunked.status >= 400, String(chunked.status));
+  assert.equal(chunked.headers.get('cache-control'), 'no-cache, no-store, must-revalidate');
 });

@@ -315,8 +315,10 @@ export async function closeLateBrowser(launching, close) {
  */
 export async function until(fn, timeout = 30_000, signal, progress = () => 0) {
   const started = Date.now();
+  // Evaluate the first poll at entry. A clock tick before the loop must not consume a positive timeout.
+  let now = started;
   let last;
-  while (Date.now() < Math.max(started, progress()) + timeout) {
+  while (now < Math.max(started, progress()) + timeout) {
     signal?.throwIfAborted();
     try {
       last = await fn();
@@ -325,6 +327,7 @@ export async function until(fn, timeout = 30_000, signal, progress = () => 0) {
       /* page is navigating */
     }
     await sleep(250, signal);
+    now = Date.now();
   }
   return last || null;
 }

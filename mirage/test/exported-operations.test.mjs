@@ -775,7 +775,7 @@ test('registered HTTP operations enforce exported roles and CSRF and server logi
   const refusedFlow = await post(cloud);
   assert.equal(refusedFlow.status, 500);
   assert.equal(refusedFlow.headers.get('content-type'), 'text/html; charset=utf-8');
-  assert.match(await refusedFlow.text(), /<title>We&#39;re sorry, but something went wrong \(500\)<\/title>/);
+  assert.match(await refusedFlow.text(), /<title>We're sorry, but something went wrong \(500\)<\/title>/);
   assert.equal(globalThis.__inventedSampleRequestRuns, undefined, 'the refused request did not run the flow');
   const authorized = { __RequestVerificationToken: token };
   const result = await post(logic, {

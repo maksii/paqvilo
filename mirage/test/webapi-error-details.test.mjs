@@ -867,3 +867,74 @@ test('server-side portal Web API errors keep their classified status and a non-e
   const conflict = webApiErrorResponse(new DataError('Changed.', 409, 'StateConflict'));
   assert.deepEqual([conflict.status, conflict.body.error.code], [409, 'StateConflict']);
 });
+
+// @test-kind observation: Repeated portal PATCH probes and independent row reads with Prefer and stale If-Match.
+test('an observed portal can ignore write preferences and conditions without changing the default', async (t) => {
+  for (const classic of [true, false]) {
+    const app = await fixture(t, 'odata-wrapper', {
+      webApiWriteResponse: 'portal-classic',
+      ...(classic ? { webApiWriteHeaders: 'ignored' } : {}),
+    });
+    const created = await fetch(app.url + '/_api/probes', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        __RequestVerificationToken: app.csrf,
+        Prefer: 'return=representation',
+      },
+      body: '{"title":"Added"}',
+    });
+    assert.equal(created.status, classic ? 204 : 201);
+    assert.ok(created.headers.get('entityid'));
+    const sendPatch = (title, headers) =>
+      fetch(app.url + '/_api/probes(' + id + ')', {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', __RequestVerificationToken: app.csrf, ...headers },
+        body: JSON.stringify({ title }),
+      });
+    const preferred = await sendPatch('First', { Prefer: 'return=representation' });
+    assert.equal(preferred.status, classic ? 204 : 200);
+    if (classic) {
+      assert.equal(preferred.headers.get('entityid'), id);
+      assert.equal((await preferred.arrayBuffer()).byteLength, 0);
+    } else assert.equal((await preferred.json()).title, 'First');
+    const stale = await sendPatch('Second', { 'If-Match': 'W/"0"' });
+    assert.equal(stale.status, classic ? 204 : 412);
+    assert.equal(app.state().data.probe[0].title, classic ? 'Second' : 'First');
+    const existing = await sendPatch('Third', { 'If-None-Match': '*' });
+    assert.equal(existing.status, classic ? 204 : 412);
+    assert.equal(app.state().data.probe[0].title, classic ? 'Third' : 'First');
+    const remove = () =>
+      fetch(app.url + '/_api/probes(' + id + ')', {
+        method: 'DELETE',
+        headers: { __RequestVerificationToken: app.csrf, 'If-Match': 'W/"0"' },
+      });
+    assert.equal((await remove()).status, classic ? 204 : 412);
+    if (classic) {
+      const again = await remove();
+      assert.equal(again.status, 404);
+      const error = (await again.json()).error;
+      assert.equal(error.code, '9004010D');
+      assert.equal(error.innererror, undefined);
+    }
+  }
+});
+
+// @test-kind observation: The captured portal omitted Content-Type on property writes and entity deletes.
+test('the empty 204 response profile extends classic portal headers to property writes and entity deletion', async (t) => {
+  const app = await fixture(t, 'odata-wrapper', { webApiWriteResponse: 'portal-empty-204' });
+  for (const [method, path, body] of [
+    ['PUT', '/title', '{"value":"new"}'],
+    ['DELETE', '/title'],
+    ['DELETE', ''],
+  ]) {
+    const response = await fetch(app.url + '/_api/probes(' + id + ')' + path, {
+      method,
+      headers: { __RequestVerificationToken: app.csrf, 'content-type': 'application/json' },
+      body,
+    });
+    assert.equal(response.status, 204, method + path);
+    assert.equal(response.headers.has('content-type'), false);
+    assert.equal((await response.arrayBuffer()).byteLength, 0);
+  }
+});

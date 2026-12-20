@@ -5,6 +5,8 @@ import { DataError } from './data-error.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
 import { ownerColumns } from './dataverse-security.mjs';
 import { relationshipsOf } from './dataverse-standard.mjs';
+import { parseDataverseTop } from './dataverse-top.mjs';
+import { parseExpand, parseOrderBy } from './odata-query.mjs';
 
 const TEXT = 'nvarchar',
   INT = 'int',
@@ -101,11 +103,29 @@ function userQueryOf(api, c, id) {
   return { returned: row.returnedtypecode, fetchXml: row.fetchxml };
 }
 
+// A many-to-many navigation reads the rows the parent's intersect rows reach (live cov3-odata-query
+// views.savedQueryOnManyToManyNavigation); a parent that reaches none reads no row, as no id is null.
+function intersectCondition(store, rel, parent) {
+  const from = idOf(parent[rel.from]);
+  const edges = store.tableRows(store.resolveMapping(rel.intersect.entity).logicalName);
+  const values = [
+    ...new Set(
+      edges
+        .filter((edge) => idOf(edge[rel.intersect.from]) === from && edge[rel.intersect.to] != null)
+        .map((edge) => idOf(edge[rel.intersect.to])),
+    ),
+  ];
+  if (!from || !values.length) return `<condition attribute="${rel.to}" operator="null" />`;
+  const listed = values.map((value) => `<value>${xmlEscape(value)}</value>`).join('');
+  return `<condition attribute="${rel.to}" operator="in">${listed}</condition>`;
+}
+
 // Navigation collection (`parent(<id>)/<relationship>/?savedQuery=`): add the parent's link as a FetchXML condition.
 // The records layer sets c.navigation = { parent: { mapping, id }, name } for these; any other property route
 // (or an unknown or single-valued relationship) is refused, never answered with the unfiltered set.
-// ponytail: many-to-many (intersect) relationships are not modelled; the parent link is assumed non-null (the id column).
-function withRelationship(api, c, fetchXml) {
+// ponytail: the parent link is assumed non-null (the id column).
+// A fetchXml on a navigation is scoped the same way (live cov5-fetchxml nav.fetch-on-existing-navigation, .many-to-many).
+export function withRelationship(api, c, fetchXml) {
   if (c.route?.kind !== 'property') return fetchXml;
   const nav = c.navigation;
   const parentMapping = nav?.parent?.mapping;
@@ -120,18 +140,68 @@ function withRelationship(api, c, fetchXml) {
       { innerCode: '0x80060888' },
     );
   }
-  if (rel.intersect)
-    throw new DataError('Many-to-many predefined query navigation is not supported.', 501, 'NotImplemented');
   const parentId = idOf(nav.parent.id);
   const parent = api.store
     .tableRows(parentMapping.logicalName)
     .find((r) => idOf(r[parentMapping.idColumn]) === parentId);
   if (!parent) throw notFound(parentMapping.logicalName, nav.parent.id);
-  const filter = `<filter type="and"><condition attribute="${rel.to}" operator="eq" value="${xmlEscape(parent[rel.from])}" /></filter>`;
+  const condition = rel.intersect
+    ? intersectCondition(api.store, rel, parent)
+    : `<condition attribute="${rel.to}" operator="eq" value="${xmlEscape(parent[rel.from])}" />`;
+  const filter = `<filter type="and">${condition}</filter>`;
   return fetchXml.replace(
     /<entity\b([^>]*?)(\/?)>/i,
     (_, attrs, selfClosing) => `<entity${attrs}>${filter}${selfClosing ? '</entity>' : ''}`,
   );
+}
+
+// The options a direct read gives beside a stored view: only many-to-one expansions (the records layer checks the list of
+// options). $top, $orderby and $count run as the view's own top, order and total, and Prefer odata.maxpagesize pages it as a
+// collection is paged, from the cookie of its $skiptoken (live cov-odata-query views.savedQuery.*: an order replaces the
+// view's). Answers { xml, paged }.
+const VIEW_COOKIE = /<cookie\s+pagenumber="(\d+)"\s+pagingcookie="([^"]*)"/;
+const attributeText = (value) => String(value).replace(/[&<>"]/g, (ch) => `&#${ch.codePointAt(0)};`);
+function viewPageAttributes(c) {
+  const size = c.prefer?.maxPageSize;
+  if (!(size > 0) || c.url.searchParams.has('$top')) return []; // NOSONAR: <= 0 differs when no page size is preferred (undefined)
+  const cookie = VIEW_COOKIE.exec(c.url.searchParams.get('$skiptoken') ?? '');
+  if (!cookie) return [`count="${size}"`];
+  let inner = cookie[2];
+  try {
+    inner = decodeURIComponent(decodeURIComponent(inner));
+  } catch {
+    // A cookie that is no percent-encoding is read as it is.
+  }
+  return [`count="${size}"`, `page="${Number(cookie[1])}"`, `paging-cookie="${attributeText(inner)}"`];
+}
+function withViewOptions(api, c, mapping, fetchXml) {
+  const params = c.url.searchParams;
+  const relationships = relationshipsOf(api.store, mapping.logicalName, mapping.relationships);
+  if (parseExpand(params.get('$expand')).some((item) => relationships[item.navigation]?.many))
+    throw new DataError(
+      'Only many-to-one relationship are supported while passing $expand with saved query,user query or fetchXml.',
+      400,
+      'InvalidRequest',
+      { innerCode: '0x80060888' },
+    );
+  const paging = viewPageAttributes(c);
+  const attributes = [...paging];
+  if (params.has('$top')) attributes.push(`top="${parseDataverseTop(params.get('$top'))}"`);
+  if (params.get('$count') === 'true') attributes.push('returntotalrecordcount="true"');
+  let xml = attributes.length ? fetchXml.replace(/<fetch\b/i, (open) => `${open} ${attributes.join(' ')}`) : fetchXml;
+  const order = parseOrderBy(params.get('$orderby'), { nativeSyntax: true });
+  if (order.length && order.every((item) => item.path.length === 1)) {
+    const orders = order
+      .map((item) => `<order attribute="${item.path[0]}" descending="${item.descending}" />`)
+      .join('');
+    xml = xml
+      .replace(/<order\b[^>]*\/>/gi, '')
+      .replace(
+        /<entity\b([^>]*?)(\/?)>/i,
+        (_, attrs, closed) => `<entity${attrs}>${orders}${closed ? '</entity>' : ''}`,
+      );
+  }
+  return { xml, paged: paging.length > 0 };
 }
 
 // RetrieveExchangeRate: the exchangerate of a transactioncurrency row, read under the caller's privileges and row access.
@@ -242,18 +312,17 @@ export function install(api) {
       );
     }
     const query = savedId != null ? savedQueryOf(api, savedId) : userQueryOf(api, c, userId);
-    // The entity-name mismatch answer (0x80041128) is documented for FetchXML and assumed for this path.
     if (String(query.returned ?? '').toLowerCase() !== mapping.logicalName) {
-      throw new DataError(
-        'The entity name specified in fetchxml does not match the entity name specified in the Entity or Query Expression.',
-        400,
-        'InvalidRequest',
-        { innerCode: '0x80041128' },
-      );
+      throw new DataError('No Query View exists with the Given Query Id on the Entity Set.', 400, 'InvalidRequest', {
+        innerCode: '0x80060888',
+      });
     }
     // Native lists a saved query's context columns in the saved attribute order.
+    const direct = Boolean(c.dataverseHttpReader) && !c.portal;
+    const view = direct ? withViewOptions(api, c, mapping, query.fetchXml) : { xml: query.fetchXml, paged: false };
     return {
-      fetchXml: withRelationship(api, c, query.fetchXml),
+      fetchXml: withRelationship(api, c, view.xml),
+      ...(view.paged ? { viewPage: true } : {}),
       ...(savedId != null ? { columnOrder: 'attribute' } : {}),
     };
   });

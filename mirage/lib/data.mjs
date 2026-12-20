@@ -1,10 +1,13 @@
+import { floatParameterError } from './dataverse-condition-checks.mjs';
 import { parseDataverseDecimalString } from './dataverse-decimal-input.mjs';
+import { remainingPageTop } from './dataverse-top.mjs';
 import { mkdir, rename, rm } from 'node:fs/promises';
 import { dirname, join, resolve, basename } from 'node:path';
 import { createHash } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isDeepStrictEqual, types as utilTypes } from 'node:util';
 import { cloneStateData } from './state-clone.mjs';
+import { clusteredRows } from './dataverse-aggregates.mjs';
 import fsSync from 'node:fs';
 import { tmpdir } from 'node:os';
 import { RecordPageSession, pagedRecordsOf } from './record-tables.mjs';
@@ -35,9 +38,19 @@ import {
   alternateKeyOf,
   duplicateAlternateKey,
 } from './alternate-key-values.mjs';
+import { organizationRecord } from './organization-context.mjs';
+import { platformTable } from './dataverse-implicit-relationships.mjs';
 import { assertElasticRecord, isElastic, samePartition, recordKey } from './dataverse-elastic.mjs';
 import { columnOptions, editedChoices, withEditedOptions } from './column-options.mjs';
-import { customerAddressColumns, relationshipsOf, standardFields, standardTableDef } from './dataverse-standard.mjs';
+import {
+  customerAddressColumns,
+  inheritedNavigation,
+  relationshipsOf,
+  standardCollectionOwner,
+  standardFields,
+  standardTableDef,
+  webApiRelationships,
+} from './dataverse-standard.mjs';
 import { cascadeAction } from './relationship-cascade.mjs';
 import { ownershipOf, traceDecision } from './dataverse-security.mjs';
 import { countWork, trackWork, workOf } from './work-counter.mjs';
@@ -58,13 +71,23 @@ import {
   untrackedEntries,
 } from './state-tracking.mjs';
 import { jsonChunks, stateDigest } from './state-stream.mjs';
+import { stampActivityAddresses } from './dataverse-activity-parties.mjs';
 import { initializationFingerprint, initializationDelta, initializationEntries } from './state-initialization.mjs';
 import { validatePersonaCatalog } from './persona-catalog.mjs';
-import { platformValues, validatePlatformOverrides, assertAttachmentPolicy } from './platform-settings.mjs';
+import {
+  platformValues,
+  validatePlatformOverrides,
+  assertAttachmentPolicy,
+  stampActivityAttachment,
+  stampActivityUpdate,
+  stampActivityCreate,
+  stampAttachmentSize,
+} from './platform-settings.mjs';
 import { platformConfig, applyPlatformConfig } from './platform-config.mjs';
 import { validateExperimentPresets } from './experiment-presets.mjs';
 import { attachODataReaderDetails, odataConversionDetails } from './webapi-error-details.mjs';
 import { attachDataverseReaderDetails } from './dataverse-reader-details.mjs';
+import { displayDouble } from './dataverse-json-reader.mjs';
 import {
   isExactNumeric,
   exactNumeric,
@@ -133,6 +156,7 @@ import {
 } from './odata-query.mjs';
 import {
   fieldKind,
+  formattedValue,
   formatDotNetDate,
   primaryNameColumn,
   primaryNameValue,
@@ -141,14 +165,30 @@ import {
   isoUtc,
   parseDateValue,
   dateTimeRangeError,
+  choiceOptions,
   valuesEqual,
   looksLikeDate,
   guidKey,
   foldText,
+  padless,
   makeSortKey,
   compareSortKeys,
+  statusReasonError,
   optionMetadataLabel,
 } from './dataverse-values.mjs';
+
+// The {RANDSTRING:n} segment of an autonumber value: n characters, upper-case letters and digits in turn (live cov8-operations
+// 1797663719365 r8-autonumber-column rows: R-V9F7, F6T8Z0, H3Q7D1). The service's values are random; this stand-in is derived
+// from the column, the sequence number and the place, so a replay is repeatable. A length over six is stored without a check
+// (.invalid.row: 201) and generates that many characters (assumed).
+function randomSegment(seed, length) {
+  const digest = createHash('sha256').update(seed).digest();
+  const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  return Array.from({ length: Math.max(0, length) }, (_unused, index) => {
+    const byte = digest[index % digest.length];
+    return index % 2 === 0 ? letters[byte % letters.length] : String(byte % 10);
+  }).join('');
+}
 // The store's query error type lives in data-error.mjs; this re-export keeps imports working.
 export { DataError };
 
@@ -194,6 +234,15 @@ class PromotedBackup {
 }
 // A rollback backup is a whole copy of the state, or a lazy one (state-tracking.mjs) that copied only what the
 // transaction reached.
+// A row deep-inserted into a collection belongs to the row it is inserted under: a bind of its own on that lookup is ignored
+// (live cov-writes writes.deep-insert-nested-bind).
+function withoutParentBind(relationships, value, column) {
+  const navigations = Object.keys(relationships).filter(
+    (name) => relationships[name]?.many === false && relationships[name].from === column,
+  );
+  const binds = new Set([column, ...navigations].map((name) => name + '@odata.bind'));
+  return Object.fromEntries(Object.entries(value).filter(([key]) => !binds.has(key)));
+}
 const lazyBackup = (backup) => backup instanceof LazyBackup || backup instanceof PromotedBackup;
 // Closes the lazy backup a replaced rollback point held (a promoted one closes the backup it wraps); a whole copy has nothing to close.
 const closeBackup = (backup) => {
@@ -215,13 +264,98 @@ const requestRowSources = new AsyncLocalStorage();
 const portalZones = new Map();
 // The comparable key of a provider row id (data.mjs providerOrder).
 const providerRowKey = (value) => guidKey(scalar(value)) ?? String(scalar(value) ?? '').toLowerCase();
-/** Whether $apply steps are filter(<a path through a navigation of `mapping`>)/aggregate($count as <alias>) only. */
-function navigationFilterCount(steps, mapping) {
-  if (steps.length !== 2 || steps[0].kind !== 'filter' || steps[1].kind !== 'aggregate') return false;
-  if (!steps[1].aggregates.length || steps[1].aggregates.some((aggregate) => aggregate.method !== '$count'))
-    return false;
-  return expressionPaths(steps[0].ast).some(
-    (segments) => segments.length > 1 && Object.hasOwn(mapping.relationships ?? {}, segments[0]),
+const lookupColumn = (name) => /^_(.+)_value$/.exec(name)?.[1] ?? name;
+// A filter followed only by groupby or aggregate steps that aggregate (dec17-portal spare-more apply-groupby-aggregate
+// and apply-aggregate-sum, runs a and b); a filter before a plain groupby is not recorded.
+function filteredAggregate(steps) {
+  const rest = steps.slice(1);
+  return (
+    steps.length > 1 &&
+    steps[0].kind === 'filter' &&
+    rest.every((step) => ['groupby', 'aggregate'].includes(step.kind)) &&
+    rest.some((step) => step.kind === 'aggregate' || step.aggregates?.length)
+  );
+}
+// The portal answers filter(...) followed by groupby or aggregate steps with one empty object per matching row and no
+// aggregate (hosted session F1 follow-up (2) 2026-11-27, runs a and b, nav-followup-nested
+// control:apply-lookup-filter-count and control:apply-collection-any-count: value [{}, {}]; its FetchXML asks for
+// aggregate="true" with no aggregate attribute; dec17-portal spare-more apply-groupby-aggregate and
+// apply-aggregate-sum, runs a and b: a column filter then groupby/$count or sum and max answered the same). Null for
+// any other $apply.
+function portalApplyAnswer(steps, rows, applyContext, options, observed) {
+  if (options.portalRequest === true && navigationGroupby(steps)) return navigationGroups(steps, rows, applyContext);
+  if (options.portalRequest === true && filteredAggregate(steps))
+    return { value: evaluateApply([steps[0]], rows, applyContext).rows.map(() => ({})), rowsOnly: true };
+  if (options.portalRequest === true && observed?.webApiApply === 'rows-only' && rowsOnlyApply(steps)) {
+    const matched = steps[0].kind === 'filter' ? evaluateApply([steps[0]], rows, applyContext).rows : rows;
+    return { value: matched.map(() => ({})), rowsOnly: true };
+  }
+  return null;
+}
+// A filter then a groupby whose every property is a path through a navigation (dec17-portal
+// r9-spare-listed-ab-1797673201428 apply-groupby-navigation-path before and restored).
+function navigationGroupby(steps) {
+  const [filter, group, ...rest] = steps;
+  return (
+    filter?.kind === 'filter' &&
+    group?.kind === 'groupby' &&
+    rest.length === 0 &&
+    group.properties?.length > 0 &&
+    group.properties.every((path) => path.length > 1)
+  );
+}
+// The portal answers it with the groups of the filtered rows that have the related row, each named
+// <related table>_<column> with its AttributeName annotation, and no aggregate value: before, no filtered item was linked
+// and the answer was []; restored, two of three were linked to one probe and the answer was one group without $count.
+function navigationGroups([filter, group], rows, applyContext) {
+  const linked = evaluateApply([filter], rows, applyContext).rows.filter((row) =>
+    group.properties.every((path) => applyContext.joins(row, path)),
+  );
+  const keys = group.properties.map((path) => [
+    path,
+    `${applyContext.targetLogicalName(path.slice(0, -1))}_${path.at(-1)}`,
+  ]);
+  const groups = new Map();
+  for (const row of linked) {
+    const values = keys.map(([path]) => scalar(applyContext.pathValue(row, path)) ?? null);
+    const id = JSON.stringify(values);
+    if (!groups.has(id))
+      groups.set(
+        id,
+        Object.fromEntries(
+          keys.flatMap(([path, key], index) => [
+            [`${key}@OData.Community.Display.V1.AttributeName`, path.at(-1)],
+            [key, values[index]],
+          ]),
+        ),
+      );
+  }
+  return { value: [...groups.values()], rowsOnly: true };
+}
+// observed.webApiApply rows-only: every $apply of groupby or aggregate steps, after an optional filter, answers one empty
+// object per matching row (dec17-portal spare-more3-a-1797646605273 and spare-more3-b-1797646665599 apply-plain-groupby
+// filtered and unfiltered and apply-aggregate-without-filter; r2-probe-window-ab-1797640660728 filter then plain groupby).
+function rowsOnlyApply(steps) {
+  const rest = steps[0]?.kind === 'filter' ? steps.slice(1) : steps;
+  return rest.length > 0 && rest.every((step) => ['groupby', 'aggregate'].includes(step.kind));
+}
+/**
+ * Whether $apply groups by the row key, filters by the primary name and reads no other column: the index of the name then
+ * answers the query, by name and key (live open36 group.2, .3 and fetch.key).
+ */
+function readsNameIndex(steps, mapping) {
+  const group = steps.find((step) => step.kind === 'groupby');
+  const filter = steps.find((step) => step.kind === 'filter');
+  const own = (path) => path.length === 1 && [mapping.idColumn, mapping.nameColumn].includes(path[0]);
+  return Boolean(
+    filter &&
+    group?.properties?.some((path) => path[0] === mapping.idColumn) &&
+    expressionPaths(filter.ast).some((path) => path[0] === mapping.nameColumn) &&
+    [
+      ...expressionPaths(filter.ast),
+      ...group.properties,
+      ...(group.aggregates ?? []).flatMap(({ path }) => (path ? [path] : [])),
+    ].every(own),
   );
 }
 const portalZoneOffset = (zone) => {
@@ -319,6 +453,16 @@ const rowCountOf = (value) => {
 };
 const own = (obj, key) => Object.hasOwn(obj, key);
 const pluginValueAbsent = (value) => value == null || value === '';
+// A lookup a platform step stamped (the default transaction currency) is no portal visitor's association: the binding
+// checks leave it out on update as on create (dec17-portal r7-spare-config-ab-1797662242300
+// negative-money-formatted-value:patch listed.a and listed.b: a money value patched without Append on transactioncurrency
+// answered 204).
+function withoutPlatformLookups(input, options, identity) {
+  if (identity?.dataverse || !options?.platformLookups?.length) return input;
+  const rest = { ...input };
+  for (const name of options.platformLookups) delete rest[name];
+  return rest;
+}
 const ownMember = (value, key) => (value != null && own(value, key) ? value[key] : undefined);
 // Row columns a write's Target never shows: the row version, and empty on-behalf/team ownership lookups
 // (native Create Targets carry an empty modifiedonbehalfby, never an empty createdonbehalfby or owningteam).
@@ -338,9 +482,48 @@ function blankTextColumns(store, mapping, input, options, operation) {
       fieldKind(store.fieldDefinition(mapping.logicalName, name, options.metadata)) === 'string',
   );
 }
+const ACTIVITY_VIEW = 'activitypointer';
+// A table derived from activitypointer, whose rows are activities.
+const platformActivity = (mapping) =>
+  mapping.logicalName !== ACTIVITY_VIEW && standardTableDef(mapping.logicalName)?.isActivity === true;
 const formattedAnnotation = '@OData.Community.Display.V1.FormattedValue';
 const lookupAnnotation = '@Microsoft.Dynamics.CRM.lookuplogicalname';
 
+// A note written with a body is a document (recorded portal run demo-a, notes-read-documentbody); a body the storage
+// routing moved to its provider leaves the key in its place. A note created without one has size 0 (live cov5-writes
+// writes.r5-annotation-download-no-document.setup.read).
+// The note names its object's table, and a body written by an update without a type is application/octet-stream (live
+// cov6-writes writes.r6-note-update-and-nav-create: a note created through the navigation, then given a body by PATCH).
+// An update that empties the body (null or '') leaves no document of size 0, its file name and type kept (live
+// cov12-writes/1797712228306 writes.r12-note-attachment-removed-by-patch, .documentbody and .empty-body).
+const markDocument = (row, written, created = false) => {
+  if (written.documentbody || written.__blobkey) {
+    row.isdocument = true;
+    if (!created) row.mimetype ??= 'application/octet-stream';
+  } else if (created) row.filesize ??= 0;
+  else if (Object.hasOwn(written, 'documentbody') && row.__blobkey == null) {
+    row.isdocument = false;
+    row.filesize = 0;
+  }
+  const object = row.objectid?.logical_name;
+  if (typeof object === 'string' && object) row.objecttypecode = object;
+};
+
+function assertPortalUpdateStatus(store, m, previous, changes, options) {
+  if (!options.portalRequest || !options.odataErrorDetails || !Number.isInteger(changes.statuscode)) return;
+  if (own(changes, 'statecode') && !Number.isInteger(changes.statecode)) return;
+  const message = statusReasonError(
+    m,
+    {
+      [m.idColumn]: previous[m.idColumn],
+      statecode: changes.statecode ?? previous.statecode,
+      statuscode: changes.statuscode,
+    },
+    store.fieldDefinition(m.logicalName, 'statecode', options.metadata),
+    store.fieldDefinition(m.logicalName, 'statuscode', options.metadata),
+  );
+  if (message) throw new DataError(message, 400, 'InvalidStateCodeStatusCode', { innerCode: '0x80048408' });
+}
 function committedPluginParent(store, mapping, operation, target, row, options) {
   const tag = store.pluginSdkTag,
     values = {
@@ -660,6 +843,24 @@ const field = (row, name) => {
   if (name.startsWith('_') && name.endsWith('_value')) return scalar(row[name.slice(1, -6)]);
   return name.split('/').reduce((v, k) => v?.[k], row);
 };
+// A polymorphic reference must match its table as well as its ID. Untyped lookups keep the ID-only rule.
+function lookupMatchesTable(row, column, logical) {
+  const reference = field(row, column);
+  const table = reference?.logical_name ?? reference?.logicalName ?? row[`_${column}_value${lookupAnnotation}`];
+  return !table || !logical || String(table).toLowerCase() === logical.toLowerCase();
+}
+
+function matchingTargets(rows, relationship, sourceTable) {
+  if (relationship.many === false || !sourceTable) return rows;
+  return rows.filter((item) => lookupMatchesTable(item, relationship.to, sourceTable));
+}
+
+function navigationTargets(rows, row, rel, target, sourceLogical) {
+  if (!isElastic(target) || rel.many !== false) return matchingTargets(rows, rel, sourceLogical);
+  const partition = row[`${rel.from}pid`] ?? columnValue(row, rel.from)?.partitionid;
+  return rows.filter((candidate) => samePartition(candidate.partitionid, partition));
+}
+
 const insertSorted = (list, value) => {
   if (!list.length || list.at(-1) < value) {
     list.push(value);
@@ -878,7 +1079,8 @@ const keySegmentBucket = (value, collation, kind) => {
     return undefined;
   const guid = guidKey(raw);
   if (guid) return `g${guid}`;
-  const folded = foldText(raw, collation);
+  // Trailing spaces do not tell two texts apart (live open35 patch.space).
+  const folded = foldText(padless(raw), collation);
   // A non-GUID that folds to a GUID can compare equal to a raw GUID via
   // text equality. Keep it wild so a g-bucket cannot hide that match.
   if (guidKey(folded)) return undefined;
@@ -938,7 +1140,16 @@ const restoreBackupInPlace = (state, backup) => {
 export function keysetPage(
   rows,
   specs,
-  { mapping, valueOf, definition, lookupName, collation = 'CI_AI', work = null },
+  {
+    mapping,
+    valueOf,
+    definition,
+    lookupName,
+    collation = 'CI_AI',
+    work = null,
+    rawChoice = false,
+    labelCursor = false,
+  },
   cursor,
   limit,
 ) {
@@ -948,7 +1159,7 @@ export function keysetPage(
     if (!Object.hasOwn(definitions, i)) definitions[i] = definition(specs[i].path);
     return definitions[i];
   };
-  const sortKey = (value, i) => makeSortKey(value, { definition: definitionAt(i), lookupName });
+  const sortKey = (value, i) => makeSortKey(value, { definition: definitionAt(i), lookupName, rawChoice });
   const primaryKey = (id) => makeSortKey(id, { definition: { dataverseType: 'primarykey' } });
   const keyed = (row, index) => ({
     row,
@@ -956,9 +1167,21 @@ export function keysetPage(
     keys: specs.map((spec, i) => sortKey(valueOf(row, spec.path), i)),
     pk: primaryKey(row?.[mapping.idColumn]),
   });
-  const compare = (a, b) => {
+  // Some direct HTTP continuations filter by the label carried in the cookie, then still order by value.
+  // That can skip or repeat rows, so the label comparison requires explicit site evidence.
+  const labelColumns =
+    labelCursor && cursor?.values
+      ? specs.map(
+          ({ path }, i) =>
+            path.length === 1 && own(cursor.values, path[0] + 'name') && fieldKind(definitionAt(i)) === 'choice',
+        )
+      : null;
+  const cursorKey = (key, i) => (labelColumns?.[i] ? makeSortKey(key?.v, { definition: definitionAt(i) }) : key);
+  const compare = (a, b, againstCursor = false) => {
     for (let i = 0; i < specs.length; i++) {
-      const result = compareSortKeys(a.keys[i], b.keys[i], collation);
+      const result = againstCursor
+        ? compareSortKeys(cursorKey(a.keys[i], i), cursorKey(b.keys[i], i), collation)
+        : compareSortKeys(a.keys[i], b.keys[i], collation);
       if (result) return specs[i].descending ? -result : result;
     }
     return compareSortKeys(a.pk, b.pk, collation) || a.index - b.index;
@@ -1026,7 +1249,7 @@ function selectPageRows(rows, limit, last, keyed, compare) {
   for (let index = 0; index < rows.length; index++) {
     if (index === last?.index) continue;
     const entry = keyed(rows[index], index);
-    if (last && compare(entry, last) <= 0) continue;
+    if (last && compare(entry, last, true) <= 0) continue;
     if (limit > 0) retain(entry);
     after++;
   }
@@ -1036,7 +1259,7 @@ function selectPageRows(rows, limit, last, keyed, compare) {
   return { before: rows.length - after, rows: selected };
 }
 /** The text a paging cookie carries for an order-column value: "" for null, a lookup's id, a choice's value, exact digits. */
-function cursorText(value) {
+export function cursorText(value) {
   let raw = value;
   if (isExactNumeric(value)) raw = value.value;
   else if (value !== null && typeof value === 'object') raw = value.id ?? value.value ?? null;
@@ -1050,11 +1273,12 @@ function cursorText(value) {
 // back to the cursor row; a typed cursor per path kind is the upgrade.
 function cursorValue(values, path, definition, mapping, lookupName) {
   const name = path.join('/');
-  if (path.length !== 1 || !own(values, name)) return undefined;
+  if (path.length !== 1) return undefined;
+  const kind = fieldKind(definition);
+  if (!own(values, name)) return cursorLabel(values, name, definition, kind);
   const text = values[name];
   if (text?.empty) return '';
   if (text === '' || text == null) return null;
-  const kind = fieldKind(definition);
   if (['integer', 'number', 'decimal', 'money', 'double'].includes(kind))
     return decimalParts(text) ? parseNumericLiteral(text) : undefined;
   if (kind === 'boolean') return text === 'true' || text === '1';
@@ -1062,6 +1286,23 @@ function cursorValue(values, path, definition, mapping, lookupName) {
   if (kind === 'lookup') return cursorLookup(text, name, mapping, lookupName);
   if (['string', 'datetime', 'primarykey', 'guid'].includes(kind)) return text;
   return undefined;
+}
+function cursorLabel(values, name, definition, kind) {
+  // Dataverse orders _x_value by the parent's display name. The cookie stores that text as xname,
+  // so resume by its original label even if the last row is gone (live cov14-odata-query lookup.deleted).
+  if (kind === 'lookup') {
+    const lookup = /^_(.+)_value$/.exec(name)?.[1];
+    const label = lookup && values[lookup + 'name'];
+    return typeof label === 'string' && label !== '' ? { id: null, name: label } : undefined;
+  }
+  // HTTP choice cookies carry a label. Only a unique match can stand in for a deleted cursor row.
+  if (!['choice', 'boolean'].includes(kind) || !own(values, name + 'name')) return undefined;
+  const label = values[name + 'name'];
+  if (label === '') return null;
+  const choices = Array.isArray(definition?.options) ? definition.options : [];
+  const options = kind === 'boolean' ? [false, true] : choices.map((option) => option.value);
+  const matches = options.filter((value) => formattedValue(value, definition) === label);
+  return matches.length === 1 ? matches[0] : undefined;
 }
 function cursorLookup(text, name, mapping, lookupName) {
   // A bare _x_value path reads the lookup id (columnValue); the lookup column itself sorts by the target's name.
@@ -1460,14 +1701,16 @@ function concurrencyBehaviorOption(options) {
   if (!row) return false;
   if (scope === 'custom') return memo.customFilter(rule, mapping)(row);
   if (rule.observedOrphanParent?.field) return field(row, rule.observedOrphanParent.field) != null;
-  if (rule.identityRelationship)
-    return permissionIdentityRelationshipAllows(store, rule.identityRelationship, row, identity, memo);
-  const value = scalar(field(row, permissionGrantColumn(rule, mapping.idColumn)));
+  if (rule.identityRelationship) return permissionIdentityRelationshipAllows(store, rule, row, identity, memo);
+  const column = permissionGrantColumn(rule, mapping.idColumn);
+  if (scope === 'contact' && contactlessCreate(store, operation, row, column)) return true;
+  if ((scope === 'contact' || scope === 'account') && !lookupMatchesTable(row, column, scope)) return false;
+  const value = scalar(field(row, column));
   if (scope === 'self' || scope === 'contact')
     return Boolean(identity.contactId || identity.id) && equal(value, identity.contactId ?? identity.id);
   if (scope === 'account') return Boolean(identity.accountId) && equal(value, identity.accountId);
   if (scope === 'parent')
-    return operation === 'create' &&
+    return creatingRow(store, operation, row) &&
       store.observed?.parentScopeUnboundCreate === 'global-chain' &&
       rule.relationship?.from &&
       field(row, rule.relationship.from) == null
@@ -1476,14 +1719,35 @@ function concurrencyBehaviorOption(options) {
   throw new DataError(`Unsupported permission scope ${scope}`);
 }
 
-function permissionIdentityRelationshipAllows(store, relationship, row, identity, memo) {
+// observed.contactScopeUnboundCreate: admit — a Create whose row leaves a Contact-scope grant's contact lookup empty is
+// admitted by that grant; the scope then limits later reads and writes of the row (dec17-portal scope-item-contact-parent
+// contact.a and contact.b: a Web API POST without the contact bind answered 204, its DELETE 403). By default the new row
+// must name the visitor's contact.
+function contactlessCreate(store, operation, row, column) {
+  return (
+    creatingRow(store, operation, row) &&
+    store.observed?.contactScopeUnboundCreate === 'admit' &&
+    field(row, column) == null
+  );
+}
+
+// The Create of a row, and the Append To its own lookup binds need while that Create validates them: an unbound create
+// admitted by observed.contactScopeUnboundCreate or parentScopeUnboundCreate binds its other lookups too (dec17-portal
+// scope-item-contact-parent, runs a and b: contact.a/b create-parent bound the probe without a contact, contactread.a/b
+// create-contact bound the contact without a probe; both 204).
+function creatingRow(store, operation, row) {
+  return operation === 'create' || (operation === 'appendTo' && row != null && row === store.bindingCreatedRow);
+}
+
+function permissionIdentityRelationshipAllows(store, rule, row, identity, memo) {
+  const relationship = rule.identityRelationship;
   const mapping = store.resolveMapping(relationship.entity);
   const identityId = relationship.entity === 'account' ? identity.accountId : (identity.contactId ?? identity.id);
   if (!identityId) return false;
   const person = memo.lookup(mapping.logicalName, mapping.idColumn, identityId);
   if (!person.length) return false;
   const people = new Set(person);
-  return memo.related(row, relationship, mapping.logicalName).some((target) => people.has(target));
+  return memo.related(row, relationship, mapping.logicalName, rule.entity).some((target) => people.has(target));
 }
 
 // observed.parentScopeUnboundCreate: global-chain — a Create whose row names no parent through a Parent-scope grant's
@@ -1510,7 +1774,7 @@ function permissionParentAllows(store, rule, row, identity, memo, nextChain) {
     throw new DataError('Parent permission requires relationship entity/from/to');
   const mapping = store.resolveMapping(relationship.entity);
   return memo
-    .related(row, relationship, mapping.logicalName)
+    .related(row, relationship, mapping.logicalName, rule.entity)
     .some((parent) =>
       store.allowed(
         mapping.logicalName,
@@ -1610,6 +1874,40 @@ function nativeScalarODataRead(p, paging, options) {
 }
 
 const dataverseFields = (options) => (options.dataverseWebApi ? options.metadata : null);
+
+// The rows of a collection expansion as projectRow writes them.
+function projectedChildren(store, ctx, spec, linked, includeKeys) {
+  // Like the rows of the page, their children carry an unselected order column the first of them holds.
+  // One query reads the children of every row, so the first child of the page decides for all of them.
+  if (spec.orderColumn && spec.select && linked.length) spec.added ??= store.childOrderColumns(linked[0], spec);
+  const columns = spec.added?.length ? [...spec.select, ...spec.added] : spec.select;
+  return linked.map((item) => store.projectRow(ctx, spec.target, item, columns, spec.expand, includeKeys));
+}
+
+// The targets the intersect rows of one row reach, each once, in the order the rows reach them.
+function joinedTargets(edges, targets, targetKey) {
+  const out = [],
+    seen = new Set();
+  for (const edge of edges)
+    for (const item of targets.get(targetKey(edge)) ?? [])
+      if (!seen.has(item)) {
+        seen.add(item);
+        out.push(item);
+      }
+  return out;
+}
+
+// A table name with neither a mapping nor local rows: a site's virtual table, the owner of a standard collection name or a
+// platform table ({ platform }).
+function unmappedTable(store, entity) {
+  const site = store.virtualTable(entity);
+  if (site) return { logical: site.mapping.logicalName, mapping: site.mapping };
+  const alias = standardCollectionOwner(store.state.mappings, entity);
+  const platform = alias ? null : platformTable(entity);
+  if (platform) return { platform };
+  if (!alias) throw new DataError(`No mapping or local table for ${entity}`, 404, 'UnknownEntity');
+  return { logical: alias, mapping: store.state.mappings[alias] };
+}
 
 export class DataStore {
   static {
@@ -3878,7 +4176,7 @@ export class DataStore {
    * each given party, then the platform's Owner (9) and Regarding (8) parties of the record. Hosted F3 (runs a/b): a
    * portal comment's parties are Sender = the contact, To = the regarding record's owner, Owner and Regarding.
    */
-  insertServiceParties(mapping, row, serviceParties) {
+  insertServiceParties(mapping, row, serviceParties, { owned = true } = {}) {
     const parties = this.resolveMapping('activityparty');
     const table = (this.state.tables[parties.logicalName] ??= []);
     const activity = { id: row[mapping.idColumn], logical_name: mapping.logicalName };
@@ -3887,7 +4185,7 @@ export class DataStore {
       const logical = value?.logical_name ?? fallback;
       return id && logical ? { id: String(id).toLowerCase(), logical_name: logical } : null;
     };
-    const owner = reference(row.ownerid, row.owneridtype ?? 'systemuser');
+    const owner = owned ? reference(row.ownerid, row.owneridtype ?? 'systemuser') : null;
     const regarding = reference(row.regardingobjectid, row.regardingobjecttypecode);
     const entries = [
       ...serviceParties.map((party) => [party.partyid, party.mask]),
@@ -3903,6 +4201,25 @@ export class DataStore {
       this.validateBindings(parties, input, partyRow, PLATFORM_PARTY_WRITER);
       this.insertRow(parties.logicalName, table, partyRow);
     }
+  }
+  /**
+   * An activity that changes its regarding row changes its Regarding (8) party with it: the old one goes, the new row's
+   * comes, none when the regarding is cleared; the Owner party stays (live cov10-writes/1797692952815
+   * writes.r10-activity-reregard-parties.parties and .clear.parties).
+   */
+  restateRegardingParty(mapping, row) {
+    const parties = this.resolveMapping('activityparty');
+    const table = (this.state.tables[parties.logicalName] ??= []);
+    const id = String(row[mapping.idColumn]).toLowerCase();
+    for (let index = table.length - 1; index >= 0; index--) {
+      const party = table[index];
+      if (
+        Number(party.participationtypemask) === ACTIVITY_REGARDING_PARTY &&
+        String(scalar(party.activityid?.id ?? party.activityid)).toLowerCase() === id
+      )
+        this.removeRow(parties.logicalName, table, index);
+    }
+    this.insertServiceParties(mapping, row, [], { owned: false });
   }
   applyPluginTarget(mapping, operation, stage, target, row, options, { id, targetPrimary }) {
     const normalized = this.normalizePluginTarget(mapping, target, options);
@@ -3941,6 +4258,24 @@ export class DataStore {
       }
     Object.assign(row, normalized);
     if (options.coerce) this.assertStateStatus(mapping, row, options);
+  }
+  /**
+   * The database keeps each option of a multi-select choice once, in ascending order, whatever the order written (live
+   * 2026-12-17 open52 column.*). A PreValidation Target shows the order written, every later Target, image and read the
+   * stored one (recorded Create contexts of open51 row.3).
+   */
+  orderChoices(mapping, options, ...records) {
+    for (const record of records)
+      for (const [name, value] of Object.entries(record)) {
+        if (
+          !holdsSeveral(value) ||
+          fieldKind(this.fieldDefinition(mapping.logicalName, name, options.metadata)) !== 'multichoice'
+        )
+          continue;
+        const stored = choiceOptions(value);
+        if (!stored.some((option) => Number.isNaN(option)))
+          record[name] = Array.isArray(value) ? stored : stored.join(',');
+      }
   }
   normalizePluginTarget(mapping, target, options) {
     const normalized = this.normalizeRecord(mapping, target);
@@ -4053,19 +4388,19 @@ export class DataStore {
     let logical = entity;
     let m = own(this.state.mappings, entity) ? this.state.mappings[entity] : undefined;
     if (!m) {
-      // The scan reads every mapping; only the one it finds is handed out (state-tracking.mjs).
-      const found = untrackedEntries(this.state.mappings).find(([, value]) => value.entitySet === entity);
-      const hit = found && [found[0], this.state.mappings[found[0]]];
-      if (hit) {
-        logical = hit[0];
-        m = hit[1];
+      // The scan reads every mapping; only the one it finds is handed out (state-tracking.mjs). Of tables sharing a set name
+      // the last registered takes it (dataverse-values.mjs entitySetOwner).
+      const name = untrackedEntries(this.state.mappings).findLast(([, value]) => value.entitySet === entity)?.[0];
+      if (name) {
+        logical = name;
+        m = this.state.mappings[name];
       }
     }
     if (!m && !own(this.state.tables, logical)) {
-      const site = this.virtualTable(entity);
-      if (!site) throw new DataError(`No mapping or local table for ${entity}`, 404, 'UnknownEntity');
-      logical = site.mapping.logicalName;
-      m = site.mapping;
+      const found = unmappedTable(this, entity);
+      if (found.platform) return found.platform;
+      logical = found.logical;
+      m = found.mapping;
     }
     const resolved = {
       logicalName: logical,
@@ -4180,10 +4515,13 @@ export class DataStore {
         return rules.get(key);
       },
       /** Targets related to `row` through `rel` (direct lookup or intersect table). */
-      related: (row, rel, targetLogical) => {
+      related: (row, rel, targetLogical, sourceLogical) => {
         const value = field(row, rel.from);
         if (value == null) return [];
-        if (!rel.intersect) return lookup(targetLogical, rel.to, value);
+        if (!rel.intersect) {
+          if (!lookupMatchesTable(row, rel.from, targetLogical)) return [];
+          return matchingTargets(lookup(targetLogical, rel.to, value), rel, sourceLogical);
+        }
         const edgeTable = this.resolveMapping(rel.intersect.entity).logicalName;
         const out = [];
         for (const edge of lookup(edgeTable, rel.intersect.from, value)) {
@@ -4397,8 +4735,14 @@ export class DataStore {
         count++;
     return count;
   }
-  relationshipMatches(row, target, rel) {
-    if (!rel.intersect) return field(row, rel.from) != null && equal(field(row, rel.from), field(target, rel.to));
+  relationshipMatches(row, target, rel, sourceTable) {
+    if (!rel.intersect) {
+      return (
+        lookupMatchesTable(target, rel.to, sourceTable) &&
+        field(row, rel.from) != null &&
+        equal(field(row, rel.from), field(target, rel.to))
+      );
+    }
     const mapping = this.resolveMapping(rel.intersect.entity);
     return this.tableRows(mapping.logicalName).some(
       (edge) =>
@@ -4698,6 +5042,27 @@ export class DataStore {
       };
     return row;
   }
+  /**
+   * A portal $apply groupby by a lookup's wire name (_x_value) reaches Dataverse as an attribute of that name, which the
+   * table does not have: 400 9004010D with cdscode 0x80041103, with or without $select, once the column list allows the
+   * name (dec17-portal r10-spare-apply-ab-1797681037161 apply-groupby-lookup-value, phases both.a/b and wire.a/b; unlisted
+   * it is the 403 90040101 of the select-less read).
+   */
+  refuseLookupGroupby(m, steps, metadata) {
+    for (const step of steps)
+      for (const property of step.kind === 'groupby' ? (step.properties ?? []) : []) {
+        const name = property.length === 1 ? property[0] : null;
+        const type =
+          name && /^_.+_value$/.test(name) && this.fieldDefinition(m.logicalName, name, metadata)?.dataverseType;
+        if (['lookup', 'customer', 'owner'].includes(type))
+          throw new DataError(
+            `'${m.logicalName}' entity doesn't contain attribute with Name = '${name}' and NameMapping = 'Logical'.`,
+            400,
+            'InvalidFetchXml',
+            { innerCode: '0x80041103', entity: m.logicalName, attribute: name },
+          );
+      }
+  }
   /** Field metadata from explicit mappings or a caller-supplied solution metadata resolver. */
   fieldDefinition(logical, attribute, metadata) {
     if (!attribute) return undefined;
@@ -4862,7 +5227,13 @@ export class DataStore {
    * navigations the mapping lacks (relationshipsOf); a portal caller gets the mapping's own, unchanged.
    */
   relationshipsFor(mapping, identity) {
-    return relationshipsOf(this, mapping.logicalName, mapping.relationships ?? {}, Boolean(identity?.dataverse));
+    const relationships = relationshipsOf(
+      this,
+      mapping.logicalName,
+      mapping.relationships ?? {},
+      Boolean(identity?.dataverse),
+    );
+    return identity?.dataverseWebApi ? webApiRelationships(mapping.logicalName, relationships, mapping) : relationships;
   }
   /**
    * Registers (or, with null, removes) a computed-column provider under a name: { columnsOf(logical) -> [column],
@@ -4961,7 +5332,9 @@ export class DataStore {
       const kept = options.backendRowsFilter
         ? rows.filter((row) => options.backendRowsFilter(name, row) === true)
         : rows;
-      const computed = this.withComputed(name, kept);
+      let computed = this.withComputed(name, kept);
+      const parts = options.rowParts?.(this.resolveMapping(name));
+      if (parts) computed = computed.map(parts);
       const mask = maskOf(name);
       return mask ? computed.map(mask) : computed;
     };
@@ -5030,8 +5403,19 @@ export class DataStore {
       }
       return indexes.get(cacheKey);
     };
-    const related = (row, rel) => {
+    const related = (row, rel, sourceLogical) => {
+      // The owner navigation is typed as the base of users and teams, which has the key only.
+      if (rel.principal) {
+        const id = scalar(columnValue(row, rel.from));
+        return id == null ? [] : [{ ownerid: id }];
+      }
+      // The table itself belongs to the organization; no row of it holds the key.
+      if (rel.organization)
+        return readRows('organization').filter(
+          (item) => item.organizationid === organizationRecord(this)?.organizationid,
+        );
       const target = this.resolveMapping(rel.entity);
+      if (!rel.intersect && !lookupMatchesTable(row, rel.from, target.logicalName)) return [];
       const value = key(columnValue(row, rel.from));
       if (value == null) return [];
       if (!rel.intersect && rel.to === target.idColumn && !isElastic(target)) {
@@ -5039,29 +5423,14 @@ export class DataStore {
         if (subset) return readRows(target.logicalName, undefined, subset);
       }
       const targets = indexBy(`t\u0000${target.logicalName}\u0000${rel.to}`, readRows(target.logicalName), rel.to);
-      if (!rel.intersect) {
-        const found = targets.get(value) ?? [];
-        return isElastic(target) && rel.many === false
-          ? found.filter((candidate) =>
-              samePartition(candidate.partitionid, row[`${rel.from}pid`] ?? columnValue(row, rel.from)?.partitionid),
-            )
-          : found;
-      }
+      if (!rel.intersect) return navigationTargets(targets.get(value) ?? [], row, rel, target, sourceLogical);
       const edgeMapping = this.resolveMapping(rel.intersect.entity);
       const edges = indexBy(
         `e\u0000${edgeMapping.logicalName}\u0000${rel.intersect.from}`,
         this.tableRows(edgeMapping.logicalName),
         rel.intersect.from,
       );
-      const out = [],
-        seen = new Set();
-      for (const edge of edges.get(value) ?? [])
-        for (const item of targets.get(key(columnValue(edge, rel.intersect.to))) ?? [])
-          if (!seen.has(item)) {
-            seen.add(item);
-            out.push(item);
-          }
-      return out;
+      return joinedTargets(edges.get(value) ?? [], targets, (edge) => key(columnValue(edge, rel.intersect.to)));
     };
     const names = new Map(),
       requestedNames = new Map();
@@ -5112,6 +5481,9 @@ export class DataStore {
     return {
       dialect: options.dialect ?? 'extended',
       odataNullEquality: options.odataNullEquality === true,
+      // A Dataverse Web API read: the filter semantics of the service itself (odata-query.mjs).
+      nativeQuery: options.nativeQuery === true,
+      readLookup: options.readLookup,
       // A portal Web API text `ne` also matches a stored null (odata-query.mjs compare), not one that a computed column
       // or Dataverse field security produced.
       textInequalityMatchesNull:
@@ -5130,14 +5502,16 @@ export class DataStore {
       readRows,
       related,
       navigate: (mapping, row, name) => {
-        const rel = this.relationshipsFor(mapping, identity)[name];
+        const rel =
+          this.relationshipsFor(mapping, identity)[name] ??
+          (options.nativeQuery === true ? options.readLookup?.(mapping, name) : undefined);
         if (!rel) return null;
         const target = this.resolveMapping(rel.entity);
         if (row == null)
           return rel.many === false
             ? { mapping: target, value: null, many: false }
             : { mapping: target, value: [], many: true };
-        const rows = related(row, rel);
+        const rows = related(row, rel, mapping.logicalName);
         return rel.many === false
           ? { mapping: target, value: rows[0] ?? null, many: false }
           : { mapping: target, value: rows, many: true };
@@ -5227,7 +5601,8 @@ export class DataStore {
   pathMapping(ctx, mapping, segments) {
     let currentMapping = mapping;
     for (const segment of segments) {
-      const rel = this.relationshipsFor(currentMapping, ctx.identity)[segment];
+      const rel =
+        this.relationshipsFor(currentMapping, ctx.identity)[segment] ?? ctx.readLookup?.(currentMapping, segment);
       if (!rel)
         throw new DataError(
           `No relationship mapping for ${currentMapping.logicalName}.${segment}`,
@@ -5243,9 +5618,10 @@ export class DataStore {
     return ctx.definition(target.logicalName, segments.at(-1));
   }
   /** Compile nested $expand options once per query. */
-  prepareExpand(ctx, mapping, specs, query) {
+  prepareExpand(ctx, mapping, specs, query, portalPrimaryOrder = false) {
     return specs.map((spec) => {
-      const rel = this.relationshipsFor(mapping, ctx.identity)[spec.navigation];
+      const rel =
+        this.relationshipsFor(mapping, ctx.identity)[spec.navigation] ?? ctx.readLookup?.(mapping, spec.navigation);
       if (!rel)
         throw new DataError(
           `No relationship mapping for ${mapping.logicalName}.${spec.navigation}`,
@@ -5255,18 +5631,27 @@ export class DataStore {
       const target = this.resolveMapping(rel.entity);
       return {
         navigation: spec.navigation,
+        sourceLogical: mapping.logicalName,
         rel,
         target,
         predicate: spec.filter ? compileODataPredicate(parseODataExpression(spec.filter, query), target, ctx) : null,
         order: parseOrderBy(spec.orderby, query),
+        primaryOrder:
+          (query.dataverseExpand || portalPrimaryOrder) &&
+          rel.many !== false &&
+          (!rel.intersect || (query.dataverseExpand && target.logicalName === mapping.logicalName)) &&
+          !spec.orderby,
         top: spec.top == null ? null : boundedInt(spec.top, '$top'),
-        select: parseSelect(spec.select),
-        expand: this.prepareExpand(ctx, target, spec.expand ?? [], query),
+        select: spec.ref ? [target.idColumn] : parseSelect(spec.select),
+        // The rows a page's separate query of ordered children starts from, when they are not the page's own.
+        picked: query.pickedParents?.get(spec.navigation) ?? null,
+        orderColumn: query.childOrderColumn ? (name) => query.childOrderColumn(target, name) : null,
+        expand: this.prepareExpand(ctx, target, spec.expand ?? [], { ...query, pickedParents: undefined }),
         providerRows: rel.many !== false && this.portalProviderExpansion(target),
       };
     });
   }
-  projectRow(ctx, mapping, row, select, expand, includeKeys = false) {
+  projectRow(ctx, mapping, row, select, expand, includeKeys = false, moreChildren) {
     // Dataverse always returns the primary key, selected or not.
     const out = project(
       row,
@@ -5275,29 +5660,50 @@ export class DataStore {
         : select,
     );
     for (const spec of expand) {
-      const linked = this.expandedRows(ctx, row, spec);
-      const nested = (item) => this.projectRow(ctx, spec.target, item, spec.select, spec.expand, includeKeys);
-      if (spec.rel.many === false) out[spec.navigation] = linked[0] ? nested(linked[0]) : null;
-      else out[spec.navigation] = linked.map(nested);
+      const linked =
+        spec.picked?.has(row[mapping.idColumn]) === false ? [] : this.expandedRows(ctx, row, spec, moreChildren);
+      if (spec.rel.many === false)
+        out[spec.navigation] = linked[0]
+          ? this.projectRow(ctx, spec.target, linked[0], spec.select, spec.expand, includeKeys)
+          : null;
+      else out[spec.navigation] = projectedChildren(this, ctx, spec, linked, includeKeys);
     }
     return out;
   }
+  childOrderColumns(first, spec) {
+    return spec.order
+      .filter(({ path }) => path.length === 1 && !spec.select.includes(path[0]) && first[path[0]] != null)
+      .map(({ path }) => path[0])
+      .filter((name) => spec.orderColumn(name));
+  }
   /** The rows of one $expand of `row`, after its nested $filter, $orderby and $top. */
-  expandedRows(ctx, row, spec) {
-    let linked = ctx.related(row, spec.rel);
+  expandedRows(ctx, row, spec, moreChildren) {
+    let linked = ctx.related(row, spec.rel, spec.sourceLogical);
     // A portal expansion into a virtual table keeps the provider's rows as returned: its options went to the provider.
     if (spec.providerRows) return linked;
     if (spec.predicate) linked = linked.filter(spec.predicate);
-    if (spec.order.length)
+    if (spec.order.length || spec.primaryOrder)
       linked = sortRows(linked, spec.order, {
         mapping: spec.target,
         valueOf: (item, path) => this.pathValue(ctx, spec.target, item, path),
         definition: (path) => this.pathDefinition(ctx, spec.target, path),
         lookupName: ctx.lookupName,
         collation: ctx.settings.collation,
-        tieBreak: false,
+        tieBreak: spec.primaryOrder || Boolean(spec.orderColumn),
       });
-    if (spec.top != null) linked = linked.slice(0, spec.top);
+    if (spec.top != null) {
+      // Only the root projection asks whether a visible filtered child was cut off. A virtual provider owns its own page.
+      if (
+        moreChildren &&
+        spec.top > 0 &&
+        linked.length > spec.top &&
+        spec.expand.length &&
+        spec.rel.many !== false &&
+        !spec.rel.intersect
+      )
+        moreChildren.add(spec.navigation);
+      linked = linked.slice(0, spec.top);
+    }
     return linked;
   }
   /**
@@ -5505,7 +5911,12 @@ export class DataStore {
         }),
       'value',
       options.sdkResponseToken,
-      { ...options, preserveProperties: parseExpand(p.$expand).map((item) => item.navigation) },
+      {
+        ...options,
+        preserveProperties: parseExpand(p.$expand, 0, options.dataverseExpand ? 'dataverse' : undefined).map(
+          (item) => item.navigation,
+        ),
+      },
     );
   }
   /* NOSONAR */ executePluginQuery({
@@ -5766,23 +6177,53 @@ export class DataStore {
     this.assertQueryReadable(entity, m, identity);
     // A table whose platform RetrieveMultiple plug-in refuses some queries (sharepoint-document-table.mjs).
     this.tableReadGuards?.get(m.logicalName)?.({ filter: p.$filter ?? null });
-    const queryOptions = { dialect, aliases };
+    const queryOptions = {
+      dialect,
+      aliases,
+      dataverseExpand: options.dataverseExpand === true,
+      childOrderColumn: options.childOrderColumn,
+      pickedParents: options.pickedParents,
+      nativeSyntax: options.nativeQuery === true,
+      relatedOrder: options.portalRequest === true,
+    };
     const ctx = this.queryContext(identity, { ...options, dialect });
     const rows = this.queryRows(m, p, queryOptions, ctx, options);
     // Ordering on a calculated column over a parent or another calculated column is
     // ignored without an error.
-    const order = parseOrderBy(p.$orderby, queryOptions).filter(
-      (spec) => spec.path.length !== 1 || this.sortableColumn(m.logicalName, spec.path[0]),
-    );
+    const order = parseOrderBy(p.$orderby, queryOptions)
+      .map((spec) => (options.nativeQuery ? this.nativeOrder(ctx, m, spec, p.$expand) : spec))
+      .filter((spec) => spec.path.length !== 1 || this.sortableColumn(m.logicalName, spec.path[0]));
+    // An order through a navigation is kept on the joined link, which the platform applies after the table's own orders.
+    if (options.nativeQuery && order.some((spec) => spec.path.length > 1))
+      order.sort((a, b) => Number(a.path.length > 1) - Number(b.path.length > 1));
     const sortOptions = {
       mapping: m,
-      valueOf: (row, path) => this.pathValue(ctx, m, row, path),
+      rawChoice: options.dataverseWebApi === true && options.choiceLabels !== true,
+      labelCursor: options.dataverseWebApi === true && this.observed?.dataverseChoiceCursor === 'label',
+      // A direct query orders a lookup property by the related row's name, as an order on the lookup column.
+      valueOf: (row, path) =>
+        this.pathValue(ctx, m, row, ctx.nativeQuery ? [...path.slice(0, -1), lookupColumn(path.at(-1))] : path),
       definition: (path) => this.pathDefinition(ctx, m, path),
       lookupName: ctx.lookupName,
       collation: ctx.settings.collation,
     };
     if (p.$apply) return this.queryApplyCore(m, p, order, sortOptions, ctx, queryOptions, { rows, options });
     return this.queryPagedCore(m, p, order, sortOptions, ctx, queryOptions, { rows, paging, options });
+  }
+  // An order through a lookup navigation the query does not expand has no link of its own: the platform reads its column on
+  // the table itself, the related key as the lookup's name.
+  nativeOrder(ctx, mapping, spec, expand) {
+    const [navigation, column] = spec.path;
+    // One the table declares reads its own column even when the query expands it (live open24 order.*).
+    const declared = Object.hasOwn(mapping.relationships ?? {}, navigation);
+    const expanded = new RegExp(String.raw`(?:^|[,)])\s*${navigation}\b`).test(expand ?? '');
+    if (spec.path.length !== 2 || (expanded && !(declared && this.pathDefinition(ctx, mapping, [column])))) return spec;
+    const target = this.pathMapping(ctx, mapping, [navigation]);
+    if (column === target.idColumn) {
+      const { from = navigation } = this.relationshipsFor(mapping, ctx.identity)[navigation] ?? {};
+      return { ...spec, path: [from] };
+    }
+    return this.pathDefinition(ctx, mapping, [column]) ? { ...spec, path: [column] } : spec;
   }
   validateQueryOptions(params) {
     for (const key of Object.keys(params)) {
@@ -5823,27 +6264,39 @@ export class DataStore {
       const wanted = new Set([...options.ids].map(comparable));
       rows = rows.filter((row) => wanted.has(comparable(row[mapping.idColumn])));
     }
-    if (p.$filter != null && String(p.$filter).trim() !== '')
+    // The platform reads $apply instead of $filter when a request has both.
+    if (p.$filter != null && String(p.$filter).trim() !== '' && !(options.nativeQuery === true && p.$apply))
       rows = rows.filter(compileODataPredicate(parseODataExpression(p.$filter, queryOptions), mapping, ctx));
     return rows;
   }
   queryApplyCore(m, p, order, sortOptions, ctx, queryOptions, { rows, options }) {
-    for (const key of ['$select', '$expand', '$skip'])
+    if (options.portalRequest === true)
+      this.refuseLookupGroupby(m, parseApply(p.$apply, queryOptions), options.metadata);
+    for (const key of options.nativeQuery === true ? [] : ['$select', '$expand', '$skip'])
       if (own(p, key)) throw new DataError(`OData $apply can't be combined with ${key}`, 400, 'UnsupportedQuery');
-    const steps = parseApply(p.$apply, queryOptions);
+    let steps = parseApply(p.$apply, queryOptions);
+    // Of several filter steps the platform keeps the last (live open5 apply.*.two).
+    if (options.nativeQuery === true) {
+      const last = steps.findLast((step) => step.kind === 'filter');
+      steps = steps.filter((step) => step.kind !== 'filter' || step === last);
+    }
+    if (options.nativeQuery === true) {
+      rows = clusteredRows(rows, m.idColumn);
+      if (readsNameIndex(steps, m)) rows = sortRows(rows, [{ path: [m.nameColumn] }], sortOptions);
+    }
     const applyContext = {
       ...ctx,
       mapping: m,
       pathValue: (row, segments) => this.pathValue(ctx, m, row, segments),
       pathDefinition: (segments) => this.pathDefinition(ctx, m, segments),
+      joins: (row, segments) => {
+        const links = segments.slice(0, -1);
+        return this.pathValue(ctx, m, row, [...links, this.pathMapping(ctx, m, links).idColumn]) != null;
+      },
       targetLogicalName: (segments) => this.pathMapping(ctx, m, segments).logicalName,
     };
-    // The portal answers filter(<navigation path>)/aggregate($count as <alias>) with one empty object per matching row
-    // and no count (hosted session F1 follow-up (2) 2026-11-27, runs a and b, nav-followup-nested
-    // control:apply-lookup-filter-count and control:apply-collection-any-count: value [{}, {}]; its FetchXML asks for
-    // aggregate="true" with no aggregate attribute). Other aggregates after such a filter were not captured.
-    if (options.portalRequest === true && navigationFilterCount(steps, m))
-      return { value: evaluateApply([steps[0]], rows, applyContext).rows.map(() => ({})) };
+    const portalAnswer = portalApplyAnswer(steps, rows, applyContext, options, this.observed);
+    if (portalAnswer) return portalAnswer;
     const applied = evaluateApply(steps, rows, applyContext);
     let values = applied.rows;
     if (order.length) values = this.sortAppliedQuery(values, order, steps, sortOptions, ctx, m);
@@ -5870,13 +6323,27 @@ export class DataStore {
     const groupKeys = steps
       .filter((step) => step.kind === 'groupby')
       .flatMap((step) => step.properties ?? [])
-      .filter((path) => path.length === 1)
+      .filter((path) => path.length === 1 || ctx.nativeQuery)
       .map((path) => ({ path, descending: false }));
     if (!groupKeys.length) return values;
+    // Two text or whole number columns order by the second, then the first (live open37).
+    const simple = ({ path }) =>
+      path.length === 1 && ['string', 'integer'].includes(fieldKind(this.pathDefinition(ctx, mapping, path)));
+    if (ctx.nativeQuery && groupKeys.length === 2 && groupKeys.every(simple)) groupKeys.reverse();
+    // Each row is a group of its own beside its key: they keep the order they are read in (live open35 group.3).
+    if (ctx.nativeQuery && groupKeys.some(({ path }) => path.length === 1 && path[0] === mapping.idColumn))
+      return values;
     return sortRows(values, groupKeys, {
       ...sortOptions,
-      valueOf: (row, path) => row[path.join('/')],
-      definition: (path) => ctx.definition(mapping.logicalName, path[0]),
+      // One group column orders by its label, several by their stored values.
+      ...(ctx.nativeQuery ? { rawChoice: groupKeys.length > 1 } : {}),
+      valueOf: (row, path) =>
+        row[
+          path.length === 1
+            ? path[0]
+            : `${this.pathMapping(ctx, mapping, path.slice(0, -1)).logicalName}_${path.at(-1)}`
+        ],
+      definition: (path) => this.pathDefinition(ctx, mapping, path),
       tieBreak: false,
     });
   }
@@ -5901,15 +6368,43 @@ export class DataStore {
     if (keyset) skip = keyset.before;
     else if (paging) skip = paging.offset;
     else skip = boundedInt(p.$skip ?? 0, '$skip');
-    let totalLimit = rows.length;
-    if (paging) totalLimit = Math.min(count, p.$top == null ? count : boundedInt(p.$top, '$top'));
+    let totalLimit = count;
+    if (paging && p.$top != null) {
+      const requested = boundedInt(p.$top, '$top');
+      let limit = requested;
+      if (paging.relatedTop) limit += skip;
+      else if (options.dataverseWebApi && paging.after)
+        limit = skip + remainingPageTop(requested, paging.pageSize, paging.offset);
+      totalLimit = Math.min(count, limit);
+    }
     let top;
     if (paging) top = Math.min(paging.pageSize, Math.max(totalLimit - skip, 0));
     else top = p.$top == null ? rows.length : boundedInt(p.$top, '$top');
     rows = keyset ? rows.slice(0, top) : rows.slice(skip, skip + top);
     const select = parseSelect(p.$select);
-    const expand = this.prepareExpand(ctx, m, parseExpand(p.$expand), queryOptions);
-    const values = rows.map((row) => this.projectRow(ctx, m, row, select, expand, options.includeKeys === true));
+    // Dataverse adds a scalar order column to the page projection only when the first row carries a value.
+    // Read it through the normal secured query and projection, without changing the authored $select context.
+    if (select && rows.length && options.includeOrderColumn) {
+      for (const { path } of order) {
+        if (
+          path.length === 1 &&
+          !select.includes(path[0]) &&
+          options.includeOrderColumn(path[0]) &&
+          sortOptions.valueOf(rows[0], path) != null
+        )
+          select.push(path[0]);
+      }
+    }
+    const expand = this.prepareExpand(
+      ctx,
+      m,
+      parseExpand(p.$expand, 0, queryOptions.dataverseExpand ? 'dataverse' : undefined),
+      queryOptions,
+      options.portalRequest === true && this.observed?.webApiReadResponse === 'jsonnet-indented',
+    );
+    const values = rows.map((row) =>
+      this.projectRow(ctx, m, row, select, expand, options.includeKeys === true, options.moreChildren),
+    );
     const answer = {
       value: clone(values),
       ...(String(p.$count) === 'true' ? { '@odata.count': publicCount } : {}),
@@ -5917,18 +6412,29 @@ export class DataStore {
         ? {
             paging: {
               nextOffset: skip + values.length,
-              moreRecords: skip + values.length < totalLimit,
+              // The last row's key for observed keyset paging links (webapi-handler.mjs); absent otherwise.
+              ...(options.portalRequest === true && this.observed?.webApiPagingCursor === 'keyset'
+                ? { lastId: rows.at(-1)?.[m.idColumn] ?? null }
+                : {}),
+              moreRecords: skip + values.length < (options.portalRequest && paging.relatedTop ? count : totalLimit),
               totalCount: count,
               // The page's first and last order-column values (cursorText), which the paging cookie carries so the
               // next page resumes after the last row's values (keysetPage), not after a row that may be gone.
               ...(rows.length && order.length
                 ? {
-                    order: order.map((spec) => ({
-                      name: spec.path.join('/'),
-                      first: cursorText(sortOptions.valueOf(rows[0], spec.path)),
-                      last: cursorText(sortOptions.valueOf(rows.at(-1), spec.path)),
-                      ...(sortOptions.valueOf(rows.at(-1), spec.path) === '' ? { lastEmpty: true } : {}),
-                    })),
+                    order: order.map(({ path }) => {
+                      const first = sortOptions.valueOf(rows[0], path);
+                      const last = sortOptions.valueOf(rows.at(-1), path);
+                      return {
+                        name: path.join('/'),
+                        first: options.dataverseWebApi && first == null ? null : cursorText(first),
+                        last: options.dataverseWebApi && last == null ? null : cursorText(last),
+                        ...(options.dataverseWebApi && /^_.+_value$/.test(path.at(-1))
+                          ? { firstName: ctx.lookupName?.(first) ?? null, lastName: ctx.lookupName?.(last) ?? null }
+                          : {}),
+                        ...(last === '' ? { lastEmpty: true } : {}),
+                      };
+                    }),
                   }
                 : {}),
             },
@@ -5958,7 +6464,7 @@ export class DataStore {
       if (key.endsWith('@odata.bind')) {
         const navigation = key.slice(0, -11),
           relationships = this.relationshipsFor(mapping, identity),
-          relationship = relationships[navigation],
+          relationship = relationships[navigation] ?? inheritedNavigation(this, mapping.logicalName, navigation),
           field = relationship?.from ?? navigation;
         // Navigation names are case-sensitive: a bind on a name no relationship declares (a column name, another casing) is
         // the OData undeclared-property error, as the Web API payload check answers it. The system lookups every table
@@ -6003,8 +6509,12 @@ export class DataStore {
         }
         const reference = parseEntityReference(value);
         if (!reference) throw new DataError(`Invalid lookup binding ${key}`);
-        const target = this.resolveMapping(reference.set);
-        if (relationship && relationship.entity !== target.logicalName)
+        let target = this.resolveMapping(reference.set);
+        // A link to activitypointers names the activity row of whichever activity table holds it (live cov9-writes/1797673579065
+        // writes.r9-attachment-create-with-body binds objectid_activitypointer to /activitypointers(<email>), read back as an email).
+        const activity = target.logicalName === ACTIVITY_VIEW ? this.activityOf(reference.id) : null;
+        if (activity) target = activity.mapping;
+        if (relationship && relationship.entity !== target.logicalName && !activity)
           throw new DataError(`Lookup binding target does not match navigation ${navigation}`, 400, 'InvalidLookup');
         const hit =
           isElastic(target) && !reference.id.includes('=')
@@ -6041,6 +6551,16 @@ export class DataStore {
     }
     return row;
   }
+  /** The activity row an activitypointer id names: { mapping, row } of the activity table that holds it, else null. */
+  activityOf(id) {
+    if (parseKeySegment(id)) return null;
+    for (const mapping of Object.values(this.state.mappings ?? {})) {
+      if (mapping.logicalName === ACTIVITY_VIEW || standardTableDef(mapping.logicalName)?.isActivity !== true) continue;
+      const row = this.findByKey(mapping, id);
+      if (row) return { mapping, row };
+    }
+    return null;
+  }
   /**
    * Resolve a key segment: a primary key (GUID with or without braces) or an
    * alternate key (attr='v',attr2=1) declared in mapping.alternateKeys.
@@ -6061,7 +6581,7 @@ export class DataStore {
         `The key attribute(s) ${names.join(', ')} don't match an alternate key declared for ${mapping.logicalName}.`,
         400,
         'InvalidKey',
-        { innerCode: '0x80040203' },
+        { innerCode: '0x80040203', undeclaredKey: true },
       );
     const collation = this.querySettings().collation;
     const kinds = Object.fromEntries(
@@ -6236,7 +6756,7 @@ export class DataStore {
   }) {
     const parent = this.get(mapping.logicalName, scalar(id), context.identity, { skipPluginRead: true });
     if (!parent) throw new DataError('Plugin relationship parent does not exist', 400, 'InvalidLookup');
-    const linked = new Set(relatedIndex.related(parent, relationship, targetLogical));
+    const linked = new Set(relatedIndex.related(parent, relationship, targetLogical, mapping.logicalName));
     for (const row of selectTargets(linked)) {
       const value = args[3] ? field(row, safeName(String(args[3]))) : row;
       result.push(multiple ? { parentId: parent[mapping.idColumn], record: value } : value);
@@ -6744,23 +7264,17 @@ export class DataStore {
       if (!format || (row[name] != null && row[name] !== '')) continue;
       const counters = (this.state.settings.autoNumberSequences ??= {});
       const key = `${mapping.logicalName}.${name}`;
-      const value = Number(counters[key] ?? definition.autoNumberSeed ?? 1000);
+      const value = Number(
+        counters[key] ?? this.state.settings.autoNumberSeeds?.[key] ?? definition.autoNumberSeed ?? 1000,
+      );
       if (!Number.isSafeInteger(value)) throw new DataError('Autonumber sequence is invalid', 400, 'InvalidAutoNumber');
       counters[key] = value + 1;
       let random = 0;
       row[name] = format
         .replace(/\{SEQNUM:(\d+)\}/g, (_all, width) => String(value).padStart(Number(width), '0'))
-        .replace(/\{RANDSTRING:(\d+)\}/g, (_all, width) => {
-          const length = Number(width);
-          if (length < 1 || length > 6)
-            throw new DataError('Invalid Argument', 400, 'InvalidAutoNumber', {
-              innerCode: '0x80040203',
-            });
-          // Deterministic stand-in for Dataverse's random segment.
-          const digest = createHash('sha256').update(`${key}\u0000${value}\u0000${random++}`).digest();
-          const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-          return Array.from(digest.subarray(0, length), (byte) => alphabet[byte % alphabet.length]).join('');
-        })
+        .replace(/\{RANDSTRING:(\d+)\}/g, (_all, width) =>
+          randomSegment(`${key}\u0000${value}\u0000${random++}`, Number(width)),
+        )
         .replace(/\{DATETIMEUTC:([^}]+)\}/g, (_all, pattern) => formatDotNetDate(this.clock.now(), pattern, 0));
     }
   }
@@ -6770,6 +7284,8 @@ export class DataStore {
    * rounds decimals to their precision and stores UTC instants.
    */
   coerceRecord(mapping, row, options = {}) {
+    // The service converts an instant it did not recognize to the smallest one, and refuses that after every other value.
+    let belowMinimum;
     for (const [key, value] of Object.entries(row)) {
       if (key.includes('@') || value == null) continue;
       const definition = this.fieldDefinition(mapping.logicalName, key, options.metadata);
@@ -6782,11 +7298,17 @@ export class DataStore {
           );
         continue;
       }
-      row[key] = coerceValue(mapping.logicalName, key, value, this.choiceDefinition(definition), {
-        ...options,
-        numericLexeme: options.odataNumberLexemes?.[key],
-      });
+      try {
+        row[key] = coerceValue(mapping.logicalName, key, value, this.choiceDefinition(definition), {
+          ...options,
+          numericLexeme: options.odataNumberLexemes?.[key],
+        });
+      } catch (error) {
+        if (!options.dataverseHttpReader || !error.details?.dateTimeBelowMinimum) throw error;
+        belowMinimum ??= error;
+      }
     }
+    if (belowMinimum) throw belowMinimum;
     return row;
   }
   /** A choice column the metadata API created keeps its options in its column facts or in a global choice. */
@@ -6857,6 +7379,11 @@ export class DataStore {
     delete childOptions.afterPreValidation;
     delete childOptions.activityParties;
     delete childOptions.pendingParent;
+    // Resolve against the submitted child before a collection insert adds its parent lookup to a copy.
+    const optionsForChild = (child) => {
+      const derived = options.derivedChildColumns?.(child);
+      return derived ? { ...childOptions, derivedCreateColumns: derived } : childOptions;
+    };
     const nativeContactAssociation = takeNativeFormContactAssociation(m.logicalName, identity);
     // The parties a portal service writes with an activity it creates (a portal comment's sender and recipient).
     const serviceParties = Array.isArray(options.activityParties) ? options.activityParties : [];
@@ -6913,6 +7440,7 @@ export class DataStore {
         )
           pluginTarget[key] = clone(value);
       }
+    if (m.logicalName === 'annotation') markDocument(row, row, true);
     const changedAttributes = Object.keys(pluginTarget);
     if (!own(row, 'statuscode')) {
       const status = m.stateStatusDefaults?.[scalar(row.statecode)] ?? m.recordDefaults?.statuscode;
@@ -6986,6 +7514,7 @@ export class DataStore {
     const originalTarget = clone(pluginTarget);
     yield [m, 'create', 10, pluginTarget, row, null, identity, changedAttributes, options];
     options.afterPreValidation?.(m.logicalName, 'create', pluginTarget, null);
+    this.orderChoices(m, options, pluginTarget, row);
     // Showing authored inputs before platform stamps must not change their
     // established stored values when no observer edits that input column.
     for (const [name, value] of Object.entries(systemColumns ?? {}))
@@ -7027,11 +7556,12 @@ export class DataStore {
         throw new DataError(`Single-valued navigation ${item.navigation} requires an object`, 400, 'InvalidLookup');
       const link = options.resolveChildBinds?.(target, item.value, item.rel, m, row);
       if (link) parentBindChecks.push(link.verify);
+      const childCreate = optionsForChild(item.value);
       const child = yield* this.createSteps(
         target.logicalName,
         item.value,
         identity,
-        link ? { ...childOptions, pendingParent: link.pendingParent } : childOptions,
+        link ? { ...childCreate, pendingParent: link.pendingParent } : childCreate,
       );
       row[item.rel.from] = {
         id: child[target.idColumn],
@@ -7040,6 +7570,7 @@ export class DataStore {
       };
     }
     yield [m, 'create', 20, pluginTarget, row, null, identity, changedAttributes, options];
+    this.orderChoices(m, options, row);
     options.mainOperation?.(m, 'create', row, null, pluginTarget, { identity, options });
     // The platform's customer address rows of an account or contact: their ids are on the row, never in a Create
     // Target (native mergeAccount). ponytail: the address rows are stored directly, without a pipeline of their own.
@@ -7048,7 +7579,15 @@ export class DataStore {
       : customerAddressColumns(m.logicalName).filter(({ column }) => row[column] == null && !own(pluginTarget, column));
     for (const { column } of addresses) row[column] = this.ids.uuid();
     const effects = this.applyPlugins(m.logicalName, 'create', row, null, identity);
+    stampActivityAttachment(
+      m.logicalName,
+      row,
+      (ref) => this.activityOf(ref.id)?.row.subject,
+      () => this.ids.uuid(),
+    );
+    stampActivityCreate(m.logicalName, row, platformActivity(m));
     assertAttachmentPolicy(this.state, m.logicalName, row);
+    stampAttachmentSize(m.logicalName, row);
     assertUniqueIdentity();
     this.assertAlternateKeys(m, row, rows, -1);
     options.authorizeEffectiveWrite?.(m.logicalName, 'create', row, null);
@@ -7124,15 +7663,20 @@ export class DataStore {
     for (const [name, value] of Object.entries(systemColumns ?? {}))
       if (!own(input, name) && isDeepStrictEqual(bindingInput[name], value) && isDeepStrictEqual(row[name], value))
         delete bindingInput[name];
+    // A lookup a platform step stamped (the default transaction currency) is no portal visitor's association either.
+    if (!identity?.dataverse) for (const name of options.platformLookups ?? []) delete bindingInput[name];
     // The lookup a single-valued deep insert set is an association like a bound one.
     for (const { rel } of nested) if (rel.many === false) bindingInput[rel.from] = row[rel.from];
     const outerRowBindingChecks = this.deferredRowBindingChecks;
     const rowBindingChecks = scopeAfterPostOperation ? { row, checks: [] } : null;
     this.deferredRowBindingChecks = rowBindingChecks;
+    const outerCreatedRow = this.bindingCreatedRow;
+    this.bindingCreatedRow = row;
     try {
       this.validateBindings(m, bindingInput, row, identity, null, nativeContactAssociation, options.pendingParent);
     } finally {
       this.deferredRowBindingChecks = outerRowBindingChecks;
+      this.bindingCreatedRow = outerCreatedRow;
     }
     // Deep insert/bind into collection-valued navigation properties.
     for (const item of nested.filter((entry) => entry.rel.many !== false)) {
@@ -7140,7 +7684,7 @@ export class DataStore {
       for (const value of Array.isArray(item.value) ? item.value : [item.value]) {
         options.resolveChildBinds?.(target, value, item.rel, m, row);
         if (item.rel.intersect) {
-          const child = yield* this.createSteps(target.logicalName, value, identity, childOptions);
+          const child = yield* this.createSteps(target.logicalName, value, identity, optionsForChild(value));
           this.changeAssociationRecord(
             m.logicalName,
             row[m.idColumn],
@@ -7154,7 +7698,7 @@ export class DataStore {
           yield* this.createSteps(
             target.logicalName,
             {
-              ...value,
+              ...withoutParentBind(this.relationshipsFor(target, identity), value, item.rel.to),
               [item.rel.to]: {
                 id: scalar(row[item.rel.from]),
                 logical_name: m.logicalName,
@@ -7162,7 +7706,7 @@ export class DataStore {
               },
             },
             identity,
-            childOptions,
+            optionsForChild(value),
           );
       }
     }
@@ -7188,6 +7732,19 @@ export class DataStore {
           options,
         );
       }
+    // A Web API activity create gets the platform's Owner and Regarding parties beside the caller's, and an email its addresses
+    // (live cov9-writes/1797673579065 writes.r9-task-create-regarding-contact.parties: Owner 9 and Regarding 8;
+    // writes.r9-email-draft-with-activity-parties.expand: the three given parties and Owner). An email a platform process
+    // writes has only its own parties (power-pages-invitation-processes, hosted F4).
+    if (
+      options.dataverseHttpReader &&
+      !nativeContactAssociation?.party &&
+      !serviceParties.length &&
+      platformActivity(m) &&
+      this.state.mappings?.activityparty
+    )
+      this.insertServiceParties(m, row, []);
+    stampActivityAddresses(this, m.logicalName, row, m.idColumn);
     // Native asynchronous Create snapshots include materialized defaults and
     // main-operation fields, as they stood before PostOperation ran (never the row version or empty on-behalf/team
     // lookups).
@@ -7284,6 +7841,8 @@ export class DataStore {
     if (isElastic(m) && own(changes, 'partitionid') && !samePartition(changes.partitionid, rows[index].partitionid))
       throw new DataError('The partitionid value of an elastic table row cannot be changed.', 400, 'InvalidRequest');
     const blanks = blankTextColumns(this, m, changes, options, 'update');
+    // Only after update authorization. Other readers retain their conversion and validation errors.
+    assertPortalUpdateStatus(this, m, rows[index], changes, options);
     if (options.coerce) this.coerceRecord(m, changes, options);
     if (isElastic(m)) assertElasticRecord(changes);
     const input = {
@@ -7292,13 +7851,15 @@ export class DataStore {
       [m.idColumn]: rows[index][m.idColumn],
     };
     const row = this.touchRow(rows[index], input, this.systemColumnsFor(options.systemColumns, m, input));
+    if (m.logicalName === 'annotation') markDocument(row, data);
     if (own(data, 'statecode') && !own(data, 'statuscode')) {
       const status = m.stateStatusDefaults?.[scalar(row.statecode)];
       if (status !== undefined) row.statuscode = clone(status);
     }
+    stampActivityUpdate(row, changes, rows[index], m.logicalName, platformActivity(m));
     if (options.coerce) this.assertStateStatus(m, row, options);
     this.assertAllowed(m.logicalName, 'update', row, identity);
-    this.validateBindings(m, data, row, identity, rows[index]);
+    this.validateBindings(m, withoutPlatformLookups(data, options, identity), row, identity, rows[index]);
     for (const name of blanks) changes[name] = '';
     return yield* this.commitUpdateSteps(m, rows, index, row, identity, changes, options, data);
   }
@@ -7346,6 +7907,7 @@ export class DataStore {
     if (!options.skipPreValidation)
       yield [mapping, 'update', 10, target, row, previous, identity, changedAttributes, options];
     options.afterPreValidation?.(mapping.logicalName, 'update', target, previous);
+    this.orderChoices(mapping, options, target, row);
     // An owner change (a Web API ownerid bind, the Assign main operation) adds the new owner's business unit to the
     // Target after PreValidation; Assign's Target also names the owning user or team (native ownerAndState,
     // sdkMessages). The platform changes the owner on behalf of the caller: the saved row's modifiedonbehalfby is the
@@ -7396,6 +7958,7 @@ export class DataStore {
     )
       target.timezoneruleversionnumber = clone(row.timezoneruleversionnumber);
     yield [mapping, 'update', 20, target, row, previous, identity, changedAttributes, options];
+    this.orderChoices(mapping, options, row);
     // A nested SDK request may patch or delete this row, or shift its position.
     // The outer update owns its current Target and staged system/default values;
     // untouched saved fields belong to the latest row, not the pre-plugin copy.
@@ -7421,7 +7984,7 @@ export class DataStore {
       // Only the caller's bindings are authorized: platform stamps and lookups a plug-in sets
       // or changes in the Target are not visitor-authored associations.
       const bindingInput = this.pluginBindingInput(mapping, rawInput, target, identity, { sentOnly: true });
-      this.validateBindings(mapping, bindingInput, row, identity, latest);
+      this.validateBindings(mapping, withoutPlatformLookups(bindingInput, options, identity), row, identity, latest);
     }
     options.mainOperation?.(mapping, 'update', row, latest, target, { identity, options });
     // The derived currency columns the main operation wrote reach the stage-40 and asynchronous Targets of a written money
@@ -7452,10 +8015,18 @@ export class DataStore {
       Object.entries(row).filter(([key, value]) => !isDeepStrictEqual(value, previous[key])),
     );
     assertAttachmentPolicy(this.state, mapping.logicalName, row, { ...target, ...effectiveChanges });
+    stampAttachmentSize(mapping.logicalName, row, effectiveChanges);
     this.assertAlternateKeys(mapping, row, rows, index);
     options.authorizeEffectiveWrite?.(mapping.logicalName, 'update', row, latest);
     this.writeRow(mapping.logicalName, rows, index, row);
     this.applySecondary(effects);
+    if (
+      options.dataverseHttpReader &&
+      platformActivity(mapping) &&
+      this.state.mappings?.activityparty &&
+      idOf(row.regardingobjectid) !== idOf(previous.regardingobjectid)
+    )
+      this.restateRegardingParty(mapping, row);
     // Natively an Update that sets statecode runs the SetStateDynamicEntity pipeline inside its main operation, one
     // level deeper (recorded Web API PATCH statecode); the SetState message's own Update does not.
     if (options.stateMessage !== false && own(rawInput, 'statecode') && this.pluginPipeline)
@@ -7730,6 +8301,12 @@ export class DataStore {
   *deleteReferencedRowSteps(mapping, row, identity, deleting, options) {
     for (const reference of this.referencesTo(mapping.logicalName, identity, deleting))
       yield* this.deleteChildrenForReference(mapping, row, reference, identity, deleting, options);
+    // An activity is also a row of the activity view, whose relationships go with it: its parties are deleted through
+    // activitypointer_activity_parties, the one that cascades (live cov10-writes/1797692952815
+    // writes.r10-email-party-resolved-record.delete.parties: none left).
+    if (platformActivity(mapping) && this.state.mappings?.[ACTIVITY_VIEW])
+      for (const reference of this.referencesTo(ACTIVITY_VIEW, identity, deleting))
+        yield* this.deleteChildrenForReference(mapping, row, reference, identity, deleting, options);
   }
   *deleteChildrenForReference(mapping, row, reference, identity, deleting, options) {
     const configured = cascadeAction(reference.cascade, 'delete');
@@ -8043,13 +8620,20 @@ export class DataStore {
     for (let index = edges.length - 1; index >= 0; index--)
       if (removed.has(edges[index])) this.removeRow(edgeMapping.logicalName, edges, index);
   }
-  *applyCollectionAssociationSteps({ row, target, targetMapping, relationship, associate, identity, options }) {
+  *applyCollectionAssociationSteps(context) {
+    const { row, target, targetMapping, relationship, associate, identity, options } = context;
     if (relationship.to === targetMapping.idColumn)
       throw new DataError('Collection mapping cannot reassign a target primary key', 400, 'InvalidAssociation');
     this.assertAllowed(targetMapping.logicalName, 'update', target, identity);
     let value;
     if (associate) value = clone(row[relationship.from]);
-    else if (this.relationshipMatches(row, target, relationship)) value = null;
+    // A Dataverse collection $ref DELETE writes null even when this lookup is empty or names another row.
+    else if (
+      options.clearLookup === true ||
+      (options.touchNullLookup === true && field(target, relationship.to) === null) ||
+      this.relationshipMatches(row, target, relationship, context.mapping.logicalName)
+    )
+      value = null;
     if (value === undefined) return;
     const rows = this.state.tables[targetMapping.logicalName];
     const input = { ...target, [relationship.to]: value };
@@ -8439,6 +9023,8 @@ export class DataStore {
     const planOptions = {
       profile,
       zeroCountUsesDefault: options.portalRequest === true && options.liquidTag === true && profile !== 'webapi',
+      dataverseWebApi: options.dataverseWebApi === true && options.portalRequest !== true,
+      preferredPage: options.preferredPage === true,
       limits: options.noBackendAdmission
         ? {
             ...tableLimits,
@@ -8449,7 +9035,11 @@ export class DataStore {
           }
         : tableLimits,
       generatedAnyAllAliases: options.permissionQuery?.generatedAnyAllAliases ?? [],
-      linkBudgetError: this.observed?.fetchLinkBudgetError,
+      // A direct Dataverse read reports its counts (live cov-fetchxml link.sixteen, link.filter-links-budget).
+      linkBudgetError:
+        options.dataverseWebApi === true && options.portalRequest !== true
+          ? 'reported-counts'
+          : this.observed?.fetchLinkBudgetError,
       ...(identity?.dataverse ? { dataverseIdentity: true } : {}),
     };
     // observed portalFetchIdentityOperators "application-user" (hosted F1 DATA-02b): the identity operators of a portal
@@ -8537,6 +9127,14 @@ export class DataStore {
     };
     return executeFetch(plan, {
       mapping: (name) => this.resolveMapping(name),
+      // A Web API $filter sent with fetchXml is ANDed to the root's rows (dataverse-records.mjs fetchXmlPage).
+      rootRowFilter: options.rootODataFilter
+        ? compileODataPredicate(
+            parseODataExpression(options.rootODataFilter, { dialect: 'dataverse', nativeSyntax: true }),
+            rootMapping,
+            ctx,
+          )
+        : undefined,
       relationships: ctx.relationships,
       nativeGridIntersection: options.nativeGridIntersection,
       readableRows: options.noBackendAdmission ? () => [] : ctx.readRows,
@@ -8573,6 +9171,7 @@ export class DataStore {
           }
         : undefined,
       sortable: (logical, attribute) => this.sortableColumn(logical, attribute),
+      allowAggregateNameOrder: options.allowAggregateNameOrder,
       lookupName: ctx.lookupName,
       identity: applicationUser ? { ...identity, portalApplicationUser: applicationUser } : identity,
       settings: options.noBackendAdmission ? { ...ctx.settings, fetchAllWithoutFilter: undefined } : ctx.settings,
@@ -9025,14 +9624,20 @@ function numericTypeName(kind) {
   return kind === 'double' ? 'System.Double' : 'System.Decimal';
 }
 /** The column's imported MinValue/MaxValue bound a numeric write (Dataverse validation). */
-function assertBounds(value, definition, code, innerCode, { entity, attribute, kind }) {
+// A refused number as the service prints it. A whole decimal written as a fraction or with an exponent keeps one decimal.
+function boundText(value, kind, lexeme) {
+  if (kind === 'double') return displayDouble(Number(isExactNumeric(value) ? value.value : value));
+  const text = String(isExactNumeric(value) ? value.value : value);
+  return kind !== 'integer' && /[.e]/i.test(lexeme ?? '') && /^-?\d+$/.test(text) ? `${text}.0` : text;
+}
+function assertBounds(value, definition, code, innerCode, { entity, attribute, kind, options }) {
   const min = Number(definition.minValue),
     max = Number(definition.maxValue);
   if (
     (definition.minValue != null && Number.isFinite(min) && compareNumeric(value, definition.minValue) < 0) ||
     (definition.maxValue != null && Number.isFinite(max) && compareNumeric(value, definition.maxValue) > 0)
   ) {
-    const text = isExactNumeric(value) ? value.value : value;
+    const text = boundText(value, kind, options?.dataverseHttpReader?.numberLexemeFor?.(attribute, value));
     const message =
       kind === 'integer'
         ? `A validation error occurred. The value ${text} of '${attribute}' on record of type '${entity}' is outside the valid range. Minimum Value: ${definition.minValue ?? ''}, Maximum value: ${definition.maxValue ?? ''}`
@@ -9132,6 +9737,8 @@ function httpExactNumericType(kind, definition) {
 
 function coerceHttpDecimalInput(value, kind, options, conversion) {
   if (!options.dataverseHttpReader || !['decimal', 'money'].includes(kind)) return value;
+  // A body the Web API payload reader converted has had its spellings checked there (dataverse-records.mjs readPayload).
+  if (options.dataverseHttpReader.decimalsRead && typeof value !== 'string') return value;
   const compatible = options.dataverseHttpReader.ieee754Compatible === true;
   if (typeof value === 'string') {
     if (!compatible) throw conversion('Edm.Decimal');
@@ -9169,16 +9776,38 @@ function coerceByKind(kind, entity, attribute, value, definition, options, conve
   }
 }
 
+// The characters XML 1.0 has no place for.
+// eslint-disable-next-line no-control-regex -- Text with these bytes is refused, as the platform does.
+const XML_INVALID = /[\0-\x08\v\f\x0E-\x1F\uFFFE\uFFFF]/; // NOSONAR: control characters are what this finds
+/** What the platform's XML writer says of the first character it cannot write, or null. */
+export function xmlCharacterProblem(text) {
+  const found = XML_INVALID.exec(text)?.[0];
+  if (!found) return null;
+  const code = found.codePointAt(0).toString(16).toUpperCase().padStart(2, '0');
+  return `'${found === '\u0000' ? '.' : found}', hexadecimal value 0x${code}, is an invalid character.`;
+}
 function coerceString(entity, attribute, value, definition, options, conversion) {
   if (typeof value !== 'string') throw conversion('Edm.String');
-  if (options.dataverseWebApi && value.includes('\u0000'))
-    throw new DataError(
-      `Invalid character in field '${attribute}': '.', hexadecimal value 0x00, is an invalid character.`,
-      400,
-      'InvalidValue',
-      { innerCode: '0x80040278' },
-    );
+  const cause = options.dataverseWebApi && xmlCharacterProblem(value);
+  if (cause) {
+    // An Upsert hands its Target to the RetrieveMultiple steps of its existence check; writing it out for them fails first.
+    // Without such a step the column rule answers (live 2026-12-17, both ways).
+    if (options.upsertReadSteps) {
+      const message = `System.ArgumentException: ${cause}`;
+      throw new DataError(message, 400, 'InvalidValue', {
+        innerCode: '0x80040216',
+        cdsAnnotations: { 'Microsoft.PowerApps.CDS.InnerError.Message': message },
+      });
+    }
+    // The Upsert refuses it before any step of the write (live 2026-12-17 values.text.5.patch).
+    throw new DataError(`Invalid character in field '${attribute}': ${cause}`, 400, 'InvalidValue', {
+      innerCode: '0x80040278',
+      ...(options.preValidationSourceOperation === 'upsert' ? { beforeSteps: true } : {}),
+    });
+  }
   if (value === '') return null;
+  // A surrogate without its pair cannot be stored.
+  if (options.dataverseHttpReader) value = value.toWellFormed();
   const max = Number(definition.maxLength);
   if (Number.isFinite(max) && max > 0 && value.length > max)
     throw new DataError(
@@ -9218,7 +9847,7 @@ function coerceInteger(entity, attribute, value, definition, kind, conversion) {
 
 /* NOSONAR */ function coerceDecimal(entity, attribute, value, definition, kind, options, conversion) {
   if (isExactNumeric(value) && kind !== 'double')
-    return coerceExactDecimal(entity, attribute, value, definition, kind, conversion);
+    return coerceExactDecimal(entity, attribute, value, definition, kind, options, conversion);
   if (isExactNumeric(value) && kind === 'double' && value.numericType === 'Literal') value = Number(value.value);
   if (kind === 'double' && options.dataverseWebApi && (value === 'Infinity' || value === '-Infinity'))
     throw new DataError(
@@ -9227,6 +9856,7 @@ function coerceInteger(entity, attribute, value, definition, kind, conversion) {
       'DecimalValueOutOfRange',
       { innerCode: '0x80044330' },
     );
+  if (kind === 'double' && value === 'NaN' && options.dataverseHttpReader) return notANumber(attribute, options);
   if (
     kind === 'double' &&
     typeof value === 'string' &&
@@ -9239,12 +9869,29 @@ function coerceInteger(entity, attribute, value, definition, kind, conversion) {
   if (Number.isInteger(definition.precision)) precision = definition.precision;
   else if (kind === 'double') precision = null;
   let result = value;
-  if (precision != null) result = roundDecimalNumber(value, precision);
-  assertBounds(result, definition, 'DecimalValueOutOfRange', '0x80044330', { entity, attribute, kind });
+  if (precision != null)
+    result = kind === 'double' ? roundDouble(value, precision) : roundDecimalNumber(value, precision);
+  // A decimal is checked and stated as it arrived, before it is rounded to its precision (live open34 decimal.0.direct).
+  const checked = kind === 'double' ? result : value;
+  assertBounds(checked, definition, 'DecimalValueOutOfRange', '0x80044330', { entity, attribute, kind, options });
   return result;
 }
 
-function coerceExactDecimal(entity, attribute, value, definition, kind, conversion) {
+// The reader takes NaN and the database refuses it. `sqlParameter` is the column's place in the statement, 0 in a bulk copy;
+// a pre-check that runs no statement leaves the value to the write.
+function notANumber(attribute, { sqlParameter }) {
+  if (sqlParameter === undefined) return 'NaN';
+  if (sqlParameter === 0)
+    throw new DataError(
+      ' Sql error: Generic SQL error. CRM ErrorCode: -2147204784 Sql ErrorCode: -2146232060 Sql Number: 8043',
+      500,
+      'InvalidValue',
+      { innerCode: '0x80044150', httpStatus: 500 },
+    );
+  throw floatParameterError(`${attribute}0`, sqlParameter);
+}
+
+function coerceExactDecimal(entity, attribute, value, definition, kind, options, conversion) {
   if (!['Literal', kind === 'money' ? 'Money' : 'Decimal'].includes(value.numericType)) throw conversion('Edm.Decimal');
   const parts = decimalParts(value);
   if (
@@ -9259,7 +9906,7 @@ function coerceExactDecimal(entity, attribute, value, definition, kind, conversi
     Number.isInteger(definition.precision) ? definition.precision : 2,
     kind === 'money' ? 'Money' : 'Decimal',
   );
-  assertBounds(result, definition, 'DecimalValueOutOfRange', '0x80044330', { entity, attribute, kind });
+  assertBounds(value, definition, 'DecimalValueOutOfRange', '0x80044330', { entity, attribute, kind, options });
   return result;
 }
 
@@ -9270,10 +9917,11 @@ export function assertRelatedRecords(mapping, name, relationship, value, { updat
   if (!update && Array.isArray(value) && value.every(record)) return;
   throw new DataError(
     update
-      ? `The collection-valued navigation property ${name} cannot be set by an update; create or associate its records instead.`
+      ? 'Deep update of navigation properties is not allowed.'
       : `The collection-valued navigation property ${name} requires an array of records.`,
     400,
     'InvalidRequest',
+    update ? { innerCode: '0x80060888' } : undefined,
   );
 }
 
@@ -9285,6 +9933,16 @@ function roundDecimalNumber(value, precision) {
   if (Number.isNaN(scaled) || scaled >= 1e21) return value;
   const rounded = Number(`${scaled}e-${precision}`);
   return value < 0 ? -rounded : rounded;
+}
+
+// Math.Round of a double: the scaled value goes to the nearest whole number, a tie to the even one.
+function roundDouble(value, precision) {
+  const power = 10 ** precision;
+  const scaled = value * power;
+  if (Math.abs(value) >= 1e16 || !Number.isFinite(scaled)) return value;
+  const floor = Math.floor(scaled);
+  const tie = scaled - floor === 0.5;
+  return (tie && floor % 2 === 0 ? floor : Math.floor(scaled + 0.5)) / power;
 }
 
 function coerceBoolean(value, conversion) {
@@ -9306,6 +9964,10 @@ function coerceChoice(entity, attribute, value, definition, options, conversion)
   assertOption(raw, definition, { entity, attribute });
   return raw;
 }
+
+// Whether a value may hold more than one option of a multi-select choice, as an array or as comma-separated text.
+const holdsSeveral = (value) =>
+  Array.isArray(value) ? value.length > 1 : typeof value === 'string' && value.includes(',');
 
 function coerceMultiChoice(entity, attribute, value, definition, options, conversion) {
   if (options.dataverseWebApi) return coerceWebApiMultiChoice(entity, attribute, value, definition, conversion);
@@ -9329,7 +9991,7 @@ function coerceMultiChoice(entity, attribute, value, definition, options, conver
     assertOption(number, definition, { entity, attribute });
     numbers.add(number);
   }
-  // Portal Web API writes store the Dataverse Web API form: distinct options in first-seen order.
+  // Portal Web API writes take the Dataverse Web API form: distinct options, ordered when they are stored (orderChoices).
   return options.portalRequest === true ? [...numbers].join(',') : value;
 }
 

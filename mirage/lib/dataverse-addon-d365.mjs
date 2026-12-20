@@ -15,6 +15,19 @@ import { fromBulkDeleteJson, toFetchXml } from './dataverse-soap-query.mjs';
 import { privilegeName } from './dataverse-security.mjs';
 import { stampMs } from './runtime-clock.mjs';
 import { parseXmlDocument } from './fetchxml-engine.mjs';
+import { unsupportedTable } from './dataverse-operation-signatures.mjs';
+
+// The tables CalculatePrice prices (Learn CalculatePriceRequest): the sales records and their product lines.
+const PRICED_TABLES = new Set([
+  'opportunity',
+  'opportunityproduct',
+  'quote',
+  'quotedetail',
+  'salesorder',
+  'salesorderdetail',
+  'invoice',
+  'invoicedetail',
+]);
 
 const key = (value) => String(value ?? '').toLowerCase();
 const sameId = (a, b) => key(a) === key(b);
@@ -278,17 +291,18 @@ function operations(api) {
     return { ValidationResult: booked.body.ValidationResult, Notifications: [] };
   }
 
+  // Only the priced tables have a CalculatePrice processor; any other table is the platform's unsupported-table answer.
   function calculatePrice(c) {
     const { logical, id } = refOf(argsOf(c), 'Target');
-    // A table the store does not hold (opportunity, quote and the other price tables absent natively) has no price to compute.
+    if (!PRICED_TABLES.has(logical)) throw unsupportedTable('CalculatePrice', logical);
     if (!mappingOf(logical)) throw notFound(logical, id);
     return undefined;
   }
 
+  // No rule can exist (convertrule is absent natively), so nothing is applied and the Target row is not read.
   function applyRecordCreation(c) {
     const { logical, id } = refOf(argsOf(c), 'Target');
-    if (!mappingOf(logical) || !rowIn(logical, id)) throw notFound(logical, id);
-    // No rule can exist (convertrule is absent natively), so nothing is applied.
+    if (!mappingOf(logical)) throw notFound(logical, id);
     return undefined;
   }
 

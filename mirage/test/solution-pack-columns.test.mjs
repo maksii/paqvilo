@@ -38,11 +38,13 @@ test('a pack-declared column on a Solution table survives a Solution reload; Sol
   imported.mappings.sample_app = {
     entitySet: 'sample_apps',
     idColumn: 'sample_appid',
+    odataPropertyOrder: ['sample_name', 'sample_appid', 'sample_other'],
     fields: { sample_flag: { type: 'boolean' }, sample_name: { type: 'integer' } },
     ...imported.mappings.sample_app,
   };
   // The next start imports the same Solution again.
   const reloaded = applySolutionData(imported, metadata, options);
+  assert.deepEqual(reloaded.mappings.sample_app.odataPropertyOrder, ['sample_name', 'sample_appid', 'sample_other']);
   assert.deepEqual(reloaded.mappings.sample_app.fields, { sample_flag: { type: 'boolean' } });
   assert.ok(Array.isArray(reloaded.mappings.sample_app.metadataSources), 'the mapping stays the Solution mapping');
   const store = new DataStore({ state: reloaded });

@@ -227,7 +227,17 @@ function installCosmosQuery(api) {
 <Function Name="ExecuteCosmosSqlQuery"><Parameter Name="QueryText" Type="Edm.String" Nullable="false" /><Parameter Name="EntityLogicalName" Type="Edm.String" Nullable="false" /><Parameter Name="QueryParameters" Type="mscrm.ParameterCollection" /><Parameter Name="PageSize" Type="Edm.Int64" /><Parameter Name="PagingCookie" Type="Edm.String" /><Parameter Name="PartitionId" Type="Edm.String" /><ReturnType Type="mscrm.crmbaseentity" Nullable="false" /></Function>`,
     handle: (ctx) => {
       const args = { ...ctx.body, ...ctx.params };
-      const mapping = api.store.resolveMapping(String(args.EntityLogicalName ?? ''));
+      const name = String(args.EntityLogicalName ?? '');
+      let mapping;
+      try {
+        mapping = api.store.resolveMapping(name);
+      } catch (error) {
+        if (error?.code !== 'UnknownEntity') throw error;
+        // Recorded native operations-functions ExecuteCosmosSqlQuery.absent and gaps ops.elastic-cosmos-sql.
+        throw new DataError(`Entity with logical name '${name}' is not found.`, 400, 'InvalidRequest', {
+          innerCode: '0x80060888',
+        });
+      }
       if (!isElastic(mapping)) throw refuse('ExecuteCosmosSqlQuery requires an elastic table.');
       api.principals.authorize({ user: ctx.user, entity: mapping.logicalName, operation: 'read', mapping });
       const parameters = cosmosParameters(args.QueryParameters);

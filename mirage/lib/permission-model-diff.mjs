@@ -170,7 +170,7 @@ function permissionPredicate(permission, role, chain, context) {
     issue('PERMISSION_DIFF_PARENT_UNRESOLVED', key);
     return null;
   }
-  if (permission.observedOrphanParent) {
+  if (permission.observedOrphanParent || permission.observedUnlinkedParent) {
     issue('PERMISSION_DIFF_OBSERVED_PROFILE', key);
     return null;
   }

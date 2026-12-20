@@ -197,17 +197,19 @@ async function customApiRowLifecycle(t) {
   await json(await call('DELETE', `customapiresponseproperties(${property.customapiresponsepropertyid})`), 204);
   assert.doesNotMatch(action((await schema()).xml, 'new_Live') ?? '', /ReturnType/);
   await json(await call('POST', 'new_Live', { Changed: 'No output contract' }), 204);
+  // A PATCH of the name answers 204 and the API keeps it (live cov4-operations 1797644103755
+  // r4-custom-api-immutable-columns and its .call and .call-renamed steps).
   await json(await call('PATCH', `customapis(${api.customapiid})`, { uniquename: 'new_Renamed' }));
   const renamed = (await schema()).xml;
-  assert.equal(action(renamed, 'new_Live'), undefined);
-  assert.ok(action(renamed, 'new_Renamed'));
-  await json(await call('POST', 'new_Live', { Changed: 'Old name' }), 404);
-  await json(await call('POST', 'new_Renamed', { Changed: 'New name' }), 204);
+  assert.ok(action(renamed, 'new_Live'));
+  assert.equal(action(renamed, 'new_Renamed'), undefined);
+  await json(await call('POST', 'new_Renamed', { Changed: 'New name' }), 404);
+  await json(await call('POST', 'new_Live', { Changed: 'Old name' }), 204);
   await json(await call('DELETE', `customapirequestparameters(${parameter.customapirequestparameterid})`), 204);
-  await json(await call('POST', 'new_Renamed', {}), 204);
+  await json(await call('POST', 'new_Live', {}), 204);
   await json(await call('DELETE', `customapis(${api.customapiid})`), 204);
-  assert.equal(action((await schema()).xml, 'new_Renamed'), undefined);
-  await json(await call('POST', 'new_Renamed', {}), 404);
+  assert.equal(action((await schema()).xml, 'new_Live'), undefined);
+  await json(await call('POST', 'new_Live', {}), 404);
 }
 
 // A started Web API with a custom API client, for the name and step tests: the calls, the store and the $batch route.
@@ -258,14 +260,12 @@ test('a second custom API with the same uniquename is refused by the database ke
   assert.ok(store.tableRows('customapi').some((row) => row.customapiid === first.customapiid));
 });
 
-// @test-kind unproven: same key as the observed create case; the update path has no capture
-test('renaming a custom API onto the name of another API is refused by the same database key', async (t) => {
+// @test-kind observation: live cov4-operations 1797644103755 r4-custom-api-immutable-columns.onto-other: a PATCH of the name succeeds (204) and the name stays
+test('renaming a custom API, onto the name of another API too, succeeds and keeps its name', async (t) => {
   const { call, json, store, api } = await namesHarness(t);
   await json(await call('POST', 'customapis', api('new_Names')), 201);
   const other = await json(await call('POST', 'customapis', api('new_Other')), 201);
-  const refused = await json(await call('PATCH', `customapis(${other.customapiid})`, { uniquename: 'new_Names' }), 400);
-  assert.equal(refused.error.code, '0x80072013');
-  assert.match(refused.error.message, /key uniquename: new_Names\. /);
+  await json(await call('PATCH', `customapis(${other.customapiid})`, { uniquename: 'new_Names' }));
   assert.equal(
     store.tableRows('customapi').find((row) => row.customapiid === other.customapiid).uniquename,
     'new_Other',
@@ -337,7 +337,9 @@ test('custom API names are export keys, parameter and property names are unique 
       isoptional: true,
       ...bind,
     }),
-    412,
+    // The database key of the parameter names it with its API (live cov4-operations 1797644103755
+    // r4-custom-api-definition-create-refusals.duplicate-parameter-case).
+    400,
   );
   const otherBind = { 'CustomAPIId@odata.bind': `/customapis(${second.customapiid})` };
   await json(
@@ -356,7 +358,7 @@ test('custom API names are export keys, parameter and property names are unique 
   );
   await json(
     await call('POST', 'customapiresponseproperties', { uniquename: 'RESULT', name: 'Again', type: 10, ...bind }),
-    412,
+    400,
   );
 
   // A stored row that shares a name with another API (imported state) is not deleted from the message the other still uses.
@@ -486,6 +488,14 @@ async function pushStepAs(store, name, id) {
   });
 }
 const SECOND_STEP = '99999999-0000-4000-8000-0000000000a2';
+// A write cannot change a custom API's name (live cov4-operations 1797644103755 r4-custom-api-immutable-columns), so the
+// rename happens in the stored row, as a state reload brings it; the next custom API write syncs the messages.
+async function renameOutsidePipeline(store, call, id, name) {
+  await store.transact(() => {
+    store.state.tables.customapi.find((row) => row.customapiid === id).uniquename = name;
+  });
+  assert.ok((await call('PATCH', `customapis(${id})`, { displayname: name })).ok);
+}
 
 // @test-kind unproven: the removal of a renamed custom API's kept message when its last step is deleted is a local model
 test('a renamed custom API keeps its old message for its step, and the old message and filter go with the step', async (t) => {
@@ -494,7 +504,7 @@ test('a renamed custom API keeps its old message for its step, and the old messa
   await pushStep(store, 'new_Old', true);
   const oldMessageId = messageOf(store, 'new_Old').sdkmessageid;
   const oldFilterId = filterOf(store, 'new_Old').sdkmessagefilterid;
-  await json(await call('PATCH', `customapis(${created.customapiid})`, { uniquename: 'new_New' }));
+  await renameOutsidePipeline(store, call, created.customapiid, 'new_New');
   assert.ok(messageOf(store, 'new_Old'), 'the old name keeps its message while the step uses it');
   await json(await call('DELETE', `sdkmessageprocessingsteps(${STEP})`), 204);
   assert.equal(
@@ -517,7 +527,7 @@ test('a renamed custom API old message stays while another step uses it and goes
   const created = await json(await call('POST', 'customapis', api('new_Two')), 201);
   await pushStep(store, 'new_Two', false);
   await pushStepAs(store, 'new_Two', SECOND_STEP);
-  await json(await call('PATCH', `customapis(${created.customapiid})`, { uniquename: 'new_Moved' }));
+  await renameOutsidePipeline(store, call, created.customapiid, 'new_Moved');
   await json(await call('DELETE', `sdkmessageprocessingsteps(${STEP})`), 204);
   assert.ok(messageOf(store, 'new_Two'), 'the message stays for the step still on it');
   await json(await call('DELETE', `sdkmessageprocessingsteps(${SECOND_STEP})`), 204);
@@ -601,4 +611,98 @@ test('a custom API function accepts parameter aliases as the built-in functions 
   );
   assert.equal((await json(await call('GET', 'new_fn(Count=5)'))).Result, '5');
   assert.equal((await json(await call('GET', 'new_fn(Count=@c)?@c=5'))).Result, '5');
+});
+
+// @test-kind observation: December 2026 Dataverse v9.2 custom action over a missing GUID, plus collection payload and function signature refusals.
+test('a bound action takes a reference and custom API errors reflect their binding and verb', async (t) => {
+  const id = '10000000-0000-4000-8000-0000000000ab';
+  const handler = async ({ target }) => ({ outputs: { Result: target?.id ?? 'ok' } });
+  const { transport, tokenResponse } = await registryHarness(t, {
+    variable: 'PAQVILO_CUSTOM_API_BINDING_TEST_SECRET',
+    app: '55555555-5555-4555-8555-555555555598',
+    displayName: 'Invented custom action client',
+    customApis: new Map(['new_bound', 'new_collection', 'new_lookup'].map((name) => [name, { handler }])),
+  });
+  const { call, json } = bearerCalls(transport, (await tokenResponse.json()).access_token);
+  for (const [name, bindingtype, isfunction] of [
+    ['new_Bound', 1, false],
+    ['new_Collection', 2, false],
+    ['new_Lookup', 0, true],
+  ]) {
+    const api = await json(
+      await call('POST', 'customapis', {
+        uniquename: name,
+        name,
+        description: 'Invented API',
+        bindingtype,
+        isfunction,
+        ...(bindingtype ? { boundentitylogicalname: 'account' } : {}),
+      }),
+      201,
+    );
+    const bind = { 'CustomAPIId@odata.bind': `/customapis(${api.customapiid})` };
+    if (isfunction)
+      await json(
+        await call('POST', 'customapirequestparameters', {
+          uniquename: 'Count',
+          name: 'Count',
+          type: 7,
+          isoptional: false,
+          ...bind,
+        }),
+        201,
+      );
+    await json(
+      await call('POST', 'customapiresponseproperties', { uniquename: 'Result', name: 'Result', type: 10, ...bind }),
+      201,
+    );
+  }
+  const path = 'accounts(' + id + ')';
+  await json(await call('GET', path), 404);
+  const answer = await json(await call('POST', path + '/Microsoft.Dynamics.CRM.new_Bound', {}));
+  assert.equal(answer.Result, id);
+  await json(await call('GET', path), 404);
+  const invalid = await json(await call('POST', 'accounts/Microsoft.Dynamics.CRM.new_Collection', { Wrong: 1 }), 400);
+  assert.equal(invalid.error.code, '0x80048d19');
+  assert.match(invalid.error.message, /Entity :'accounts'/);
+  const quoted = await json(await call('GET', "new_Lookup(Count='a')"), 400);
+  assert.deepEqual(quoted.error, {
+    code: '0x80060888',
+    message: "Expression of type 'Edm.String' cannot be converted to type 'Edm.Int32'.",
+  });
+  const unknown = await json(await call('GET', 'new_Lookup(Count=1,Wrong=1)'), 404);
+  assert.deepEqual(unknown.error, { code: '0x80060888', message: "Resource not found for the segment 'new_Lookup'." });
+});
+
+// @test-kind security: receiving a reference to a missing row never skips the custom action's execution privilege.
+test('a bound action checks its execution privilege before passing a missing reference to a handler', async (t) => {
+  let calls = 0;
+  const handler = async () => {
+    calls++;
+    return { outputs: {} };
+  };
+  const { transport, tokenResponse } = await registryHarness(t, {
+    variable: 'PAQVILO_CUSTOM_API_PRIVILEGE_TEST_SECRET',
+    app: '55555555-5555-4555-8555-555555555599',
+    displayName: 'Invented privileged action client',
+    customApis: new Map([['new_protected', { handler }]]),
+  });
+  const { call, json } = bearerCalls(transport, (await tokenResponse.json()).access_token);
+  await json(
+    await call('POST', 'customapis', {
+      uniquename: 'new_Protected',
+      name: 'Protected',
+      description: 'Invented privileged action',
+      bindingtype: 1,
+      isfunction: false,
+      boundentitylogicalname: 'account',
+      executeprivilegename: 'prvInventedAction',
+    }),
+    201,
+  );
+  const path = 'accounts(10000000-0000-4000-8000-0000000000ab)';
+  await json(await call('GET', path), 404);
+  const denied = await json(await call('POST', path + '/Microsoft.Dynamics.CRM.new_Protected', {}), 403);
+  assert.match(denied.error.message, /prvInventedAction/);
+  assert.equal(calls, 0);
 });

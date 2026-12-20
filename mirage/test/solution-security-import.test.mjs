@@ -3,6 +3,7 @@
 // custom role's privileges.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,6 +15,14 @@ import { scanSolutionSources, buildSolutionSchema, readSolutionZip } from '../li
 import { securityDefinitions, inventoryEntry } from '../lib/solution-inventory.mjs';
 import { zipOf } from '../lib/dataverse-solutions.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+
+// ImportSolution's non-nullable value parameters are required by the Web API parameter reader (live operations-actions
+// ImportSolution.empty lists OverwriteUnmanagedCustomizations, PublishWorkflows, CustomizationFile and ImportJobId).
+const importFlags = () => ({
+  OverwriteUnmanagedCustomizations: false,
+  PublishWorkflows: false,
+  ImportJobId: randomUUID(),
+});
 
 const ROLE = '77777777-7777-4777-8777-777777777781';
 const FSP = '77777777-7777-4777-8777-777777777782';
@@ -295,6 +304,7 @@ test('ImportSolution imports a managed role and profile; a role changed after im
     ]);
   const dst = await start();
   const imported = await dst.request('POST', '/ImportSolution', {
+    ...importFlags(),
     CustomizationFile: withSecurity([['prvReadfx_Item', 'Global']]).toString('base64'),
   });
   assert.equal(imported.status, 204, JSON.stringify(imported.json));
@@ -309,6 +319,7 @@ test('ImportSolution imports a managed role and profile; a role changed after im
   assert.deepEqual(await privilegesOf(), [['prvReadfx_item', 'Global']]);
   // A re-import replaces the managed privilege set.
   const reimported = await dst.request('POST', '/ImportSolution', {
+    ...importFlags(),
     CustomizationFile: withSecurity([['prvReadfx_Item', 'Basic']]).toString('base64'),
   });
   assert.equal(reimported.status, 204, JSON.stringify(reimported.json));
@@ -327,6 +338,7 @@ test('ImportSolution imports a managed role and profile; a role changed after im
   );
   // The import itself succeeds; an unchanged result must come from the layering, not from a refused import.
   const layered = await dst.request('POST', '/ImportSolution', {
+    ...importFlags(),
     CustomizationFile: withSecurity([['prvReadfx_Item', 'Local']]).toString('base64'),
   });
   assert.equal(layered.status, 204, JSON.stringify(layered.json));

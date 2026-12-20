@@ -124,6 +124,24 @@ test('table IsAuditEnabled and IsCustomizable, and a file or image MaxValue, are
   );
 });
 
+// @test-kind observation: dec17-portal probe-fields-more image-thumbnail-size:full after.a and after.b (runs a and b) answered the uploaded bytes for an image column whose customizations.xml AttributeImageConfig sets canstorefullimage 1
+test('an image column reads CanStoreFullImage from the customizations.xml AttributeImageConfigs', async (t) => {
+  const root = await tree(t, {
+    'Entities/sample_item/Entity.xml': entityXml('sample_item', {
+      attributes:
+        attribute('sample_itemid', 'primarykey') +
+        attribute('sample_image', 'image') +
+        attribute('sample_logo', 'image'),
+    }),
+    'Other/Customizations.xml':
+      '<ImportExportXml><Entities /><AttributeImageConfigs><AttributeImageConfig><attributelogicalname>sample_image</attributelogicalname><parententitylogicalname>sample_item</parententitylogicalname><canstorefullimage>1</canstorefullimage></AttributeImageConfig></AttributeImageConfigs></ImportExportXml>',
+  });
+  const schema = buildSolutionSchema(await scanSolutionSources([root]));
+  const field = (name) => fieldDefinition(schema, 'sample_item', schema.tables.sample_item.attributes[name]);
+  assert.equal(field('sample_image').canStoreFullImage, true);
+  assert.equal(field('sample_logo').canStoreFullImage, undefined);
+});
+
 // @test-kind compatibility: Microsoft Learn BooleanAttributeMetadata reports a Two Options column with TrueOption and FalseOption
 test('an exported Two Options column imports as a boolean option set and reports BooleanAttributeMetadata', async (t) => {
   const twoOptions =

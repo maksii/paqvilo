@@ -1,3 +1,4 @@
+// @test-kind unproven: Local metadata models; assertions with captured native proof declare their own scoped kind.
 // Member completeness of the Web API metadata JSON: relationship metadata (RelationshipMetadataBase and its two derived types)
 // and synthesized AttributeMetadata managed properties, over the fixture of dataverse-metadata.test.mjs.
 import test from 'node:test';
@@ -152,9 +153,13 @@ test('a many-to-many relationship carries the RelationshipMetadataBase and ManyT
   assert.equal(intersect.Entity2AssociatedMenuConfiguration.Behavior, 'DoNotDisplay');
 });
 
-test('an uncast RelationshipDefinitions item is typed RelationshipMetadataBase: exactly its ten members', () => {
+// @test-kind observation: Dataverse Web API v9.2 RelationshipDefinitions(<id>) without a cast, captured 2026-12-17 (private evidence dec17-metadata), answers the derived OneToMany/ManyToMany shape with its @odata.type.
+test('an uncast RelationshipDefinitions item is its derived type: its @odata.type and every base member', () => {
   assert.ok(mapped.relationships().length > 0);
-  for (const r of mapped.relationships()) assert.deepEqual(Object.keys(r).sort(), sorted(BASE_MEMBERS));
+  for (const r of mapped.relationships()) {
+    assert.match(r['@odata.type'], /^#Microsoft\.Dynamics\.CRM\.(OneToMany|ManyToMany)RelationshipMetadata$/);
+    for (const member of BASE_MEMBERS) assert.ok(Object.hasOwn(r, member), member);
+  }
   const base = mapped.relationships().find((r) => r.SchemaName === 'widget_gadgets');
   assert.deepEqual(base.IsCustomizable, {
     Value: true,
@@ -179,7 +184,9 @@ test('a synthesized column carries the managed properties IsRenameable, IsSortab
   assert.equal(name.CanModifyAdditionalSettings.CanBeChanged, name.IsCustomAttribute);
 });
 
+// @test-kind observation: Dataverse Web API v9.2 DateTimeAttributeMetadata of custom and platform columns captured 2026-12-17 (private evidence dec17-metadata) name CanChangeDateTimeBehavior's managed property canmodifybehavior.
 test('the DateTime managed name is the one the SOAP writer and the exported column path share', () => {
+  assert.equal(MANAGED_MEMBERS.DateTimeAttributeMetadata.CanChangeDateTimeBehavior, 'canmodifybehavior');
   const made = Object.fromEntries(mapped.attributes('widget').map((a) => [a.LogicalName, a])).made;
   const name = MANAGED_MEMBERS.DateTimeAttributeMetadata.CanChangeDateTimeBehavior;
   assert.equal(made.CanChangeDateTimeBehavior.ManagedPropertyLogicalName, name);

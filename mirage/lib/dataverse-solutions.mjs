@@ -26,7 +26,14 @@ import { whenJobSettled } from './dataverse-async.mjs';
 import { readSolutionZip, parseSchemaDocument } from './solution-schema.mjs';
 import { parseSolutionXml, child, childText, labelsOf, pickLabel } from './solution-xml.mjs';
 import { solutionFormulaResolver } from './solution-formulas.mjs';
-import { createTable, replaceColumn, createKey, updateTable, activateKey } from './dataverse-metadata-tables.mjs';
+import {
+  IMPORTED_GLOBAL_SET,
+  createTable,
+  replaceColumn,
+  createKey,
+  updateTable,
+  activateKey,
+} from './dataverse-metadata-tables.mjs';
 import {
   readSolutionAssetEntries,
   appendSolutionAssetLayer,
@@ -985,8 +992,7 @@ function attributeBody(a, primary) {
     body.DateTimeBehavior = { Value: a.dateTimeBehavior ?? BEHAVIOR_NAME[1] };
   }
   if (a.type === 'picklist' || a.type === 'multiselectpicklist') {
-    if (a.optionSetName && !a.optionSet)
-      body['GlobalOptionSet@odata.bind'] = `GlobalOptionSetDefinitions(Name='${a.optionSetName}')`;
+    if (a.optionSetName && !a.optionSet) body[IMPORTED_GLOBAL_SET] = a.optionSetName;
     else
       body.OptionSet = {
         Options: (a.optionSet?.options ?? []).map((o) => ({ Value: o.value, Label: blockOf(o.labels) })),
@@ -1543,7 +1549,7 @@ function recordSolution(api, archive, members) {
   const keyIds = new Set(
     members
       .filter((member) => member.kind === 'key')
-      .map((member) => componentObjectId(member, api.settings.organizationId)),
+      .map((member) => componentObjectId(member, api.settings.organizationId, store.state.mappings)),
   );
   addMemberRows(
     store,
@@ -1555,7 +1561,8 @@ function recordSolution(api, archive, members) {
   const dv = (store.state.dataverse ??= {});
   const origin = (dv.componentOrigin ??= {});
   for (const member of members)
-    if (member.created) origin[lower(componentObjectId(member, api.settings.organizationId))] = row.solutionid;
+    if (member.created)
+      origin[lower(componentObjectId(member, api.settings.organizationId, store.state.mappings))] = row.solutionid;
   if (archive.holdingFor) recordHoldingBase(dv, solutions, archive.holdingFor, row.solutionid);
   for (const layer of Object.values(dv.managedLayers ?? {}))
     for (const entry of layerStack(layer)) if (entry.solutionid == null) entry.solutionid = row.solutionid;
@@ -1723,7 +1730,7 @@ function dropSourceTables(store, org, solutionid, uniquename, tables) {
   const key = `tables/${solutionid}`;
   for (const logical of listed[key] ?? []) {
     if (tables.includes(logical)) continue;
-    const objectid = componentObjectId({ kind: 'entity', logical, name: null }, org);
+    const objectid = componentObjectId({ kind: 'entity', logical, name: null }, org, store.state.mappings);
     const rows = rowsOf(store, 'solutioncomponent');
     const at = rows.findIndex((row) => lower(row.solutionid) === solutionid && lower(row.objectid) === objectid);
     if (at >= 0) rows.splice(at, 1);
@@ -1975,7 +1982,8 @@ export function install(api) {
       requireMetadataPrivilege(api, ctx, 'prvReadImportJob', 'importjob'); // privilege name assumed from the table privilege pattern
       const id = String(ctx.params?.ImportJobId ?? '');
       const row = rowsOf(store, 'importjob').find((r) => sameGuid(r.importjobid, id));
-      if (!row) throw new DataError(`importjob With Id = ${id} Does Not Exist`, 404, '0x80040217');
+      if (!row)
+        throw new DataError(`importjob With Id = ${id} Does Not Exist`, 404, 'NotFound', { innerCode: '0x80040217' });
       return {
         status: 200,
         body: {

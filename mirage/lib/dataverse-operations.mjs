@@ -85,17 +85,27 @@ async function runOperationMessage(store, op, context) {
   return response;
 }
 
+// A row's operations list its actions before its functions, each kind in registration order.
+const actionsFirst = (a, b) => {
+  if (a.kind === b.kind) return 0;
+  return a.kind === 'action' ? -1 : 1;
+};
+
+// A trusted static registration fails loudly when it is incomplete.
+function assertRegistration(op) {
+  if (!NAME.test(op?.name ?? '')) throw new Error(`Operation name must be a Dataverse identifier: ${op?.name}`);
+  if (!KINDS.has(op.kind)) throw new Error(`Operation ${op.name} kind must be function or action.`);
+  if (!BINDINGS.has(op.binding)) throw new Error(`Operation ${op.name} binding must be unbound, entity or collection.`);
+  if (op.binding !== 'unbound' && typeof op.entity !== 'string')
+    throw new Error(`Operation ${op.name} needs an entity logical name or '*'.`);
+  if (typeof op.handle !== 'function') throw new Error(`Operation ${op.name} needs a handle(ctx) function.`);
+}
+
 export function createOperationRegistry({ store } = {}) {
   const operations = [];
   const providers = new Map();
   const normalize = (op) => {
-    if (!NAME.test(op?.name ?? '')) throw new Error(`Operation name must be a Dataverse identifier: ${op?.name}`);
-    if (!KINDS.has(op.kind)) throw new Error(`Operation ${op.name} kind must be function or action.`);
-    if (!BINDINGS.has(op.binding))
-      throw new Error(`Operation ${op.name} binding must be unbound, entity or collection.`);
-    if (op.binding !== 'unbound' && typeof op.entity !== 'string')
-      throw new Error(`Operation ${op.name} needs an entity logical name or '*'.`);
-    if (typeof op.handle !== 'function') throw new Error(`Operation ${op.name} needs a handle(ctx) function.`);
+    assertRegistration(op);
     const entity = op.binding === 'unbound' ? undefined : op.entity;
     const csdl = platformOperationCsdl(
       op.csdl == null ? declarationOf({ ...op, entity, binding: op.binding }) : op.csdl,
@@ -119,6 +129,9 @@ export function createOperationRegistry({ store } = {}) {
       csdl,
       ...(op.soapResult ? { soapResult: op.soapResult } : {}),
       ...(op.ownPipeline ? { ownPipeline: true } : {}),
+      ...(op.acceptsTargetReference ? { acceptsTargetReference: true } : {}),
+      // Validates a call before it is queued in the background (dataverse-customapi.mjs operationOf).
+      ...(op.prepare ? { prepare: op.prepare } : {}),
     };
   };
   const current = () => {
@@ -177,6 +190,20 @@ export function createOperationRegistry({ store } = {}) {
       if (binding === 'unbound') return matches[0] ?? null;
       return matches.find((op) => op.entity === entity) ?? matches.find((op) => op.entity === '*') ?? null;
     },
+    // Read the live registry so edited and private custom APIs follow their CSDL visibility.
+    collectionActions: (entity) =>
+      current()
+        .filter((op) => op.kind === 'action' && op.binding === 'collection' && op.entity === entity && op.csdl)
+        .map((op) => op.name),
+    collectionFunctions: (entity) =>
+      current()
+        .filter((op) => op.kind === 'function' && op.binding === 'collection' && op.entity === entity && op.csdl)
+        .map((op) => op.name),
+    rowOperations: (entity) =>
+      current()
+        .filter((op) => op.binding === 'entity' && op.entity === entity && op.csdl)
+        .map((op) => ({ name: op.name, parameters: [], shared: false, kind: op.kind }))
+        .sort(actionsFirst),
     // True for a name registered under any kind, binding or entity.
     has: (name) => current().some((op) => op.name === name),
     // Every distinct registered name (plug-in registration seeds one sdkmessage row per name).

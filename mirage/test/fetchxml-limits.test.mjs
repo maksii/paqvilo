@@ -356,8 +356,10 @@ const LIKE_EXPECTED = [
   ['ABC', '00100100000000000000'],
   ['[]x', '00000000000000000000'],
   ['[^]x', '00000000000000000000'],
-  ['x[', '00000000000001000000'],
-  ['[ab', '00000000000000000000'],
+  // An unclosed '[' is a set that ends with the pattern: the recorded native contains '[' (LIKE '%[%') finds the text
+  // with a percent sign, and begins-with '[' no text that begins with '['.
+  ['x[', '00000000000000000000'],
+  ['[ab', '01000000000000000100'],
   ['[\\-]x', '00000000000000000000'],
   ['%[%]%', '00000000000010001000'],
   ['%[^]]%', '00000000000000000000'],
@@ -371,6 +373,7 @@ test('LIKE sets with a backwards range match no character and no pattern text th
   }
 });
 
+// @test-kind observation: the expected rows follow the earlier regex translation, except an unclosed '[', which follows the recorded native begins-with '['
 test('LIKE matcher keeps the translation semantics for wildcards, sets, folding and empty patterns', () => {
   for (const [pattern, expected] of LIKE_EXPECTED) {
     const match = likeMatcher(pattern);

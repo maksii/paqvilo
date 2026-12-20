@@ -22,6 +22,8 @@ const PAST = '2000-01-01T00:00:00.000Z';
 const MINUTE = 60000;
 
 const queueId = (n) => `e1000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+// A record parameter of the untyped base type names its table (recorded natively on 2026-12-17).
+const ITEM_TYPE = { '@odata.type': 'Microsoft.Dynamics.CRM.workqueueitem' };
 const itemId = (n) => `f1000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const Q = {
   main: queueId(1),
@@ -181,7 +183,7 @@ describe('dataverse work-queue messages over HTTP', () => {
     try {
       before = clock.now();
       result = await queueCall(Q.main, 'EnqueueWorkQueueItem', {
-        workQueueItem: { name: 'job 1', input: '{"a":1}', priority: 2 },
+        workQueueItem: { ...ITEM_TYPE, name: 'job 1', input: '{"a":1}', priority: 2 },
       });
       // The HTTP response is the protocol gate: enqueue has finished before wall time moves backwards.
       wallNow -= MINUTE;
@@ -259,7 +261,7 @@ describe('dataverse work-queue messages over HTTP', () => {
 
   it('returnCreated returns the record', async () => {
     const result = await queueCall(Q.main, 'EnqueueWorkQueueItem', {
-      workQueueItem: { name: 'job 2' },
+      workQueueItem: { ...ITEM_TYPE, name: 'job 2' },
       returnCreated: true,
     });
     assert.equal(result.status, 200);
@@ -269,19 +271,27 @@ describe('dataverse work-queue messages over HTTP', () => {
   });
 
   it('enqueue on a paused queue fails', async () => {
-    const result = await queueCall(Q.paused, 'EnqueueWorkQueueItem', { workQueueItem: { name: 'job 3' } });
+    const result = await queueCall(Q.paused, 'EnqueueWorkQueueItem', {
+      workQueueItem: { ...ITEM_TYPE, name: 'job 3' },
+    });
     assert.equal(result.status, 400);
     assert.equal(result.body.error.code, '0x80040203');
     assert.equal(result.body.error.message, 'Work queue paused or stopped');
   });
 
   it('enqueue rejects input that is not JSON on a Json queue, and a duplicate uniqueidbyqueue', async () => {
-    const badJson = await queueCall(Q.main, 'EnqueueWorkQueueItem', { workQueueItem: { input: '{not json' } });
+    const badJson = await queueCall(Q.main, 'EnqueueWorkQueueItem', {
+      workQueueItem: { ...ITEM_TYPE, input: '{not json' },
+    });
     assert.equal(badJson.status, 400);
     assert.equal(badJson.body.error.code, '0x80040203');
-    const first = await queueCall(Q.main, 'EnqueueWorkQueueItem', { workQueueItem: { uniqueidbyqueue: 'dup-1' } });
+    const first = await queueCall(Q.main, 'EnqueueWorkQueueItem', {
+      workQueueItem: { ...ITEM_TYPE, uniqueidbyqueue: 'dup-1' },
+    });
     assert.equal(first.status, 200);
-    const second = await queueCall(Q.main, 'EnqueueWorkQueueItem', { workQueueItem: { uniqueidbyqueue: 'dup-1' } });
+    const second = await queueCall(Q.main, 'EnqueueWorkQueueItem', {
+      workQueueItem: { ...ITEM_TYPE, uniqueidbyqueue: 'dup-1' },
+    });
     assert.equal(second.status, 400);
     assert.equal(second.body.error.code, '0x80040237');
   });
@@ -314,7 +324,8 @@ describe('dataverse work-queue messages over HTTP', () => {
       );
     });
     const enqueue = async (name) =>
-      (await queueCall(stepped, 'EnqueueWorkQueueItem', { workQueueItem: { name } })).body.workQueueItemId;
+      (await queueCall(stepped, 'EnqueueWorkQueueItem', { workQueueItem: { ...ITEM_TYPE, name } })).body
+        .workQueueItemId;
     const earlier = await enqueue('earlier');
     assert.equal(rowOf('workqueueitem', 'workqueueitemid', earlier).createdon, new Date(clock.now()).toISOString());
     clock.advance(-1000);
@@ -374,7 +385,7 @@ describe('dataverse work-queue messages over HTTP', () => {
   });
 
   it('processing history appends each entry to executioncontext', async () => {
-    const entry = { name: 'attempt', processingresult: 'ok' };
+    const entry = { '@odata.type': '#Microsoft.Dynamics.CRM.expando', name: 'attempt', processingresult: 'ok' };
     assert.equal((await itemCall(I.x, 'AddWorkQueueItemProcessingHistoryEntry', { item: entry })).status, 204);
     assert.equal(
       (await itemCall(I.x, 'AddWorkQueueItemProcessingHistoryEntry', { item: { ...entry, name: 'retry' } })).status,
@@ -389,7 +400,7 @@ describe('dataverse work-queue messages over HTTP', () => {
 
   it('parallel consumers never claim the same item and parallel unique ids create only one row', async () => {
     const created = await queueCall(Q.other, 'EnqueueWorkQueueItem', {
-      workQueueItem: { uniqueidbyqueue: 'parallel-claim' },
+      workQueueItem: { ...ITEM_TYPE, uniqueidbyqueue: 'parallel-claim' },
     });
     assert.equal(created.status, 200);
     const claims = await Promise.all(Array.from({ length: 4 }, () => queueCall(Q.other, 'Dequeue', {})));
@@ -398,7 +409,9 @@ describe('dataverse work-queue messages over HTTP', () => {
     assert.equal(new Set(ids).size, 2);
     const duplicates = await Promise.all(
       Array.from({ length: 3 }, () =>
-        queueCall(Q.main, 'EnqueueWorkQueueItem', { workQueueItem: { uniqueidbyqueue: 'parallel-unique' } }),
+        queueCall(Q.main, 'EnqueueWorkQueueItem', {
+          workQueueItem: { ...ITEM_TYPE, uniqueidbyqueue: 'parallel-unique' },
+        }),
       ),
     );
     assert.deepEqual(duplicates.map((result) => result.status).sort(), [200, 400, 400]);
@@ -458,7 +471,7 @@ describe('work-queue messages check the row privileges of each item', () => {
   const bound = (token, set, id, name, body = {}) =>
     send(token, 'POST', `${set}(${id})/Microsoft.Dynamics.CRM.${name}`, body);
   const enqueue = (token, queueOf, item) =>
-    bound(token, 'workqueues', queueOf, 'EnqueueWorkQueueItem', { workQueueItem: item });
+    bound(token, 'workqueues', queueOf, 'EnqueueWorkQueueItem', { workQueueItem: { ...ITEM_TYPE, ...item } });
   const itemRow = (id) => store.state.tables.workqueueitem.find((row) => row.workqueueitemid === id);
   const itemsIn = (queueOf) => store.state.tables.workqueueitem.filter((row) => row.workqueueid === queueOf);
   const ownerOf = (row) => row.ownerid?.id ?? row.ownerid ?? null;
@@ -553,7 +566,7 @@ describe('work-queue messages check the row privileges of each item', () => {
   it('enqueue refuses a property the table does not have, and stamps the caller as the owner', async () => {
     const unknown = await enqueue(basicToken, STAMP, { name: 'bad job', notAColumn: 1 });
     assert.equal(unknown.status, 400);
-    assert.equal(unknown.body.error.code, '0x80040203');
+    assert.equal(unknown.body.error.code, '0x80048d19');
     assert.equal(itemsIn(STAMP).length, 0);
     const adminId = (await enqueue(adminToken, STAMP, { name: 'admin job' })).body.workQueueItemId;
     const basicId = (await enqueue(basicToken, STAMP, { name: 'basic job' })).body.workQueueItemId;

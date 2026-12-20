@@ -392,10 +392,12 @@ test(
     const relationship = { $type: 'Relationship', schemaName: 'x_item_x_line' };
     const surfaces = {
       web: async ({ item, line }) => {
+        // The helper asks for return=representation: the link answers the linked row (live cov-writes/1797629102654
+        // writes.prefer-representation-ref).
         assert.equal(
           (await webApi('POST', `/x_items(${item})/x_item_lines/$ref`, { '@odata.id': `${origin}/x_lines(${line})` }))
             .status,
-          204,
+          200,
         );
         assert.equal(lineItem(line), item);
         assert.equal((await webApi('DELETE', `/x_items(${item})/x_item_lines(${line})/$ref`)).status, 204);

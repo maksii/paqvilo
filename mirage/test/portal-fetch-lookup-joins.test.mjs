@@ -248,9 +248,11 @@ test('configured lookup display names follow the current related primary name un
   assert.deepEqual(await api(renamed), [[card, 'Entry Updated']]);
   assert.deepEqual(await api(rootCondition('cardid', 'eq', hidden)), []);
 
+  // A column the table does not have fails the portal with 500 9004010A (dec17-portal r6-spare-fetch-a-1797654827444 and
+  // r6-spare-fetch-b-1797654899301 fetchxml-portal-unknown-column:condition).
   for (const [column, status, code] of [
     ['unlistedidname', 403, '90040101'],
-    ['titlename', 400, '90040100'],
+    ['titlename', 500, '9004010A'],
   ]) {
     const response = await fixture.fetchXml('cards', cardQuery(rootCondition(column, 'eq', 'Entry Alpha'), column));
     assert.equal(response.status, status, await response.clone().text());

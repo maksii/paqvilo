@@ -376,7 +376,6 @@ test('PCF Web API names the logical name, sends the token, ignores maxPageSize a
     for (const operation of [
       () => window.context.webAPI.retrieveMultipleRecords('tst_row', 'https://example.invalid/data'),
       () => window.context.webAPI.retrieveRecord('tst_row', '../admin', '?$select=tst_title'),
-      () => window.context.webAPI.retrieveMultipleRecords('tst_row', '?x=1#fragment'),
     ]) {
       try {
         await operation();
@@ -389,11 +388,12 @@ test('PCF Web API names the logical name, sends the token, ignores maxPageSize a
       messages: window.__paqviloPcf.inspect('api-1')[0].webApiErrors.map((entry) => entry.message),
     };
   });
-  assert.deepEqual(rejected.reasons, [true, true, true]);
+  // Options with a # are sent, cut at the fragment by the browser (dec17-portal r12-spare-pcf-options-a-1797704316242 and
+  // -b-1797704357623; pcf-host-reads.test.mjs).
+  assert.deepEqual(rejected.reasons, [true, true]);
   assert.deepEqual(rejected.messages, [
     'PCF Web API queries cannot target a different URL',
     'PCF Web API requires a record GUID',
-    'PCF Web API options must be an OData or FetchXML query',
   ]);
   assert.equal(requests.length, before);
   // A table that is not mapped locally is still requested by its name, and the portal's refusal rejects with

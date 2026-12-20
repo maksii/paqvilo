@@ -9,38 +9,84 @@ import {
   sharedMaskOf,
 } from './plugin-platform-messages.mjs';
 import { dataverseHttpReaderContext } from './dataverse-scalar-reader.mjs';
+import { parseEntityReference } from './data.mjs';
+import { entitySetMapping } from './dataverse-values.mjs';
 import { dataverseAttributeErrorContext } from './dataverse-attribute-context.mjs';
+import { assertQueryNames } from './dataverse-query-names.mjs';
+import { assertBesideStoredQuery, assertMetadataOptions } from './dataverse-route-options.mjs';
+import {
+  assertAliasValues,
+  assertNoQueryFunction,
+  assertOperationParameters,
+  operationContext,
+  platformSignature,
+  segmentNotFound,
+  unsupportedTable,
+} from './dataverse-operation-signatures.mjs';
+import { assertFunctionReferences, referenceLink } from './dataverse-function-references.mjs';
+import { isIntermediateAttributeType } from './dataverse-metadata-shape.mjs';
+import {
+  currentMetadataDocument,
+  documentLinkedNavigations,
+  documentLinkedCollections,
+  documentNavigationOrder,
+  documentRowOperations,
+  documentTypeLayout,
+  documentPropertyOrder,
+  importedServiceDocument,
+} from './dataverse-metadata-document.mjs';
 // Dataverse HTTP listeners: STS, discovery, SOAP and the Web API router.
 // Table rows are delegated to dataverse-records.mjs; metadata to dataverse-metadata.mjs.
 // Order in the router: managed identity, STS, Prefer, extension routes (bearer first), discovery, SOAP, then the Web API.
 import http from 'node:http';
+import {
+  metadataPath,
+  metadataPropertyAnswer,
+  missingChoice,
+  assertMetadataKey,
+  missingMember,
+  missingRelationship,
+  missingTable,
+  propertyOptionScope,
+  unknownSegment,
+} from './dataverse-metadata-paths.mjs';
+import { managedPropertyOf } from './dataverse-managed-properties.mjs';
+import { createDefinitionReads } from './dataverse-definition-reads.mjs';
 import { encodeDataverseText } from './dataverse-text-value.mjs';
 import https from 'node:https';
 import { randomUUID } from 'node:crypto';
 import { ownsChange, runOwned, runAtomic } from './dataverse-transaction-context.mjs';
 import { createRequestContext, currentRequest, runWithRequest } from './request-context.mjs';
 export { runAtomic } from './dataverse-transaction-context.mjs';
-import { createOrganizationRuntime } from './dataverse-organization.mjs';
-import { systemClock } from './runtime-clock.mjs';
+import { createOrganizationRuntime, organizationServiceOrigin } from './dataverse-organization.mjs';
+import { stampMs, systemClock } from './runtime-clock.mjs';
 import { createModelDrivenRecordService } from './dataverse-model-driven.mjs';
 import { organizationPrincipalContext } from './dataverse-principal-context.mjs';
-import { gzipSync } from 'node:zlib';
-import { acceptsGzip } from './http-content-encoding.mjs';
+import { charsetPayload, encodeContent, webApiCharset, webApiCoding } from './http-content-encoding.mjs';
 import { DataError } from './data-error.mjs';
 import { bypassStepIds as parseBypassStepIds } from './plugin-bypass.mjs';
 import { withPluginRequestTag } from './plugin-request-tag.mjs';
-import { createAuthority, verifySecret } from './dataverse-auth.mjs';
-import { executeBatch, parseBatch } from './dataverse-batch.mjs';
+import { bearerRefusalReason, createAuthority, verifySecret } from './dataverse-auth.mjs';
+import { executeBatch, parseBatch, refusedBatchType } from './dataverse-batch.mjs';
 import {
   grantAccess,
   modifyAccess,
+  ownershipOf,
   parseAccessMask,
   privilegeId,
   revokeAccess,
   syncGroupMembership,
   uuidV5,
 } from './dataverse-security.mjs';
-import { objectTypeCode as typeCodeOf } from './dataverse-metadata.mjs';
+import {
+  httpMetadata,
+  metadataNavigationNames,
+  metadataProperty,
+  metadataPropertyNames,
+  metadataPropertyType,
+  metadataTypeLayout,
+  objectTypeCode as typeCodeOf,
+} from './dataverse-metadata.mjs';
 import { EXTENSIONS } from './dataverse-extensions.mjs';
 import { runInBackground } from './dataverse-async.mjs';
 import { AUDIT_ACTION, writeAudit } from './dataverse-audit.mjs';
@@ -49,21 +95,39 @@ import { createDiscovery } from './dataverse-discovery.mjs';
 import { handleSoap } from './dataverse-soap.mjs';
 import { startDataverseTds } from './dataverse-tds.mjs';
 import {
+  annotationMatcher,
+  BULK_ACTIONS,
   JSON_CONTENT_TYPE,
   baseHeaders,
   contextUrl,
   dataverseError,
-  orderAnnotations,
   parseDataverseRoute,
   parseFunctionParameters,
   parseKey,
+  METADATA_SETS,
+  pageSizeError,
   parsePrefer,
   preferMalformedResponse,
+  keyNameError,
   preferenceApplied,
 } from './dataverse-odata.mjs';
-import { parseExactJson, stringifyExactJson } from './exact-numeric.mjs';
+import { pathProblem, pathSegments, refusedPath, servicePath } from './dataverse-request-path.mjs';
+import { organizationRecord } from './organization-context.mjs';
+import { apiVersionAnswer, apiVersionProblem, unavailableVersionBody } from './dataverse-api-version.mjs';
+import {
+  acceptedType,
+  dataverse401Response,
+  dataverseJson,
+  dataverseJsonResponse,
+  fullMetadata,
+  STREAMING_TYPE,
+} from './dataverse-json-response.mjs';
+import { fullMetadataItem } from './dataverse-typed-json.mjs';
+import { assertPayloadMediaType, payloadEntitySet, readDataverseBody } from './dataverse-payload-reader.mjs';
+import { nodeValue } from './dataverse-json-reader.mjs';
 import { recordHttpError, statusFromHttp } from './trace-store.mjs';
 import { ANONYMOUS_ROOT, setTraceHeaders } from './trace-hosts.mjs';
+import { asRolePrivilege, byPrivilegeId } from './dataverse-security-messages.mjs';
 
 const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
 const GLOBAL_DISCO = 'https://globaldisco.crm.dynamics.com';
@@ -73,6 +137,24 @@ const STS_PATH = new RegExp(
   String.raw`^/(${TENANT})/(oauth2/v2\.0/token|oauth2/token|oauth2/v2\.0/authorize|oauth2/authorize|oauth2/v2\.0/devicecode|oauth2/v2\.0/logout|v2\.0/\.well-known/openid-configuration|\.well-known/openid-configuration|discovery/v2\.0/keys|discovery/keys)$`,
   'i',
 );
+// The headers a browser may read from an actual Web API answer (live cov2-cross cors-post-create, cors-error-answer,
+// cors-unauthorized, cors-same-origin): the origin and the exposed names, never the preflight's lists.
+const ACTUAL_CORS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Expose-Headers':
+    'Preference-Applied,OData-EntityId,Location,ETag,OData-Version,Content-Encoding,Transfer-Encoding,Content-Length,Retry-After,REQ_ID',
+};
+// An answer to a request that joins a trace (X-Trace-Id or X-Sim-Parent-Trace) also names Paqvilo's own trace headers
+// (setTraceHeaders), so a cross-origin client can follow its trace (docs/design/tracing.md); every other answer names the
+// service's list alone.
+const TRACED_CORS = {
+  ...ACTUAL_CORS,
+  'Access-Control-Expose-Headers': `${ACTUAL_CORS['Access-Control-Expose-Headers']}, X-Trace-Id, X-Sim-Span-Id`,
+};
+const traced = (res) =>
+  (res.hasHeader?.('x-trace-id') || res.hasHeader?.('x-sim-span-id')) &&
+  (res.req?.headers?.['x-trace-id'] !== undefined || res.req?.headers?.['x-sim-parent-trace'] !== undefined);
+const actualCors = (res) => (traced(res) ? TRACED_CORS : ACTUAL_CORS);
 const CORS = {
   'Access-Control-Allow-Origin': '*',
   // Explicit names first: the Fetch spec does not let "*" cover Authorization.
@@ -113,6 +195,35 @@ const RING_SIZE = 500;
 const MAX_HEADER_SIZE = 65536;
 const MAX_URL_LENGTH = 32768;
 const PLAIN_INVALID_URL = 'Bad Request - Invalid URL';
+// The operating system's HTTP listener refuses a URL before Dataverse reads it: its own HTML page and no service header.
+const listenerRefusal = (status, title, heading, text) => ({
+  status,
+  bare: true,
+  headers: { 'Content-Type': 'text/html; charset=us-ascii' },
+  body: [
+    '<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01//EN""http://www.w3.org/TR/html4/strict.dtd">',
+    `<HTML><HEAD><TITLE>${title}</TITLE>`,
+    '<META HTTP-EQUIV="Content-Type" Content="text/html; charset=us-ascii"></HEAD>',
+    `<BODY><h2>${heading}</h2>`,
+    `<hr><p>HTTP Error ${status}. ${text}</p>`,
+    '</BODY></HTML>',
+    '',
+  ].join('\r\n'),
+});
+const urlTooLong = () =>
+  listenerRefusal(414, 'Request URL Too Long', 'Request URL Too Long', 'The request URL is too long.');
+const invalidUrl = () => listenerRefusal(400, 'Bad Request', PLAIN_INVALID_URL, 'The request URL is invalid.');
+// A URL within its own limit can still make the request line and headers longer than the listener reads (live cov-odata-query
+// url.length.atLimit, .overLimit: a 32716-character path beside the request's headers).
+const requestTooLong = () =>
+  listenerRefusal(400, 'Bad Request', 'Bad Request - Request Too Long', 'The size of the request headers is too long.');
+// The request line and header block as they were sent: method, URL, version, then each header line and the blank line.
+function requestHeadBytes(req) {
+  const raw = req.rawHeaders ?? [];
+  let size = Buffer.byteLength(`${req.method} ${req.url ?? ''} HTTP/${req.httpVersion ?? '1.1'}\r\n`) + 2;
+  for (let at = 0; at + 1 < raw.length; at += 2) size += Buffer.byteLength(`${raw[at]}: ${raw[at + 1]}\r\n`);
+  return size;
+}
 // SuppressDuplicateDetection is handled by record validation; SolutionUniqueName, MergeLabels and Consistency have no local effect.
 // Names a browser or client may use for the listeners: the TLS certificate's subjectAltNames and the listener's own host.
 const TLS_HOST_NAMES = ['localhost', '127.0.0.1', '[::1]'];
@@ -124,7 +235,12 @@ const asJson = (result) => ({
 });
 const envelope = (status, code, message, requestId) => ({
   status,
-  headers: { ...baseHeaders(requestId), 'Content-Type': JSON_CONTENT_TYPE },
+  headers: {
+    ...baseHeaders(requestId),
+    'Content-Type': JSON_CONTENT_TYPE,
+    // A segment the service does not know repeats REQ_ID; a path without any resource does not.
+    ...(status === 404 && code ? { REQ_ID: [requestId, requestId] } : {}),
+  },
   body: { error: { code, message } },
 });
 const methodNotAllowed = (c) =>
@@ -133,15 +249,25 @@ const notFound = (c) =>
   envelope(404, '', `No HTTP resource was found that matches the request URI '${c.url.href}'.`, c.requestId);
 
 // The message never reaches the response (a native 401 has no body); it names the refusal on the trace (D-R3-4).
-const unauthorized = (verdict) =>
+// errorReason is the front end's 401_Error_Reason; challenge replaces the WWW-Authenticate value.
+const unauthorized = (verdict, { errorReason, challenge } = {}) =>
   new DataError(
     verdict.reason === 'missing'
       ? 'The request carries no access token.'
       : `The access token was refused (${verdict.reason}).`,
     401,
     'Unauthorized',
-    { reason: verdict.reason === 'missing' ? 'missing' : 'invalid_token', verdict: verdict.reason },
+    {
+      reason: verdict.reason === 'missing' ? 'missing' : 'invalid_token',
+      verdict: verdict.reason,
+      ...(errorReason ? { errorReason } : {}),
+      ...(challenge ? { challenge } : {}),
+    },
   );
+// An anonymous GET of the SOAP endpoint is challenged for WS-Federation (live cov2-cross auth-soap-get-anonymous); one that
+// names SdkClientVersion keeps the Web API challenge, whose authorization_uri the SDK's authority discovery reads.
+const SOAP_GET_CHALLENGE =
+  'Bearer redirect_uri=https%3a%2f%2flogin.microsoftonline.com%2fcommon%2fwsfed, realm=Microsoft.CRM';
 
 const tracesOf = (d) => d.traces ?? d.store?.traces;
 const CLIENT_CLOSED = Object.freeze({
@@ -223,7 +349,6 @@ const BUILT_IN_FUNCTIONS = new Set([
 ]);
 /** Whether the Web API answers this unbound function itself (not a registered operation). */
 export const isBuiltInFunction = (name) => BUILT_IN_FUNCTIONS.has(name);
-const BULK_MESSAGES = new Set(['CreateMultiple', 'UpdateMultiple', 'UpsertMultiple', 'DeleteMultiple']);
 
 // A client told to use this listener as its HTTP proxy (http_proxy) sends the whole URL. The request then continues as
 // one for that path.
@@ -308,18 +433,6 @@ function listParam(value) {
 }
 
 // Bound references arrive as a JSON object ({"@odata.id": ...}), a JSON string or a bare path.
-function referenceOf(value) {
-  let parsed = value;
-  if (typeof value === 'string') {
-    try {
-      parsed = JSON.parse(value);
-    } catch {
-      parsed = value;
-    }
-  }
-  return typeof parsed === 'string' ? parsed : parsed?.['@odata.id'];
-}
-
 function referenceRoute(reference, origin, version) {
   if (typeof reference !== 'string') return null;
   const absolute = /^https?:\/\//i.test(reference) ? reference : `${origin}/api/data/${version}/${reference}`;
@@ -335,56 +448,122 @@ function remember(requests, entry) {
   if (requests.length > RING_SIZE) requests.splice(0, requests.length - RING_SIZE);
 }
 
-// CORS headers answer cross-origin callers only: an Origin other than this server's own, and every preflight.
+// A preflight answers 200 with the requested header names and an hour's lifetime; only a method a browser has to ask for is named.
+const preflightAnswer = (req) => {
+  const method = String(req.headers['access-control-request-method']).toUpperCase();
+  return {
+    status: 200,
+    headers: {
+      'OData-Version': undefined,
+      'x-ms-dop-hint': undefined,
+      'cache-control': undefined,
+      expires: undefined,
+      'x-content-type-options': null,
+      'Access-Control-Allow-Headers': req.headers['access-control-request-headers'],
+      'Access-Control-Allow-Methods': ['GET', 'HEAD', 'POST'].includes(method) ? undefined : method,
+      'Access-Control-Expose-Headers': undefined,
+      'Access-Control-Max-Age': '3600',
+    },
+  };
+};
+// CORS headers answer cross-origin callers: an Origin other than this server's own and every preflight, and on the Web API
+// any Origin, this server's own included (live cov2-cross cors-same-origin).
 const wantsCors = (req, origin) =>
   req.headers.origin !== undefined &&
   (String(req.headers.origin).toLowerCase() !== origin.toLowerCase() ||
+    API_PATH.test(String(req.url ?? '')) ||
     (req.method === 'OPTIONS' && req.headers['access-control-request-method'] !== undefined));
 // A path in NO_CORS_PATH gets no CORS headers whatever the Origin.
 const noCors = (c) => NO_CORS_PATH.test(c.url?.pathname ?? '');
 
+// A larger answer is sent without its length: live open30 streams 8,281,868 bytes, live operations-functions buffers 6,882,781.
+const LARGEST_BUFFERED = 8_000_000;
+
 // Every write to res happens here; a throw (for example ERR_INVALID_CHAR from a header value) is the caller's to answer.
-// The fallback answer passes no options: no CORS and no gzip.
-function send(res, result, requestId, clientRequestId, { cors = false, gzip = false } = {}) {
+// The fallback answer passes no options: no CORS and no content coding.
+// A header whose value is null is not sent, also when every other answer carries it.
+const exposedOf = (headers) =>
+  Object.entries(headers ?? {}).find(([name, value]) => /^access-control-expose-headers$/i.test(name) && value)?.[1];
+// The headers an answer is sent with, lower-cased and without the unset ones, and the merged ones they came from.
+function answerHeaders(res, result, requestId, cors) {
+  let corsHeaders = {};
+  if (cors) corsHeaders = res.req?.method === 'OPTIONS' ? CORS : actualCors(res);
   const merged = {
-    ...(cors ? CORS : {}),
-    ...baseHeaders(requestId),
-    ...(clientRequestId ? { 'x-ms-client-request-id': clientRequestId } : {}),
+    ...corsHeaders,
+    ...(result.bare ? {} : baseHeaders(requestId)),
     ...result.headers,
   };
   const headers = {};
   for (const [name, value] of Object.entries(merged))
     if (value !== undefined && value !== null) headers[name.toLowerCase()] = value;
+  // A cross-origin answer that names its own exposed headers (a file download) adds them to the service's list (live
+  // cov6-cross cross.file-download-cors-origin, .range, .column and .chunked-init).
+  const ownExposed = cors && res.req?.method !== 'OPTIONS' ? exposedOf(result.headers) : undefined;
+  if (ownExposed)
+    headers['access-control-expose-headers'] = `${corsHeaders['Access-Control-Expose-Headers']}, ${ownExposed}`;
+  return { merged, headers };
+}
+function send(res, result, requestId, { cors = false, coding = null, charset = null } = {}) {
+  const { merged, headers } = answerHeaders(res, result, requestId, cors);
   const status = result.status ?? 200;
-  const payload = prepareResponsePayload(result.body, headers, status, gzip);
+  const { payload, size } = prepareResponsePayload(result.body, headers, status, { coding, charset });
+  for (const [name, value] of Object.entries(merged)) if (value === null) delete headers[name.toLowerCase()];
   for (const [name, value] of Object.entries(headers)) res.setHeader(name, value);
+  // HEAD names the length of the body it leaves out, 0 for none (live cov2-cross auth-missing-head); the metadata document is
+  // streamed without a length.
+  if (res.req?.method === 'HEAD')
+    res.setHeader('content-length', payload === undefined ? 0 : Buffer.byteLength(payload));
+  else if (
+    status === 200 &&
+    (result.streamed || headers['content-type'] === 'application/xml' || size > LARGEST_BUFFERED)
+  )
+    res.setHeader('transfer-encoding', 'chunked');
   res.statusCode = status;
   res.end(payload);
 }
 
-function prepareResponsePayload(body, headers, status, gzip) {
+// A JSON answer in another charset names it after the media type.
+function inCharset(payload, headers, charset) {
+  if (
+    charset &&
+    typeof payload === 'string' &&
+    /^application\/json(?![^;]*;\s*charset=)/i.test(headers['content-type'])
+  ) {
+    const encoded = charsetPayload(payload, charset);
+    headers['content-type'] = headers['content-type'].replace(
+      /^application\/json/i,
+      `application/json; charset=${charset}`,
+    );
+    return encoded;
+  }
+  return payload;
+}
+function prepareResponsePayload(body, headers, status, { coding, charset }) {
   let payload;
+  let size = 0;
   if (body !== undefined && body !== null) {
     const text = typeof body === 'string';
     const binary = Buffer.isBuffer(body);
-    payload = text || binary ? body : stringifyExactJson(orderAnnotations(body));
+    payload = text || binary ? body : dataverseJson(body, headers['content-type']);
     let contentType = JSON_CONTENT_TYPE;
     if (text) contentType = 'text/plain';
     else if (binary) contentType = 'application/octet-stream';
     headers['content-type'] ??= contentType;
+    if (payload.length * 4 > LARGEST_BUFFERED) size = Buffer.byteLength(payload);
+    payload = inCharset(payload, headers, charset);
   }
   if (status === 304) delete headers['odata-version'];
-  // Every native 200 that is not an octet-stream download is gzipped when the caller accepts it.
-  if (status === 200 && gzip && payload !== undefined && headers['content-type'] !== 'application/octet-stream') {
-    payload = gzipSync(payload);
-    headers['content-encoding'] = 'gzip';
+  // Every native 200 that is not an octet-stream download is compressed when the caller accepts it.
+  if (status === 200 && coding && payload !== undefined && headers['content-type'] !== 'application/octet-stream') {
+    payload = encodeContent(payload, coding);
+    headers['content-encoding'] = coding;
     headers.vary = withVaryToken(headers.vary, 'Accept-Encoding');
   }
   // Every native success carries nosniff; errors get it from dataverseError, which knows the engine-versus-route split.
   if (status < 400) headers['x-content-type-options'] ??= 'nosniff';
   // Every native 204 (image and file ones included) is answered as an empty text/html response.
   if (status === 204) headers['content-type'] ??= 'text/html; charset=utf-8';
-  return payload;
+  return { payload, size };
 }
 
 // Adds a token to a Vary value that may already name others; a token already present is not repeated (case-insensitive).
@@ -403,22 +582,23 @@ function organizationDetail(d, origin) {
     FriendlyName: d.settings.friendlyName,
     OrganizationVersion: d.settings.version,
     EnvironmentId: d.environmentId,
-    DatacenterId: ZERO_GUID,
-    Geo: 'NA',
+    DatacenterId: d.settings.datacenterId ?? ZERO_GUID,
+    Geo: d.settings.geo ?? 'NA',
     TenantId: d.tenantId,
     UrlName: d.settings.uniqueName,
-    UniqueName: d.settings.uniqueName,
-    OrganizationType: 'Default',
-    SchemaType: 'Standard',
+    UniqueName: d.settings.organizationUniqueName ?? d.settings.uniqueName,
+    // The member order and the Developer type of the simulated organization (RetrieveOrganizationInfo) as recorded natively.
     State: 'Enabled',
+    SchemaType: 'Standard',
+    OrganizationType: 'Developer',
     Endpoints: {
       Count: 3,
       IsReadOnly: false,
-      Keys: ['OrganizationService', 'OrganizationDataService', 'WebApplication'],
+      Keys: ['WebApplication', 'OrganizationService', 'OrganizationDataService'],
       Values: [
-        `${origin}/XRMServices/2011/Organization.svc`,
-        `${origin}/XRMServices/2011/OrganizationData.svc`,
         `${origin}/`,
+        `${organizationServiceOrigin(origin)}/XRMServices/2011/Organization.svc`,
+        `${organizationServiceOrigin(origin)}/XRMServices/2011/OrganizationData.svc`,
       ],
     },
   };
@@ -550,7 +730,7 @@ const discoveryInstance = (d, origin) => ({
   Region: 'NA',
   TenantId: d.tenantId,
   EnvironmentId: d.environmentId,
-  DatacenterId: ZERO_GUID,
+  DatacenterId: d.settings.datacenterId ?? ZERO_GUID,
   TrialExpirationDate: '9999-12-31T23:59:59.9999999Z',
   SchemaType: 'Standard',
 });
@@ -575,7 +755,11 @@ function discoveryCall(d, c) {
 }
 
 function soap(c) {
-  if (c.req.method === 'GET') throw unauthorized({ reason: 'missing' });
+  if (c.req.method === 'GET')
+    throw unauthorized(
+      { reason: 'missing' },
+      c.url.searchParams.has('SdkClientVersion') ? {} : { challenge: SOAP_GET_CHALLENGE },
+    );
   return methodNotAllowed(c);
 }
 
@@ -612,16 +796,26 @@ function listParamTotals(d, c, route, common) {
   const params = parseFunctionParameters(route.params, c.url.searchParams);
   const keys = [];
   const values = [];
+  // Native counts from its recordcountsnapshot rows, which a background job writes: a table without one counts 0. An
+  // organization whose state has that table answers the same way; without it the local rows are counted.
+  const snapshots = d.store.state.tables.recordcountsnapshot;
+  const countOf = (logical) => {
+    if (!snapshots) return d.store.tableRows(logical).length;
+    const code = d.store.state.mappings[logical]?.dataverseMetadata?.ObjectTypeCode ?? typeCodeOf(logical);
+    return Number(snapshots.find((row) => Number(row.objecttypecode) === code)?.count ?? 0);
+  };
   for (const name of listParam(params.EntityNames)) {
     let logical;
     try {
       logical = d.store.resolveMapping(String(name)).logicalName;
     } catch {
-      throw new DataError('Invalid argument.', 400, 'InvalidKey');
+      throw new DataError(`Entity ${name} was not found in the CRM system`, 400, 'InvalidRequest', {
+        innerCode: '0x80040203',
+      });
     }
     d.principals.authorize({ user: common.user, entity: logical, operation: 'read' });
     keys.push(logical);
-    values.push(d.store.tableRows(logical).length);
+    values.push(countOf(logical));
   }
   return {
     '@odata.context': contextUrl(c.origin, route.version, 'Microsoft.Dynamics.CRM.RetrieveTotalRecordCountResponse'),
@@ -630,6 +824,13 @@ function listParamTotals(d, c, route, common) {
 }
 
 function unboundFunction(d, c, route, common) {
+  // A name with no operation at the service root is a segment the service does not know, also when a table has an
+  // operation of that name (live open53). Read without its namespace it may still name a set.
+  const written = pathSegments(c.url.pathname)[0]?.name ?? route.name;
+  const known =
+    BUILT_IN_FUNCTIONS.has(route.name) ||
+    ['function', 'action'].some((kind) => platformSignature({ name: route.name, kind, binding: 'unbound' }));
+  if (!known && (c.method !== 'GET' || written !== route.name)) throw segmentNotFound(written);
   if (c.method !== 'GET') return notFound(c);
   // A name that is not a function reads as an entity set (the default branch), which the record handlers trace.
   if (!BUILT_IN_FUNCTIONS.has(route.name)) return builtInFunction(d, c, route, common);
@@ -640,7 +841,11 @@ function unboundFunction(d, c, route, common) {
       message: route.name,
       input: () => ({ parameters: parseFunctionParameters(route.params, c.url.searchParams) }),
     },
-    () => builtInFunction(d, c, route, common),
+    async () => {
+      const result = await builtInFunction(d, c, route, common);
+      const applied = preferenceApplied({ annotations: common.prefer?.annotations });
+      return applied ? { ...result, headers: { 'Preference-Applied': applied } } : result;
+    },
   );
 }
 
@@ -686,12 +891,50 @@ function builtInFunction(d, c, route, common) {
   }
 }
 
+// The conditions of a query and of its nested filters, at every level.
+function* queryConditions(filter) {
+  if (!filter || typeof filter !== 'object') return;
+  for (const condition of Array.isArray(filter.Conditions) ? filter.Conditions : []) yield condition;
+  for (const nested of Array.isArray(filter.Filters) ? filter.Filters : []) yield* queryConditions(nested);
+}
+// The Web API reads a condition's Value as a typed object, so a bare primitive is refused (live cov2-operations
+// metadata-changes-untyped-value).
+function assertTypedConditionValues(query) {
+  for (const part of [query, query?.AttributeQuery, query?.RelationshipQuery, query?.KeyQuery])
+    for (const condition of queryConditions(part?.Criteria))
+      if (condition?.Value != null && typeof condition.Value !== 'object')
+        throw new DataError(
+          "A 'PrimitiveValue' node with non-null value was found when trying to read the value of the property 'Value'; however, a 'StartArray' node, a 'StartObject' node, or a 'PrimitiveValue' node with null value was expected.",
+          400,
+          'InvalidRequest',
+          { innerCode: '0x80060888', stage: 'reader' },
+        );
+      else if (/^System\.String\[\]$/.test(condition?.Value?.Type ?? '') && typeof condition.Value.Value === 'string')
+        // A string array is no string (live cov3-operations 1797639396738 r3-metadata-changes-in-string-array).
+        throw new DataError(`Invalid string array '${condition.Value.Value}'.`, 400, 'InvalidRequest', {
+          innerCode: '0x80060888',
+        });
+}
+
+// The Query argument as the URL writes it: inline, or the value of its alias.
+function queryText(paramsText, searchParams) {
+  const raw = /(?:^|,)\s*Query\s*=\s*([^,]*)/.exec(String(paramsText ?? ''))?.[1]?.trim() ?? '';
+  return raw.startsWith('@') ? (searchParams.get(raw)?.trim() ?? '') : raw;
+}
+
 // RetrieveMetadataChanges(Query=@p1, ClientVersionStamp=@p2, DeletedMetadataFilters=@p3).
 function metadataChanges(d, c, route) {
   const params = parseFunctionParameters(route.params, c.url.searchParams);
   // A value that is not a JSON object is no EntityQueryExpression; reading it as an absent query would answer every table.
+  // The parser names the value as written (live cov2-operations metadata-changes-query-not-object).
   if (params.Query != null && (typeof params.Query !== 'object' || Array.isArray(params.Query)))
-    throw new DataError('The Query parameter must be an EntityQueryExpression.', 400, 'InvalidRequest');
+    throw new DataError(
+      `Type verification failed. Expected type 'Microsoft.Dynamics.CRM.EntityQueryExpression' but received the value '${queryText(route.params, c.url.searchParams)}'.`,
+      400,
+      'InvalidRequest',
+      { innerCode: '0x80060888', route: true },
+    );
+  assertTypedConditionValues(params.Query);
   const changes = d.metadata.retrieveMetadataChanges(params.Query ?? null, {
     clientVersionStamp: params.ClientVersionStamp ?? null,
     deletedMetadataFilters: params.DeletedMetadataFilters ?? null,
@@ -709,14 +952,30 @@ function principalTableOf(set) {
 }
 
 async function principalAccess(d, c, route, subjectId, common) {
-  const reference = referenceOf(parseFunctionParameters(route.params, c.url.searchParams).Target);
+  const reference = referenceLink(parseFunctionParameters(route.params, c.url.searchParams).Target, d.store);
   const target = referenceRoute(reference, c.origin, route.version);
   if (target?.kind !== 'entity') throw new DataError('Invalid argument.', 400, 'InvalidKey');
   const logical = d.store.resolveMapping(target.set).logicalName;
+  // Access is answered for rows that have an owner (live open29 plain.091, open30 call.021 to call.025).
+  if (
+    ownershipOf(logical, d.store.state.tables?.[logical], d.store.resolveMapping(logical)) !== 'user' ||
+    logical === 'systemuser'
+  )
+    throw unsupportedTable('RetrievePrincipalAccess', logical);
   const rowId = parseKey(target.key)?.id ?? target.key;
   // No Retrieve pipeline runs before RetrievePrincipalAccess (recorded native webApiNamed).
   const row = d.store.get(logical, rowId, common.identity, { skipPluginRead: true });
-  if (!row) throw new DataError(`${logical} With Id = ${rowId} Does Not Exist`, 404, 'NotFound', { id: rowId });
+  if (!row) {
+    // The platform's own account and contact services name their table by its schema name (live open30 call.026).
+    const own = { account: 'Account', contact: 'Contact' }[logical];
+    throw own
+      ? new DataError(`Entity '${own}' With Id = ${rowId} Does Not Exist`, 404, 'NotFound', {
+          innerCode: '0x80040217',
+          httpStatus: 404,
+          service: `Microsoft.Crm.Common.ObjectModel.${own}Service`,
+        })
+      : new DataError(`${logical} With Id = ${rowId} Does Not Exist`, 404, 'NotFound', { id: rowId });
+  }
   // RetrievePrincipalAccess runs its own pipeline (Target the row, Principal the bound subject; recorded native
   // webApiNamed), as the SDK path does (plugin-platform-messages.mjs).
   const subjectTable = principalTableOf(route.set);
@@ -794,11 +1053,14 @@ function boundFunction(d, c, route, common) {
 
 function principalFunction(d, c, route, subjectId, common) {
   if (route.name === 'RetrieveUserPrivileges') {
+    // An absent user is the not-found of its row (recorded native RetrieveUserPrivileges).
+    if (!d.principals.byId(subjectId))
+      throw new DataError(`systemuser With Id = ${subjectId} Does Not Exist`, 404, 'NotFound', { id: subjectId });
     return {
       status: 200,
       body: {
         '@odata.context': contextUrl(c.origin, route.version, 'Microsoft.Dynamics.CRM.RetrieveUserPrivilegesResponse'),
-        RolePrivileges: d.principals.retrieveUserPrivileges(subjectId),
+        RolePrivileges: d.principals.retrieveUserPrivileges(subjectId).map(asRolePrivilege).sort(byPrivilegeId),
       },
     };
   }
@@ -809,7 +1071,11 @@ const invalidArgument = () => new DataError('Invalid argument.', 400, 'InvalidKe
 
 // Action parameter entity: { "<idattribute>": "<guid>", "@odata.type": "Microsoft.Dynamics.CRM.<logical>" }.
 function entityParameter(d, value) {
-  const logical = CRM_TYPE.exec(String(value?.['@odata.type'] ?? ''))?.[1];
+  // A reference is also read from the text of its link (live open6 share.targetText).
+  const text = typeof value === 'string' ? value : value?.['@odata.id'];
+  const link = text == null ? null : parseEntityReference(text);
+  const named = link && Object.values(d.store.state.mappings).find(({ entitySet }) => entitySet === link.set);
+  const logical = named?.logicalName ?? CRM_TYPE.exec(String(value?.['@odata.type'] ?? ''))?.[1];
   if (!logical) throw invalidArgument();
   let mapping;
   try {
@@ -819,15 +1085,47 @@ function entityParameter(d, value) {
   }
   // ownerid is the primary key of systemuser and team as well (EntityType inheritance), so it is accepted for those two.
   const raw =
-    value[mapping.idColumn] ?? (['systemuser', 'team'].includes(mapping.logicalName) ? value.ownerid : undefined);
+    link?.id ??
+    value[mapping.idColumn] ??
+    (['systemuser', 'team'].includes(mapping.logicalName) ? value.ownerid : undefined);
   const id = parseKey(raw)?.id;
   if (!id) throw invalidArgument();
   return { logical: mapping.logicalName, mapping, id };
 }
 
+// The revokee's type must be a security principal: a systemuser or a team.
+function assertRevokeePrincipalType(body) {
+  const type = CRM_TYPE.exec(String(body.Revokee?.['@odata.type'] ?? ''))?.[1];
+  if (type && !['systemuser', 'team'].includes(type))
+    throw new DataError(
+      `Invalid entity type '${type}' found while converting to security principal`,
+      400,
+      'InvalidRequest',
+      {
+        innerCode: '0x80040203',
+      },
+    );
+}
+
+// The fault of a GrantAccess or ModifyAccess whose PrincipalAccess names no principal.
+function missingSharePrincipal(route) {
+  if (route.name === 'GrantAccess')
+    return new DataError('grantee.Principal', 400, 'InvalidRequest', { innerCode: '0x80040203' });
+  return new DataError('An unexpected error occurred.', 400, 'InvalidRequest', { innerCode: '0x80040216' });
+}
+
+// The service reads the rights as an enumeration: no value is no right, and digits are their number.
+function shareAccessMask(body) {
+  const mask = body.PrincipalAccess?.AccessMask;
+  if (mask == null) return 0;
+  return parseAccessMask(/^\s*\d+\s*$/.test(mask) ? Number(mask) : mask);
+}
+
 // GrantAccess / ModifyAccess / RevokeAccess: the caller needs Share on the target; the principal is a systemuser or team.
 async function shareAction(d, c, route, common) {
   const body = common.body ?? {};
+  // The revokee converts to a security principal before the target is read (recorded native RevokeAccess).
+  if (route.name === 'RevokeAccess') assertRevokeePrincipalType(body);
   const target = entityParameter(d, body.Target);
   // No Retrieve pipeline runs before a sharing message (recorded native webApiNamed).
   const row = d.store.get(target.logical, target.id, common.identity, { skipPluginRead: true });
@@ -848,6 +1146,8 @@ async function shareAction(d, c, route, common) {
     row,
     mapping: target.mapping,
   });
+  if (route.name !== 'RevokeAccess' && body.PrincipalAccess && body.PrincipalAccess.Principal == null)
+    throw missingSharePrincipal(route);
   const principal = entityParameter(d, route.name === 'RevokeAccess' ? body.Revokee : body.PrincipalAccess?.Principal);
   if (
     !['systemuser', 'team'].includes(principal.logical) ||
@@ -858,7 +1158,7 @@ async function shareAction(d, c, route, common) {
     target: { logical: target.logical, id: target.id },
     principal: { id: principal.id, logical_name: principal.logical },
   };
-  if (route.name !== 'RevokeAccess') share.mask = parseAccessMask(body.PrincipalAccess?.AccessMask);
+  if (route.name !== 'RevokeAccess') share.mask = shareAccessMask(body);
   // The audit row joins the share's transaction, so a rolled-back share takes its row with it.
   const run = async () => {
     await SHARE_ACTIONS[route.name](d.store, share);
@@ -910,10 +1210,13 @@ const EXPANDABLE_METADATA = new Set([
   'ManyToOneRelationships',
   'ManyToManyRelationships',
 ]);
+// A nested $orderby and $top are read but change nothing: the service writes the whole navigation in its own order (live
+// cov-operations md-expand-attributes-orderby-top).
 const NESTED_OPTIONS = new Map([
   ['$select', 'select'],
   ['$filter', 'filter'],
   ['$top', 'top'],
+  ['$orderby', 'orderby'],
 ]);
 const MAX_METADATA_FILTER_DEPTH = 100;
 
@@ -983,11 +1286,10 @@ function entityExpandItems(text) {
   return items;
 }
 
-// Nested options shape one expanded collection in OData order: $filter, then $top, then $select.
+// Nested options shape one expanded collection: $filter, then $select.
 function shapeExpanded(metadata, list, option) {
   const filtered = filterItems(metadata, list, option.filter);
-  const limited = option.top === undefined ? filtered : filtered.slice(0, option.top);
-  return option.select ? limited.map((item) => metadata.selectMetadata(item, option.select)) : limited;
+  return option.select ? filtered.map((item) => metadata.selectMetadata(item, option.select)) : filtered;
 }
 
 // A copy of one EntityMetadata item with each expanded navigation shaped by its nested options (the metadata is shared).
@@ -1019,31 +1321,91 @@ function filterItems(metadata, items, filterText) {
   return metadata.filterMetadata(items, filterText);
 }
 
-const KEY_PROPERTIES = { logicalname: 'LogicalName', schemaname: 'SchemaName', metadataid: 'MetadataId' };
+const KEY_PROPERTIES = ['LogicalName', 'SchemaName', 'MetadataId'];
+// A name is matched exactly, an id in any case (live cov11-operations 1797705449828
+// r11-key-value-case-global-choice-and-relationship.probe-children.OneToManyRelationships.upper: 404).
+const sameKeyValue = (property, actual, value) =>
+  property === 'MetadataId' ? actual.toLowerCase() === value.toLowerCase() : actual === value;
 
 // A keyed metadata segment, Keys(<key>) or a relationship collection's key, names one item by LogicalName, SchemaName or MetadataId.
 function keyedItem(items, segmentKey) {
-  const named = /^(LogicalName|SchemaName|MetadataId)=(.*)$/i.exec(segmentKey);
-  const value = (named ? named[2] : segmentKey).replace(/^'(.*)'$/, '$1').toLowerCase();
-  const properties = named ? [KEY_PROPERTIES[named[1].toLowerCase()]] : Object.values(KEY_PROPERTIES);
-  return items.find((item) => properties.some((name) => String(item[name] ?? '').toLowerCase() === value)) ?? null;
+  const named = /^(LogicalName|SchemaName|MetadataId)=(.*)$/.exec(segmentKey);
+  const value = (named ? named[2] : segmentKey).replace(/^'(.*)'$/, '$1');
+  const properties = named ? [named[1]] : KEY_PROPERTIES;
+  return items.find((item) => properties.some((name) => sameKeyValue(name, String(item[name] ?? ''), value))) ?? null;
 }
 
-// Read-only metadata: EntityDefinitions, RelationshipDefinitions and GlobalOptionSetDefinitions.
+// A type the registered document does not declare is read from the metadata contracts.
+const layeredTypeLayout = (declared) => (name) => declared?.(name) ?? metadataTypeLayout(name);
+
+const RECORD_COUNT = 'Microsoft.Dynamics.CRM.totalrecordcount';
+// Read-only metadata: EntityDefinitions, RelationshipDefinitions, GlobalOptionSetDefinitions and ManagedPropertyDefinitions. Every body leaves in
+// the CSDL layout of its declared type (httpMetadata); a nested @odata.type equal to that type is dropped.
+// The counts a list of definitions states: $count, and its size to a request for annotations (the privileges are a
+// property, not a list of items).
+function listCounts(c, route, size) {
+  const annotated =
+    route.segment !== 'Privileges' && c.prefer?.annotations != null
+      ? annotationMatcher(c.prefer.annotations)
+      : () => false;
+  return {
+    ...(c.url.searchParams.get('$count') === 'true' ? { '@odata.count': size } : {}),
+    ...(annotated(RECORD_COUNT) ? { [`@${RECORD_COUNT}`]: size } : {}),
+    ...(annotated(`${RECORD_COUNT}limitexceeded`) ? { [`@${RECORD_COUNT}limitexceeded`]: false } : {}),
+  };
+}
+// A part of an item follows its key (live 2026-12-17 EntityDefinitions/Attributes).
+function assertPartAfterKey(route, key) {
+  if (key == null && route.segment != null)
+    throw new DataError('Bad Request - Error in query syntax.', 400, 'InvalidRequest', {
+      innerCode: '0x80060888',
+      route: true,
+    });
+}
 export function metadataRead(c, metadata, route) {
   const select = c.url.searchParams.get('$select') ?? '';
   const filter = c.url.searchParams.get('$filter') ?? '';
-  // Attribute navigations on a segment (OptionSet under Attributes) are not EntityMetadata navigations, so only an entity's $expand is checked.
-  const expandText = c.url.searchParams.get('$expand');
-  const parsedExpand =
-    route.set === 'EntityDefinitions' && route.segment == null
-      ? entityExpandItems(expandText)
-      : expandItems(expandText);
-  const expand = parsedExpand.map((item) => item.name);
   const { set, key } = route;
+  // Attribute navigations on a segment (OptionSet under Attributes) are not EntityMetadata navigations, so only an entity's $expand is checked.
+  // A star names no navigation.
+  const givenExpand = c.url.searchParams.get('$expand');
+  const expandText = givenExpand?.trim() === '*' ? null : givenExpand;
+  const ofTable = set === 'EntityDefinitions' && route.segment == null;
+  const parsedExpand = ofTable ? entityExpandItems(expandText) : expandItems(expandText);
+  const expand = parsedExpand.map((item) => item.name);
+  assertMetadataKey(set, key);
+  if (route.segmentKey != null) assertMetadataKey(route.segment, route.segmentKey);
+  assertPartAfterKey(route, key);
+  if (ofTable) checkMetadataSelect(select, 'EntityMetadata');
+  // A nested $select names properties of the navigation's declared type (live cov-operations
+  // md-expand-attributes-select-optionset).
+  if (ofTable) checkExpandedSelects(parsedExpand, 'EntityMetadata');
   const context = (suffix) => contextUrl(c.origin, route.version, suffix);
-  const collection = (items, suffix) => ({ status: 200, body: { '@odata.context': context(suffix), value: items } });
-  const single = (item, suffix) => ({ status: 200, body: { '@odata.context': context(suffix), ...item } });
+  // Under full metadata each item also has its types, address and links.
+  const full = fullMetadata(c);
+  const place = {
+    root: `${c.origin}/api/data/${route.version}/`,
+    parent: set === 'EntityDefinitions' && route.segment ? `${set}(${key.replace(/^LogicalName=/i, '')})` : null,
+    select,
+    expand: parsedExpand,
+    layoutOf: metadataTypeLayout,
+  };
+  const written = (item, type, root, at = {}) => {
+    const value = httpMetadata(item, type, { root });
+    return full ? fullMetadataItem(value, type, { ...place, ...at }) : value;
+  };
+  const collection = (items, suffix, type) => ({
+    status: 200,
+    body: {
+      '@odata.context': context(suffix),
+      ...listCounts(c, route, items.length),
+      value: items.map((item) => written(item, type, false)),
+    },
+  });
+  const single = (item, suffix, type, root = true, at = {}) => ({
+    status: 200,
+    body: { '@odata.context': context(suffix), ...written(item, type, root, at) },
+  });
   const missing = (segmentName) => {
     throw new DataError(`Resource not found for the segment '${segmentName}'.`, 404, 'UnknownEntity', {
       segment: segmentName,
@@ -1056,6 +1418,7 @@ export function metadataRead(c, metadata, route) {
   const selectContext = (select) => (select ? `(${select})` : '');
   const contextState = {
     ...route,
+    c,
     select,
     filter,
     expand,
@@ -1067,77 +1430,175 @@ export function metadataRead(c, metadata, route) {
     shape,
     keyedContext,
     selectContext,
+    full,
   };
 
   if (set === 'GlobalOptionSetDefinitions') return globalOptionSetMetadata(c, contextState);
   if (set === 'RelationshipDefinitions') return relationshipMetadata(contextState);
+  if (set === 'ManagedPropertyDefinitions') return managedPropertyMetadata(contextState);
   if (key == null) {
     let entities = metadata.entities({ http: true });
     if (expand.length)
       entities = entities.map((entity) =>
         expandedEntity(metadata, metadata.entity(entity.LogicalName, { expand, http: true }), parsedExpand),
       );
-    return collection(shape(entities), select ? `${set}(${select})` : set);
+    else entities = c.registered?.entityDefinitions ?? entities;
+    return collection(shape(entities), `${set}${expandedContext(select, parsedExpand)}`, 'EntityMetadata');
   }
   return entityMetadata(contextState);
 }
 
-function globalOptionSetMetadata(c, { set, key, select, metadata, collection, single, shape, missing }) {
-  if (c.url.searchParams.has('$filter'))
+// An unknown $select property is a query error (400 0x80060888), with the type named as native names it.
+function checkMetadataSelect(select, type) {
+  const known = metadataPropertyNames(type);
+  for (const name of select.split(',').map((item) => item.trim().split('/')[0])) {
+    if (!name || name === '*' || known.has(name)) continue;
     throw new DataError(
-      'The $filter query option is not supported for GlobalOptionSetDefinitions.',
+      `Could not find a property named '${name}' on type 'Microsoft.Dynamics.CRM.${type}'.`,
       400,
       'InvalidRequest',
+      { innerCode: '0x80060888' },
     );
-  if (key == null) return collection(shape(metadata.globalOptionSets()), set);
-  const name = /^Name=['"]?([^'")]+)/i.exec(key)?.[1];
-  const reference = name ?? (GUID_TEXT.test(key) ? key : null);
-  const found = reference ? metadata.globalOptionSet(reference) : null;
-  return found
-    ? single(metadata.selectMetadata(found, select), `${set}/${found['@odata.type'].slice(1)}/$entity`)
-    : missing(set);
+  }
 }
 
-function relationshipMetadata({ set, key, cast, select, metadata, collection, single, shape, missing }) {
-  if (key == null) return collection(shape(metadata.relationships({ cast })), set);
+// The context of an expanded read names the $select and each navigation with its nested $select: (LogicalName,Keys(SchemaName)).
+const expandedContext = (select, items) => {
+  const names = [...(select ? [select] : []), ...items.map((item) => `${item.name}(${item.select})`)];
+  return names.length ? `(${names.join(',')})` : '';
+};
+
+const crmTypeName = (item) => String(item?.['@odata.type'] ?? '').replace(/^#Microsoft\.Dynamics\.CRM\./, '') || null;
+
+function globalOptionSetMetadata(c, { set, key, cast, select, metadata, collection, single, shape, selectContext }) {
+  if (c.url.searchParams.has('$filter'))
+    throw new DataError(
+      'The query parameter $filter is not supported on GlobalOptionSetDefinitions',
+      405,
+      'InvalidRequest',
+      { innerCode: '0x80060888', httpStatus: 405 },
+    );
+  if (key == null)
+    return collection(shape(metadata.globalOptionSets()), `${set}${selectContext(select)}`, 'OptionSetMetadataBase');
+  // MetadataId= is read as a name, which no choice has (live cov11-operations 1797705449828
+  // r11-key-name-case-and-foreign-key-names.componentstate.metadataid-key: 404 naming the id).
+  const name = /^(?:Name|MetadataId)=['"]?([^'")]+)/.exec(key)?.[1];
+  let reference = GUID_TEXT.test(key) ? key : null;
+  if (key.startsWith('Name=')) reference = name;
+
+  const found = reference ? metadata.globalOptionSet(reference) : null;
+  if (!found) throw missingChoice(name, name ? null : key);
+  const type = crmTypeName(found);
+  // A cast to another kind of choice writes the members they share under the cast's context (live cov-operations
+  // md-global-choice-boolean-cast).
+  if (cast && type && cast !== type) {
+    const shared = metadataPropertyNames('OptionSetMetadataBase');
+    const common = Object.fromEntries(Object.entries(found).filter(([name]) => shared.has(name)));
+    return single(
+      metadata.selectMetadata(common, select),
+      `${set}/Microsoft.Dynamics.CRM.${cast}${selectContext(select)}/$entity`,
+      'OptionSetMetadataBase',
+      false,
+    );
+  }
+  return single(
+    metadata.selectMetadata(found, select),
+    `${set}/Microsoft.Dynamics.CRM.${type}${selectContext(select)}/$entity`,
+    type,
+    !cast,
+  );
+}
+
+// The managed properties: the list, or the one a key names (live open43 managed.*).
+function managedPropertyMetadata({ set, key, select, metadata, collection, single, selectContext }) {
+  const items = metadata.managedProperties();
+  const type = 'ManagedPropertyMetadata';
+  if (key == null)
+    return collection(
+      items.map((item) => metadata.selectMetadata(item, select)),
+      `${set}${selectContext(select)}`,
+      type,
+    );
+  const found = managedPropertyOf(items, key);
+  return single(metadata.selectMetadata(found, select), `${set}${selectContext(select)}/$entity`, type);
+}
+
+// A keyed relationship answers its derived type (its @odata.type, a typed context); a cast URL supplies the type. The
+// context of a cast list names the set alone (live open29 plain.056).
+function relationshipMetadata({ c, set, key, cast, select, metadata, collection, single, shape, selectContext }) {
+  const registered = c.registered?.relationshipDefinitions?.filter((item) => !cast || crmTypeName(item) === cast);
+  if (key == null)
+    return collection(
+      shape(registered ?? metadata.relationships({ cast })),
+      `${set}${selectContext(select)}`,
+      cast ?? 'RelationshipMetadataBase',
+    );
   const found = metadata.relationship(key, { cast });
-  return found ? single(metadata.selectMetadata(found, select), `${set}/$entity`) : missing(set);
+  if (!found) throw missingRelationship(key, cast ?? undefined);
+  const type = crmTypeName(found);
+  return single(
+    metadata.selectMetadata(found, select),
+    `${set}/Microsoft.Dynamics.CRM.${type}${selectContext(select)}/$entity`,
+    type,
+    !cast,
+  );
 }
 
 function entityMetadata(state) {
-  const { set, key, segment, select, expand, expandItems, metadata, single, missing } = state;
+  const { set, key, segment, select, expand, expandItems, metadata, single } = state;
+  // A name that is no property of a table is refused before the table is looked up (live open43 below.missingTable).
+  if (segment && !METADATA_SEGMENT_TYPES[segment] && !metadataProperty('EntityMetadata', segment))
+    throw unknownSegment(segment);
   const entity = metadata.entity(key, { expand, http: true });
-  if (!entity && set === 'EntityDefinitions' && !segment) {
-    // Native names the metadata id it looked for, under 0x80060888 (not the segment error).
-    throw new DataError(`EntityMetadata With Id = ${key} does not exist.`, 404, 'NotFound', {
-      httpStatus: 404,
-      innerCode: '0x80060888',
-    });
-  }
-  if (!entity) return missing(set);
+  // A table is looked up for its own properties as EntityMetadata and for what it leads to as Entity.
+  if (!entity) throw missingTable(key, segment && METADATA_SEGMENT_TYPES[segment] ? 'Entity' : 'EntityMetadata');
   if (!segment) {
-    // The context URL writes $expand navigations as name().
-    const names = [...(select ? [select] : []), ...expand.map((name) => `${name}()`)];
-    const setContext = names.length ? `${set}(${names.join(',')})` : set;
     const shaped = metadata.selectMetadata(expandedEntity(metadata, entity, expandItems), select);
-    return single(shaped, `${setContext}/$entity`);
+    return single(shaped, `${set}${expandedContext(select, expandItems)}/$entity`, 'EntityMetadata');
   }
   return entityMetadataSegment({ ...state, entity });
 }
 
-// The relationship items of a segment (OneToMany, ManyToOne, ManyToMany): the whole filtered list, or the one keyed item.
+// The relationship items of a segment (OneToMany, ManyToOne, ManyToMany): the whole filtered list, or the one keyed
+// item. Native writes their context as the typed RelationshipDefinitions collection.
 function relationshipSegment(
   items,
-  { set, segment, segmentKey, select, filter, metadata, single, collection, missing },
+  { key, segment, segmentKey, select, filter, metadata, single, collection, missing, selectContext },
 ) {
+  const type =
+    segment === 'ManyToManyRelationships' ? 'ManyToManyRelationshipMetadata' : 'OneToManyRelationshipMetadata';
+  const path = `RelationshipDefinitions/Microsoft.Dynamics.CRM.${type}${selectContext(select)}`;
   const projected = (item) => metadata.selectMetadata(item, select);
   const list = items ?? missing(segment);
-  if (segmentKey == null) return collection(filterItems(metadata, list, filter).map(projected), `${set}/${segment}`);
-  const found = keyedItem(list, segmentKey);
-  return found ? single(projected(found), `${set}/${segment}/$entity`) : missing(segment);
+  if (segmentKey == null) return collection(filterItems(metadata, list, filter).map(projected), path, type);
+  // A keyed many-to-one member is never found, by SchemaName or by id in either case (live cov11b-operations 1797708784469
+  // r11-key-value-case-global-choice-and-relationship.*.ManyToOneRelationships.native and
+  // r11-key-name-case-and-foreign-key-names.*.ManyToOneRelationships.id/.id-upper: 404 for contact_customer_accounts
+  // and lk_pqwp_probe_createdby, both in the listing).
+  const found = segment === 'ManyToOneRelationships' ? null : keyedItem(list, segmentKey);
+
+  if (!found) throw missingMember(segment, segmentKey, key);
+  return single(projected(found), `${path}/$entity`, type, false);
+}
+
+// Each expanded navigation's $select names properties of the navigation's type.
+function checkExpandedSelects(expandItems, cast) {
+  for (const option of expandItems) {
+    const type = option.select && metadataPropertyType(cast, option.name);
+    if (type) checkMetadataSelect(option.select, type);
+  }
+}
+
+// The $select keeps the expanded navigations as attributes always do; with no $select the attribute is whole.
+function shapeAttribute(metadata, item, select, expand, expandItems) {
+  const out = select ? metadata.selectMetadata(item, [select, ...expand].join(',')) : { ...item };
+  for (const option of expandItems)
+    if (option.select && out[option.name]) out[option.name] = metadata.selectMetadata(out[option.name], option.select);
+  return out;
 }
 
 // The Attributes segment: the keyed attribute, or the filtered attribute list, shaped by $select with its expanded navigations.
+// A keyed attribute's context names its type (the cast, else its own discriminator) and the $select and $expand.
 function attributesSegment({
   set,
   key,
@@ -1145,106 +1606,260 @@ function attributesSegment({
   segmentKey,
   select,
   expand,
+  expandItems,
   filter,
   metadata,
   single,
   collection,
-  missing,
   keyedContext,
-  selectContext,
+  full,
 }) {
-  const list = metadata.attributes(key, { cast, key: segmentKey, http: true }) ?? missing(set);
-  // The $select keeps the expanded navigations as attributes always do; with no $select the attribute is whole.
-  const shape = (item) => (select ? metadata.selectMetadata(item, [select, ...expand].join(',')) : item);
-  if (segmentKey != null) return list[0] ? single(shape(list[0]), `${set}/Attributes/$entity`) : missing('Attributes');
+  checkExpandedSelects(expandItems, cast);
+  // A cast to a base of other column types fails in the service (live cov-operations md-cast-enum-base).
+  if (cast && isIntermediateAttributeType(cast))
+    throw new DataError(`Unexpected attribute type ${cast}`, 500, 'InternalServerError', {
+      innerCode: '0x8006088a',
+      httpStatus: 500,
+    });
+  const list = metadata.attributes(key, { cast, key: segmentKey, expand, http: true });
+  if (!list) throw missingTable(key, 'Entity');
+  // A cast the column does not have is a missing member, before any expansion and any $filter (live q17w-s7 p.metadata.41
+  // to .43).
+  if (segmentKey != null && !list[0]) throw missingMember('Attributes', segmentKey, key, cast);
+  // A keyed column read with a $filter answers the first column of the table the filter keeps (live q17w-s7 p.metadata.27).
+  const item =
+    segmentKey != null && filter
+      ? filterItems(metadata, metadata.attributes(key, { cast, expand, http: true }), filter)[0]
+      : list[0];
+  if (segmentKey != null && !item) throw missingMember('Attributes', segmentKey, key, cast);
+  // The service cannot write the links of a global choice below a column (live open29 full.030).
+  if (full && expand.includes('GlobalOptionSet'))
+    throw new DataError(
+      "Unable to cast object of type 'Microsoft.OData.Edm.EdmUnknownEntitySet' to type 'Microsoft.OData.Edm.IEdmEntitySet'.",
+      500,
+      'InternalError',
+      { innerCode: '0x0', nosniff: false, repeatRequestId: false, unmetered: true },
+    );
+  const shape = (item) => shapeAttribute(metadata, item, select, expand, expandItems);
+  if (segmentKey != null) {
+    const type = cast ?? crmTypeName(item);
+    const typed = type ? `/Microsoft.Dynamics.CRM.${type}` : '';
+    const options = expandedContext(select, expandItems);
+    return single(
+      shape(item),
+      `${keyedContext(set, key)}/Attributes${typed}${options}/$entity`,
+      type ?? 'AttributeMetadata',
+    );
+  }
   const castContext = cast ? `/Microsoft.Dynamics.CRM.${cast}` : '';
   return collection(
     filterItems(metadata, list, filter).map(shape),
-    keyedContext(set, key) + `/Attributes${castContext}${selectContext(select)}`,
+    keyedContext(set, key) + `/Attributes${castContext}${expandedContext(select, expandItems)}`,
+    cast ?? 'AttributeMetadata',
+  );
+}
+
+// Attributes(k)/<Type>/OptionSet or /GlobalOptionSet. A column bound to a global choice has no local OptionSet: 204.
+function attributeOptionSetSegment({
+  set,
+  key,
+  segmentKey,
+  cast,
+  subSegment,
+  select,
+  metadata,
+  single,
+  missing,
+  keyedContext,
+}) {
+  const global = subSegment === 'GlobalOptionSet';
+  const whole = metadata.attributeOptionSet(key, segmentKey, { global, http: true });
+  if (!whole) return missing(subSegment);
+  if (!global && whole.IsGlobal === true) return { status: 204 };
+  const option = select ? metadata.attributeOptionSet(key, segmentKey, { global, select, http: true }) : whole;
+  const declared = metadataPropertyType(cast, subSegment) ?? crmTypeName(option);
+  const attribute = keyedContext('Attributes', segmentKey);
+  return single(
+    option,
+    `${keyedContext(set, key)}/${attribute}/Microsoft.Dynamics.CRM.${cast}/${subSegment}/$entity`,
+    declared,
+    false,
   );
 }
 
 // Attributes and Keys filter the whole item and then select from it (DV1-8): a $select that drops the filtered property cannot filter.
-function entityMetadataSegment({
-  set,
-  key,
-  segment,
-  segmentKey,
-  cast,
-  select,
-  expand,
-  filter,
-  metadata,
-  entity,
-  single,
-  collection,
-  missing,
-  keyedContext,
-  selectContext,
-  subSegment,
-}) {
+function entityMetadataSegment(state) {
+  const {
+    set,
+    key,
+    segment,
+    segmentKey,
+    select,
+    filter,
+    metadata,
+    entity,
+    single,
+    collection,
+    missing,
+    keyedContext,
+    selectContext,
+    subSegment,
+  } = state;
   const logical = entity.LogicalName;
-  if (subSegment) {
-    const option = metadata.attributeOptionSet(key, segmentKey, {
-      global: subSegment === 'GlobalOptionSet',
-      select,
-    });
-    return option ? single(option, `${set}/Attributes/${subSegment}/$entity`) : missing(subSegment);
-  }
+  if (subSegment) return attributeOptionSetSegment(state);
   const projected = (item) => metadata.selectMetadata(item, select);
-  const segmentArgs = { set, segment, segmentKey, select, filter, metadata, single, collection, missing };
   switch (segment) {
     case 'Attributes':
-      return attributesSegment({
-        set,
-        key,
-        cast,
-        segmentKey,
-        select,
-        expand,
-        filter,
-        metadata,
-        single,
-        collection,
-        missing,
-        keyedContext,
-        selectContext,
-      });
+      return attributesSegment(state);
     case 'Keys': {
-      const keys = metadata.keys(key) ?? missing('Keys');
-      // A key under $select has no @odata.type, as native omits it.
-      const shape = (item) =>
-        select ? Object.fromEntries(Object.entries(projected(item)).filter(([name]) => name !== '@odata.type')) : item;
+      const keys = metadata.keys(key, { http: true }) ?? missing('Keys');
       if (segmentKey != null) {
         const found = keyedItem(keys, segmentKey);
-        return found ? single(shape(found), `${set}/Keys/$entity`) : missing('Keys');
+        if (!found) throw missingMember('Keys', segmentKey, key);
+        return single(
+          projected(found),
+          `${keyedContext(set, key)}/Keys${selectContext(select)}/$entity`,
+          'EntityKeyMetadata',
+          false,
+        );
       }
       return collection(
-        filterItems(metadata, keys, filter).map(shape),
+        filterItems(metadata, keys, filter).map(projected),
         keyedContext(set, key) + `/Keys${selectContext(select)}`,
+        'EntityKeyMetadata',
       );
     }
     case 'Privileges':
       return collection(
         filterItems(metadata, metadata.privileges(key) ?? missing('Privileges'), filter).map(projected),
-        keyedContext(set, key) + `/Privileges${selectContext(select)}`,
+        state.counted
+          ? 'Microsoft.Dynamics.CRM.SecurityPrivilegeMetadata'
+          : keyedContext(set, key) + `/Privileges${selectContext(select)}`,
+        'SecurityPrivilegeMetadata',
       );
     case 'OneToManyRelationships':
-      return relationshipSegment(metadata.oneToMany(logical), segmentArgs);
+      return relationshipSegment(metadata.oneToMany(logical, { http: true }), state);
     case 'ManyToOneRelationships':
-      return relationshipSegment(metadata.manyToOne(logical), segmentArgs);
+      return relationshipSegment(metadata.manyToOne(logical, { http: true }), state);
     case 'ManyToManyRelationships':
-      return relationshipSegment(metadata.manyToMany(logical), segmentArgs);
+      return relationshipSegment(metadata.manyToMany(logical, { http: true }), state);
     default:
-      return missing(segment);
+      return entityProperty(state);
   }
+}
+
+// EntityDefinitions(k)/<Property>: one value of the table's metadata.
+function entityProperty({ c, set, key, segment, segmentKey, entity, version, keyedContext }) {
+  const property = metadataProperty('EntityMetadata', segment);
+  if (!property || property.navigation || segmentKey != null) throw unknownSegment(segment);
+  return metadataPropertyAnswer(httpMetadata(entity, 'EntityMetadata', { root: true }), property, {
+    context: contextUrl(c.origin, version, keyedContext(set, key)),
+    full: fullMetadata(c),
+  });
+}
+
+const METADATA_SET_TYPES = {
+  EntityDefinitions: 'EntityMetadata',
+  RelationshipDefinitions: 'RelationshipMetadataBase',
+  GlobalOptionSetDefinitions: 'OptionSetMetadataBase',
+  ManagedPropertyDefinitions: 'ManagedPropertyMetadata',
+};
+const METADATA_SEGMENT_TYPES = {
+  Attributes: 'AttributeMetadata',
+  Keys: 'EntityKeyMetadata',
+  OneToManyRelationships: 'OneToManyRelationshipMetadata',
+  ManyToOneRelationships: 'OneToManyRelationshipMetadata',
+  ManyToManyRelationships: 'ManyToManyRelationshipMetadata',
+};
+// What the options of a read below a table's segment (Attributes, Keys, relationships) are checked against.
+function metadataSegmentOptionScope(route, type, typed) {
+  const { set, segmentKey, cast } = route;
+  // The reference of one item is refused for its method before any option is read (live q17w-s7 p.metadata.74, .78).
+  if (segmentKey != null && route.final === '$ref') return null;
+  // A count below a table and a value of one of its items read their options on that value's own type: $select and $expand
+  // are refused as on any value, and $filter names a property the value does not have (live q17w-s7 p.metadata.49 to .62).
+  if (segmentKey == null && route.final === '$count')
+    return { set, form: 'value', edmType: 'Edm.Int32', filterType: 'Edm.Int32' };
+  const member = segmentKey != null && route.property ? metadataProperty(cast ?? type, route.property) : null;
+  if (member && !member.navigation && !member.structured)
+    return { set, form: 'value', edmType: member.edm, filterType: member.edm };
+  return typed(segmentKey == null ? 'segment' : 'segmentItem', cast ?? type);
+}
+
+// What the options of a metadata read are checked against.
+function metadataOptionScope(route) {
+  const { set, key, segment, cast, subSegment } = route;
+  const typed = (form, type) => ({
+    set,
+    form,
+    type,
+    properties: metadataPropertyNames(type),
+    navigations: metadataNavigationNames(type),
+  });
+  const named = propertyOptionScope(route);
+  if (named !== undefined) return named && { set, ...named };
+  if (segment == null) return typed(key == null ? 'set' : 'item', cast ?? METADATA_SET_TYPES[set]);
+  if (subSegment) return { set, form: 'choices' };
+  if (segment === 'Privileges') return { set, form: 'complex' };
+  const type = METADATA_SEGMENT_TYPES[segment];
+  if (type) return metadataSegmentOptionScope(route, type, typed);
+  const property = metadataProperty('EntityMetadata', segment);
+  if (!property || property.navigation) return null;
+  return { set, form: 'value', edmType: property.structured ? null : property.edm };
+}
+
+// The first property a $filter names: what a value without properties cannot resolve.
+function filterProperty(text) {
+  for (const match of String(text).matchAll(/'(?:[^']|'')*'|([A-Za-z_][\w.]*)(\s*\()?/g)) {
+    const [, name, call] = match;
+    if (name && !call && !/^(?:eq|ne|gt|ge|lt|le|and|or|not|has|in|true|false|null)$/.test(name)) return name;
+  }
+  return null;
 }
 
 function metadataCall(d, c, route) {
   // A metadata write is an extension route (dataverse-metadata-tables.mjs, -relationships.mjs), at top level and inside a $batch;
   // a verb no route takes is the Web API's 405.
   if (c.method !== 'GET') return methodNotAllowed(c);
-  return metadataRead(c, d.metadata, route);
+  const scope = metadataOptionScope(route);
+  if (scope) assertMetadataOptions(c.url, scope);
+  const filtered =
+    scope?.filterType && c.url.searchParams.has('$filter') && filterProperty(c.url.searchParams.get('$filter'));
+  if (filtered)
+    throw new DataError(
+      `Could not find a property named '${filtered}' on type '${scope.filterType}'.`,
+      400,
+      'UnsupportedQuery',
+      {
+        innerCode: '0x80060888',
+      },
+    );
+  // The organization lists every table and relationship it has. A registered document holds those lists for its metadata
+  // version, in the organization's order (live open27 path.001 and .004, open30 path.050 and .052).
+  const registered = currentMetadataDocument(d.metadataDocument, d.metadata.etag());
+  const call = { ...c, headers: c.req?.headers, registered };
+  if (!route.final && !route.property && !route.below) return metadataRead(call, d.metadata, route);
+  return metadataPath(route, {
+    read: (of) => metadataRead(call, d.metadata, of),
+    metadata: d.metadata,
+    contextOf: (suffix) => contextUrl(c.origin, route.version, suffix),
+    methodNotAllowed: () =>
+      new DataError(`The requested resource does not support http method '${c.method}'.`, 405, 'MethodNotAllowed', {
+        innerCode: '',
+        allow: 'POST,OPTIONS,GET,HEAD,POST',
+      }),
+    noResource: () =>
+      new DataError(
+        `No HTTP resource was found that matches the request URI '${c.url.href}'.`,
+        404,
+        'UnknownResource',
+        {
+          innerCode: '',
+          route: true,
+        },
+      ),
+    full: fullMetadata(call),
+  });
 }
 
 async function recordCall(d, route, common) {
@@ -1257,6 +1872,8 @@ async function recordCall(d, route, common) {
     prefer: common.prefer,
     headers: common.req.headers,
     body: common.body,
+    payload: common.payload,
+    emptyBody: common.bodyBuffer?.length === 0,
     user: common.user,
     caller: common.caller,
     identity: common.identity,
@@ -1265,6 +1882,14 @@ async function recordCall(d, route, common) {
     bypassCustomAsync: common.bypassCustomAsync === true,
     bypassStepIds: common.bypassStepIds,
     systemParameters: common.systemParameters,
+    collectionActions: d.operations?.collectionActions,
+    collectionFunctions: d.operations?.collectionFunctions,
+    dataverseBulkTargetType: d.observed?.dataverseBulkTargetType ?? 'required',
+    propertyOrder: d.propertyOrder,
+    navigationOrder: d.navigationOrder,
+    linkedNavigations: d.linkedNavigations,
+    linkedCollections: d.linkedCollections,
+    rowOperations: d.rowOperations,
     dataverseHttpReader: dataverseHttpReaderContext({
       method: common.method,
       route,
@@ -1306,7 +1931,7 @@ function privilegeDenied(d, user, name) {
   const roleCount = d.principals.roles(user).length;
   const privilegeCount = d.principals.privileges(user).size;
   return new DataError(
-    `Principal user (Id=${id}, type=${SYSTEMUSER_TYPE}, roleCount=${roleCount}, privilegeCount=${privilegeCount}, accessMode=${user.accessmode ?? 0}), is missing ${name} privilege (Id=${privilegeId(d.organizationId, name)}). context.Caller=${id}. Consider adding missing privilege to one of the principal (user/team) roles for the request to succeed.`,
+    `Principal user (Id=${id}, type=${SYSTEMUSER_TYPE}, roleCount=${roleCount}, privilegeCount=${privilegeCount}, accessMode=${user.accessmode ?? 0}), is missing ${name} privilege (Id=${privilegeId(d.organizationId, name, d.store)}). context.Caller=${id}. Consider adding missing privilege to one of the principal (user/team) roles for the request to succeed.`,
     403,
     'PermissionDenied',
     { innerCode: '0x80040220' },
@@ -1321,17 +1946,29 @@ const disabledEnvelope = (user, requestId) =>
     requestId,
   );
 
-const INVALID_CALLER =
-  'CallerId provided for impersonation is invalid. Provided CallerId is either NULL or empty string';
+// A caller id that cannot be read, or an object id that names no user: 403 without a body, before the service answers.
+const noCaller = () => ({
+  status: 403,
+  unmetered: true,
+  headers: {
+    'OData-Version': undefined,
+    'x-ms-dop-hint': undefined,
+    'cache-control': undefined,
+    expires: undefined,
+    'Content-Type': 'text/html; charset=utf-8',
+  },
+});
 
 // An MSCRMCallerID that names no user: 404 in the legacy _error body, not the envelope.
 function unknownCaller(id, requestId) {
   const text = `Entity 'systemuser' With Id = ${id} Does Not Exist`;
   return {
     status: 404,
+    unmetered: true,
     headers: {
       ...baseHeaders(requestId),
       'OData-Version': undefined,
+      'x-ms-dop-hint': undefined,
       'Content-Type': 'application/json; charset=utf-8',
     },
     body: {
@@ -1350,6 +1987,17 @@ function unknownCaller(id, requestId) {
   };
 }
 
+const emptyPageSize = () => ({
+  status: 500,
+  unmetered: true,
+  headers: {
+    'OData-Version': undefined,
+    'x-ms-dop-hint': undefined,
+    REQ_ID: undefined,
+    'Content-Type': 'text/html; charset=utf-8',
+  },
+});
+
 // The limiter's own 429 text and Retry-After: dataverseError would rewrite a 0x80072322 message to a fixed limit.
 const limitedEnvelope = (error, requestId) => {
   const result = envelope(429, error.details.innerCode, error.message, requestId);
@@ -1357,62 +2005,140 @@ const limitedEnvelope = (error, requestId) => {
   return result;
 };
 
-async function dataApi(d, c, route) {
-  const { req, origin, requestId } = c;
-  if (route.kind === 'unknown') return envelope(404, '', route.message, requestId);
-  // An invalid single segment with a candidate may still name an operation; operationCall refuses it when none is registered.
-  if (route.kind === 'invalid' && !route.candidate) {
-    // An over-long key segment answers as plain text; other malformed URIs use the JSON envelope.
-    if (route.message === PLAIN_INVALID_URL)
-      return { status: 400, headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body: PLAIN_INVALID_URL };
-    return envelope(400, '0x80060888', route.message, requestId);
-  }
+// The answer to a verb or a protocol version the Web API does not take; undefined when it takes both.
+function requestRefusal(c, route) {
+  const { req, requestId } = c;
   // HEAD is not a Web API verb (405, no body); the serve step maps it to GET only for the non-data routes.
+  // HEAD finds no unbound function: its answer is the router's missing resource (live cov-operations head-function).
+  if (req.method === 'HEAD' && route.kind === 'function') return notFound(c);
   if (!METHODS.has(req.method) || req.method === 'HEAD') {
-    const refused = methodNotAllowed(c);
-    // On a keyed record Allow lists the record's verbs, POST twice as native does.
-    if (route.kind === 'entity') refused.headers.Allow = 'POST,OPTIONS,GET,HEAD,POST';
+    const refused = documentMethodNotAllowed(c, route);
+    // On a keyed record Allow lists the record's verbs, POST twice as native does; MERGE, the OData v3 name of PATCH, is
+    // answered with PATCH (live cov2-cross method-merge).
+    if (route.kind === 'entity')
+      refused.headers.Allow = req.method === 'MERGE' ? 'PATCH,OPTIONS,GET,HEAD,POST' : 'POST,OPTIONS,GET,HEAD,POST';
     return refused;
   }
-  const version = req.headers['odata-version'];
-  if (version !== undefined && !ODATA_VERSIONS.has(String(version).trim())) {
-    return envelope(
-      412,
-      '0x80060888',
-      `The value '${version}' of the OData-Version HTTP header is invalid. Only '4.0' and '4.01' are supported as values for the OData-Version header.`,
-      requestId,
-    );
-  }
-  // A record write takes JSON (or a binary column's octet-stream); any other media type is refused before the body is read.
-  const type = req.headers['content-type'];
-  if (
-    type !== undefined &&
-    BODY_METHODS.has(req.method) &&
-    (route.kind === 'entity' || route.kind === 'collection') &&
-    !/json|octet-stream/i.test(type)
-  ) {
-    return envelope(
-      415,
-      '',
-      `The request entity's media type '${String(type).split(';')[0].trim()}' is not supported for this resource.`,
-      requestId,
-    );
-  }
-  return authenticated(d, c, ({ user, caller, identity, bodyBuffer }) =>
-    handleDataRequest(d, {
-      method: c.method,
-      url: c.url,
-      route,
-      headers: req.headers,
-      bodyBuffer,
-      user,
-      caller,
-      identity,
-      prefer: c.prefer,
-      origin,
-      requestId,
-    }),
+  const refused = versionRefusal(req.headers['odata-version'], requestId);
+  // A $batch is refused by the batch reader: its streaming media type and REQ_ID twice (live cov3-cross
+  // odata-version-bad-batch-top-level).
+  if (refused && route.kind === 'batch')
+    Object.assign(refused.headers, { 'Content-Type': STREAMING_TYPE, REQ_ID: [requestId, requestId] });
+  return refused;
+}
+
+// The 412 for an OData-Version header the service does not take, at top level and in a batch part; undefined otherwise.
+function versionRefusal(version, requestId) {
+  if (version === undefined || ODATA_VERSIONS.has(String(version).trim())) return undefined;
+  return envelope(
+    412,
+    '0x80060888',
+    `The value '${version}' of the OData-Version HTTP header is invalid. Only '4.0' and '4.01' are supported as values for the OData-Version header.`,
+    requestId,
   );
+}
+
+// The answer to a path the service cannot read, as a function the caller's check comes before; null when the route stands.
+function unreadPath(d, c, route) {
+  const segments = pathSegments(c.url.pathname);
+  const unresolved = route.kind === 'unknown' || (route.kind === 'invalid' && !route.candidate);
+  if (route.message === PLAIN_INVALID_URL || !(unresolved || segments.some((segment) => segment.open))) return null;
+  const operation = (name) => {
+    const ends = ['function', 'action'];
+    return (
+      BUILT_IN_FUNCTIONS.has(name) ||
+      Object.hasOwn(SHARE_ACTIONS, name) ||
+      d.operations?.has(name) ||
+      ends.some((kind) => platformSignature({ name, kind, binding: 'unbound' }))
+    );
+  };
+  const problem = pathProblem(segments, {
+    isSet: (name) => Boolean(entitySetNamed(d.store, name)),
+    isOperation: operation,
+    isMetadataSet: (name) => METADATA_SETS.has(name),
+  });
+  if (!problem) return null;
+  return () => {
+    if (problem.notAllowed) {
+      const refused = methodNotAllowed(c);
+      refused.headers.Allow = 'POST,OPTIONS,GET,HEAD,POST';
+      return refused;
+    }
+    if (problem.notImplemented)
+      throw new DataError('The method or operation is not implemented.', 500, 'NotImplemented', {
+        innerCode: '0x0',
+        routing: true,
+        exception: 'System.NotImplementedException',
+      });
+    throw new DataError(problem.message, problem.status, 'InvalidRequest', {
+      httpStatus: problem.status,
+      innerCode: '0x80060888',
+      route: true,
+      repeatRequestId: Boolean(problem.repeated),
+    });
+  };
+}
+
+async function dataApi(d, c, route) {
+  const { requestId } = c;
+  const problem = unreadPath(d, c, route);
+  if (problem) return authenticated(d, c, () => problem());
+  // Only a read of a keyed navigation item's member reaches the service; any other request has no route.
+  if (route.kind === 'unknown' || (route.kind === 'navigationMember' && c.method !== 'GET'))
+    return envelope(404, '', route.message, requestId);
+  // An invalid single segment with a candidate may still name an operation; operationCall refuses it when none is registered.
+  if (route.kind === 'invalid' && !route.candidate) {
+    // An over-long path segment never reaches the service; other malformed URIs use the JSON envelope.
+    if (route.message === PLAIN_INVALID_URL) return invalidUrl();
+    const refused = () => envelope(400, '0x80060888', route.message, requestId);
+    // An open key and what follows a metadata set are read by the service itself, for a caller it knows (live open8
+    // place.invalid, open27 path.011, open43 managed.tail.set.*, cov-operations operations.md-relationship-cast-nonexistent).
+    return route.unclosed ||
+      /\/(?:EntityDefinitions|RelationshipDefinitions|GlobalOptionSetDefinitions|ManagedPropertyDefinitions)[(/]/.test(
+        c.url.pathname,
+      )
+      ? authenticated(d, c, refused)
+      : refused();
+  }
+  // A refusal comes after the caller is known: its answer carries the caller's remaining limits.
+  const refusal = requestRefusal(c, route);
+  // A write, a $batch included, is refused 412 without running (live cov3-cross odata-version-bad-batch-top-level).
+  const answer = (caller) => {
+    if (!refusal) return handleDataRequest(d, dataRequest(c, route, caller));
+    if (refusal.status === 412 && c.method === 'GET')
+      return versionRefusalAfterPath(d, dataRequest(c, route, caller), refusal);
+    return refusal;
+  };
+  return authenticated(d, c, answer);
+}
+
+// The service resolves the URI before it reads OData-Version, so a path it cannot resolve answers its own error first (live
+// cov2-cross odata-version-bad-unknown-route). Mirage resolves a path while it reads, so a read is resolved and only a
+// resolution error is kept; other methods answer the 412 without running.
+async function versionRefusalAfterPath(d, request, refusal) {
+  try {
+    await handleDataRequest(d, request);
+  } catch (error) {
+    if (error?.details?.route) throw error;
+  }
+  return refusal;
+}
+
+function dataRequest(c, route, { user, caller, identity, bodyBuffer }) {
+  return {
+    method: c.method,
+    url: c.url,
+    path: c.writtenPath,
+    route,
+    headers: c.req.headers,
+    bodyBuffer,
+    user,
+    caller,
+    identity,
+    prefer: c.prefer,
+    origin: c.origin,
+    requestId: c.requestId,
+  };
 }
 
 // The bearer check, caller resolution and impersonation for every route that acts as a caller (Web API, extension routes, SOAP).
@@ -1421,29 +2147,105 @@ async function dataApi(d, c, route) {
 // CallerObjectId / MSCRMCallerID impersonation: { user } for the impersonated principal, { user: null } without the headers,
 // { refused } with the envelope of an invalid or disabled target. A top-level request and each $batch part (a part's own
 // headers control it) resolve it here.
-function impersonatedUser(d, caller, headers, requestId) {
-  const callerObjectId = headers.callerobjectid;
-  const callerId = headers.mscrmcallerid;
+// A header value that names someone: an empty one names nobody.
+const namedCaller = (value) => (String(value ?? '').trim() ? value : undefined);
+
+function impersonatedUser(d, caller, headers, requestId, { part = false } = {}) {
+  // An empty MSCRMCallerID or CallerObjectId names nobody: the caller acts as itself (live cov-writes
+  // writes.impersonate-empty-header, cov2-writes writes.impersonate-objectid-empty).
+  const callerObjectId = namedCaller(headers.callerobjectid);
+  const callerId = namedCaller(headers.mscrmcallerid);
   if (callerObjectId === undefined && callerId === undefined) return { user: null };
   if (!d.principals.canImpersonate(caller)) throw privilegeDenied(d, caller, 'prvActOnBehalfOfAnotherUser');
+  const target = impersonationTarget(d, caller, callerObjectId, callerId, requestId);
+  // In a $batch part a caller id that names no user, cannot be read or names the organization's system user leaves the
+  // batch's principal acting (live cov2-writes writes.batch-part-impersonate-absent-in-changeset; cov4-writes
+  // writes.r4-batch-part-impersonate-absent-plain-part.*, r4-batch-part-impersonation-other-refusals.*,
+  // r4-impersonate-disabled-user.system.part); at top level each is refused.
+  if (target.refused && part && target.ignoredInPart) return { user: null };
+  return target;
+}
+
+// The user a caller id names, or the refusal of it ({ refused, ignoredInPart }).
+function impersonationTarget(d, caller, callerObjectId, callerId, requestId) {
   const byObjectId = callerObjectId !== undefined;
-  const value = String(byObjectId ? callerObjectId : callerId);
-  if (!GUID_TEXT.test(value)) return { refused: envelope(400, '0x80048d1A', INVALID_CALLER, requestId) };
+  // An MSCRMCallerID in braces names the same user (live cov2-writes writes.impersonate-callerid-braces).
+  const value = byObjectId ? String(callerObjectId) : String(callerId).replace(/^\{(.*)\}$/s, '$1');
+  if (!GUID_TEXT.test(value)) return { refused: noCaller(), ignoredInPart: true };
   const target = byObjectId ? d.principals.byObjectId(value) : d.principals.byId(value);
-  if (!target)
-    return {
-      refused: byObjectId
-        ? envelope(400, '0x80040203', 'Invalid argument.', requestId)
-        : unknownCaller(value, requestId),
-    };
-  if (target.isdisabled === true) return { refused: disabledEnvelope(target, requestId) };
+  if (!target) return { refused: byObjectId ? noCaller() : unknownCaller(value, requestId), ignoredInPart: true };
+  const organization = organizationRecord(d.store) ?? {};
+  // The organization's system user is never impersonated, disabled as it is (live cov4-writes
+  // writes.r4-impersonate-disabled-user.system, .system.read).
+  if (sameId(target.systemuserid, organization.systemuserid))
+    return { refused: systemUserRefusal(caller, target, requestId), ignoredInPart: true };
+  // Naming the organization's integration user (disabled) leaves the caller acting as itself (live cov4-writes
+  // writes.r4-impersonate-disabled-user, .read, .part).
+  if (sameId(target.systemuserid, organization.integrationuserid)) return { user: null };
+  if (target.isdisabled === true) return { refused: disabledTarget(caller, target, requestId) };
   return { user: d.principals.effectivePrincipal(caller, target) };
 }
 
+const sameId = (a, b) => a != null && b != null && String(a).toLowerCase() === String(b).toLowerCase();
+// Another disabled user is refused by the platform with 400, naming its licence and the impersonating caller (live cov5-writes
+// writes.r5-impersonate-other-disabled-user).
+function disabledTarget(caller, target, requestId) {
+  return platformRefusal(
+    400,
+    '0x80040225',
+    `The specified user(Id = ${target.systemuserid}) is disabled. Consider enabling this user. Additional Details: User IsDisabled=True, IsLicensed=${target.islicensed === true ? 'True' : 'False'}. ImpersonatingSystemUserId=${caller.systemuserid}. OriginalCaller=00000000-0000-0000-0000-000000000000 is different.`,
+    requestId,
+  );
+}
+
+// The refusal comes from the platform with nosniff and REQ_ID twice (live cov4-writes writes.r4-impersonate-disabled-user.system).
+function systemUserRefusal(caller, target, requestId) {
+  return platformRefusal(
+    403,
+    '0x8004a110',
+    `contextUserId=${caller.systemuserid} has correct privileges but allowImpersonationOfOrganizationSystemUser == false. Parameter'user'=${target.systemuserid}, callerId=${target.systemuserid}.`,
+    requestId,
+  );
+}
+// An envelope the platform answers, with nosniff and REQ_ID twice.
+function platformRefusal(status, code, message, requestId) {
+  const refused = envelope(status, code, message, requestId);
+  Object.assign(refused.headers, { REQ_ID: [requestId, requestId], 'X-Content-Type-Options': 'nosniff' });
+  return refused;
+}
+
+// A part addressed to another http(s) origin runs here and names that origin in its @odata.context, as text only; the same
+// host in another case or with its default port written out is this origin again (live cov8-cross
+// cross.batch-part-absolute-other-host, .upper-host, .explicit-port). Nothing else in the part is known to carry it.
+function partOwnContext(result, url, origin) {
+  let own;
+  try {
+    own = new URL(url);
+  } catch {
+    return result;
+  }
+  const context = result.body?.['@odata.context'];
+  if (!/^https?:$/.test(own.protocol) || own.origin === origin || typeof context !== 'string') return result;
+  if (!context.startsWith(`${origin}/`)) return result;
+  return { ...result, body: { ...result.body, '@odata.context': own.origin + context.slice(origin.length) } };
+}
+
+// The bearer check alone, for an answer that comes after it but before the caller is resolved.
+function assertBearer(d, c) {
+  const verdict = d.authority.verifyBearer(c.req.headers.authorization, { origin: c.origin, tenantId: d.tenantId });
+  if (!verdict.ok)
+    throw unauthorized(verdict, {
+      errorReason: bearerRefusalReason(c.req.headers.authorization, verdict.reason, d.clock(), {
+        kid: () => d.authority.kid,
+        signed: (token) => d.authority.signs?.(token) === true,
+      }),
+    });
+  return verdict;
+}
+
 async function authenticated(d, c, handle) {
-  const { req, origin, requestId, meta } = c;
-  const verdict = d.authority.verifyBearer(req.headers.authorization, { origin, tenantId: d.tenantId });
-  if (!verdict.ok) throw unauthorized(verdict);
+  const { req, requestId, meta } = c;
+  const verdict = assertBearer(d, c);
   meta.appId = verdict.claims.appid ?? null;
   const resolved = d.principals.resolve(verdict.claims);
   if (!resolved.user) return envelope(401, '0x80072560', 'The user is not a member of the organization.', requestId);
@@ -1456,6 +2258,10 @@ async function authenticated(d, c, handle) {
   if (!admission.ok) return limitedEnvelope(admission.error, requestId);
   const started = d.clock();
   try {
+    // A ';' parameter on a preference is refused once the caller is admitted, before the request is read: the answer is
+    // metered (live cov8-odata-query prefer.semicolonSeparated and its variants).
+    if (c.prefer.invalid && DATA_PLANE.test(c.url.pathname))
+      return envelope(400, '0x80060888', 'Invalid prefer header', requestId);
     // A groups claim keeps the caller's group teams current before the identity reads them.
     if (Array.isArray(verdict.claims.groups))
       await d.change(() => syncGroupMembership(d.store, caller, verdict.claims.groups));
@@ -1516,6 +2322,7 @@ async function authenticated(d, c, handle) {
 function extensionContext(c, { user, caller, identity, bodyBuffer }) {
   const route = parseDataverseRoute(c.url.pathname);
   const headers = c.req.headers;
+  const payload = payloadOf(null, c.method, headers, bodyBuffer, route);
   return {
     method: c.method,
     url: c.url,
@@ -1525,7 +2332,10 @@ function extensionContext(c, { user, caller, identity, bodyBuffer }) {
     prefer: c.prefer,
     headers,
     requestId: c.requestId,
-    body: bodyOf(c.method, headers, bodyBuffer, route),
+    body: payload?.body,
+    payload,
+    emptyBody: bodyBuffer.length === 0,
+    dataverseHttpReader: dataverseHttpReaderContext({ method: c.method, route, headers, bodyBuffer }),
     bodyBuffer,
     user,
     caller,
@@ -1534,45 +2344,119 @@ function extensionContext(c, { user, caller, identity, bodyBuffer }) {
   };
 }
 
-// The JSON body of a write, parsed; a body that is not JSON is the Web API's malformed-payload error.
-function bodyOf(method, headers, bodyBuffer, route, isRecordSet = () => false) {
+// The kind of body a route reads, as the payload reader names it.
+const BODY_AREAS = {
+  collection: 'record',
+  entity: 'record',
+  property: 'property',
+  member: 'property',
+  ref: 'reference',
+};
+const ACTION_ROUTES = new Set(['function', 'boundAction']);
+// One segment may name an unbound operation as well as a set; only a set of the model is one to the reader.
+function payloadPlace(d, method, route) {
+  const operation = d && route?.kind === 'collection' && !entitySetNamed(d.store, route.set);
+  // Only a file or image column's own route reads a property without the request's context.
+  const stream = !d && route?.kind === 'property';
+  return {
+    set: operation ? '' : payloadEntitySet(method, route),
+    area: stream ? 'stream' : (!operation && BODY_AREAS[route?.kind]) || 'operation',
+  };
+}
+/** The JSON body of a write as { body, root, trailing }; undefined when the request carries none. */
+function payloadOf(d, method, headers, bodyBuffer, route) {
   if (!bodyBuffer.length || !BODY_METHODS.has(method) || !/json/i.test(headers['content-type'] ?? '')) return undefined;
-  try {
-    // Exact parse: a decimal, money or Int64 literal a double cannot hold keeps its digits (exact-numeric.mjs).
-    return parseExactJson(bodyBuffer.toString('utf8').replace(/^\uFEFF/, ''));
-  } catch (error) {
-    if (!(error instanceof SyntaxError)) throw error;
-    const set = route?.set ?? route?.name ?? '';
-    const recordWrite =
-      (method === 'POST' && route?.kind === 'collection') || (method === 'PATCH' && route?.kind === 'entity');
-    if (recordWrite && isRecordSet(set)) {
-      const entity = method === 'POST' ? set : '';
-      const failure = new DataError(
-        `Error identified in Payload provided by the user for Entity :'${entity}', For more information on this error please follow this help link https://go.microsoft.com/fwlink/?linkid=2195293  ---->  InnerException : System.ArgumentException: Stream was not readable.`,
-        400,
-        'InvalidLookup',
-        { innerCode: '0x80048d19' },
-      );
-      Object.defineProperty(failure, 'cause', { value: error, configurable: true });
-      throw failure;
-    }
-    throw new DataError(
-      `Error identified in Payload provided by the user for Entity :'${set}'  ---->  InnerException : Microsoft.OData.ODataException: ${error.message}`,
-      400,
-      'InvalidLookup',
-    );
-  }
+  // A $batch reads its own body.
+  if (route?.kind === 'batch') return undefined;
+  const payload = readDataverseBody(bodyBuffer, headers['content-type'], {
+    ...payloadPlace(d, method, route),
+  });
+  return { ...payload, body: nodeValue(payload.root) };
+}
+// A record, an action and a bulk message read JSON only; a property's media type is checked by its own write, because a
+// file column takes any. A request inside a batch that names no type has no body to this service.
+function assertBodyMediaType(d, { method, route, headers, bodyBuffer, embedded }) {
+  const type = headers['content-type'];
+  if (!bodyBuffer.length || !BODY_METHODS.has(method) || (embedded && !type)) return;
+  const { set, area } = payloadPlace(d, method, route);
+  const named = route?.candidate && d.operations.has(route.candidate.name);
+  if (area !== 'record' && !(method === 'POST' && (named || ACTION_ROUTES.has(route?.kind)))) return;
+  if (route.kind === 'entity' && !entitySetNamed(d.store, route.set)) return;
+  const name = /^\s*\{\s*"([^"]*)"/.exec(bodyBuffer.toString('utf8'))?.[1];
+  assertPayloadMediaType(method, type, {
+    set,
+    area,
+    name,
+  });
 }
 
 // Answers one Web API request for a caller already authenticated. The HTTP path and $batch parts both come through here,
 // and it returns a result rather than writing to the response.
+// A segment after a set or a row that names an entity type is a cast of it, read as the set or row itself when it names
+// their own type (live cov-odata-query cast.setSelf, cast.entitySelf, cast.setBase, cast.setUnrelated).
+function castRoute(d, route, method) {
+  if (route?.kind !== 'boundAction' || method !== 'GET') return route;
+  if (route.name === 'crmbaseentity')
+    throw new DataError('CustomState of ICrmEdmEntityType should be EntityMetadata', 400, 'InvalidRequest', {
+      innerCode: '0x80040216',
+    });
+  const mappings = d.store.state.mappings ?? {};
+  const own = entitySetMapping(mappings, route.set);
+  if (!own || !Object.hasOwn(mappings, route.name) || mappings[route.name].entitySet == null) return route;
+  if (route.name === own.logicalName) {
+    const { name: _name, params: _params, ...rest } = route; // NOSONAR: binding is excluded from the rest object
+    return {
+      ...rest,
+      kind: route.key == null ? 'collection' : 'entity',
+      ...(route.key == null ? { key: undefined } : {}),
+    };
+  }
+  // The activity tables derive from activitypointer, whose view answers their casts.
+  if (own.logicalName === 'activitypointer') return route;
+  throw new DataError(
+    `The type 'Microsoft.Dynamics.CRM.${route.name}' specified in the URI is neither a base type nor a sub-type of the previously-specified type 'Microsoft.Dynamics.CRM.${own.logicalName}'.`,
+    400,
+    'InvalidRequest',
+    { innerCode: '0x80060888', nosniff: false, repeatRequestId: false },
+  );
+}
 function handleDataRequest(d, request) {
+  request = { ...request, route: castRoute(d, request.route, request.method) };
+  // The key of a row an operation is bound to is read before the operation (keyNameError).
+  const bound = request.route?.kind === 'boundFunction' || request.route?.kind === 'boundAction';
+  const named =
+    bound && request.route.key != null && entitySetNamed(d.store, request.route.set)
+      ? keyNameError(request.route.key)
+      : null;
+  if (named) throw named;
+  const { route = {} } = request;
+  const unrouted =
+    namesNothing(d, route) || (route.key == null && boundNameUnknown(d, route, request.req?.method ?? request.method));
+  assertQueryNames(request.url, { routed: !unrouted });
   const parameters = request.url.searchParams.has('tag') ? { tag: request.url.searchParams.get('tag') } : {};
-  return withPluginRequestTag(d.store, parameters, () => handleTaggedDataRequest(d, request));
+  const answer = () => withPluginRequestTag(d.store, parameters, () => handleTaggedDataRequest(d, request));
+  if (route.set !== 'EntityDefinitions' || request.method !== 'GET') return answer();
+  const { url, path = url.pathname, headers = {}, caller } = request;
+  // A kept answer skips the dispatch, not the privileges the request's own headers need.
+  bypassRequestSettings(d, headers, caller);
+  return d.definitionReads({ path, search: url.search, headers }, answer);
 }
 async function handleTaggedDataRequest(
   d,
-  { method, url, route, headers = {}, bodyBuffer = Buffer.alloc(0), user, caller, identity, prefer, origin, requestId },
+  {
+    method,
+    url,
+    route,
+    headers = {},
+    bodyBuffer = Buffer.alloc(0),
+    user,
+    caller,
+    identity,
+    prefer,
+    origin,
+    requestId,
+    embedded = false,
+  },
 ) {
   const req = { method, headers };
   const c = { req, method, url, origin, requestId, prefer, meta: {} };
@@ -1581,7 +2465,9 @@ async function handleTaggedDataRequest(
     headers,
     caller,
   );
-  const body = bodyOf(method, headers, bodyBuffer, route, (set) => entitySetNamed(d.store, set));
+  assertBodyMediaType(d, { method, route, headers, bodyBuffer, embedded });
+  const payload = payloadOf(d, method, headers, bodyBuffer, route);
+  const body = payload?.body;
 
   const common = {
     req,
@@ -1591,6 +2477,7 @@ async function handleTaggedDataRequest(
     method,
     url,
     body,
+    payload,
     bodyBuffer,
     user,
     caller,
@@ -1600,19 +2487,44 @@ async function handleTaggedDataRequest(
     bypassStepIds,
     systemParameters,
   };
+  // Any request to a known set is refused for a page size that is no 32-bit integer (live open7, open8 place.*).
+  // A repeated $top is refused first (live open5 size.top).
+  if (prefer?.maxPageSizeInvalid && !namesNothing(d, route) && c.url.searchParams.getAll('$top').length < 2)
+    throw pageSizeError();
   const operated = await operationCall(d, route, common);
   if (operated) return operated;
   return dispatchTaggedRoute(d, c, route, common, body);
 }
 
+const namesNothing = (d, route) =>
+  Boolean(route.set) &&
+  !METADATA_SETS.has(route.set) &&
+  !(route.candidate && d.operations.has(route.candidate.name)) &&
+  !Object.values(d.store.state.mappings).some((mapping) => mapping.entitySet === route.set);
+
+// A boolean request header's value, lowercased; one that is no boolean (1 and 0 included) is refused before any write
+// (live cov-writes writes.bypass-plugins-invalid, cov-writes-defs writes.mergelabels-temp-column.invalid, cov2-writes
+// writes.bypass-plugins-numeric-one and writes.suppressdup-invalid-value).
+function booleanHeader(headers, name, parameter) {
+  const value = String(headers[name] ?? '')
+    .trim()
+    .toLowerCase();
+  if (value && value !== 'true' && value !== 'false')
+    throw new DataError(`${parameter} parameter should be a boolean`, 405, 'MethodNotAllowed', {
+      httpStatus: 405,
+      innerCode: '0x80060888',
+      route: true,
+    });
+  return value;
+}
+
 function bypassRequestSettings(d, headers, caller) {
   // MSCRM.BypassCustomPluginExecution: true needs prvBypassCustomPlugins. MSCRM.BypassBusinessLogicExecution (a comma list)
   // needs prvBypassCustomBusinessLogic; CustomSync also skips the synchronous plug-in phase, as the header asks.
-  const plugins = ['true', '1'].includes(
-    String(headers['mscrm.bypasscustompluginexecution'] ?? '')
-      .trim()
-      .toLowerCase(),
-  );
+  const pluginsValue = booleanHeader(headers, 'mscrm.bypasscustompluginexecution', 'BypassCustomPluginExecution');
+  booleanHeader(headers, 'mscrm.mergelabels', 'MergeLabels');
+  booleanHeader(headers, 'mscrm.suppressduplicatedetection', 'SuppressDuplicateDetection');
+  const plugins = pluginsValue === 'true';
   const logic = String(headers['mscrm.bypassbusinesslogicexecution'] ?? '')
     .split(',')
     .map((value) => value.trim().toLowerCase())
@@ -1644,7 +2556,6 @@ function metadataNotModified(etag) {
   return {
     status: 304,
     headers: {
-      expires: undefined,
       ETag: etag,
       'content-type': 'text/html; charset=utf-8',
       Allow: 'OPTIONS,GET,HEAD,POST',
@@ -1652,28 +2563,76 @@ function metadataNotModified(etag) {
   };
 }
 
+// The metadata document is XML alone, and any $format asks for something else (live open25 document.*).
+function assertDocumentType(accept, params) {
+  const types = String(accept ?? '')
+    .split(',')
+    .map((item) => item.split(';')[0].trim().toLowerCase())
+    .filter(Boolean);
+  const xml = !types.length || types.some((type) => ['*/*', 'application/*', 'application/xml'].includes(type));
+  if (xml && !params.has('$format')) return;
+  throw new DataError(
+    'A supported MIME type could not be found that matches the acceptable MIME types for the request.',
+    415,
+    'UnsupportedMediaType',
+    {
+      httpStatus: 415,
+      innerCode: '0x80060888',
+      nosniff: false,
+      repeatRequestId: false,
+      ...(xml || /json/i.test(accept) ? {} : { contentType: STREAMING_TYPE }),
+    },
+  );
+}
+
+// The document handlers refuse another verb themselves, with nosniff: the service document always, $metadata for an XML
+// Accept (live cov-odata-query odata-query.method.head.serviceDocument, cov-operations operations.post-service-document and
+// operations.head-metadata-document); without one the route refuses it (odata-query.method.head.metadata).
+function documentMethodNotAllowed(c, route) {
+  const refused = methodNotAllowed(c);
+  const handled = route.kind === 'service' || (route.kind === 'metadata' && /xml/i.test(c.req.headers.accept ?? ''));
+  if (handled) refused.headers['x-content-type-options'] = 'nosniff';
+  return refused;
+}
+
 function dispatchMetadataRoute(d, c, route, { method, origin, url, prefer }) {
   if (route.kind === 'service') {
     // Native omits Expires on the service document and $metadata (see baseHeaders).
     const etag = d.metadata.etag();
+    const imported = currentMetadataDocument(d.metadataDocument, etag);
     if (method === 'GET' && c.req.headers['if-none-match'] === etag) return metadataNotModified(etag);
     return method === 'GET'
       ? {
           status: 200,
           headers: { expires: undefined, ETag: etag },
-          body: d.metadata.serviceDocument(origin, route.version),
+          body: imported
+            ? importedServiceDocument(imported, origin, route.version)
+            : d.metadata.serviceDocument(origin, route.version),
         }
-      : methodNotAllowed(c);
+      : documentMethodNotAllowed(c, route);
   }
-  if (method !== 'GET') return methodNotAllowed(c);
+  // A POST is read as a request for the document first: a JSON Accept is refused as for GET (live cov-operations
+  // post-metadata-document).
+  if (method === 'POST') assertDocumentType(c.req.headers.accept, url.searchParams);
+  if (method !== 'GET') return documentMethodNotAllowed(c, route);
+  assertDocumentType(c.req.headers.accept, url.searchParams);
   const etag = d.metadata.etag();
   if (c.req.headers['if-none-match'] === etag) return metadataNotModified(etag);
+  // A v8 service root answers the annotated document, with the same ETag; v9.0 and v9.1 answer the v9.2 one (live cov7-cross
+  // cross.version-v90-metadata-document.v82, .v91 and the v9.0 step).
+  const annotations =
+    url.searchParams.get('annotations') === 'true' ||
+    prefer.annotations === '*' ||
+    String(route.version ?? '')
+      .toLowerCase()
+      .startsWith('v8.');
+  const imported = currentMetadataDocument(d.metadataDocument, etag);
   return {
     status: 200,
     headers: { 'content-type': 'application/xml', expires: undefined, ETag: etag },
-    body: d.metadata.csdl(origin, {
-      annotations: url.searchParams.get('annotations') === 'true' || prefer.annotations === '*',
-    }),
+    body:
+      (annotations ? imported?.annotatedDocument : imported?.document) ??
+      d.metadata.csdl(origin, { webApi: true, annotations }),
   };
 }
 
@@ -1687,18 +2646,23 @@ export function dispatchTaggedRoute(d, c, route, common, body) {
     case 'batch':
       return batchCall(d, c, common);
     case 'function':
+      assertUnqualifiedUnbound(route);
+      assertActionCall(d, route, method);
+      // The share actions are routed here; another verb finds no resource, as for every action.
+      if (Object.hasOwn(SHARE_ACTIONS, route.name) && method !== 'POST') return notFound(c);
       if (method === 'POST' && Object.hasOwn(SHARE_ACTIONS, route.name))
         return messageSpan(d, { kind: 'action', message: route.name, input: () => ({ body }) }, () =>
           shareAction(d, c, route, common),
         );
       return unboundFunction(d, { ...c, origin, version: route.version }, route, common);
     case 'boundFunction':
+      if (route.key != null) assertBesideStoredQuery(url.searchParams);
       return boundFunction(d, { ...c, origin, version: route.version }, route, common);
     // Parentheses-less bound calls parse as boundAction; the two router-owned functions accept both spellings.
     case 'boundAction':
       if (ROUTER_BOUND.has(route.name))
         return boundFunction(d, { ...c, origin, version: route.version }, route, common);
-      if (BULK_MESSAGES.has(route.name) && route.key == null) return bulkCall(d, route, common);
+      if (BULK_ACTIONS.includes(route.name) && route.key == null) return bulkCall(d, route, common);
       return recordCall(d, route, common);
     case 'metadataEntity':
       return metadataCall(d, c, route);
@@ -1713,10 +2677,153 @@ const entitySetNamed = (store, name) =>
   Object.values(store.state.mappings ?? {}).some((mapping) => mapping?.entitySet === name) ||
   store.virtualTable?.(name)?.mapping?.entitySet === name;
 
+// A platform operation's names and values are read before its row is looked up or its message runs.
+function assertPlatformCall(d, route, common) {
+  const unbound = route.kind === 'function' || (route.candidate && route.kind !== 'invalid');
+  if (!unbound && route.kind !== 'boundFunction' && route.kind !== 'boundAction') return;
+  let binding = 'unbound';
+  if (!unbound) binding = route.key == null ? 'collection' : 'entity';
+  let entity;
+  if (!unbound) {
+    const mapping = entitySetMapping(d.store.state.mappings, route.set);
+    if (!mapping) return;
+    entity = mapping.logicalName;
+  }
+  const { name, params } = route.kind !== 'function' && unbound ? route.candidate : route;
+  if (unbound) assertNoQueryFunction(name);
+  const signature = platformSignature({ name, kind: common.method === 'GET' ? 'function' : 'action', binding, entity });
+  if (!signature) return;
+  if (signature.kind === 'function') assertAliasValues(params, common.url.searchParams);
+  assertOperationParameters(signature, {
+    method: common.method,
+    route,
+    url: common.url,
+    payload: common.payload,
+    model: (d.recordHandlers ?? d.records)?.payloadModel,
+    names: Object.keys(common.functionParameters ?? parseFunctionParameters(params, common.url.searchParams)),
+    paramsText: params,
+    references: (parameters) => assertFunctionReferences(parameters, params, common.url.searchParams, d.store),
+    ieee754Compatible: dataverseHttpReaderContext({
+      method: common.method,
+      route,
+      headers: common.req?.headers ?? {},
+      bodyBuffer: common.bodyBuffer,
+    })?.ieee754Compatible,
+    now: stampMs(d.store, d.store.clock),
+  });
+}
+
+// A read of a name no operation of the table has: the path of a set does not parse, and on a row it is a segment that does not
+// exist (live open27 bound, rowBound, userBound).
+function boundNameUnknown(d, route, method) {
+  if (method !== 'GET' || (route.kind !== 'boundFunction' && route.kind !== 'boundAction')) return false;
+  const mapping = entitySetMapping(d.store.state.mappings, route.set);
+  if (!mapping) return false;
+  const binding = route.key == null ? 'collection' : 'entity';
+  const known = boundOperationKnown(d, route.name, binding, mapping.logicalName);
+  if (!known && binding === 'entity') assertSharedSetBinding(d, route, mapping.logicalName);
+  return !known && !(binding === 'collection' && BULK_ACTIONS.includes(route.name));
+}
+
+const boundOperationKnown = (d, name, binding, entity) =>
+  ['function', 'action'].some(
+    (kind) => platformSignature({ name, kind, binding, entity }) || d.operations.find({ name, kind, binding, entity }),
+  );
+
+// A set name two tables share routes to the newer one (dataverse-values.mjs entitySetOwner), while an operation bound to the
+// older one still names a valid segment: the message is refused for the newer table's type (live cov2-operations-defs
+// 1797636574826 temp-custom-api-bound-function and .missing-row, 400 0x80040800 naming the table created later).
+function assertSharedSetBinding(d, route, entity) {
+  const mappings = d.store.state.mappings ?? {};
+  const shadowed = Object.values(mappings).some(
+    (other) =>
+      other?.entitySet === route.set &&
+      other.logicalName !== entity &&
+      boundOperationKnown(d, route.name, 'entity', other.logicalName),
+  );
+  if (shadowed)
+    throw new DataError(
+      `The '${route.name}' method does not support entities of type '${entity}'. MessageProcessorCache returned MessageProcessor.Empty. `,
+      400,
+      'InvalidRequest',
+      { innerCode: '0x80040800' },
+    );
+}
+// An action takes its parameters in its body: a read that names one with parameters has a key no action takes (live open30
+// call.001).
+// A publisher-prefixed name parses as a set with a key, which names the operation as its candidate (live cov2-operations
+// custom-action-get-with-parameters).
+function assertActionCall(d, route, method) {
+  const call = route.kind === 'function' ? route : route.candidate;
+  if (method !== 'GET' || !call?.name || !call.params?.trim()) return;
+  if (route.kind !== 'function' && route.kind === 'invalid') return;
+  const find = (kind) =>
+    d.operations?.find({ name: call.name, kind, binding: 'unbound' }) ??
+    platformSignature({ name: call.name, kind, binding: 'unbound' });
+  if (
+    BUILT_IN_FUNCTIONS.has(call.name) ||
+    find('function') ||
+    !(Object.hasOwn(SHARE_ACTIONS, call.name) || find('action'))
+  )
+    return;
+  throw new DataError(
+    `The request URI is not valid. The segment '${call.name}' cannot include key predicates, however it may end with empty parenthesis.`,
+    400,
+    'InvalidRequest',
+    { innerCode: '0x80060888', route: true },
+  );
+}
+function assertBoundName(d, route, { method }) {
+  if (!boundNameUnknown(d, route, method)) return;
+  if (route.key == null)
+    throw new DataError('Bad Request - Error in query syntax.', 400, 'InvalidRequest', {
+      innerCode: '0x80060888',
+      route: true,
+    });
+  const given = route.kind === 'boundFunction' ? `(${route.params})` : '';
+  throw unknownSegment(`Microsoft.Dynamics.CRM.${route.name}${given}`);
+}
+
+// The answer to a registered operation name that has no operation of this kind and binding.
+function missingOperation(ops, route, common, { kind, binding, entity }) {
+  // An action posted to the collection of a table it is not bound to is a path the service cannot parse; another verb finds
+  // no resource.
+  // A function of that name bound to the collection posted finds no resource (live operations-functions
+  // RetrieveUnpublishedMultiple.savedquery.method).
+  const other = () => ops.find({ name: route.name, kind: kind === 'action' ? 'function' : 'action', binding, entity });
+  if (kind === 'action' && route.kind === 'boundAction' && binding === 'collection' && !other())
+    return envelope(400, '0x80060888', 'Bad Request - Error in query syntax.', common.requestId);
+  // On a row of another table the segment names nothing (live open echo.child); a function bound to this table posted
+  // finds no resource (live operations-functions RetrieveTeamPrivileges.team.method).
+  if (kind === 'action' && route.kind === 'boundAction' && !other()) {
+    const segment = decodeURIComponent(common.url.pathname.split('/').at(-1));
+    return envelope(404, '0x80060888', `Resource not found for the segment '${segment}'`, common.requestId);
+  }
+  // An operation bound to a table names nothing at the service root (live open29 plain.089).
+  if (binding === 'unbound' && kind === 'function' && !other()) throw segmentNotFound(route.name);
+  return notFound({ url: common.url, requestId: common.requestId });
+}
+
+// A namespace-qualified unbound operation finds no resource, whatever it names: functions, custom APIs, a name with no
+// action and platform actions alike (live cov-operations ns-unbound-*, open53 POST.Microsoft.Dynamics.CRM.CreateMultiple,
+// cov3-cross qualified-platform-unbound-action).
+function assertUnqualifiedUnbound(route) {
+  if (route.kind === 'function' && route.qualified) throw segmentNotFound(`Microsoft.Dynamics.CRM.${route.name}`);
+}
+
 export async function operationCall(d, route, common) {
   const ops = d.operations;
+  assertUnqualifiedUnbound(route);
+  assertActionCall(d, route, common.method);
+  assertBoundName(d, route, common);
+  assertPlatformCall(d, route, common);
   // A bound operation written without the Microsoft.Dynamics.CRM. prefix parses as a property of the entity row.
   if ((route.kind === 'property' || route.kind === 'member') && ops.has(route.segment)) {
+    // A read of an action's name finds no resource either (live cov2-operations bound-custom-action-unqualified-get).
+    const entity = entitySetMapping(d.store.state.mappings, route.set)?.logicalName;
+    const readsFunction = ops.find({ name: route.segment, kind: 'function', binding: 'entity', entity }); // NOSONAR: custom registry lookup, not Array#find
+    if (common.method === 'POST' || !readsFunction)
+      return envelope(404, '0x80060888', `Resource not found for the segment '${route.segment}'`, common.requestId);
     return envelope(400, '', 'Request message has unresolved parameters', common.requestId);
   }
   const kind = common.method === 'GET' ? 'function' : 'action';
@@ -1727,16 +2834,19 @@ export async function operationCall(d, route, common) {
     if (operated) return operated;
   }
   // A key predicate with a parameter alias is refused when the segment names no operation (the router defers it, see dataverse-odata).
-  if (route.kind === 'invalid' && route.candidate) return envelope(400, '0x80060888', route.message, common.requestId);
+  // The URI parser's refusal: inside a $batch its part has no REQ_ID (live cov9-odata-query
+  // filter.uppercaseGuidLiteral.batch.braced, a braced key).
+  if (route.kind === 'invalid' && route.candidate)
+    throw new DataError(route.message, 400, 'InvalidRequest', { innerCode: '0x80060888', route: true });
   if (!['function', 'boundFunction', 'boundAction'].includes(route.kind) || !ops.has(route.name)) return null;
   // The name is registered, so a bound route the operation cannot serve (unknown set, alternate key) is a 404, not a built-in.
   const unroutable = () => notFound({ url: common.url, requestId: common.requestId });
   const resolved = resolveOperationBinding(d, route, unroutable);
   if (resolved.response) return resolved.response;
-  const { binding, entity, mapping, id, keyAttributes } = resolved;
+  const { binding, entity } = resolved;
   const op = ops.find({ name: route.name, kind, binding, entity });
-  if (!op) return notFound({ url: common.url, requestId: common.requestId });
-  const target = operationTarget(d, binding, entity, id, mapping, keyAttributes, common.identity);
+  if (!op) return missingOperation(ops, route, common, { kind, binding, entity });
+  const target = operationTarget(d, op, resolved, common.identity);
   return runOperation(d, op, route, route.params, common, target);
 }
 
@@ -1744,19 +2854,33 @@ function candidateOperation(d, route, common, kind) {
   const op = d.operations.find({ name: route.candidate.name, kind, binding: 'unbound' });
   if (op) return runOperation(d, op, route, route.candidate.params, common, undefined);
   // A wrong verb on a registered name falls to the set only when an entity set has that name; otherwise there is no route (native: 404, no code).
-  return entitySetNamed(d.store, route.candidate.name) ? null : notFound(common);
+  if (entitySetNamed(d.store, route.candidate.name)) return null;
+  return notFound(common);
 }
 
-function operationTarget(d, binding, entity, id, mapping, keyAttributes, identity) {
+function operationTarget(d, op, { binding, entity, id, mapping, keyAttributes }, identity) {
   if (binding === 'entity') {
     // The platform loads a bound operation's target without a Retrieve pipeline (recorded native customApi).
     const row = d.store.get(entity, id, identity, { skipPluginRead: true });
-    if (!row) throw new DataError(`${entity} With Id = ${id} Does Not Exist`, 404, 'NotFound', { id });
+    // An entity-bound custom action receives a Target reference even if no record exists.
+    // The store read still enforces access to any existing row, and execution privileges are checked on invocation.
+    if (!row && !op.acceptsTargetReference)
+      throw new DataError(`${entity} With Id = ${id} Does Not Exist`, 404, 'NotFound', { id });
     return { mapping, id, row, ...(keyAttributes ? { keyAttributes } : {}) };
   }
   if (binding === 'collection') return { mapping };
 }
 
+// The id of the row an alternate key names, undefined for none.
+function idByKey(d, mapping, keyText) {
+  let keyed;
+  try {
+    keyed = d.store.findByKey(mapping, keyText);
+  } catch {
+    keyed = null; // an undeclared key names no row
+  }
+  return keyed?.[mapping.idColumn];
+}
 function resolveOperationBinding(d, route, unroutable) {
   let binding = 'unbound';
   let entity;
@@ -1775,15 +2899,15 @@ function resolveOperationBinding(d, route, unroutable) {
     // A row addressed by an alternate key binds by its id and keeps the key for the Target (recorded native
     // webApiNamed: a bound custom API by alternate key answers 200 with Target.KeyAttributes).
     const key = parseKey(route.key);
-    id = key?.id;
-    if (!id && key?.alternate) {
-      let keyed;
-      try {
-        keyed = d.store.findByKey(mapping, route.key);
-      } catch {
-        keyed = null; // an undeclared key names no row
-      }
-      id = keyed?.[mapping.idColumn];
+    // A key that is neither an id nor key values does not parse (live cov-operations retrieve-audit-details-own-row).
+    if (!key)
+      throw new DataError('Bad Request - Error in query syntax.', 400, 'InvalidRequest', {
+        innerCode: '0x80060888',
+        route: true,
+      });
+    id = key.id;
+    if (!id && key.alternate) {
+      id = idByKey(d, mapping, route.key);
       keyAttributes = id ? key.alternate : undefined;
     }
     if (!id) return { response: unroutable() };
@@ -1806,6 +2930,7 @@ async function runOperation(d, op, route, paramsText, common, target) {
     prefer: common.prefer,
     headers,
     body: common.body,
+    payload: common.payload,
     bodyBuffer: common.bodyBuffer,
     dataverseHttpReader: dataverseHttpReaderContext({
       method: common.method,
@@ -1823,6 +2948,13 @@ async function runOperation(d, op, route, paramsText, common, target) {
     bypassCustomAsync: common.bypassCustomAsync === true,
     bypassStepIds: common.bypassStepIds,
     systemParameters: common.systemParameters,
+    collectionActions: d.operations?.collectionActions,
+    collectionFunctions: d.operations?.collectionFunctions,
+    propertyOrder: d.propertyOrder,
+    navigationOrder: d.navigationOrder,
+    linkedNavigations: d.linkedNavigations,
+    linkedCollections: d.linkedCollections,
+    rowOperations: d.rowOperations,
     api: d.api,
   };
   // A Prefer: respond-async call to a custom API is answered 202 here and runs later; otherwise the operation runs now.
@@ -1840,18 +2972,81 @@ async function runOperation(d, op, route, paramsText, common, target) {
   );
   if (!result) return { status: 204 };
   const jsonBody = result.body !== null && typeof result.body === 'object' && !Buffer.isBuffer(result.body);
+  if (!jsonBody) return result;
   // Native operation responses are application/json; odata.metadata=minimal with no charset.
-  return jsonBody ? { ...result, headers: { 'content-type': JSON_CONTENT_TYPE, ...result.headers } } : result;
+  return {
+    ...result,
+    body: (result.status ?? 200) < 300 ? withDeclaredContext(d, op, common, route, result.body) : result.body,
+    headers: { 'content-type': JSON_CONTENT_TYPE, ...result.headers },
+  };
+}
+
+// A platform operation answers with the context of its declared return type: its <Name>Response, or the entity set of
+// the rows it returns (no projection); an answer of crmbaseentity rows keeps the context its handler gives.
+function withDeclaredContext(d, op, common, route, body) {
+  if (Array.isArray(body) || 'error' in body) return body;
+  const signature = platformSignature({ name: op.name, kind: op.kind, binding: op.binding, entity: op.entity });
+  const fragment = operationContext(signature, (logical) => d.store.state.mappings?.[logical]?.entitySet);
+  if (!fragment) return body;
+  const rest = { ...body };
+  delete rest['@odata.context'];
+  return { '@odata.context': contextUrl(common.origin, route.version, fragment), ...rest };
+}
+
+// Only an answer made of parts carries nosniff: a batch that is refused as a whole does not, whatever the fault.
+async function batchCall(d, c, common) {
+  try {
+    return await answerBatch(d, c, common);
+  } catch (error) {
+    if (error && typeof error === 'object') error.details = { ...error.details, nosniff: false };
+    throw error;
+  }
 }
 
 // $batch: parts run in process under the caller verified for the batch; a changeset rolls back on failure (runAtomic).
-async function batchCall(d, c, common) {
+// A JSON part with a body names its content type.
+function assertPartContentType(d, parsed, { method, headers, body }, route) {
+  if (
+    parsed.json &&
+    body !== undefined &&
+    !headers['content-type'] &&
+    BODY_METHODS.has(method) &&
+    entitySetNamed(d.store, route.set)
+  ) {
+    const entity = method === 'POST' ? (route.set ?? '') : '';
+    throw new DataError(
+      `Error identified in Payload provided by the user for Entity :'${entity}', For more information on this error please follow this help link https://go.microsoft.com/fwlink/?linkid=2195293  ---->  InnerException : Microsoft.OData.ODataContentTypeException: A missing or empty content type header was found when trying to read a message. The content type header is required.`,
+      400,
+      'InvalidLookup',
+      { innerCode: '0x80048d19', dataverseReader: { position: 'record', reason: 'content-type-missing' } },
+    );
+  }
+}
+async function answerBatch(d, c, common) {
+  // The media type is read before the method: a GET or DELETE without one is refused for it (live cov6-cross
+  // cross.batch-get-method and .delete).
+  const refused = refusedBatchType(c.req.headers['content-type']);
+  if (refused)
+    return {
+      status: 400,
+      headers: { 'Content-Type': 'application/json; charset=utf-8', 'OData-Version': undefined, REQ_ID: c.requestId },
+      body: { Message: refused },
+    };
   if (c.method !== 'POST') return methodNotAllowed(c);
-  const parsed = parseBatch(c.req.headers['content-type'], common.bodyBuffer);
+  const parsed = parseBatch(c.req.headers['content-type'], common.bodyBuffer, { base: new URL('./', c.url).href });
   const runPart = async ({ method, url, headers, body }) => {
     const target = new URL(url);
+    // A part that names a version the service does not serve is answered by the part (live cov2-cross
+    // version-batch-part-other-version), without REQ_ID.
+    const version = apiVersionProblem(target.pathname);
+    if (version?.problem === 'unavailable')
+      return {
+        status: 501,
+        headers: { 'Content-Type': JSON_CONTENT_TYPE },
+        body: unavailableVersionBody(version.segment),
+      };
     const route = parseDataverseRoute(target.pathname);
-    if (!route || route.kind === 'unknown')
+    if (!route || route.kind === 'unknown' || (route.kind === 'navigationMember' && method !== 'GET'))
       return envelope(
         404,
         '',
@@ -1859,14 +3054,40 @@ async function batchCall(d, c, common) {
         c.requestId,
       );
     if (route.kind === 'invalid' && !route.candidate) throw new DataError(route.message, 400, 'InvalidRequest');
-    if (route.kind === 'discovery' || route.kind === 'soap' || route.kind === 'batch') {
-      return envelope(400, '', `The request URI '${target.href}' is not supported inside a batch.`, c.requestId);
+    // A part that is itself a $batch is refused by name (live cov2-writes writes.batch-part-nested-batch).
+    if (route.kind === 'batch')
+      return envelope(400, '0x80060888', 'Nested batch requests are not supported.', c.requestId);
+    // The Web API front end has no route for the SOAP endpoint or Global Discovery inside a batch: its own 404, without
+    // REQ_ID or OData-Version (live cov7-cross cross.batch-part-soap-or-discovery-url and .discovery).
+    if (route.kind === 'discovery' || route.kind === 'soap')
+      return {
+        status: 404,
+        frontEnd: true,
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: { Message: `No HTTP resource was found that matches the request URI '${target.href}'.` },
+      };
+    // A JSON item with a method the service has no route for finds no resource (live cov6-cross
+    // cross.json-batch-unsupported-method-item: MERGE), without REQ_ID as a route failure.
+    if (!METHODS.has(method)) {
+      const missing = envelope(
+        404,
+        '',
+        `No HTTP resource was found that matches the request URI '${target.href}'.`,
+        c.requestId,
+      );
+      delete missing.headers.REQ_ID;
+      return missing;
     }
-    if (!METHODS.has(method))
-      return envelope(405, '', `The requested resource does not support http method '${method}'.`, c.requestId);
+    // A part's own OData-Version is checked as a top-level one is (live cov-writes writes.batch-part-odata-version).
+    const partVersion = versionRefusal(headers['odata-version'], c.requestId);
+    if (partVersion) {
+      delete partVersion.headers.REQ_ID;
+      return partVersion;
+    }
+    assertPartContentType(d, parsed, { method, headers, body }, route);
     // A part's own CallerObjectId / MSCRMCallerID impersonates for that part; without them the batch's principal acts.
     const partHeaders = { authorization: c.req.headers.authorization, ...headers };
-    const impersonation = impersonatedUser(d, common.caller, partHeaders, c.requestId);
+    const impersonation = impersonatedUser(d, common.caller, partHeaders, c.requestId, { part: true });
     if (impersonation.refused) return impersonation.refused;
     const user = impersonation.user ?? common.user;
     const identity = impersonation.user
@@ -1881,6 +3102,7 @@ async function batchCall(d, c, common) {
     // changeset they run in its transaction, so a metadata change rolls back with the changeset.
     const extension = (d.routes ?? []).find((entry) => !entry.anonymous && entry.match(target.pathname, method));
     if (extension) {
+      booleanHeader(partHeaders, 'mscrm.mergelabels', 'MergeLabels');
       return extension.handler(
         extensionContext(
           {
@@ -1904,9 +3126,12 @@ async function batchCall(d, c, common) {
       user,
       caller: common.caller,
       identity,
-      prefer: parsePrefer(headers?.prefer),
+      // A part runs at once: its own Prefer: respond-async is not applied (live cov11-cross 1797705353232
+      // cross.respond-async-in-batch-part, .changeset and .json: 200 with the output, no operation row).
+      prefer: { ...parsePrefer(headers?.prefer), respondAsync: false },
       origin: c.origin,
       requestId: c.requestId,
+      embedded: true,
     });
   };
   // A part fails with the same envelope as a top-level response, and its body is serialized here: executeBatch
@@ -1934,13 +3159,24 @@ async function batchCall(d, c, common) {
       // A part's engine error carries its request id once: the part serialiser expects a string, not the top-level pair.
       else if (Array.isArray(result.headers?.REQ_ID)) result.headers.REQ_ID = c.requestId;
     }
-    result = encodeDataverseText(parseDataverseRoute(new URL(part.url).pathname), result);
+    result = partOwnContext(result, part.url, c.origin);
+    const collection = Array.isArray(result.body?.value);
+    // A part that accepts OData 4.01 is still answered in 4.0 (live cov5-cross cross.batch-part-accept-metadata-and-maxversion).
+    result = dataverseJsonResponse(
+      encodeDataverseText(parseDataverseRoute(new URL(part.url).pathname), result),
+      part.headers?.accept,
+      d.typeLayout,
+    );
     const body = result.body ?? undefined;
     // The part's error for its span (D-R3-8), read before the body becomes text; the part writer ignores the member.
     if (result.status >= 400) failure ??= answeredError(result);
     return {
       ...result,
-      body: body === undefined || typeof body === 'string' ? body : stringifyExactJson(orderAnnotations(body)),
+      ...(collection ? { collection } : {}),
+      body:
+        body === undefined || typeof body === 'string' || Buffer.isBuffer(body)
+          ? body
+          : dataverseJson(body, result.headers?.['Content-Type'] ?? result.headers?.['content-type']),
       ...(failure ? { failure } : {}),
     };
   };
@@ -1959,6 +3195,7 @@ async function batchCall(d, c, common) {
     runOwned(() =>
       executeBatch(parsed, {
         dispatch,
+        requestId: c.requestId,
         origin: c.origin,
         base: new URL('./', c.url).href,
         continueOnError,
@@ -1968,13 +3205,20 @@ async function batchCall(d, c, common) {
   );
   // A failed batch names its failing part's error on the listener root (D-R3-4).
   if (root && result.status >= 400) recordHttpError(root, result.status, result.failure ?? {});
-  const applied = preferenceApplied(common.prefer);
-  return applied ? { ...result, headers: { ...result.headers, 'Preference-Applied': applied } } : result;
+  // The batch answer names only the annotations it applied (live cov5-cross
+  // cross.batch-part-accept-metadata-and-maxversion.top-level); return=representation and continue-on-error are not named
+  // (live cov-writes writes.batch-outer-prefer-representation, cov2-writes writes.json-batch-continue-on-error).
+  const applied = preferenceApplied({ annotations: common.prefer.annotations });
+  // A batch that accepts OData 4.01 states it, while its parts stay 4.0 (live cov5-cross ...maxversion.top-level).
+  const version = String(c.req.headers['odata-maxversion'] ?? '').trim() === '4.01' ? { 'OData-Version': '4.01' } : {};
+  return {
+    ...result,
+    headers: { ...result.headers, ...(applied ? { 'Preference-Applied': applied } : {}), ...version },
+  };
 }
 
-async function route(d, c) {
-  const path = c.url.pathname;
-  // Managed identity endpoints (the server's hook) answer GET requests before any route, discovery or data path.
+// Managed identity endpoints (the server's hook) answer GET requests before any route, discovery or data path.
+function managedIdentityAnswer(d, c, path) {
   if (c.method === 'GET' && d.managedIdentity) {
     const identityReply = d.managedIdentity({
       method: c.req.method,
@@ -1987,6 +3231,12 @@ async function route(d, c) {
       return asJson(identityReply);
     }
   }
+  return undefined;
+}
+async function route(d, c) {
+  const path = c.url.pathname;
+  const managed = managedIdentityAnswer(d, c, path);
+  if (managed) return managed;
   // An anonymous extension route (api.addRoute with { anonymous: true }) answers without a bearer; every other route keeps the check.
   const anonymous = (d.routes ?? []).find((entry) => entry.anonymous && entry.match(path, c.method));
   if (anonymous) {
@@ -1998,13 +3248,21 @@ async function route(d, c) {
     c.meta.kind = 'sts';
     return sts;
   }
+  // Both Prefer refusals below come after the bearer check on the Web API (live cov2-cross auth-missing-empty-maxpagesize,
+  // auth-missing-malformed-prefer).
+  if ((c.prefer.maxPageSizeEmpty || c.prefer.malformed) && API_PATH.test(path)) assertBearer(d, c);
+  // An empty odata.maxpagesize fails before the service answers (live open6 size.*, open7 place.*).
+  if (c.prefer.maxPageSizeEmpty && DATA_PLANE.test(path)) return emptyPageSize();
   // A malformed Prefer is answered before any routing, as Dataverse does for every Web API request.
   if (c.prefer.malformed) return preferMalformedResponse(c.prefer.malformed);
   // Extension routes (api.addRoute) answer before discovery, SOAP and the Web API, after the bearer check; the first match wins.
   const extension = (d.routes ?? []).find((entry) => entry.match(path, c.method));
   if (extension) {
     c.meta.kind = 'extension';
-    return authenticated(d, c, (caller) => extension.handler(extensionContext(c, caller)));
+    return authenticated(d, c, (caller) => {
+      booleanHeader(c.req.headers, 'mscrm.mergelabels', 'MergeLabels');
+      return extension.handler(extensionContext(c, caller));
+    });
   }
   if (path === '/api/discovery/v2.0' || path === '/api/discovery/v2.0/') {
     c.meta.kind = 'discovery';
@@ -2017,6 +3275,11 @@ async function route(d, c) {
   if (SOAP_ROUTE.test(path)) {
     c.meta.kind = 'soap';
     return soapCall(d, c);
+  }
+  const version = apiVersionProblem(path);
+  if (version) {
+    c.meta.kind = 'data';
+    return authenticated(d, c, () => apiVersionAnswer(version));
   }
   const parsed = parseDataverseRoute(path);
   if (!parsed) {
@@ -2042,6 +3305,8 @@ const requestMetadata = (d, fn) =>
       })
     : fn();
 const DATA_PLANE = /^\/api\/data\/v\d+(?:\.\d+)*(?:\/|$)/i;
+const API_PATH = /^\/api\/data(?:\/|$)/i;
+const PREFLIGHT_PATH = /^\/api\/(?:data|backgroundoperation)\//i;
 
 function endHttpSpan(span, status, failure, meta) {
   let error;
@@ -2064,6 +3329,10 @@ function incrementDataverseRequestCounters(d, c, meta, res) {
   if (res.statusCode >= 400) counters.increment('dataverseRequests.failed');
 }
 
+// A bare $format=json asks for plain JSON whatever Accept names: the answer is minimal (live q17w-s7 p.single.23, .107).
+const answeredType = (accept, url) =>
+  /^json$/i.test(url?.searchParams.get('$format') ?? '') ? 'application/json' : acceptedType(accept, url);
+
 function replyOrDrop(reply, result, res, log, requestId, errorOptions) {
   try {
     reply(result);
@@ -2083,6 +3352,20 @@ export function createDataverseHandler(deps) {
     ...deps,
     change: deps.change ?? ((fn) => fn()),
     limits,
+    propertyOrder: documentPropertyOrder(deps.metadataDocument),
+    navigationOrder: documentNavigationOrder(deps.metadataDocument),
+    linkedNavigations: documentLinkedNavigations(deps.metadataDocument),
+    linkedCollections: documentLinkedCollections(deps.metadataDocument),
+    typeLayout: layeredTypeLayout(documentTypeLayout(deps.metadataDocument)),
+    // Without a registered document only the declared custom operations are known.
+    rowOperations:
+      documentRowOperations(deps.metadataDocument) ?? ((entity) => deps.operations?.rowOperations?.(entity) ?? []),
+    definitionReads: createDefinitionReads({
+      store: deps.store,
+      metadata: deps.metadata,
+      typeLayout: layeredTypeLayout(documentTypeLayout(deps.metadataDocument)),
+      notModified: metadataNotModified,
+    }),
     requests: deps.requests ?? [],
     hostNames: allowedHostNames(deps.host ?? '127.0.0.1'),
   };
@@ -2167,10 +3450,16 @@ export function createDataverseHandler(deps) {
     const reply = (result) =>
       send(
         res,
-        encodeDataverseText(c.url ? parseDataverseRoute(c.url.pathname) : null, result),
+        dataverse401Response(
+          dataverseJsonResponse(
+            encodeDataverseText(c.url ? parseDataverseRoute(c.url.pathname) : null, result),
+            answeredType(req.headers.accept, c.url),
+            d.typeLayout,
+          ),
+          req.headers,
+        ),
         requestId,
-        clientRequestId,
-        { cors: wantsCors(req, origin) && !noCors(c), gzip: acceptsGzip(req) },
+        { cors: wantsCors(req, origin) && !noCors(c), coding: webApiCoding(req), charset: webApiCharset(req) },
       );
     let result;
     try {
@@ -2181,16 +3470,28 @@ export function createDataverseHandler(deps) {
           body: 'Forbidden - Host name is not served by this simulator.',
         };
       } else if (String(req.url ?? '').length > MAX_URL_LENGTH) {
-        result = envelope(400, '0x80060888', 'Invalid URI: The Uri string is too long.', requestId);
+        result = urlTooLong();
+      } else if (requestHeadBytes(req) > MAX_URL_LENGTH) {
+        result = requestTooLong();
       } else {
         c.url = new URL(req.url ?? '/', origin);
+        const refused = DATA_PLANE.test(c.url.pathname) ? refusedPath(c.url.pathname, invalidUrl) : null;
+        c.writtenPath = c.url.pathname;
+        if (DATA_PLANE.test(c.url.pathname) && !refused) c.url.pathname = servicePath(c.url.pathname);
         // A CORS preflight (Origin + Access-Control-Request-Method) and an anonymous OPTIONS answer 204. An authenticated
-        // OPTIONS that is not a preflight is a 405 from the route, as Dataverse refuses it.
+        // OPTIONS that is not a preflight is a 405 from the route, as Dataverse refuses it; an anonymous one without an Origin
+        // is refused by the bearer check on the Web API (live cov2-cross options-anonymous-no-origin).
         const preflight =
           req.headers.origin !== undefined && req.headers['access-control-request-method'] !== undefined;
-        if (req.method === 'OPTIONS' && (preflight || req.headers.authorization === undefined)) {
+        const anonymousOptions =
+          req.headers.authorization === undefined &&
+          (req.headers.origin !== undefined || !API_PATH.test(c.url.pathname));
+        if (refused) result = refused;
+        else if (req.method === 'OPTIONS' && (preflight || anonymousOptions)) {
           meta.kind = 'options';
-          result = { status: 204 };
+          // The recorded 200 preflight is the Web API's and the background operation status monitor's (live cov10-cross
+          // 1797697671590 cross.background-monitor-cors-preflight); the token, discovery and sign-in paths keep the plain 204.
+          result = preflight && PREFLIGHT_PATH.test(c.url.pathname) ? preflightAnswer(req) : { status: 204 };
         } else {
           // One request context per call: x-ms-correlation-request-id (when it is a plain token) or the request id correlates
           // the committed events, jobs and web hooks this request causes.
@@ -2218,6 +3519,11 @@ export function createDataverseHandler(deps) {
         errorTemplates: d.errorTemplates,
         attributeErrorContext: dataverseAttributeErrorContext(error, d.observed, d.store),
       });
+      // What routing refuses itself carries a service request id of its own beside REQ_ID (every such answer recorded, for
+      // example live open19 option.054, open27 path.006, q17w-s7 p.options.15), and so does an answer that fails while it
+      // is written (live open20 rowexpand.028, open23 expand.036, open29 full.030, open33 select.005).
+      if (error?.details?.routing || result.unmetered)
+        result.headers = { ...result.headers, 'x-ms-service-request-id': randomUUID() };
       log('dataverse request failed', {
         requestId,
         path: c.url?.pathname,
@@ -2230,10 +3536,23 @@ export function createDataverseHandler(deps) {
       const named = answeredError(result);
       if (named) recordHttpError(span, result.status, named);
     }
+    // A read names the annotations it applied, also where its answer has none (live open27 annotated, open28 fullAnnotated).
+    if (
+      req.method === 'GET' &&
+      meta.kind === 'data' &&
+      result.status >= 200 &&
+      result.status < 300 &&
+      DATA_PLANE.test(c.url?.pathname ?? '')
+    ) {
+      const applied = preferenceApplied({ annotations: prefer.annotations });
+      if (applied && !Object.keys(result.headers ?? {}).some((name) => /^preference-applied$/i.test(name)))
+        result = { ...result, headers: { ...result.headers, 'Preference-Applied': applied } };
+    }
     // Every response for an authenticated caller carries the remaining service-protection headers; none reach unauthenticated ones.
-    const withLimits = meta.userId
-      ? { ...result, headers: { ...result.headers, ...d.limits.headers(meta.userId) } }
-      : result;
+    const withLimits =
+      meta.userId && !result.unmetered
+        ? { ...result, headers: { ...result.headers, ...d.limits.headers(meta.userId) } }
+        : result;
     replyOrDrop(
       reply,
       withLimits,
@@ -2300,6 +3619,7 @@ export async function startDataverseApi({
   metadataFields = () => undefined,
   observed = null,
   errorTemplates = null,
+  metadataDocument = null,
   clock = systemClock,
   tls = null,
   records = null,
@@ -2339,6 +3659,8 @@ export async function startDataverseApi({
     records: recordHandlers,
   } = organization;
   metadataFields = api.metadataFields;
+  // The organization's captured metadata, for the messages that answer from it (RetrieveAllEntities).
+  api.metadataDocument = metadataDocument;
   // A supplied organization (the runtime hosts) carries the runtime log; token refusals and listener events go there.
   log ??= api.log ?? (() => {});
   const servers = [];
@@ -2381,6 +3703,7 @@ export async function startDataverseApi({
       store,
       observed,
       errorTemplates,
+      metadataDocument,
       change,
       settings,
       operations,

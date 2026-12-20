@@ -9,7 +9,7 @@ import path from 'node:path';
 import { createSimulator } from '../server.mjs';
 import { signInHeaders } from '../testing/session.mjs';
 import { makeTemporaryDirectory, ownedFixture, removeFixtureDirectory } from '../testing/owned-fixture.mjs';
-import { F1_CONTACT, F1_ROLE, writeHostedF1Site } from './parity/hosted-f1-fixture-site.mjs';
+import { F1_CONTACT, F1_ROLE, fixed, writeHostedF1Site } from './parity/hosted-f1-fixture-site.mjs';
 
 async function site(t, settings = {}, { observed = {}, permissions } = {}) {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'webapi-hosted-f1-'));
@@ -43,14 +43,8 @@ test('DisableOdataFilter, site-wide or per table, does not stop $filter (API-01d
   }
 });
 
-test('odata.maxpagesize pages a permission-filtered read without $top and is ignored for a Global read', async (t) => {
-  const contact = await site(t);
-  const paged = await contact('/_api/pqf1_items?$select=pqf1_name&$orderby=pqf1_name', {
-    Prefer: 'odata.maxpagesize=3',
-  });
-  assert.deepEqual(names(paged), ['A child 1', 'A child 2', 'A grandchild']);
-  assert.ok(paged.body['@odata.nextLink']);
-  const global = await site(
+function globalItemSite(t) {
+  return site(
     t,
     {},
     {
@@ -62,6 +56,33 @@ test('odata.maxpagesize pages a permission-filtered read without $top and is ign
         ),
     },
   );
+}
+
+// @test-kind observation: Portal Web API capture on 2026-12-15, page-no-top and page-no-top-next-1, filtered by two record IDs.
+test('a Global read with an explicit filter honours maxpagesize without $top on both pages', async (t) => {
+  const read = await globalItemSite(t);
+  const headers = { Prefer: 'odata.maxpagesize=1' };
+  const filter = `pqf1_itemid eq ${fixed(1001)} or pqf1_itemid eq ${fixed(1002)}`;
+  const first = await read(`/_api/pqf1_items?$select=pqf1_name&$filter=${filter}&$orderby=pqf1_name`, headers);
+  assert.equal(first.status, 200);
+  assert.deepEqual(names(first), ['A child 1']);
+  const link = new URL(first.body['@odata.nextLink']);
+  assert.equal(link.searchParams.get('$filter'), filter);
+  assert.equal(link.searchParams.has('$top'), false);
+  const last = await read(link.pathname + link.search, headers);
+  assert.equal(last.status, 200);
+  assert.deepEqual(names(last), ['A root']);
+  assert.equal(last.body['@odata.nextLink'], undefined);
+});
+
+test('odata.maxpagesize pages a permission-filtered read without $top and is ignored for a Global read', async (t) => {
+  const contact = await site(t);
+  const paged = await contact('/_api/pqf1_items?$select=pqf1_name&$orderby=pqf1_name', {
+    Prefer: 'odata.maxpagesize=3',
+  });
+  assert.deepEqual(names(paged), ['A child 1', 'A child 2', 'A grandchild']);
+  assert.ok(paged.body['@odata.nextLink']);
+  const global = await globalItemSite(t);
   const whole = await global('/_api/pqf1_items?$select=pqf1_name&$orderby=pqf1_name', {
     Prefer: 'odata.maxpagesize=3',
   });

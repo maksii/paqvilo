@@ -43,6 +43,7 @@ function fixtureState() {
     entitySet: 'accounts',
     idColumn: 'accountid',
     nameColumn: 'name',
+    dataverseMetadata: { EnforceStateTransitions: true },
     relationships: {
       account_contacts: { entity: 'contact', from: 'accountid', to: 'parentaccountid', many: true },
       parentaccountid: { entity: 'account', from: 'parentaccountid', to: 'accountid', many: false },
@@ -253,6 +254,20 @@ test('install registers the five messages as unbound operations with CSDL', () =
   assert.match(t.ops.get('InitializeFrom').csdl, /<EnumType Name="TargetFieldType">/);
 });
 
+// @test-kind observation: both recorded live merges (2026-12-17, gaps ops.merge-accounts.after) left the surviving row with the newer row version
+test('Merge leaves the surviving row with the newer version of the two', async () => {
+  const t = setup();
+  t.store.state.rowVersion = 110;
+  for (const [id, version] of [
+    [ACCOUNT_A, 98],
+    [ACCOUNT_B, 99],
+  ])
+    t.row('account', id, 'accountid').versionnumber = version;
+  assert.equal((await t.call('Merge', { body: mergeBody() })).status, 204);
+  const version = (id) => Number(t.row('account', id, 'accountid').versionnumber);
+  assert.ok(version(ACCOUNT_A) > version(ACCOUNT_B), `${version(ACCOUNT_A)} ${version(ACCOUNT_B)}`);
+});
+
 test("Merge fills the target's empty values, applies UpdateContent, moves children and deactivates the subordinate", async () => {
   const t = setup();
   const res = await t.call('Merge', {
@@ -298,7 +313,11 @@ test('Merge rejects tables outside the list and entity objects without a key', a
     }),
   );
   assert.equal(unsupported.status, 400);
-  assert.equal(unsupported.details.innerCode, '0x80040203');
+  assert.equal(unsupported.details.innerCode, '0x80040800');
+  assert.equal(
+    unsupported.message,
+    "The 'Merge' method does not support entities of type 'widget'. MessageProcessorCache returned MessageProcessor.Empty. ",
+  );
   const untyped = await failure(
     t.call('Merge', {
       body: mergeBody({ Target: { accountid: ACCOUNT_A } }),
@@ -318,6 +337,19 @@ test('Merge requires PerformParentingChecks', async () => {
   assert.equal(error.status, 400);
   assert.equal(error.message, 'The PerformParentingChecks parameter is required.');
   assert.equal(t.row('account', ACCOUNT_B, 'accountid').statecode, 0, 'nothing is written');
+});
+
+// @test-kind observation: live cov4-operations 1797644103755 r4-merge-guessed-refusals (a record merged into itself) and its .parenting-checks-string step (204, the subordinate deactivated)
+test('Merge refuses a record merged into itself and reads PerformParentingChecks written as a string', async () => {
+  const t = setup();
+  const itself = await failure(
+    t.call('Merge', { body: mergeBody({ Subordinate: typed('account', 'accountid', ACCOUNT_A) }) }),
+  );
+  assert.equal(itself.status, 400);
+  assert.equal(itself.message, 'Merge cannot be performed on master and sub-entities that are identical.');
+  assert.equal(itself.details.innerCode, '0x80045305');
+  assert.equal((await t.call('Merge', { body: mergeBody({ PerformParentingChecks: 'false' }) })).status, 204);
+  assert.equal(t.row('account', ACCOUNT_B, 'accountid').statecode, 1, 'the subordinate is deactivated');
 });
 
 test('Merge with PerformParentingChecks refuses two different parents and writes nothing; without it the merge proceeds', async () => {
@@ -376,19 +408,45 @@ test('Merge applies a lookup bind in UpdateContent', async () => {
   assert.equal(refId(t.row('account', ACCOUNT_A, 'accountid').parentaccountid), ACCOUNT_D);
 });
 
-test('InitializeFrom returns the mapped columns with the parental bind and echoes the Prefer it was sent', async () => {
+// @test-kind observation: the recorded native InitializeFrom sent without Prefer answers Preference-Applied return=representation
+test('InitializeFrom returns the mapped columns with the parental bind and always applies return=representation', async () => {
   const t = setup();
   const params = { EntityMoniker: moniker('accounts', ACCOUNT_A), TargetEntityName: 'contact', TargetFieldType: 'All' };
   const res = await t.call('InitializeFrom', { method: 'GET', params, prefer: { representation: true } });
   assert.equal(res.status, 200);
   assert.equal(res.headers['Preference-Applied'], 'return=representation');
   const bare = await t.call('InitializeFrom', { method: 'GET', params });
-  assert.equal(bare.headers['Preference-Applied'], undefined, 'no Prefer, no Preference-Applied');
+  assert.equal(bare.headers['Preference-Applied'], 'return=representation', 'applied without a Prefer as well');
   assert.equal(res.body['@odata.type'], '#Microsoft.Dynamics.CRM.contact');
   assert.equal(res.body['@odata.context'], `${ORIGIN}/api/data/${VERSION}/$metadata#contacts/$entity`);
   assert.equal(res.body['parentaccountid@odata.bind'], `accounts(${ACCOUNT_A})`);
   assert.equal(res.body.fullname, 'Alpha');
   assert.equal(res.body.emailaddress1, undefined, 'the source telephone is null on the fixture row');
+});
+
+// @test-kind observation: recorded native InitializeFrom.absent and CalculateRollupField.absent: an unknown target table is a
+// metadata cache miss (0x80041102) and an unknown rollup column the attribute refusal (0x80041103), both before any row is read
+test('InitializeFrom refuses an unknown target table and CalculateRollupField an unknown column before reading the row', async () => {
+  const t = setup();
+  const missingRow = moniker('accounts', '00000000-0000-4000-8000-0000000000ff');
+  const table = await failure(
+    t.call('InitializeFrom', {
+      method: 'GET',
+      params: { EntityMoniker: missingRow, TargetEntityName: 'nowhere_table', TargetFieldType: 'All' },
+    }),
+  );
+  assert.equal(table.status, 400);
+  assert.equal(table.details.innerCode, '0x80041102');
+  assert.match(table.message, /^The entity with a name = 'nowhere_table' with namemapping = 'Logical' was not found/);
+  const column = await failure(
+    t.call('CalculateRollupField', { method: 'GET', params: { Target: missingRow, FieldName: 'nowhere_column' } }),
+  );
+  assert.equal(column.status, 400);
+  assert.equal(column.details.innerCode, '0x80041103');
+  assert.equal(
+    column.message,
+    "'account' entity doesn't contain attribute with Name = 'nowhere_column' and NameMapping = 'Platform' (look up attribute by name is case-sensitive).",
+  );
 });
 
 test('InitializeFrom turns a stored lookup into its navigation bind', async () => {
@@ -518,6 +576,7 @@ test('CalculateRollupField returns only the id, the column, its date and state, 
   assert.equal(t.row('account', ACCOUNT_A, 'accountid').contactcount, 1, 'the stored value is still written');
 });
 
+// @test-kind observation: live cov-writes-defs writes.rollup-column-write.calculate-other answered 400 0x80060554 naming the column's type
 test('CalculateRollupField rejects a column without a rollup definition', async () => {
   const t = setup();
   const error = await failure(
@@ -527,7 +586,11 @@ test('CalculateRollupField rejects a column without a rollup definition', async 
     }),
   );
   assert.equal(error.status, 400);
-  assert.equal(error.details.innerCode, '0x80040203');
+  assert.equal(error.details.innerCode, '0x80060554');
+  assert.equal(
+    error.message,
+    'Field name of type nvarchar does not support Recalculate action. Recalculate action can only be invoked for rollup field.',
+  );
 });
 
 test("IsValidStateTransition checks the status option's state, its TransitionData and the statecode name", async () => {
@@ -549,6 +612,36 @@ test("IsValidStateTransition checks the status option's state, its TransitionDat
   const unknown = await failure(check(9, '0'));
   assert.equal(unknown.status, 400);
   assert.equal(unknown.details.innerCode, '0x8004F00E');
+});
+
+// @test-kind observation: recorded native IsValidStateTransition answers: an unknown NewState is state -1 (0x80048408) and a
+// table that does not enforce state transitions refuses the message with 405 (0x8004023b)
+test('IsValidStateTransition refuses an unknown state and a table that does not enforce transitions', async () => {
+  const t = setup();
+  const check = (state) =>
+    t.call('IsValidStateTransition', {
+      method: 'GET',
+      params: { Entity: moniker('accounts', ACCOUNT_A), NewState: state, NewStatus: 2 },
+    });
+  const unknown = await failure(check('Nowhere'));
+  assert.equal(unknown.status, 400);
+  assert.equal(unknown.details.innerCode, '0x80048408');
+  assert.equal(unknown.message, `-1 is not a valid state code on account with Id ${ACCOUNT_A}.`);
+  t.store.state.mappings.account.dataverseMetadata = { EnforceStateTransitions: false };
+  const plain = await failure(check('Inactive'));
+  assert.equal(plain.status, 405);
+  assert.equal(plain.details.innerCode, '0x8004023b');
+  assert.equal(plain.message, 'This message can not be used to check the state transition of account to 1.');
+});
+
+// @test-kind observation: recorded native FormatAddress answer for Norway puts the postal code before the city
+test('FormatAddress puts the postal code before the city for Norway', async () => {
+  const t = setup();
+  const res = await t.call('FormatAddress', {
+    method: 'GET',
+    params: { Line1: '1 Example Road', City: 'Testby', StateOrProvince: '', PostalCode: '0001', Country: 'Norway' },
+  });
+  assert.equal(res.body.Address, '1 Example Road\r\n0001 Testby\r\nNorway');
 });
 
 test('FormatAddress lays out the US form and rejects a missing part', async () => {

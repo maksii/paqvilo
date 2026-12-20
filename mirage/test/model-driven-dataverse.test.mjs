@@ -258,6 +258,7 @@ test('a failed organization changeset rolls back source rows, overlays, portal o
       {
         id: 'change',
         atomicityGroup: 'source-change',
+        headers: { 'Content-Type': 'application/json' },
         method: 'PATCH',
         url: BASE + entityPath('adx_contentsnippet', SNIPPET),
         body: { adx_value: 'Must roll back' },
@@ -265,6 +266,7 @@ test('a failed organization changeset rolls back source rows, overlays, portal o
       {
         id: 'fail',
         atomicityGroup: 'source-change',
+        headers: { 'Content-Type': 'application/json' },
         dependsOn: ['change'],
         method: 'POST',
         url: BASE + '/x_items',

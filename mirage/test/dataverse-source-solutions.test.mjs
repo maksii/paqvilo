@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { createSimulator } from '../server.mjs';
 import { readSolutionAssetEntries } from '../lib/dataverse-solution-assets.mjs';
 import { zipOf } from '../lib/zip-writer.mjs';
@@ -92,7 +93,7 @@ async function clientOf(sim, roles) {
     assert.equal(response.status, 200, response.text);
     return response.json;
   };
-  return { get, call };
+  return { get, call, origin };
 }
 
 test('a Solution source is listed with its publisher and root tables, under stable ids', async (t) => {
@@ -226,11 +227,14 @@ async function exportOf({ call }, name = 'InventedOrders', managed = false) {
   assert.equal(exported.status, 200, exported.text);
   return exported.json.ExportSolutionFile;
 }
+// ImportSolution declares ImportJobId Nullable="false" as well; the service refuses a body without it (0x80048d19, "One or
+// more parameters of the operation ... are missing from the request payload").
 const importInto = ({ call }, file) =>
   call('POST', 'ImportSolution', {
     CustomizationFile: file,
     OverwriteUnmanagedCustomizations: false,
     PublishWorkflows: false,
+    ImportJobId: randomUUID(),
   });
 async function emptyOrganization(t) {
   return start(t, await sources(t, {}), { persist: true });
@@ -671,7 +675,10 @@ test('a global choice that a source declares is deleted unless it is managed or 
   assert.equal((await remove('xx_free'))[0], 204);
   assert.deepEqual(await choices(), ['xx_color']);
   assert.equal(await listed(), 0, 'a deleted choice leaves its solutions');
-  assert.equal((await org.call('GET', `RetrieveDependentComponents(ObjectId=${freeId},ComponentType=9)`)).status, 404);
+  // A deleted component has no dependents left: an empty collection, as the platform answers an unknown component.
+  const dependents = await org.call('GET', `RetrieveDependentComponents(ObjectId=${freeId},ComponentType=9)`);
+  assert.equal(dependents.status, 200, dependents.text);
+  assert.deepEqual(JSON.parse(dependents.text).value, []);
   assert.equal((await remove('xx_free'))[0], 404);
   await org.sim.close();
   org = await start(t, fixture, { persist: true });
@@ -1275,7 +1282,8 @@ test('UpdateStateValue changes the status reason that records of the state get, 
     Label: localized('Archived'),
   };
   assert.equal((await org.call('POST', 'InsertStatusValue', reason)).status, 200);
-  const state = { ...table, AttributeLogicalName: 'statecode', Value: 1, DefaultStatusCode: 777 };
+  // UpdateStateValue declares MergeLabels Nullable="false": the service refuses a body without it (0x80048d19).
+  const state = { ...table, AttributeLogicalName: 'statecode', Value: 1, DefaultStatusCode: 777, MergeLabels: false };
   const updated = await org.call('POST', 'UpdateStateValue', state);
   assert.equal(updated.status, 204, updated.text);
   const check = async () => {
@@ -1416,6 +1424,7 @@ test('an imported solution is exported again with everything it came with', asyn
       CustomizationFile: file,
       OverwriteUnmanagedCustomizations: true,
       PublishWorkflows: false,
+      ImportJobId: randomUUID(),
     });
     assert.equal(imported.status, 204, imported.text);
     const parts = partsOf(await exportOf(target));
@@ -1489,7 +1498,8 @@ test('the field security profiles of an unpacked solution decide who reads a sec
   const secret = async () => (await clerk.get('xx_items?$select=xx_name,xx_secret')).value[0].xx_secret;
   const join = async (name) => {
     const joined = await org.call('POST', `fieldsecurityprofiles(${ids[name]})/systemuserprofiles_association/$ref`, {
-      '@odata.id': `systemusers(${UserId})`,
+      // An entity reference link names an absolute URI: the OData reader refuses a relative one without @odata.context.
+      '@odata.id': `${clerk.origin}/api/data/v9.2/systemusers(${UserId})`,
     });
     assert.equal(joined.status, 204, joined.text);
   };

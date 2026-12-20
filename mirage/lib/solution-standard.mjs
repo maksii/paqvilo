@@ -475,7 +475,9 @@ export function customIntersectSetName(logicalName) {
  */
 export function pluralizeEntitySetName(logicalName) {
   const name = String(logicalName ?? '');
-  if (/(?:s|x|z|ch|sh)$/i.test(name)) return name + 'es';
+  // A name that ends in z takes a plain s (live cov10-operations 1797693612364 setup.table.z.read: pqwp_tmp181da1zs).
+  if (/(?:s|x|ch|sh)$/i.test(name)) return name + 'es';
+
   if (/[^aeiou]y$/i.test(name)) return name.slice(0, -1) + 'ies';
   return name + 's';
 }

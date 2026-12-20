@@ -14,7 +14,8 @@ import { DataError } from './data-error.mjs';
 import { parseEntityReference } from './data.mjs';
 import { objectTypeCode } from './dataverse-metadata.mjs';
 import { modelOf } from './dataverse-misc-messages.mjs';
-import { contextUrl } from './dataverse-odata.mjs';
+import { annotationMatcher, contextUrl, parsePrefer } from './dataverse-odata.mjs';
+import { fullMetadata } from './dataverse-json-response.mjs';
 import { ownerColumns, teamsOfUser, uuidV5 } from './dataverse-security.mjs';
 import { createThroughPipeline } from './dataverse-files.mjs';
 import { standardTableDef } from './dataverse-standard.mjs';
@@ -150,12 +151,12 @@ const bodyOf = (name, value, ctx) => ({ '@odata.context': contextUrl(ctx.origin,
 
 // The rows of a table as a Web API GET returns them to the caller (its row privileges, field security and lookup formatting).
 // fetchXml, when given, is the query the GET runs (the fetchXml parameter of the collection).
-async function listed(api, ctx, logical, fetchXml = null) {
+async function listed(api, ctx, logical, fetchXml = null, options = {}) {
   const { entitySet } = api.store.resolveMapping(logical);
   const path = `/api/data/${ctx.version}/${entitySet}`;
   const url = new URL(`${ctx.origin}${path}`);
   if (fetchXml != null) url.searchParams.set('fetchXml', fetchXml);
-  return (await readMessageRecords(api, ctx, url))?.value ?? [];
+  return (await readMessageRecords(api, ctx, url, ctx.user, options))?.value ?? [];
 }
 
 // One record as the caller reads it, through the same GET.
@@ -237,14 +238,14 @@ function senderOf(api, from) {
 const hashOf = (text) => [...text].reduce((h, ch) => (h * 33 + ch.charCodeAt(0)) >>> 0, 5381); // NOSONAR: UTF-16 code unit semantics are required
 
 // Shared by CheckIncomingEmail and CheckPromoteEmail: a message is new unless a stored email carries its MessageId.
-// ReasonCode values are a guess; the docs name the field and give no values.
+// Observed: a message id no email carries answers the flag true with ReasonCode 1. The duplicate's code is a guess.
 async function checkEmail(api, ctx, name, flag) {
   const args = argsOf(ctx);
   const messageId = String(requiredOf(args, 'MessageId'));
   if (name === 'CheckPromoteEmail') intOf(args, 'DirectionCode');
   authorize(api, ctx, 'email', 'create');
   const duplicate = api.store.tableRows('email').some((row) => idText(row.messageid) === idText(messageId));
-  return respond(ctx, name, { ReasonCode: duplicate ? 1 : 0, [flag]: !duplicate });
+  return respond(ctx, name, { [flag]: !duplicate, ReasonCode: duplicate ? 2 : 1 });
 }
 
 // ---- Activities
@@ -253,9 +254,14 @@ async function checkEmail(api, ctx, name, flag) {
 async function appendRelatedParty(api, ctx) {
   const args = argsOf(ctx);
   const activity = refOf(api, requiredOf(args, 'Activity'), 'Activity');
-  const party = refOf(api, requiredOf(args, 'Party'), 'Party');
   if (!isActivity(activity.mapping))
-    throw invalid(`The Activity parameter must be an activity record, not ${activity.mapping.logicalName}.`);
+    throw new DataError(
+      `Cannot execute AppendRelatedParty for unsupported activity type '${activity.mapping.logicalName}'.`,
+      405,
+      'MethodNotAllowed',
+      { innerCode: '0x8004023b' },
+    );
+  const party = refOf(api, requiredOf(args, 'Party'), 'Party');
   authorize(api, ctx, activity.mapping.logicalName, 'append', rowOf(api, ctx, activity));
   authorize(api, ctx, party.mapping.logicalName, 'appendto', rowOf(api, ctx, party));
   await write(api, () =>
@@ -270,9 +276,11 @@ async function appendRelatedParty(api, ctx) {
 }
 
 // RemoveParent: clears the systemuser's parent (parentsystemuserid, the manager column).
-// The docs do not name the column that is cleared; parentsystemuserid is a guess.
+// The docs do not name the column that is cleared; parentsystemuserid is a guess. The Target's id is read as a systemuser
+// id whatever its table (observed: another table's reference answers the systemuser not-found error).
 async function removeParent(api, ctx) {
-  const target = refOf(api, requiredOf(argsOf(ctx), 'Target'), 'Target', new Set(['systemuser']));
+  const { id } = refOf(api, requiredOf(argsOf(ctx), 'Target'), 'Target');
+  const target = { mapping: api.store.resolveMapping('systemuser'), id };
   authorize(api, ctx, 'systemuser', 'write', rowOf(api, ctx, target));
   await write(api, () => updated(api, ctx, 'systemuser', target.id, { parentsystemuserid: null }));
   return { status: 204 };
@@ -484,6 +492,11 @@ const withoutContext = (body) => Object.fromEntries(Object.entries(body ?? {}).f
 // RetrieveMailboxTrackingFolders: the tracking folder mappings of one mailbox. The mapping shape is a guess.
 async function retrieveMailboxTrackingFolders(api, ctx) {
   const mailboxId = String(requiredOf(argsOf(ctx), 'MailboxId'));
+  if (!GUID.test(mailboxId))
+    throw invalid(
+      // The platform redacts the value it could not convert (live operations-functions RetrieveMailboxTrackingFolders.absent).
+      `An exception System.FormatException was thrown while trying to convert input value '[REDACTED]' to attribute 'mailboxtrackingfolder.mailboxid'. Expected type of attribute value: System.Guid. Exception raised: Guid should contain 32 digits with 4 dashes (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx).`,
+    );
   const folders = (await listed(api, ctx, 'mailboxtrackingfolder')).filter(
     (row) => idText(row.mailboxid) === idText(mailboxId),
   );
@@ -759,9 +772,13 @@ async function removeFromQueue(api, ctx) {
   return { status: 204 };
 }
 
-// RetrieveUserQueues (bound to one systemuser): the queues the user owns or is a member of (private: owned by a user),
-// and with IncludePublic the queues owned by a team or business unit (public). Rows come back as the caller reads them.
-// Which owners make a queue public is a guess.
+// The columns a queue of this answer has; the function reads no query option (live open30 call.015 to call.017).
+const QUEUE_COLUMNS = ['queueviewtype', 'statecode', 'queueid', 'name'];
+const PUBLIC_QUEUE = 0;
+const RECORD_COUNT = '@Microsoft.Dynamics.CRM.totalrecordcount';
+const FORMATTED = '@OData.Community.Display.V1.FormattedValue';
+// RetrieveUserQueues (bound to one systemuser): the queues the user is a member of, in the order of the memberships, then
+// the user's own, and with IncludePublic the public ones.
 async function retrieveUserQueues(api, ctx) {
   const includePublic = flagOf(argsOf(ctx), 'IncludePublic');
   const userId = ctx.target.id;
@@ -775,15 +792,37 @@ async function retrieveUserQueues(api, ctx) {
   const ids = new Set(
     queues
       .filter((q) => {
-        const owner = q.ownerid?.logical_name ?? null;
         const owned = idText(refId(q.ownerid)) === idText(userId);
         if (owned || memberOf.has(idText(q.queueid))) return true;
-        return includePublic && owner !== 'systemuser';
+        return includePublic && Number(q.queueviewtype) === PUBLIC_QUEUE;
       })
       .map((q) => idText(q.queueid)),
   );
-  const value = (await listed(api, ctx, 'queue')).filter((row) => ids.has(idText(row.queueid)));
-  return respond(ctx, 'RetrieveUserQueues', { value: value.map(withoutContext) });
+  const order = [...memberOf];
+  const placeOf = (row) => (memberOf.has(idText(row.queueid)) ? order.indexOf(idText(row.queueid)) : order.length);
+  const value = (await listed(api, ctx, 'queue', null, { prefer: parsePrefer('odata.include-annotations="*"') }))
+    .filter((row) => ids.has(idText(row.queueid)))
+    .sort((a, b) => placeOf(a) - placeOf(b));
+  const full = fullMetadata(ctx);
+  const asked = annotationMatcher(ctx.prefer?.annotations);
+  const limit = `${RECORD_COUNT}limitexceeded`;
+  return respond(ctx, 'RetrieveUserQueues', {
+    ...(asked(RECORD_COUNT.slice(1)) ? { [RECORD_COUNT]: -1 } : {}),
+    ...(asked(limit.slice(1)) ? { [limit]: false } : {}),
+    value: value.map((row) => {
+      const out = full ? { '@odata.type': '#Microsoft.Dynamics.CRM.queue', '@odata.id': `queues(${row.queueid})` } : {};
+      out['@odata.etag'] = row['@odata.etag'];
+      if (full) out['@odata.editLink'] = `queues(${row.queueid})/Microsoft.Dynamics.CRM.queue`;
+      for (const name of QUEUE_COLUMNS) {
+        if (row[name] === undefined) continue;
+        const text = asked(FORMATTED.slice(1)) && row[name + FORMATTED];
+        if (text) out[name + FORMATTED] = text;
+        if (full && name === 'queueid') out['queueid@odata.type'] = '#Guid';
+        out[name] = row[name];
+      }
+      return out;
+    }),
+  });
 }
 
 // RouteTo: routes a queue item to a queue (unassigned) or to a systemuser or team (assigned to it).
@@ -1117,6 +1156,8 @@ const OPERATIONS = [
     kind: 'function',
     binding: 'entity',
     entity: 'systemuser',
+    // An absent user has no queues (observed 200 with an empty list).
+    acceptsTargetReference: true,
     handle: retrieveUserQueues,
     csdl: { bound: 'systemuser', params: [['IncludePublic', 'Edm.Boolean']], returns: 'Collection(mscrm.queue)' },
   },
@@ -1136,11 +1177,12 @@ const OPERATIONS = [
 function install(api) {
   api.store.transact(() => seedQueueMembership(api.store));
   for (const op of OPERATIONS) {
-    const { csdl, handle, binding = 'unbound', entity, name, kind } = op;
+    const { csdl, handle, binding = 'unbound', entity, name, kind, acceptsTargetReference } = op;
     api.registry.register({
       name,
       kind,
       binding,
+      ...(acceptsTargetReference ? { acceptsTargetReference } : {}),
       ...(binding === 'unbound' ? {} : { entity }),
       handle: (c) => handle(api, c),
       csdl: csdlOf(kind, name, csdl),

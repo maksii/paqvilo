@@ -670,8 +670,9 @@ test('portal OData $apply count after a navigation filter answers one empty obje
   assert.deepEqual(await applied("filter(children/any(e: e/title ne 'x'))/aggregate($count as total)"), [{}]);
   // A lookup path: both children of Parent match.
   assert.deepEqual(await applied("filter(parentRow/title eq 'Parent')/aggregate($count as total)"), [{}, {}]);
-  // Without a navigation path the count is the local aggregate.
-  assert.deepEqual(await applied("filter(title eq 'Parent')/aggregate($count as total)"), [{ total: 1 }]);
+  // Without a navigation path too (dec17-portal spare-more apply-aggregate-sum, runs a and b: a filter on the table's own
+  // column, then aggregate, answered one empty object per matching row).
+  assert.deepEqual(await applied("filter(title eq 'Parent')/aggregate($count as total)"), [{}]);
 });
 
 // @test-kind security+observation: a collection $expand into a provider-backed table hands the nested $select, $filter, $orderby and $top to the provider and applies none of them to its rows, which still pass the table permissions and the Web API column settings; a lookup $expand into it reads null on every row (hosted session F1 follow-up (2) 2026-11-27, paqvilo-developer hosted-f1 summary-F1, runs/a and runs/b nav-followup-nested: expand-collection-filter, expand-collection-filter-orderby-top, expand-lookup-select)

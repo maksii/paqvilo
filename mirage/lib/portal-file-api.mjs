@@ -34,9 +34,10 @@ import { mimeOfName } from './dataverse-files.mjs';
 import { GUID_PATTERN } from './dataverse-values.mjs';
 import { portalRecordWrites } from './form-service.mjs';
 import { readRawBody } from './http-body.mjs';
+import { platformErrorDocument } from './page-error-presentation.mjs';
 import { siteSetting } from './redirects.mjs';
 import { contentDisposition, siteHeaders } from './response-headers.mjs';
-import { assertAntiForgeryToken, webApiErrorResponse } from './webapi-handler.mjs';
+import { assertAntiForgeryToken, correlationHeaders, webApiErrorResponse } from './webapi-handler.mjs';
 
 const MB = 1024 * 1024;
 // Learn: "Chunk size is greater than 100 mb" (FU00013), "More than 128-mb file without chunking" (FU00017),
@@ -68,6 +69,9 @@ const FU = Object.freeze({
   // Hosted session F2 (fileapi runs a and b): the code is FU0009 (four digits, not Learn's FU00009) with this message.
   // Only the download route was captured; the other routes are assumed to answer the same.
   FU0009: [501, 'Azure webapi is not enabled for use'],
+  // dec17-portal r9-spare-azure-ab-1797673826655 enabled.a and enabled.b: the four-digit code of an unknown record or upload
+  // token while the storage account settings are missing (block, download and delete routes).
+  FU0002: [404, 'Record is not found'],
   FU00010: [400, "Requested file isn't available for {0}"],
   FU00012: [400, "File doesn't exist"],
   FU00013: [400, 'Chunk size is greater than 100mb'],
@@ -154,7 +158,12 @@ export async function handlePortalFileApi(req, res, url, deps) {
   if (!route) return false;
   try {
     await sweep(deps);
-    if (!settingTrue(deps.portal, 'Site/FileManagement/EnableWebAPI')) throw fu('FU0009');
+    if (!settingTrue(deps.portal, 'Site/FileManagement/EnableWebAPI')) {
+      // While the API is off, InitializeUpload answers the platform's generic 500 error document (dec17-portal
+      // azure-file-initialize-disabled, four demo runs); the block, download and delete routes answer FU0009.
+      if (route.kind === 'initialize') return disabledInitialize(req, res, deps);
+      throw fu('FU0009');
+    }
     // The read URL also answers HEAD, as Azure Get Blob Properties does.
     const headRead = route.kind === 'sas' && req.method === 'HEAD';
     if (req.method !== route.method && !headRead)
@@ -164,11 +173,8 @@ export async function handlePortalFileApi(req, res, url, deps) {
         'MethodNotAllowed',
       );
     if (route.method !== 'GET') assertRequestToken(req, deps.csrf, deps.tokenRefusal);
-    if (route.kind === 'initialize') await initializeUpload(route, req, res, deps);
-    else if (route.kind === 'upload') await uploadBlock(req, res, url, deps);
-    else if (route.kind === 'download') await download(route, res, deps);
-    else if (route.kind === 'sas') await blobRead(route.table, req, res, url, deps, { head: headRead });
-    else await remove(route, res, deps);
+    if (!storageConfigured(deps.portal)) return await unconfiguredRoute(route, req, res, url, deps);
+    await answerRoute(route, req, res, url, deps, headRead);
   } catch (error) {
     if (res.headersSent) {
       // A download the client left, or a failure after its headers: end the response without another answer.
@@ -177,6 +183,53 @@ export async function handlePortalFileApi(req, res, url, deps) {
     }
     respondError(error, req, url, res, deps);
   }
+  return true;
+}
+
+async function answerRoute(route, req, res, url, deps, headRead) {
+  if (route.kind === 'initialize') await initializeUpload(route, req, res, deps);
+  else if (route.kind === 'upload') await uploadBlock(req, res, url, deps);
+  else if (route.kind === 'download') await download(route, res, deps);
+  else if (route.kind === 'sas') await blobRead(route.table, req, res, url, deps, { head: headRead });
+  else await remove(route, res, deps);
+}
+
+const storageConfigured = (portal) =>
+  Boolean(
+    text(siteSetting(portal, 'Site/FileManagement/BlobStorageAccountName')) &&
+    text(siteSetting(portal, 'Site/FileManagement/BlobStorageContainerName')),
+  );
+
+// The API on without its storage account settings (dec17-portal r9-spare-azure-ab-1797673826655 enabled.a and enabled.b):
+// InitializeUpload answers the platform's generic 500 error document as while the API is off, whatever its record, name or
+// size; an upload block with an unknown token and a download or delete of an unknown note answer 404 FU0002. A known
+// token or note keeps the documented FU00022 (not recorded).
+async function unconfiguredRoute(route, req, res, url, deps) {
+  if (route.kind === 'initialize') return disabledInitialize(req, res, deps);
+  if (route.kind === 'upload') {
+    const token = guid(url.searchParams.get('token'));
+    if (!token || !uploadsOf(deps.store).has(token)) throw fu('FU0002');
+  } else if (route.kind === 'download' || route.kind === 'delete') {
+    const id = route.table?.toLowerCase() === 'annotation' ? guid(route.key) : null;
+    if (!id || !(await readRow(deps, 'annotation', id))) throw fu('FU0002');
+  }
+  throw fu('FU00022');
+}
+
+// The error document and the refusals below carry the gateway's request id and Server-Timing, the response code alone
+// for a write and with the correlation id for a GET, as the portal Web API's own answers (dec17-portal
+// azure-file-initialize-disabled, demo runs a and b, and r9-spare-azure-ab-1797673826655 enabled.a and .b); the document
+// also the platform default policy with a fresh nonce.
+function disabledInitialize(req, res, deps) {
+  res.writeHead(500, {
+    ...siteHeaders(deps.portal ?? {}, { freshNonce: true }),
+    ...correlationHeaders(500, { method: req.method }),
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-cache, no-store, must-revalidate',
+    pragma: 'no-cache',
+    expires: '-1',
+  });
+  res.end(platformErrorDocument());
   return true;
 }
 
@@ -192,14 +245,16 @@ function respondError(cause, req, url, res, deps) {
     permissionDiagnostic(deps, url, cause);
     cause = fu('FU00003');
   } else if (cause?.name === 'ProviderError') cause = providerFailure(cause, deps);
-  // The disabled API answers { ErrorCode, Message } with the page cache headers (hosted session F2, fileapi runs a and b).
-  if (cause?.code === 'FU0009')
+  // The disabled API answers { ErrorCode, Message } with the page cache headers (hosted session F2, fileapi runs a and b),
+  // as an unknown record does while the storage settings are missing (r9-spare-azure-ab-1797673826655 enabled.a and .b).
+  if (cause?.code === 'FU0009' || cause?.code === 'FU0002')
     return deps.json(
       res,
       cause.status,
       { ErrorCode: cause.code, Message: cause.message },
       {
         ...siteHeaders(deps.portal ?? {}),
+        ...correlationHeaders(cause.status, { method: req.method }),
         'cache-control': 'no-cache, no-store, must-revalidate',
         pragma: 'no-cache',
         expires: '-1',

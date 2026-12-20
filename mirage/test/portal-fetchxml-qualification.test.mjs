@@ -397,12 +397,12 @@ async function expectComparisons(site, columns) {
   }
 }
 
-// @test-kind observation: a read-only native Power Pages Web API FetchXML probe returned the same permitted null row for literal ne and null on integer, two-option, choice and memo columns. The exact same record query with not-null returned zero rows for each type.
+// @test-kind observation: a read-only native Power Pages Web API FetchXML probe returned the same permitted null row for literal ne and null on integer, two-option, choice and memo columns. The exact same record query with not-null returned zero rows for each type. A recorded native Dataverse FetchXML not-in on an integer column keeps its null rows as well.
 test('literal FetchXML inequality includes admitted nulls on integer, Boolean, choice and memo columns', async (t) => {
   const site = await draftSite(t, nativeClassic);
   await expectComparisons(site, Object.keys(comparedValues));
   await expectDraftIds(site, 'columnComparison', [distinctId]);
-  await expectDraftIds(site, 'notIn', [distinctId]);
+  await expectDraftIds(site, 'notIn', [nullTextId, distinctId, emptyId, missingId]);
 });
 
 test('a primary name in a sparse mapping supports a literal FetchXML cache buster', async (t) => {

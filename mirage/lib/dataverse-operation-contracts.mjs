@@ -790,6 +790,7 @@ export const PLATFORM_OPERATIONS = [
     { Name: 'Dequeue', IsBound: 'true' },
     ['Parameter', { Name: 'entity', Type: 'mscrm.workqueue', Nullable: 'false' }],
     ['Parameter', { Name: 'request', Type: 'Edm.String', Unicode: 'false' }],
+    ['Parameter', { Name: 'deadlineUtc', Type: 'Edm.DateTimeOffset' }],
     ['ReturnType', { Type: 'mscrm.crmbaseentity', Nullable: 'false' }],
   ],
   [
@@ -840,6 +841,7 @@ export const PLATFORM_OPERATIONS = [
     ['Parameter', { Name: 'entity', Type: 'mscrm.workqueue', Nullable: 'false' }],
     ['Parameter', { Name: 'workQueueItem', Type: 'mscrm.crmbaseentity', Nullable: 'false' }],
     ['Parameter', { Name: 'returnCreated', Type: 'Edm.Boolean' }],
+    ['Parameter', { Name: 'deadlineUtc', Type: 'Edm.DateTimeOffset' }],
     ['ReturnType', { Type: 'mscrm.EnqueueWorkQueueItemResponse', Nullable: 'false' }],
   ],
   [
@@ -1439,6 +1441,7 @@ export const PLATFORM_OPERATIONS = [
     ['Parameter', { Name: 'item', Type: 'Edm.String', Nullable: 'false', Unicode: 'false' }],
     ['Parameter', { Name: 'tablename', Type: 'Edm.String', Nullable: 'false', Unicode: 'false' }],
     ['Parameter', { Name: 'description', Type: 'Edm.String', Unicode: 'false' }],
+    ['Parameter', { Name: 'publisherprefix', Type: 'Edm.String', Unicode: 'false' }],
     ['ReturnType', { Type: 'mscrm.McpCreateTableResponse', Nullable: 'false' }],
   ],
   [

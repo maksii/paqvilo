@@ -1046,7 +1046,20 @@ function parseXmlDocumentCollections(root, info, facts) {
       ? [root]
       : (child(root, 'optionsets')?.children ?? []).filter((n) => n.name === 'optionset');
   for (const node of globalSets) if (node.attrs.Name) facts.optionSets.push(optionSetFacts(node));
+  const imageConfigs = attributeImageConfigs(root);
+  if (imageConfigs.length) facts.imageConfigs = imageConfigs;
   return facts;
+}
+
+// customizations.xml <AttributeImageConfigs>: an image column's CanStoreFullImage, exported apart from its attribute.
+function attributeImageConfigs(root) {
+  return descendants(root, 'AttributeImageConfig')
+    .map((node) => ({
+      entity: norm(childText(node, 'parententitylogicalname')),
+      attribute: norm(childText(node, 'attributelogicalname')),
+      canStoreFullImage: childText(node, 'canstorefullimage')?.trim() === '1',
+    }))
+    .filter((config) => valid(config.entity) && valid(config.attribute));
 }
 
 // ---- ZIP (in memory; no archive path is written to disk)
@@ -1864,6 +1877,7 @@ function compileSolutionSchema(scan, { lcid }) {
   const envDefinitions = {};
   const envValues = {};
   const connectionReferences = {};
+  const imageConfigs = {};
   const fingerprint = createHash('sha256');
   const ensureTable = (name, origin) =>
     (tables[name] ??= {
@@ -1900,8 +1914,14 @@ function compileSolutionSchema(scan, { lcid }) {
         envDefinitions,
         envValues,
         connectionReferences,
+        imageConfigs,
       });
     }
+  }
+  for (const [key, canStoreFullImage] of Object.entries(imageConfigs)) {
+    const [entity, attribute] = key.split('.');
+    const column = tables[entity]?.attributes?.[attribute];
+    if (column?.type === 'image') column.canStoreFullImage = canStoreFullImage;
   }
   addEnvironmentTables(envDefinitions, ensureTable);
   const standardCount = addStandardRelationships(scan, tables, relationships);
@@ -2287,6 +2307,8 @@ function mergeSolutionDocument(layer, doc, resolveFormula, state) {
     state.envValues[norm(value.schemaName)] = { ...value, source: doc.file, layer: layer.index };
   // Solution connection references (Customizations.xml <connectionreferences>, YAML connectionreferences/): the later
   // layer replaces the fields it exports. Deployment profiles bind their connection ids (solution-data.mjs).
+  for (const config of facts.imageConfigs ?? [])
+    state.imageConfigs[`${config.entity}.${config.attribute}`] = config.canStoreFullImage;
   for (const reference of facts.connectionReferences ?? []) {
     const key = norm(reference.logicalName);
     state.connectionReferences[key] = {
@@ -2503,6 +2525,7 @@ export function fieldDefinition(
       dateTimeBehavior: attribute.dateTimeBehavior,
       autoNumberFormat: attribute.autoNumberFormat,
       isSecured: attribute.isSecured || undefined,
+      canStoreFullImage: attribute.canStoreFullImage,
       defaultValue,
       optionSetType,
       targets: lookupTargets,

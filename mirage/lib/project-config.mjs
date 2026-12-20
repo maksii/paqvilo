@@ -101,18 +101,26 @@ const OBSERVED_CHOICES = {
   webApiDateParsing: ['iso', 'month-first'],
   // Stable reader exception/message wrappers differ by site; generated CLR stacks are not reproduced.
   webApiErrorDetails: ['diagnostic', 'odata-wrapper'],
-  webApiWriteResponse: ['local', 'portal-classic'],
+  webApiCollectionUnlink: ['navigation', 'lookup'],
+  // The code component host's EntityDefinitions read: refused (every recording since 2026-12-17) or answered (2026-11-26).
+  webApiEntityDefinitions: ['refused', 'answered'],
+  webApiWriteHeaders: ['local', 'ignored'],
+  webApiWriteResponse: ['local', 'portal-classic', 'portal-empty-204'],
   webApiReadResponse: ['local', 'jsonnet-indented'],
+  // The server logic response envelope: Mirage's documented one, or the hosted site's (server.mjs hostedServerLogicCall).
+  serverLogicResponse: ['local', 'hosted'],
   webApiFileDownload: ['portal-range'],
   // GET routes below an entity: "refused" (hosted session F1: /<column> and navigations to another table answer 403 All
   // Columns, a collection navigation to the same table names itself; lib/webapi-handler.mjs assertMemberRead) or
   // "served" (the former local model).
   webApiMemberReads: ['refused', 'served'],
+  webApiCountSegment: ['count', 'select-error'],
   webApiRequestBody: ['strict', 'portal-classic'],
   anonymousDataAccess: ['allowed', 'blocked'],
   // Replay a recorded inactive-parent defect only for a site observed to have it.
   // Normal exported permission graphs keep incomplete parent chains closed.
   tablePermissionOrphans: ['closed', 'unrestricted'],
+  tablePermissionParentWithoutRelationship: ['unfiltered-collections'],
   tablePermissionQueryPipeline: ['row-filtered', 'native-classic'],
   portalFetchLookupDisplayProjection: ['omit-scalars'],
   portalFetchTextInequality: ['include-explicit-null'],
@@ -183,6 +191,23 @@ const OBSERVED_CHOICES = {
   // the grant needs a readable parent) or "global-chain" (the grant admits it when its active chain ends in a Global
   // root; lib/data.mjs permissionParentChainActive).
   parentScopeUnboundCreate: ['parent-required', 'global-chain'],
+  // A portal Create whose row leaves a Contact-scope grant's contact lookup empty: "contact-required" (default: the row
+  // must name the visitor's contact) or "admit" (the grant admits it; lib/data.mjs contactlessCreate).
+  contactScopeUnboundCreate: ['contact-required', 'admit'],
+  // A portal Web API OData collection read of a table with a read grant whose Parent-scope chain passes a many-to-many
+  // relationship: "unexpected-error" answers 400 0x80040216 (lib/webapi-handler.mjs assertChainQueryable); by default
+  // the chain is evaluated.
+  webApiManyToManyParentChain: ['unexpected-error'],
+  webApiNavigationListing: ['by-name'],
+  webApiPagingCursor: ['keyset'],
+  // A Global read without $top or $filter paged by Prefer odata.maxpagesize (dec17-portal spare runs); by default the
+  // preference is ignored there, as the code component host's Global read of pcf-parity summary-F answered every row.
+  webApiGlobalPaging: ['maxpagesize'],
+  webApiApply: ['rows-only'],
+  // A write's Web API field listing matches names exactly before the bind navigation check (dataverse-parity.md).
+  webApiFieldListCase: ['exact'],
+  // A FetchXML <all-attributes/> on a table with a column list is refused as All Columns (dataverse-parity.md).
+  webApiFetchAllAttributes: ['refused'],
   // An empty rich text column's hidden value input: "absent" (default: no value attribute, kept empty after load, as
   // hosted RichTextEditorControls rendered it; lib/platform.mjs richTextHiddenValue, lib/richtext-client.mjs) or
   // "json-string" (value="&quot;&quot;", the editor's HTML as a JSON string).
@@ -205,6 +230,8 @@ const OBSERVED_CHOICES = {
   subgridLabelMarkup: ['encoded', 'sanitized'],
   webApiErrorStacks: ['diagnostic', 'response-template'],
   dataverseErrorStacks: ['diagnostic', 'response-template'],
+  dataverseBulkTargetType: ['inferred', 'required'],
+  dataverseChoiceCursor: ['value', 'label'],
   // Which Bootstrap stylesheet the layout links: the platform's /css/bootstrap.min.css or the
   // site's bootstrap.min.css web file (read by lib/liquid.mjs; default from the export).
   bootstrapStylesheet: ['platform', 'web-file'],
@@ -605,7 +632,7 @@ function applyObservedUserSettings(value, label, observed) {
   }
 }
 
-const OBSERVED_HEADER_KINDS = ['page', 'webFile', 'webApi'];
+const OBSERVED_HEADER_KINDS = ['page', 'webFile', 'webApi', 'webApiValue'];
 const OBSERVED_HEADER_KIND_TEXT = `${OBSERVED_HEADER_KINDS.slice(0, -1).join(', ')} or ${OBSERVED_HEADER_KINDS.at(-1)}`;
 
 function applyObservedHeaders(value, label, observed) {

@@ -2,6 +2,7 @@
 // (store.setComputedColumns), so $filter, $orderby, $apply, FetchXML conditions/attributes and the property route read the
 // computed value, never the stale stored one (filtering on calculated columns is supported; ordering on a column over a
 // parent or another calculated column is ignored without error).
+// @test-kind unproven: computed columns read through one local seam; tests with a recorded answer state it
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EXTENSION as FORMULA } from '../lib/dataverse-formula.mjs';
@@ -161,10 +162,11 @@ test('FetchXML condition and attribute on a calculated column use the computed v
   assert.deepEqual(names(ordered), ['b', 'c', 'a']);
 });
 
+// @test-kind observation: December 2026 property runs: $value of a decimal column is written with its ten stored digits
 test('property route returns the computed value', async (t) => {
   const f = await readFixture(t, { mappings, tables });
   assert.equal((await f.json(await f.request('GET', `/x_items(${A})/x_total`), 200)).value, 1);
-  assert.equal(await (await f.request('GET', `/x_items(${A})/x_total/$value`)).text(), '1');
+  assert.equal(await (await f.request('GET', `/x_items(${A})/x_total/$value`)).text(), '1.0000000000');
 });
 
 test('formula columns filter, sort and read through the same seam', async (t) => {

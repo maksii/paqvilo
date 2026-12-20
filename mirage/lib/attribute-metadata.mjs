@@ -152,8 +152,9 @@ function option(o, extra, { externalValue }, lcid, system = false) {
     Color: o.color ?? null,
     IsManaged: system,
     ExternalValue: externalValue === null ? null : (o.externalValue ?? ''),
-    ParentValues: null,
+    ParentValues: o.parentValues ?? null,
     Tag: null,
+    ...(o.isHidden === undefined ? {} : { IsHidden: o.isHidden }),
     MetadataId: null,
     HasChanged: null,
     ExtensionData: {},
@@ -271,7 +272,7 @@ function dateAttributeMetadata(metadata, field, facts, formula, ime, format) {
       CanChangeDateTimeBehavior: managed(
         facts.canChangeDateTimeBehavior ?? true,
         facts.canChangeDateTimeBehavior ?? true,
-        'canmodifydatetimebehavior',
+        'canmodifybehavior',
       ),
     },
     formula,
@@ -294,12 +295,15 @@ function booleanAttributeMetadata(metadata, facts, formula, custom, lcid, system
   );
 }
 
+// A DefaultFormValue a PUT set reads back as stored, its null as -1 (dataverse-metadata-tables.mjs updateColumnFacts).
 function picklistAttributeMetadata(metadata, facts, formula, custom, lcid, system) {
   const value = Number(facts.appDefaultValue);
+  const exported = Number.isInteger(value) && value !== -1 && facts.appDefaultValue !== undefined ? value : null;
   return Object.assign(metadata, formula, {
     ParentPicklistLogicalName: null,
     ChildPicklistLogicalNames: null,
-    DefaultFormValue: Number.isInteger(value) && value !== -1 && facts.appDefaultValue !== undefined ? value : null,
+    DefaultFormValue: facts.defaultFormValue ?? exported,
+
     OptionSet: facts.optionSet
       ? optionSetMetadata(facts.optionSet, 'picklist', custom || facts.customTable, lcid, system)
       : null,
@@ -377,7 +381,7 @@ export function attributeMetadata(entity, attribute, field, { primaryName, lcid 
     IsCustomizable: managed(facts.isCustomizable ?? true, !system, 'iscustomizable'),
     IsRenameable: managed(facts.isRenameable ?? true, !system, 'isrenameable'),
     IsValidForAdvancedFind: managed(
-      flag(mask, 'ValidForAdvancedFind'),
+      facts.isValidForAdvancedFind ?? flag(mask, 'ValidForAdvancedFind'),
       facts.canModifySearchSettings ?? true,
       'canmodifysearchsettings',
     ),

@@ -662,6 +662,7 @@ function parsePrimary(s, ctx) {
       {
         const inner = parseBinding(s, 0, ctx);
         expectPunct(s, ')');
+        if (inner.type === 'Binary') inner.bracketed = true;
         return inner;
       }
     case 'keyword':
@@ -809,7 +810,8 @@ function parseCall(s, ctx, name) {
   expectPunct(s, '(');
   const upper = name.toUpperCase();
   if (isOperator(peek(s), '*')) {
-    if (upper !== 'COUNT' && upper !== 'COUNT_BIG') throw syntaxError(peek(s));
+    // The Web API's sql option reads the star of any function and refuses it when it names the columns.
+    if (upper !== 'COUNT' && upper !== 'COUNT_BIG' && !s.unnamedColumns) throw syntaxError(peek(s));
     advance(s);
     expectPunct(s, ')');
     return finishCall(s, ctx, { type: 'FunctionCall', name, distinct: false, star: true, args: [] });

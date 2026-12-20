@@ -1,6 +1,5 @@
-// Alternate-key upsert precedence (dataverse-records.mjs upsertNow): when the record exists the server removes the body
-// values for the key columns the URL addresses (the key cannot change through the key that addresses it); when it does not,
-// the body's key values are used even when they differ from the URL and only missing ones are copied from the URL.
+// Alternate-key upsert precedence (dataverse-records.mjs upsertNow): the body's value of a key column is written even when it
+// differs from the URL. A new row copies the key values the body lacks from the URL, an existing one keeps its own.
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -68,12 +67,20 @@ async function start(t, { codeType = 'nvarchar', initial } = {}) {
   return { rows: () => store.state.tables.x_item.map((row) => `${row.x_name}:${row.x_code}`), patch };
 }
 
-test('an upsert that updates ignores body values for the key columns the URL addresses', async (t) => {
+// @test-kind observation: live December 2026 PATCH requests by key whose body names another value, another case or none.
+test('an upsert that updates writes the key value its body carries and keeps the stored spelling without one', async (t) => {
   const { rows, patch } = await start(t);
-  assert.equal(await patch("/x_items(x_code='A1')", { x_code: 'Z9', x_name: 'Alpha 2' }), 204);
+  assert.equal(await patch("/x_items(x_code='a1 ')", { x_name: 'Alpha 2' }), 204);
   assert.deepEqual(rows(), ['Alpha 2:A1']);
+  assert.equal(await patch("/x_items(x_code='A1')", { x_code: 'a1' }), 204);
+  assert.deepEqual(rows(), ['Alpha 2:a1']);
+  assert.equal(await patch("/x_items(x_code='a1')", { x_code: 'Z9' }), 204);
+  assert.deepEqual(rows(), ['Alpha 2:Z9']);
+  assert.equal(await patch("/x_items(x_code='Z9')", { x_code: null }), 204);
+  assert.deepEqual(rows(), ['Alpha 2:null']);
 });
 
+// @test-kind observation: live December 2026 PATCH requests by a missing key whose body names another value or none.
 test("an upsert that creates keeps the body's key values and copies only missing ones from the URL", async (t) => {
   const { rows, patch } = await start(t);
   assert.equal(await patch("/x_items(x_code='N1')", { x_code: 'B2', x_name: 'Beta' }), 204);
@@ -81,6 +88,7 @@ test("an upsert that creates keeps the body's key values and copies only missing
   assert.deepEqual(rows(), ['Alpha:A1', 'Beta:B2', 'Gamma:N3']);
 });
 
+// @test-kind unproven: the refusal follows the recorded text-key collision; typed keys have no recording.
 test('native upsert-create refuses typed datetime and decimal key collisions despite differing source spellings', async (t) => {
   for (const [codeType, existing, urlKey, bodyValue] of [
     ['datetime', '2026-01-01', "x_code='2026-01-02T00:00:00Z'", '2026-01-01T02:00:00+02:00'],

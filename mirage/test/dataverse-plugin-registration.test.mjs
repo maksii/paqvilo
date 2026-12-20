@@ -311,7 +311,7 @@ describe('plug-in registration over HTTP', () => {
     assert.equal(assembly.publickeytoken, '0123456789abcdef');
     assert.equal(assembly.major, 1);
     const images = (
-      await (await call(`sdkmessageprocessingstepimages?$filter=sdkmessageprocessingstepid eq ${STEP}`)).json()
+      await (await call(`sdkmessageprocessingstepimages?$filter=_sdkmessageprocessingstepid_value eq ${STEP}`)).json()
     ).value;
     assert.equal(images.length, 1);
     assert.equal(images[0].messagepropertyname, 'Target');

@@ -1,3 +1,4 @@
+// @test-kind unproven: local model of the Dataverse identity query functions and the portal parity of the shared condition operators
 // Dataverse identity query functions (Microsoft.Dynamics.CRM.*) and the portal parity
 // of the shared condition operators.
 import test from 'node:test';
@@ -114,10 +115,18 @@ test("user hierarchy functions add the caller's reporting users and teams", () =
   assert.equal(withTeams(row({ ownerid: ID(9) })), false);
 });
 
-test('EqualUserAuthContext matches nothing on the Dataverse path and is unsupported on the portal path', () => {
+// @test-kind observation: the recorded native $filter with EqualUserAuthContext answers 400 0x80041120 with this text
+test('EqualUserAuthContext is refused outside record filters on the Dataverse path and is unsupported on the portal path', () => {
   const expression = "Microsoft.Dynamics.CRM.EqualUserAuthContext(PropertyName='name')";
-  assert.equal(predicateFor(expression)(row({ name: 'anything' })), false);
-  assert.equal(predicateFor(expression)(row({ name: null })), false);
+  assert.throws(
+    () => predicateFor(expression)(row({ name: 'anything' })),
+    (error) =>
+      error.code === 'InvalidQuery' &&
+      error.status === 400 &&
+      error.details?.innerCode === '0x80041120' &&
+      error.message ===
+        'The condition operator EqualUserAuthContext is being used in the wrong context. It can only be used in RecordFilters.',
+  );
   assert.throws(
     () => predicateFor(expression, { identity: {} })(row({ name: 'anything' })),
     (error) =>
@@ -150,14 +159,16 @@ test('NotUnder keeps every record outside the under set, including the reference
   assert.equal(predicate(row({ accountid: ID(77) })), true);
 });
 
-test('a table without a hierarchical relationship answers with the documented inner error', () => {
+// @test-kind observation: the recorded native Above on a table without a hierarchical relationship answers 400 0x80047020 with this text
+test('a table without a hierarchical relationship answers with the recorded inner error', () => {
   assert.throws(
     () => predicateFor(`Microsoft.Dynamics.CRM.Above(PropertyName='accountid',PropertyValue='${ID(99)}')`)(row({})),
     (error) =>
       error.code === 'InvalidQuery' &&
       error.status === 400 &&
-      error.details?.innerCode === '0x80040203' &&
-      error.message === 'The entity does not have a hierarchical relationship.',
+      error.details?.innerCode === '0x80047020' &&
+      error.message ===
+        "This query uses a hierarchical operator, but the invented_item entity doesn't have a hierarchical relationship.",
   );
 });
 

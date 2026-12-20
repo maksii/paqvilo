@@ -326,8 +326,10 @@ describe('dataverse workflows: rows, activation and ExecuteWorkflow over HTTP', 
   it('refuses a draft classic workflow, a classic workflow that is not on-demand and a call without EntityId', async () => {
     assert.equal((await errorOf(await call(executeOf(WF(3)), { method: 'POST', body: widgetRef }))).code, '0x80045047');
     assert.equal((await errorOf(await call(executeOf(WF(4)), { method: 'POST', body: widgetRef }))).code, '0x80045046');
+    // The OData reader refuses the body first (recorded natively: operations-actions ExecuteWorkflow.workflow.empty).
     const missing = await errorOf(await call(executeOf(WF(1)), { method: 'POST', body: {} }));
-    assert.match(missing.message, /EntityId is required/);
+    assert.equal(missing.code, '0x80048d19');
+    assert.match(missing.message, /The missing parameters are: EntityId\.$/);
   });
 
   it('refuses a cloud flow that is not on-demand, and one whose trigger is not a Dataverse trigger, naming the flow', async () => {
@@ -339,10 +341,14 @@ describe('dataverse workflows: rows, activation and ExecuteWorkflow over HTTP', 
     assert.ok(request.message.includes('Invented 08'));
   });
 
-  it('answers a call with no namespace prefix with the unresolved-parameters message', async () => {
+  // @test-kind observation: a recorded native bound action called without its namespace answers 404 0x80060888 naming the segment
+  it('answers a call with no namespace prefix with the segment-not-found message', async () => {
     const response = await call(webApi(`workflows(${WF(1)})/ExecuteWorkflow`), { method: 'POST', body: widgetRef });
-    assert.equal(response.status, 400);
-    assert.match((await response.json()).error.message, /unresolved parameters/);
+    assert.equal(response.status, 404);
+    assert.deepEqual((await response.json()).error, {
+      code: '0x80060888',
+      message: "Resource not found for the segment 'ExecuteWorkflow'",
+    });
   });
 
   it('starts a background run of an activated on-demand classic workflow: an asyncoperation of type 10 that a handler completes', async () => {

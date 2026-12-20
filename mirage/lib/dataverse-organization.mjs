@@ -2,20 +2,21 @@
 import { randomUUID } from 'node:crypto';
 import { createPrincipals, ensureSecurityModel, stampSeededOwnership, uuidV5 } from './dataverse-security.mjs';
 import { createMetadataService, objectTypeCode as typeCodeOf } from './dataverse-metadata.mjs';
-import { bindGlobalMetadataEpoch } from './metadata-version.mjs';
+import { bindGlobalMetadataEpoch, globalMetadataVersion } from './metadata-version.mjs';
 import { createChangeLog } from './dataverse-changes.mjs';
 import { hashSecret, verifySecret } from './dataverse-auth.mjs';
 import { seedManagedIdentityRows } from './dataverse-managed-identity.mjs';
 import { pagedRecordsOf } from './record-tables.mjs';
 import { createOperationRegistry } from './dataverse-operations.mjs';
 import { createServiceProtection } from './dataverse-limits.mjs';
-import { standardGlobalOptionSets, fieldsWithStandard } from './dataverse-standard.mjs';
+import { mergedGlobalOptionSets, fieldsWithStandard } from './dataverse-standard.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
 import { DataError } from './data-error.mjs';
 import { EXTENSIONS } from './dataverse-extensions.mjs';
 import { ownsChange, runOwned, runAtomic } from './dataverse-transaction-context.mjs';
 import { clockFunction, storeScheduler, systemClock, systemIds } from './runtime-clock.mjs';
 import { collectPackExport } from './pack-exports.mjs';
+import { currentMetadataDocument } from './dataverse-metadata-document.mjs';
 import { createCounters } from './runtime-counters.mjs';
 import {
   QUEUE_MESSAGE_MAPPING,
@@ -53,6 +54,14 @@ function composeInternalTables(store) {
   }
 }
 const DATAVERSE_NAMESPACE = uuidV5('6ba7b811-9dad-11d1-80b4-00c04fd430c8', 'paqvilo-dataverse');
+// The origin of the organization's SOAP endpoints: a Dataverse host <name>.<region>.dynamics.com serves them on
+// <name>.api.<region>.dynamics.com (live operations-functions RetrieveCurrentOrganization.success); any other origin
+// serves them itself.
+export function organizationServiceOrigin(origin) {
+  const match = /^(https:\/\/[^./]+)\.((?!api\.)[^/]+\.dynamics\.com)$/i.exec(String(origin));
+  return match ? `${match[1]}.api.${match[2]}` : origin;
+}
+
 export const dataverseOrganizationId = (settings) =>
   (settings.organizationId ?? uuidV5(DATAVERSE_NAMESPACE, `${settings.uniqueName}:organization`)).toLowerCase();
 function seedRegistrations(store, settings, ids, clock) {
@@ -233,7 +242,7 @@ async function composeOrganizationRuntime({
   metadataFields = (logical) => fieldsWithStandard(store, logical, solutionFields(logical));
   const tenantId = (settings.tenantId ?? uuidV5(DATAVERSE_NAMESPACE, `${settings.uniqueName}:tenant`)).toLowerCase();
   const organizationId = dataverseOrganizationId(settings);
-  const environmentId = `Default-${tenantId}`;
+  const environmentId = settings.environmentId ?? `Default-${tenantId}`;
 
   const securitySettings = organizationSecuritySettings(settings, organizationId, tenantId);
   const registerApplications = () =>
@@ -244,7 +253,9 @@ async function composeOrganizationRuntime({
   // Seeded rows get the creator and owner columns a create records (stampSeededOwnership), once SYSTEM exists.
   const stampSeededRows = () => stampSeededOwnership(store, securitySettings, { schema });
   const seedSecurity = async () => {
-    const seeded = await ensureSecurityModel(store, securitySettings, { schema });
+    const seeded = await withSeededOrganization(store, organizationId, () =>
+      ensureSecurityModel(store, securitySettings, { schema }),
+    );
     await stampSeededRows();
     return seeded;
   };
@@ -256,7 +267,10 @@ async function composeOrganizationRuntime({
   // run, a plug-in writing through the SDK) joins it instead of waiting on itself.
   const recordChange = (fn) => (ownsChange() ? fn() : change(() => runOwned(fn)));
 
-  const principals = createPrincipals(store, { organizationId, tenantId, objectTypeCode: typeCodeOf, schema });
+  // The exported type code of a table, else the stable local one.
+  const tableTypeCode = (logical) =>
+    store.state.mappings[logical]?.dataverseMetadata?.ObjectTypeCode ?? typeCodeOf(logical);
+  const principals = createPrincipals(store, { organizationId, tenantId, objectTypeCode: tableTypeCode, schema });
   // Extension operations (dataverse-operations.mjs) answer before the built-in functions and actions.
   const operations = createOperationRegistry({ store });
   const metadata = createMetadataService({
@@ -277,7 +291,8 @@ async function composeOrganizationRuntime({
       return Object.hasOwn(store.state.mappings, logical) ? store.state.mappings[logical] : null;
     },
     virtualTables: () => store.virtualTables?.() ?? {},
-    globalOptionSets: () => ({ ...standardGlobalOptionSets(), ...store.state.dataverse?.globalOptionSets }),
+    globalOptionSets: () => mergedGlobalOptionSets(store.state),
+    managedProperties: () => store.state.dataverse?.managedProperties,
     deletedChoices: () => store.state.dataverse?.deletedChoices ?? [],
     changeLog: () => store.state.dataverse?.metadataLog ?? [],
     extraCsdl: () => operations.csdlFragments(),
@@ -297,7 +312,7 @@ async function composeOrganizationRuntime({
       principals,
       metadata,
       metadataFields,
-      objectTypeCode: typeCodeOf,
+      objectTypeCode: tableTypeCode,
       clock,
       changes,
       hooks: recordHooks,
@@ -356,6 +371,14 @@ async function composeOrganizationRuntime({
       csdl,
       handle: (c) => {
         const response = respond(c.params);
+        // A table looked up by its MetadataId alone names the id and the metadata version.
+        if (!response && name === 'RetrieveEntity' && c.params?.LogicalName == null)
+          throw new DataError(
+            `Could not find an entity with name  and id ${c.params?.MetadataId} (${globalMetadataVersion(store)}).`,
+            404,
+            'NotFound',
+            { innerCode: '0x80040217' },
+          );
         if (!response) throw new DataError(`${name} does not find the requested metadata.`, 404, 'NotFound');
         return {
           status: 200,
@@ -370,7 +393,7 @@ async function composeOrganizationRuntime({
   // Edm.Int32 here, not the mscrm enum.
   metadataFunction(
     'RetrieveEntity',
-    (p) => metadata.retrieveEntityResponse(p.LogicalName ?? p.MetadataId ?? null, p.EntityFilters ?? null),
+    (p) => metadata.httpEntityResponse(p.LogicalName ?? p.MetadataId ?? null, p.EntityFilters ?? null),
     `<ComplexType Name="RetrieveEntityResponse">
   <Property Name="EntityMetadata" Type="mscrm.ComplexEntityMetadata" />
 </ComplexType>
@@ -382,13 +405,30 @@ async function composeOrganizationRuntime({
   <ReturnType Type="mscrm.RetrieveEntityResponse" Nullable="false" />
 </Function>`,
   );
+  // The organization's own table definitions (dataverseMetadataDocument.entityDefinitions) answer RetrieveAllEntities while
+  // the organization is at the document's metadata version and the filter asks for no collection: each in the member order
+  // of the function's answer, its collections empty (live operations-functions RetrieveAllEntities.success).
+  const suppliedEntities = (filters) => {
+    const current = currentMetadataDocument(api.metadataDocument, metadata.etag());
+    const [own] = metadata.entities();
+    if (!current?.entityDefinitions || !own) return null;
+    const template = metadata.httpEntityResponse(own.LogicalName, filters)?.EntityMetadata;
+    if (!template || Object.values(template).some((value) => Array.isArray(value) && value.length)) return null;
+    return current.entityDefinitions.map((definition) =>
+      Object.fromEntries(
+        Object.entries(template).map(([name, value]) => [name, Array.isArray(value) ? [] : (definition[name] ?? null)]),
+      ),
+    );
+  };
   metadataFunction(
     'RetrieveAllEntities',
     (p) => ({
-      EntityMetadata: metadata
-        .entities()
-        .map((e) => metadata.retrieveEntityResponse(e.LogicalName, p.EntityFilters ?? null).EntityMetadata),
-      Timestamp: metadata.versionStamp(),
+      Timestamp: String(globalMetadataVersion(store)),
+      EntityMetadata:
+        suppliedEntities(p.EntityFilters ?? null) ??
+        metadata
+          .entities()
+          .map((e) => metadata.httpEntityResponse(e.LogicalName, p.EntityFilters ?? null).EntityMetadata),
     }),
     `<ComplexType Name="RetrieveAllEntitiesResponse"><Property Name="EntityMetadata" Type="Collection(mscrm.ComplexEntityMetadata)" /><Property Name="Timestamp" Type="Edm.String" /></ComplexType>
 <Function Name="RetrieveAllEntities"><Parameter Name="EntityFilters" Type="Edm.Int32" /><Parameter Name="RetrieveAsIfPublished" Type="Edm.Boolean" /><ReturnType Type="mscrm.RetrieveAllEntitiesResponse" Nullable="false" /></Function>`,
@@ -520,6 +560,22 @@ async function composeOrganizationRuntime({
     },
     close,
   };
+}
+
+// A seeded organization row (an initial state or a data pack) keeps its columns; the security model adds the columns it lacks.
+async function withSeededOrganization(store, organizationId, seed) {
+  const rows = store.tableRows('organization');
+  const index = rows.findIndex((row) => String(row.organizationid).toLowerCase() === organizationId);
+  const seeded = index < 0 ? undefined : rows.splice(index, 1)[0];
+  try {
+    return await seed();
+  } finally {
+    if (seeded) {
+      const at = rows.findIndex((row) => String(row.organizationid).toLowerCase() === organizationId);
+      if (at < 0) rows.splice(index, 0, seeded);
+      else rows.splice(at, 1, Object.assign(rows[at], seeded));
+    }
+  }
 }
 
 function configureOrganizationRuntime(store, clockOption, idsOption, schedulerOption) {

@@ -508,6 +508,7 @@ async function sourceWritesSurviveRestart(t) {
 }
 
 // Hang guard only: one scenario of an archive import, a restart and an export into a second instance.
+// @test-kind contract: Mirage's storage of source components; each import sends every parameter the recorded native ImportSolution requires
 test(
   'API archive import runs its model app, shares UI/API CRUD, restarts and exports into a fresh instance',
   { timeout: SCENARIO_HANG_GUARD_MS },
@@ -536,7 +537,12 @@ test(
     const sourceAppFile = path.join(fixture.solutionDir, 'AppModules/x_example/AppModule.xml'),
       sourceBefore = await fs.readFile(sourceAppFile, 'utf8');
     await connected.read(
-      await connected.api('POST', '/ImportSolution', { CustomizationFile: zipOf(files).toString('base64') }),
+      await connected.api('POST', '/ImportSolution', {
+        CustomizationFile: zipOf(files).toString('base64'),
+        ImportJobId: '88888888-8888-4888-8888-8888888888f1',
+        OverwriteUnmanagedCustomizations: false,
+        PublishWorkflows: false,
+      }),
       204,
     );
     const catalogue = await connected.catalogue(),
@@ -586,7 +592,12 @@ test(
     const target = await modelDrivenFixture(t, { dataverse: { enabled: true } }),
       fresh = await client(target.sim);
     await fresh.read(
-      await fresh.api('POST', '/ImportSolution', { CustomizationFile: exported.ExportSolutionFile }),
+      await fresh.api('POST', '/ImportSolution', {
+        CustomizationFile: exported.ExportSolutionFile,
+        ImportJobId: '88888888-8888-4888-8888-8888888888f2',
+        OverwriteUnmanagedCustomizations: false,
+        PublishWorkflows: false,
+      }),
       204,
     );
     const imported = await fresh.catalogue();

@@ -16,6 +16,22 @@ import { compileFormattedTimeZone } from './formatted-time-zone.mjs';
 
 export const own = (obj, key) => obj != null && Object.hasOwn(obj, key);
 
+/**
+ * The logical name of the table an entity set name routes to. Tables may share a set name (the metadata Web API accepts a
+ * create that reuses one); the table registered last takes it, for every kind of request (live cov7-operations
+ * 1797658618437 r7-table-entity-set-name.reuse.*: read by id, list, change tracking, create and delete all address the newer
+ * table). undefined when no mapping has it.
+ */
+export function entitySetOwner(mappings, set) {
+  return Object.keys(mappings ?? {}).findLast((name) => mappings[name]?.entitySet === set);
+}
+
+/** The mapping of the table an entity set name routes to (entitySetOwner), or undefined. */
+export function entitySetMapping(mappings, set) {
+  const owner = entitySetOwner(mappings, set);
+  return owner === undefined ? undefined : mappings[owner];
+}
+
 const GUID_BODY = String.raw`[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}`;
 export const GUID_PATTERN = new RegExp(`^${GUID_BODY}$`, 'i');
 const DECORATED_GUID = new RegExp(String.raw`^\s*(?:\{(${GUID_BODY})\}|\((${GUID_BODY})\)|(${GUID_BODY}))\s*$`, 'i');
@@ -42,12 +58,37 @@ export function guidKey(value) {
 }
 const isGuid = (value) => guidKey(value) != null;
 
+const DIGITS_GUID = /^\s*([\da-f]{32})\s*$/i;
+// One 0x hex group of at most `width` digits, with the spaces around it.
+const hexGroup = (width) => String.raw`\s*0x([\da-f]{1,${width}})\s*`;
+const HEX_GUID = new RegExp(
+  String.raw`^\s*\{${hexGroup(8)},${hexGroup(4)},${hexGroup(4)},\s*\{${Array.from({ length: 8 }, () => hexGroup(2)).join(',')}\}\s*\}\s*$`,
+  'i',
+);
+/**
+ * A condition's GUID value as .NET's Guid(string) reads it: the forms guidKey reads, 32 digits without dashes, and the
+ * {0x........,0x....,0x....,{0x..,...}} hex groups (live cov8-fetchxml guid-other-forms.*); null for anything else.
+ */
+export function conditionGuid(value) {
+  const key = guidKey(value);
+  if (key || value == null || typeof value === 'object') return key;
+  const text = String(value);
+  const digits = DIGITS_GUID.exec(text)?.[1];
+  const groups = HEX_GUID.exec(text)?.slice(1);
+  const sizes = [8, 4, 4, 2, 2, 2, 2, 2, 2, 2, 2];
+  const hex = digits ?? groups?.map((group, index) => group.padStart(sizes[index], '0')).join('');
+  if (!hex) return null;
+  const h = hex.toLowerCase();
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
 const DIACRITICS = /[̀-ͯ]/g;
 /** English Dataverse databases use a case- and accent-insensitive (_CI_AI) collation. */
 export function foldText(value, collation = 'CI_AI') {
   let text = String(value);
   if (!/_?AS$/i.test(collation)) text = text.normalize('NFD').replace(DIACRITICS, '').normalize('NFC');
-  return text.toLowerCase();
+  // The collation expands the sharp s, so 'straße' equals 'strasse' (live cov2-cross collation-sharp-s).
+  return text.toLowerCase().replaceAll('ß', 'ss');
 }
 /**
  * Bucket key for equality under the column collation (groupby, distinct, countdistinct, TDS comparisons): text folds
@@ -55,8 +96,10 @@ export function foldText(value, collation = 'CI_AI') {
  * (so 1, 1.0 and an exact 1 agree), null, undefined and "" are one empty key. Filters use the same folding.
  */
 export function equalityKey(value, collation = 'CI_AI') {
-  const raw = isExactNumeric(value) ? value : scalar(value);
+  let raw = isExactNumeric(value) ? value : scalar(value);
   if (raw == null || raw === '') return '\u0000';
+  // SQL Server pads text before it compares it, so trailing spaces never tell two values apart.
+  if (typeof raw === 'string') raw = trimTrailingSpaces(raw);
   if (isExactNumeric(raw) || typeof raw === 'number') {
     const parts = decimalParts(raw);
     return parts ? `n:${parts.coefficient}e${-parts.scale}` : `n:${raw}`;
@@ -66,6 +109,13 @@ export function equalityKey(value, collation = 'CI_AI') {
   if (guid) return `g:${guid}`;
   if (typeof raw === 'string') return `s:${foldText(raw, collation)}`;
   return `j:${JSON.stringify(raw)}`;
+}
+// A word sort: a hyphen or an apostrophe weighs only where the rest of two texts is equal, so 'o-' sorts before 'o_' (live
+// cov2-cross collation-orderby).
+const WORD_SORT_IGNORED = /[-']/g;
+function compareCollated(collation, a, b) {
+  const collator = textCollator(collation);
+  return collator.compare(a.replace(WORD_SORT_IGNORED, ''), b.replace(WORD_SORT_IGNORED, '')) || collator.compare(a, b);
 }
 const collators = new Map();
 function textCollator(collation = 'CI_AI') {
@@ -126,6 +176,17 @@ export function fieldKind(definition) {
   if (kind === 'number' && Array.isArray(definition.options)) return 'choice';
   return kind;
 }
+/** The type of a managed property column, and the types of its members. */
+export const MANAGED_TYPE = 'Microsoft.Dynamics.CRM.BooleanManagedProperty';
+export const MANAGED_MEMBERS = new Map([
+  ['Value', 'Edm.Boolean'],
+  ['CanBeChanged', 'Edm.Boolean'],
+  ['ManagedPropertyLogicalName', 'Edm.String'],
+]);
+export const isManagedProperty = (definition) =>
+  [definition?.dataverseType, definition?.columnMetadata?.type].some(
+    (type) => String(type ?? '').toLowerCase() === 'managedproperty',
+  );
 export function dateTimeBehavior(definition) {
   const value = definition?.dateTimeBehavior ?? definition?.behavior;
   const behavior = String(value?.Value ?? value ?? '').toLowerCase();
@@ -332,6 +393,16 @@ const booleanLiteral = (value) => {
   return null;
 };
 
+// SQL Server pads text before it compares it: trailing spaces count in LIKE only.
+export const padless = (value) => trimTrailingSpaces(String(value));
+
+// The text without its trailing U+0020 spaces (other white space stays), as a linear scan.
+function trimTrailingSpaces(text) {
+  let end = text.length;
+  while (end > 0 && text[end - 1] === ' ') end -= 1;
+  return text.slice(0, end);
+}
+
 /**
  * Coerce a condition literal and stored value into one comparable domain.
  * Returns { kind, x, y } or null when the values are not comparable.
@@ -379,7 +450,7 @@ function coercePair(stored, literal, { kind, collation, timeZoneOffsetMinutes } 
     const gx = guidKey(x),
       gy = guidKey(y);
     if (gx && gy) return { kind: 'guid', x: gx, y: gy };
-    return { kind: 'string', x: foldText(x, collation), y: foldText(y, collation) };
+    return { kind: 'string', x: foldText(padless(x), collation), y: foldText(padless(y), collation) };
   };
   switch (kind === 'lookup' ? 'guid' : kind) {
     case 'integer':
@@ -407,6 +478,15 @@ function coercePair(stored, literal, { kind, collation, timeZoneOffsetMinutes } 
   }
 }
 
+/** The options a multi-select choice column holds, as the database keeps them: each one once, in ascending order. */
+export function choiceOptions(value) {
+  const raw = scalar(value);
+  if (raw == null || raw === '') return [];
+  const items = Array.isArray(raw) ? raw.map((item) => scalar(item)) : String(raw).split(/[,;]/);
+  const numbers = items.filter((item) => String(item).trim() !== '').map(Number);
+  return [...new Set(numbers)].sort((a, b) => a - b);
+}
+
 /** Equality under Dataverse collation, GUID and numeric coercions. */
 export function valuesEqual(stored, literal, options) {
   const pair = coercePair(stored, literal, options);
@@ -417,7 +497,13 @@ export function compareForFilter(stored, literal, options = {}) {
   const pair = coercePair(stored, literal, options);
   if (!pair) return Number.NaN;
   if (pair.kind === 'string')
-    return textCollator(options.collation).compare(String(scalar(stored)), String(scalar(literal)));
+    return compareCollated(options.collation, padless(scalar(stored)), padless(scalar(literal)));
+  if (pair.kind === 'guid') {
+    const x = sqlGuidSortKey(pair.x) ?? pair.x,
+      y = sqlGuidSortKey(pair.y) ?? pair.y;
+    if (x === y) return 0;
+    return x < y ? -1 : 1;
+  }
   if (pair.x < pair.y) return -1;
   if (pair.x > pair.y) return 1;
   return 0;
@@ -556,7 +642,8 @@ function compareNullSortKeys(a, b) {
   return 1;
 }
 function compareMatchingSortKeys(a, b, collation) {
-  if (a.t === 's') return textCollator(collation).compare(a.v, b.v);
+  // SQL Server pads text before it compares it: 'ALPHA ' sorts with 'alpha' (live q17 order.5).
+  if (a.t === 's') return compareCollated(collation, trimTrailingSpaces(a.v), trimTrailingSpaces(b.v));
   if (a.t === 'n' && (isExactNumeric(a.v) || isExactNumeric(b.v))) return compareNumeric(a.v, b.v);
   if (a.v < b.v) return -1;
   if (a.v > b.v) return 1;
@@ -583,7 +670,7 @@ const escapeLikeChar = (char) => char.replace(/[.*+?^${}()|[\]\\/-]/g, String.ra
  * [set], and { char } for a literal. `escape` (one character or null) makes the next pattern character literal.
  * `fold` maps each literal and set member (it may expand one character into several). `ignoreCase` compares
  * literals and sets as a case-insensitive regular expression does. `brackets` selects where [ opens a set:
- * 'sql' (a ] at least two units later), 'matcher' (any later ]; an empty set never matches) or 'pattern' (as 'sql',
+ * 'sql' (a ] at least two units later), 'matcher' (always; an empty set never matches) or 'pattern' (as 'sql',
  * with [^] matching any character). Returns null when the pattern can never match.
  */
 export function likeTokens(pattern, { escape = null, fold = identityFold, ignoreCase = false, brackets = 'sql' } = {}) {
@@ -680,12 +767,13 @@ function likeSetAt(pattern, index, escape, fold, brackets) {
 }
 
 function matcherSetAt(pattern, index, close) {
-  if (close < 0) return SET_LITERAL;
-  let body = pattern.slice(index + 1, close);
+  // SQL Server closes an unterminated set at the end of the pattern: '%[%' is the set that holds %.
+  const end = close < 0 ? pattern.length : close;
+  let body = pattern.slice(index + 1, end);
   if (!body || body === '^') return SET_INVALID;
   const negate = body.length > 1 && body.startsWith('^');
   if (negate) body = body.slice(1);
-  return { kind: 'set', source: classSource(negate, body.replace(/[\\\]^]/g, String.raw`\$&`)), end: close };
+  return { kind: 'set', source: classSource(negate, body.replace(/[\\\]^]/g, String.raw`\$&`)), end };
 }
 
 function patternSetAt(pattern, index, close) {
@@ -784,6 +872,7 @@ function stepStarts(tokens, best, char) {
 }
 
 const DAY = 86400000;
+const HOUR = 3600000;
 export { wallToUtc };
 const startOfLocalDay = (ms, offset) => {
   const local = ms + offsetAt(offset, ms) * 60000;
@@ -827,7 +916,7 @@ const positiveInteger = (value, operator) => {
 export function dateOperatorPredicate(
   operator,
   values,
-  { now = Date.now(), timeZoneOffsetMinutes: offset = 0, fiscal, fiscalPeriods } = {},
+  { now = Date.now(), timeZoneOffsetMinutes: offset = 0, fiscal, fiscalPeriods, dateOnly = false } = {},
 ) {
   if (FISCAL_OPERATORS.has(operator))
     return fiscalOperatorPredicate(operator, values, {
@@ -836,6 +925,9 @@ export function dateOperatorPredicate(
       calendar: fiscalCalendar(fiscal ?? { fiscalPeriodsPerYear: fiscalPeriods }),
     });
   const parts = localParts(now, offset);
+  // A DateOnly value is the midnight of its day, so a window that runs from now on starts with today's values.
+  const from = dateOnly ? localMidnight(parts.year, parts.month, parts.day, offset) : now;
+  const hourStart = now - ((((now + offsetAt(offset, now) * 60000) % HOUR) + HOUR) % HOUR);
   // The start of the local day k days from today (a local day can be 23 or 25 hours long under daylight saving time).
   const dayStart = (k) => localMidnight(parts.year, parts.month, parts.day + k, offset);
   const sod = dayStart(0);
@@ -855,27 +947,27 @@ export function dateOperatorPredicate(
     case 'last-seven-days':
       return upTo(dayStart(-7), now);
     case 'next-seven-days':
-      return upTo(now, dayStart(8) - 1);
+      return upTo(from, dayStart(8) - 1);
     case 'last-x-hours':
-      return upTo(now - n() * 3600000, now);
+      return upTo(hourStart - n() * HOUR, now);
     case 'next-x-hours':
-      return upTo(now, now + n() * 3600000);
+      return upTo(now, hourStart + (n() + 1) * HOUR - 1);
     case 'last-x-days':
       return upTo(dayStart(-n()), now);
     case 'next-x-days':
-      return upTo(now, dayStart(n() + 1) - 1);
+      return upTo(from, dayStart(n() + 1) - 1);
     case 'last-x-weeks':
       return upTo(dayStart(-7 * n()), now);
     case 'next-x-weeks':
-      return upTo(now, dayStart(7 * n() + 1) - 1);
+      return upTo(from, dayStart(7 * n() + 1) - 1);
     case 'last-x-months':
       return upTo(addMonths(sod, -n(), offset), now);
     case 'next-x-months':
-      return upTo(now, endOfLocalDay(addMonths(sod, n(), offset), offset));
+      return upTo(from, endOfLocalDay(addMonths(sod, n(), offset), offset));
     case 'last-x-years':
       return upTo(addMonths(sod, -12 * n(), offset), now);
     case 'next-x-years':
-      return upTo(now, endOfLocalDay(addMonths(sod, 12 * n(), offset), offset));
+      return upTo(from, endOfLocalDay(addMonths(sod, 12 * n(), offset), offset));
     case 'olderthan-x-minutes':
       return (
         (limit) => (ms) =>
@@ -890,22 +982,22 @@ export function dateOperatorPredicate(
       return (
         (limit) => (ms) =>
           ms < limit
-      )(now - n() * DAY);
+      )(dayStart(-n()));
     case 'olderthan-x-weeks':
       return (
         (limit) => (ms) =>
           ms < limit
-      )(now - 7 * n() * DAY);
+      )(dayStart(-7 * n()));
     case 'olderthan-x-months':
       return (
         (limit) => (ms) =>
           ms < limit
-      )(addMonths(now, -n(), offset));
+      )(addMonths(sod, -n(), offset));
     case 'olderthan-x-years':
       return (
         (limit) => (ms) =>
           ms < limit
-      )(addMonths(now, -12 * n(), offset));
+      )(addMonths(sod, -12 * n(), offset));
     case 'this-week':
       return range(weekStart, dayStart(7 - parts.weekday));
     case 'last-week':
@@ -1263,4 +1355,42 @@ export function primaryNameColumn(mapping, logicalName = mapping?.logicalName, d
 export function primaryNameValue(mapping, row, logicalName) {
   if (!row) return undefined;
   return row[primaryNameColumn(mapping, logicalName)] ?? row.name ?? row.fullname ?? undefined;
+}
+
+// Describe only failures for a known row and a state with exported status reasons.
+export function statusReasonError(mapping, row, stateField, statusField) {
+  const state = Number(row.statecode ?? 0),
+    id = row[mapping.idColumn];
+  const reasons = (statusField?.statuses ?? statusField?.options ?? []).filter((option) => option?.state != null);
+  if (!id || !reasons.some((option) => Number(option.state) === state)) return null;
+  const reason = reasons.find((option) => Number(option.value) === Number(row.statuscode));
+  if (reason && Number(reason.state) === state) return null;
+  const selected = (stateField?.states ?? stateField?.options ?? []).find((option) => Number(option.value) === state);
+  const label = selected?.invariantName ?? selected?.label;
+  if (reason && !label) return null;
+  const name = mapping.dataverseMetadata?.schemaName ?? mapping.logicalName;
+  const detail = reason ? ' for state code ' + name + 'State.' + label : '';
+  return (
+    row.statuscode + ' is not a valid status code' + detail + ' on ' + mapping.logicalName + ' with Id ' + id + '.'
+  );
+}
+
+const IMAGE_PART = /^(\w+?)(id|_timestamp|_url)$/;
+/** The image column a part (`<image>id`, `<image>_timestamp`, `<image>_url`) belongs to, or null. */
+export function imageOfPart(name, definitionOf) {
+  const [, image, part] = IMAGE_PART.exec(name) ?? [];
+  return image && definitionOf(image)?.dataverseType === 'image' ? { image, part } : null;
+}
+/** The column a linked key stands for: beside the id of an image its parts are named after both (pictureid_picture_url). */
+export function linkedColumnName(name) {
+  for (let at = name.lastIndexOf('id_'); at > 0; at = name.lastIndexOf('id_', at - 1))
+    if (name.startsWith(`${name.slice(0, at)}_`, at + 3)) return linkedNameColumn(name.slice(at + 3));
+  return linkedNameColumn(name);
+}
+// The name column of a linked column is named after it twice (x_code_x_code_name).
+function linkedNameColumn(name) {
+  const column = name.slice(0, (name.length - '__name'.length) / 2);
+  return column.slice(1, -1).includes('_') && name === `${column}_${column}_name`
+    ? name.slice(column.length + 1)
+    : name;
 }

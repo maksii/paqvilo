@@ -19,6 +19,7 @@ import { addonHandlers } from '../lib/dataverse-addon-common.mjs';
 import { seed as seedStandard } from '../lib/dataverse-standard.mjs';
 import { ensureTeamTemplates, install, reset } from '../lib/dataverse-security-messages.mjs';
 import { install as installMessages2 } from '../lib/dataverse-security-messages2.mjs';
+import { sqlGuidSortKey } from '../lib/dataverse-values.mjs';
 
 const ORIGIN = 'https://org.example.test';
 const ORG = '6f1d7c1e-2b3a-4c5d-8e9f-0a1b2c3d4e5f';
@@ -680,6 +681,18 @@ test('RetrieveAadUserRoles reads as SYSTEM: a caller without prvReadRole gets th
   await denied(call('RetrieveBusinessHierarchyBusinessUnit', { user: norole, target: { id: ROOT } }));
 });
 
+// @test-kind security: the message reads roles as SYSTEM; the user's id and name stay with callers who may read that user
+test('RetrieveAadUserRoles names the user only to a caller who may read users', async () => {
+  const { store, call } = await setup();
+  const linked = async (user) => {
+    const roles = (await call('RetrieveAadUserRoles', { user, params: { DirectoryObjectId: BASIC_OID } })).body.value;
+    assert.ok(roles.length);
+    return roles.flatMap((role) => Object.keys(role).filter((name) => name.startsWith('su_x002e_')));
+  };
+  assert.deepEqual(await linked(noRoleOf(store)), []);
+  assert.ok((await linked(userOf(store, ADMIN_OID))).includes('su_x002e_fullname'));
+});
+
 test('the AddUserToRecordTeam action declares its ReturnType in CSDL, and the other actions declare none', async () => {
   const { ops } = await setup();
   const csdl = (name) => ops.find((o) => o.name === name).csdl ?? '';
@@ -1061,7 +1074,7 @@ test('SetBusinessSystemUser moves an owned row the caller cannot read, stamps th
   assert.equal(Number(widget.versionnumber), 8);
 });
 
-test('RetrieveAadUserRoles and RetrieveAadUserPrivileges resolve a user by Entra object id, and an unknown id is not found', async () => {
+test('RetrieveAadUserRoles and RetrieveAadUserPrivileges resolve a user by Entra object id, and an unknown id answers none', async () => {
   const { store, call } = await setup();
   const admin = userOf(store, ADMIN_OID);
   const roles = await call('RetrieveAadUserRoles', { user: admin, params: { DirectoryObjectId: BASIC_OID } });
@@ -1077,13 +1090,30 @@ test('RetrieveAadUserRoles and RetrieveAadUserPrivileges resolve a user by Entra
     !grantedNames(privileges).some((name) => name.startsWith('prvBulkDelete:')),
     'no privilege of a role the user does not hold',
   );
-  await assert.rejects(
-    call('RetrieveAadUserRoles', {
-      user: admin,
-      params: { DirectoryObjectId: 'aaaaaaaa-0000-4000-8000-0000000000ff' },
-    }),
-    (e) => e.status === 404,
+  const unknown = { user: admin, params: { DirectoryObjectId: 'aaaaaaaa-0000-4000-8000-0000000000ff' } };
+  assert.deepEqual((await call('RetrieveAadUserRoles', unknown)).body.value, []);
+  assert.deepEqual((await call('RetrieveAadUserPrivileges', unknown)).body.RolePrivileges, []);
+});
+
+// @test-kind observation: operations-functions RetrieveAadUserRoles.success wrote the role without its null columns, its
+// organization as the plain organizationid, and the user's su link columns before the managed properties.
+test('RetrieveAadUserRoles writes each role without null columns and with the user as su link columns', async () => {
+  const { store, call } = await setup();
+  const admin = userOf(store, ADMIN_OID);
+  const basic = userOf(store, BASIC_OID);
+  const [role] = (await call('RetrieveAadUserRoles', { user: admin, params: { DirectoryObjectId: BASIC_OID } })).body
+    .value;
+  assert.deepEqual(
+    Object.entries(role).filter(([, value]) => value === null),
+    [],
   );
+  assert.equal('_organizationid_value' in role, false);
+  assert.equal(role.su_x002e_systemuserid, basic.systemuserid);
+  assert.equal(role.su_x002e_azureactivedirectoryobjectid, BASIC_OID);
+  const names = Object.keys(role);
+  const managed = names.findIndex((name) => role[name]?.ManagedPropertyLogicalName !== undefined);
+  const linked = names.indexOf('su_x002e_systemuserid');
+  assert.ok(managed === -1 ? linked === names.length - 3 : linked === managed - 3, names.join());
 });
 
 test('install registers each operation once per bound table, none of them a built-in name, each with CSDL naming it except AddPrivilegesRole', async () => {
@@ -1463,7 +1493,7 @@ test('RetrieveAllChildUsersSystemUser lists every user under the manager at any 
   assert.deepEqual(ids.sort(), ['basic', 'norole']);
 });
 
-test('RetrieveMaskedAttributesForEntity lists the masked columns of a table from its masking rules, and none for a table without rules', async () => {
+test('RetrieveMaskedAttributesForEntity lists the masked columns of a table from its masking rules, none for a table without rules, and refuses an absent table', async () => {
   const { store, call } = await setup();
   const admin = userOf(store, ADMIN_OID);
   await store.transact(() =>
@@ -1481,9 +1511,13 @@ test('RetrieveMaskedAttributesForEntity lists the masked columns of a table from
   assert.deepEqual(masked.body.AttributeLogicalNames, ['name']);
   const none = await call('RetrieveMaskedAttributesForEntity', {
     user: admin,
-    params: { EntityLogicalName: 'gadget' },
+    params: { EntityLogicalName: 'systemuser' },
   });
   assert.deepEqual(none.body.AttributeLogicalNames, []);
+  await assert.rejects(
+    call('RetrieveMaskedAttributesForEntity', { user: admin, params: { EntityLogicalName: 'gadget' } }),
+    (e) => e.status === 404 && e.details?.innerCode === '0x80040217',
+  );
   await assert.rejects(call('RetrieveMaskedAttributesForEntity', { user: admin, params: {} }), (e) => e.status === 400);
 });
 
@@ -1680,6 +1714,8 @@ test("CreateAsyncJobToRevokeInheritedAccess queues a RevokeInheritedAccess job t
   assert.equal(jobs.length, 1);
 });
 
+// @test-kind observation: AccessInfo is the platform's access document (live gaps ops.retrieve-principal-access-info, operations-functions RetrievePrincipalAccessInfo.team.success); the
+// rights split into the roles' and the shares'
 test('RetrievePrincipalAccessInfo reports the rights a team holds on a widget, and none for a user without a grant', async () => {
   const { store, callOn } = await setup();
   const admin = userOf(store, ADMIN_OID),
@@ -1719,8 +1755,22 @@ test('RetrievePrincipalAccessInfo reports the rights a team holds on a widget, a
       (await callOn('RetrievePrincipalAccessInfo', entity, { user, target: { id: target }, params })).body.AccessInfo,
     );
 
-  assert.deepEqual(await info('team', teamId), { AccessRights: 'ReadAccess' });
-  assert.deepEqual(await info('systemuser', norole.systemuserid), { AccessRights: 'None' });
+  const team = await info('team', teamId);
+  assert.deepEqual(team.CallerPrincipal, { PrincipalId: teamId, Type: 9, IsUserPrincipal: false });
+  assert.equal(team.GrantedAccessRights, 'ReadAccess');
+  assert.equal(team.PoaAccessRights, 'ReadAccess', 'the read comes from the share');
+  assert.equal(team.EntityName, 'widget');
+  const none = await info('systemuser', norole.systemuserid);
+  assert.equal(none.GrantedAccessRights, 'None');
+  assert.equal(none.RoleAccessRights, 'None');
+  assert.equal(none.PoaAccessRights, 'None');
+  // CallerInfo describes the caller, not the principal asked about (live operations-functions
+  // RetrievePrincipalAccessInfo.team.success: an administrator asking about a team without roles).
+  assert.equal(none.CallerInfo.IsAdministrator, true);
+  assert.equal(team.CallerInfo.IsAdministrator, true);
+  const owner = await info('systemuser', admin.systemuserid);
+  assert.equal(owner.MinimumDepth, 0, 'the owner needs user level');
+  assert.equal(owner.CallerInfo.IsAdministrator, true);
   await denied(
     callOn('RetrievePrincipalAccessInfo', 'systemuser', { user: norole, target: { id: admin.systemuserid }, params }),
   );
@@ -1873,6 +1923,7 @@ test('GetConsentLink and ConfirmConsentCode answer for a connection instance the
   assert.ok(!JSON.stringify(store.state.tables.connectioninstance).includes('invented-code'));
 });
 
+// @test-kind observation: the absent-profile answer follows RetrieveChannelAccessProfilePrivileges.absent and the sync mappings RetrievePrincipalSyncAttributeMappings.team.empty.absent (operations-functions 1797468188669)
 test('the internal-only channel and sync messages are registered per bound table and answer 501 by default; a dataverseMessages pack handler replaces them', async () => {
   const { store, ops, call, callOn, api } = await setup();
   const admin = userOf(store, ADMIN_OID);
@@ -1900,14 +1951,20 @@ test('the internal-only channel and sync messages are registered per bound table
     call('AddChannelAccessProfilePrivileges', { user: admin, body: { ChannelAccessProfileId: CAP, Privileges: [] } }),
     refusedNotSimulated('AddChannelAccessProfilePrivileges'),
   );
+  // The profile is read first: an absent one is a 404 (RetrieveChannelAccessProfilePrivileges.absent, operations-functions
+  // 1797468188669).
   await assert.rejects(
     call('RetrieveChannelAccessProfilePrivileges', { user: admin, params: { ChannelAccessProfileId: CAP } }),
-    refusedNotSimulated('RetrieveChannelAccessProfilePrivileges'),
+    (e) =>
+      e.status === 404 &&
+      e.details?.innerCode === '0x80040217' &&
+      e.message === `Entity 'channelaccessprofile' With Id = ${CAP} Does Not Exist`,
   );
-  await assert.rejects(
-    callOn('RetrievePrincipalSyncAttributeMappings', 'team', { user: admin, target: { id: CAP } }),
-    refusedNotSimulated('RetrievePrincipalSyncAttributeMappings'),
-  );
+  // The organization's sync attribute mappings answer for any principal, an absent one too
+  // (RetrievePrincipalSyncAttributeMappings.team.empty.absent, operations-functions 1797468188669).
+  const mappings = await callOn('RetrievePrincipalSyncAttributeMappings', 'team', { user: admin, target: { id: CAP } });
+  assert.equal(mappings.status, 200);
+  assert.deepEqual(mappings.body.AttributeMappings, []);
 
   api.addonHandlers = addonHandlers([
     {
@@ -1925,4 +1982,85 @@ test('the internal-only channel and sync messages are registered per bound table
   });
   assert.equal(result.status, 200);
   assert.equal(result.body.ChannelAccessProfile.channelaccessprofileid, CAP);
+});
+
+// @test-kind observation: operations-functions RetrieveAadUserRoles.success, a supplied SYSTEM row without roles beside Mirage's own
+test("RetrieveAadUserRoles reads as Mirage's own SYSTEM user when a supplied row has the same name", async () => {
+  const { store, call } = await setup();
+  await store.transact(() =>
+    store.state.tables.systemuser.unshift({ systemuserid: uuidV5(ORG, 'test:supplied-system'), fullname: 'SYSTEM' }),
+  );
+  const roles = await call('RetrieveAadUserRoles', { user: noRoleOf(store), params: { DirectoryObjectId: BASIC_OID } });
+  assert.deepEqual(
+    roles.body.value.map((r) => r.name),
+    ['Basic User'],
+  );
+});
+
+// @test-kind observation: operations-actions setup.team, one default team for the root business unit
+test('a supplied default team of the root business unit stands for the seeded one', async () => {
+  const store = new DataStore({ state: fixtureState() });
+  const supplied = uuidV5(ORG, 'test:supplied-team');
+  store.state.tables.team = [{ teamid: supplied, name: 'testorg', isdefault: true, businessunitid: ROOT, teamtype: 0 }];
+  await ensureSecurityModel(store, SETTINGS);
+  const defaults = store.tableRows('team').filter((t) => t.isdefault === true && same(idOf(t.businessunitid), ROOT));
+  assert.deepEqual(
+    defaults.map((t) => t.teamid),
+    [supplied],
+  );
+});
+
+// @test-kind observation: operations-functions RetrieveAadUserPrivileges.success, clustered key order without Mirage's own privileges
+test('RetrieveAadUserPrivileges lists the organization privileges in uniqueidentifier order and leaves out local-only ones', async () => {
+  const { store, call } = await setup();
+  const local = store.tableRows('privilege').find((p) => p.name === 'prvReadWidget');
+  await store.transact(() => {
+    local.localonly = true;
+  });
+  const result = await call('RetrieveAadUserPrivileges', {
+    user: userOf(store, ADMIN_OID),
+    params: { DirectoryObjectId: BASIC_OID },
+  });
+  const ids = result.body.RolePrivileges.map((p) => p.PrivilegeId);
+  assert.ok(ids.length > 1);
+  assert.ok(!ids.includes(local.privilegeid));
+  const keys = ids.map(sqlGuidSortKey);
+  assert.deepEqual(keys, [...keys].sort());
+});
+
+// @test-kind observation: operations-functions RetrievePrivilegeSet.privilege.empty, the stored row with its version as etag
+test('RetrievePrivilegeSet answers the stored columns that hold a value, versioned, in uniqueidentifier order', async () => {
+  const { store, call } = await setup();
+  const rows = store.tableRows('privilege');
+  await store.transact(() => {
+    rows[0].versionnumber = 7;
+    rows[0].overwritetime = '1900-01-01T00:00:00Z';
+    rows[0].introducedversion = null;
+    rows[1].localonly = true;
+  });
+  const result = await call('RetrievePrivilegeSet', {
+    user: userOf(store, ADMIN_OID),
+    target: { mapping: store.resolveMapping('privilege') },
+  });
+  const value = result.body.value;
+  assert.equal(value.length, rows.length - 1);
+  assert.ok(!value.some((p) => p.privilegeid === rows[1].privilegeid));
+  const first = value.find((p) => p.privilegeid === rows[0].privilegeid);
+  assert.equal(first['@odata.etag'], 'W/"7"');
+  for (const name of ['versionnumber', 'overwritetime', 'introducedversion', 'localonly'])
+    assert.equal(name in first, false, name);
+  const keys = value.map((p) => sqlGuidSortKey(p.privilegeid));
+  assert.deepEqual(keys, [...keys].sort());
+});
+
+// @test-kind observation: operations-functions RetrieveBusinessHierarchyBusinessUnit.businessunit.success, empty columns left out
+test('RetrieveBusinessHierarchyBusinessUnit answers only the columns a unit holds', async () => {
+  const { store, call } = await setup();
+  const result = await call('RetrieveBusinessHierarchyBusinessUnit', {
+    user: userOf(store, ADMIN_OID),
+    target: on(store, 'businessunit', 'businessunitid', ROOT),
+  });
+  const [unit] = result.body.value;
+  assert.equal(unit.businessunitid, ROOT);
+  assert.ok(!Object.values(unit).includes(null));
 });

@@ -7,12 +7,15 @@ import { organizationRecord } from './organization-context.mjs';
 // SetFeatureStatus is an internal-only message: registered with its native signature.
 // Not registered here: Validate (no documented contract).
 import { DataError } from './data-error.mjs';
-import { standardTableDef } from './dataverse-standard.mjs';
+import { relationshipsOf, standardTableDef } from './dataverse-standard.mjs';
+import { objectTypeCode } from './dataverse-metadata.mjs';
 import { ACCESS_MODE, isInteractiveUser, ownerColumns, privilegeName, uuidV5 } from './dataverse-security.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
+import { webServerPage } from './dataverse-request-path.mjs';
 import { parseEntityReference } from './data.mjs';
 import { registerInternalMessage } from './dataverse-addon-common.mjs';
 
+const TIMELINE_ROLLUP = new Set(['account', 'contact', 'opportunity', 'lead']);
 const ENV_DEFINITION = 'environmentvariabledefinition';
 const ENV_VALUE = 'environmentvariablevalue';
 // Environment variable types (UpsertEnvironmentVariable Type): String, Integer, Boolean, JSON, Data Source, Secret.
@@ -21,7 +24,7 @@ const ENV_TYPES = new Set([100000000, 100000001, 100000002, 100000003, 100000004
 const KEY_VAULT = 0;
 const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
 // The simulator has no instance type, license, sku or storage model; these are fixed stand-ins.
-const INSTANCE_TYPE_DEVELOPER = 13; // OrganizationType Developer
+const INSTANCE_TYPE_DEVELOPER = 'Developer'; // the OrganizationType member, serialized by name
 const DEPLOYMENT_LICENSE_TYPE = 'Trial';
 const LIMITS = {
   MaxNumberOfActiveUsers: 1000,
@@ -178,19 +181,40 @@ function upsertInputOf(args) {
   return { schemaName, type };
 }
 
+// Installed sample data: the organization row names its import, or the platform's sample data import row exists (an
+// organization whose sampledataimportid is the empty GUID reports installed sample data while that import is present).
+const SAMPLE_IMPORT_NAME = 'Sample Data';
+const isSampleImport = (row) => row.name === SAMPLE_IMPORT_NAME;
+const sampleDataInstalled = (store, org) =>
+  (given(org.sampledataimportid) && !sameId(org.sampledataimportid, ZERO_GUID)) ||
+  tableOf(store, 'import').some(isSampleImport);
+const removeSampleImports = (store) => {
+  const rows = tableOf(store, 'import');
+  for (let i = rows.length - 1; i >= 0; i--) if (isSampleImport(rows[i])) rows.splice(i, 1);
+};
+
+const PLATFORM_SOLUTIONS = new Set(['System', 'Active', 'Basic', 'Default']);
 function organizationInfo(store) {
+  const publishers = tableOf(store, 'publisher');
   return {
     InstanceType: INSTANCE_TYPE_DEVELOPER,
     SingletonScenarioName: null,
-    Solutions: tableOf(store, 'solution').map((s) => ({
-      FriendlyName: s.friendlyname ?? null,
-      Id: refId(s.solutionid) ?? null,
-      PublisherId: refId(s.publisherid) ?? null,
-      PublisherIdName: null, // publisher names are not joined here
-      PublisherUniqueName: null,
-      SolutionUniqueName: s.uniquename ?? null,
-      VersionNumber: s.version ?? null,
-    })),
+    // The layers the platform keeps for itself are not listed (live open29 plain.088).
+    Solutions: tableOf(store, 'solution')
+      .filter((s) => !PLATFORM_SOLUTIONS.has(s.uniquename))
+      .map((s) => {
+        const publisherId = refId(s.publisherid) ?? null;
+        const publisher = publishers.find((p) => sameId(p.publisherid, publisherId));
+        return {
+          Id: refId(s.solutionid) ?? null,
+          VersionNumber: s.version ?? null,
+          SolutionUniqueName: s.uniquename ?? null,
+          FriendlyName: s.friendlyname ?? null,
+          PublisherId: publisherId,
+          PublisherIdName: publisher?.friendlyname ?? null,
+          PublisherUniqueName: publisher?.uniquename ?? null,
+        };
+      }),
   };
 }
 
@@ -200,16 +224,17 @@ function organizationResources(store) {
   const customEntities = Object.entries(store.state.mappings).filter(
     ([logical, mapping]) => !standardTableDef(logical) && !mapping.dataverseOnly,
   ).length;
+  // Each count beside its limit (live operations-functions RetrieveOrganizationResources.empty).
   return {
     CurrentNumberOfActiveUsers: users.filter(isInteractiveUser).length,
-    CurrentNumberOfCustomEntities: customEntities,
-    CurrentNumberOfNonInteractiveUsers: users.filter((u) => u.accessmode === ACCESS_MODE.NonInteractive).length,
-    CurrentNumberOfPublishedWorkflows: tableOf(store, 'workflow').filter((w) => w.statecode === 1).length,
-    CurrentStorage: 0, // no blob storage is modelled
     MaxNumberOfActiveUsers: LIMITS.MaxNumberOfActiveUsers,
-    MaxNumberOfCustomEntities: LIMITS.MaxNumberOfCustomEntities,
+    CurrentNumberOfNonInteractiveUsers: users.filter((u) => u.accessmode === ACCESS_MODE.NonInteractive).length,
     MaxNumberOfNonInteractiveUsers: LIMITS.MaxNumberOfNonInteractiveUsers,
+    CurrentNumberOfCustomEntities: customEntities,
+    MaxNumberOfCustomEntities: LIMITS.MaxNumberOfCustomEntities,
+    CurrentNumberOfPublishedWorkflows: tableOf(store, 'workflow').filter((w) => w.statecode === 1).length,
     MaxNumberOfPublishedWorkflows: LIMITS.MaxNumberOfPublishedWorkflows,
+    CurrentStorage: 0, // no blob storage is modelled
     MaxStorage: LIMITS.MaxStorage,
   };
 }
@@ -275,6 +300,9 @@ const LICENSE_TYPES = `<ComplexType Name="ServicePlan">
 
 function operations(api) {
   const { store } = api;
+  // A table's object type code: the exported one, else the platform's.
+  const typeCodeOf = (logical) =>
+    store.state.mappings[logical]?.dataverseMetadata?.ObjectTypeCode ?? objectTypeCode(logical);
   // Every write is one isolated store transaction inside the change queue, as the other Dataverse messages write (dataverse-security-messages.mjs).
   const write = (fn) => api.change(() => store.transact(fn, { isolated: true }));
   // The privilege the caller needs on a table (Read or Write), refused as the platform refuses it.
@@ -371,12 +399,6 @@ function operations(api) {
     authorizeRead(c, ENV_VALUE, row);
     return row.value ?? null;
   };
-  // The value shown in a list: the default when no value row exists, else the value row when the caller may read it, else null.
-  const listedValue = (c, definition) => {
-    const row = valueRowOf(store, definition.environmentvariabledefinitionid);
-    if (!row) return definition.defaultvalue ?? null;
-    return mayReadValue(c, row) ? (row.value ?? null) : null;
-  };
 
   // SharePoint: the parent of a site or location row (parentsite, or parentsiteorlocation with its logical name), or null.
   const parentOfSharePoint = (row, logical) => {
@@ -411,7 +433,25 @@ function operations(api) {
     kind: 'function',
     binding: 'entity',
     entity: logical,
+    acceptsTargetReference: true,
     handle: (c) => {
+      // Without a SharePoint site the platform's call to the SharePoint service fails at its gateway, whatever the row.
+      // The gateway's page carries none of the service's headers but the request id.
+      if (!tableOf(store, 'sharepointsite').length)
+        return {
+          status: 502,
+          bare: true,
+          unmetered: true,
+          headers: {
+            'content-type': 'text/html',
+            'x-ms-service-request-id': c.requestId,
+            'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+          },
+          body: webServerPage(
+            '502 - Web server received an invalid response while acting as a gateway or proxy server.',
+            'There is a problem with the page you are looking for, and it cannot be displayed. When the Web server (while acting as a gateway or proxy) contacted the upstream content server, it received an invalid response from the content server.',
+          ),
+        };
       need(c, logical, 'Read');
       const row = rowNamed(store, logical, c.target?.id);
       if (!row) throw notFound(logical, c.target?.id);
@@ -536,11 +576,8 @@ function operations(api) {
         const schemaName = requiredText(argsOf(c).DefinitionSchemaName, 'DefinitionSchemaName');
         need(c, ENV_DEFINITION, 'Read');
         const definition = definitionNamed(store, schemaName);
-        // The not-found wording and code for a schema name are guesses.
         if (!definition)
-          throw new DataError(`${ENV_DEFINITION} With SchemaName = ${schemaName} Does Not Exist`, 404, 'NotFound', {
-            innerCode: '0x80040217',
-          });
+          throw invalid(`No environment variable definition was found with schema name ${schemaName}`, '0x80040265');
         authorizeRead(c, ENV_DEFINITION, definition);
         return respond(c, 'RetrieveEnvironmentVariableValue', { Value: singleValue(c, definition) });
       },
@@ -553,14 +590,37 @@ function operations(api) {
       name: 'RetrieveEnvironmentVariables',
       kind: 'function',
       binding: 'unbound',
-      // The row shape is a guess: the definition row, with its current value under `value`.
-      handle: (c) => {
+      // Each definition as the table read writes it, typed, without its null columns (a null default stays), row version
+      // and overwrite time; a value row the caller may read follows as environmentvariablevalue1_x002e_value, before the
+      // managed property (live operations-functions RetrieveEnvironmentVariables.empty).
+      handle: async (c) => {
         need(c, ENV_DEFINITION, 'Read');
         const names = argsOf(c).SchemaNames;
         const wanted = Array.isArray(names) && names.length ? names : null;
-        const rows = readableRows(c, ENV_DEFINITION, tableOf(store, ENV_DEFINITION))
-          .filter((d) => !wanted || wanted.some((name) => sameId(name, d.schemaname)))
-          .map((d) => ({ ...d, value: listedValue(c, d) }));
+        const listed = readableRows(c, ENV_DEFINITION, tableOf(store, ENV_DEFINITION)).filter(
+          (d) => !wanted || wanted.some((name) => sameId(name, d.schemaname)),
+        );
+        const { entitySet, idColumn } = store.resolveMapping(ENV_DEFINITION);
+        const read = listed.length
+          ? (await readMessageRecords(api, c, new URL(`${c.origin}/api/data/${c.version}/${entitySet}`))).value
+          : [];
+        const formatted = new Map(read.map((row) => [key(row[idColumn]), row]));
+        const rows = listed.flatMap((definition) => {
+          const row = formatted.get(key(definition[idColumn]));
+          if (!row) return [];
+          const out = { '@odata.type': `#Microsoft.Dynamics.CRM.${ENV_DEFINITION}` };
+          const valueRow = valueRowOf(store, definition[idColumn]);
+          const value = valueRow && mayReadValue(c, valueRow) ? (valueRow.value ?? null) : null;
+          for (const [name, item] of Object.entries(row)) {
+            if (name === 'versionnumber' || name === 'overwritetime') continue;
+            if (item === null && name !== 'defaultvalue') continue;
+            if (name === 'iscustomizable' && value !== null) out.environmentvariablevalue1_x002e_value = value;
+            out[name] = item;
+          }
+          if (value !== null && !('environmentvariablevalue1_x002e_value' in out))
+            out.environmentvariablevalue1_x002e_value = value;
+          return [out];
+        });
         return {
           status: 200,
           body: { '@odata.context': contextUrl(c.origin, c.version, 'environmentvariabledefinitions'), value: rows },
@@ -683,7 +743,8 @@ function operations(api) {
       handle: (c) => {
         integerOf(argsOf(c).AccessMode, 'AccessMode');
         return respond(c, 'RetrieveLicenseInfo', {
-          AvailableCount: 0, // no license pool is modelled
+          // No license pool is modelled: the count an environment without one answers (live open29 plain.096).
+          AvailableCount: 1_000_000,
           GrantedLicenseCount: tableOf(store, 'systemuser').filter(isInteractiveUser).length,
         });
       },
@@ -700,12 +761,9 @@ function operations(api) {
       kind: 'function',
       binding: 'entity',
       entity: 'systemuser',
-      // The simulator has no service plan model, so the plans list is empty.
-      handle: (c) => {
-        const id = c.target?.id;
-        if (!tableOf(store, 'systemuser').some((u) => sameId(u.systemuserid, id))) throw notFound('systemuser', id);
-        return respond(c, 'RetrieveUserLicenseInfo', { licenseInfo: { ServicePlans: [] } });
-      },
+      // The simulator has no service plan model, so the plans list is empty; an absent user gets the same answer.
+      acceptsTargetReference: true,
+      handle: (c) => respond(c, 'RetrieveUserLicenseInfo', { licenseInfo: { ServicePlans: [] } }),
       csdl: csdlOf('function', 'RetrieveUserLicenseInfo', {
         bound: 'systemuser',
         response: [['licenseInfo', 'mscrm.UserLicenseInfo']],
@@ -720,7 +778,7 @@ function operations(api) {
         const args = argsOf(c);
         const name = requiredText(args.SettingName, 'SettingName');
         const def = definitionOf(store, name);
-        if (!def) throw settingNotFound(name);
+        if (!def) return respond(c, 'RetrieveSetting', { SettingDetail: null });
         const app = given(args.AppUniqueName) ? appOf(store, args.AppUniqueName) : null;
         if (given(args.AppUniqueName) && !app) throw appNotFound(args.AppUniqueName);
         return respond(c, 'RetrieveSetting', {
@@ -825,13 +883,14 @@ function operations(api) {
       name: 'InstallSampleData',
       kind: 'action',
       binding: 'unbound',
-      // ponytail: no business rows are generated; the native sample row set is not reproduced. The refusal texts are guesses.
+      // ponytail: no business rows are generated; the native sample row set is not reproduced.
       handle: async (c) => {
         requireAdmin(c);
         await write(() => {
           const org = organizationRecord(store);
           if (!org) throw notFound('organization', orgIdOf(store));
-          if (org.sampledataimportid) throw invalid('Sample data is already installed.');
+          if (sampleDataInstalled(store, org))
+            throw new DataError('Sample Data is already Installed', 400, 'InvalidRequest', { innerCode: '0x80040216' });
           org.sampledataimportid = uuidV5(orgIdOf(store), 'sampledata');
         });
         return { status: 204 };
@@ -846,8 +905,9 @@ function operations(api) {
         requireAdmin(c);
         await write(() => {
           const org = organizationRecord(store);
-          if (!org?.sampledataimportid) throw invalid('Sample data is not installed.');
+          if (!org || !sampleDataInstalled(store, org)) throw invalid('Sample data is not installed.'); // wording is a guess
           org.sampledataimportid = null;
+          removeSampleImports(store);
         });
         return { status: 204 };
       },
@@ -876,17 +936,26 @@ function operations(api) {
       kind: 'function',
       binding: 'entity',
       entity: 'systemuser',
-      // The LicenseAccessInfo JSON is empty, since no license model is simulated.
+      // No license model is simulated. An application user is excluded from license enforcement whatever the app (observed:
+      // an id no app has answers the same); for another user the JSON stays empty.
       handle: (c) => {
         const id = c.target?.id;
-        if (!rowNamed(store, 'systemuser', id)) throw notFound('systemuser', id);
+        const user = rowNamed(store, 'systemuser', id);
+        if (!user) throw notFound('systemuser', id);
         const app = argsOf(c).ApplicationId;
         if (typeof app !== 'string' || !GUID_TEXT.test(app)) throw invalid('ApplicationId must be a GUID.');
-        const known = tableOf(store, 'appmodule').some(
-          (a) => sameId(a.appmoduleid, app) || sameId(a.appmoduleidunique, app),
-        );
-        if (!known) throw notFound('appmodule', app);
-        return respond(c, 'RetrieveUserApplicationLicenseAccess', { LicenseAccessInfo: JSON.stringify({}) });
+        const info = given(user.applicationid)
+          ? {
+              SystemUserId: user.systemuserid,
+              ApplicationId: app,
+              IsLicenseEnforcementOn: true,
+              HasLicenseAccess: true,
+              AccessType: 3,
+              AccessTypeName: 'ExcludedUser',
+              AccessReason: 'ApplicationUser',
+            }
+          : {};
+        return respond(c, 'RetrieveUserApplicationLicenseAccess', { LicenseAccessInfo: JSON.stringify(info) });
       },
       csdl: csdlOf('function', 'RetrieveUserApplicationLicenseAccess', {
         bound: 'systemuser',
@@ -963,6 +1032,15 @@ function operations(api) {
       entity: 'post',
       handle: (c) => {
         const target = referenceOf(store, argsOf(c).Entity, 'Entity');
+        // A wall exists only for a table enabled for activity feeds: one with posts regarding it (live operations-functions
+        // RetrieveRecordWall.post.success).
+        const feeds = Object.values(relationshipsOf(store, target.logical)).some(
+          (nav) => nav.entity === 'postregarding' && nav.to === 'regardingobjectid',
+        );
+        if (!feeds)
+          throw invalid(
+            `Regarding entity with object type ${typeCodeOf(target.logical)} does not have a relationship with object type ${typeCodeOf('post')}`,
+          );
         const row = rowNamed(store, target.logical, target.id);
         if (!row) throw notFound(target.logical, target.id);
         authorizeRead(c, target.logical, row);
@@ -987,6 +1065,15 @@ function operations(api) {
           throw invalid('RollupType must be 0, 1 or 2.');
         if (given(args.Target)) {
           const target = referenceOf(store, args.Target, 'Target');
+          // The wall rolls the target's activities up first, which only these tables support (live operations-functions
+          // RetrieveTimelineWallRecords.activitypointer.success).
+          if (!TIMELINE_ROLLUP.has(target.logical))
+            throw new DataError(
+              `Rollup on ${target.logical} is not supported.  Supported entities are Account, Contact, Opportunity and Lead.`,
+              400,
+              'InvalidRequest',
+              { innerCode: '0x8004021f' },
+            );
           const row = rowNamed(store, target.logical, target.id);
           if (!row) throw notFound(target.logical, target.id);
           authorizeRead(c, target.logical, row);

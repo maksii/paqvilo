@@ -11,6 +11,8 @@ import { createMetadataService } from './dataverse-metadata.mjs';
 import { handleMetadataPublish, handleMetadataWrite, activateKey } from './dataverse-metadata-tables.mjs';
 import { zipOf } from './dataverse-solutions.mjs';
 import { readSolutionAssetEntries, SolutionArchiveError } from './dataverse-solution-assets.mjs';
+import { relativeLink } from './dataverse-function-references.mjs';
+import { metadataCacheMiss } from './dataverse-operation-signatures.mjs';
 
 const DEFAULT_LCID = 1033;
 const LABEL_LIMIT = 500; // translated text over 500 characters fails the import
@@ -48,6 +50,26 @@ const lcidOf = (value, name) => {
 };
 const baseOf = (api) => Number(api.settings?.localeId ?? DEFAULT_LCID);
 const tableOf = (api, name) => api.store.resolveMapping(lower(required(name, 'EntityName')));
+// A table the message looks up in the metadata cache: an unknown name is the cache's refusal, worded as the message's
+// lookup words it (by logical or platform name, through the lazy cache or not).
+function cachedTableOf(api, name, miss) {
+  const logical = lower(required(name, 'EntityName'));
+  const mapping = api.store.state.mappings[logical];
+  if (mapping?.logicalName) return mapping;
+  throw metadataCacheMiss(api.store, logical, miss);
+}
+const LOGICAL_LOOKUP = { mapping: 'Logical', lazy: false };
+// A table the valid-entities functions name: one no mapping resolves is the cache's refusal by logical name (live
+// cov3-operations 1797639396738 r3-relationship-eligibility-intersect.unknown-referenced and .unknown-referencing).
+function eligibilityTableOf(api, name) {
+  try {
+    return tableOf(api, name);
+  } catch (error) {
+    if (error?.code !== 'UnknownEntity') throw error;
+    throw metadataCacheMiss(api.store, lower(name), LOGICAL_LOOKUP);
+  }
+}
+const PLATFORM_LOOKUP = { mapping: 'Platform', lazy: true };
 const writeState = (api, fn) => api.change(() => api.store.transact(fn));
 
 // ---- Reference checks
@@ -67,20 +89,25 @@ const namesWhere = (api, test) =>
     .sort(/* NOSONAR: preserve default string coercion */);
 
 // ---- Autonumber (default seed 1000)
-// The counter is the next value, kept in settings.autoNumberSequences exactly where the record writer advances it.
+// The counter is the next value, kept in settings.autoNumberSequences exactly where the record writer advances it. The seed
+// stays what it was set to while rows advance the counter, and the next value of a column that has generated none is the seed
+// plus one (live cov8-operations 1797663719365 r8-autonumber-column: seed.before 1000, next.before 1001 although the first row
+// gets 1000; after two generated rows the seed is still 1000 and the next 1002; a row with its own value does not advance it).
 function autoNumberOf(api, c) {
-  const mapping = tableOf(api, argOf(c, 'EntityName'));
+  const mapping = cachedTableOf(api, argOf(c, 'EntityName'), PLATFORM_LOOKUP);
   const attribute = lower(required(argOf(c, 'AttributeName'), 'AttributeName'));
   const definition = api.store.fieldDefinitions(mapping.logicalName)[attribute];
   if (!definition?.autoNumberFormat)
-    throw fail(`The column ${attribute} of ${mapping.logicalName} is not an autonumber column.`);
+    throw fail(
+      `Attribute ${attribute} of entity ${mapping.logicalName} is not an Auto Number attribute. Please confirm the inputs for Attribute and Entity correctly map to an Auto Number attribute.`,
+      400,
+      'InvalidRequest',
+      '0x80060884',
+    );
   const key = `${mapping.logicalName}.${attribute}`;
   const counter = api.store.state.settings?.autoNumberSequences?.[key];
-  return {
-    key,
-    seed: Number(definition.autoNumberSeed ?? 1000),
-    next: Number(counter ?? definition.autoNumberSeed ?? 1000),
-  };
+  const seed = Number(api.store.state.settings?.autoNumberSeeds?.[key] ?? definition.autoNumberSeed ?? 1000);
+  return { key, seed, next: Number(counter ?? seed + 1) };
 }
 
 // ---- Languages
@@ -91,12 +118,19 @@ function languagesOf(api) {
   const base = baseOf(api);
   return {
     base,
-    installed: saved.installed ?? [...new Set([base, ...(api.settings?.languagePacks ?? [])].map(Number))],
+    installed: [...new Set([base, ...(saved.installed ?? api.settings?.languagePacks ?? [])].map(Number))],
     provisioned: saved.provisioned ?? [],
     deprovisioned: saved.deprovisioned ?? [],
   };
 }
-const provisionedOf = (languages) => [...new Set([languages.base, ...languages.provisioned])].sort((a, b) => a - b);
+// The base language comes first (live open26 function.*).
+const provisionedOf = (languages) => [...new Set([languages.base, ...languages.provisioned])];
+// A language pack's version: the organization version with its revision written in five digits (9.2.26112.00164).
+const packVersionOf = (version) =>
+  String(version ?? '').replace(
+    /^(\d+\.\d+\.\d+)\.(\d+)$/,
+    (_, head, revision) => `${head}.${revision.padStart(5, '0')}`,
+  );
 
 // The refusals of ProvisionLanguage, checked without writing (ProvisionLanguageAsync checks them before its job).
 function checkProvision(api, lcid) {
@@ -142,7 +176,10 @@ async function deprovisionLanguage(api, lcid, cleanup) {
 function monikerOf(api, value) {
   const body = value ?? {};
   const typeName = String(body['@odata.type'] ?? '').replace(/^#?Microsoft\.Dynamics\.CRM\./, '');
-  const logical = lower(body.LogicalName ?? typeName);
+  // A link names its table by its set (live cov-operations retrieve-loc-labels-success).
+  const set = /^(\w+)\(/.exec(relativeLink(body['@odata.id'] ?? ''))?.[1];
+  const linked = set && Object.values(api.store.state.mappings ?? {}).find((mapping) => mapping?.entitySet === set);
+  const logical = lower(body.LogicalName ?? (typeName || linked?.logicalName));
   if (!logical) throw fail('EntityMoniker is required.');
   const mapping = tableOf(api, logical);
   const fromId = /\(([^()]+)\)\s*$/.exec(String(body['@odata.id'] ?? ''))?.[1];
@@ -150,7 +187,7 @@ function monikerOf(api, value) {
   if (!id) throw fail('EntityMoniker needs a row id.');
   const rows = api.store.state.tables[mapping.logicalName] ?? [];
   if (!rows.some((row) => lower(row[mapping.idColumn]) === id))
-    throw fail(`Could not find item '${id}'.`, 404, 'NotFound');
+    throw fail(`Entity '${mapping.logicalName}' With Id = ${id} Does Not Exist`, 404, 'NotFound', '0x80040217');
   return { mapping, id };
 }
 // A row's localized labels follow access to the row: the caller must be able to read the moniker's row.
@@ -161,7 +198,7 @@ function authorizeRowRead(api, c, mapping, id) {
 function localizedAttribute(mapping, attribute) {
   const name = lower(required(attribute, 'AttributeName'));
   if (!LOC_ATTRIBUTES[mapping.logicalName]?.includes(name)) {
-    throw fail(`The attribute ${name} of ${mapping.logicalName} does not support localized labels.`);
+    throw fail(`Attribute ${name} does not support localized labels.`, 400, 'InvalidRequest', '0x80044198');
   }
   return name;
 }
@@ -410,6 +447,8 @@ function operations(api) {
     return found;
   };
   const languageArg = (c) => lcidOf(required(argOf(c, 'Language'), 'Language'), 'Language');
+  // A version lookup takes any Edm.Int32; a code that names no language finds nothing.
+  const languageCodeOf = (c) => Number(required(argOf(c, 'Language'), 'Language'));
 
   const ops = [
     // References
@@ -417,19 +456,22 @@ function operations(api) {
       name: 'CanBeReferenced',
       kind: 'action',
       signature: { params: [['EntityName', 'Edm.String']], response: [['CanBeReferenced', 'Edm.Boolean']] },
-      handle: (c) => reply({ CanBeReferenced: canBeReferenced(tableOf(api, argOf(c, 'EntityName'))) }),
+      handle: (c) =>
+        reply({ CanBeReferenced: canBeReferenced(cachedTableOf(api, argOf(c, 'EntityName'), LOGICAL_LOOKUP)) }),
     },
     {
       name: 'CanBeReferencing',
       kind: 'action',
       signature: { params: [['EntityName', 'Edm.String']], response: [['CanBeReferencing', 'Edm.Boolean']] },
-      handle: (c) => reply({ CanBeReferencing: canBeReferencing(tableOf(api, argOf(c, 'EntityName'))) }),
+      handle: (c) =>
+        reply({ CanBeReferencing: canBeReferencing(cachedTableOf(api, argOf(c, 'EntityName'), LOGICAL_LOOKUP)) }),
     },
     {
       name: 'CanManyToMany',
       kind: 'action',
       signature: { params: [['EntityName', 'Edm.String']], response: [['CanManyToMany', 'Edm.Boolean']] },
-      handle: (c) => reply({ CanManyToMany: canManyToMany(tableOf(api, argOf(c, 'EntityName'))) }),
+      handle: (c) =>
+        reply({ CanManyToMany: canManyToMany(cachedTableOf(api, argOf(c, 'EntityName'), LOGICAL_LOOKUP)) }),
     },
     {
       name: 'GetValidManyToMany',
@@ -445,8 +487,11 @@ function operations(api) {
         response: [['EntityNames', 'Collection(Edm.String)']],
       },
       handle: async (c) => {
-        const referencing = tableOf(api, argOf(c, 'ReferencingEntityName'));
-        return reply({ EntityNames: canBeReferencing(referencing) ? namesWhere(api, canBeReferenced) : [] }); // the empty answer is a guess
+        // With no table named the answer lists every table that can be referenced.
+        const name = argOf(c, 'ReferencingEntityName');
+        const referencing = name == null ? null : eligibilityTableOf(api, name);
+        const listed = !referencing || canBeReferencing(referencing);
+        return reply({ EntityNames: listed ? namesWhere(api, canBeReferenced) : [] }); // the empty answer is a guess
       },
     },
     {
@@ -457,8 +502,11 @@ function operations(api) {
         response: [['EntityNames', 'Collection(Edm.String)']],
       },
       handle: async (c) => {
-        const referenced = tableOf(api, argOf(c, 'ReferencedEntityName'));
-        return reply({ EntityNames: canBeReferenced(referenced) ? namesWhere(api, canBeReferencing) : [] }); // the empty answer is a guess
+        // With no table named the answer lists every table that can reference another.
+        const name = argOf(c, 'ReferencedEntityName');
+        const referenced = name == null ? null : eligibilityTableOf(api, name);
+        const listed = !referenced || canBeReferenced(referenced);
+        return reply({ EntityNames: listed ? namesWhere(api, canBeReferencing) : [] }); // the empty answer is a guess
       },
     },
     // Keys: indexStatus and asyncJob are read by keysOf (dataverse-metadata.mjs).
@@ -530,7 +578,7 @@ function operations(api) {
         ],
         response: [['AutoNumberSeedValue', 'Edm.Int64']],
       },
-      handle: (c) => reply({ AutoNumberSeedValue: autoNumberOf(api, c).next }),
+      handle: (c) => reply({ AutoNumberSeedValue: autoNumberOf(api, c).seed }),
     },
     {
       name: 'GetNextAutoNumberValue',
@@ -560,10 +608,14 @@ function operations(api) {
         if (!Number.isSafeInteger(value) || value < 0) throw fail('Value must be a non-negative whole number.');
         const { key: counterKey } = autoNumberOf(api, c);
         privilege(c, 'prvWriteAttribute', 'attribute');
+        // Not recorded (the parity runner does not send it): the new seed is read back as the seed and is the next value
+        // a row gets, as a column that has generated none starts at its seed.
         await writeState(api, () => {
           const settings = (api.store.state.settings ??= {});
           settings.autoNumberSequences ??= {};
           settings.autoNumberSequences[counterKey] = value;
+          settings.autoNumberSeeds ??= {};
+          settings.autoNumberSeeds[counterKey] = value;
         });
         return noContent();
       },
@@ -598,9 +650,11 @@ function operations(api) {
       kind: 'function',
       signature: { params: [['Language', 'Edm.Int32']], response: [['Version', 'Edm.String']] },
       handle: async (c) => {
-        const lcid = languageArg(c);
-        if (!languagesOf(api).installed.includes(lcid)) throw fail(`The language pack ${lcid} is not installed.`);
-        return reply({ Version: api.settings?.version ?? '' }); // the pack version string is a guess
+        // A language that is not installed has no version: the answer is an empty Version, not a refusal.
+        const lcid = languageCodeOf(c);
+        return reply({
+          Version: languagesOf(api).installed.includes(lcid) ? packVersionOf(api.settings?.version) : '',
+        });
       },
     },
     {
@@ -608,9 +662,9 @@ function operations(api) {
       kind: 'function',
       signature: { params: [['Language', 'Edm.Int32']], response: [['Version', 'Edm.String']] },
       handle: async (c) => {
-        const lcid = languageArg(c);
-        if (!provisionedOf(languagesOf(api)).includes(lcid)) throw fail(`The language ${lcid} is not provisioned.`);
-        return reply({ Version: api.settings?.version ?? '' }); // the pack version string is a guess
+        const lcid = languageCodeOf(c);
+        const provisioned = provisionedOf(languagesOf(api)).includes(lcid);
+        return reply({ Version: provisioned ? packVersionOf(api.settings?.version) : '' });
       },
     },
     {
@@ -697,7 +751,14 @@ function operations(api) {
         authorizeRowRead(api, c, mapping, id);
         const attribute = localizedAttribute(mapping, argOf(c, 'AttributeName'));
         const entry = api.store.state.dataverse?.locLabels?.[labelKey(mapping, id, attribute)] ?? {};
-        const localized = Object.entries(entry).map(([lcid, text]) => ({ Label: text, LanguageCode: Number(lcid) }));
+        // Each label carries the null metadata members of a LocalizedLabel (live cov-operations retrieve-loc-labels-success).
+        const localized = Object.entries(entry).map(([lcid, text]) => ({
+          Label: text,
+          LanguageCode: Number(lcid),
+          IsManaged: null,
+          MetadataId: null,
+          HasChanged: null,
+        }));
         const base = localized.find((label) => label.LanguageCode === baseOf(api)) ?? null;
         // IncludeUnpublished adds nothing: labels have no unpublished state here.
         return reply({ Label: { LocalizedLabels: localized, UserLocalizedLabel: base } });
@@ -801,7 +862,7 @@ function operations(api) {
     return noContent();
   }
 
-  // "Create index for {0} for table {1}" is the index job's name. The job validates the data again (activateKey): the key
+  // "Create index for {0} for entity {1}" is the index job's name. The job validates the data again (activateKey): the key
   // is Active when the values are unique and Failed again while duplicates remain.
   async function reactivateKey(c) {
     const { mapping, found } = keyFor(c);

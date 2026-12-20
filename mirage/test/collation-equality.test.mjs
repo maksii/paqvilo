@@ -1,6 +1,7 @@
 // One collation equality key: OData groupby, FetchXML distinct/groupby/countcolumn distinct and TDS DISTINCT, GROUP BY
 // and = fold case and accents under the default CI_AI collation, as $filter equality already does; an _AS collation
 // keeps accented variants apart.
+// @test-kind unproven: the equality key is a local model of the collation; tests with a recorded answer state it
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { equalityKey } from '../lib/dataverse-values.mjs';
@@ -39,12 +40,13 @@ test('equalityKey folds text per collation and canonicalises numbers and ids', (
   assert.equal(equalityKey(null), equalityKey(''));
 });
 
+// @test-kind observation: a live December 2026 group of texts equal under the collation shows the last one in key order.
 test('OData groupby folds case and accents under CI_AI', async (t) => {
   const f = await readFixture(t, { mappings, tables });
   const grouped = await f.json(await f.request('GET', '/x_items?$apply=groupby((x_city),aggregate($count as n))'), 200);
   assert.deepEqual(
     grouped.value.map((row) => [row.x_city, row.n]),
-    [['Zurich', 4]],
+    [['ZURICH', 4]],
   );
 });
 
