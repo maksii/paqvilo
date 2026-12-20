@@ -1968,6 +1968,14 @@ function expandedListedColumns(t, target) {
     .map((name) => name.trim())
     .filter(Boolean);
 }
+// A nested expansion of a collection without a selection lists its configured columns before the inner
+// navigation, even when the collection is empty (r15-spare-child-paging-a-1797787983313 child-paging:default-p1).
+function expansionContextColumns(t, spec, rel, target) {
+  if (spec.select != null) return parseSelect(spec.select);
+  if (rel?.many === false) return expandedListedColumns(t, target);
+  if (!spec.expand?.length) return [];
+  return expandedListedColumns(t, target).filter((name) => name !== '*');
+}
 /** OData context URL: $metadata#set(select,nav(select)) as the platform publishes it. */
 function contextUrl(t, mapping, params, { entity = false } = {}) {
   const describe = (select, expand, owner) => {
@@ -1975,8 +1983,7 @@ function contextUrl(t, mapping, params, { entity = false } = {}) {
     for (const spec of expand ?? []) {
       const rel = owner ? ownRelationship(owner, spec.navigation) : null;
       const target = rel ? t.store.resolveMapping(rel.entity) : null;
-      const columns =
-        spec.select == null && rel?.many === false ? expandedListedColumns(t, target) : parseSelect(spec.select);
+      const columns = expansionContextColumns(t, spec, rel, target);
       parts.push(`${spec.navigation}(${describe(columns, spec.expand ?? [], target).join(',')})`);
     }
     return parts;

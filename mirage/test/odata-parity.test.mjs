@@ -1050,6 +1050,25 @@ test('a keyset site follows every signed page of a nested child collection', asy
   assert.equal(link, undefined);
 });
 
+// @test-kind observation: r15-spare-child-paging-a-1797787983313 child-paging:default-p1 and selected-p1 describe an empty expanded collection.
+test('the context for nested children includes the configured fields when $select is omitted', async (t) => {
+  const observed = { webApiReadResponse: 'jsonnet-indented', evidence: 'Nested child collection context' };
+  const settings = { ...SETTINGS, 'Webapi/contact/fields': 'fullname,birthdate' };
+  const state = fixture();
+  state.tables.contact = [];
+  const { json } = await start(t, { observed, settings, state });
+  const base = `/_api/accounts(${G(1)})?$select=name&$expand=contact_customer_accounts`;
+  for (const select of ['', '$select=fullname,birthdate;']) {
+    const page = await json(`${base}(${select}$orderby=birthdate;$top=1;$expand=parentcustomerid($select=name))`);
+    assert.equal(page.status, 200);
+    assert.deepEqual(page.body.contact_customer_accounts, []);
+    assert.equal(
+      page.body['@odata.context'].split('#')[1],
+      'accounts(name,contact_customer_accounts(fullname,birthdate,parentcustomerid(name)))/$entity',
+    );
+  }
+});
+
 // @test-kind contract: a child continuation without an authored $select must bind the configured child columns.
 test('a select-less child page follows its own link under an explicit child field list', async (t) => {
   const observed = {
