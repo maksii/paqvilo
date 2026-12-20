@@ -2,6 +2,12 @@ import { DataError } from './data-error.mjs';
 const error = (message) => new DataError(message, 400, 'InvalidRequest', { innerCode: '0x80060888' });
 const MAX_INT64 = 9223372036854775807n;
 
+// A followed cookie positions the rows by value, but the $top budget uses the new page size for
+// each preceding page. A $top that fits on one page applies to this page alone (live cov15-odata-query).
+export function remainingPageTop(top, pageSize, previous) {
+  return top <= pageSize ? top : Math.max(0, top - previous);
+}
+
 /** The whole number a $top text holds, as a BigInt; null for any other text. */
 export function topNumber(value) {
   const raw = String(value);

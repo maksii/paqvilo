@@ -1734,7 +1734,7 @@ export function install(api) {
 
   // Annotation and attachment block messages. Their size limit is platform-settings assertAttachmentSize (MaxUploadFileSize
   // against the Base64 length, /_sim overrides honoured), checked per block here and again by the record pipeline at commit.
-  // Initialize*BlocksUpload takes Target and answers a continuation token. Upload is create-only. A Target of the table
+  // Initialize*BlocksUpload takes Target and answers a continuation token. The session fixes whether a note is new. A Target of the table
   // being created is the new row itself, with its id and lookups (live operations-actions CommitAnnotationBlocksUpload.success
   // answers the Target's annotationid); a Target of another table is the row the new one regards (a guess).
   function initBlocksUpload(c, logical, name) {
@@ -1757,14 +1757,58 @@ export function install(api) {
       blocks: new Map(),
       rowId,
       own,
-      // A row the caller names may exist: its stored bytes keep their own key until this session creates a row.
+      // Only a note already present at initialization can be replaced. A create racing another create stays a create.
+      existingNote:
+        own && logical === 'annotation' && id != null && store.rowIndex(mapping, store.tableRows(logical), id) >= 0,
+      creator: c.user?.systemuserid,
+      // Keep the staged bytes separate from the committed file until the row transaction succeeds.
       key: `annotations/${guidKey(rowId)}/${own ? randomInt(2, 2 ** 47) : 1}`,
     });
     return reply(c, name, { FileContinuationToken: token });
   }
 
-  // Commit creates one row (annotation or activitymimeattachment) regarding the session's Target, with the joined bytes as base64
-  // text, through the record create pipeline (blocked extensions and MIME types, size, ownership, plug-ins, audit, hooks, events).
+  // Live cov12-writes/1797712228306 writes.r12-note-blocks-update-existing (.no-file, .columns, .same-name) and
+  // cov14-notes/1797787298783 notes.first and notes.second: commit returns the existing id, and the read of that id
+  // holds the new bytes, keeping omitted columns. The update needs the same caller, target and ordinary write checks.
+  function noteToReplace(c, session, target) {
+    if (!session.existingNote) return null;
+    const { mapping, id } = targetOf(store, target);
+    if (
+      session.creator !== c.user?.systemuserid ||
+      mapping.logicalName !== 'annotation' ||
+      !sameGuid(session.rowId, id)
+    )
+      throw invalid('The file upload session is not valid.');
+    const previous = recordOf(store, mapping, id);
+    authorize(c, mapping, 'update', previous);
+    return previous;
+  }
+
+  function writeBlockRow(c, logical, session, target, row, body) {
+    if (session.existingNote) {
+      return writeFiles((released) => {
+        const previous = recordOf(store, store.resolveMapping(logical), session.rowId);
+        const changes = api.records.authorizeRowBinds(c, logical, target, previous);
+        const priorKey = blobKeyOf(logical, previous);
+        if (priorKey) {
+          released.push(priorKey);
+          row.__blobkey ??= null;
+        }
+        Object.assign(changes, row, { documentbody: body, isdocument: true });
+        return api.records.updateInternal(c, logical, session.rowId, changes);
+      });
+    }
+    fillBlocksRow(row, logical, session, target, body);
+    if (session.own) {
+      // A lookup value takes the same checks as a bind, the owner's assign included.
+      api.records.authorizeLookupValues(c, store.resolveMapping(logical), row);
+      api.records.authorizeRowBinds(c, logical, row);
+    }
+    return write(() => createThroughPipeline(api, c, logical, row));
+  }
+
+  // Commit writes one row (annotation or activitymimeattachment) regarding the session's Target, with the joined bytes as base64
+  // text, through the record write pipeline (blocked extensions and MIME types, size, ownership, plug-ins, audit, hooks, events).
   // The commit's Target carries filename and mimetype; FileName/MimeType parameters are also read. The mimetype falls
   // back to the file name's extension. objectid (and an attachment's activityid) is the lookup { id, logical_name } of the session's
   // Target, as other note writers store it. The activityid mapping is a guess.
@@ -1791,8 +1835,14 @@ export function install(api) {
     if (session.own) assertAttachmentObject(logical, input.Target);
     principals.authorize({ user: c.user, entity: logical, operation: 'create' });
     const target = input.Target && typeof input.Target === 'object' ? input.Target : {};
-    const filename = input.FileName ?? target.filename ?? null;
-    const mimetype = input.MimeType ?? target.mimetype ?? mimeOfName(filename) ?? 'application/octet-stream';
+    const previous = noteToReplace(c, session, target);
+    const filename = input.FileName ?? target.filename ?? previous?.filename ?? null;
+    const mimetype =
+      input.MimeType ?? target.mimetype ?? previous?.mimetype ?? mimeOfName(filename) ?? 'application/octet-stream';
+    assertSessionSize(
+      session,
+      parts.reduce((total, part) => total + sizeOf(part), 0),
+    );
     // A routed session's blocks are committed by the provider; the row carries the key and the routing hooks serve the column.
     const unhold = hold(session.key);
     let size;
@@ -1801,13 +1851,7 @@ export function install(api) {
       size = joined.size;
       const body = joined.bytes ? joined.bytes.toString('base64') : null;
       const row = { filesize: size, filename, mimetype, ...(joined.bytes ? {} : { __blobkey: session.key }) };
-      fillBlocksRow(row, logical, session, target, body);
-      if (session.own) {
-        // The caller's own columns: a lookup value takes the same checks as a bind, the owner's assign included.
-        api.records.authorizeLookupValues(c, api.store.resolveMapping(logical), row);
-        api.records.authorizeRowBinds(c, logical, row);
-      }
-      await write(() => createThroughPipeline(api, c, logical, row));
+      await writeBlockRow(c, logical, session, target, row, body);
     } finally {
       unhold();
     }

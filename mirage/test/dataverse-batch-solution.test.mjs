@@ -352,6 +352,50 @@ test('a JSON write needs its own content type, and a top-level id never supplies
   assert.equal((await call(`widgets(${group[0].body.widgetid})`)).status, 404);
 });
 
+// @test-kind observation: cov14-batch/1797787368514 writes.r14-batch-dependency.{part,group}-{failure,stop}, including response parts and persisted readbacks
+test('JSON batch continuation runs a dependent PATCH after a failed item or group', async (t) => {
+  const { call, request } = await fixture(t);
+  const json = { 'Content-Type': 'application/json' };
+  const missing = {
+    id: '1',
+    method: 'GET',
+    url: `widgets(${randomUUID()})?$select=name`,
+    headers: { Accept: 'application/json' },
+  };
+  for (const grouped of [false, true]) {
+    for (const proceed of [false, true]) {
+      const widgetid = randomUUID();
+      assert.equal((await call('widgets', { method: 'POST', body: { widgetid, name: 'Initial' } })).status, 204);
+      const url = `widgets(${widgetid})`;
+      const patch = { method: 'PATCH', url, headers: { ...json, 'If-Match': '*' } };
+      const requests = grouped
+        ? [
+            { ...patch, id: '0', body: { name: 'Rolled back' }, atomicityGroup: 'g' },
+            { ...missing, atomicityGroup: 'g' },
+          ]
+        : [missing];
+      requests.push(
+        { ...patch, id: '2', body: { name: 'Dependent' }, dependsOn: [grouped ? 'g' : '1'] },
+        { id: '3', method: 'GET', url: url + '?$select=name', headers: missing.headers },
+      );
+      const result = await request('$batch', {
+        method: 'POST',
+        headers: proceed ? { ...json, Prefer: 'odata.continue-on-error' } : json,
+        body: JSON.stringify({ requests }),
+      });
+      assert.equal(result.status, proceed ? 200 : 404);
+      const { parts } = inspectMultipart(Buffer.from(await result.arrayBuffer()), result.headers.get('content-type'));
+      const replies = parts.flatMap((part) => part.multipart?.parts ?? [part]);
+      assert.deepEqual(
+        replies.map((part) => part.status),
+        proceed ? [404, 204, 200] : [404],
+      );
+      if (proceed) assert.equal(replies[2].json.name, 'Dependent');
+      assert.equal((await call(url + '?$select=name')).body.name, proceed ? 'Dependent' : 'Initial');
+    }
+  }
+});
+
 // @test-kind observation: 2026-12-15 Dataverse v9.2 multipart and JSON PATCH readbacks, escaped UTF-16 and text property BOM.
 test('batch part JSON uses escaped code units and raw text keeps UTF-8 with a BOM', async (t) => {
   const { call, request, batch } = await fixture(t);

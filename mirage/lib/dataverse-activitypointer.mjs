@@ -1,4 +1,5 @@
-import { parseDataverseTop } from './dataverse-top.mjs';
+import { parseDataverseTop, remainingPageTop } from './dataverse-top.mjs';
+import { sqlGuidSortKey } from './dataverse-values.mjs';
 // Read-only activitypointer view over the activity tables. A GET reads each activity table through api.records, so that
 // table's privileges, ownership and sharing apply. Each row is projected onto the activitypointer columns with
 // activitytypecode set to its source table, then filtered, ordered and paged with the store's own OData helpers.
@@ -13,8 +14,8 @@ import {
   encodeSkipToken,
   parseDataverseRoute,
   preferenceApplied,
-  skipTokenQueryValue,
 } from './dataverse-odata.mjs';
+import { nextLinkOf } from './dataverse-records.mjs';
 import {
   compileODataPredicate,
   expressionPaths,
@@ -127,12 +128,11 @@ const isSelected = (key, select) => {
 
 // A row of a collection names its type whatever the selection (live cov-odata-query odata-query.setup.activity,
 // activity.castSelect; cov10-writes/1797692952815 writes.r10-activity-reregard-parties.pointers: $select=subject answers
-// activitytypecode too); a row read by its key carries only what was selected.
-const TYPED = new Set(['@odata.etag', '@odata.type']);
-const COLLECTION_TYPED = new Set([...TYPED, TYPE_COLUMN]);
-function pick(row, select, kept = TYPED) {
+// activitytypecode too). A keyed row does too (cov14-window-select/1797787490008 activitypointers.subject and .activityid).
+const TYPED = new Set(['@odata.etag', '@odata.type', TYPE_COLUMN]);
+function pick(row, select) {
   if (select == null) return row;
-  return Object.fromEntries(Object.entries(row).filter(([key]) => kept.has(key) || isSelected(key, select)));
+  return Object.fromEntries(Object.entries(row).filter(([key]) => TYPED.has(key) || isSelected(key, select)));
 }
 
 // The caller's Prefer annotations travel to the source reads, so each row carries what a table read would.
@@ -225,14 +225,15 @@ async function matchingRows(c, api) {
     for (const row of await sourceRows(c, api, source)) rows.push(projectRow(row, source));
   const ctx = store.queryContext(c.identity, { dialect: 'dataverse' });
   const kept = ast ? rows.filter(compileODataPredicate(ast, mapping, ctx)) : rows;
-  if (!order.length) return kept;
-  return sortRows(kept, order, {
+  if (!order.length) return { rows: kept, order };
+  const sorted = sortRows(kept, order, {
     mapping,
     valueOf: (row, path) => store.pathValue(ctx, mapping, row, path),
     definition: (path) => store.pathDefinition(ctx, mapping, path),
     lookupName: ctx.lookupName,
     collation: ctx.settings.collation,
   });
+  return { rows: sorted, order };
 }
 
 // A group of the view by its type column reads each group's aliased value where the type name is read: the platform fails on
@@ -264,41 +265,56 @@ function addPageAnnotations(c, api, body, counted) {
   if (include(GLOBAL_VERSION)) body[`@${GLOBAL_VERSION}`] = globalMetadataVersion(api.store);
 }
 
+// When the view orders by activityid the cookie locates the next activity even if its row disappeared
+// (live cov15-pointer/1797787732689 t3s2.deleted, t5s2.deleted and t0s2.deleted).
+function afterActivity(rows, order, lastId) {
+  if (!lastId) return null;
+  const key = order[0]?.path[0] === 'activityid' && sqlGuidSortKey(lastId);
+  if (key) {
+    const next = rows.findIndex((row) => {
+      const id = sqlGuidSortKey(row.activityid);
+      return order[0].descending ? id < key : id > key;
+    });
+    return next < 0 ? rows.length : next;
+  }
+  const cursor = rows.findIndex((row) => sameId(row.activityid, lastId));
+  return cursor < 0 ? null : cursor + 1;
+}
+
+function activityPage(rows, order, params, maxPageSize) {
+  const top = parseDataverseTop(params.get('$top'), { occurrences: params.getAll('$top').length });
+  const pageSize = Math.min(maxPageSize ?? PAGE_CAP, PAGE_CAP);
+  const skip = params.get('$skiptoken');
+  const token = skip == null ? null : decodeQuerySkipToken(skip);
+  if (skip != null && !token) throw invalid('Malformed XML', '0x80040201');
+  const pageNumber = token?.pageNumber ?? 1;
+  const previous = Math.max(0, pageNumber - 1) * pageSize;
+  const cursor = afterActivity(rows, order, token?.lastId);
+  const offset = cursor ?? previous;
+  const cap = top != null && cursor != null ? offset + remainingPageTop(top, pageSize, previous) : top;
+  const limit = Math.min(rows.length, cap ?? rows.length);
+  const end = Math.min(limit, offset + pageSize);
+  return { page: rows.slice(offset, end), pageNumber, more: end < limit };
+}
+
 async function getCollection(c, api) {
   const params = c.url.searchParams;
-  const rows = await matchingRows(c, api);
+  const { rows, order } = await matchingRows(c, api);
   assertGroupable(params, rows);
   const select = selectOf(params.get('$select'), api.store);
-  const top = params.get('$top');
-  parseDataverseTop(top, { occurrences: params.getAll('$top').length });
-  const cap = top == null ? rows.length : Math.min(rows.length, Number(top));
-  const pageSize = Math.min(c.prefer.maxPageSize ?? PAGE_CAP, PAGE_CAP);
-  const skip = params.get('$skiptoken');
-  let offset = 0;
-  if (skip != null) {
-    const token = decodeQuerySkipToken(skip);
-    if (!token) throw invalid('Malformed XML', '0x80040201');
-    offset = (token.pageNumber - 1) * pageSize;
-  }
-  const end = Math.min(cap, offset + pageSize);
-  const page = rows.slice(offset, end);
+  const { page, pageNumber, more } = activityPage(rows, order, params, c.prefer.maxPageSize);
   const body = { '@odata.context': contextUrl(c.origin, c.version, contextSuffix(c, SET, api.store)) };
   if (params.get('$count') === 'true') body['@odata.count'] = rows.length;
   addPageAnnotations(c, api, body, params.get('$count') === 'true' ? rows.length : null);
-  body.value = page.map((row) => pick(row, select, COLLECTION_TYPED));
-  if (end < cap) {
+  body.value = page.map((row) => pick(row, select));
+  if (more) {
     const token = encodeSkipToken({
-      pageNumber: offset / pageSize + 2,
+      pageNumber: pageNumber + 1,
       lastId: page.at(-1).activityid,
       firstId: page[0].activityid,
       idColumn: 'activityid',
     });
-    const query = new URLSearchParams(params);
-    query.delete('$skiptoken');
-    const text = query.toString().replaceAll('%24', '$');
-    const queryPrefix = text ? text + '&' : '';
-    body['@odata.nextLink'] =
-      `${c.origin}/api/data/${c.version}/${SET}?${queryPrefix}$skiptoken=${skipTokenQueryValue(decodeURIComponent(token))}`;
+    body['@odata.nextLink'] = nextLinkOf(c, `${c.origin}/api/data/${c.version}/${SET}`, token);
   }
   return { status: 200, headers: appliedHeaders(c.prefer, { paged: true }), body };
 }
@@ -385,7 +401,7 @@ async function handle(c, api) {
     case 'entity':
       return c.url.searchParams.has('$expand') ? delegateById(c, api) : getEntity(c, api);
     case 'count':
-      return { status: 200, body: String((await matchingRows(c, api)).length) };
+      return { status: 200, body: String((await matchingRows(c, api)).rows.length) };
     default:
       if (DELEGATED.has(route?.kind)) return delegateById(c, api);
       throw new DataError(

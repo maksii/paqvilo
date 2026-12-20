@@ -285,6 +285,13 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     else out[key] = formatEntity(value, target, { etag: spec.lookupEtag, expand: spec.expand });
   };
 
+  // Portal file reads include the stored name alongside a selected file id, without changing $select or its context
+  // (dec17-portal probe-fields-more-ab-1797630461873 file-select-column:select after.a/b). An empty file has no name.
+  const writeFileName = (out, stored, key, value) => {
+    const name = `${key}_name`;
+    if (value != null && stored?.[key] === value && typeof stored[name] === 'string') out[name] = stored[name];
+  };
+
   const formatEntityProperty = (out, key, value, mapping, stored, expanded) => {
     const spec = expanded.get(key);
     const relationship = spec && (mapping.relationships?.[key] ?? navigationOf?.(mapping, key));
@@ -311,6 +318,7 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
       : formatted(value, columnDefinition, key);
     if (text != null) out[`${key}${FORMATTED}`] = text;
     out[key] = outputValue(value, columnDefinition, key);
+    if (formatting.fileNames && fieldTypeOf(columnDefinition) === 'file') writeFileName(out, stored, key, value);
   };
 
   // formatting.rowCurrency (the portal Web API): a money amount is stated in its row's transaction currency, and a row

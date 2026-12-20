@@ -1,5 +1,6 @@
 import { floatParameterError } from './dataverse-condition-checks.mjs';
 import { parseDataverseDecimalString } from './dataverse-decimal-input.mjs';
+import { remainingPageTop } from './dataverse-top.mjs';
 import { mkdir, rename, rm } from 'node:fs/promises';
 import { dirname, join, resolve, basename } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -78,7 +79,6 @@ import {
   validatePlatformOverrides,
   assertAttachmentPolicy,
   stampActivityAttachment,
-  stampActivityClose,
   stampActivityUpdate,
   stampActivityCreate,
   stampAttachmentSize,
@@ -1288,6 +1288,13 @@ function cursorValue(values, path, definition, mapping, lookupName) {
   return undefined;
 }
 function cursorLabel(values, name, definition, kind) {
+  // Dataverse orders _x_value by the parent's display name. The cookie stores that text as xname,
+  // so resume by its original label even if the last row is gone (live cov14-odata-query lookup.deleted).
+  if (kind === 'lookup') {
+    const lookup = /^_(.+)_value$/.exec(name)?.[1];
+    const label = lookup && values[lookup + 'name'];
+    return typeof label === 'string' && label !== '' ? { id: null, name: label } : undefined;
+  }
   // HTTP choice cookies carry a label. Only a unique match can stand in for a deleted cursor row.
   if (!['choice', 'boolean'].includes(kind) || !own(values, name + 'name')) return undefined;
   const label = values[name + 'name'];
@@ -6362,8 +6369,14 @@ export class DataStore {
     else if (paging) skip = paging.offset;
     else skip = boundedInt(p.$skip ?? 0, '$skip');
     let totalLimit = count;
-    if (paging && p.$top != null)
-      totalLimit = Math.min(count, boundedInt(p.$top, '$top') + (paging.relatedTop ? skip : 0));
+    if (paging && p.$top != null) {
+      const requested = boundedInt(p.$top, '$top');
+      const limit =
+        options.dataverseWebApi && paging.after && !paging.relatedTop
+          ? skip + remainingPageTop(requested, paging.pageSize, paging.offset)
+          : requested + (paging.relatedTop ? skip : 0);
+      totalLimit = Math.min(count, limit);
+    }
     let top;
     if (paging) top = Math.min(paging.pageSize, Math.max(totalLimit - skip, 0));
     else top = p.$top == null ? rows.length : boundedInt(p.$top, '$top');
@@ -7843,8 +7856,7 @@ export class DataStore {
       const status = m.stateStatusDefaults?.[scalar(row.statecode)];
       if (status !== undefined) row.statuscode = clone(status);
     }
-    stampActivityUpdate(row, platformActivity(m));
-    stampActivityClose(row, rows[index], platformActivity(m), m.logicalName);
+    stampActivityUpdate(row, changes, rows[index], m.logicalName, platformActivity(m));
     if (options.coerce) this.assertStateStatus(m, row, options);
     this.assertAllowed(m.logicalName, 'update', row, identity);
     this.validateBindings(m, withoutPlatformLookups(data, options, identity), row, identity, rows[index]);

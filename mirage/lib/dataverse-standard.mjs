@@ -121,7 +121,12 @@ export const standardPartyLists = (logical) =>
 // objecttypecode (live cov12-writes/1797712228306, every note read of writes.r12-note-blocks-update-existing and
 // writes.r12-note-attachment-removed-by-patch). An activity's _regardingobjectid_value brings no regardingobjecttypecode
 // (live cov10-writes/1797692952815 task reads), so this is a fact of the note table, not of a lookup's type column.
-const SELECTED_WITH = new Map([['annotation', new Map([['_objectid_value', 'objecttypecode']])]]);
+// Selecting either appointment endpoint includes the all-day flag (cov14-window-select/1797787490008
+// appointments.scheduledstart, appointments.scheduledend and appointments.both).
+const SELECTED_WITH = new Map([
+  ['annotation', new Map([['_objectid_value', 'objecttypecode']])],
+  ['appointment', new Map(WINDOW.map((name) => [name, 'isalldayevent']))],
+]);
 /** The column a $select of this standard table's column also answers, or null. */
 export const selectedWith = (logical, name) => SELECTED_WITH.get(logical)?.get(name) ?? null;
 

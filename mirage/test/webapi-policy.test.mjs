@@ -598,6 +598,46 @@ test('plain field lists expose only metadata-proven lookup aliases and empty pro
   );
 });
 
+test('a returned file name requires the selected file and column permissions for both fields', () => {
+  const state = fixture();
+  state.mappings.contact.fields = {
+    x_document: { dataverseType: 'file' },
+    x_document_name: { dataverseType: 'nvarchar' },
+  };
+  const store = new DataStore({ state });
+  const portal = {
+    settings: { ...settings, 'Webapi/contact/fields': 'fullname,x_document' },
+    webApiIdentity: { roleSource: 'memberships', roleIds: ['reader'] },
+    records: [
+      {
+        id: 'profile',
+        kind: 'columnpermissionprofile',
+        adx_tablename: 'contact',
+        adx_columnpermissionprofile_webrole: ['reader'],
+        adx_allcolumnpermissions: [746610001],
+      },
+    ],
+  };
+  const policy = () => webApiPolicy(portal, store, 'contact');
+  const file = { x_document: 'ef62d056-99fd-403b-9f66-000000000001' };
+  const name = { x_document_name: 'card.txt' };
+  const row = { ...file, ...name };
+  assert.deepEqual(policy().project(row), row);
+  assert.deepEqual(policy().project(name), {});
+  assert.deepEqual(policy().projectFetch(row), file);
+  assert.throws(() => policy().assert('x_document_name'), { code: 'WebApiFieldNotEnabled' });
+  portal.records.push({
+    id: 'restricted',
+    kind: 'columnpermission',
+    adx_columnpermissionprofileid: 'profile',
+    adx_columnname: 'x_document_name',
+    adx_permissions: [746610000],
+  });
+  assert.deepEqual(policy().project(row), file);
+  portal.records[1].adx_columnname = 'x_document';
+  assert.deepEqual(policy().project(row), {});
+});
+
 test('FetchXML applies the lookup column grant to generated names supplied in provider rows', () => {
   const store = new DataStore({ state: fixture() });
   const lookupGrant = {

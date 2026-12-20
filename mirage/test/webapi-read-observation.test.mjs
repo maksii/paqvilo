@@ -219,6 +219,30 @@ test('portal FetchXML reports each root link alias and its current entity field 
   assert.equal(empty[annotation('missing')], 'parentid');
 });
 
+// @test-kind observation: dec17-portal r2-probe-window-ab-1797640660728 fetchxml-nn-intersect-link:get and spare-more2-a-1797640261018/-b-1797640448536 fetchxml-link-type-in-filter:exists returned the generated root alias even with no matching rows
+test('portal FetchXML annotates a root link with its generated alias and omits nested links', async () => {
+  const store = fixture();
+  const nested =
+    '<link-entity name="widget" from="widgetid" to="widgetid" alias="innerrow"><attribute name="title"/></link-entity>';
+  const filter = '<filter><condition attribute="title" operator="null"/></filter>';
+  for (const [content, count] of [
+    [nested, 1],
+    [filter, 0],
+  ]) {
+    const link = `<link-entity name="widget" from="widgetid" to="widgetid">${content}</link-entity>`;
+    const xml = `<fetch><entity name="widget"><attribute name="title"/>${link}</entity></fetch>`;
+    const [response, { body }] = await request(store, '/_api/widgets?fetchXml=' + encodeURIComponent(xml));
+    assert.equal(response.status, 200, JSON.stringify(body));
+    assert.equal(body.value.length, count);
+    const field = '@widget1.OData.Community.Display.V1.CurrentEntityField';
+    assert.deepEqual(
+      Object.keys(body).filter((key) => key.endsWith('.CurrentEntityField')),
+      [field],
+    );
+    assert.equal(body[field], 'widgetid');
+  }
+});
+
 test('native API permits structural join keys while retaining their projection, filter and order policies', async () => {
   const store = fixture();
   store.state.mappings.detail = {

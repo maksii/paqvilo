@@ -995,6 +995,83 @@ test('keyed nested collection links require a visible child beyond the requested
   }
 });
 
+// @test-kind contract: long order values must not make the portal issue a continuation larger than it accepts.
+test('a keyset site pages rows ordered by long Unicode text without losing rows', async (t) => {
+  const observed = { webApiPagingCursor: 'keyset', evidence: 'Long order column fixture' };
+  const state = fixture();
+  state.mappings.account.fields.name.maxLength = 1000;
+  for (const row of state.tables.account) row.name += '名'.repeat(500);
+  const { json } = await start(t, { observed, state });
+  const options = { headers: { Prefer: 'odata.maxpagesize=1' } };
+  let page = await json('/_api/accounts?$select=name&$orderby=name desc&$top=3', options);
+  for (const id of [G(3), G(2), G(1)]) {
+    assert.equal(page.status, 200);
+    assert.deepEqual(
+      page.body.value.map((row) => row.accountid),
+      [id],
+    );
+    if (id === G(1)) break;
+    const url = new URL(page.body['@odata.nextLink']);
+    assert.ok(url.searchParams.get('$skiptoken').length <= 2048);
+    page = await json(url.pathname + url.search, options);
+  }
+  assert.equal(page.body['@odata.nextLink'], undefined);
+});
+
+// @test-kind contract: a site using keyset collection paging must also accept its own signed expansion links.
+test('a keyset site follows every signed page of a nested child collection', async (t) => {
+  const observed = {
+    webApiReadResponse: 'jsonnet-indented',
+    webApiMemberReads: 'served',
+    webApiPagingCursor: 'keyset',
+    evidence: 'Keyset collection and signed child continuation fixture',
+  };
+  const state = fixture();
+  state.tables.contact[2].parentcustomerid = state.tables.contact[0].parentcustomerid;
+  const { json } = await start(t, { observed, state });
+  const expand = 'contact_customer_accounts($select=contactid,fullname;$top=1;$expand=parentcustomerid($select=name))';
+  const first = await json(`/_api/accounts(${G(1)})?$select=name&$expand=${expand}`);
+  assert.equal(first.status, 200);
+  assert.deepEqual(
+    first.body.contact_customer_accounts.map((row) => row.contactid),
+    [G(11)],
+  );
+  let link = first.body['contact_customer_accounts@odata.nextLink'];
+  for (const id of [G(12), G(13)]) {
+    const url = new URL(link);
+    const page = await json(url.pathname + url.search);
+    assert.equal(page.status, 200);
+    assert.deepEqual(
+      page.body.value.map((row) => row.contactid),
+      [id],
+    );
+    link = page.body['@odata.nextLink'];
+  }
+  assert.equal(link, undefined);
+});
+
+// @test-kind contract: a child continuation without an authored $select must bind the configured child columns.
+test('a select-less child page follows its own link under an explicit child field list', async (t) => {
+  const observed = {
+    webApiReadResponse: 'jsonnet-indented',
+    webApiMemberReads: 'served',
+    webApiPagingCursor: 'keyset',
+    evidence: 'Child continuation with configured columns',
+  };
+  const { json } = await start(t, { observed });
+  const expand = 'contact_customer_accounts($top=1;$expand=parentcustomerid($select=name))';
+  const first = await json(`/_api/accounts(${G(1)})?$select=name&$expand=${expand}`);
+  assert.equal(first.status, 200);
+  const link = new URL(first.body['contact_customer_accounts@odata.nextLink']);
+  const next = await json(link.pathname + link.search);
+  assert.equal(next.status, 200);
+  assert.deepEqual(
+    next.body.value.map((row) => row.contactid),
+    [G(12)],
+  );
+  assert.equal(next.body['@odata.nextLink'], undefined);
+});
+
 // @test-kind security: scoped child continuations may not leak unreadable records or be reused against another parent.
 test('nested child cursors enforce page, query and read boundaries', async (t) => {
   const observed = {

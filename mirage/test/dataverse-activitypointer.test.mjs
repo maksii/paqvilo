@@ -126,6 +126,31 @@ describe('activitypointer view', () => {
     assert.deepEqual(idsOf(typeBody).sort(), [taskId, basicTaskId].sort());
   });
 
+  // @test-kind observation: cov14-pointer-owned/1797787420127 pointer.r14.follow.same, .changed and .none
+  it('resumes after the same activity when a different page size changes the remaining $top', async () => {
+    const path = "activitypointers?$select=activityid&$orderby=activityid&$top=3&$filter=subject%20ne%20'Excluded'";
+    const page = async (url, size) => {
+      const response = await dv.admin(url, { headers: size ? { Prefer: 'odata.maxpagesize=' + size } : {} });
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const expected = idsOf(await page(path));
+    assert.equal(expected.length, 3);
+    const first = await page(path, 1);
+    assert.deepEqual(idsOf(first), expected.slice(0, 1));
+    const next = first['@odata.nextLink'].slice((dv.origin + API).length);
+    const same = await page(next, 1);
+    assert.deepEqual(idsOf(same), expected.slice(1, 2));
+    assert.ok(same['@odata.nextLink']);
+    const changed = await page(next, 2);
+    assert.deepEqual(idsOf(changed), expected.slice(1, 2));
+    assert.equal(changed['@odata.nextLink'], undefined);
+    const without = await page(next);
+    assert.deepEqual(idsOf(without), expected.slice(1));
+    assert.equal(without['@odata.nextLink'], undefined);
+    assert.ok(next.startsWith(path + '&$skiptoken='));
+  });
+
   it('reads one activity by id from whichever table holds it', async () => {
     const response = await dv.admin(`activitypointers(${taskId})`);
     assert.equal(response.status, 200);
@@ -222,6 +247,49 @@ describe('activitypointer by-id reads and privilege', () => {
 
 describe('activitypointer union past one page', () => {
   const guid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+
+  // @test-kind observation: cov15-pointer/1797787732689 t3s2, t5s2 and t0s2 before and after deleting the cookie row
+  it('continues in activity id order after a deleted cursor and respects the new size against $top', async (t) => {
+    const dv = await start();
+    t.after(() => dv.close());
+    const tasks = (dv.store.state.tables.task ??= []);
+    for (let i = 1; i <= 8; i++) tasks.push({ activityid: guid(i), taskid: guid(i), subject: 'Meeting' });
+    const read = async (path, size) => {
+      const response = await dv.admin(path, { headers: { Prefer: 'odata.maxpagesize=' + size } });
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    async function first(top) {
+      const path = 'activitypointers?$select=activityid&$orderby=activityid';
+      const page = await read(top ? path + '&$top=' + top : path, 2);
+      assert.deepEqual(
+        page.value.map((row) => row.activityid),
+        [guid(1), guid(2)],
+      );
+      return page['@odata.nextLink'].slice((dv.origin + API).length);
+    }
+    const three = await first(3);
+    const five = await first(5);
+    const all = await first();
+    async function check(link, size, expected, more = false) {
+      const page = await read(link, size);
+      assert.deepEqual(
+        page.value.map((row) => row.activityid),
+        expected.map(guid),
+      );
+      assert.equal(Boolean(page['@odata.nextLink']), more);
+    }
+    async function follow() {
+      await check(three, 2, [3]);
+      await check(three, 3, [3, 4, 5]);
+      await check(three, 5000, [3, 4, 5]);
+      await check(five, 3, [3, 4]);
+      await check(all, 2, [3, 4], true);
+    }
+    await follow();
+    assert.equal((await dv.admin(`tasks(${guid(2)})`, { method: 'DELETE' })).status, 204);
+    await follow();
+  });
 
   it(
     "follows each source's nextLink, so the union holds every row past 5000 and the count is exact",

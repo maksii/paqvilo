@@ -72,6 +72,47 @@ test('a PATCH that empties a note body leaves no document of size 0; one that cl
   }
 });
 
+// writes.r12-note-blocks-update-existing.no-file, .columns and .same-name
+test('a block commit attaches a document to an existing note and updates only the supplied note columns', async (t) => {
+  const { send } = await start(t);
+  const target = { '@odata.type': `${CRM}annotation`, annotationid: NOTE };
+  const created = await send('POST', 'annotations', {
+    annotationid: NOTE,
+    subject: 'original',
+    notetext: 'first',
+    'objectid_contact@odata.bind': `/contacts(${CONTACT})`,
+  });
+  assert.equal(created.status, 204);
+  const file = { filename: 'file.txt', mimetype: 'text/plain' };
+  const changed = { subject: 'updated', notetext: 'second' };
+  for (const [columns, content, subject, note] of [
+    [file, 'file added', 'original', 'first'],
+    [{ ...file, ...changed }, 'file replaced', 'updated', 'second'],
+    [{}, 'keep name', 'updated', 'second'],
+  ]) {
+    const init = await send('POST', 'InitializeAnnotationBlocksUpload', { Target: target });
+    assert.equal(init.status, 200);
+    const FileContinuationToken = init.json.FileContinuationToken;
+    const BlockId = b64('block-1');
+    const upload = await send('POST', 'UploadBlock', { BlockId, BlockData: b64(content), FileContinuationToken });
+    assert.equal(upload.status, 204);
+    const answer = await send('POST', 'CommitAnnotationBlocksUpload', {
+      Target: { ...target, ...columns },
+      BlockList: [BlockId],
+      FileContinuationToken,
+    });
+    assert.equal(answer.status, 200);
+    assert.equal(answer.json.AnnotationId, NOTE);
+    assert.equal(answer.json.FileSizeInBytes, content.length);
+    const read = await send('GET', `annotations(${NOTE})?$select=${NOTE_READ},notetext`);
+    assert.equal(read.status, 200);
+    assert.deepEqual(
+      (NOTE_READ + ',notetext').split(',').map((key) => read.json[key]),
+      [subject, file.filename, content.length, file.mimetype, b64(content), true, CONTACT, note],
+    );
+  }
+});
+
 test('a note read that names its object also answers the object table; one that does not, does not', async (t) => {
   const { send } = await start(t);
   const created = await send('POST', 'annotations', {

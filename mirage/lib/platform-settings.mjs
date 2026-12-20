@@ -178,17 +178,21 @@ const safeDocument = (text) =>
  * (live cov10-writes/1797692952815 writes.r10-task-closed-readback.close sets statecode 1; .closed-read answers actualend
  * at the PATCH's time, and .patch-closed.after keeps it).
  */
-const isOpenState = (value) => Number(value?.value ?? value ?? 0) === 0;
+const activityState = (value) => Number(value?.value ?? value ?? 0);
 /**
- * A calendar activity (one whose scheduled window is required: an appointment) that closes records its scheduled minutes as
+ * A calendar activity (one whose scheduled window is required: an appointment) that completes records its scheduled minutes as
  * the actual ones (live cov13-writes/1797727726543 writes.r13-appointment-create-derived-columns.patch.completed.read:
  * actualdurationminutes 180 = scheduleddurationminutes; a phone call keeps none,
- * writes.r13-phonecall-create-parties-and-defaults.patch.completed.read).
+ * writes.r13-phonecall-create-parties-and-defaults.patch.completed.read). Scheduled (3) is still open. Cancellation
+ * stamps only actualend (cov14-writes/1797787266172 writes.r14-appointment-state-scheduled and -canceled).
  */
-export function stampActivityClose(row, previous, activity, entity) {
-  if (!activity || !isOpenState(previous.statecode) || isOpenState(row.statecode)) return;
+function stampActivityClose(row, previous, entity) {
+  const calendar = requiresWindow(entity);
+  const open = (state) => state === 0 || (calendar && state === 3);
+  const state = activityState(row.statecode);
+  if (!open(activityState(previous.statecode)) || open(state)) return;
   row.actualend ??= row.modifiedon;
-  if (requiresWindow(entity)) row.actualdurationminutes ??= row.scheduleddurationminutes ?? null;
+  if (calendar && state === 1) row.actualdurationminutes ??= row.scheduleddurationminutes ?? null;
 }
 // The minutes of an activity's scheduled window, which the platform keeps whatever the caller writes (live
 // cov13-writes/1797727726543: writes.r13-appointment-create-derived-columns.patch.end answers 120 after the end moved, and
@@ -198,15 +202,26 @@ function windowMinutes(row) {
   if (row.scheduledstart == null || row.scheduledend == null) return;
   row.scheduleddurationminutes = Math.round((Date.parse(row.scheduledend) - Date.parse(row.scheduledstart)) / MINUTE);
 }
-/** An activity update keeps its scheduled minutes those of its window. */
-export function stampActivityUpdate(row, activity) {
-  if (activity) windowMinutes(row);
+// A single appointment endpoint that crosses the other moves both to the supplied time. Two supplied endpoints
+// must be ordered, and neither may be cleared (cov14-writes/1797787266172 writes.r14-appointment-window-*).
+export function stampActivityUpdate(row, changes, previous, entity, activity) {
+  if (!activity) return;
+  const start = Object.hasOwn(changes, 'scheduledstart');
+  const end = Object.hasOwn(changes, 'scheduledend');
+  if ((start || end) && requiresWindow(entity)) {
+    if (start !== end && Date.parse(row.scheduledend) < Date.parse(row.scheduledstart)) {
+      if (start) row.scheduledend = row.scheduledstart;
+      else row.scheduledstart = row.scheduledend;
+    }
+    assertCalendarWindow(row);
+  }
+  windowMinutes(row);
+  stampActivityClose(row, previous, entity);
 }
 // A calendar activity is created with its window, and no end before its start (live cov13-writes/1797727726543
 // writes.r13-appointment-create-derived-columns.no-times and .end-before-start, each with its .upsert twin; no row is
 // written).
-function assertCalendarWindow(entity, row) {
-  if (!requiresWindow(entity)) return;
+function assertCalendarWindow(row) {
   if (row.scheduledstart == null || row.scheduledend == null)
     throw new DataError('An appointment must have scheduled start and scheduled end set.', 400, 'InvalidArgument', {
       innerCode: '0x80040275',
@@ -226,7 +241,7 @@ export function stampActivityCreate(entity, row, activity) {
   if (!activity) return;
   if (row.scheduledend != null && row.scheduledstart == null) row.scheduledstart = row.scheduledend;
   if (row.scheduledstart != null && row.scheduledend == null) row.scheduledend = row.scheduledstart;
-  assertCalendarWindow(entity, row);
+  if (requiresWindow(entity)) assertCalendarWindow(row);
   windowMinutes(row);
   if (entity !== EMAIL) return;
   row.isunsafe ??= 0;

@@ -198,3 +198,87 @@ test("an appointment's missing row names the appointment, from its own service; 
     `Entity 'ActivityPointer' With Id = ${id(51)} Does Not Exist`,
   );
 });
+
+const appointment = async (send, n) => {
+  const key = id(n);
+  const body = { subject: 'invented', scheduledstart: '2027-01-11T09:00:00Z', scheduledend: '2027-01-11T10:30:00Z' };
+  assert.equal((await create(send, 'appointments', key, body, false)).status, 204);
+  return {
+    key,
+    patch: (changes) => send('PATCH', `appointments(${key})`, changes, { 'If-Match': '*' }),
+  };
+};
+
+// @test-kind observation: live cov14-writes/1797787266172 writes.r14-appointment-window-inverted-start, -end, -pair, clear-start, clear-end and clear-both, including pointer reads
+test('an appointment PATCH moves the omitted endpoint when crossed but refuses a reversed pair or a cleared endpoint', async (t) => {
+  const { send } = await start(t);
+  const early = '2027-01-11T08:30:00Z';
+  const late = '2027-01-11T11:00:00Z';
+  for (const [n, body, time] of [
+    [60, { scheduledstart: late }, late],
+    [64, { scheduledend: early }, early],
+  ]) {
+    const crossed = await appointment(send, n);
+    assert.equal((await crossed.patch(body)).status, 204);
+    for (const table of ['appointments', 'activitypointers'])
+      assert.deepEqual(await windowOf(send, table, crossed.key), [time, time, 0, null]);
+  }
+  const unchanged = await appointment(send, 61);
+  for (const [body, code] of [
+    [{ scheduledstart: '2027-01-11T12:00:00Z', scheduledend: late }, '0x80040203'],
+    [{ scheduledstart: null }, '0x80040275'],
+    [{ scheduledend: null }, '0x80040275'],
+    [{ scheduledstart: null, scheduledend: null }, '0x80040275'],
+  ]) {
+    const answer = await unchanged.patch(body);
+    assert.deepEqual([answer.status, answer.json?.error?.code], [400, code]);
+    for (const table of ['appointments', 'activitypointers'])
+      assert.deepEqual(await windowOf(send, table, unchanged.key), [
+        '2027-01-11T09:00:00Z',
+        '2027-01-11T10:30:00Z',
+        90,
+        null,
+      ]);
+  }
+});
+
+// @test-kind observation: live cov14-writes/1797787266172 writes.r14-appointment-state-scheduled and -canceled, with appointment and activitypointer readbacks
+test('a scheduled appointment stays open until completion and a canceled appointment records no actual minutes', async (t) => {
+  const { send } = await start(t);
+  const transition = async (row, statecode, statuscode, minutes) => {
+    assert.equal((await row.patch({ statecode, statuscode })).status, 204);
+    const endings = [];
+    for (const table of ['appointments', 'activitypointers']) {
+      const { json } = await send('GET', `${table}(${row.key})?$select=${WINDOW},actualend`);
+      assert.deepEqual([json.statecode, json.statuscode, json.actualdurationminutes], [statecode, statuscode, minutes]);
+      endings.push(json.actualend);
+    }
+    assert.equal(endings[0], endings[1]);
+    return endings[0];
+  };
+  const scheduled = await appointment(send, 62);
+  assert.equal(await transition(scheduled, 3, 5, null), null);
+  assert.ok(await transition(scheduled, 1, 3, 90));
+  const canceled = await appointment(send, 63);
+  const end = await transition(canceled, 2, 4, null);
+  assert.ok(end);
+  assert.equal(await transition(canceled, 0, 1, null), end);
+});
+
+// @test-kind observation: cov14-window-select/1797787490008 single column reads of appointments and activitypointers
+test('appointment endpoints bring the all-day flag and each keyed activitypointer read includes its type', async (t) => {
+  const { send } = await start(t);
+  const { key } = await appointment(send, 65);
+  for (const column of ['subject', 'scheduleddurationminutes', 'scheduledstart', 'scheduledend', 'isalldayevent']) {
+    const { json, status } = await send('GET', `appointments(${key})?$select=${column}`);
+    assert.equal(status, 200);
+    if (['scheduledstart', 'scheduledend', 'isalldayevent'].includes(column)) assert.equal(json.isalldayevent, false);
+    else assert.ok(!Object.hasOwn(json, 'isalldayevent'));
+  }
+  for (const column of ['activityid', 'scheduledstart', 'subject', 'activitytypecode']) {
+    const { json, status } = await send('GET', `activitypointers(${key})?$select=${column}`);
+    assert.equal(status, 200);
+    assert.equal(json.activitytypecode, 'appointment');
+    assert.ok(!Object.hasOwn(json, 'isalldayevent'));
+  }
+});

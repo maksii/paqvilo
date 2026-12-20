@@ -806,7 +806,8 @@ function linkOf(c, base, name, token, { raw = false } = {}) {
   return base + '?' + (text ? text + '&' : '') + name + '=' + token;
 }
 // The token is passed to skipTokenQueryValue after one decode: its inner pagingcookie stays percent-encoded.
-const nextLinkOf = (c, base, token) => linkOf(c, base, '$skiptoken', skipTokenQueryValue(decodeURIComponent(token)));
+export const nextLinkOf = (c, base, token) =>
+  linkOf(c, base, '$skiptoken', skipTokenQueryValue(decodeURIComponent(token)));
 const deltaLinkOf = (c, base, token) => linkOf(c, base, '$deltatoken', encodeDeltaToken(token), { raw: true });
 
 // An alternate-key duplicate from the store answers the Web API's 412 Entity Key wording. fn may answer a promise (a store write on
@@ -8062,12 +8063,15 @@ export function createRecordHandlers({
     }
     authorizeLookups(c, mapping, data);
   }
-  /** Authorizes the binds of a row a message creates, as a Web API create does, and normalises them to /set(key). */
-  function authorizeRowBinds(c, logical, data) {
+  /** Authorizes a message's binds and normalises them to /set(key). For an existing row, validate the
+   * caller's Target as a PATCH before the message adds its internal columns. */
+  function authorizeRowBinds(c, logical, target, existing = null) {
     const mapping = store.resolveMapping(logical);
+    if (existing) assertNoDeepUpdate(mapping, target);
+    const data = existing ? payload(mapping, target, true) : target;
     if (Object.keys(data).some((key) => key.endsWith(BIND) && data[key] !== null))
       authorize(c, logical, 'append', mapping);
-    return bindsOf(c, mapping, data, null);
+    return bindsOf(c, mapping, data, existing);
   }
   // The stored row a write addresses, as the hooks' `existing`; the store write itself checks the caller's identity.
   const existingRow = (mapping, id, partitionId) => {

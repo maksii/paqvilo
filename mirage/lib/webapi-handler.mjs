@@ -1826,6 +1826,7 @@ function requestContext(req, res, url, deps, target, method) {
       dateTimeFormat: settings.dateTimeFormat,
       currencySymbol: settings.currencySymbol,
       rowCurrency: true,
+      fileNames: true,
     },
   });
   const read = withoutLookupSelect(withoutEmptySelect(url), target, policy, method);
@@ -2775,8 +2776,8 @@ function prepareFetchProjection(t, deps, store, xml, mapping, nativePolicy) {
 }
 
 function addFetchResponseAnnotations(body, fetched, info, nativePolicy, xml, store) {
-  // Outside the native permission profile, report only caller-authored root aliases. Generated
-  // permission links and links nested under other entities do not describe fields on this result.
+  // Outside the native permission profile, report only the caller's root links. The planner names an unaliased
+  // link even for an empty result (dec17-portal spare-more2 a/b fetchxml-link-type-in-filter:exists).
   if (nativePolicy || xml.includes('<link-entity')) {
     const source = nativePolicy ? (fetched.executedXml ?? fetched.xml ?? xml) : xml;
     const plan = planFetch(parseXmlDocument(source, { root: 'fetch' }), {
@@ -2785,7 +2786,7 @@ function addFetchResponseAnnotations(body, fetched, info, nativePolicy, xml, sto
       linkBudgetError: store.observed?.fetchLinkBudgetError,
     });
     for (const link of plan.root.children.filter((node) => node.name === 'link-entity')) {
-      const alias = nativePolicy ? plan.aliasOf.get(link) : link.attrs.alias;
+      const alias = plan.aliasOf.get(link);
       if (alias) body[`@${alias}.OData.Community.Display.V1.CurrentEntityField`] = link.attrs.to;
     }
   }
@@ -2818,8 +2819,13 @@ function linkChildPages(t, mapping, row, specs, moreChildren) {
     for (const key of ['select', 'filter', 'orderby', 'top'])
       if (spec[key] != null) url.searchParams.set('$' + key, spec[key]);
     url.searchParams.set('$expand', serializeExpand(spec.expand));
+    // Sign the same configured columns that collectionPayload adds to a select-less child read.
+    // Expansion permissions apply here. The follow-up still checks the child table's own enablement.
+    const child = mapping.relationships[spec.navigation].entity;
     const paging = prepareODataPage({
-      url,
+      url: url.searchParams.has('$select')
+        ? url
+        : selectedUrl(url, webApiPolicy(policyPortal(t.store, t.deps), t.store, child, { expansion: true })),
       prefer: t.req.headers.prefer ?? '',
       identity: t.deps.identity,
       revision: t.store.dataRevision(),

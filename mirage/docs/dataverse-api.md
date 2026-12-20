@@ -450,6 +450,10 @@ supplies one: synchronous `UninstallSolution` and `ImportSolutions`, `_Downloade
 - `Merge` for `account`, `contact`, `lead` and `incident`: the target gains the subordinate's empty values and
   `UpdateContent` applies (not on `incident`); ownership, audit and state columns are never copied.
 - `InitializeFrom`, `CalculateRollupField`, `IsValidStateTransition` and `FormatAddress`.
+- When updating an appointment, supply both times to move the window. An end before the start returns 400 if
+  you send both times. Changing just one time past the other moves both to that time, producing a zero-minute
+  appointment. Clearing either time returns 400. Scheduling keeps the appointment open. Completing it records
+  the scheduled minutes as actual minutes, while cancelling it records only the end time.
 - `activitypointer` is a read-only view over the activity tables, read through each source table's privileges,
   ownership and sharing. A read needs `prvReadActivity`; `$filter`, `$orderby`, `$count` and paging work on the combined
   rows, single-row `$expand`, property and `$value` reads go to the source table, and other verbs are refused.
@@ -509,6 +513,9 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
 
 - Single upload: `PATCH` of a file or image column with the bytes as body. Chunked: `InitializeFileBlocksUpload`,
   `UploadBlock`, `CommitFileBlocksUpload` (sessions live in memory; a restart drops them).
+- To replace a note's attachment, pass the existing note as `Target` to `InitializeAnnotationBlocksUpload` and
+  `CommitAnnotationBlocksUpload`. Use the same caller and note ID for both requests. The caller needs permission
+  to update the note. A successful commit returns the original `AnnotationId` and the new `FileSizeInBytes`.
 - Download: `$value` (ranged reads included), `InitializeFileBlocksDownload` and `DownloadBlock`. `DeleteFile` clears
   the column.
 - Downloads answer `Content-Disposition` with `filename=<name>` when the name is an HTTP token, else a quoted ASCII

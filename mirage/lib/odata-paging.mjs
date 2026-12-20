@@ -3,6 +3,7 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 const failure = (message, extra = {}) =>
   Object.assign(new Error(message), { status: 400, code: 'InvalidPagingToken', ...extra });
 const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const MAX_TOKEN_LENGTH = 2048;
 // A keyset cursor binds the path alone: the live paging cookie names the previous page's last row, which the next page
 // resumes after under the $filter, $orderby and $top it is sent with (dec17-portal r14-spare-nextlink-prefer-a-1797728866012
 // and -b-1797729001291 nextlink-changed: another $filter continued after the cookie's row, $orderby desc answered the row
@@ -18,19 +19,35 @@ function keysetCursorRefusal(cursor, query, context) {
   return null;
 }
 
-function readPagingCursor(encoded, sign, query, context, preference, pageSize, keyset) {
-  if (encoded.length > 2048) throw failure('Invalid paging token.');
+function signedToken(cursor, sign) {
+  const data = Buffer.from(JSON.stringify(cursor)).toString('base64url');
+  return data + '.' + sign(data);
+}
+
+function pagingToken(cursor, sign) {
+  let token = signedToken(cursor, sign);
+  // Large order values may exceed the reader's limit. Keep the row id and offset: keysetPage can recover the tuple
+  // from that row. If it was deleted or filtered out, only the offset remains and a concurrent change can shift a page.
+  if (token.length > MAX_TOKEN_LENGTH && cursor.values) token = signedToken({ ...cursor, values: undefined }, sign);
+  if (token.length > MAX_TOKEN_LENGTH) throw failure('Invalid paging token.');
+  return token;
+}
+
+function readPagingCursor(encoded, sign) {
+  if (encoded.length > MAX_TOKEN_LENGTH) throw failure('Invalid paging token.');
   const [data, signature, extra] = encoded.split('.');
   if (!data || !signature || extra !== undefined) throw failure('Invalid paging token.');
   const expected = Buffer.from(sign(data)),
     actual = Buffer.from(signature);
   if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) throw failure('Invalid paging token.');
-  let cursor;
   try {
-    cursor = JSON.parse(Buffer.from(data, 'base64url').toString('utf8'));
+    return JSON.parse(Buffer.from(data, 'base64url').toString('utf8'));
   } catch {
     throw failure('Invalid paging token.');
   }
+}
+
+function assertPagingCursor(cursor, query, context, preference, pageSize, keyset) {
   const refused = keyset ? keysetCursorRefusal(cursor, query, context) : null;
   if (refused) throw refused;
   if (
@@ -44,7 +61,6 @@ function readPagingCursor(encoded, sign, query, context, preference, pageSize, k
     (!keyset && preference && cursor.pageSize !== pageSize)
   )
     throw failure('Paging query, identity or local data changed; restart the query.');
-  return cursor;
 }
 
 // The last row's order values a keyset cursor carries beside its id, as the live paging cookie does (pqpcf_name last="…"):
@@ -80,9 +96,9 @@ function pagePreference(params, prefer, pageWithoutTop) {
 
 // Where a continuation resumes. Only a signed child continuation treats $top as a per-page bound instead of a limit on
 // the whole set. A keyset continuation takes the page size of its own request, a signed one the first page's.
-function continuationOf(encoded, { sign, query, context, preference, pageSize, keyset }) {
-  if (!encoded) return { offset: 0, after: null, relatedTop: false, size: pageSize };
-  const cursor = readPagingCursor(encoded, sign, query, context, preference, pageSize, keyset);
+function continuationOf(cursor, { query, context, preference, pageSize, keyset }) {
+  if (!cursor) return { offset: 0, after: null, relatedTop: false, size: pageSize };
+  assertPagingCursor(cursor, query, context, preference, pageSize, keyset);
   return {
     offset: cursor.offset,
     after: keyset && typeof cursor.after === 'string' ? keysetAfter(cursor) : null,
@@ -120,7 +136,7 @@ export function prepareODataPage({
   revision,
   secret,
   pageWithoutTop = false,
-  keyset = false,
+  keyset: useKeyset = false,
 }) {
   if (revision == null) throw new TypeError('prepareODataPage requires the data revision');
   const params = new URLSearchParams(url.searchParams);
@@ -132,15 +148,18 @@ export function prepareODataPage({
   const { preference, pageSize } = pagePreference(params, prefer, pageWithoutTop);
   const encoded = params.get('$skiptoken');
   params.delete('$skiptoken');
+  const sign = (data) => createHmac('sha256', secret).update(data).digest('base64url');
+  const cursor = encoded ? readPagingCursor(encoded, sign) : null;
+  // linkChildPages always signs an expansion's exact query and data revision. Keep that binding for the entire
+  // child walk even on sites that use keyset paging for their regular collections.
+  const keyset = useKeyset && cursor?.relatedTop !== true;
   const bound = keyset ? KEYSET_BOUND : null;
   const query = digest({
     path: url.pathname,
     params: [...params.entries()].filter(([key]) => !bound || bound.has(key)).sort((a, b) => a[0].localeCompare(b[0])),
   });
   const context = digest(keyset ? { identity } : { identity, revision: String(revision) });
-  const sign = (data) => createHmac('sha256', secret).update(data).digest('base64url');
-  const { offset, after, relatedTop, size } = continuationOf(encoded, {
-    sign,
+  const { offset, after, relatedTop, size } = continuationOf(cursor, {
     query,
     context,
     preference,
@@ -155,17 +174,18 @@ export function prepareODataPage({
     pageSize: size,
     preferenceApplied: preference ? `odata.maxpagesize=${size}` : null,
     nextLink(nextOffset, childPage = false, lastId = null, order = null) {
-      const data = Buffer.from(
-        JSON.stringify({
+      const token = pagingToken(
+        {
           query,
           context,
           offset: nextOffset,
           ...(keyset && lastId != null ? { after: String(lastId), ...keysetValues(order) } : {}),
           pageSize: size,
           ...(childPage || relatedTop ? { relatedTop: true } : {}),
-        }),
-      ).toString('base64url');
-      const search = [...params.entries(), ['$skiptoken', data + '.' + sign(data)]]
+        },
+        sign,
+      );
+      const search = [...params.entries(), ['$skiptoken', token]]
         .map(([key, value]) => encodeLinkPart(key) + '=' + encodeLinkPart(value, key))
         .join('&');
       return url.origin + url.pathname + '?' + search;

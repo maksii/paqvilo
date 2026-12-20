@@ -1,3 +1,4 @@
+// @test-kind security: the commit requires write on the existing row even if the caller could start and stage the upload
 // Hardening of the loopback Dataverse Web API against hostile input: a block upload naming an existing note, column security
 // on RetrieveDuplicates, deeply nested bodies and options, a column bag of thousands of names and a table named after an
 // Object.prototype member. Invented x_ schema, loopback only; each test declares its kind.
@@ -27,49 +28,57 @@ const streamText = async (body) => {
   return Buffer.concat(chunks).toString();
 };
 
-// @test-kind security: a block upload cannot replace the stored body of a note it names by id; the commit is refused and the note's bytes stay as they were
-for (const mode of MODES) {
-  test(`a note block upload naming an existing note leaves that note's bytes unchanged, ${mode.label}`, async (t) => {
-    const h = await routingApi(t, { storage: mode.storage });
-    const body = b64('invented original note body');
-    const created = await h.call('POST', 'annotations', {
-      annotationid: NOTE,
-      subject: 'Invented note',
-      filename: 'note.txt',
-      mimetype: 'text/plain',
-      documentbody: body,
-    });
-    assert.equal(created.status, 204);
-    await h.settle();
-    const stored = () => h.store.tableRows('annotation').find((row) => row.annotationid === NOTE);
-    const before = structuredClone(stored());
-    const rows = h.store.tableRows('annotation').length;
-    const key = before.__blobkey;
-    assert.equal(Boolean(key), mode.storage, 'a routed note keeps its bytes under a blob key');
+async function stageNoteUpdate(t, mode, roles) {
+  const h = await routingApi(t, { storage: mode.storage, roles });
+  const body = b64('invented original note body');
+  const created = await h.call('POST', 'annotations', {
+    annotationid: NOTE,
+    subject: 'Invented note',
+    filename: 'note.txt',
+    mimetype: 'text/plain',
+    documentbody: body,
+  });
+  assert.equal(created.status, 204);
+  await h.settle();
+  const stored = () => h.store.tableRows('annotation').find((row) => row.annotationid === NOTE);
+  const before = structuredClone(stored());
+  const rows = h.store.tableRows('annotation').length;
+  const key = before.__blobkey;
+  assert.equal(Boolean(key), mode.storage, 'a routed note keeps its bytes under a blob key');
 
-    const Target = {
-      '@odata.type': 'Microsoft.Dynamics.CRM.annotation',
-      annotationid: NOTE,
-      filename: 'other.txt',
-      mimetype: 'text/plain',
-    };
-    const init = await h.call('POST', 'InitializeAnnotationBlocksUpload', { Target });
-    assert.equal(init.status, 200);
-    const token = init.json.FileContinuationToken;
-    const block = b64('block-0');
-    const upload = await h.call('POST', 'UploadBlock', {
-      BlockId: block,
-      BlockData: b64('replacement bytes'),
-      FileContinuationToken: token,
-    });
-    assert.equal(upload.status, 204);
-    const commit = await h.call('POST', 'CommitAnnotationBlocksUpload', {
+  const Target = {
+    '@odata.type': 'Microsoft.Dynamics.CRM.annotation',
+    annotationid: NOTE,
+    filename: 'other.txt',
+    mimetype: 'text/plain',
+  };
+  const init = await h.call('POST', 'InitializeAnnotationBlocksUpload', { Target });
+  assert.equal(init.status, 200);
+  const token = init.json.FileContinuationToken;
+  const block = b64('block-0');
+  const upload = await h.call('POST', 'UploadBlock', {
+    BlockId: block,
+    BlockData: b64('replacement bytes'),
+    FileContinuationToken: token,
+  });
+  assert.equal(upload.status, 204);
+
+  const commit = () =>
+    h.call('POST', 'CommitAnnotationBlocksUpload', {
       Target,
       BlockList: [block],
       FileContinuationToken: token,
     });
-    assert.ok(commit.status >= 400, `the commit is refused, got ${commit.status}`);
-    assert.ok(commit.json?.error?.message, 'the refusal carries an error');
+  return { h, body, before, rows, key, stored, commit };
+}
+
+for (const mode of MODES) {
+  test(`a note block upload without write access leaves the existing note's bytes unchanged, ${mode.label}`, async (t) => {
+    const { h, body, before, rows, key, stored, commit } = await stageNoteUpdate(t, mode, ['Basic User']);
+    await removeBasicPrivilege(h.store, 'prvWriteNote');
+    const refused = await commit();
+    assert.equal(refused.status, 403);
+    assert.ok(refused.json?.error?.message, 'the refusal carries an error');
     await h.settle();
 
     assert.deepEqual(stored(), before, 'the stored note row is unchanged');
@@ -81,6 +90,34 @@ for (const mode of MODES) {
     if (mode.storage) {
       const blob = await h.provider.get(key);
       assert.equal(await streamText(blob.body), 'invented original note body');
+    }
+  });
+
+  // @test-kind observation: live cov14-notes/1797787298783 notes.first and notes.second commit and after, same owner and unbound note
+  test(`a caller with write access replaces the bytes of the note it named, ${mode.label}`, async (t) => {
+    const { h, rows, key, stored, commit } = await stageNoteUpdate(t, mode);
+    const answer = await commit();
+    assert.equal(answer.status, 200);
+    assert.deepEqual(answer.json, {
+      '@odata.context':
+        h.server.origin + '/api/data/v9.2/$metadata#Microsoft.Dynamics.CRM.CommitAnnotationBlocksUploadResponse',
+      AnnotationId: NOTE,
+      FileSizeInBytes: 17,
+    });
+    await h.settle();
+    assert.equal(h.store.tableRows('annotation').length, rows);
+    const fields = 'annotationid,subject,documentbody,filename,mimetype,filesize,isdocument';
+    const read = await h.call('GET', `annotations(${NOTE})?$select=${fields}`);
+    assert.equal(read.status, 200);
+    assert.deepEqual(
+      fields.split(',').map((name) => read.json[name]),
+      [NOTE, 'Invented note', b64('replacement bytes'), 'other.txt', 'text/plain', 17, true],
+    );
+    if (mode.storage) {
+      assert.notEqual(stored().__blobkey, key);
+      assert.deepEqual(await h.blobKeys(), [stored().__blobkey]);
+      const blob = await h.provider.get(stored().__blobkey);
+      assert.equal(await streamText(blob.body), 'replacement bytes');
     }
   });
 }
@@ -186,6 +223,17 @@ test('RetrieveDuplicates over HTTP leaves out a secured column the caller may no
   assert.equal(answer.json.value.find((row) => row.x_gadgetid === GADGET_B).x_secret, 'invented-secret-b');
 });
 
+async function removeBasicPrivilege(store, removed) {
+  const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+  const role = store.tableRows('role').find((row) => row.name === 'Basic User');
+  const privilege = store.tableRows('privilege').find((row) => row.name === removed);
+  await store.transact(() => {
+    store.state.tables.roleprivileges = store.state.tables.roleprivileges.filter(
+      (grant) => !(same(grant.roleid?.id, role.roleid) && same(grant.privilegeid?.id, privilege.privilegeid)),
+    );
+  });
+}
+
 // Two clients of one organization: an administrator, and a Basic User whose role lost one privilege.
 async function twoClients(t, removed) {
   const previous = process.env[SECRET_VAR];
@@ -210,14 +258,7 @@ async function twoClients(t, removed) {
     if (previous === undefined) delete process.env[SECRET_VAR];
     else process.env[SECRET_VAR] = previous;
   });
-  const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
-  const role = store.tableRows('role').find((row) => row.name === 'Basic User');
-  const privilege = store.tableRows('privilege').find((row) => row.name === removed);
-  await store.transact(() => {
-    store.state.tables.roleprivileges = store.state.tables.roleprivileges.filter(
-      (grant) => !(same(grant.roleid?.id, role.roleid) && same(grant.privilegeid?.id, privilege.privilegeid)),
-    );
-  });
+  await removeBasicPrivilege(store, removed);
   const signIn = async (appId) => {
     const answer = await fetch(`${api.origin}/${api.tenantId}/oauth2/v2.0/token`, {
       method: 'POST',
@@ -244,7 +285,7 @@ async function twoClients(t, removed) {
   return { store, basic: await signIn(BASIC_APP_ID), adminId: userOf(APP_ID) };
 }
 
-// @test-kind security: the Target of a block upload sets the note's columns; naming another owner needs the assign privilege, as in an ordinary create
+// @test-kind security: naming another owner requires the assign privilege when creating or replacing a note
 test('a note block upload cannot give the note to another user without the assign privilege', async (t) => {
   const { store, basic, adminId } = await twoClients(t, 'prvAssignNote');
   const ordinary = await basic('POST', 'annotations', {
@@ -252,11 +293,14 @@ test('a note block upload cannot give the note to another user without the assig
     'ownerid@odata.bind': `/systemusers(${adminId})`,
   });
   assert.equal(ordinary.status, 403);
-  for (const [owner, status] of [
-    [{ ownerid: { id: adminId, logical_name: 'systemuser' } }, 403],
-    [{ 'ownerid@odata.bind': `/systemusers(${adminId})` }, 403],
-    [{}, 200],
+  const bind = { 'ownerid@odata.bind': `/systemusers(${adminId})` };
+  for (const [owner, status, count] of [
+    [{ ownerid: { id: adminId, logical_name: 'systemuser' } }, 403, 0],
+    [bind, 403, 0],
+    [{}, 200, 1],
+    [bind, 403, 1],
   ]) {
+    const before = structuredClone(store.tableRows('annotation'));
     const Target = { '@odata.type': 'Microsoft.Dynamics.CRM.annotation', annotationid: NOTE, subject: 'Invented note' };
     const init = await basic('POST', 'InitializeAnnotationBlocksUpload', { Target });
     const FileContinuationToken = init.json.FileContinuationToken;
@@ -268,7 +312,8 @@ test('a note block upload cannot give the note to another user without the assig
       FileContinuationToken,
     });
     assert.equal(commit.status, status, JSON.stringify(commit.json));
-    assert.equal(store.tableRows('annotation').length, status === 200 ? 1 : 0);
+    assert.equal(store.tableRows('annotation').length, count);
+    if (status === 403) assert.deepEqual(store.tableRows('annotation'), before);
   }
 });
 

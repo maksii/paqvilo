@@ -194,6 +194,18 @@ test('an upload over the column limit from the exported MaxValue is refused and 
   assert.equal((await stored(call, 'x_note'))[0], 404);
 });
 
+// @test-kind observation: dec17-portal probe-fields-more-ab-1797630461873 file-select-column:select after.a and after.b returned the uploaded file's name beside the selected file id, absent from the context
+test('selecting an uploaded file includes its name without adding it to the requested column list', async (t) => {
+  const { call } = await site(t);
+  const route = `x_cards(${CARD})`;
+  const put = await call('PUT', `${route}/x_note`, 'card', { ...OCTET, 'x-ms-file-name': 'card.txt' });
+  assert.equal(put.status, 204);
+  const row = await (await call('GET', `${route}?$select=x_title,x_note,x_badge`)).json();
+  assert.match(row['@odata.context'], /#x_cards\(x_title,x_note,x_badge\)\/\$entity$/);
+  assert.match(row.x_note, /^[0-9a-f-]{36}$/i);
+  assert.equal(row.x_note_name, 'card.txt');
+});
+
 // @test-kind observation: dec17-portal r7b-spare-zero-ab-1797670149150 zero-byte-upload:put and patch (listed.a and listed.b, paqvilo-developer webapi-contract-parity): an empty file upload answers 400 9004010D cdscode 0x80060888 and stores nothing; zero-byte-upload:column (listed.a and listed.b): the empty file column reads "<column>": null
 test('a zero-byte file upload is refused by PUT and PATCH, stores nothing and the empty column reads null', async (t) => {
   const { call } = await site(t);
@@ -213,6 +225,7 @@ test('a zero-byte file upload is refused by PUT and PATCH, stores nothing and th
   // zero-byte-upload:column: the empty column reads null under its own name.
   const row = await (await call('GET', `x_cards(${CARD})?$select=x_title,x_note`)).json();
   assert.equal(row.x_note, null);
+  assert.equal(Object.hasOwn(row, 'x_note_name'), false);
   assert.equal(Object.hasOwn(row, '_x_note_value'), false);
 });
 

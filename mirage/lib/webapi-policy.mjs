@@ -1011,6 +1011,20 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
     Object.keys(row).some(
       (key) => !key.includes('@') && fieldKind(definitionOf(key)) === 'money' && allowedColumn(key),
     );
+  // A name returned with a selected file is not a grant to request that name directly. Require both the readable
+  // file id and the companion's own column permission, even though only the file is listed in Webapi/<table>/fields.
+  const fileNameCompanion = (row, name) => {
+    if (!name.endsWith('_name')) return false;
+    const file = name.slice(0, -5);
+    return (
+      Object.hasOwn(row, file) &&
+      typeof row[file] === 'string' &&
+      GUID_PATTERN.test(row[file]) &&
+      String(definitionOf(file)?.dataverseType ?? '').toLowerCase() === 'file' &&
+      allowed(file) &&
+      columnAllowed(name, 'read')
+    );
+  };
   // One property of a projected row.
   const projectEntry = (result, name, value, allowedColumn, currency) => {
     // Control information (@odata.etag and similar) is not a column.
@@ -1038,7 +1052,10 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
     if (!row || typeof row !== 'object') return row;
     const result = {};
     const currency = currencyCompanion(row, allowedColumn);
-    for (const [name, value] of Object.entries(row)) projectEntry(result, name, value, allowedColumn, currency);
+    for (const [name, value] of Object.entries(row)) {
+      if (allowedColumn === allowed && typeof value === 'string' && fileNameCompanion(row, name)) result[name] = value;
+      else projectEntry(result, name, value, allowedColumn, currency);
+    }
     return result;
   };
   return {
