@@ -2148,7 +2148,12 @@ function collectionBody(t, mapping, params, result, value, paging) {
   body['@Microsoft.Dynamics.CRM.globalmetadataversion'] = globalMetadataVersion(t.store);
   body.value = value;
   if (paging && result.paging?.moreRecords)
-    body['@odata.nextLink'] = paging.nextLink(result.paging.nextOffset, false, result.paging.lastId);
+    body['@odata.nextLink'] = paging.nextLink(
+      result.paging.nextOffset,
+      false,
+      result.paging.lastId,
+      result.paging.order,
+    );
   return body;
 }
 
@@ -2369,6 +2374,10 @@ function collectionPage(t, url, predicate) {
     });
   } catch (error) {
     const token = url.searchParams.get('$skiptoken') ?? '';
+    // Another table's paging cookie (dec17-portal r14-spare-nextlink-prefer-a-1797728866012 and -b-1797729001291
+    // skiptoken-other-collection, with and without the first page's Prefer).
+    if (error?.otherCollection)
+      throw new DataError(error.message, 400, 'InvalidPagingToken', { innerCode: '0x80041103' });
     if (error?.code === 'InvalidPagingToken' && !token.includes('.') && !token.trimStart().startsWith('<'))
       throw new DataError('Malformed XML', 400, 'InvalidPagingToken', { innerCode: '0x80040201' });
     throw error;
@@ -2626,14 +2635,31 @@ function assertPortalFetchPaging(xml, counted, preferPaged) {
     );
 }
 
+// A FetchXML read without its own page size is paged by Prefer odata.maxpagesize as by a count attribute: the first page
+// with the paging cookie and morerecords, and no @odata.nextLink (dec17-portal r14-spare-nextlink-prefer-a-1797728866012
+// and -b-1797729001291 fetchxml-prefer: <fetch> with odata.maxpagesize=2 answered two of five rows so, whatever Prefer
+// the same URL was read with later).
+function preferPagedFetchXml(xml, prefer) {
+  const size = Number(/(?:^|,)\s*odata\.maxpagesize\s*=\s*(\d+)\s*(?:,|$)/i.exec(String(prefer ?? ''))?.[1] ?? 0);
+  if (!size) return xml;
+  let attrs;
+  try {
+    attrs = parseFetchXml(xml).attrs ?? {};
+  } catch {
+    return xml;
+  }
+  if (attrs.count != null || attrs.top != null || /^(?:true|1)$/i.test(String(attrs.aggregate ?? ''))) return xml;
+  return String(xml).replace(/<fetch\b/, `<fetch count="${Math.min(size, 5000)}"`);
+}
+
 async function getFetch(t) {
   const { url, store, deps, mapping } = t;
-  const authoredXml = url.searchParams.get('fetchXml');
   assertPortalFetchPaging(
-    authoredXml,
+    url.searchParams.get('fetchXml'),
     url.searchParams.get('$count') === 'true',
     preferredPageSize(t.req.headers.prefer),
   );
+  const authoredXml = preferPagedFetchXml(url.searchParams.get('fetchXml'), t.req.headers.prefer);
   assertPortalFetchConvertible(store, authoredXml, deps.metadata);
   const xml = deps.identity?.admin ? authoredXml : authorPortalFetch(store, authoredXml);
   const nativePolicy = !deps.identity?.admin && store.observed?.tablePermissionQueryPipeline === 'native-classic';

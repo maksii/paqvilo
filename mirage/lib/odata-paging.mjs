@@ -1,11 +1,24 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 
-const failure = (message) => Object.assign(new Error(message), { status: 400, code: 'InvalidPagingToken' });
+const failure = (message, extra = {}) =>
+  Object.assign(new Error(message), { status: 400, code: 'InvalidPagingToken', ...extra });
 const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-// The parameters a keyset cursor binds: those that choose and order the rows, not the columns read.
-const KEYSET_BOUND = new Set(['$filter', '$orderby', '$top', '$apply', '$search', 'fetchXml']);
+// A keyset cursor binds the path alone: the live paging cookie names the previous page's last row, which the next page
+// resumes after under the $filter, $orderby and $top it is sent with (dec17-portal r14-spare-nextlink-prefer-a-1797728866012
+// and -b-1797729001291 nextlink-changed: another $filter continued after the cookie's row, $orderby desc answered the row
+// before it, an appended $top=3 the one row left of three).
+const KEYSET_BOUND = new Set();
 
-function readPagingCursor(encoded, sign, query, context, preference, pageSize) {
+// The keyset cursor's own checks: another collection's token is a paging cookie naming the other table's attributes
+// (r14 skiptoken-other-collection: 400 cdscode 0x80041103); the page size is the continuation's own (below).
+function keysetCursorRefusal(cursor, query, context) {
+  if (cursor.query !== query)
+    return failure('The paging cookie names attributes of another table.', { otherCollection: true });
+  if (cursor.context !== context) return failure('Paging identity changed; restart the query.');
+  return null;
+}
+
+function readPagingCursor(encoded, sign, query, context, preference, pageSize, keyset) {
   if (encoded.length > 2048) throw failure('Invalid paging token.');
   const [data, signature, extra] = encoded.split('.');
   if (!data || !signature || extra !== undefined) throw failure('Invalid paging token.');
@@ -18,6 +31,8 @@ function readPagingCursor(encoded, sign, query, context, preference, pageSize) {
   } catch {
     throw failure('Invalid paging token.');
   }
+  const refused = keyset ? keysetCursorRefusal(cursor, query, context) : null;
+  if (refused) throw refused;
   if (
     cursor.query !== query ||
     cursor.context !== context ||
@@ -26,23 +41,77 @@ function readPagingCursor(encoded, sign, query, context, preference, pageSize) {
     !Number.isInteger(cursor.pageSize) ||
     cursor.pageSize < 1 ||
     cursor.pageSize > 5000 ||
-    (preference && cursor.pageSize !== pageSize)
+    (!keyset && preference && cursor.pageSize !== pageSize)
   )
     throw failure('Paging query, identity or local data changed; restart the query.');
   return cursor;
+}
+
+// The last row's order values a keyset cursor carries beside its id, as the live paging cookie does (pqpcf_name last="…"):
+// the next page resumes after those values under the $filter it is sent with, also when that filter no longer reads the
+// cursor row (r14-spare-nextlink-prefer-a-1797728866012 and -b-1797729001291 nextlink-changed:filter-p2, n3 and n4 after
+// a first page ending at n2 that the new filter excludes).
+function keysetValues(order) {
+  const values = Object.fromEntries(
+    (order ?? []).filter((spec) => typeof spec?.name === 'string').map((spec) => [spec.name, spec.last]),
+  );
+  return Object.keys(values).length ? { values } : {};
+}
+function keysetAfter(cursor) {
+  const values = cursor.values;
+  return values && typeof values === 'object' && !Array.isArray(values)
+    ? { id: cursor.after, values }
+    : { id: cursor.after };
+}
+
+// The page size a read asks for. The unfiltered Global read in PCF session F ignored maxpagesize without $top; the portal
+// honoured it without $top for an explicit $filter (2026-12-15) and for a permission predicate (hosted F1 API-02c).
+// $top still bounds the whole result across pages. A maxpagesize of 0 is no page size: the read answers as without the
+// preference (dec17-portal spare-more2-a-1797640261018 and spare-more2-b-1797640448536 maxpagesize-invalid:
+// odata.maxpagesize=0 with an explicit $filter answered 200).
+function pagePreference(params, prefer, pageWithoutTop) {
+  const paged = pageWithoutTop || params.has('$top') || Boolean(params.get('$filter')?.trim());
+  const matched = paged ? /(?:^|,)\s*odata\.maxpagesize\s*=\s*(\d+)\s*(?:,|$)/i.exec(prefer) : null;
+  const preference = matched && Number(matched[1]) === 0 ? null : matched;
+  const pageSize = preference ? Math.min(Number(preference[1]), 5000) : 5000;
+  if (!pageSize || !Number.isSafeInteger(pageSize)) throw failure('Invalid odata.maxpagesize preference.');
+  return { preference, pageSize };
+}
+
+// Where a continuation resumes. Only a signed child continuation treats $top as a per-page bound instead of a limit on
+// the whole set. A keyset continuation takes the page size of its own request, a signed one the first page's.
+function continuationOf(encoded, { sign, query, context, preference, pageSize, keyset }) {
+  if (!encoded) return { offset: 0, after: null, relatedTop: false, size: pageSize };
+  const cursor = readPagingCursor(encoded, sign, query, context, preference, pageSize, keyset);
+  return {
+    offset: cursor.offset,
+    after: keyset && typeof cursor.after === 'string' ? keysetAfter(cursor) : null,
+    relatedTop: cursor.relatedTop === true,
+    size: keyset ? pageSize : cursor.pageSize,
+  };
+}
+
+// Next links write the comma of a list of columns as it is and encode any other (portal capture
+// paging-skiptoken-success-global, and the Dataverse Web API's links).
+const LISTED_OPTIONS = new Set(['$select', '$orderby', '$expand']);
+function encodeLinkPart(value, key) {
+  const text = encodeURIComponent(value).replaceAll('%24', '$');
+  return LISTED_OPTIONS.has(key) ? text.replaceAll('%2C', ',').replaceAll('%2F', '/') : text;
 }
 
 /**
  * Simulator cursors bind query, persona and data; they never grant record access.
  * `revision` is the store's data revision (DataStore#dataRevision), which advances with
  * every committed change, so a request doesn't digest the whole state.
- */
-/**
- * keyset (observed webApiPagingCursor keyset): the cursor names the previous page's last row and binds the read's
- * path, $filter, $orderby and $top and the persona, not the data revision or the columns read; the next page resumes
- * after that row (dec17-portal spare-more2-a-1797640261018 and spare-more2-b-1797640448536: paging-next-after-write page2
- * answered the rows after the first page's last row though a row was created between the pages, and
- * skiptoken-reused-with-other-query answered the same rows with another $select).
+ *
+ * keyset (observed webApiPagingCursor keyset): the cursor names the previous page's last row and binds the read's path
+ * and the persona, not the data revision, the query options or the page size; the next page resumes after that row
+ * under the options and the odata.maxpagesize it is sent with, 5000 without one (dec17-portal
+ * spare-more2-a-1797640261018 and spare-more2-b-1797640448536: paging-next-after-write page2 answered the rows after the
+ * first page's last row though a row was created between the pages, and skiptoken-reused-with-other-query answered the
+ * same rows with another $select; r14-spare-nextlink-prefer-a-1797728866012 and -b-1797729001291 nextlink-prefer: the
+ * link followed with no Prefer, maxpagesize=5000 or the annotations alone answered every row left, with maxpagesize=1
+ * pages of one).
  */
 export function prepareODataPage({
   url,
@@ -60,16 +129,7 @@ export function prepareODataPage({
       status: 400,
       code: 'QueryParamNotSupported',
     });
-  // The unfiltered Global read in PCF session F ignored maxpagesize without $top. The portal honoured
-  // it without $top for an explicit $filter (2026-12-15) and for a permission predicate (hosted F1 API-02c).
-  // $top still bounds the whole result across pages.
-  const paged = pageWithoutTop || params.has('$top') || Boolean(params.get('$filter')?.trim());
-  // A maxpagesize of 0 is no page size: the read answers as without the preference (dec17-portal spare-more2-a-1797640261018
-  // and spare-more2-b-1797640448536 maxpagesize-invalid: odata.maxpagesize=0 with an explicit $filter answered 200).
-  const matched = paged ? /(?:^|,)\s*odata\.maxpagesize\s*=\s*(\d+)\s*(?:,|$)/i.exec(prefer) : null;
-  const preference = matched && Number(matched[1]) === 0 ? null : matched;
-  const pageSize = preference ? Math.min(Number(preference[1]), 5000) : 5000;
-  if (!pageSize || !Number.isSafeInteger(pageSize)) throw failure('Invalid odata.maxpagesize preference.');
+  const { preference, pageSize } = pagePreference(params, prefer, pageWithoutTop);
   const encoded = params.get('$skiptoken');
   params.delete('$skiptoken');
   const bound = keyset ? KEYSET_BOUND : null;
@@ -78,19 +138,15 @@ export function prepareODataPage({
     params: [...params.entries()].filter(([key]) => !bound || bound.has(key)).sort((a, b) => a[0].localeCompare(b[0])),
   });
   const context = digest(keyset ? { identity } : { identity, revision: String(revision) });
-  // Only a signed child continuation treats $top as a per-page bound instead of a limit on the whole set.
-  let relatedTop = false,
-    offset = 0,
-    after = null,
-    size = pageSize;
   const sign = (data) => createHmac('sha256', secret).update(data).digest('base64url');
-  if (encoded) {
-    const cursor = readPagingCursor(encoded, sign, query, context, preference, pageSize);
-    offset = cursor.offset;
-    if (keyset && typeof cursor.after === 'string') after = { id: cursor.after };
-    relatedTop = cursor.relatedTop === true;
-    size = cursor.pageSize;
-  }
+  const { offset, after, relatedTop, size } = continuationOf(encoded, {
+    sign,
+    query,
+    context,
+    preference,
+    pageSize,
+    keyset,
+  });
   return {
     params,
     offset,
@@ -98,26 +154,19 @@ export function prepareODataPage({
     relatedTop,
     pageSize: size,
     preferenceApplied: preference ? `odata.maxpagesize=${size}` : null,
-    nextLink(nextOffset, childPage = false, lastId = null) {
+    nextLink(nextOffset, childPage = false, lastId = null, order = null) {
       const data = Buffer.from(
         JSON.stringify({
           query,
           context,
           offset: nextOffset,
-          ...(keyset && lastId != null ? { after: String(lastId) } : {}),
+          ...(keyset && lastId != null ? { after: String(lastId), ...keysetValues(order) } : {}),
           pageSize: size,
           ...(childPage || relatedTop ? { relatedTop: true } : {}),
         }),
       ).toString('base64url');
-      // Next links write the comma of a list of columns as it is and encode any other (portal capture
-      // paging-skiptoken-success-global, and the Dataverse Web API's links).
-      const listed = new Set(['$select', '$orderby', '$expand']);
-      const encode = (value, key) => {
-        const text = encodeURIComponent(value).replaceAll('%24', '$');
-        return listed.has(key) ? text.replaceAll('%2C', ',').replaceAll('%2F', '/') : text;
-      };
       const search = [...params.entries(), ['$skiptoken', data + '.' + sign(data)]]
-        .map(([key, value]) => encode(key) + '=' + encode(value, key))
+        .map(([key, value]) => encodeLinkPart(key) + '=' + encodeLinkPart(value, key))
         .join('&');
       return url.origin + url.pathname + '?' + search;
     },
