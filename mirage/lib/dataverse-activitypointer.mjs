@@ -294,7 +294,8 @@ function activityPage(rows, order, params, maxPageSize) {
   const cap = top != null && cursor != null ? offset + remainingPageTop(top, pageSize, previous) : top;
   const limit = Math.min(rows.length, cap ?? rows.length);
   const end = Math.min(limit, offset + pageSize);
-  return { page: rows.slice(offset, end), pageNumber, more: end < limit };
+  const paged = top == null || maxPageSize == null || top > maxPageSize;
+  return { page: rows.slice(offset, end), pageNumber, more: end < limit, paged };
 }
 
 async function getCollection(c, api) {
@@ -302,7 +303,7 @@ async function getCollection(c, api) {
   const { rows, order } = await matchingRows(c, api);
   assertGroupable(params, rows);
   const select = selectOf(params.get('$select'), api.store);
-  const { page, pageNumber, more } = activityPage(rows, order, params, c.prefer.maxPageSize);
+  const { page, pageNumber, more, paged } = activityPage(rows, order, params, c.prefer.maxPageSize);
   const body = { '@odata.context': contextUrl(c.origin, c.version, contextSuffix(c, SET, api.store)) };
   if (params.get('$count') === 'true') body['@odata.count'] = rows.length;
   addPageAnnotations(c, api, body, params.get('$count') === 'true' ? rows.length : null);
@@ -316,7 +317,7 @@ async function getCollection(c, api) {
     });
     body['@odata.nextLink'] = nextLinkOf(c, `${c.origin}/api/data/${c.version}/${SET}`, token);
   }
-  return { status: 200, headers: appliedHeaders(c.prefer, { paged: true }), body };
+  return { status: 200, headers: appliedHeaders(c.prefer, { paged }), body };
 }
 
 const missingRow = (id) =>

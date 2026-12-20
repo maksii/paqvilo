@@ -257,6 +257,11 @@ describe('activitypointer union past one page', () => {
     const read = async (path, size) => {
       const response = await dv.admin(path, { headers: { Prefer: 'odata.maxpagesize=' + size } });
       assert.equal(response.status, 200);
+      const top = new URL(path, dv.origin).searchParams.get('$top');
+      assert.equal(
+        response.headers.get('preference-applied'),
+        top && size >= Number(top) ? null : 'odata.maxpagesize=' + size,
+      );
       return response.json();
     };
     async function first(top) {
