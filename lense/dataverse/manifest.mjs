@@ -1,4 +1,4 @@
-import fs from 'node:fs/promises';
+import { readInputFile } from './input-file.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
@@ -363,15 +363,15 @@ export function validateManifest(input = requiredArgument('validateManifest(mani
 
 export async function readManifest(file = requiredArgument('readManifest(file)', 'a manifest file path')) {
   if (file instanceof URL) file = fileURLToPath(file);
-  const raw = JSON.parse(await fs.readFile(file, 'utf8'));
+  const raw = JSON.parse(await readInputFile(file, 'manifest'));
   for (const form of raw.forms ?? [])
-    if (form.formXmlFile) form.formXml = await fs.readFile(path.resolve(path.dirname(file), form.formXmlFile), 'utf8');
+    if (form.formXmlFile) form.formXml = await readInputFile(path.resolve(path.dirname(file), form.formXmlFile));
   for (const view of raw.views ?? [])
     for (const [source, target] of [
       ['fetchXmlFile', 'fetchXml'],
       ['layoutXmlFile', 'layoutXml'],
     ])
-      if (view[source]) view[target] = await fs.readFile(path.resolve(path.dirname(file), view[source]), 'utf8');
+      if (view[source]) view[target] = await readInputFile(path.resolve(path.dirname(file), view[source]));
   const manifest = validateManifest(raw);
   for (const form of manifest.forms)
     ensure(typeof form.formXml === 'string' && form.formXml.includes('<form'), 'formXML required');

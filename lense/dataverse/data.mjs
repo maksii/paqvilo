@@ -1,4 +1,4 @@
-import fs from 'node:fs/promises';
+import { readInputFile } from './input-file.mjs';
 import { randomUUID } from 'node:crypto';
 import { digest } from './manifest.mjs';
 import { privateJson } from './connection.mjs';
@@ -166,7 +166,7 @@ function validateQueries(items, tables) {
   }
 }
 export async function readCatalogue(file = requiredArgument('readCatalogue(file)', 'a data catalogue file path')) {
-  return validateCatalogue(JSON.parse(await fs.readFile(file, 'utf8')));
+  return validateCatalogue(JSON.parse(await readInputFile(file, 'catalogue')));
 }
 
 async function context(input, client) {

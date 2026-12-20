@@ -123,6 +123,24 @@ function popupGuards() {
   };
 }
 
+// Chromium 159 shares the debugger pause across clients. In 161 each client must release its own
+// pause. In the co-client fixtures, mirror the other client's immediate resume on this session
+// before the driver can guard the popup. The driver's own commands still meet the ordering gates.
+class EarlyPopupSocket extends WebSocket {
+  constructor(url) {
+    super(url);
+    let nextId = 1_100_000_000;
+    this.addEventListener('message', (event) => {
+      const { method, sessionId, params } = JSON.parse(event.data);
+      if (method !== 'Target.attachedToTarget' || sessionId || !params.waitingForDebugger) return;
+      if (params.targetInfo.type !== 'page' || !params.targetInfo.openerId) return;
+      super.send(
+        JSON.stringify({ id: nextId++, method: 'Runtime.runIfWaitingForDebugger', sessionId: params.sessionId }),
+      );
+    });
+  }
+}
+
 /**
  * The driver's WebSocket, unchanged except that it records the fate of each named write: the fate settles, naming the
  * session kind, when the driver fails a paused request whose path is that write's. The type of every attached target is
@@ -138,7 +156,8 @@ function recordFailedWrites(
   { guards = popupGuards(), holdAutoAttach = null, popupFrames = [], frameRunsFirst = null } = {},
 ) {
   const key = (sessionId, requestId) => `${sessionId ?? 'browser'}:${requestId}`;
-  return class FailedWrites extends WebSocket {
+  const Socket = holdAutoAttach ? EarlyPopupSocket : WebSocket;
+  return class FailedWrites extends Socket {
     #pausedPaths = new Map();
     #popupTargets = new Map();
     #attachedPopups = new Set();
@@ -544,7 +563,7 @@ test('the signed-in driver sends the If-None-Match header of a conditional read'
  */
 function holdPopupGuards(released, fates) {
   const key = (sessionId, requestId) => `${sessionId ?? 'browser'}:${requestId}`;
-  return class HeldPopupGuards extends WebSocket {
+  return class HeldPopupGuards extends EarlyPopupSocket {
     #popupSessions = new Set();
     #pausedPaths = new Map();
     constructor(url) {
@@ -660,7 +679,7 @@ window.open('/popup', 'popup');
  * paused request has reached the driver. The driver then reads that request before the response that registers its
  * handler, the order a late Fetch.enable response produces. No timer releases the response.
  */
-class PopupEnableAckAfterPause extends WebSocket {
+class PopupEnableAckAfterPause extends EarlyPopupSocket {
   #popupSessions = new Set();
   #enableCommands = new Map();
   #held = new Map();

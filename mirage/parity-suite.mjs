@@ -2272,9 +2272,9 @@ export async function openCdpTabDriver({
     await net?.close();
   };
   // A popup attaches to the browser session, not to its opener's tab session, so the browser session auto-attaches
-  // new targets while this driver has an open tab of its own, to observe them under the tab that opened them. The wait
-  // for a debugger is shared with every other debugging client of the browser, any of which can resume the target, so
-  // writes are stopped by the browser-session write net (ensureWriteNet), not by this pause.
+  // new targets while this driver has an open tab of its own, to observe them under the tab that opened them.
+  // Chromium 159 lets another client resume the target. Chromium 161 waits for both clients. The browser-session
+  // write net (ensureWriteNet) covers the first requests independently of the debugger's pause semantics.
   const tabs = new Map();
   const openTabs = new Set();
   // Session id to { state, parent }: an owned popup has no parent, its frames and workers have the popup as parent.
@@ -2613,8 +2613,8 @@ function enableInterception(child, send) {
 /**
  * A frame or worker of a tab starts paused until a debugging client resumes it. This session enables interception
  * before it resumes the target and never resumes one it could not intercept, except a dedicated worker, whose requests
- * the session of its frame intercepts; another client can resume it earlier, so the browser-session write net covers
- * its first requests.
+ * the session of its frame intercepts. On browsers with a shared pause, another client can resume it earlier.
+ * The browser-session write net covers its first requests.
  */
 async function attachChildTarget(params, { send, onIntercepted, onAbandoned, trackNetwork = false }) {
   const child = params.sessionId;
@@ -2646,7 +2646,7 @@ async function attachChildTarget(params, { send, onIntercepted, onAbandoned, tra
  * A popup opened by one of the driver's tabs, or by such a popup, is intercepted under that tab's state once it is
  * attached. Ownership follows the opener chain only, never the URL. Any other target is resumed without a page-session
  * guard. An owned popup that cannot be intercepted is closed. Its first requests are covered by the browser-session
- * write net, because another debugging client can resume it before this attach completes.
+ * write net, even on browsers where another client can resume it before this attach completes.
  */
 async function attachBrowserTarget(params, { send, owned, tabs, popupRoutes }) {
   const child = params.sessionId;
