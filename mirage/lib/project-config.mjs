@@ -200,6 +200,9 @@ const OBSERVED_CHOICES = {
   webApiManyToManyParentChain: ['unexpected-error'],
   webApiNavigationListing: ['by-name'],
   webApiPagingCursor: ['keyset'],
+  // A Global read without $top or $filter paged by Prefer odata.maxpagesize (dec17-portal spare runs); by default the
+  // preference is ignored there, as the code component host's Global read of pcf-parity summary-F answered every row.
+  webApiGlobalPaging: ['maxpagesize'],
   webApiApply: ['rows-only'],
   // A write's Web API field listing matches names exactly before the bind navigation check (dataverse-parity.md).
   webApiFieldListCase: ['exact'],

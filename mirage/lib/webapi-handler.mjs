@@ -885,9 +885,13 @@ const readCaches = new WeakMap();
 const READ_CACHE_LIMIT = 500;
 function cachedPreference(header) {
   if (header == null) return null;
-  // A quoted annotation list may hold commas: drop the whole directive, then the empty items it leaves.
+  // A quoted annotation list may hold commas: drop the whole directive, then the empty items it leaves. The page size is
+  // not part of the key either: a read repeated without odata.maxpagesize answered the first read's page of two with its
+  // next link (dec17-portal r13-spare-count-paging-a-1797727205024 and -b-1797727311372 collection-unpaged and
+  // filter-unpaged after collection-p1 and filter-p1).
   const kept = String(header)
     .replaceAll(/odata\.include-annotations\s*=\s*(?:"[^"]*"|[^,]*)/gi, '')
+    .replaceAll(/odata\.maxpagesize\s*=\s*[^,]*/gi, '')
     .split(',')
     .map((item) => item.trim())
     .filter(Boolean);
@@ -2360,7 +2364,7 @@ function collectionPage(t, url, predicate) {
       identity: t.deps.identity,
       revision: t.store.dataRevision(),
       secret: pagingKey(t.store),
-      pageWithoutTop: predicate !== null,
+      pageWithoutTop: predicate !== null || t.deps.portal?.observed?.webApiGlobalPaging === 'maxpagesize',
       keyset: t.deps.portal?.observed?.webApiPagingCursor === 'keyset',
     });
   } catch (error) {
@@ -2597,8 +2601,14 @@ function fetchContext(t, mapping, info, { empty = false } = {}) {
 // The portal reads the fetch element's paging itself before Dataverse: a top that is no whole number up to 5000, or a
 // count page size with $count=true, fails there with 500 9004010A (dec17-portal spare-more2-a-1797640261018 and
 // spare-more2-b-1797640448536 fetchxml-top-malformed top="abc", fetchxml-top-out-of-range top="5001",
-// fetchxml-with-count count="1" with $count=true).
-function assertPortalFetchPaging(xml, counted) {
+// fetchxml-with-count count="1" with $count=true). A Prefer odata.maxpagesize is such a page size too
+// (r13-spare-count-paging-a-1797727205024 and -b-1797727311372 fetchxml-p1: <fetch> without count, $count=true and
+// odata.maxpagesize=2).
+// Whether a Prefer header asks for a page size other than 0 (odata-paging.mjs reads 0 as no page size).
+const preferredPageSize = (prefer) =>
+  /(?:^|,)\s*odata\.maxpagesize\s*=\s*0*[1-9]\d*\s*(?:,|$)/i.test(String(prefer ?? ''));
+
+function assertPortalFetchPaging(xml, counted, preferPaged) {
   let fetch;
   try {
     fetch = parseFetchXml(xml);
@@ -2608,7 +2618,7 @@ function assertPortalFetchPaging(xml, counted) {
   const top = fetch.attrs?.top;
   if (top != null && (!/^\d+$/.test(String(top).trim()) || Number(top) > 5000))
     throw new DataError(`The fetch top '${top}' is not a page size the portal reads.`, 500, 'WebApiFetchXmlUnreadable');
-  if (counted && fetch.attrs?.count != null)
+  if (counted && (fetch.attrs?.count != null || preferPaged))
     throw new DataError(
       'A FetchXML count with $count=true is not read by the portal.',
       500,
@@ -2619,7 +2629,11 @@ function assertPortalFetchPaging(xml, counted) {
 async function getFetch(t) {
   const { url, store, deps, mapping } = t;
   const authoredXml = url.searchParams.get('fetchXml');
-  assertPortalFetchPaging(authoredXml, url.searchParams.get('$count') === 'true');
+  assertPortalFetchPaging(
+    authoredXml,
+    url.searchParams.get('$count') === 'true',
+    preferredPageSize(t.req.headers.prefer),
+  );
   assertPortalFetchConvertible(store, authoredXml, deps.metadata);
   const xml = deps.identity?.admin ? authoredXml : authorPortalFetch(store, authoredXml);
   const nativePolicy = !deps.identity?.admin && store.observed?.tablePermissionQueryPipeline === 'native-classic';
@@ -2645,7 +2659,11 @@ async function getFetch(t) {
       : execute();
   const info = fetched.columns;
   const body = { '@odata.context': fetchContext(t, mapping, info, { empty: fetched.entities.length === 0 }) };
-  if (counted || (nativePolicy && fetched.total_record_count >= 0 && !fetched.providerAnswered))
+  if (
+    counted ||
+    (fetchTotalRequested(authoredXml) && fetched.total_record_count >= 0) ||
+    (nativePolicy && fetched.total_record_count >= 0 && !fetched.providerAnswered)
+  )
     body['@odata.count'] = Math.max(fetched.total_record_count, 0);
   body['@Microsoft.Dynamics.CRM.totalrecordcount'] = fetched.total_record_count;
   body['@Microsoft.Dynamics.CRM.totalrecordcountlimitexceeded'] = fetched.total_record_count_limit_exceeded;
@@ -2656,6 +2674,17 @@ async function getFetch(t) {
     return info.aggregate ? value : t.formatter.orderEntity(value, mapping);
   });
   return send(t, 200, body);
+}
+
+// A FetchXML read with returntotalrecordcount="true" answers the total as @odata.count, as $count=true does (dec17-portal
+// r13-spare-count-paging-a-1797727205024 and -b-1797727311372 fetchxml-paging-p1: count="2" page="1"
+// returntotalrecordcount="true" answered @odata.count 5 with two of the five rows).
+function fetchTotalRequested(xml) {
+  try {
+    return /^(?:true|1)$/i.test(String(parseFetchXml(xml).attrs?.returntotalrecordcount ?? '').trim());
+  } catch {
+    return false;
+  }
 }
 
 // A FetchXML text that does not parse, or a condition naming an alias the query does not have, is the portal's own
