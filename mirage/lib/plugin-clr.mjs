@@ -1,6 +1,10 @@
+import { awaitPluginIo, drivePluginIo } from './plugin-io.mjs';
+export { drivePluginIo };
 import { initializePluginOperation } from './plugin-operation-context.mjs';
 import { designedWait } from './project-code-watch.mjs';
 import { cloneStateData } from './state-clone.mjs';
+import { companionReader } from './companion-credentials.mjs';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs/promises';
 import syncFs from 'node:fs';
 import path from 'node:path';
@@ -26,6 +30,7 @@ import { delegatedPluginParent } from './plugin-delegation.mjs';
 import { internalStageContext, internalStageSource, internalStepReference } from './plugin-internal-stage.mjs';
 import { standardFieldDefinition } from './dataverse-standard.mjs';
 import { collectPackExport } from './pack-exports.mjs';
+import { workflowAssemblies } from './clr-workflow-assemblies.mjs';
 import { inspectAssembly } from './clr-assembly-reader.mjs';
 import { clrToolchain, DOTNET_MIN_MAJOR } from './clr-toolchain.mjs';
 import {
@@ -37,7 +42,12 @@ import {
 import { buildClrCompatAssemblies, CLR_COMPAT_ASSEMBLIES } from './clr-compat.mjs';
 import { systemLink } from './system-link.mjs';
 import { compileCached, compileCacheKey, compilerIdentity } from './compile-cache.mjs';
-import { localOrganizationService, validateServiceProfile, sdkValueToRecord } from './local-organization-service.mjs';
+import {
+  localOrganizationService,
+  validateServiceProfile,
+  sdkValueToRecord,
+  sdkFetchTables,
+} from './local-organization-service.mjs';
 import {
   queryExpressionToFetch,
   prepareFetchForSdk,
@@ -55,7 +65,7 @@ import {
   primaryNameSide,
   stageImageSet,
 } from './plugin-images.mjs';
-import { captureSdkResponse } from './plugin-response.mjs';
+import { captureSdkResponse, captureSdkResponseAsync } from './plugin-response.mjs';
 import { convertSdkQuery } from './plugin-query-conversion.mjs';
 import { CRM_FUNCTIONS } from './dataverse-conditions.mjs';
 import { runtimeConstructorSettings } from './plugin-constructor-configuration.mjs';
@@ -85,7 +95,9 @@ const canon = (id) =>
     .toLowerCase();
 const hostSource = fileURLToPath(new URL('./plugin-clr-host.cs', import.meta.url));
 const sandboxCulturesSource = fileURLToPath(new URL('./clr-sandbox-cultures.json', import.meta.url));
-let executionDepth = 0;
+const executionDepths = new AsyncLocalStorage();
+const rootDepth = { value: 0 };
+const executionDepth = () => executionDepths.getStore() ?? rootDepth;
 // The nested plug-in Depth cap. Native depth39 and asyncLoop (two captures each): synchronous and asynchronous Create
 // chains run to Depth 12, and the operation that would start Depth 13 fails with 0x80044182 (the whole synchronous
 // chain rolls back).
@@ -138,12 +150,12 @@ let pooledSessionCount = 0;
 // Pooled hosts are not signalled when this process exits: a host exits by itself when its input closes, and only this
 // process holds the input's write end (plugin-clr-host.cs).
 // One Depth per synchronous execution chain, shared by CLR steps and JavaScript handlers (exported-plugins.mjs), so an
-// alternating JS/CLR chain is capped at PLUGIN_MAX_DEPTH in total and each side reports the same contiguous Depth. Both paths run
-// synchronously (CLR waits with Atomics.wait), so the counter is balanced within one call stack.
-export const pluginExecutionDepth = () => executionDepth;
-export const enterPluginExecution = () => ++executionDepth;
+// alternating JS/CLR chain is capped at PLUGIN_MAX_DEPTH in total and each side reports the same contiguous Depth. The CLR driver
+// carries the counter through awaited SDK calls without sharing it with unrelated requests.
+export const pluginExecutionDepth = () => executionDepth().value;
+export const enterPluginExecution = () => ++executionDepth().value;
 export const leavePluginExecution = () => {
-  executionDepth--;
+  executionDepth().value--;
 };
 function clrTimeout(descriptor) {
   const value = descriptor.timeoutMs;
@@ -709,14 +721,14 @@ function clrManifestAssemblies(files, hostName) {
   return assemblies;
 }
 /** The host compiler run for `defines` into `folder`: the SDK's csc under .NET, else the .NET Framework compiler. */
-function clrHostCompiler({ toolchain, inputs, compilerFile, run, timeout, sourceFile, sdkFile, hostName }) {
+function clrHostCompiler({ toolchain, inputs, compilerFile, run, timeout, sourceFile, sdkFile, hostName, workflow }) {
   if (inputs)
     return (defines, folder) =>
       dotnetCompile({ ...toolchain, dotnet: compilerFile }, inputs, {
         out: path.join(folder, hostName),
         target: 'exe',
         sources: [sourceFile],
-        references: [sdkFile],
+        references: [sdkFile, ...workflow],
         defines: ['PAQVILO_CORECLR', ...defines],
         run,
         timeout,
@@ -730,6 +742,13 @@ function clrHostCompiler({ toolchain, inputs, compilerFile, run, timeout, source
         ...defines.map((name) => '/define:' + name),
         '/out:' + path.join(folder, hostName),
         '/reference:' + sdkFile,
+        ...(workflow.length
+          ? [
+              '/reference:System.Activities.dll',
+              '/reference:System.Xaml.dll',
+              ...workflow.map((file) => '/reference:' + file),
+            ]
+          : []),
         '/reference:System.Web.Extensions.dll',
         '/reference:System.Runtime.Serialization.dll',
         '/reference:System.ServiceModel.dll',
@@ -806,7 +825,16 @@ export function buildClrRuntime(descriptor, { assembly, sdk, dependencies = [], 
   // An injected compiler or run replaces the host compilation only; the .NET build inputs are always resolved.
   const dotnet = toolchain.kind === 'dotnet',
     inputs = dotnet ? dotnetBuildInputs(toolchain) : null,
-    originals = [assembly, sdk, ...withoutToolchainAssemblies(dependencies, nameOf, inputs), ...symbols];
+    workflow = options.workflow ? workflowAssemblies() : [],
+    reserved = new Set(workflow.map((file) => path.basename(file).toLowerCase())),
+    originals = [
+      assembly,
+      sdk,
+      ...withoutToolchainAssemblies(dependencies, nameOf, inputs).filter(
+        (file) => !reserved.has(nameOf(file).toLowerCase()),
+      ),
+      ...symbols,
+    ];
   const source = readClrFileSync(hostSource),
     signature = sha(Buffer.concat([source, ...originals.map((f) => f.bytes)]));
   const directory = syncFs.mkdtempSync(path.join(cacheParent, 'clr-' + signature + '-'));
@@ -818,6 +846,9 @@ export function buildClrRuntime(descriptor, { assembly, sdk, dependencies = [], 
     const hostName = path.basename(executable),
       compilerFile = compiler ?? toolchain.compiler;
     copyClrToolchainAssemblies(directory, inputs, files);
+    const workflowFiles = [];
+    copyClrToolchainAssemblies(directory, { runtime: workflow }, workflowFiles);
+    files.push(...workflowFiles);
     copyClrSandboxCultures(directory, files);
     buildClrCompat(directory, toolchain, inputs, files, { compileGuardMs });
     const compile = clrHostCompiler({
@@ -828,13 +859,22 @@ export function buildClrRuntime(descriptor, { assembly, sdk, dependencies = [], 
       timeout: compileGuardMs,
       sourceFile,
       sdkFile: files[1].path,
+      workflow: workflowFiles.map((file) => file.path),
       hostName,
     });
     // The ILogger, IFeatureControlService(2) and IManagedIdentityService classes compile when the SDK declares them.
     const services = clrServiceDefines(sdk.bytes);
+    if (workflow.length) services.push('PAQVILO_WORKFLOW');
     const { meta: contextInterfaceVersion } = compileCached({
       ...(compileCache === undefined ? {} : { root: compileCache }),
-      key: clrHostCacheKey({ toolchain, inputs, compilerFile, source, sdkSha256: files[1].sha256, services }),
+      key: clrHostCacheKey({
+        toolchain,
+        inputs,
+        compilerFile,
+        source,
+        sdkSha256: files[1].sha256,
+        services: [...services, ...workflowFiles.map((file) => file.sha256)],
+      }),
       files: [hostName],
       into: directory,
       build: buildClrHostVersion(compile, services, { compilerFile, compileGuardMs, hostName }),
@@ -1334,8 +1374,13 @@ export function dispatchSdkCall(args) {
         args: args.message.arguments,
         diagnostic: args.diagnostic,
       });
-    return args.store.traces?.enabled ? args.store.traces.wrap(sdkCallSpan(args.message), call) : call();
+    return args.store.traces?.enabled ? args.store.traces.wrap(sdkCallSpan(args.message, args.store), call) : call();
   }
+  return drivePluginIo(sdkCallSteps(args));
+}
+
+// Hold the SDK request's parent, user, tag and response token until all nested steps finish.
+function* sdkCallSteps(args) {
   const { store, message } = args,
     previous = store.pluginParentContext,
     previousRequestMetadata = store.pluginRequestId,
@@ -1360,16 +1405,9 @@ export function dispatchSdkCall(args) {
   // (exported-plugins.mjs runPluginPhase).
   store.pluginSdkRequests = (store.pluginSdkRequests ?? 0) + 1;
   try {
-    return store.traces?.enabled
-      ? store.traces.wrap(sdkCallSpan(message), (span) => {
-          const value = dispatchSdkCallCore(args);
-          // A create names its new record (D-R3-23): the span's record id and the output id.
-          const created = createdIdOf(value);
-          if (created && span.recordId == null) span.setEntity(span.entity, created);
-          span.output(() => sdkAnswerSummary(value));
-          return value;
-        })
-      : dispatchSdkCallCore(args);
+    if (!store.traces?.enabled) return yield* dispatchSdkCallCore(args);
+    const result = store.traces.wrap(sdkCallSpan(message, store), (span) => drivePluginIo(tracedSdkCall(args, span)));
+    return yield* awaitPluginIo(result);
   } catch (error) {
     const method = message.method === 'Execute' ? message.arguments?.[0]?.requestName : message.method;
     if (
@@ -1415,7 +1453,7 @@ const createdIdOf = (value) => {
   if (value?.$type === 'OrganizationResponse' && value.responseName === 'Create') return sdkId(value.results?.id);
   return null;
 };
-function sdkCallSpan(message) {
+function sdkCallSpan(message, store) {
   const [first, second] = message.arguments ?? [];
   const request = first?.$type === 'OrganizationRequest' ? first : null;
   const target = request ? request.parameters?.values?.Target : first;
@@ -1432,7 +1470,7 @@ function sdkCallSpan(message) {
       userId: message.userId ?? null,
       parentContext: message.parentContext ? true : undefined,
     },
-    input: () => message.arguments ?? [],
+    input: () => companionReader(store.companionScope)?.traceInput(message.arguments ?? []) ?? message.arguments ?? [],
   };
 }
 const sdkAnswerSummary = (value) =>
@@ -1449,8 +1487,17 @@ function sdkRunAsUserId(requested, system, profile, invokingUserId) {
   if (canon(requested) === canon('00000000-0000-0000-0000-000000000000')) return invokingUserId ?? profile.userId;
   return requested;
 }
-function dispatchSdkCallCore({
+function* tracedSdkCall(args, span) {
+  const value = yield* dispatchSdkCallCore(args);
+  // A create names its new record (D-R3-23): the span's record id and the output id.
+  const created = createdIdOf(value);
+  if (created && span.recordId == null) span.setEntity(span.entity, created);
+  span.output(() => sdkAnswerSummary(value));
+  return value;
+}
+function* dispatchSdkCallCore({
   store,
+  awaitIo,
   profile,
   message,
   callerProfiles = [],
@@ -1498,7 +1545,7 @@ function dispatchSdkCallCore({
   try {
     // A JavaScript handler's service (pluginHandlerServices) runs its plain-record call with the selected profile.
     if (run) return run(selected);
-    return dispatchSdkCallAuthorized({ store, profile: selected, message, diagnostic, sdkFromSandbox });
+    return yield* authorizedSdkSteps({ store, profile: selected, message, diagnostic, sdkFromSandbox, awaitIo });
   } finally {
     store.pluginExecutionUserId = previousExecutionUser;
   }
@@ -1567,11 +1614,8 @@ export function pluginHandlerServices({ store, invokingUserId, initiatingUserId,
       remove: (entity, id) => void call('Delete', entity, id, (service) => service.remove(entity, id)),
       retrieve: (entity, id) => call('Retrieve', entity, id, (service) => service.get(entity, id)),
       fetch: (xml) =>
-        call(
-          'RetrieveMultiple',
-          String(/<entity\s[^>]*name=["'](\w+)["']/i.exec(xml)?.[1] ?? ''),
-          undefined,
-          (service) => cloneStateData(service.fetch(xml).entities ?? []),
+        call('RetrieveMultiple', sdkFetchTables(xml)[0], undefined, (service) =>
+          cloneStateData(service.fetch(xml).entities ?? []),
         ),
     };
   };
@@ -1626,29 +1670,44 @@ function sdkBypassOptions(parameters, profile, store) {
     ),
   };
 }
-/* NOSONAR */ function dispatchSdkCallAuthorized({ store, profile, message, diagnostic, sdkFromSandbox }) {
-  const readExecute =
-    message.method === 'Execute' &&
-    [
-      'Retrieve',
-      'RetrieveMultiple',
-      'FetchXmlToQueryExpression',
-      'QueryExpressionToFetchXml',
-      'WhoAmI',
-      'RetrieveVersion',
-      'RetrieveEntity',
-      'RetrieveAttribute',
-      'RetrieveAllEntities',
-      'RetrieveAllOptionSets',
-      'RetrieveOptionSet',
-      'RetrieveRelationship',
-      'RetrieveMetadataChanges',
-    ].includes(message.arguments?.[0]?.requestName);
+const SDK_READ_REQUESTS = new Set([
+  'Retrieve',
+  'RetrieveMultiple',
+  'FetchXmlToQueryExpression',
+  'QueryExpressionToFetchXml',
+  'WhoAmI',
+  'RetrieveVersion',
+  'RetrieveEntity',
+  'RetrieveAttribute',
+  'RetrieveAllEntities',
+  'RetrieveAllOptionSets',
+  'RetrieveOptionSet',
+  'RetrieveRelationship',
+  'RetrieveMetadataChanges',
+]);
+function isSdkRead(message) {
+  return SDK_READ_REQUESTS.has(message.method === 'Execute' ? message.arguments?.[0]?.requestName : message.method);
+}
+
+// A mode-1 step receives an SDK answer only after this request's writes, traces and events commit.
+// Use the normal lazy read boundary for queries that may have read steps of their own.
+function independentSdkRequest(store, message, call) {
+  if (isSdkRead(message)) return store.readOperation(call);
+  return store.transact(call, {
+    isolated: true,
+    pluginVisible: false,
+    sdkRequest: true,
+    skipSaveIfUnchanged: true,
+    cloneResult: false,
+  });
+}
+
+/* NOSONAR */ function* authorizedSdkSteps({ store, profile, message, diagnostic, sdkFromSandbox, awaitIo }) {
   // A read step's SDK write outside any transaction commits in its own (data.mjs openReadLane; native readNested).
   if (
     store.pluginReadOnly &&
     ['Create', 'Update', 'Delete', 'Associate', 'Disassociate', 'Execute'].includes(message.method) &&
-    !readExecute
+    !isSdkRead(message)
   )
     store.openReadLane();
   // The organization's internal entries (store.recordPipeline): an SDK call runs the Web API write rules and read projection.
@@ -1656,218 +1715,216 @@ function sdkBypassOptions(parameters, profile, store) {
     diagnostic,
     requestOptions: { sdkFromSandbox },
   });
-  const args = message.arguments ?? [];
-  /* NOSONAR: switch kept for dispatch readability */ switch (message.method) {
-    case 'Execute': {
-      const request = args[0],
-        parameters = request?.parameters?.values;
-      if (
-        request?.$type !== 'OrganizationRequest' ||
-        (request.typed !== undefined && typeof request.typed !== 'boolean') ||
-        (request.requestId != null && (typeof request.requestId !== 'string' || !uuid.test(request.requestId))) ||
-        request.parameters?.$type !== 'ParameterCollection' ||
-        !parameters ||
-        typeof parameters !== 'object' ||
-        Array.isArray(parameters)
-      )
-        fail(
-          'SDK Execute requires a typed OrganizationRequest and ParameterCollection.',
-          'LocalPluginSdkUnsupported',
-          501,
-        );
-      const bypass = sdkBypassOptions(parameters, profile, store);
-      if (['FetchXmlToQueryExpression', 'QueryExpressionToFetchXml'].includes(request.requestName)) {
-        const parameter = request.requestName === 'FetchXmlToQueryExpression' ? 'FetchXml' : 'Query';
-        if (
-          Object.keys(parameters).some((key) => key !== parameter && !SDK_BYPASS_PARAMETERS.includes(key)) ||
-          !Object.hasOwn(parameters, parameter)
-        )
-          fail('Query conversion requires exactly ' + parameter + '.', 'LocalPluginSdkUnsupported', 501);
-        return {
-          $type: 'OrganizationResponse',
-          responseName: request.requestName,
-          results: convertSdkQuery(store, request.requestName, parameters),
-        };
-      }
-      if (isPlatformSdkMessage(request.requestName)) {
-        validateSdkTag(parameters, store.pluginSdkTag);
-        const previousTag = store.pluginSdkTag;
-        store.pluginSdkTag = Object.hasOwn(parameters, 'tag') ? parameters.tag : previousTag;
-        const options = { ...bypass, sdkFromSandbox },
-          scoped = localOrganizationService(store, profile, undefined, { diagnostic, requestOptions: options });
-        try {
-          return executePlatformSdkMessage({
-            store,
-            profile,
-            service: scoped,
-            request,
-            parameters,
-            options,
-            invoke: (method, args) =>
-              invokeSdkMethod({ store, service: scoped, message: { ...message, method, arguments: args } }, false),
-          });
-        } finally {
-          store.pluginSdkTag = previousTag;
-        }
-      }
-      const shapes = {
-          Create: ['Target'],
-          Update: ['Target'],
-          Delete: ['Target'],
-          Retrieve: ['Target', 'ColumnSet'],
-          RetrieveMultiple: ['Query'],
-          CreateMultiple: ['Targets'],
-          UpdateMultiple: ['Targets'],
-          Associate: ['Target', 'Relationship', 'RelatedEntities'],
-          Disassociate: ['Target', 'Relationship', 'RelatedEntities'],
-        },
-        shape = shapes[request.requestName];
-      if (
-        !shape &&
-        store
-          .tableRows('customapi')
-          .some((row) => String(row.uniquename).toLowerCase() === String(request.requestName).toLowerCase())
-      ) {
-        const ref = parameters.Target;
-        const target = ref?.$type === 'EntityReference' ? { entity: ref.logicalName, id: ref.id } : null;
-        const input = {
-          $type: 'ParameterCollection',
-          values: Object.fromEntries(
-            Object.entries(parameters).filter(([key]) => !SDK_BYPASS_PARAMETERS.includes(key) && key !== 'tag'),
-          ),
-        };
-        const previousTag = store.pluginSdkTag;
-        validateSdkTag(parameters, store.pluginSdkTag);
-        store.pluginSdkTag = Object.hasOwn(parameters, 'tag') ? parameters.tag : previousTag;
-        try {
-          const answer = localOrganizationService(store, profile, undefined, {
-            diagnostic,
-            requestOptions: { ...bypass, sdkFromSandbox },
-          }).executeMessageSync(request.requestName, target, input);
-          return {
-            $type: 'OrganizationResponse',
-            responseName: request.requestName,
-            custom: true,
-            results: answer.outputs?.values ?? {},
-          };
-        } finally {
-          store.pluginSdkTag = previousTag;
-        }
-      }
-      if (!shape) {
-        const answer = executeSdkOrganizationMessage({
+  if (message.method !== 'Execute') return yield* sdkMethodSteps({ store, service, message, awaitIo }, false);
+  const request = message.arguments?.[0],
+    parameters = request?.parameters?.values;
+  if (
+    request?.$type !== 'OrganizationRequest' ||
+    (request.typed !== undefined && typeof request.typed !== 'boolean') ||
+    (request.requestId != null && (typeof request.requestId !== 'string' || !uuid.test(request.requestId))) ||
+    request.parameters?.$type !== 'ParameterCollection' ||
+    !parameters ||
+    typeof parameters !== 'object' ||
+    Array.isArray(parameters)
+  )
+    fail('SDK Execute requires a typed OrganizationRequest and ParameterCollection.', 'LocalPluginSdkUnsupported', 501);
+  const bypass = sdkBypassOptions(parameters, profile, store);
+  if (['FetchXmlToQueryExpression', 'QueryExpressionToFetchXml'].includes(request.requestName)) {
+    const parameter = request.requestName === 'FetchXmlToQueryExpression' ? 'FetchXml' : 'Query';
+    if (
+      Object.keys(parameters).some((key) => key !== parameter && !SDK_BYPASS_PARAMETERS.includes(key)) ||
+      !Object.hasOwn(parameters, parameter)
+    )
+      fail('Query conversion requires exactly ' + parameter + '.', 'LocalPluginSdkUnsupported', 501);
+    return {
+      $type: 'OrganizationResponse',
+      responseName: request.requestName,
+      results: convertSdkQuery(store, request.requestName, parameters),
+    };
+  }
+  if (isPlatformSdkMessage(request.requestName)) {
+    validateSdkTag(parameters, store.pluginSdkTag);
+    const previousTag = store.pluginSdkTag;
+    store.pluginSdkTag = Object.hasOwn(parameters, 'tag') ? parameters.tag : previousTag;
+    const options = { ...bypass, sdkFromSandbox, awaitIo },
+      scoped = localOrganizationService(store, profile, undefined, { diagnostic, requestOptions: options });
+    try {
+      return yield* awaitPluginIo(
+        executePlatformSdkMessage({
           store,
-          userId: profile.userId,
+          profile,
+          service: scoped,
           request,
           parameters,
-          dispatch: (inner, overrides = {}) =>
-            dispatchSdkCallAuthorized({
-              store,
-              profile,
-              message: { ...message, method: 'Execute', arguments: [inner] },
-              diagnostic,
-              sdkFromSandbox,
-              ...overrides,
-            }),
-        });
-        if (answer !== undefined) return answer;
-        // A registered Web API action or function of the same name (its Microsoft.Crm.Sdk.Messages request).
-        const options = { ...bypass, sdkFromSandbox },
-          previousTag = store.pluginSdkTag;
-        validateSdkTag(parameters, store.pluginSdkTag);
-        store.pluginSdkTag = Object.hasOwn(parameters, 'tag') ? parameters.tag : previousTag;
-        try {
-          const operation = executeOperationSdkMessage({ store, profile, request, parameters, options });
-          if (operation !== undefined) return operation;
-        } finally {
-          store.pluginSdkTag = previousTag;
-        }
-      }
-      // UnMaskedData (Learn optional-parameters#return-unmasked-data): Retrieve and RetrieveMultiple only, exact case, a boolean.
-      // ConcurrencyBehavior (Update, Delete), SuppressDuplicateDetection and SolutionUniqueName (Create, Update): the
-      // documented optional parameters (Microsoft.Xrm.Sdk.Messages request members and Learn optional-parameters).
-      const optional = new Set([
-        'tag',
-        'partitionId',
-        'SessionToken',
-        ...SDK_BYPASS_PARAMETERS,
-        ...(['Retrieve', 'RetrieveMultiple'].includes(request.requestName) ? ['UnMaskedData'] : []),
-        ...(['Update', 'Delete'].includes(request.requestName) ? ['ConcurrencyBehavior'] : []),
-        ...(request.requestName === 'Retrieve' ? ['RelatedEntitiesQuery'] : []),
-        ...(['Create', 'Update'].includes(request.requestName)
-          ? ['SuppressDuplicateDetection', 'SolutionUniqueName']
-          : []),
-      ]);
-      if (
-        !shape ||
-        Object.keys(parameters).some((key) => !shape.includes(key) && !optional.has(key)) ||
-        shape.some((key) => !Object.hasOwn(parameters, key))
-      )
-        fail('Unsupported SDK Execute request or parameters: ' + request.requestName, 'LocalPluginSdkUnsupported', 501);
-      if (parameters.UnMaskedData != null && typeof parameters.UnMaskedData !== 'boolean')
-        fail('SDK UnMaskedData requires a boolean.', 'LocalPluginSdkUnsupported', 501);
-      for (const key of ['partitionId', 'SessionToken', 'SolutionUniqueName'])
-        if (parameters[key] != null && typeof parameters[key] !== 'string')
-          fail('SDK ' + key + ' requires a string.', 'LocalPluginSdkUnsupported', 501);
-      if (parameters.SuppressDuplicateDetection != null && typeof parameters.SuppressDuplicateDetection !== 'boolean')
-        fail('SDK SuppressDuplicateDetection requires a boolean.', 'LocalPluginSdkUnsupported', 501);
-      const concurrency = sdkConcurrency(request.requestName, parameters);
-      validateSdkTag(parameters, store.pluginSdkTag);
-      const method = request.requestName;
-      let arguments_ = shape.map((key) => parameters[key]);
-      if (['Associate', 'Disassociate'].includes(method)) {
-        const target = parameters.Target;
-        if (target?.$type !== 'EntityReference') fail('SDK relationship request requires an EntityReference Target.');
-        arguments_ = [
-          target.logicalName,
-          typed('Guid', target.id),
-          parameters.Relationship,
-          parameters.RelatedEntities,
-        ];
-      }
-      if (['CreateMultiple', 'UpdateMultiple'].includes(method)) {
-        const targets = parameters.Targets;
-        if (targets?.$type !== 'EntityCollection' || !Array.isArray(targets.entities))
-          fail('Bulk SDK request requires a typed Targets EntityCollection.');
-        arguments_ = [targets];
-      }
-      if (['Delete', 'Retrieve'].includes(method)) {
-        const target = parameters.Target;
-        if (target?.$type !== 'EntityReference') fail('SDK ' + method + 'Request requires an EntityReference.');
-        arguments_ = [target.logicalName, target, ...(method === 'Retrieve' ? [parameters.ColumnSet] : [])];
-      }
-      const previousTag = store.pluginSdkTag;
-      store.pluginSdkTag = Object.hasOwn(parameters, 'tag') ? parameters.tag : previousTag;
-      try {
-        return invokeSdkMethod(
-          {
-            store,
-            service: localOrganizationService(store, profile, undefined, {
-              diagnostic,
-              requestOptions: { ...bypass, sdkFromSandbox },
-            }),
-            message: {
-              ...message,
-              method,
-              arguments: arguments_,
-              requestOptions: {
-                partitionId: parameters.partitionId,
-                sessionToken: parameters.SessionToken,
-                ...bypass,
-                ...(parameters.UnMaskedData === true ? { unmask: true } : {}),
-                ...concurrency,
-                ...(parameters.RelatedEntitiesQuery ? { relatedEntitiesQuery: parameters.RelatedEntitiesQuery } : {}),
-              },
-            },
-          },
-          true,
-        );
-      } finally {
-        store.pluginSdkTag = previousTag;
-      }
+          options,
+          invoke: (method, args) =>
+            drivePluginIo(
+              sdkMethodSteps(
+                { store, service: scoped, awaitIo, message: { ...message, method, arguments: args } },
+                false,
+              ),
+            ),
+        }),
+      );
+    } finally {
+      store.pluginSdkTag = previousTag;
     }
-    default:
-      return invokeSdkMethod({ store, service, message }, false);
+  }
+  const shapes = {
+      Create: ['Target'],
+      Update: ['Target'],
+      Delete: ['Target'],
+      Retrieve: ['Target', 'ColumnSet'],
+      RetrieveMultiple: ['Query'],
+      CreateMultiple: ['Targets'],
+      UpdateMultiple: ['Targets'],
+      Associate: ['Target', 'Relationship', 'RelatedEntities'],
+      Disassociate: ['Target', 'Relationship', 'RelatedEntities'],
+    },
+    shape = shapes[request.requestName];
+  if (
+    !shape &&
+    store
+      .tableRows('customapi')
+      .some((row) => String(row.uniquename).toLowerCase() === String(request.requestName).toLowerCase())
+  ) {
+    const ref = parameters.Target;
+    const target = ref?.$type === 'EntityReference' ? { entity: ref.logicalName, id: ref.id } : null;
+    const input = {
+      $type: 'ParameterCollection',
+      values: Object.fromEntries(
+        Object.entries(parameters).filter(([key]) => !SDK_BYPASS_PARAMETERS.includes(key) && key !== 'tag'),
+      ),
+    };
+    const previousTag = store.pluginSdkTag;
+    validateSdkTag(parameters, store.pluginSdkTag);
+    store.pluginSdkTag = Object.hasOwn(parameters, 'tag') ? parameters.tag : previousTag;
+    try {
+      const scoped = localOrganizationService(store, profile, undefined, {
+        diagnostic,
+        requestOptions: { ...bypass, sdkFromSandbox },
+      });
+      const answer = awaitIo
+        ? yield scoped.executeMessageAsync(request.requestName, target, input)
+        : scoped.executeMessageSync(request.requestName, target, input);
+      return {
+        $type: 'OrganizationResponse',
+        responseName: request.requestName,
+        custom: true,
+        results: answer.outputs?.values ?? {},
+      };
+    } finally {
+      store.pluginSdkTag = previousTag;
+    }
+  }
+  if (!shape) {
+    const answer = executeSdkOrganizationMessage({
+      store,
+      awaitIo,
+      userId: profile.userId,
+      request,
+      parameters,
+      dispatch: (inner, overrides = {}) =>
+        drivePluginIo(
+          authorizedSdkSteps({
+            store,
+            profile,
+            message: { ...message, method: 'Execute', arguments: [inner] },
+            diagnostic,
+            sdkFromSandbox,
+            awaitIo,
+            ...overrides,
+          }),
+        ),
+    });
+    if (answer !== undefined) return yield* awaitPluginIo(answer);
+    // A registered Web API action or function of the same name (its Microsoft.Crm.Sdk.Messages request).
+    const options = { ...bypass, sdkFromSandbox, awaitIo },
+      previousTag = store.pluginSdkTag;
+    validateSdkTag(parameters, store.pluginSdkTag);
+    store.pluginSdkTag = Object.hasOwn(parameters, 'tag') ? parameters.tag : previousTag;
+    try {
+      const operation = executeOperationSdkMessage({ store, profile, request, parameters, options });
+      if (operation !== undefined) return yield* awaitPluginIo(operation);
+    } finally {
+      store.pluginSdkTag = previousTag;
+    }
+  }
+  // UnMaskedData (Learn optional-parameters#return-unmasked-data): Retrieve and RetrieveMultiple only, exact case, a boolean.
+  // ConcurrencyBehavior (Update, Delete), SuppressDuplicateDetection and SolutionUniqueName (Create, Update): the
+  // documented optional parameters (Microsoft.Xrm.Sdk.Messages request members and Learn optional-parameters).
+  const optional = new Set([
+    'tag',
+    'partitionId',
+    'SessionToken',
+    ...SDK_BYPASS_PARAMETERS,
+    ...(['Retrieve', 'RetrieveMultiple'].includes(request.requestName) ? ['UnMaskedData'] : []),
+    ...(['Update', 'Delete'].includes(request.requestName) ? ['ConcurrencyBehavior'] : []),
+    ...(request.requestName === 'Retrieve' ? ['RelatedEntitiesQuery'] : []),
+    ...(['Create', 'Update'].includes(request.requestName) ? ['SuppressDuplicateDetection', 'SolutionUniqueName'] : []),
+  ]);
+  if (
+    !shape ||
+    Object.keys(parameters).some((key) => !shape.includes(key) && !optional.has(key)) ||
+    shape.some((key) => !Object.hasOwn(parameters, key))
+  )
+    fail('Unsupported SDK Execute request or parameters: ' + request.requestName, 'LocalPluginSdkUnsupported', 501);
+  if (parameters.UnMaskedData != null && typeof parameters.UnMaskedData !== 'boolean')
+    fail('SDK UnMaskedData requires a boolean.', 'LocalPluginSdkUnsupported', 501);
+  for (const key of ['partitionId', 'SessionToken', 'SolutionUniqueName'])
+    if (parameters[key] != null && typeof parameters[key] !== 'string')
+      fail('SDK ' + key + ' requires a string.', 'LocalPluginSdkUnsupported', 501);
+  if (parameters.SuppressDuplicateDetection != null && typeof parameters.SuppressDuplicateDetection !== 'boolean')
+    fail('SDK SuppressDuplicateDetection requires a boolean.', 'LocalPluginSdkUnsupported', 501);
+  const concurrency = sdkConcurrency(request.requestName, parameters);
+  validateSdkTag(parameters, store.pluginSdkTag);
+  const method = request.requestName;
+  let arguments_ = shape.map((key) => parameters[key]);
+  if (['Associate', 'Disassociate'].includes(method)) {
+    const target = parameters.Target;
+    if (target?.$type !== 'EntityReference') fail('SDK relationship request requires an EntityReference Target.');
+    arguments_ = [target.logicalName, typed('Guid', target.id), parameters.Relationship, parameters.RelatedEntities];
+  }
+  if (['CreateMultiple', 'UpdateMultiple'].includes(method)) {
+    const targets = parameters.Targets;
+    if (targets?.$type !== 'EntityCollection' || !Array.isArray(targets.entities))
+      fail('Bulk SDK request requires a typed Targets EntityCollection.');
+    arguments_ = [targets];
+  }
+  if (['Delete', 'Retrieve'].includes(method)) {
+    const target = parameters.Target;
+    if (target?.$type !== 'EntityReference') fail('SDK ' + method + 'Request requires an EntityReference.');
+    arguments_ = [target.logicalName, target, ...(method === 'Retrieve' ? [parameters.ColumnSet] : [])];
+  }
+  const previousTag = store.pluginSdkTag;
+  store.pluginSdkTag = Object.hasOwn(parameters, 'tag') ? parameters.tag : previousTag;
+  try {
+    return yield* sdkMethodSteps(
+      {
+        store,
+        awaitIo,
+        service: localOrganizationService(store, profile, undefined, {
+          diagnostic,
+          requestOptions: { ...bypass, sdkFromSandbox },
+        }),
+        message: {
+          ...message,
+          method,
+          arguments: arguments_,
+          requestOptions: {
+            partitionId: parameters.partitionId,
+            sessionToken: parameters.SessionToken,
+            ...bypass,
+            ...(parameters.UnMaskedData === true ? { unmask: true } : {}),
+            ...concurrency,
+            ...(parameters.RelatedEntitiesQuery ? { relatedEntitiesQuery: parameters.RelatedEntitiesQuery } : {}),
+          },
+        },
+      },
+      true,
+    );
+  } finally {
+    store.pluginSdkTag = previousTag;
   }
 }
 // ConcurrencyBehavior (Microsoft.Xrm.Sdk.ConcurrencyBehavior: Default 0, IfRowVersionMatches 1, AlwaysOverwrite 2): with
@@ -1938,7 +1995,7 @@ function sdkMethodTable(message, args) {
   if (['Create', 'Update'].includes(method)) return args[0]?.logicalName;
   if (['CreateMultiple', 'UpdateMultiple'].includes(method)) return args[0]?.entities?.[0]?.logicalName;
   if (method === 'RetrieveMultiple')
-    return args[0]?.entityName ?? /<entity\s[^>]*name=["'](\w+)["']/i.exec(args[0]?.query ?? '')?.[1];
+    return args[0]?.entityName ?? (args[0]?.query ? sdkFetchTables(args[0].query)[0] : undefined);
   return args[0];
 }
 
@@ -1985,14 +2042,16 @@ function withRelatedEntities(method, captured, results) {
   return { ...results, BusinessEntity: { ...results.BusinessEntity, relatedEntities: related } };
 }
 
-function invokeSdkMethod({ store, service, message }, namedResponse) {
+function* sdkMethodSteps({ store, service, message, awaitIo }, namedResponse) {
   const args = message.arguments ?? [],
     method = message.method;
   const table = sdkMethodTable(message, args);
   const entity = typeof table === 'string' ? store.resolveMapping(table).logicalName : null;
-  const captured = captureSdkResponse(store, method.toLowerCase(), entity, (responseToken) =>
-    executeSdkMethod({ store, service, message, responseToken }),
-  );
+  const execute = (responseToken) =>
+    drivePluginIo(executeSdkMethod({ store, service, message, responseToken, awaitIo }));
+  const captured = awaitIo
+    ? yield captureSdkResponseAsync(store, method.toLowerCase(), entity, execute)
+    : captureSdkResponse(store, method.toLowerCase(), entity, execute);
   const defaults = sdkMethodDefaults(method, captured.value),
     results = withRelatedEntities(method, captured, captured.results ?? defaults);
   if (namedResponse) return sdkNamedResponse(method, results);
@@ -2011,12 +2070,13 @@ function storedLookups(store, entity, row) {
 }
 const hasCollectionCriteria = (filter) =>
   Boolean(filter?.anyAllFilterLinkEntity || filter?.filters?.some(hasCollectionCriteria));
-/* NOSONAR */ function executeSdkMethod({ store, service, message, responseToken }) {
+/* NOSONAR */ function* executeSdkMethod({ store, service, message, responseToken, awaitIo }) {
   const args = message.arguments ?? [];
   switch (message.method) {
     case 'CreateMultiple':
     case 'UpdateMultiple': {
-      const result = service.bulk(message.method.toLowerCase(), args[0].entities, { responseToken });
+      const bulk = service.bulk(message.method.toLowerCase(), args[0].entities, { responseToken, awaitIo });
+      const result = awaitIo ? yield bulk : bulk;
       return message.method === 'CreateMultiple'
         ? { $type: 'GuidArray', values: result.ids.map((value) => typed('Guid', value)) }
         : null;
@@ -2036,8 +2096,15 @@ const hasCollectionCriteria = (filter) =>
             item.entities?.entities?.[0]?.logicalName,
           ),
         ),
-        create = (child) =>
-          executeSdkMethod({ store, service, message: { ...message, method: 'Create', arguments: [child] } }).value;
+        create = function* (child) {
+          const created = yield* executeSdkMethod({
+            store,
+            service,
+            awaitIo,
+            message: { ...message, method: 'Create', arguments: [child] },
+          });
+          return created.value;
+        };
       assertKnownAttributes(store, entity);
       const values = sdkValueToRecord(entity);
       for (const { rel, entities } of related.filter((binding) => binding.rel.many === false)) {
@@ -2045,30 +2112,26 @@ const hasCollectionCriteria = (filter) =>
           throw new DataError('A many-to-one deep insert takes exactly one related row.', 400, 'InvalidArgument', {
             innerCode: '0x80040203',
           });
-        values[rel.from] = { id: create(entities[0]), logical_name: rel.entity };
+        values[rel.from] = { id: yield* create(entities[0]), logical_name: rel.entity };
       }
-      const row = service.create(entity.logicalName, values, {
-        responseToken,
-        sdkCreateId: entity.id,
-      });
+      const options = { responseToken, sdkCreateId: entity.id };
+      const row = awaitIo
+        ? yield service.createAsync(entity.logicalName, values, options)
+        : service.create(entity.logicalName, values, options);
       const id = row[service.mapping(entity.logicalName).idColumn];
       for (const { rel, relationship, entities } of related.filter((binding) => binding.rel.many !== false)) {
         if (rel.intersect) {
-          const ids = entities.map(create);
-          service.associate(
-            entity.logicalName,
-            id,
-            relationship,
-            {
-              $type: 'EntityReferenceCollection',
-              values: ids.map((value) => ({ $type: 'EntityReference', logicalName: rel.entity, id: value })),
-            },
-            true,
-            {},
-          );
+          const ids = [];
+          for (const child of entities) ids.push(yield* create(child));
+          const relatedRows = {
+            $type: 'EntityReferenceCollection',
+            values: ids.map((value) => ({ $type: 'EntityReference', logicalName: rel.entity, id: value })),
+          };
+          if (awaitIo) yield service.associateAsync(entity.logicalName, id, relationship, relatedRows);
+          else service.associate(entity.logicalName, id, relationship, relatedRows);
         } else
           for (const child of entities)
-            create({
+            yield* create({
               ...child,
               attributes: {
                 ...child.attributes,
@@ -2082,31 +2145,42 @@ const hasCollectionCriteria = (filter) =>
       const entity = args[0];
       if (entity?.$type !== 'Entity') fail('SDK Update requires an Entity.');
       assertKnownAttributes(store, entity);
-      service.update(entity.logicalName, entity, sdkValueToRecord(entity), {
+      const values = sdkValueToRecord(entity);
+      const options = {
         responseToken,
         ifMatch: message.requestOptions?.ifMatch,
         concurrencyBehavior: message.requestOptions?.concurrencyBehavior,
-      });
+      };
+      if (awaitIo) yield service.updateAsync(entity.logicalName, entity, values, options);
+      else service.update(entity.logicalName, entity, values, options);
       return null;
     }
     case 'Delete':
-      service.remove(args[0], args[1], { responseToken, ...message.requestOptions });
+      if (awaitIo) yield service.removeAsync(args[0], args[1], { responseToken, ...message.requestOptions });
+      else service.remove(args[0], args[1], { responseToken, ...message.requestOptions });
       return null;
     case 'Associate':
     case 'Disassociate':
+      if (awaitIo) {
+        const run = message.method === 'Associate' ? service.associateAsync : service.disassociateAsync;
+        return yield run(args[0], sdkValueToRecord(args[1]), args[2], args[3], { responseToken });
+      }
       return service.associate(args[0], sdkValueToRecord(args[1]), args[2], args[3], message.method === 'Associate', {
         responseToken,
       });
     case 'Retrieve': {
       if (args[2] === null)
         throw new DataError('SandboxFault.ThrowIfNull: columnSet', 400, 'InvalidArgument', { innerCode: '0x80040203' });
-      const row = service.get(args[0], args[1], args[2], { responseToken, ...message.requestOptions }),
+      const row = yield* awaitPluginIo(
+          service.get(args[0], args[1], args[2], { responseToken, awaitIo, ...message.requestOptions }),
+        ),
         result = recordToSdkReadEntity(store, args[0], row, args[2]);
       // RetrieveRequest.RelatedEntitiesQuery: each relationship's query, restricted to the rows related to this one.
       const queries = message.requestOptions?.relatedEntitiesQuery?.values ?? [];
       if (queries.length) {
         const storedLookup = storedLookups(store, args[0], row);
-        result.relatedEntities = queries.map(({ relationship, query }) => {
+        result.relatedEntities = [];
+        for (const { relationship, query } of queries) {
           if (query?.$type !== 'QueryExpression') fail('SDK RelatedEntitiesQuery requires QueryExpression values.');
           const { rel } = relatedBinding(store, args[0], relationship, [query], query.entityName),
             mapping = service.mapping(args[0]),
@@ -2155,22 +2229,21 @@ const hasCollectionCriteria = (filter) =>
                   ],
                 },
               };
-          return {
-            relationship,
-            entities: executeSdkMethod({
-              store,
-              service,
-              message: { ...message, method: 'RetrieveMultiple', arguments: [scoped] },
-            }),
-          };
-        });
+          const entities = yield* executeSdkMethod({
+            store,
+            service,
+            awaitIo,
+            message: { ...message, method: 'RetrieveMultiple', arguments: [scoped] },
+          });
+          result.relatedEntities.push({ relationship, entities });
+        }
       }
       return result;
     }
     case 'RetrieveMultiple': {
       const query = args[0];
-      let rows,
-        entity = query.entityName;
+      let rows;
+      const entity = query.entityName;
       const structured = ['QueryExpression', 'QueryByAttribute'].includes(query.$type);
       const mapping = structured ? service.mapping(entity) : null;
       const provider = structured ? store.recordPipeline?.virtualProviders?.status?.(entity) : null;
@@ -2218,16 +2291,18 @@ const hasCollectionCriteria = (filter) =>
         if (query.$type === 'QueryByAttribute' && query.attributes?.length !== query.values?.length)
           fail('SDK attribute query length mismatch.', 'LocalPluginSdkUnsupported', 501);
         const xml = query.$type === 'FetchExpression' ? query.query : queryExpressionToFetch(expression, store);
-        entity = /<entity\s[^>]*name=["'](\w+)["']/i.exec(xml)?.[1];
-        const answer = service.fetch(xml, {
-          sdkResult: true,
-          sdkQuery: query,
-          sdkResponseToken: responseToken,
-          unmask: message.requestOptions?.unmask === true,
-        });
+        const answer = yield* awaitPluginIo(
+          service.fetch(xml, {
+            awaitIo,
+            sdkResult: true,
+            sdkQuery: query,
+            sdkResponseToken: responseToken,
+            unmask: message.requestOptions?.unmask === true,
+          }),
+        );
         return (
           answer.sdkCollection ??
-          fetchResultToSdkCollection(store, entity, answer, recordToSdkEntity, {
+          fetchResultToSdkCollection(store, answer.entity_name ?? entity, answer, recordToSdkEntity, {
             hiddenId: answer.sdkHiddenId,
             rootColumns: query.columnSet,
           })
@@ -2237,11 +2312,14 @@ const hasCollectionCriteria = (filter) =>
           primary = service.mapping(entity).idColumn;
         if (!query.columnSet?.allColumns && !query.columnSet?.columns?.length) params.$select = primary;
         if (params.$select && !params.$select.split(',').includes(primary)) params.$select += ',' + primary;
-        const answer = service.query(entity, params, {
-          responseToken,
-          sdkQuery: query,
-          unmask: message.requestOptions?.unmask === true,
-        });
+        const answer = yield* awaitPluginIo(
+          service.query(entity, params, {
+            awaitIo,
+            responseToken,
+            sdkQuery: query,
+            unmask: message.requestOptions?.unmask === true,
+          }),
+        );
         if (answer.sdkCollection) return answer.sdkCollection;
         rows = answer.value;
       } else fail('Unsupported SDK query structure.', 'LocalPluginSdkUnsupported', 501);
@@ -2292,13 +2370,13 @@ function verifyClrRuntimeFiles(runtime) {
   return verified;
 }
 
-/** Synchronous pipeline RPC; no queued DataStore.create/update await can deadlock this thread. `hostExitGuardMs` bounds
- * the wait for a fresh host's exit report. */
-export function executeClrPlugin(
-  runtime,
-  input,
-  { store, diagnostic = () => {}, hostExitGuardMs = CLR_HOST_EXIT_GUARD_MS },
-) {
+export function executeClrPlugin(runtime, input, options) {
+  return executionDepths.run({ value: pluginExecutionDepth() }, () => drivePluginIo(clrSteps(runtime, input, options)));
+}
+
+function* clrSteps(runtime, input, options) {
+  const { diagnostic = () => {} } = options;
+  options = { hostExitGuardMs: CLR_HOST_EXIT_GUARD_MS, ...options, diagnostic };
   clrTimeout(runtime.descriptor);
   const verified = verifyClrRuntimeFiles(runtime);
   const contextBytes = Buffer.byteLength(JSON.stringify(input));
@@ -2309,8 +2387,7 @@ export function executeClrPlugin(
       'LocalPluginInputLimit',
       { innerCode: '0x80040216' },
     );
-  if (runtime.descriptor.persistentHost === true)
-    return executePooledClr(runtime, input, { store, diagnostic }, verified);
+  if (runtime.descriptor.persistentHost === true) return yield* executePooledClr(runtime, input, options, verified);
   // The host starts from the runtime's own executable, verified above: a newly written executable image costs its first
   // execution (an on-access scan) on every call. The plug-in assembly loads from the call's snapshot. The SDK, which the
   // host itself loads from that runtime directory before any plug-in, is not copied; dependencies are, as a dependency
@@ -2331,7 +2408,7 @@ export function executeClrPlugin(
         file.sha256 !== runtime.provenance.sdkSha256
       )
         syncFs.writeFileSync(path.join(directory, file.name), file.bytes, { flag: 'wx' });
-    return executeClrSnapshot(runtime, input, { store, diagnostic, hostExitGuardMs }, snapshot);
+    return yield* executeClrSnapshot(runtime, input, options, snapshot);
   } finally {
     try {
       if (snapshot.hostStopped === false) diagnostic(snapshotKeptNote(directory));
@@ -2391,6 +2468,8 @@ function awaitHostProcessExit(channel, guardMs = CLR_HOST_EXIT_GUARD_MS) {
   const deadline = Date.now() + guardMs;
   for (;;) {
     if (drainSessionPackets(channel, 'host-process-exited')) return true;
+    // A failed worker cannot verify a child's exit. Preserve the snapshot if it reported a child.
+    if (channel.workerError || channel.workerExitCode !== undefined) return !channel.pid;
     const remaining = deadline - Date.now();
     if (remaining <= 0) return false;
     designedWait(() => Atomics.wait(channel.flags, 0, 0, remaining));
@@ -2398,11 +2477,11 @@ function awaitHostProcessExit(channel, guardMs = CLR_HOST_EXIT_GUARD_MS) {
   }
 }
 // A fresh host is verified stopped only by its worker's exit report. Without an owned child there is nothing to await.
-function closeFreshHostPort({ port1, flags, ownedPid, diagnostic, guardMs }) {
-  const absent = ownedPid ? awaitHostProcessExit({ port1, flags }, guardMs) : false;
-  port1.close();
-  if (ownedPid) diagnostic({ code: 'PLUGIN_CLR_HOST_STOPPED', pid: ownedPid, absenceVerified: absent });
-  return !ownedPid || absent;
+function closeFreshHostPort(channel, diagnostic, guardMs) {
+  const absent = !channel.pid || awaitHostProcessExit(channel, guardMs);
+  channel.port1.close();
+  if (channel.pid) diagnostic({ code: 'PLUGIN_CLR_HOST_STOPPED', pid: channel.pid, absenceVerified: absent });
+  return absent;
 }
 // The worker ends by itself after its child exits; it is unref'd, so a host that outlived the guard holds nothing here.
 function closePooledPort(session) {
@@ -2523,13 +2602,21 @@ function drainSessionPackets(session, kind = 'host-exited') {
 // Session-level packets carry no invocation id: they are kept on the session, so the stop that follows still sees them.
 function keepSessionPacket(session, message) {
   if (message.kind === 'host-exited') session.hostExited = true;
+  else if (message.kind === 'worker-failed') session.workerError ??= message;
   else if (message.kind === 'ready') session.ready = true;
   else if (message.kind === 'host-process-exited') session.hostProcessExited = true;
   else session.backlog?.get(message.invocationId)?.push(message);
 }
 function drainPooledSessions(diagnostic = () => {}) {
   const sessions = [...pooledHosts.values()];
-  for (const session of sessions) if (drainSessionPackets(session)) stopClrHost(session, diagnostic, { failed: true });
+  // An active listener owns the startup packets and the individual failure (including a timeout).
+  // Another request checking the pool must not consume them before the invocation resumes.
+  for (const session of sessions)
+    if (
+      !session.active &&
+      (drainSessionPackets(session) || session.workerError || session.workerExitCode !== undefined)
+    )
+      stopClrHost(session, diagnostic, { failed: true });
 }
 export function clrHostPoolStatus() {
   drainPooledSessions();
@@ -2539,12 +2626,53 @@ export function clrHostPoolStatus() {
     active: session.active > 0,
   }));
 }
+function workerFault(cause) {
+  const fault = new DataError(cause?.message ?? String(cause), 503, 'LocalPluginHostUnavailable');
+  if (cause?.stack) fault.stack += '\nCaused by: ' + cause.stack;
+  return fault;
+}
+
+function startClrWorker(pooled, data) {
+  const { port1, port2 } = new MessageChannel();
+  const flags = new Int32Array(new SharedArrayBuffer(4));
+  const channel = { port1, flags };
+  const wake = () => {
+    Atomics.store(flags, 0, 1);
+    Atomics.notify(flags, 0);
+  };
+  try {
+    const monitor = new URL('./plugin-clr-worker-monitor.mjs', import.meta.url);
+    syncFs.accessSync(monitor, syncFs.constants.R_OK);
+    const options = {
+      execArgv: ['--import', monitor.href],
+      workerData: { ...data, parentProcessId: process.pid, port: port2, signal: flags.buffer },
+      transferList: [port2],
+    };
+    channel.worker = pooled
+      ? new Worker(new URL('./plugin-clr-pool-worker.mjs', import.meta.url), options)
+      : new Worker(new URL('./plugin-clr-worker.mjs', import.meta.url), options);
+    channel.worker.on('error', (error) => {
+      channel.workerError ??= error;
+      wake();
+    });
+    channel.worker.once('exit', (code) => {
+      // The child's own exit or a result can still be queued. Drain those before interpreting the worker exit.
+      channel.workerExitCode = code;
+      wake();
+    });
+    return channel;
+  } catch (error) {
+    port1.close();
+    port2.close();
+    throw workerFault(error);
+  }
+}
 /** One long-lived host per prepared runtime, shared by its types, steps, messages and depths: assembly static state
  * survives between executions as in the native sandbox worker (native sandbox constructedInDomain under one
  * domainStamp; depth: nested steps run in the caller's process). Each execution constructs a new plug-in instance. */
-function executePooledClr(runtime, input, options, verified) {
+function* executePooledClr(runtime, input, options, verified) {
   const key = runtime.directory;
-  if (executionDepth + 1 > PLUGIN_MAX_DEPTH) throw pluginDepthFault();
+  if (pluginExecutionDepth() + 1 > PLUGIN_MAX_DEPTH) throw pluginDepthFault();
   drainPooledSessions(options.diagnostic);
   let session = pooledHosts.get(key);
   if (!session) {
@@ -2554,49 +2682,35 @@ function executePooledClr(runtime, input, options, verified) {
       if (idle) stopClrHost(idle, options.diagnostic);
     }
     const directory = syncFs.mkdtempSync(path.join(path.dirname(runtime.directory), 'clr-pool-'));
-    try {
-      for (const file of verified) syncFs.writeFileSync(path.join(directory, file.name), file.bytes, { flag: 'wx' });
-    } catch (cause) {
-      removeClrSnapshot(directory, verified);
-      throw cause;
-    }
     const snapshot = {
       directory,
       executable: path.join(directory, path.basename(runtime.executable)),
       assembly: path.join(directory, path.basename(runtime.assembly)),
     };
-    const { port1, port2 } = new MessageChannel(),
-      signal = new SharedArrayBuffer(4),
-      flags = new Int32Array(signal);
-    const worker = new Worker(new URL('./plugin-clr-pool-worker.mjs', import.meta.url), {
-      workerData: {
-        port: port2,
-        signal,
+    try {
+      for (const file of verified) syncFs.writeFileSync(path.join(directory, file.name), file.bytes, { flag: 'wx' });
+      session = startClrWorker(true, {
         executable: snapshot.executable,
         launcher: hostLauncher(runtime),
-        parentProcessId: process.pid,
         label: runtime.hostLabel?.() ?? null,
-      },
-      transferList: [port2],
-    });
-    worker.on('error', () => {});
-    worker.unref();
-    port1.unref();
+      });
+    } catch (error) {
+      removeClrSnapshot(directory, verified);
+      throw error;
+    }
+    session.worker.unref();
+    session.port1.unref();
     pooledSessionCount += 1;
-    session = {
+    Object.assign(session, {
       key,
       serial: pooledSessionCount,
       runtimeDirectory: runtime.directory,
       snapshot,
       files: verified.map((file) => ({ name: file.name })),
-      worker,
-      port1,
-      signal,
-      flags,
       ready: false,
       active: 0,
       backlog: new Map(),
-    };
+    });
     pooledHosts.set(key, session);
   }
   // The opened execution copy remains immutable and gets checked independently
@@ -2605,24 +2719,20 @@ function executePooledClr(runtime, input, options, verified) {
     stopClrHost(session, options.diagnostic, { failed: true });
     fail('Pooled CLR execution bytes changed.', 'LocalPluginSourceChanged', 409);
   }
-  return executeClrSnapshot(runtime, input, options, session.snapshot, session);
+  return yield* executeClrSnapshot(runtime, input, options, session.snapshot, session);
 }
-/* NOSONAR */ function executeClrSnapshot(
+/* NOSONAR */ function* executeClrSnapshot(
   runtime,
   input,
-  { store, diagnostic, constructorConfiguration, hostExitGuardMs },
+  { store, diagnostic, constructorConfiguration, hostExitGuardMs, awaitIo, independentSdkCalls },
   snapshot,
   session,
 ) {
   // Checked before any host is started: a call past the depth limit must not start one.
-  if (executionDepth + 1 > PLUGIN_MAX_DEPTH) throw pluginDepthFault();
+  if (pluginExecutionDepth() + 1 > PLUGIN_MAX_DEPTH) throw pluginDepthFault();
   const sdkParentContext = selectSdkEntryParent(clrSdkEntryContext(input), input.sdkFrameworkSource);
   const timeout = clrTimeout(runtime.descriptor);
-  const channels = session ?? new MessageChannel(),
-    port1 = channels.port1,
-    port2 = channels.port2,
-    signal = session?.signal ?? new SharedArrayBuffer(4),
-    flags = session?.flags ?? new Int32Array(signal);
+  const credentials = companionReader(store?.companionScope);
   const invocationId = session ? randomUUID() : null;
   const invocation = {
     ...input,
@@ -2641,26 +2751,21 @@ function executePooledClr(runtime, input, options, verified) {
       { mainOperation: Number(input.context?.Stage) === 30 },
     ),
   };
-  const worker =
-    session?.worker ??
-    new Worker(new URL('./plugin-clr-worker.mjs', import.meta.url), {
-      workerData: {
-        port: port2,
-        signal,
-        executable: snapshot.executable,
-        launcher: hostLauncher(runtime),
-        input: invocation,
-        timeout,
-        parentProcessId: process.pid,
-        label: runtime.hostLabel?.() ?? null,
-      },
-      transferList: [port2],
+  const channel =
+    session ??
+    startClrWorker(false, {
+      executable: snapshot.executable,
+      launcher: hostLauncher(runtime),
+      input: invocation,
+      timeout,
+      label: runtime.hostLabel?.() ?? null,
     });
+  const { worker, port1, flags } = channel;
   if (session) {
     session.active++;
     session.backlog.set(invocationId, []);
     port1.postMessage({ kind: 'invoke', invocationId, input: invocation, timeout });
-  } else worker.on('error', () => {});
+  }
   // The step's time starts when its host is ready to serve (the worker arms its own timer then), not while it starts.
   let ready = session ? session.ready : false;
   let deadline = ready ? Date.now() + timeout + 1000 : Date.now() + CLR_HOST_START_GUARD_MS;
@@ -2693,29 +2798,41 @@ function executePooledClr(runtime, input, options, verified) {
   // A shared host carries the lines of every invocation in flight: the nested one reads them all and keeps an outer
   // invocation's lines (from threads it left running) for that invocation's own loop.
   const next = () => {
-    if (!session) return receiveMessageOnPort(port1);
-    const own = session.backlog.get(invocationId);
+    const own = session?.backlog.get(invocationId);
     if (own?.length) return { message: own.shift() };
     for (;;) {
       const packet = receiveMessageOnPort(port1);
       if (!packet) break;
       const id = packet.message.invocationId;
-      if (['owned-child', 'ready'].includes(packet.message.kind) || id === invocationId) return packet;
-      keepSessionPacket(session, packet.message);
+      if (packet.message.kind === 'worker-failed') {
+        keepSessionPacket(channel, packet.message);
+        break;
+      }
+      if (!session || ['owned-child', 'ready'].includes(packet.message.kind) || id === invocationId) return packet;
+      keepSessionPacket(channel, packet.message);
     }
     return undefined;
   };
-  executionDepth++;
+  enterPluginExecution();
+  if (awaitIo && session) worker.ref();
   try {
+    if (awaitIo && !independentSdkCalls) store?.isolatePluginTransaction?.();
     while (!result) {
+      // Concurrent calls can enter while one host starts. Whichever receives the session's startup
+      // packets publishes them for the other invocations before it yields again.
+      ownedPid ??= session?.pid;
+      if (!ready && session?.ready) {
+        ready = true;
+        deadline = Date.now() + timeout + 1000;
+      }
       let packet;
       while ((packet = next())) {
-        const message = packet.message;
+        const message = credentials ? credentials.redact(packet.message) : packet.message;
         if (message.kind === 'owned-child') {
           if (!Number.isInteger(message.pid) || message.pid <= 0)
             fail('Invalid owned CLR process.', 'LocalPluginProtocol', 500);
           ownedPid = message.pid;
-          if (session) session.pid = ownedPid;
+          channel.pid = ownedPid;
           diagnostic({ code: 'PLUGIN_CLR_HOST_STARTED', pid: ownedPid, pooled: Boolean(session) });
         } else if (message.kind === 'ready') {
           ready = true;
@@ -2735,17 +2852,21 @@ function executePooledClr(runtime, input, options, verified) {
           let value, error;
           try {
             calls++;
-            value = dispatchSdkCall({
-              store,
-              sdkParentContext,
-              profile: runtime.descriptor.serviceProfile,
-              callerProfiles: runtime.descriptor.sdkCallerProfiles,
-              sdkFromSandbox: true,
-              invokingUserId: input.context?.UserId?.value,
-              initiatingUserId: input.context?.InitiatingUserId?.value,
-              message,
-              diagnostic,
-            });
+            const call = () =>
+              dispatchSdkCall({
+                store,
+                awaitIo,
+                sdkParentContext,
+                profile: runtime.descriptor.serviceProfile,
+                callerProfiles: runtime.descriptor.sdkCallerProfiles,
+                sdkFromSandbox: true,
+                invokingUserId: input.context?.UserId?.value,
+                initiatingUserId: input.context?.InitiatingUserId?.value,
+                message,
+                diagnostic,
+              });
+            value = yield* awaitPluginIo(independentSdkCalls ? independentSdkRequest(store, message, call) : call());
+            if (credentials) value = credentials.sdkValue(message, value);
           } catch (cause) {
             error = { code: cause.code ?? 'LocalPluginSdkError', message: cause.message };
             if (cause.code === 'LocalPluginTagDuplicate') error.clrExceptionType = 'System.ArgumentException';
@@ -2857,6 +2978,7 @@ function executePooledClr(runtime, input, options, verified) {
         } else fail('Unknown CLR protocol result.', 'LocalPluginProtocol', 500);
       }
       if (result) break;
+      if (channel.workerError) throw workerFault(channel.workerError);
       if (session?.dead) throw session.dead;
       // A pooled host gone before its process was reported never started: as for a fresh host, that is 503.
       if (session?.hostExited)
@@ -2865,22 +2987,28 @@ function executePooledClr(runtime, input, options, verified) {
               innerCode: SANDBOX_WORKER_CRASH.code,
             })
           : new DataError('Owned pooled CLR host could not start.', 503, 'LocalPluginHostUnavailable');
+      if (channel.workerExitCode !== undefined)
+        throw workerFault(new Error(`CLR worker ended unexpectedly (exit code ${channel.workerExitCode}).`));
       if (Date.now() > deadline)
         throw ready ? timedOut() : new DataError('Owned CLR host did not start.', 503, 'LocalPluginHostUnavailable');
-      designedWait(() => Atomics.wait(flags, 0, 0, 20));
+      if (awaitIo) {
+        const waiting = Atomics.waitAsync(flags, 0, 0, 20);
+        if (waiting.async) yield waiting.value;
+      } else designedWait(() => Atomics.wait(flags, 0, 0, 20));
       Atomics.store(flags, 0, 0);
     }
     completed = true;
   } finally {
-    executionDepth--;
+    leavePluginExecution();
     if (session) {
       session.active--;
+      if (!session.active) worker.unref();
       session.backlog.delete(invocationId);
       if (!completed && !answered && !session.dead) stopClrHost(session, diagnostic, { failed: true });
     } else {
       // The worker kills its host through the process handle it holds, as for a pooled host.
       port1.postMessage({ kind: 'cancel' });
-      snapshot.hostStopped = closeFreshHostPort({ port1, flags, ownedPid, diagnostic, guardMs: hostExitGuardMs });
+      snapshot.hostStopped = closeFreshHostPort(channel, diagnostic, hostExitGuardMs);
       // The host runs from the runtime's own executable: its runtime is kept while it may still run.
       if (!snapshot.hostStopped) rememberUnverifiedHost({ runtimeDirectory: runtime.directory, pid: ownedPid });
     }

@@ -2123,8 +2123,28 @@ export function createConnectorRuntime({
       );
     return builtIn ?? owners[0] ?? null;
   };
-  const principalOf = (value) => {
+  const localReferences = new Map();
+  for (const [id, entry] of Object.entries(connections)) {
+    if (entry?.provider !== 'dataverse') continue;
+    const key = id.toLowerCase();
+    localReferences.set(key, localReferences.has(key) ? null : id);
+  }
+  const roleProfiles = new WeakSet();
+  const principalOf = (value, provider, connectorId) => {
     if (value == null) return null;
+    if (value.objectId != null) {
+      const user = store?.recordPipeline?.organizationApi?.principals?.byObjectId(value.objectId);
+      if (provider !== 'dataverse' || connectorId !== DATAVERSE_CONNECTOR || !user || user.isdisabled)
+        fail('ConnectionUnauthorized', 'A Dataverse connection requires an enabled local organization user.');
+      const profile = {
+        userId: user.systemuserid,
+        evidence: 'Dataverse connection user roles',
+        grants: [],
+        dataverseSecurity: user,
+      };
+      roleProfiles.add(profile);
+      return profile;
+    }
     const name = typeof value === 'string' ? value : value.identity,
       pack = typeof value === 'string' ? null : (value.pack ?? null);
     const found = named.filter((p) => p.name === name && (!pack || p.pack === pack));
@@ -2154,10 +2174,12 @@ export function createConnectorRuntime({
   } = {}) {
     syncCustom();
     const referenceLogicalName = referenceOf(connectionReferences, connectionName);
+    // A row trigger passes its profile through the run. Only a pack override may replace an action’s own binding.
+    if (connectionName != null && roleProfiles.has(principal)) principal = null;
     const result = (provider, connection, id) => {
       if (!registry.has(provider))
         fail('ConnectorNotConfigured', 'The connection names a provider that is not registered.');
-      const resolvedPrincipal = principal ?? principalOf(connection?.principal);
+      const resolvedPrincipal = principal ?? principalOf(connection?.principal, provider, connectorId);
       // A token-only connector warning applies while the connection declares no static token reference.
       const warnings = connection?.settings?.auth?.token ? [] : (registry.get(provider).tokenWarnings ?? []);
       return {
@@ -2191,6 +2213,12 @@ export function createConnectorRuntime({
       const row = (store?.state?.tables?.connectionreference ?? []).find((item) =>
         same(item.connectionreferencelogicalname, referenceLogicalName),
       );
+      // A declared local Dataverse reference needs no deployment row. An explicit deployment still wins.
+      if (!row?.connectionid && connectorId === DATAVERSE_CONNECTOR) {
+        const id = localReferences.get(String(referenceLogicalName).toLowerCase());
+        if (id && (!row?.connectorid || connectorOf(row.connectorid) === DATAVERSE_CONNECTOR))
+          return { connectionId: id };
+      }
       if (!row?.connectionid) return { result: unbound('The connection reference has no bound connection id.') };
       connectionId = row.connectionid;
     } else if (connectionId == null && Object.hasOwn(connections, connectorId)) connectionId = connectorId;

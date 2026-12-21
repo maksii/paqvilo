@@ -14,6 +14,68 @@ before(async () => {
 });
 after(() => browser?.close());
 
+test('a startup slice refines group text on sign-in and in the searchable picker and metadata editor', async (t) => {
+  const groups = [
+    {
+      id: 'group-0',
+      label: 'Refined',
+      hint: 'Review queue',
+      subgroups: [{ id: 'team', label: 'Members', hint: 'Assigned work' }],
+    },
+  ];
+  const pack = {
+    id: 'picker',
+    name: 'Picker',
+    description: 'Invented group labels',
+    matches: () => true,
+    presets: () => ({}),
+    datasets: { display: { personaCatalog: { version: 1, groups, personas: [] } } },
+  };
+  const { app } = await personaFixture(t, {
+    packs: [pack],
+    startupProfile: {
+      name: 'display',
+      datasets: [{ id: 'display', profile: 'display', pack: 'picker', groupMetadata: 'slice' }],
+    },
+  });
+  const context = await browser.newContext();
+  ownedFixture(t).add(() => context.close());
+  const page = await context.newPage();
+  await page.goto(app.url + '/SignIn');
+  const group = '[data-persona-group="group-0"]';
+  const headings = page.locator(group + ' summary');
+  assert.match((await headings.allTextContents()).join(' '), /Refined.*Review queue.*Members.*Assigned work/);
+  await page.goto(app.adminUrl + '#identity');
+  await workspaceSettled(page);
+  const picker = page.locator('#browser-persona-picker');
+  await picker.locator('[data-persona-query]').fill('queue assigned');
+  await picker.locator('[data-persona-result-count]').filter({ hasText: '10 of 60' }).waitFor();
+  await picker.locator(group + '[open]').waitFor();
+  assert.equal(
+    await picker
+      .locator(group + ' .persona-group-hint')
+      .first()
+      .innerText(),
+    'Review queue',
+  );
+  assert.equal(await picker.locator('[data-persona-group="group-1"]').isVisible(), false);
+  await page.locator('[data-persona-management] > summary').click();
+  await page.locator('[data-kind]').selectOption('groups');
+  await page.locator('[data-edit-entry="group-0"]').click();
+  const editor = page.getByRole('dialog', { name: 'Edit group' });
+  assert.equal(await editor.locator('[name="hint"]').inputValue(), 'Review queue');
+  assert.equal(await editor.locator('[data-subgroup-hint]').inputValue(), 'Assigned work');
+  await editor.locator('[name="label"]').fill('Updated');
+  await editor.getByRole('button', { name: 'Save local metadata' }).click();
+  await editor.waitFor({ state: 'detached' });
+  const report = await fetch(app.url + '/_sim/api/personas').then((r) => r.json());
+  const updated = report.groups.find(({ id }) => id === 'group-0');
+  assert.deepEqual(
+    [updated.label, updated.hint, updated.subgroups[0].hint],
+    ['Updated', 'Review queue', 'Assigned work'],
+  );
+});
+
 test('persona pickers: search/facets, pinning, shared routes, contact role picker and local metadata editor', async (t) => {
   const { app } = await personaFixture(t);
   const context = await browser.newContext();

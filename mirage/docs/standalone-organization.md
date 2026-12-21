@@ -63,6 +63,34 @@ belongs to the folder ([which runtimes status and stop select](toolkit-integrati
 A version 1 project file with an unknown key still loads; `inspect` and the runtime's diagnostics report
 `PROJECT_CONFIG_KEY_UNKNOWN` (`Unknown project configuration key '<key>' is ignored.`).
 
+## Companion services
+
+A version 2 `dataverse-api` or `model-driven` project can launch [trusted local companion services](data-packs.md#companion-services).
+Add a top-level `companionServices` list. Paths resolve from the project file's directory. This example assumes a
+worker that binds to `127.0.0.1` on the supplied `PORT` and a Solution defining `sample_ServiceUrl`.
+
+```yaml
+companionServices:
+  - name: worker
+    command: [node, index.mjs]
+    cwd: services/worker
+    port: 0
+    readinessPath: /ready
+    admin: false
+    environmentVariables:
+      sample_ServiceUrl: '${origin}/messages'
+```
+
+`mirage start --project ./mirage.project.yml --json` waits for every service's readiness probe. Check
+`runtime.startupPreset.companionServices` for `ready`. The worker receives the local workspace origin in
+`MIRAGE_PORTAL_ORIGIN`, the administration origin in `MIRAGE_ORIGIN`, and the Dataverse and authority URLs when the
+HTTP API is enabled. Enable the API to use local Entra application credentials. `inspect` does not start commands.
+
+The runtime owns these children. A failed launch closes started services. An unexpected exit stops the service
+group and marks the runtime unavailable for reuse. Stop the runtime before changing its service definitions.
+`mirage stop --project ./mirage.project.yml` closes the children and restores the previous environment values,
+operation modes, plug-in rule flags and outbound policy. Temporary overrides stay out of the checkpoint.
+
 ## Shared composition
 
 Both hosts (the Power Pages simulator and this standalone runtime) compose the organization through

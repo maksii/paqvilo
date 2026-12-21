@@ -89,6 +89,7 @@ export function standaloneCatalogueConfiguration(catalogue, name, args = {}, { r
     ? resolveSiteSources(catalogue, name, envName, { ...args, url })
     : { site: selected };
   const mirageConfig = resolveMirageConfig(site.mirage, {
+    analysis: site.analysis,
     configDir: catalogue.configDir,
     sourceRoot: catalogue.sourceRoot,
   });

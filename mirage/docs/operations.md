@@ -370,6 +370,33 @@ failed hop is a coded error, never an implicit success:
 3. the project `connections[<connectionid>]` entry gives connector, provider, principal and settings;
 4. the provider runs the operation.
 
+For Dataverse, a reference without a bound `connectionid` can use a local connection keyed by the exported
+reference logical name (case insensitive). Set `provider: dataverse` and select an enabled local user by
+`objectId`, or name a trusted pack principal. The following catalogue configuration binds all supported,
+activated Dataverse row flows that use `x_sharedlocal`. The example assumes a Solution role called
+`Widget processor` granting read access to the trigger rows and permission for the flow's actions.
+
+```yaml
+defaults:
+  mirage:
+    dataverse:
+      users:
+        - domainname: processor@example.test
+          fullname: Local processor
+          objectId: 11111111-1111-4111-8111-111111111111
+          roles: [Widget processor]
+    connections:
+      x_sharedlocal:
+        provider: dataverse
+        principal: { objectId: 11111111-1111-4111-8111-111111111111 }
+```
+
+A standalone project uses the same `dataverse` and `connections` keys at its root. To vary the local
+user by deployment, set `ConnectionId` in the profile's [connection references](deployment-profiles.md)
+and key the connection by that ID. A bound ID takes precedence, including when that ID is missing from
+the local configuration. Unresolved users and unbound external connectors keep flows in placeholder
+mode. An explicit `flowIdentities` entry for a flow still wins over its Dataverse connections.
+
 An action without a connection reference (the built-in `Http` action) uses `connections.<connectorId>` when declared,
 else the connector's built-in provider. A pack `flowIdentities[<processId>]` profile overrides a connection principal
 and binds Dataverse actions on its own. Portal role access and flow connection identity are separate.
@@ -429,8 +456,9 @@ action unsupported.
 
 ### Dataverse provider
 
-Each request uses the registered `flowIdentities` backend profile, else the principal of its bound connection, with
-that principal's explicit backend grants.
+Each request uses the registered `flowIdentities` backend profile, else the principal of its bound connection.
+Local users selected by `objectId` use the organization's roles and row access checks for trigger reads and
+record actions. Pack principals use their explicit backend grants.
 
 - `CreateRecord` (Add a new row), `UpdateRecord` (Upsert: updates the row with that id or creates it with that id),
   `UpdateOnlyRecord` (a missing row fails `NotFound`) and `DeleteRecord` run the organization record pipeline (state

@@ -37,20 +37,85 @@ diagnostics. Lifecycle files and startup logs stay under `.paqvilo/mirage`; runt
 
 ## Several portals
 
-A catalogue or a version-2 Mirage project can declare several portal sources and shared Solution roots. Each portal
+A catalogue or a version-2 Mirage project can declare several portal sources and shared Solution roots. By default each portal
 selects its own Solution subset, reference, deployment profile, `observed` settings and data model, and gets its own
 state file.
 
-- `--portals all` starts one runtime per site, each on its configured port (`sites.<id>.mirage.port`, or `0` for any
+- `--portals all` starts one runtime per site or shared organization. Each portal uses its own port (`sites.<id>.mirage.port`, or `0` for any
   free port). `--site` chooses the first browser tab; the panel selector switches between local portals and configured
   live references, leaving out `caution` environments unless the catalogue sets `includeCaution: true`. Each portal
   opened in the browser gets its own agent discovery file.
-- `--portals selected` starts only the selected site. It is the default unless the catalogue sets `portals: all` or
+- `--portals selected` starts the selected site and any members of its organization. It is the default unless the catalogue sets `portals: all` or
   `PAQVILO_PORTALS`; a run with `--project` and no `--config` always starts only the project's selected `--portal`.
 - `--port`, `--state`, `--preset` and `--solution-root` on the command line apply to the selected site; other sites keep
   their catalogue settings.
 - Each runtime has its own session cookie (`paqvilo-mirage-auth-<port>`), so signing in to one portal never signs you in
   to another.
+
+## Shared organizations
+
+Group catalogue sites that need the same live rows. List each site in at most one organization and give the
+websites and their exported components distinct record IDs. Set the common Solution roots, data packs, assemblies,
+platform limits and Dataverse listener on the organization or in `defaults.mirage`. Keep the portal sources,
+ports, deployment profiles and reference environments on their sites.
+
+```yaml
+organizations:
+  workshop:
+    portals: [writers, readers]
+    solutionRoots: [./solutions/workshop]
+    stateFile: .paqvilo/workshop/state.json
+    dataverse: { enabled: true, port: 0 }
+sites:
+  writers:
+    source: ./portals/writers
+    mirage: { port: 8787 }
+    environments: { dev: https://writers.example.invalid }
+  readers:
+    source: ./portals/readers
+    mirage: { port: 8788 }
+    environments: { dev: https://readers.example.invalid }
+```
+
+```sh
+paqvilo mirage start --config paqvilo.config.yml --site writers --portals all --json
+paqvilo mirage status --config paqvilo.config.yml --json
+paqvilo mirage stop --config paqvilo.config.yml --site readers
+```
+
+Selecting a member starts all its listeners in one process. The selected site leads startup. Its preset and
+organization-wide command-line overrides apply once. A site-specific port applies only to its listener. Each portal
+serves its own templates, website permissions and sign-in sessions. The portals, model-driven apps at `/_apps/` on
+the reported apps origins and the single Organization Web API at `/api/data/v9.2/` use one transactional store,
+one event pipeline and one [checkpoint and journal](state-storage.md). Writes are visible on every surface as soon
+as they commit, subject to that surface's permissions. Stopping any member stops the organization.
+
+With `--profile billing`, each sibling that declares [the same startup profile](data-packs.md#startup-profiles)
+uses its own datasets, companions, persona and start path. Other siblings keep their defaults. The selected site
+loads first, then the remaining sites in catalogue order. The selected launch supplies **one base preset** for
+the organization. Profiles that specify a base must agree on it. An explicit `--preset` overrides that common base.
+Profiles can supply environment variables, operation defaults and Dataverse listener settings for the whole
+organization. Conflicting requests fail before startup. Explicit Dataverse CLI flags take precedence.
+
+Each site commits its dataset batch together. A failed generator leaves that site's batch unapplied and
+preserves earlier sites' successful batches. Fix the generator and restart to resume. Shared slices run once per ID in `provenance.datasetSlices`. Give website-specific
+permissions and memberships distinct IDs. In `mirage status --json`, each listener's `runtime.startupPreset.datasets`
+lists the requested slices present at startup. Its `appliedDatasets` lists those this listener added on this launch.
+
+All companions start after the last listener is ready. Services receive their owning portal and administration
+origins, and share the organization's Dataverse and authority origins. Companion names are local to each site.
+Use distinct URL prefixes when routing to different services. A conflicting rewrite rejects startup before
+launching children. A failed service stops the whole service group. Check `startupPreset.companionServices`
+on each service owner and `startupPreset.organizationCompanions` on any member. Starting again through another
+member reuses its running listener when the profile, sources and organization settings match.
+
+The optional `stateFile` resolves relative to the catalogue. By default the checkpoint is under
+`.paqvilo/simulator/organizations/<id>/`. Leave unrelated sites ungrouped for independent copies of the data.
+A separate `--runtime` process cannot attach to a running group. Use the group's apps and API directly.
+
+For the in-process API, pass `additionalPortals: [{ sourceDir: readerSource, port: 0 }]` to `createSimulator`.
+Set common options such as `solutionRoots`, `stateFile`, `dataPacks` and `dataverse` on the parent. Inspect
+`simulator.additionalPortals` for the other listeners and call `close()` on any handle to close the whole group.
 
 ## Which runtimes status and stop select
 

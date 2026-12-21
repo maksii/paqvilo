@@ -162,6 +162,7 @@ function outputTail() {
 }
 // The exit report names the command, the status and the last output lines received before the exit.
 function exitedError(app, status, tail) {
+  if (!tail) return new Error(`Companion service ${app.name} exited (${status}).`);
   const last = tail.text();
   return new Error(
     `Code app ${app.name} dev server exited (${status}). Command: ${app.devServer.command.join(' ')}.` +
@@ -221,13 +222,13 @@ function startConfiguredChild(
   app,
   command,
   cwd,
-  { platform, mirageUrl, output, onFailure, isClosing, owned, spawnChild },
+  { platform, mirageUrl, output, onFailure, isClosing, owned, spawnChild, inheritedEnv },
 ) {
   const launch = launchOf(command, cwd, { platform });
   const child = spawnChild(launch.file, launch.args, {
     cwd,
     env: {
-      ...process.env,
+      ...inheritedEnv,
       ...app.devServer.env,
       ...(mirageUrl ? { PAQVILO_MIRAGE_URL: mirageUrl } : {}),
       PAQVILO_CODE_APP: app.name,
@@ -240,11 +241,16 @@ function startConfiguredChild(
   const closed = new Promise((resolve) => child.once('close', resolve));
   owned.push({ child, closed });
   if (launch.wrapped) child.send({ ...launch.message, cwd });
-  const tail = outputTail();
-  logOutput(app, child.stdout, output, tail);
-  logOutput(app, child.stderr, output, tail);
+  const tail = output && outputTail();
+  if (output) {
+    logOutput(app, child.stdout, output, tail);
+    logOutput(app, child.stderr, output, tail);
+  } else {
+    child.stdout.resume();
+    child.stderr.resume();
+  }
   const getFailure = watchStartupChild(app, child, launch.wrapped, isClosing, onFailure, tail);
-  return { getFailure };
+  return { getFailure, child };
 }
 
 function throwIfStartupFailed(getFailure) {
@@ -301,18 +307,21 @@ function throwIfGuardExpired(watch, app, url) {
 async function startOwnedApp(app, url, state, watch) {
   const cwd = cwdOf(app);
   const command = commandOf(app);
-  const { getFailure } = startConfiguredChild(app, command, cwd, {
+  const { getFailure, child } = startConfiguredChild(app, command, cwd, {
     platform: state.platform,
     mirageUrl: state.mirageUrl,
     output: state.output,
     onFailure: (failure) => {
       watch.abort.abort();
-      state.reportFailure(failure);
+      state.reportFailure(failure, app);
     },
     isClosing: state.isClosing,
     owned: state.owned,
     spawnChild: state.spawnChild,
+    inheritedEnv: state.inheritedEnv,
   });
+  const capture = state.captureStderr?.(app, child.stderr);
+  if (capture) state.captures.set(app, capture);
   const probing = probeSignal(state.signal, watch.abort.signal);
   while (!(await ready(url, state.probe, probing))) {
     throwIfStartupFailed(getFailure);
@@ -321,7 +330,7 @@ async function startOwnedApp(app, url, state, watch) {
     await state.sleep(READINESS_POLL_MS);
   }
   throwIfStartupFailed(getFailure);
-  state.output(`[code app ${app.name}] ready at ${url.origin}\n`);
+  state.output?.(`[code app ${app.name}] ready at ${url.origin}\n`);
 }
 
 async function startApp(app, state) {
@@ -329,10 +338,13 @@ async function startApp(app, state) {
   throwIfStartupAborted(state.signal);
   const watch = startWatch(app, state.schedule);
   try {
-    const reused = await ready(url, state.probe, probeSignal(state.signal, watch.abort.signal));
+    const reserved = await state.releaseReservation?.(app);
+    const reused = !reserved && (await ready(url, state.probe, probeSignal(state.signal, watch.abort.signal)));
     throwIfStartupAborted(state.signal);
     throwIfGuardExpired(watch, app, url);
-    if (reused) state.output(`[code app ${app.name}] using existing ${url.origin}\n`);
+    if (reused && !state.reuse)
+      throw new Error('Companion service ' + app.name + ' already has a listener at ' + url.origin + '.');
+    if (reused) state.output?.(`[code app ${app.name}] using existing ${url.origin}\n`);
     else await startOwnedApp(app, url, state, watch);
   } finally {
     watch.cancel();
@@ -345,6 +357,10 @@ export async function startCodeAppDevServers(
   {
     signal,
     mirageUrl,
+    reuse = true,
+    inheritedEnv = process.env,
+    captureStderr,
+    releaseReservation,
     onFailure = () => {},
     output = (text) => process.stdout.write(text),
     lookup,
@@ -358,9 +374,10 @@ export async function startCodeAppDevServers(
   refuseSharedListeners(apps);
   const owned = [];
   let closing = false;
-  let firstFailure = null;
-  const reportFailure = (failure) => {
-    firstFailure ??= failure;
+  let firstFailure = null,
+    starting;
+  const reportFailure = (failure, app) => {
+    firstFailure ??= { failure, app };
     onFailure(failure);
   };
   const close = async () => {
@@ -370,6 +387,11 @@ export async function startCodeAppDevServers(
     if (errors.length) throw new AggregateError(errors, 'Could not stop Code App dev servers.');
   };
   const state = {
+    reuse,
+    captureStderr,
+    captures: new Map(),
+    inheritedEnv,
+    releaseReservation,
     signal,
     platform,
     mirageUrl,
@@ -383,11 +405,22 @@ export async function startCodeAppDevServers(
     isClosing: () => closing,
   };
   try {
-    for (const app of apps) if (app.devServer) await startApp(app, state);
+    for (const app of apps)
+      if (app.devServer) {
+        starting = app;
+        await startApp(app, state);
+      }
     return { close, owned: owned.length };
   } catch (error) {
-    const reason = startupError(error, signal, firstFailure);
+    const reason = startupError(error, signal, firstFailure?.failure);
     await close();
+    // Exit can precede the final stderr chunk. Read the failed child's diagnostic after its pipes close.
+    const detail =
+      reason.code !== CODE_APP_STARTUP_CANCELLED && state.captures.get(firstFailure?.app ?? starting)?.text();
+    if (detail) reason.message += '\nLast stderr:\n' + detail;
     throw reason;
+  } finally {
+    for (const capture of state.captures.values()) capture.detach();
+    state.captures.clear();
   }
 }

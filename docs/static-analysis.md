@@ -17,6 +17,24 @@ Apps and Canvas sources, including standalone Dataverse/model-driven runtimes; `
 the portal source. Configuration selects inputs without importing packs or providers. Run
 `paqvilo analyze --help` for every option.
 
+For a standalone Dataverse or model-driven project, `--project` follows a local `extends` or `catalogue`
+path relative to the project file. For example, the following project selects the `inventory` site.
+
+```yaml
+version: 2
+extends: ../settings/paqvilo.config.yml
+site: inventory
+runtime: { kind: dataverse-api }
+```
+
+The catalogue's normal site selection applies if `site` is omitted. Personal catalogue settings and
+checkout overrides apply as for `--config`. The site's portal `source` and `mirage.solutionRoots` use the
+checkout root. Catalogue `mirage.codeApps[].dir` and `mirage.canvas.sources` use the catalogue folder.
+Analysis also reads declared sources from the site's linked project without following its inheritance
+again. Explicit project `solutions`, `portals`, `codeApps` and `canvas.sources` use the project folder
+and replace the corresponding inherited list, including when empty. The selected site's
+`analysis.limits` include catalogue defaults. Each `--analysis-limit` overrides just the named ceiling.
+
 ## Findings and gates
 
 `--fail-on` is `none`, `error`, `warning` or `hint`; `analyze` defaults to `error` and `doctor` to `none`,
@@ -40,8 +58,11 @@ ignored `.paqvilo/`. Text output prints file paths relative to the working direc
 terminal controls escaped; `--json` keeps root-relative labels.
 
 `PAQ-SOURCE-001` marks syntax that cannot be parsed, including malformed XML or embedded JSON. A readable
-enhanced component envelope with absent, empty or unsupported record content gets `PAQ-SOURCE-002` and
-incomplete coverage instead. An explicitly empty or null setting in a supported record is valid.
+enhanced component envelope with absent or unsupported record content gets `PAQ-SOURCE-002` and incomplete
+coverage. An empty `<content></content>` in an exported `powerpagecomponents/<guid>/powerpagecomponent.xml`
+whose component ID matches the folder is counted under `coverage.emptyComponents`. It supplies no record
+or setting. Loose files with empty payloads still need investigation. An explicitly empty or null setting
+in a supported record is valid.
 
 Locations are exact where text/YAML positions exist. In a JSON or YAML document read as data (flows,
 connectors, MCP registrations, Code Apps, package and mobile configuration, Dataverse deployment settings
@@ -88,12 +109,26 @@ descriptor-based and confined to their roots.
 A site with larger sources raises the ceilings it needs, in the catalogue (`sites.<id>.analysis.limits`,
 for example `files: 50000`) or for one run (`--analysis-limit files=50000`, repeatable; it overrides the
 catalogue). The names are `roots`, `files` (also records, content units and findings), `directories`,
-`entries`, `fileBytes` and `totalBytes`. Each has a maximum: 1,024 roots; 500,000 files and directories;
-5,000,000 entries; 16 MiB per file; 1 GiB in total; a larger value is refused before any source is
-read. API callers pass `limits` (lower or higher, up to the same maximums). The report lists every
+`entries`, `fileBytes`, `archiveBytes` and `totalBytes`. The maximums are 1,024 roots, 500,000 files and
+directories, 5,000,000 entries, 64 MiB per file, 128 MiB per archive and 1 GiB in total. The archive
+ceiling follows `fileBytes` unless set separately. It applies to containers including nested `.msapp`
+files. Their individual members still use `fileBytes`. Larger values are refused before any source is read. API callers pass `limits` (lower or higher, up to the same maximums). The report lists every
 ceiling that differs from its default in `coverage.limitOverrides` (`{ limit, value, default, source }`),
 and a source tree that exhausts a ceiling, raised or not, is incomplete with the ceiling named in
 `coverage.exhaustedLimits` and in each skipped entry's reason.
+
+For example, to inspect a Solution with 20 MiB XML and a 35 MiB packed Canvas app, allow space for
+both the archive and its inflated members in the total budget. The catalogue settings also control
+[Mirage Solution inventory](../mirage/docs/bootstrap-and-sources.md#solution-inventory).
+
+```yaml
+defaults:
+  analysis:
+    limits:
+      fileBytes: 25165824
+      archiveBytes: 37748736
+      totalBytes: 134217728
+```
 
 With several roots, a file is labelled relative to the roots' common folder (a project file does not
 count); a root nested in another is read as its own root; a root outside that folder, or roots without
@@ -103,7 +138,7 @@ Solution ZIP, Canvas `.msapp` and mobile-extension packages are inspected in mem
 member paths, CRCs, counts and inflated sizes are checked, compressed and inflated bytes share the
 budget, and nesting stops at three archive levels. Larger or unsupported packages are incomplete; supply
 unpacked sources. A package refused for size or member count names the analysis ceiling it exceeded
-(`file-size-limit` for a member above `fileBytes`, `entry-count-limit`, `total-size-limit`), or
+(`file-size-limit`, `archive-size-limit`, `entry-count-limit`, `total-size-limit`), or
 `archive-reader-limit` past the package reader's own ceiling (10,000 members, 256 MiB inflated); malformed,
 encrypted or ZIP64 packages are `unreadable-or-unsupported-archive`. When an unpacked Canvas source (`Src/*.pa.yaml`) has the same unique name as a
 Solution's packed app (the folder name, case-insensitive; see [Canvas apps](../mirage/docs/canvas-apps.md)),
@@ -117,8 +152,12 @@ are `bin`, `obj`, `dist`, `build`, `out`, `coverage`, `artifacts`, `logs`, `metr
 except under exported portal content folders. Links/junctions, unreadable or unsupported
 sources, parse failures, unknown source-only inputs and exhausted budgets are explicit gaps. Ribbon
 definitions, formula definitions, web resource content, Custom API request parameters and response
-properties, and table chart definitions are recognized without rules: they are listed as limitations
-and do not make inspection incomplete. Deployment-profile syntax is checked separately by
+properties, and table chart definitions are recognized without rules. The same applies to
+`PluginAssemblies/ServiceEndpoints.xml` when its `ServiceEndpoints` collection is empty or contains
+only `ServiceEndpoint` elements. The analyzer checks the XML structure without validating endpoint
+bindings or contacting endpoints. These files appear under limitations and do not make inspection
+incomplete. Malformed files and unsupported collection shapes still leave a gap in coverage.
+Deployment-profile syntax is checked separately by
 `lense doctor --lint-profiles`.
 
 `complete` means bounded supported-source inspection finished, not that every compiler, security,

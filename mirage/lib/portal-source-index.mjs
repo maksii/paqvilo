@@ -135,8 +135,9 @@ function addPortalSource(context, record, field, text, extra = {}) {
 
 function trustProfileSource(ref, selectedProfile, portal, sourceFile) {
   if (!selectedProfile || !portal.deploymentProfileFile || !sourceFile) return;
-  if (path.resolve(sourceFile) === path.resolve(portal.deploymentProfileFile))
-    trustedProfileFiles.set(ref, path.resolve(portal.deploymentProfileFile));
+  const files = [portal.deploymentProfileFile].flat();
+  if (files.some((file) => path.resolve(sourceFile) === path.resolve(file)))
+    trustedProfileFiles.set(ref, path.resolve(sourceFile));
 }
 
 function reportDuplicateSource(ref, field, previous, identityDiagnostics) {

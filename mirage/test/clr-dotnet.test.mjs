@@ -204,3 +204,28 @@ test(
     assert.deepEqual(left, [], 'no process of the build is still running');
   },
 );
+
+test('SDK restore and compilation ignore plug-in startup hooks and proxy overrides', (t) => {
+  const root = folder(t);
+  const names = ['DOTNET_STARTUP_HOOKS', 'HTTP_PROXY', 'https_proxy', 'ALL_PROXY'];
+  for (const name of names) {
+    const old = process.env[name];
+    t.after(() => {
+      if (old === undefined) delete process.env[name];
+      else process.env[name] = old;
+    });
+    process.env[name] = name === 'DOTNET_STARTUP_HOOKS' ? path.join(root, 'missing.dll') : 'http://127.0.0.1:1/';
+  }
+  const run = (command, args, { env }) => {
+    for (const name of names) assert.equal(env[name], undefined, name);
+    if (args[0] === 'msbuild') {
+      for (const file of ['compile', 'runtime', 'roslyn'])
+        fs.writeFileSync(path.join(args[1], '..', file + '.txt'), root);
+    }
+    return { status: 0 };
+  };
+  const tc = { dotnet: 'dotnet', sdkVersion: '10.0.100' };
+  const inputs = dotnetBuildInputs(tc, { run, cacheRoot: false });
+  dotnetCompile(tc, inputs, { out: 'Host.exe', target: 'exe', sources: ['Host.cs'], run });
+  assert.equal(process.env.DOTNET_STARTUP_HOOKS, path.join(root, 'missing.dll'));
+});

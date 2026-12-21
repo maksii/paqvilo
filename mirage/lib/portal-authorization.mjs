@@ -392,7 +392,9 @@ export function createPortalAuthorization({
   function derivedRoles() {
     const roles = webRoles(),
       byId = new Map(roles.map((role) => [role.id, role]));
-    const permissions = (store.state.permissions ?? []).filter((rule) => rule.enabled !== false && rule.entity);
+    const permissions = (store.portalPermissions ?? store.state.permissions ?? []).filter(
+      (rule) => rule.enabled !== false && rule.entity,
+    );
     const everyTable = () =>
       Object.keys(store.state.mappings ?? {}).filter(
         (logical) => store.state.mappings[logical]?.dataverseOnly !== true,

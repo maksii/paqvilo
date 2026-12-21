@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createSimulator } from '../server.mjs';
+import { loadProjectConfig } from '../lib/project-config.mjs';
 import { importSolutionMetadata } from '../lib/solution-metadata.mjs';
 import { inspectAssembly } from '../lib/clr-assembly-reader.mjs';
 import { parseSetting, resolveCatalogueSettings, runtimeOptions } from '../lib/config-keys.mjs';
@@ -402,4 +403,272 @@ test('in clr mode a step whose type only the local build defines runs the build'
     assert.equal(app.store.snapshot().tables.fx_widget.at(-1).fx_note, 'local build ran');
     await app.close();
   }
+});
+
+test('pluginAssemblySources warns about newer C# files without loading or compiling them', async (t) => {
+  const { fixture, buildFolder } = await sources(t, { builds: { [NAME + '.dll']: current() } });
+  const root = path.join(fixture.dir, 'src');
+  const nested = path.join(root, 'rules');
+  await fs.mkdir(nested, { recursive: true });
+  await fs.mkdir(path.join(root, 'obj'));
+  await fs.writeFile(path.join(root, 'obj', 'generated.cs'), 'ignored');
+  const file = path.join(nested, 'Rule.cs');
+  await fs.writeFile(file, 'not a real program');
+  const settings = { pluginAssemblyBuilds: buildFolder, pluginAssemblySources: root };
+  const scan = () => importSolutionMetadata([fixture.solution], settings);
+  const then = new Date(2020, 0, 1);
+  const later = new Date(2020, 0, 2);
+  await fs.utimes(path.join(buildFolder, NAME + '.dll'), then, then);
+  await fs.utimes(file, later, later);
+  const result = await scan();
+  const stale = result.plugins.diagnostics.find(({ code }) => code === 'PLUGIN_ASSEMBLY_BUILD_STALE');
+  assert.equal(stale?.severity, 'warning');
+  assert.equal(stale.sourceFile, file);
+  assert.equal(stale.file, path.join(buildFolder, NAME + '.dll'));
+  assert.ok(codes(result).includes('PLUGIN_ASSEMBLY_CONTENT_LOCAL_BUILD'));
+  await fs.utimes(file, then, then);
+  assert.ok(!codes(await scan()).includes('PLUGIN_ASSEMBLY_BUILD_STALE'));
+  assert.equal(parseSetting('pluginAssemblySources', 'src', { base: fixture.dir }), root);
+  const catalogue = resolveCatalogueSettings({ pluginAssemblySources: 'src' }, { configDir: fixture.dir });
+  assert.equal(runtimeOptions({ catalogue }).pluginAssemblySources, root);
+});
+
+test('pluginAssemblySources validates every source path and resolves each against its declaring file', () => {
+  const base = path.resolve('project/config');
+  const relative = ['../RepoA/Plugins', '../RepoB/Plugins', '../RepoC/Plugins'];
+  const expected = relative.map((name) => path.resolve(base, name));
+  assert.deepEqual(parseSetting('pluginAssemblySources', relative, { base }), expected);
+  const catalogue = resolveCatalogueSettings({ pluginAssemblySources: relative }, { configDir: base });
+  assert.deepEqual(runtimeOptions({ catalogue }).pluginAssemblySources, expected);
+  for (const invalid of [[], ['src', ''], [null], ['src', 1], ['src', 'bad\npath'], [['nested']]])
+    assert.throws(() => parseSetting('pluginAssemblySources', invalid), /pluginAssemblySources/);
+});
+
+test('pluginAssemblySources accepts mixed anchors and rejects malformed or rooted sourceRoot paths', () => {
+  const configDir = path.resolve('project/config');
+  const sourceRoot = path.resolve('project/checkout/Portals');
+  const relative = { sourceRoot: '../SolutionA/src' };
+  const resolve = (value) =>
+    resolveCatalogueSettings({ pluginAssemblySources: value }, { configDir, sourceRoot }).pluginAssemblySources;
+  assert.deepEqual(resolve(['shared', relative]), [
+    path.resolve(configDir, 'shared'),
+    path.resolve(sourceRoot, relative.sourceRoot),
+  ]);
+  assert.equal(resolve(relative), path.resolve(sourceRoot, relative.sourceRoot));
+  assert.deepEqual(parseSetting('pluginAssemblySources', [relative], { base: configDir }), [
+    path.resolve(configDir, relative.sourceRoot),
+  ]);
+  for (const invalid of [
+    {},
+    { source: 'src' },
+    { ...relative, extra: 'src' },
+    ...['', false, null, [], 'bad\npath', '/root', 'C:/root', 'C:root', '\\\\server\\share'].map((sourceRoot) => ({
+      sourceRoot,
+    })),
+  ]) {
+    assert.throws(() => parseSetting('pluginAssemblySources', ['src', invalid]), /pluginAssemblySources\[1\]/);
+    assert.throws(() => resolve(invalid), /pluginAssemblySources/);
+  }
+});
+
+async function writeSource(folder, day) {
+  await fs.mkdir(folder, { recursive: true });
+  const file = path.join(folder, 'Rule.cs');
+  await fs.writeFile(file, '// Invented source');
+  const date = new Date(2020, 0, day);
+  await fs.utimes(file, date, date);
+  return file;
+}
+
+test('sourceRoot C# folders follow personal checkouts and selected portal worktree siblings in reports', async (t) => {
+  withoutToolkitEnvironment(t);
+  const { fixture, buildFolder } = await sources(t, { builds: { [NAME + '.dll']: current() } });
+  const { configDir, repo, git } = sourceWorktreeFixture(t);
+  const config = path.join(configDir, 'paqvilo.config.yml');
+  const preview = path.join(configDir, 'preview', 'Portals');
+  git('worktree', 'add', '-qb', 'preview', preview);
+  await fs.mkdir(path.join(fixture.portal, 'web-pages'));
+  for (const root of [repo, preview]) await fs.cp(fixture.portal, path.join(root, 'site'), { recursive: true });
+  const pathFromRoot = '../SolutionA/src';
+  const shared = path.join(configDir, 'shared');
+  const mainFile = await writeSource(path.resolve(repo, pathFromRoot), 5);
+  const previewFile = await writeSource(path.resolve(preview, pathFromRoot), 4);
+  await writeSource(shared, 1);
+  const build = path.join(buildFolder, NAME + '.dll');
+  const date = new Date(2020, 0, 3);
+  await fs.utimes(build, date, date);
+  const mirage = {
+    solutionRoots: [fixture.solution],
+    pluginAssemblyBuilds: buildFolder,
+    pluginAssemblySources: ['shared', { sourceRoot: pathFromRoot }],
+  };
+  const site = {
+    source: 'site',
+    environments: { local: 'https://widget.example.invalid' },
+    sourceProfiles: { preview: { portal: { branch: 'preview' } } },
+  };
+  await fs.writeFile(config, JSON.stringify({ sourceRoot: 'wrong', defaults: { mirage }, sites: { widget: site } }));
+  await fs.writeFile(path.join(configDir, '.env'), 'PAQVILO_SOURCE_ROOT=main\n');
+  for (const [profile, file] of [
+    ['default', mainFile],
+    ['preview', previewFile],
+  ]) {
+    const inputs = await resolveReportInputs({ config, site: 'widget', 'source-profile': profile });
+    assert.deepEqual(inputs.pluginAssemblySources, [shared, path.dirname(file)]);
+    const { diagnostics } = await bootstrapReport(inputs, { noCache: true });
+    assert.deepEqual(
+      diagnostics.filter((note) => note.code === 'PLUGIN_ASSEMBLY_BUILD_STALE').map((note) => note.sourceFile),
+      [file],
+    );
+    assert.ok(!diagnostics.some((note) => note.code === 'PLUGIN_ASSEMBLY_SOURCES_UNAVAILABLE'));
+  }
+  const projectFile = path.join(configDir, 'nested', 'project.yml');
+  await fs.mkdir(path.dirname(projectFile));
+  await fs.writeFile(projectFile, 'version: 2\nextends: ../paqvilo.config.yml\nruntime: {kind: model-driven}\n');
+  assert.deepEqual((await loadProjectConfig(projectFile)).pluginAssemblySources, [shared, path.dirname(mainFile)]);
+});
+
+test('a sibling plug-in repository moves explicit sourceRoot entries with trusted builds only', async (t) => {
+  withoutToolkitEnvironment(t);
+  const { fixture } = await sources(t);
+  await fs.mkdir(path.join(fixture.portal, 'web-pages'));
+  const { configDir, repo, dev } = sourceWorktreeFixture(t);
+  const config = path.join(configDir, 'paqvilo.config.yml');
+  const file = await writeSource(path.join(dev, 'src'), 4);
+  await writeSource(path.join(repo, 'src'), 6);
+  const selected = path.join(dev, 'builds');
+  await fs.mkdir(selected);
+  const build = path.join(selected, NAME + '.dll');
+  await fs.writeFile(build, current());
+  const date = new Date(2020, 0, 3);
+  await fs.utimes(build, date, date);
+  const mirage = {
+    solutionRoots: [fixture.solution],
+    pluginAssemblyBuilds: 'main/builds',
+    pluginAssemblySources: [{ sourceRoot: '../main/src' }],
+  };
+  const site = {
+    source: fixture.portal,
+    environments: { local: 'https://widget.example.invalid' },
+    mirage,
+    sourceProfiles: { preview: { plugins: { repo: 'main', branch: 'feature/dev' } } },
+  };
+  await fs.writeFile(config, JSON.stringify({ sourceRoot: 'Portals', sites: { widget: site } }));
+  const result = await boundedCommand(t, process.execPath, [
+    path.join(import.meta.dirname, '../bootstrap-report.mjs'),
+    '--config',
+    config,
+    '--site',
+    'widget',
+    '--source-profile',
+    'preview',
+    '--no-cache',
+  ]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(result.stdout.includes(file), result.stdout);
+  assert.ok(result.stdout.includes(build));
+});
+
+test('portal, CLI and standalone report the latest source across repositories, including on reload', async (t) => {
+  withoutToolkitEnvironment(t);
+  const { fixture, buildFolder } = await sources(t, { builds: { [NAME + '.dll']: current() } });
+  await fs.mkdir(path.join(fixture.portal, 'web-pages'));
+  const config = path.join(fixture.dir, 'paqvilo.config.yml');
+  const relative = ['RepoA/Plugins', 'RepoB/Plugins', 'RepoC/Plugins'];
+  const roots = relative.map((dir) => path.join(fixture.dir, dir));
+  const files = roots.map((dir) => path.join(dir, 'Rules.cs'));
+  const build = path.join(buildFolder, NAME + '.dll');
+  const setDay = (file, day) => fs.utimes(file, new Date(2020, 0, day), new Date(2020, 0, day));
+  await setDay(build, 3);
+  for (const file of files) {
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, '// Invented rule');
+    await setDay(file, 1);
+  }
+  await fs.writeFile(
+    config,
+    JSON.stringify({
+      sites: {
+        widget: {
+          source: 'portal',
+          environments: { dev: 'https://widget.example.invalid' },
+          mirage: { solutionRoots: ['solution'], pluginAssemblyBuilds: 'builds', pluginAssemblySources: relative },
+        },
+      },
+    }),
+  );
+  const inputs = await resolveReportInputs({ config, site: 'widget' });
+  assert.deepEqual(inputs.pluginAssemblySources, roots);
+  const staleSources = (report) => report.diagnostics.filter(({ code }) => code === 'PLUGIN_ASSEMBLY_BUILD_STALE');
+  assert.deepEqual(staleSources(await bootstrapReport(inputs, { noCache: true })), []);
+  const projectFile = path.join(fixture.dir, 'config/standalone.yml');
+  await fs.mkdir(path.dirname(projectFile));
+  await fs.writeFile(projectFile, 'version: 2\nextends: ../paqvilo.config.yml\nruntime: {kind: model-driven}\n');
+  const project = await loadProjectConfig(projectFile);
+  assert.deepEqual(project.pluginAssemblySources, roots);
+  const simulator = await createSimulator({
+    ...runtimeOptions({ project }),
+    runtime: project.runtime,
+    solutionRoots: project.solutionRoots,
+    watch: false,
+  });
+  let portal;
+  try {
+    portal = await createSimulator({
+      sourceDir: inputs.sourceDir,
+      solutionRoots: inputs.solutionRoots,
+      pluginAssemblyBuilds: inputs.pluginAssemblyBuilds,
+      pluginAssemblySources: inputs.pluginAssemblySources,
+      watch: false,
+    });
+    const portalDiagnostics = async () => (await fetch(portal.url + '/_sim/api/diagnostics')).json();
+    assert.deepEqual(staleSources(simulator.state()), []);
+    assert.deepEqual(staleSources(await portalDiagnostics()), []);
+    for (const index of [1, 2]) {
+      await fs.appendFile(files[index], '\n// Edited rule');
+      await setDay(files[index], index + 3);
+      await Promise.all([simulator.reload(), portal.reload()]);
+      const report = await bootstrapReport(inputs, { noCache: true });
+      for (const result of [report, simulator.state(), await portalDiagnostics()]) {
+        const warnings = staleSources(result);
+        assert.equal(warnings.length, 1);
+        assert.equal(warnings[0].sourceRoot, roots[index]);
+        assert.equal(warnings[0].sourceFile, files[index]);
+        assert.equal(warnings[0].file, build);
+        assert.ok(warnings[0].message.includes(files[index]));
+      }
+    }
+    const result = await boundedCommand(t, process.execPath, [
+      path.join(import.meta.dirname, '../bootstrap-report.mjs'),
+      '--config',
+      config,
+      '--site',
+      'widget',
+      '--no-cache',
+    ]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(result.stdout.includes(files[2]));
+    assert.ok(result.stdout.includes(build));
+    await setDay(build, 6);
+    await Promise.all([simulator.reload(), portal.reload()]);
+    assert.deepEqual(staleSources(simulator.state()), []);
+    assert.deepEqual(staleSources(await portalDiagnostics()), []);
+  } finally {
+    await Promise.all([simulator.close(), portal?.close()]);
+  }
+});
+
+test('a missing source root does not hide a stale build in another repository', async (t) => {
+  const { fixture, buildFolder } = await sources(t, { builds: { [NAME + '.dll']: current() } });
+  const missing = path.join(fixture.dir, 'missing');
+  const source = path.join(fixture.dir, 'Rules.cs');
+  await fs.writeFile(source, '// Invented rule');
+  await fs.utimes(path.join(buildFolder, NAME + '.dll'), 1, 1);
+  const result = await importSolutionMetadata([fixture.solution], {
+    pluginAssemblyBuilds: buildFolder,
+    pluginAssemblySources: [missing, fixture.dir],
+  });
+  const warning = (code) => result.plugins.diagnostics.find((entry) => entry.code === code);
+  assert.equal(warning('PLUGIN_ASSEMBLY_SOURCES_UNAVAILABLE')?.sourceRoot, missing);
+  assert.equal(warning('PLUGIN_ASSEMBLY_BUILD_STALE')?.sourceFile, source);
 });

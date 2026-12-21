@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { parse } from 'parse5';
 import { stripTrailingCharacter } from './text-scanning.mjs';
 import { antiXssHtmlEncode } from './liquid-dotnet.mjs';
 
@@ -884,6 +885,53 @@ export function platformBundleFor(pathname) {
   else if (/^\/dist\//i.test(path)) rest = path.slice(1);
   if (rest === null) return null;
   return PLATFORM_BUNDLES.find((bundle) => bundle.family.test(rest)) ?? null;
+}
+
+const PLATFORM_CDN = 'https://content.powerapps.com';
+const CDN_BUNDLE_PREFIX = PLATFORM_CDN + PLATFORM_BUNDLE_ROOT + 'dist/';
+
+function platformAssetOffset(node, html) {
+  if (node.tagName !== 'script' && node.tagName !== 'link') return null;
+  const key = node.tagName === 'script' ? 'src' : 'href';
+  const location = node.sourceCodeLocation?.startTag?.attrs?.[key];
+  if (!location) return null;
+  const attr = (name) => node.attrs.find((attribute) => attribute.name === name)?.value.trim();
+  const value = attr(key);
+  if (!value?.toLowerCase().startsWith(CDN_BUNDLE_PREFIX)) return null;
+  const bundle = platformBundleFor(value.slice(PLATFORM_CDN.length));
+  if (!bundle || (key === 'src' && bundle.kind !== 'script')) return null;
+  if (key === 'href' && !/(?:^|\s)(?:stylesheet|preload|modulepreload)(?:\s|$)/i.test(attr('rel'))) return null;
+  // Match the literal prefix at the value boundary before dropping bytes from the authored source.
+  const raw = html.slice(location.startOffset, location.endOffset);
+  const unquoted = raw
+    .slice(raw.indexOf('=') + 1)
+    .trimStart()
+    .replace(/^["']/, '')
+    .trimStart();
+  if (!unquoted.toLowerCase().startsWith(CDN_BUNDLE_PREFIX)) return null;
+  return location.endOffset - unquoted.length;
+}
+
+/** Route only asset tags for recognized platform builds through the local bundle dispatcher.
+ * Remove just the origin in the original source so query escaping, script text and CSP hashes survive. */
+export function localizePlatformBundles(html) {
+  if (!html.toLowerCase().includes(CDN_BUNDLE_PREFIX)) return html;
+  const pending = [parse(html, { sourceCodeLocationInfo: true })],
+    offsets = [];
+  while (pending.length) {
+    const node = pending.pop();
+    for (const child of node.childNodes ?? []) pending.push(child);
+    if (node.content) pending.push(node.content);
+    const offset = platformAssetOffset(node, html);
+    if (offset !== null) offsets.push(offset);
+  }
+  const parts = [];
+  let start = 0;
+  for (const offset of offsets.toSorted((a, b) => a - b)) {
+    parts.push(html.slice(start, offset));
+    start = offset + PLATFORM_CDN.length;
+  }
+  return parts.join('') + html.slice(start);
 }
 
 const managedFrameworkIds = new Set(['pcf-dependency', 'pcf', 'pcf-extended']);

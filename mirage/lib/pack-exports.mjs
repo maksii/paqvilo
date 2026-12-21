@@ -191,6 +191,7 @@ export const CORE = Object.freeze([
   'dataverseErrorTemplates',
   'dataverseMetadataDocument',
   'dataset',
+  'datasets',
   'profiles',
   'parity',
   'generators',

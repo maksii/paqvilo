@@ -13,6 +13,7 @@ import {
 import { metadataNumeric } from './exact-numeric.mjs';
 import { parseSolutionXml, descendants, child, childText, labelsOf, pickLabel, serializeXml } from './solution-xml.mjs';
 import { classifyYamlPath, yamlNode, yamlEntityNode, yamlComponentNode, YAML_ROOTS } from './solution-yaml.mjs';
+import { parseAnalysisLimits } from '../../lense/analysis/limits.mjs';
 import { SolutionFileCache, fileStamp, mapLimit } from './solution-cache.mjs';
 import { parsePluginDocument } from './exported-plugins.mjs';
 import { hasStepConstructorSettings, copyStepConstructorSettings } from './plugin-constructor-configuration.mjs';
@@ -24,6 +25,7 @@ import { parseSolutionFormulaDocument, solutionFormulaResolver } from './solutio
 import {
   INVENTORY_TREE_DIRS,
   CANVAS_MSAPP_LIMIT,
+  TEXT_LIMIT,
   classifyInventoryPath,
   inventoryFacts,
   inventoryEntry,
@@ -984,6 +986,7 @@ export function parseSchemaDocument(text, info = {}) {
       text: typeof text === 'string' ? text : null,
       component: info.component,
       componentName: info.componentName,
+      textLimit: info.textLimit,
     });
     facts.connectionReferences = connectionReferenceFacts(facts.inventory);
     // Unpacked Dashboards/*.xml feed the model-driven dashboard host (model-driven/solution.mjs parseDashboards).
@@ -1132,8 +1135,14 @@ function xmlZipEntry(bytes, member, classified) {
  */
 /* NOSONAR */ export async function scanSolutionSources(
   roots = [],
-  { cache, cacheFile, order = 'explicit', previous } = {},
+  { cache, cacheFile, order = 'explicit', previous, analysisLimits = {} } = {},
 ) {
+  const limits = parseAnalysisLimits(analysisLimits);
+  const textLimit = limits.fileBytes ?? TEXT_LIMIT;
+  const msappLimit = limits.archiveBytes ?? Math.max(CANVAS_MSAPP_LIMIT, textLimit);
+  // A changed budget invalidates the entire previous scan and any cached parses affected by that budget.
+  const inventoryBudget = `${textLimit}:${msappLimit}`;
+  const inventoryParser = SCHEMA_PARSER_ID + ':inventory:' + inventoryBudget;
   if (typeof roots === 'string') roots = [roots];
   cache ??= await SolutionFileCache.open(cacheFile ?? null);
   const diagnostics = [];
@@ -1268,6 +1277,7 @@ function xmlZipEntry(bytes, member, classified) {
   // Inventory diagnostics describe listed components, not a read failure, so they do not prevent reuse.
   if (
     previous?.order === order &&
+    previous.inventoryBudget === inventoryBudget &&
     !diagnostics.length &&
     !previous.diagnostics.some((d) => !d.inventory) &&
     JSON.stringify(inputs) === JSON.stringify(previous.inputs) &&
@@ -1284,21 +1294,27 @@ function xmlZipEntry(bytes, member, classified) {
       return [];
     }
     if (file.kind === 'inventory' && /\.msapp$/i.test(file.path)) {
-      if (file.size > CANVAS_MSAPP_LIMIT)
+      if (file.size > msappLimit)
         return [
           {
             file: file.path,
             kind: file.kind,
-            facts: { inventory: [await canvasMsappRecord(null, { name: file.componentName, size: file.size })] },
+            facts: {
+              inventory: [
+                await canvasMsappRecord(null, { name: file.componentName, size: file.size, limit: msappLimit }),
+              ],
+            },
             hash: `size:${file.size}`,
           },
         ];
       try {
         const { value, hash } = await cache.parse(
           file.path,
-          SCHEMA_PARSER_ID + ':msapp',
+          inventoryParser + ':msapp',
           async (bytes) => ({
-            inventory: [await canvasMsappRecord(bytes, { name: file.componentName, size: bytes.length })],
+            inventory: [
+              await canvasMsappRecord(bytes, { name: file.componentName, size: bytes.length, limit: msappLimit }),
+            ],
           }),
           { stamp: file.stamp },
           { binary: true },
@@ -1350,7 +1366,7 @@ function xmlZipEntry(bytes, member, classified) {
       if (file.kind === 'zip') {
         const { value, hash } = await cache.parse(
           file.path,
-          SCHEMA_PARSER_ID + ':zip',
+          inventoryParser + ':zip',
           /* NOSONAR: single-pass routine, splitting it would change shared state */ async (buffer) => {
             const parsed = [];
             for (const entry of readSolutionZip(buffer)) {
@@ -1360,7 +1376,7 @@ function xmlZipEntry(bytes, member, classified) {
                 let bytes = null,
                   failure = null;
                 try {
-                  bytes = msapp && entry.size <= CANVAS_MSAPP_LIMIT ? entry.read() : null;
+                  bytes = msapp && entry.size <= msappLimit ? entry.read(msappLimit) : null;
                 } catch (error) {
                   failure = error;
                 }
@@ -1381,7 +1397,13 @@ function xmlZipEntry(bytes, member, classified) {
                   };
                 else if (msapp)
                   facts = {
-                    inventory: [await canvasMsappRecord(bytes, { name: entry.componentName, size: entry.size })],
+                    inventory: [
+                      await canvasMsappRecord(bytes, {
+                        name: entry.componentName,
+                        size: entry.size,
+                        limit: msappLimit,
+                      }),
+                    ],
                   };
                 else facts = parseSchemaDocument(null, entry);
                 parsed.push({
@@ -1395,7 +1417,7 @@ function xmlZipEntry(bytes, member, classified) {
               parsed.push({
                 name: entry.name,
                 kind: entry.kind,
-                facts: parseSchemaDocument(entry.xml, entry),
+                facts: parseSchemaDocument(entry.xml, { ...entry, size: Buffer.byteLength(entry.xml), textLimit }),
                 hash: createHash('sha256').update(entry.xml).digest('hex'),
               });
             }
@@ -1421,8 +1443,8 @@ function xmlZipEntry(bytes, member, classified) {
       }
       const { value, hash } = await cache.parse(
         file.path,
-        SCHEMA_PARSER_ID,
-        (text) => parseSchemaDocument(text, file),
+        file.kind === 'inventory' ? inventoryParser : SCHEMA_PARSER_ID,
+        (text) => parseSchemaDocument(text, { ...file, textLimit }),
         { stamp: file.stamp },
       );
       if (needsPluginConstructorSettings(value))
@@ -1490,6 +1512,7 @@ function xmlZipEntry(bytes, member, classified) {
     cache,
     order,
     inventory: effectiveInventory,
+    inventoryBudget,
   };
 }
 

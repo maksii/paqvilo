@@ -19,6 +19,7 @@ export const storeOperationFields = [
   'pluginRequestId',
   'pluginReadLane',
   'rowTransaction',
+  'stateTracker',
   'committedEventCandidates',
   'flowChain',
   'pluginODataChangeset',

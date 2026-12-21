@@ -140,6 +140,18 @@ function validatePackGenerators(pack, fail) {
     if (typeof generator !== 'function') fail(`generators.${name} must be a function`);
 }
 
+function validatePackDatasets(pack, fail) {
+  const property = Object.getOwnPropertyDescriptor(pack, 'datasets');
+  if (!property) return;
+  const map = (value) => value && typeof value === 'object' && !Array.isArray(value);
+  if (!map(property.value)) fail('datasets must be an object of named fragments or functions');
+  for (const name of Object.keys(property.value)) {
+    const slice = dataProperty(property.value, name)?.value;
+    if (!/^[a-z0-9][a-z0-9._-]*$/i.test(name) || !(map(slice) || typeof slice === 'function'))
+      fail('datasets must map slice IDs to fragments or functions');
+  }
+}
+
 function validatePackPersonas(pack, fail) {
   for (const key of ['personas', 'plugins']) {
     const property = dataProperty(pack, key);
@@ -272,6 +284,7 @@ export function validatePack(pack, source = null) {
   if (typeof pack.presets !== 'function' && !(pack.presets === undefined && dataProperty(pack, 'configurationPresets')))
     fail('presets({ portal, metadata, options }) must be a function');
   validatePackGenerators(pack, fail);
+  validatePackDatasets(pack, fail);
   validatePackPersonas(pack, fail);
   configurationPresetReport([pack]);
   validatePackDataFileExport(pack, fail);

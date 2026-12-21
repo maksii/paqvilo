@@ -249,6 +249,7 @@ async function projectReportInputs(args) {
     sourceDir: portal.sourceDir,
     solutionRoots: portal.solutionRoots,
     order: project.solutionOrder,
+    analysisLimits: project.analysisLimits,
     deploymentProfile: args['deployment-profile'] ?? portal.deploymentProfile ?? undefined,
     deploymentProfiles: portal.deploymentProfiles,
     dataModel: args['data-model'] ?? portal.dataModel ?? undefined,
@@ -257,6 +258,7 @@ async function projectReportInputs(args) {
     platform: portal.platform,
     environmentVariables: project.environmentVariables,
     pluginAssemblyBuilds: project.pluginAssemblyBuilds ?? null,
+    pluginAssemblySources: project.pluginAssemblySources ?? null,
     lcid: project.lcid,
     cacheFile: path.join(
       project.stateDirectory ??
@@ -316,10 +318,12 @@ export async function resolveReportInputs(args) {
     sourceDir,
     solutionRoots: resolved.roots,
     order: resolved.order,
+    analysisLimits: siteMirage?.analysisLimits,
     rootSource: resolved.source,
     observed: siteMirage?.observed ?? null,
     platform: siteMirage?.platform,
     pluginAssemblyBuilds: siteMirage?.pluginAssemblyBuilds ?? null,
+    pluginAssemblySources: siteMirage?.pluginAssemblySources ?? null,
     ...(siteMirage?.selectedPluginRoot ? { selectedPluginRoot: siteMirage.selectedPluginRoot } : {}),
     discovered: resolved.source === 'discovered',
     deploymentProfile: args['deployment-profile'],
@@ -365,7 +369,11 @@ export async function bootstrapReport(inputs, { noCache = false, allFields = fal
   timings.portalMs = Math.round(performance.now() - started);
   started = performance.now();
   const cache = await SolutionFileCache.open(noCache ? null : inputs.cacheFile);
-  const scan = await scanSolutionSources(inputs.solutionRoots, { cache, order: inputs.order });
+  const scan = await scanSolutionSources(inputs.solutionRoots, {
+    cache,
+    order: inputs.order,
+    analysisLimits: inputs.analysisLimits,
+  });
   const sideHashes = solutionSideFileHashes(scan.layers, scan.cache);
   const schema = buildSolutionSchema(scan, { lcid: inputs.lcid, sideHashes });
   const metadata = await importSolutionMetadata(inputs.solutionRoots, {
@@ -375,6 +383,7 @@ export async function bootstrapReport(inputs, { noCache = false, allFields = fal
     sideHashes,
     lcid: inputs.lcid,
     pluginAssemblyBuilds: inputs.pluginAssemblyBuilds ?? null,
+    pluginAssemblySources: inputs.pluginAssemblySources ?? null,
     selectedPluginRoot: inputs.selectedPluginRoot,
   });
   const data = await importSolutionData(inputs.solutionRoots, { scan, schema, sideHashes, lcid: inputs.lcid });
@@ -601,6 +610,9 @@ export function formatReport(report) {
     `Web API tables enabled: ${s.webApiTables}; with complete column metadata: ${report.webApiSettings.filter((w) => w.schemaComplete).length}`,
   );
   add(`Diagnostics: ${pairs(s.diagnostics) || 'none'}`);
+  for (const note of report.diagnostics ?? [])
+    if (note.code === 'PLUGIN_ASSEMBLY_BUILD_STALE' || note.code === 'PLUGIN_ASSEMBLY_SOURCES_UNAVAILABLE')
+      add(note.message);
   add(
     `Timings: portal ${s.timings.portalMs} ms, solutions ${s.timings.solutionsMs} ms (cache hits ${s.timings.cache.hits}, misses ${s.timings.cache.misses}), model ${s.timings.modelMs} ms`,
   );

@@ -100,9 +100,12 @@ function seedRegistrations(store, settings, ids, clock) {
     } else Object.assign(entry, registration);
     entry.secrets ??= [];
     const secret = app.secretEnvironmentVariable ? process.env[app.secretEnvironmentVariable] : undefined;
-    if (secret && !entry.secrets.some((item) => verifySecret(secret, item))) {
-      entry.secrets.push({ id: randomUUID(), ...hashSecret(secret), hint: secret.slice(0, 3), expiresOn: null });
-    }
+    if (!secret) continue;
+    const existing = entry.secrets.find((item) => verifySecret(secret, item));
+    // A three-character hint would disclose a short local fixture credential, including on a reseed.
+    const hint = secret.length > 3 ? secret.slice(0, 3) : null;
+    if (!existing) entry.secrets.push({ id: randomUUID(), ...hashSecret(secret), hint, expiresOn: null });
+    else if (existing.hint === secret) existing.hint = null;
   }
 }
 

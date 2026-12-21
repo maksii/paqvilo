@@ -6,11 +6,56 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parse } from 'yaml';
 import { captureBrowserUiCoverage, injectedCoverage } from './helpers/browser-ui-coverage.mjs';
 import { modelDrivenActionsUi } from '../lense/model-driven-actions-ui.mjs';
 import { modelDrivenActionAvailability, runModelDrivenAction } from '../lense/model-driven-action-runner.mjs';
 
 const c8 = fileURLToPath(new URL('../node_modules/c8/bin/c8.js', import.meta.url));
+
+test('the hosted LCOV command overrides a constrained heap for the reporter and preserves every process hit', async (t) => {
+  const workflow = parse(await fs.readFile(new URL('../.github/workflows/sonarqube.yml', import.meta.url), 'utf8'));
+  const step = workflow.jobs.coverage.steps.find(({ run }) => run?.includes('c8/bin/c8.js report'));
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'paqvilo-coverage-heap-')));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const raw = path.join(dir, 'raw');
+  await fs.mkdir(raw);
+  // Load built-ins as a real test process does, so a modest number of reports exercises the heap limit.
+  await fs.writeFile(
+    path.join(dir, 'sample.mjs'),
+    "import 'node:https';\nimport 'node:test';\nfunction hit() { return 1; }\nhit();\n",
+  );
+  const child = spawnSync(process.execPath, ['sample.mjs'], {
+    cwd: dir,
+    env: { ...process.env, NODE_V8_COVERAGE: raw },
+    encoding: 'utf8',
+  });
+  assert.equal(child.status, 0, child.stderr);
+  const [file] = await fs.readdir(raw);
+  const original = path.join(raw, file);
+  // Reuse the same bytes on disk. Each directory entry represents another process with one hit.
+  const heap = 64;
+  const count = Math.ceil((heap * 2 * 1024 * 1024) / (await fs.stat(original)).size);
+  for (let index = 1; index < count; index++) await fs.link(original, path.join(raw, 'coverage-' + index + '.json'));
+  const limit = /^node --max-old-space-size=(\d+) node_modules\/c8\/bin\/c8\.js report /.exec(step.run);
+  const flags = limit ? ['--max-old-space-size=' + Number(limit[1])] : [];
+  // Model a smaller runner default. Without the workflow's Node flag c8 exhausts this heap.
+  const report = spawnSync(
+    process.execPath,
+    [...flags, c8, 'report', '--temp-directory', raw, '--report-dir', 'coverage', '--reporter', 'lcov'],
+    {
+      env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=' + heap },
+      cwd: dir,
+      encoding: 'utf8',
+    },
+  );
+  assert.equal(report.status, 0, report.stderr);
+  assert.ok(Number(limit[1]) > 4096, 'the hosted reports exhausted the default 4 GiB heap');
+  const lines = (await fs.readFile(path.join(dir, 'coverage', 'lcov.info'), 'utf8')).split(/\r?\n/);
+  assert.ok(lines.includes('SF:sample.mjs'));
+  assert.ok(lines.includes('FNDA:' + count + ',hit'));
+  assert.ok(lines.includes('DA:4,' + count));
+});
 
 test('injected Lense coverage moves only exact function ranges, including nested calls and missed branches', async () => {
   const file = new URL('../lense/model-driven-actions-ui.mjs', import.meta.url);
@@ -69,7 +114,8 @@ test('injected Lense coverage moves only exact function ranges, including nested
 });
 
 test('c8 leaves a missed branch and untouched sibling at zero with browser-only and merged coverage', async (t) => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'paqvilo-function-coverage-'));
+  // Match the physical working directory c8 sees even when the temporary root is a symlink.
+  const dir = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'paqvilo-function-coverage-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const raw = path.join(dir, 'raw');
   await fs.mkdir(raw);

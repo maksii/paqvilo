@@ -67,6 +67,7 @@ import { DataError } from './data-error.mjs';
 import { bypassStepIds as parseBypassStepIds } from './plugin-bypass.mjs';
 import { withPluginRequestTag } from './plugin-request-tag.mjs';
 import { bearerRefusalReason, createAuthority, verifySecret } from './dataverse-auth.mjs';
+import { companionApplications } from './companion-credentials.mjs';
 import { executeBatch, parseBatch, refusedBatchType } from './dataverse-batch.mjs';
 import {
   grantAccess,
@@ -1885,6 +1886,8 @@ async function recordCall(d, route, common) {
     systemParameters: common.systemParameters,
     collectionActions: d.operations?.collectionActions,
     collectionFunctions: d.operations?.collectionFunctions,
+    embedded: common.embedded,
+    dataverseExpandLimit: d.observed?.dataverseExpandLimit,
     dataverseBulkTargetType: d.observed?.dataverseBulkTargetType ?? 'required',
     propertyOrder: d.propertyOrder,
     navigationOrder: d.navigationOrder,
@@ -2481,6 +2484,7 @@ async function handleTaggedDataRequest(
 
   const common = {
     req,
+    embedded,
     origin,
     requestId,
     prefer,
@@ -3689,7 +3693,7 @@ export async function startDataverseApi({
   try {
     const authority = createAuthority({
       tenantId,
-      applications: () => store.state.dataverse?.applications ?? [],
+      applications: () => companionApplications(organization, store.state.dataverse?.applications ?? []),
       federatedIssuers: () => store.state.dataverse?.federatedIssuers ?? settings.federatedIssuers,
       users: {
         byObjectId: principals.byObjectId,

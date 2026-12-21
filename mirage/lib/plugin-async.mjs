@@ -523,13 +523,19 @@ export function createAsyncPluginRunner({
         job = claimJob(store, id, item, systemJobs, diagnostic, { pluginAttempt: true });
       }, TRACKED);
       if (!job) return;
-      await store.transact(() => {
-        const previousChain = store.flowChain,
-          previousFlag = store.pluginInTransaction,
-          previousParent = store.pluginParentContext,
-          previousTag = store.pluginSdkTag,
-          previousExecution = store.pluginExecutionUserId,
-          previousPlatform = store.pluginPlatformUserId;
+      // A CLR job owns an operation context, not a transaction. The host waits for
+      // each SDK request to commit before answering it. Keep the step trace with
+      // the final status, including a failed attempt or a transition back to Ready.
+      const independent = item?.mode === 'clr';
+      const traces = [];
+      const finish = (transition) => {
+        if (!independent) return transition();
+        return store.transact(() => {
+          for (const write of traces) write();
+          transition();
+        }, TRACKED);
+      };
+      const execute = async () => {
         store.flowChain = { id: chain.id, depth: chain.depth + 1 };
         store.pluginInTransaction = false;
         store.pluginParentContext = null;
@@ -538,18 +544,14 @@ export function createAsyncPluginRunner({
         store.pluginExecutionUserId = event.executionUserId ?? undefined;
         store.pluginPlatformUserId = event.platformUserId ?? undefined;
         try {
-          if (!item) {
-            job.stepMissing();
-            return;
-          }
+          if (!item) return finish(() => job.stepMissing());
           const skipped = skippedRegistration(item, event, 'plugin', id);
-          if (skipped) {
-            job.cancel(...[skipped].flat());
-            return;
-          }
+          if (skipped) return finish(() => job.cancel(...[skipped].flat()));
           let executed = false;
-          runPluginPhase({
+          await runPluginPhase({
             store,
+            awaitIo: true,
+            stageTrace: independent ? (write) => traces.push(write) : undefined,
             items: [item],
             // The stage's Context4 image sets as they stood at this job's slot; a delegated record's job has none (native bulk).
             stageItems: event.fromBulk ? null : items(),
@@ -588,50 +590,50 @@ export function createAsyncPluginRunner({
               executed = true;
             },
           });
-          // A run that executed nothing (an unsupported registration, or a placeholder) never reports success: its System Job is Canceled.
-          if (!executed) job.cancel('Simulator: this asynchronous step completed without executing a handler or mock.');
-          else {
-            job.finish(null);
-            startFollowUps = stageFollowUps(item, event, chain, followUps);
-          }
-          diagnostic({
-            code: 'PLUGIN_ASYNC_COMPLETED',
-            ...stepFacts(item, itemId, event, skipped ? 'was canceled: nothing was executed' : 'completed'),
-            stepId: itemId,
-            chainId: chain.id,
-            sourceFile: item.sourceFile,
-            mode: item.mode,
+          return finish(() => {
+            // A run that executed nothing (an unsupported registration, or a placeholder) never reports success: its System Job is Canceled.
+            if (!executed)
+              job.cancel('Simulator: this asynchronous step completed without executing a handler or mock.');
+            else {
+              job.finish(null);
+              startFollowUps = stageFollowUps(item, event, chain, followUps);
+            }
+            diagnostic({
+              code: 'PLUGIN_ASYNC_COMPLETED',
+              ...stepFacts(item, itemId, event, 'completed'),
+              stepId: itemId,
+              chainId: chain.id,
+              sourceFile: item.sourceFile,
+              mode: item.mode,
+            });
           });
         } catch (error) {
           span?.fail(error);
-          if (error.details?.sourceException?.operationStatus === 'Retry' && job.retry(error)) {
-            retrying = true;
+          return finish(() => {
+            if (error.details?.sourceException?.operationStatus === 'Retry' && job.retry(error)) {
+              retrying = true;
+              diagnostic({
+                code: 'PLUGIN_ASYNC_RETRY_REQUESTED',
+                stepId: itemId,
+                chainId: chain.id,
+                attempt: job.attempt,
+                maxAttempts: PLUGIN_ATTEMPTS,
+              });
+              return;
+            }
+            job.finish(error);
             diagnostic({
-              code: 'PLUGIN_ASYNC_RETRY_REQUESTED',
+              code: 'PLUGIN_ASYNC_FAILED',
+              ...stepFacts(item, itemId, event, `failed: ${error.message}`),
               stepId: itemId,
               chainId: chain.id,
-              attempt: job.attempt,
-              maxAttempts: PLUGIN_ATTEMPTS,
+              error: { code: error.code ?? 'LocalPluginAsyncError', message: error.message },
             });
-            return;
-          }
-          job.finish(error);
-          diagnostic({
-            code: 'PLUGIN_ASYNC_FAILED',
-            ...stepFacts(item, itemId, event, `failed: ${error.message}`),
-            stepId: itemId,
-            chainId: chain.id,
-            error: { code: error.code ?? 'LocalPluginAsyncError', message: error.message },
           });
-        } finally {
-          store.flowChain = previousChain;
-          store.pluginInTransaction = previousFlag;
-          store.pluginParentContext = previousParent;
-          store.pluginSdkTag = previousTag;
-          store.pluginExecutionUserId = previousExecution;
-          store.pluginPlatformUserId = previousPlatform;
         }
-      }, TRACKED);
+      };
+      if (independent) await store.withOperationContext(execute, { fresh: true });
+      else await store.transact(execute, TRACKED);
       startFollowUps?.();
       return retrying ? retryCommittedJob : undefined;
     } catch (error) {

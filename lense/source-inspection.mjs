@@ -167,6 +167,8 @@ const bodyFile = (record, suffix) => {
   const sidecar = file.replace(/\.ya?ml$/i, '.' + suffix);
   return existsSync(sidecar) ? sidecar : file;
 };
+const profileFilesKey = (files) => JSON.stringify([files ?? []].flat().map((file) => path.resolve(file)));
+
 // Match the imported-file cache's change detection without reading every asset body.
 async function inspectionDirectoryStamp(root) {
   const files = [],
@@ -3184,7 +3186,9 @@ export function createSourceInspector(cfg) {
           ),
         ),
         mappedPluginStamps(sources),
-        sources.deploymentProfileFile ? fileStamp(sources.deploymentProfileFile) : null,
+        sources.deploymentProfileFile
+          ? Promise.all([sources.deploymentProfileFile].flat().map((file) => fileStamp(file)))
+          : null,
       ])),
     ]);
   const remember = async (cache, key, compute) => {
@@ -3402,7 +3406,7 @@ export function createSourceInspector(cfg) {
         selection &&
         ((selection.deploymentProfile ?? null) !== (portal.deploymentProfile ?? null) ||
           (selection.deploymentProfileFile &&
-            path.resolve(selection.deploymentProfileFile) !== path.resolve(sources.deploymentProfileFile ?? '')))
+            profileFilesKey(selection.deploymentProfileFile) !== profileFilesKey(sources.deploymentProfileFile)))
       ) {
         portal = await importPortal(sources.sourceDir, {
           cache: fileCache,

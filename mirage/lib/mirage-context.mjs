@@ -158,7 +158,12 @@ function assertProfileConfiguration(selected, profileConfig) {
   const lcid = project?.lcid ?? cfg?.mirageConfig.dataverse?.localeId ?? 1033;
   phase('context-solution-import');
   const solutionScan =
-    !metadata && solutionRoots.length ? await scanSolutionSources(solutionRoots, { order: solutionOrder }) : undefined;
+    !metadata && solutionRoots.length
+      ? await scanSolutionSources(solutionRoots, {
+          order: solutionOrder,
+          analysisLimits: project?.analysisLimits ?? cfg?.mirageConfig.analysisLimits,
+        })
+      : undefined;
   const solutionSchema = solutionScan ? buildSolutionSchema(solutionScan, { lcid }) : undefined;
   metadata ??= solutionScan
     ? await importSolutionData(solutionRoots, { scan: solutionScan, schema: solutionSchema, lcid })

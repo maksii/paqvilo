@@ -415,7 +415,7 @@ form posts, pack endpoints and any request whose `Accept` names JSON but not HTM
 | ------------------------------------------------------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------- |
 | `/status`                                                                       | both        | [Status payload](#status-payload)                                                                                    |
 | `/state`, `/simulation`, `/diagnostics`                                         | both        | Runtime state; [simulation level](simulation-levels.md#inspect-and-change-a-level) report; findings                  |
-| `/config`                                                                       | both        | Power Pages: `PATCH` only. Standalone: `GET`, and `PATCH` of `operations` (else 409 `RuntimeRestartRequired`)        |
+| `/config`                                                                       | both        | Power Pages `PATCH`. Standalone `GET` and `PATCH` for `operations` and `pluginOutbound` (else 409).                  |
 | `/platform-settings`                                                            | both        | Platform rules: `GET`, `PATCH`, `DELETE /platform-settings/<key>` ([experiments](configuration-experiments.md))      |
 | `/dataverse`                                                                    | both        | Organization identity and API, one shape on both hosts ([Dataverse API](dataverse-api.md#administration))            |
 | `/records/<table>[/<id>]`                                                       | both        | Local record administration                                                                                          |
@@ -439,6 +439,10 @@ form posts, pack endpoints and any request whose `Accept` names JSON but not HTM
 | `/reference`, `/assets`, `/live`                                                | Power Pages | Reference enrichment, asset capture, live connection (`/live/connect`, `/live/disconnect`)                           |
 | `/reset`, `/reload`                                                             | Power Pages | `POST`: reset state, reload sources                                                                                  |
 | `/shutdown`                                                                     | both        | `POST`: stop the runtime (202)                                                                                       |
+
+Both hosts accept [live CLR HTTP policy updates](dataverse-plugins.md#clr-plug-in-http) through
+`PATCH /config`. Only the running organization retains the policy. Standalone returns `RuntimeRestartRequired`
+for settings that require restarting the runtime.
 
 Configuration changes and background writes: `PATCH /config` and `PATCH`/`DELETE /operations/<key>` apply their
 change to the state as it is when they commit, in the queue that asynchronous plug-in jobs and SDK writes commit
@@ -958,6 +962,26 @@ configured the reason names where to set the default profile (the catalogue site
 or the project file's `deploymentProfiles.default`) before a restart; without them it is
 `No deploymentProfiles are configured for this runtime.`. Its `live` field says the live bridge belongs to the Power
 Pages host. The standalone `GET /_sim/api/diagnostics` and `status.diagnostics` carry `byCode`.
+
+Use `PATCH /_sim/api/environment/variables` with the same `x-sim-csrf` header to set and clear several overrides together
+on either host. Send one non-empty `values` object using exact schema names. Strings set local values, including the
+empty string, and `null` clears an override to expose the underlying configured, Solution or default value immediately.
+Omitted variables keep their values.
+
+```json
+{
+  "values": {
+    "sample_ServiceUrl": "http://127.0.0.1:8080",
+    "sample_Enabled": "true",
+    "sample_OldUrl": null
+  }
+}
+```
+
+The host validates the entire batch before writing. An unknown schema name returns 404. Invalid values, including
+plain text for a Secret, return 400. Neither failure changes any overrides. A successful batch commits once, reloads
+the Power Pages runtime once and returns 200 with the same `environmentVariables` summary as `GET /_sim/api/environment`.
+The standalone host publishes the changes in one store revision.
 
 ## Security headers
 

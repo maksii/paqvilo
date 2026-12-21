@@ -71,8 +71,10 @@ MSYS_NO_PATHCONV=1 npx --no-install paqvilo lense resources --site portal --page
 - String options accept `--option=value`, which is how to pass a value beginning with `-` (`--search=--help`).
 - `--` ends options: later arguments are positional, never help or JSON flags
   (`paqvilo init --name portal-project -- ./-portal`).
-- Repeat an option only where help marks it repeatable (`--solution-root A --solution-root B`). Every command refuses
-  a repeated single-value option with `--X may be given only once` ([argument errors](#argument-errors)).
+- Repeatable options collect all values (`--solution-root A --solution-root B`). On `mirage start`, `mirage dev`
+  and `mirage serve`, the last value of a single-value option wins. For example, when a script supplies
+  `--preset base`, `npm run start -- --preset alt` selects `alt`. The same rule applies to `--state`.
+  Other commands refuse duplicates with `--X may be given only once` ([argument errors](#argument-errors)).
 - Relative `--config` paths resolve from the current directory (for `init [dir]`, from that project directory); export
   roots follow the catalogue rules ([configuration](configuration.md)). `--repo` or `PAQVILO_REPO` selects the portal
   checkout.
@@ -148,7 +150,7 @@ workspace that creates that file. Other argument errors keep the code of their c
 | A public Mirage tool's `--help` with an invalid argument beside it              | `INVALID_ARGUMENT`                                                    |
 | `mirage trace`                                                                  | `InvalidArguments` ([request tracing](../mirage/docs/tracing.md#cli)) |
 
-A repeated single-value option is `invalid_argument` in every command.
+A rejected duplicate option is `invalid_argument`.
 
 On a Node.js version older than 26.13.1, every command prints the found and the required version and exits 1 (code
 `unsupported_node` with `--json`). On a newer major version it prints one warning line on stderr and continues.

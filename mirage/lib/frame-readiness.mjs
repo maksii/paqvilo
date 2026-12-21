@@ -54,8 +54,12 @@ export function createFrameReadiness({ diagnostic = () => {}, timeoutMs = 5000, 
       if (head || observed?.modalLoadOrdering === 'immediate') return answered(html);
       // Native documents have a final body tag: the blocker goes before the document's real one, never before the same
       // text in an authored script or an attribute value (lib/document-injection.mjs).
-      const bodyEnd = documentAnchors(html).bodyEnd;
-      if (bodyEnd < 0) return answered(html);
+      const { bodyEnd, bodyStart, headStart, firstScript } = documentAnchors(html, { scripts: jqueryOnly });
+      // An authored page template can omit the body tags. Register the DOMContentLoaded listener at a
+      // known parser boundary in that case, with no image markup that could prematurely close the head.
+      const at =
+        bodyEnd < 0 && jqueryOnly ? [bodyStart, headStart, firstScript].find((offset) => offset >= 0) : bodyEnd;
+      if (at === undefined || at < 0) return answered(html);
       if (pending.size >= limit) {
         const oldest = pending.keys().next().value;
         finish(oldest, pending.get(oldest).response ? 'timeout' : 'aborted');
@@ -73,12 +77,13 @@ export function createFrameReadiness({ diagnostic = () => {}, timeoutMs = 5000, 
       // throwing ready handler does not prevent the global ready promise settling. Once the
       // frame has loaded, the marker leaves the document (the platform frame has no such image).
       // If CSP permits the blocking image but refuses fetch (connect-src), release through another image request.
-      // Ordinary portal pages ask for an image only if jQuery's async ready handlers are present. Check at
+      // Portal pages with compat.jqueryReadyBeforeLoad ask only if jQuery's async ready queue is present. Check at
       // DOMContentLoaded to include deferred scripts and avoid any network request on pages without jQuery.
-      const markup = `<img hidden alt="" aria-hidden="true" data-paqvilo-frame-ready><script${scriptMarker(injectedScripts)} data-paqvilo-frame-ready>(function () {
+      const imageTag = bodyEnd < 0 ? '' : '<img hidden alt="" aria-hidden="true" data-paqvilo-frame-ready>';
+      const markup = `${imageTag}<script${scriptMarker(injectedScripts)} data-paqvilo-frame-ready>(function () {
         var jqueryOnly = ${Boolean(jqueryOnly)};
         function requestBlocker() {
-          var image = document.querySelector('img[data-paqvilo-frame-ready]');
+          var image = ${bodyEnd < 0 ? 'new Image()' : "document.querySelector('img[data-paqvilo-frame-ready]')"};
           if (image) image.src='${route}';
         }
         function release(reason) {
@@ -109,7 +114,7 @@ export function createFrameReadiness({ diagnostic = () => {}, timeoutMs = 5000, 
           document.querySelectorAll('[data-paqvilo-frame-ready]').forEach(function (node) { node.remove(); });
         }, { once: true });
       })();</script>`;
-      return answered(html.slice(0, bodyEnd) + markup + html.slice(bodyEnd));
+      return answered(html.slice(0, at) + markup + html.slice(at));
     },
     handle(req, res, url) {
       if (!url.pathname.startsWith(prefix)) return false;

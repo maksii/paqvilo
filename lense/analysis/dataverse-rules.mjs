@@ -531,7 +531,8 @@ function collectDocuments(entries, state, emit) {
         continue;
       }
       documents.push(document);
-      if (document.format === 'object') {
+      if (document.serviceEndpoints) unreviewed.add('service endpoint definitions');
+      else if (document.format === 'object') {
         addObjectBindings(document, state);
         inspectObjectManifest(document, emit);
       } else {

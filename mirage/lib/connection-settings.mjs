@@ -21,6 +21,13 @@ function validateConnectionPrincipalAndEvidence(entry, at) {
   const principal = entry.principal;
   if (
     principal !== undefined &&
+    !(
+      entry.provider === 'dataverse' &&
+      isMap(principal) &&
+      Object.keys(principal).length === 1 &&
+      typeof principal.objectId === 'string' &&
+      /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(principal.objectId)
+    ) &&
     !(typeof principal === 'string' && principal.trim()) &&
     !(
       isMap(principal) &&
@@ -30,7 +37,9 @@ function validateConnectionPrincipalAndEvidence(entry, at) {
       (principal.pack === undefined || typeof principal.pack === 'string')
     )
   )
-    throw new Error(`${at}.principal must name a pack connection principal ({ pack, identity } or a name)`);
+    throw new Error(
+      `${at}.principal must name a pack connection principal ({ pack, identity } or a name) or a Dataverse user ({ objectId })`,
+    );
   if (entry.evidence !== undefined && typeof entry.evidence !== 'string')
     throw new Error(`${at}.evidence must be text`);
 }

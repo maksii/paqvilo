@@ -238,6 +238,13 @@
   font-size: 0.9em;
   font-weight: 400;
 }
+.persona-group-hint {
+  display: block;
+  margin-top: 0.25rem;
+  color: var(--ui-t-596880, #596880);
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
 .persona-group-body {
   padding: 0.25rem 0.5rem 0.5rem;
 }
@@ -347,6 +354,13 @@
 .persona-map-row .button {
   flex: none;
   align-self: end;
+}
+[data-subgroups] .persona-map-row {
+  flex-wrap: wrap;
+}
+.persona-map-row > .persona-subgroup-hint {
+  flex-basis: 100%;
+  order: 1;
 }
 .persona-management-list {
   padding: 0;

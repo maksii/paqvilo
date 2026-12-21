@@ -11,6 +11,7 @@ import { buildSourceGraph } from './source-graph.mjs';
 /** Load organization sources without creating a portal or reading an unrelated directory. */
 export async function loadOrganizationSources({
   solutionRoots = [],
+  analysisLimits,
   solutionOrder = 'derived',
   modelDriven,
   lcid = 1033,
@@ -19,16 +20,25 @@ export async function loadOrganizationSources({
   projectRoot = null,
   uninstalled = [],
   pluginAssemblyBuilds = null,
+  pluginAssemblySources = null,
   selectedPluginRoot = null,
 } = {}) {
   const scan = withoutSolutions(
-    await scanSolutionSources(solutionRoots, { order: solutionOrder, cacheFile }),
+    await scanSolutionSources(solutionRoots, { order: solutionOrder, cacheFile, analysisLimits }),
     uninstalled,
   );
   const sideHashes = solutionSideFileHashes(scan.layers, scan.cache);
   const schema = buildSolutionSchema(scan, { lcid, sideHashes });
   const [metadata, solutionData, workflows, operations] = await Promise.all([
-    importSolutionMetadata(solutionRoots, { scan, schema, sideHashes, lcid, pluginAssemblyBuilds, selectedPluginRoot }),
+    importSolutionMetadata(solutionRoots, {
+      scan,
+      schema,
+      sideHashes,
+      lcid,
+      pluginAssemblyBuilds,
+      pluginAssemblySources,
+      selectedPluginRoot,
+    }),
     importSolutionData(solutionRoots, { scan, schema, lcid }),
     importOperationWorkflows(scan.layers),
     importSolutionOperationSources(scan.layers),

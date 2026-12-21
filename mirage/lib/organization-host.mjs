@@ -31,7 +31,7 @@ import {
   isBuiltInFunction,
 } from './dataverse-api.mjs';
 import { createManagedIdentityEndpoints } from './dataverse-managed-identity.mjs';
-import { connectorOf, createConnectorRuntime } from './connector-runtime.mjs';
+import { connectorOf, createConnectorRuntime, DATAVERSE_CONNECTOR } from './connector-runtime.mjs';
 import { createHostFlowRuns } from './flow-runs.mjs';
 import { assertProvider, createStorageRouter, preflightProvider, storageSettings } from './storage-provider.mjs';
 import { createLocalDiskStorage } from './storage-local-disk.mjs';
@@ -857,10 +857,26 @@ function dataverseApiEnabled({ host = 'standalone', runtime, dataverse = null } 
  * connection reference bindings (deployment-profiles.mjs loadDeploymentProfiles output, or null), with the configured
  * environmentVariables winning. All three graph builders (Power Pages, standalone, offline preflight) use it.
  */
-export function graphBindings({ environmentVariables = {}, profile = null } = {}) {
+export function graphBindings({ environmentVariables = {}, profile = null, connectors, references = [] } = {}) {
+  const connectionReferences = [...(profile?.connectionReferences ?? [])];
+  // A local reference binds flows without changing the exported connectionreference row.
+  const deployed = new Set(connectionReferences.map((row) => row.logicalName.toLowerCase()));
+  for (const { logicalName, connectorId } of references) {
+    if (deployed.has(logicalName.toLowerCase()) || connectorOf(connectorId) !== DATAVERSE_CONNECTOR) continue;
+    const binding = attempt(
+      () =>
+        connectors.resolve({
+          connectorId: DATAVERSE_CONNECTOR,
+          connectionName: logicalName,
+          connectionReferences: { [logicalName]: { connectionReferenceLogicalName: logicalName } },
+        }),
+      null,
+    );
+    if (binding?.bound) connectionReferences.push({ logicalName, connectionId: binding.connectionId, connectorId });
+  }
   return {
     environmentVariables: { ...profile?.environmentVariables, ...environmentVariables },
-    connectionReferences: profile?.connectionReferences ?? [],
+    connectionReferences,
   };
 }
 
@@ -1182,6 +1198,17 @@ function traceClockOptions(clock) {
   return clock === systemClock ? {} : { now: clockFunction(clock), elapsed: () => performance.now() };
 }
 
+// Rewrites belong to the running organization. An ephemeral listener port must never enter a saved checkpoint.
+// The host sends store.pluginOutbound to the CLR process afresh for every invocation, even on a pooled host.
+function applyPluginOutbound(c, policy) {
+  c.pluginOutbound = policy;
+  const origin = c.dataverse?.origin;
+  c.store.pluginOutbound =
+    policy.entraAuthority && origin
+      ? { ...policy, rewrites: [...policy.rewrites, { from: 'https://login.microsoftonline.com/', to: origin + '/' }] }
+      : policy;
+}
+
 /** The steps after the providers are composed; composeOrganizationHost closes those providers when one of them throws. */
 function assembleOrganizationHost(c, options) {
   // One trace store per organization host; deep layers reach it as store.traces. Persisted traces go under the state folder;
@@ -1197,7 +1224,8 @@ function assembleOrganizationHost(c, options) {
       entityNames: (name) => options.store.entityNames?.(name) ?? [name],
       ...traceClockOptions(options.store.clock ?? systemClock),
     });
-  options.store.pluginOutbound = pluginOutboundSettings(c.config.pluginOutbound);
+  const startupPolicy = pluginOutboundSettings(c.config.pluginOutbound ?? {});
+  applyPluginOutbound(c, startupPolicy);
   options.store.traces = c.traces;
   hostCatalogues(c);
   installPluginStepExecutes(c, options.store);
@@ -1205,6 +1233,20 @@ function assembleOrganizationHost(c, options) {
   const host = {
     // When this organization runtime started (epoch milliseconds on its clock): the dashboard's runtime.startedAt/uptimeMs.
     startedAt: (options.store.clock ?? systemClock).now(),
+    pluginOutbound: () => structuredClone(c.pluginOutbound),
+    // Validate before saving other settings, then publish only after the whole request succeeds.
+    stagePluginOutbound(patch, fail) {
+      if (!Object.hasOwn(patch, 'pluginOutbound')) return null;
+      let next;
+      try {
+        next = pluginOutboundSettings(patch.pluginOutbound) ?? startupPolicy;
+      } catch (error) {
+        throw fail(error.message, 400);
+      }
+      if (next.entraAuthority && !c.dataverse)
+        throw fail('pluginOutbound.entraAuthority requires the local Dataverse API listener.', 400);
+      return () => applyPluginOutbound(c, next);
+    },
     packs: c.packs,
     handlers: c.handlers,
     descriptors: c.descriptors,
@@ -1735,6 +1777,8 @@ function hostLifecycle(c) {
         }),
       initializing = false,
     }) {
+      if (c.pluginOutbound.entraAuthority && !settings.enabled)
+        throw new Error('pluginOutbound.entraAuthority requires the local Dataverse API listener.');
       await lifecycle.loadExtensions();
       c.installed = c.extensions;
       c.organization = await createOrganizationRuntime({
@@ -1784,6 +1828,7 @@ function hostLifecycle(c) {
         beforeListen,
         managedIdentity: (req) => c.managedIdentity?.handle(req) ?? null,
       });
+      applyPluginOutbound(c, c.pluginOutbound);
       c.managedIdentity = createManagedIdentityEndpoints({
         authority: { issueManagedIdentityToken: c.dataverse.issueManagedIdentityToken },
         settings: {
@@ -2080,7 +2125,11 @@ function hostReports(c) {
         graph: sourceGraph,
         operations: [
           ...c.operations(),
-          ...classicWorkflowReadiness(store, { handlers: c.handlers.workflows, overrides: c.workflowOverrides }),
+          ...classicWorkflowReadiness(store, {
+            handlers: c.handlers.workflows,
+            overrides: c.workflowOverrides,
+            uploadedAssemblies: c.config.uploadedAssemblies ?? 'clr',
+          }),
         ],
         packs: c.packs,
         localServices,
@@ -2226,7 +2275,12 @@ export async function composeHostDescription({
     await composed.close().catch(() => {});
     throw error;
   }
-  const bindings = graphBindings({ environmentVariables: config.environmentVariables, profile: deploymentProfile });
+  const bindings = graphBindings({
+    environmentVariables: config.environmentVariables,
+    profile: deploymentProfile,
+    connectors: composed.connectors,
+    references: sources.solutionData?.connectionReferences,
+  });
   // The boot mappings a running host starts its store with (standalone-runtime.mjs), so dashboard rows see the catalogue's tables.
   const mappings = sources.solutionData
     ? {

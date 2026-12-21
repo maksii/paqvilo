@@ -19,6 +19,7 @@ import { DataError } from './data-error.mjs';
 import { createPayloadReader } from './dataverse-payload-reader.mjs';
 import { invokeTrustedHandler } from './trusted-handler-invocation.mjs';
 import { descendants, parseSolutionXml } from './solution-xml.mjs';
+import { workflowActivities, unsupportedActivity } from './classic-workflow-activities.mjs';
 import { FAILED_STEP_CODE, parseClassicWorkflow, runClassicWorkflow } from './classic-workflow-xaml.mjs';
 import { portalCallerUserId } from './plugin-portal-caller.mjs';
 import { organizationPrincipalContext } from './dataverse-principal-context.mjs';
@@ -493,7 +494,7 @@ function xamlOf(row) {
 // Which run a classic workflow gets: an override (placeholder, mock or disabled), its pack handler, its XAML when the whole
 // definition is in the supported subset, or the placeholder (with the reason the XAML is not interpreted, when it has some).
 // config.overrides is a map or a function returning one, read per run so /_sim/ changes apply at once.
-function classicChoice(config, row) {
+function classicChoice(config, row, store) {
   const id = bare(row.workflowid);
   const names = [id, String(row.uniquename ?? '').toLowerCase()];
   const overrides = (typeof config.overrides === 'function' ? config.overrides() : config.overrides) ?? {};
@@ -513,6 +514,8 @@ function classicChoice(config, row) {
   // activate one); a waiting step in a real-time definition is not interpreted.
   if (program?.waits && Number(row.mode) === 1)
     return { mode: 'placeholder', unsupported: 'A real-time workflow cannot use wait conditions or Postpone.' };
+  const reason = unsupportedActivity(store, config, program);
+  if (reason) return { mode: 'placeholder', unsupported: reason };
   if (program) return { mode: 'xaml', program };
   return unsupported ? { mode: 'placeholder', unsupported } : { mode: 'placeholder' };
 }
@@ -528,7 +531,7 @@ export function classicWorkflowReadiness(store, config) {
         Number(row.statecode) === STATE_ACTIVATED,
     )
     .map((row) => {
-      const { mode, unsupported } = classicChoice(config, row);
+      const { mode, unsupported } = classicChoice(config, row, store);
       // A trusted handler and interpreted XAML both run the workflow: each names what resolves it (pack or xaml).
       const resolver = { handler: 'pack', xaml: 'xaml' }[mode] ?? null;
       const sourceFile = workflowBypassFacts.get(store)?.get(bare(row.workflowid))?.sourceFile ?? null;
@@ -553,7 +556,7 @@ async function runClassic(api, config, run) {
   // run.chain: the chain of the committed write that triggered a background run (its job runs on a later tick).
   const outer = run.chain ?? store.flowChain;
   if ((outer?.depth ?? 0) >= DEPTH_LIMIT) throw canceled(DEPTH_MESSAGE, '0x80044182');
-  const choice = classicChoice(config, run.row);
+  const choice = classicChoice(config, run.row, api.store);
   const id = bare(run.row.workflowid);
   if (choice.mode === 'placeholder' || choice.mode === 'disabled') return placeholderRun(config, run, choice, id);
   const startedon = stampOf(api);
@@ -760,6 +763,7 @@ function interpretXaml(api, config, run, program, trace) {
       },
       create: (table, data) => api.records.createInternal(write(), table, data, portalWrite),
       update: (table, id, data) => api.records.updateInternal(write(), table, id, data, portalWrite),
+      ...workflowActivities(api, config, run, context, trace, portalWrite),
       startChild: (request) => startChildWorkflow(api, config, run, context, request),
       trace,
     },
@@ -812,7 +816,7 @@ async function startChildWorkflow(api, config, run, context, { workflowId, table
   }
   const callerId = definitionOwnerId(store, definition);
   const activation = activationOf(store, definition.workflowid);
-  const systemUser = idOf(store.tableRows('systemuser').find((user) => user.fullname === 'SYSTEM')?.systemuserid);
+  const systemUser = systemUserId(store);
   const start = stageCommittedJobs(store, {
     kind: JOB_KIND,
     entries: [
@@ -1019,7 +1023,7 @@ async function attempt(api, config, run, prepare, verify) {
     // rolled back with its own error, and leaves no log or process session.
     if (error_?.code === 'SourceRefreshConflict') throw error_;
     const error = run.realtime ? realtimeFailure(error_) : error_;
-    const choice = classicChoice(config, run.row);
+    const choice = classicChoice(config, run.row, api.store);
     // A real-time interpreted run leaves no log row; its failure rolls back with the write (summary-F6 OPS-01d).
     const logged = choice.mode === 'handler' || choice.mode === 'mock' || (choice.mode === 'xaml' && !run.realtime);
     if (logged || (run.realtime && run.row.syncworkflowlogonfailure)) {
@@ -1143,7 +1147,7 @@ async function portalListRun(api, config, { workflowId, entity, recordId, author
       500,
       'WorkflowRecordNotFound',
     );
-  if (!realtime || !row.ondemand || classicChoice(config, row).mode !== 'handler')
+  if (!realtime || !row.ondemand || classicChoice(config, row, api.store).mode !== 'handler')
     throw new DataError(
       'A portal list requires an on-demand real-time classic workflow with a trusted local handler for its table.',
       501,
@@ -1188,7 +1192,7 @@ function portalFormWorkflow(store, config, workflowId, entity) {
   const row = workflowRow(store, workflowId);
   const handler = config.handlers?.get(workflowId);
   if (!isPortalFormWorkflow(row, entity) || Number(row.statecode) !== STATE_ACTIVATED || !handler) return null;
-  return classicChoice(config, row).handler === handler ? row : null;
+  return classicChoice(config, row, store).handler === handler ? row : null;
 }
 
 async function portalFormRun(api, config, { authorize, principal }) {
@@ -1216,7 +1220,7 @@ function portalInvitationWorkflow(store, config, workflowId) {
     !row.ondemand ||
     bare(row.primaryentity) !== 'contact' ||
     !handler ||
-    classicChoice(config, row).handler !== handler
+    classicChoice(config, row, store).handler !== handler
   )
     return null;
   return row;
@@ -1323,7 +1327,7 @@ async function startClassicRun(api, config, run) {
     return null;
   }
   const activation = activationOf(store, run.row.workflowid);
-  const systemUser = idOf(store.tableRows('systemuser').find((row) => row.fullname === 'SYSTEM')?.systemuserid);
+  const systemUser = systemUserId(store);
   let jobId = null;
   jobId = await api.systemJob(
     {
@@ -1444,9 +1448,12 @@ const lowerNames = (text) =>
     .map((name) => name.trim().toLowerCase())
     .filter(Boolean);
 
-// The user an event-started run acts as: the definition's owner; a seeded definition has none, so the first systemuser.
+const systemUserId = (store) =>
+  idOf(store.tableRows('systemuser').find((user) => user.fullname === 'SYSTEM')?.systemuserid);
+
+// The user an event-started run acts as: the definition's owner; ownerless definitions use SYSTEM regardless of seed order.
 const definitionOwnerId = (store, definition) =>
-  idOf(definition.owninguser) || idOf(store.tableRows('systemuser')[0]?.systemuserid);
+  idOf(definition.owninguser) || systemUserId(store) || idOf(store.tableRows('systemuser')[0]?.systemuserid);
 
 // The activated classic definitions of a table, whatever their trigger (category 0, type 1, statecode 1). A virtual table's
 // definitions never run (virtualTableTarget): each is reported once through `report` and none is returned.
@@ -1588,7 +1595,7 @@ function startsBackgroundRun(store, config, definition, event, changed) {
 function stageBackgroundRuns(api, config, events) {
   const { store } = api;
   const entries = [];
-  const systemUser = idOf(store.tableRows('systemuser').find((row) => row.fullname === 'SYSTEM')?.systemuserid);
+  const systemUser = systemUserId(store);
   for (const event of events) {
     if (event.messageEvent) continue;
     const changed = (event.submittedAttributes ?? []).map((name) => String(name).toLowerCase());
@@ -1746,7 +1753,8 @@ function realtimeRunForDefinition({ config, c, store, definition, operation, cha
 }
 
 function promoteRealtimeHandler(config, store, definition) {
-  if (classicChoice(config, definition).mode === 'handler') store.promoteRowTransaction();
+  const choice = classicChoice(config, definition, store);
+  if (choice.mode === 'handler' || choice.program?.activities.length) store.promoteRowTransaction();
 }
 
 function takePendingWrite(c, logical, operation) {

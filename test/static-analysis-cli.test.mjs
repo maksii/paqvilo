@@ -38,6 +38,112 @@ function catalogue(fx, origin, sites = { sample: {} }) {
   return file;
 }
 
+test('standalone projects inherit catalogue Solution roots and budgets without running extensions', async (t) => {
+  const fx = createFixture();
+  t.after(fx.cleanup);
+  const config = fx.file('settings/catalogue.yml');
+  const project = fx.file('launch/project.yml');
+  const analyze = (...args) =>
+    new Promise((resolve) =>
+      execFile(
+        process.execPath,
+        [cli, 'analyze', '--project', project, ...args, '--json'],
+        { cwd: fx.dir, env, encoding: 'utf8', windowsHide: true },
+        (error, stdout, stderr) => resolve({ status: error?.code ?? 0, stdout, stderr }),
+      ),
+    );
+  const xml = '<SolutionManifest><Version>1.0.0.0</Version></SolutionManifest>';
+  for (const dir of ['first', 'second']) fx.write('checkout/' + dir + '/Other/Solution.xml', xml);
+  fx.write('settings/pack.mjs', 'throw new Error("DO-NOT-IMPORT-PACK")');
+  fx.write('settings/.env', 'PAQVILO_REPO=../checkout/portals\n');
+  fx.write(
+    'settings/catalogue.yml',
+    `sourceRoot: ../unselected
+defaults:
+  analysis:
+    limits: { files: 50000, entries: 200000 }
+  mirage:
+    solutionRoots: [../first, ../second]
+    dataPacks: [./pack.mjs]
+    providers:
+      storage:
+        blob: { kind: 'pack:invented/blob' }
+sites:
+  other:
+    mirage: { solutionRoots: [missing] }
+  selected:
+    analysis:
+      limits: { entries: 250000 }
+    mirage:
+      runtime: { kind: dataverse-api }
+`,
+  );
+  const byConfig = await run(fx.dir, 'analyze', config, '--site', 'selected', '--json');
+  assert.equal(byConfig.status, 0, byConfig.stdout + byConfig.stderr);
+  const expected = JSON.parse(byConfig.stdout).reports[0].analysis.coverage;
+  for (const [kind, link] of [
+    ['dataverse-api', 'extends'],
+    ['model-driven', 'catalogue'],
+  ]) {
+    fx.write(
+      'launch/project.yml',
+      `version: 2\n${link}: ../settings/catalogue.yml\nsite: selected\nruntime: { kind: ${kind} }\n`,
+    );
+    const before = fs.readdirSync(fx.dir, { recursive: true }).sort();
+    const result = await analyze();
+    const report = JSON.parse(result.stdout);
+    assert.equal(result.status, 0, JSON.stringify(report.reports?.[0]?.analysis?.coverage.skipped ?? report.error));
+    assert.deepEqual(report.writesFiles, []);
+    assert.deepEqual(fs.readdirSync(fx.dir, { recursive: true }).sort(), before);
+    const { analysis } = report.reports[0];
+    assert.equal(analysis.complete, true);
+    assert.equal(analysis.ready, true);
+    assert.deepEqual(
+      analysis.coverage.roots.map(({ kind }) => kind),
+      ['project', 'solution', 'solution'],
+    );
+    assert.equal(analysis.coverage.files, 3);
+    assert.equal(analysis.coverage.domains.find(({ domain }) => domain === 'alm').recognized, 2);
+    assert.deepEqual(analysis.coverage.limitOverrides, expected.limitOverrides);
+    assert.equal(analysis.coverage.limits.files, 50000);
+    assert.equal(analysis.coverage.limits.entries, 250000);
+  }
+  const capped = await analyze('--analysis-limit', 'files=2');
+  assert.equal(capped.status, 1);
+  const { coverage } = JSON.parse(capped.stdout).reports[0].analysis;
+  assert.equal(coverage.limits.files, 2);
+  assert.equal(coverage.limitOverrides.find(({ limit }) => limit === 'files').source, '--analysis-limit');
+  assert.equal(coverage.limits.entries, 250000);
+  assert.ok(coverage.exhaustedLimits.includes('files'));
+  // The selected catalogue can refer back to the same project. Its explicit checkout still wins over .env.
+  fx.write(
+    'settings/paqvilo.config.local.yml',
+    `sites:
+  selected:
+    mirage:
+      project: ../launch/project.yml
+      codeApps: [{ name: invented, dir: code }]
+      canvas: { sources: [canvas] }
+`,
+  );
+  fx.write('settings/code/power.config.json', '{"environmentId":"00000000-0000-0000-0000-000000000001"}');
+  fx.write('settings/canvas/Src/App.pa.yaml', 'App:\n  Properties:\n    StartScreen: =Sample\n');
+  fx.write('other/first/Other/Solution.xml', xml);
+  fx.write('other/second/Other/Solution.xml', xml);
+  fx.write('other/second/AppModules/other/AppModule.xml', '<AppModule><UniqueName>other</UniqueName></AppModule>');
+  const swapped = await run(fx.dir, 'analyze', config, '--site', 'selected', '--repo', 'other/portals', '--json');
+  for (const [result, files] of [
+    [swapped, 6],
+    [await analyze(), 5],
+  ]) {
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const coverage = JSON.parse(result.stdout).reports[0].analysis.coverage;
+    assert.equal(coverage.files, files);
+    for (const name of ['code-apps', 'canvas'])
+      assert.ok(coverage.domains.find(({ domain }) => domain === name).recognized > 0, name);
+  }
+});
+
 // @test-kind contract: implicit selection analyzes the first standalone site when no defaultSite is configured.
 test('analyze selects a standalone first site without a default site or portal', async (t) => {
   const fx = createFixture();
@@ -62,6 +168,44 @@ test('analyze selects a standalone first site without a default site or portal',
     assert.ok(reports[0].analysis.coverage.roots.some((root) => root.kind === 'solution'));
     assert.ok(reports[0].analysis.coverage.domains.some((domain) => domain.domain === 'alm' && domain.recognized > 0));
   }
+});
+
+test('analyze recognizes unpacked service endpoints across all three Dataverse domains', async (t) => {
+  const fx = createFixture();
+  t.after(fx.cleanup);
+  fx.write(
+    'paqvilo.config.yml',
+    'sites:\n  sample:\n    mirage:\n      runtime: { kind: dataverse-api }\n      solutionRoots: [schema]\n',
+  );
+  fx.write('schema/Other/Solution.xml', '<SolutionManifest><Version>1.0.0.0</Version></SolutionManifest>');
+  fx.write('schema/AppModules/sample/AppModule.xml', '<AppModule><UniqueName>sample</UniqueName></AppModule>');
+  fx.write(
+    'schema/PluginAssemblies/ServiceEndpoints.xml',
+    '<ServiceEndpoints>' +
+      '<ServiceEndpoint Name="Queue"><NamespaceAddress>sb://queue.invalid/</NamespaceAddress></ServiceEndpoint>' +
+      '<ServiceEndpoint Name="Hook"><Url>https://private-hook.invalid/</Url></ServiceEndpoint>' +
+      '</ServiceEndpoints>',
+  );
+  const answer = await new Promise((resolve) =>
+    execFile(
+      process.execPath,
+      [cli, 'analyze', '--config', './paqvilo.config.yml', '--site', 'sample', '--json'],
+      { cwd: fx.dir, env, encoding: 'utf8', windowsHide: true },
+      (error, stdout, stderr) => resolve({ status: error?.code ?? 0, stdout, stderr }),
+    ),
+  );
+  assert.doesNotMatch(answer.stdout + answer.stderr, /queue\.invalid|private-hook\.invalid/);
+  const { analysis } = JSON.parse(answer.stdout).reports[0];
+  assert.deepEqual(analysis.coverage.exhaustedLimits, []);
+  for (const name of ['dataverse', 'model-driven', 'alm']) {
+    const domain = analysis.coverage.domains.find((item) => item.domain === name);
+    assert.deepEqual(domain.skipped, [], name);
+    assert.equal(domain.complete, true, name);
+    assert.equal(domain.status, 'source-reviewed', name);
+  }
+  assert.deepEqual(analysis.coverage.skipped, []);
+  assert.equal(analysis.complete, true);
+  assert.equal(answer.status, 0, answer.stdout + answer.stderr);
 });
 
 // @test-kind contract: --source adds a standalone analysis root without dropping declared Solution or project roots.

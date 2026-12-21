@@ -172,6 +172,7 @@ export function analyzeProject(
   const domains = analysisDomains(input, adapters);
   const recognized =
     input.records.length +
+    (input.stats.emptyComponents ?? 0) +
     input.units.length +
     domains
       .filter((domain) => domain.domain !== 'power-pages' && domain.domain !== 'web-content')
@@ -224,7 +225,7 @@ export function analyzeProject(
           limit,
           value,
           default: ANALYSIS_LIMITS[limit],
-          source: limitSources[limit] ?? 'caller',
+          source: limitSources[limit] ?? (limit === 'archiveBytes' ? limitSources.fileBytes : undefined) ?? 'caller',
         })),
       // The ceilings a skip exhausted: raise them with --analysis-limit or sites.<id>.analysis.limits.
       exhaustedLimits: [...new Set(input.skipped.map((skip) => LIMIT_REASONS[skip.reason]).filter(Boolean))],
@@ -277,8 +278,8 @@ function analysisDomains(input, adapters) {
   const domains = [
     {
       domain: 'power-pages',
-      files: input.records.length,
-      recognized: input.records.length,
+      files: input.records.length + (input.stats.emptyComponents ?? 0),
+      recognized: input.records.length + (input.stats.emptyComponents ?? 0),
       complete: input.complete,
       limitations: ['Effective permissions and rendered behavior require separate native evidence.'],
     },

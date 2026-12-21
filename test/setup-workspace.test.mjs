@@ -211,6 +211,16 @@ test('personal settings and shell choices show provenance without exposing unrel
   assert.equal((await store.snapshot()).sites[0].source, '.');
 });
 
+test('Setup shows only the effective checkout override when a shell alias takes priority over .env', async (t) => {
+  const directory = await work(t);
+  await fs.writeFile(path.join(directory, 'paqvilo.config.yml'), YAML.stringify(minimal));
+  await fs.writeFile(path.join(directory, '.env'), 'PAQVILO_REPO=other\n');
+  const store = new SetupStore({ directory, processEnv: { PAQVILO_SOURCE_ROOT: directory } });
+  const { settings } = await store.snapshot();
+  assert.deepEqual(settings.effective, { PAQVILO_SOURCE_ROOT: { value: directory, origin: 'shell' } });
+  assert.equal(settings.resolvedSourceRoot, directory);
+});
+
 test('a personal save refuses when Git gives no answer on whether the file is tracked', async (t) => {
   const directory = await work(t);
   await fs.writeFile(path.join(directory, 'paqvilo.config.yml'), YAML.stringify(minimal));

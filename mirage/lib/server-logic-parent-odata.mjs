@@ -24,7 +24,7 @@ function affectedTable(store, identity, mapping, tables, expansions) {
     const { paths, globalGrant } = odataPermissionPathFeatures({
       table,
       identity,
-      permissions: store.state.permissions,
+      permissions: store.portalPermissions ?? store.state.permissions,
       rules: (entity) => (entity === table ? candidates : store.rules(entity, 'read', identity)),
     });
     if (!globalGrant && paths.some(directContactParent)) return true;

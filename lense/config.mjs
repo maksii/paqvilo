@@ -118,6 +118,7 @@ const ROOT_DEFAULTS = {
 /** Settings a developer can put in .env (or the shell). Shown by `paqvilo list --settings`. */
 export const ENV_SETTINGS = {
   PAQVILO_REPO: 'portal checkout/worktree root; shared relative site sources resolve below it (CLI: --repo)',
+  PAQVILO_SOURCE_ROOT: 'alias for PAQVILO_REPO, which wins if both are set in the same place',
   PAQVILO_AGENT: 'false = disable the authenticated local agent API for the dedicated dev browser',
   PAQVILO_PORTALS:
     "'all' = configured origins in one browser; 'selected' = one origin; default comes from the catalogue",
@@ -159,10 +160,12 @@ export function deepMerge(base, over) {
   return out;
 }
 
-function readYamlFile(file) {
+function readYamlFile(file, readText) {
   if (!fs.existsSync(file)) return null;
+  // A project may supply a bounded reader. Its size/identity refusals are not YAML syntax errors.
+  const text = readText?.(file);
   try {
-    return YAML.parse(fs.readFileSync(file, 'utf8')) ?? {};
+    return YAML.parse(text ?? fs.readFileSync(file, 'utf8')) ?? {};
   } catch (err) {
     // YAML errors quote file contents (a value may be a token), so only the reason code and position are exposed, as
     // for a Mirage project file (mirage/lib/project-config.mjs), and the cause is not chained.
@@ -201,9 +204,9 @@ const TOOL_VARIABLES = new Set([
 ]);
 
 /** The .env next to the config file, with the shell's PAQVILO_* variables laid over it. */
-export function readEnvSettings(configDir, processEnv = process.env) {
+export function readEnvSettings(configDir, processEnv = process.env, readText) {
   const file = path.join(configDir, '.env');
-  const fromFile = fs.existsSync(file) ? parseEnv(fs.readFileSync(file, 'utf8')) : {};
+  const fromFile = fs.existsSync(file) ? parseEnv(readText?.(file) ?? fs.readFileSync(file, 'utf8')) : {};
   const out = {};
   const origin = {};
   for (const [source, vars] of [
@@ -293,7 +296,14 @@ function sitesFromEnv(values, declared) {
 
 function resolvedCatalogueSite(name, raw, root, settings, sourceRoot, configDir) {
   if (!isPlainObject(raw)) return null;
-  const site = deepMerge(deepMerge(SITE_DEFAULTS, root.defaults ?? {}), raw);
+  const defaults = deepMerge(SITE_DEFAULTS, root.defaults ?? {});
+  for (const [id, definition] of Object.entries(root.organizations ?? {})) {
+    const { portals, stateFile, ...settings } = definition;
+    if (!portals.includes(name)) continue;
+    defaults.organization = { id, portals, ...(stateFile ? { stateFile: path.resolve(configDir, stateFile) } : {}) };
+    defaults.mirage = deepMerge(defaults.mirage ?? {}, settings);
+  }
+  const site = deepMerge(defaults, raw);
   site.environments = Object.fromEntries(
     Object.entries(site.environments ?? {})
       // "example-site: https://..." is short for "example-site: { url: https://... }"
@@ -322,10 +332,17 @@ function catalogueSiteSourceOrigin(name, settings, local) {
   return 'catalogue';
 }
 
-function catalogueProvenance(sites, opts, settings, local) {
+// Shell settings win across aliases. Keep the original variable when both are given at the same level.
+export function sourceRootVariable({ origin, values }) {
+  return origin.PAQVILO_REPO === 'shell' || (values.PAQVILO_REPO && origin.PAQVILO_SOURCE_ROOT !== 'shell')
+    ? 'PAQVILO_REPO'
+    : 'PAQVILO_SOURCE_ROOT';
+}
+
+function catalogueProvenance(sites, opts, settings, local, rootKey) {
   let sourceRootOrigin;
   if (opts.repo !== undefined) sourceRootOrigin = 'command line';
-  else if (settings.values.PAQVILO_REPO) sourceRootOrigin = settings.origin.PAQVILO_REPO;
+  else if (settings.values[rootKey]) sourceRootOrigin = settings.origin[rootKey];
   else if (local?.sourceRoot !== undefined) sourceRootOrigin = 'local config';
   else sourceRootOrigin = 'catalogue';
   return {
@@ -385,7 +402,7 @@ function storedCase(file) {
  * @param {{config?: string, cwd?: string, source?: string, project?: string, site?: string}} opts `cwd` is the working directory relative
  *   paths resolve against
  */
-export function loadCatalogue(opts = {}, processEnv = process.env) {
+export function loadCatalogue(opts = {}, processEnv = process.env, readText) {
   const cwd = path.resolve(opts.cwd ?? process.cwd());
   const localConfig = storedCase(path.join(cwd, 'paqvilo.config.yml'));
   // Without a catalogue only a --source or Mirage --project run (no --site) borrows the sample's site defaults; anything
@@ -395,15 +412,16 @@ export function loadCatalogue(opts = {}, processEnv = process.env) {
     if (!(opts.source || opts.project) || opts.site) throw catalogueNotFound(localConfig);
     configFile = SAMPLE_CATALOGUE;
   }
-  const base = readYamlFile(configFile);
+  const base = readYamlFile(configFile, readText);
   if (!base) throw catalogueNotFound(configFile, { explicit: true });
   // The sample is never a project folder: its .env, personal config and state belong to the working directory.
   const configDir = path.relative(configFile, SAMPLE_CATALOGUE) === '' ? cwd : path.dirname(configFile);
-  const local = readYamlFile(path.join(configDir, 'paqvilo.config.local.yml'));
-  const settings = readEnvSettings(configDir, processEnv);
+  const local = readYamlFile(path.join(configDir, 'paqvilo.config.local.yml'), readText);
+  const settings = readEnvSettings(configDir, processEnv, readText);
   const root = catalogueRoot(base, local ?? {}, settings.values);
 
-  const sourceRootSetting = opts.repo ?? settings.values.PAQVILO_REPO ?? root.sourceRoot ?? '.';
+  const rootKey = sourceRootVariable(settings);
+  const sourceRootSetting = opts.repo ?? settings.values[rootKey] ?? root.sourceRoot ?? '.';
   // eslint-disable-next-line no-control-regex -- Control-character matching is deliberate validation or redaction at this boundary.
   if (typeof sourceRootSetting !== 'string' || !sourceRootSetting.trim() || /[\x00-\x1f\x7f]/.test(sourceRootSetting))
     throw configurationError('Portal repository root must be a non-empty path without control characters');
@@ -414,7 +432,7 @@ export function loadCatalogue(opts = {}, processEnv = process.env) {
     const site = resolvedCatalogueSite(name, raw, root, settings, sourceRoot, configDir);
     if (site) sites[name] = site;
   }
-  const provenance = catalogueProvenance(sites, opts, settings, local);
+  const provenance = catalogueProvenance(sites, opts, settings, local, rootKey);
   return { configFile, configDir, sourceRoot, root, sites, settings, provenance };
 }
 
@@ -452,7 +470,7 @@ export function isExtract(dir) {
  */
 export function resolveMirageConfig(
   raw,
-  { configDir, sourceRoot, sourceDir = sourceRoot } = requiredArgument(
+  { configDir, sourceRoot, sourceDir = sourceRoot, analysis } = requiredArgument(
     'resolveMirageConfig(raw, where)',
     'where: an object with the catalogue folder (configDir) and the portal checkout root (sourceRoot)',
   ),
@@ -467,6 +485,7 @@ export function resolveMirageConfig(
   // Every key resolves through its row in mirage/lib/config-keys.mjs; compat and head become localOverrides.
   return {
     ...resolveCatalogueSettings(value, { configDir, sourceRoot, sourceDir }),
+    ...(analysis?.limits ? { analysisLimits: analysis.limits } : {}),
     ...(value.selectedPluginRoot ? { selectedPluginRoot: value.selectedPluginRoot } : {}),
     ...(value.compat !== undefined || value.head !== undefined
       ? { localOverrides: resolveLocalOverrides(value, configDir) }
@@ -679,7 +698,16 @@ export function resolveConfig(
   });
   const resolvedSite = resolvedConfigSite(site, opts, settings, env, initial);
 
-  const browser = browserSettings({ browser: root.browser, options: opts, settings: s, configDir });
+  // A declared Mirage startup profile is independent of the persistent browser profile.
+  const team = opts.mirageLaunch && opts.profile && Object.hasOwn(site.mirage?.profiles ?? {}, opts.profile);
+  const browser = browserSettings({
+    browser: root.browser,
+    options: team ? { ...opts, profile: undefined } : opts,
+    settings: s,
+    configDir,
+  });
+  if (team && !opts.path && site.mirage.profiles[opts.profile].startPath)
+    resolvedSite.startPath = site.mirage.profiles[opts.profile].startPath;
 
   return {
     configFile,
@@ -705,7 +733,12 @@ export function resolveConfig(
     sourceMaps: s.PAQVILO_SOURCE_MAPS ? bool(s.PAQVILO_SOURCE_MAPS, 'PAQVILO_SOURCE_MAPS') : root.sourceMaps,
     stateDir: path.join(configDir, '.paqvilo'),
     /** local Mirage runtime settings (`sites.<id>.mirage` over `defaults.mirage`), absolute */
-    mirageConfig: resolveMirageConfig(site.mirage, { configDir, sourceRoot: catalogue.sourceRoot, sourceDir }),
+    mirageConfig: resolveMirageConfig(site.mirage, {
+      configDir,
+      sourceRoot: catalogue.sourceRoot,
+      sourceDir,
+      analysis: site.analysis,
+    }),
     /** where the choice of site and environment came from, for the summary */
     chosen: { site: siteFrom, env: envFrom },
     notes,

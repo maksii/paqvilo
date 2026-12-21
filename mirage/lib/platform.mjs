@@ -575,12 +575,13 @@ export function injectRuntime(
   // element would shift every head child the platform renders (charset, viewport, links).
   // The $pages client API (lib/pages-client-api.js) runs right after the runtime, before authored scripts.
   // languages: the site's active website language codes (the client object's activeLanguages, $pages.languages.getAll).
-  const runtime = clientRuntime(token, revision, identity, traceId, {
+  let runtime = clientRuntime(token, revision, identity, traceId, {
     ...pageSite(html),
     ...(languages?.length ? { languages } : {}),
     ...site,
     rootTraceId,
   });
+  if (html.includes(LOCAL_POWERBI_ATTRIBUTES)) runtime += `\n;(${installLocalPowerBi})();`;
   const mark = scriptMarker(injectedScripts);
   const script = hasPlatformBundles(html)
     ? `<script${mark} data-paqvilo-mirage-runtime>${runtime}\n${PAGES_CLIENT_API_SOURCE}</script>`
@@ -2828,6 +2829,56 @@ async function renderEntityView(name, context, options) {
   };
 }
 
+// Only pages with the built-in container get this client, in the existing runtime script before
+// authored scripts. A pack that renders its own report owns both the markup and the client.
+const LOCAL_POWERBI_ATTRIBUTES =
+  'class="powerbi portal-pbi-embedded paqvilo-powerbi-placeholder" data-mirage-component="powerbi"';
+
+function installLocalPowerBi() {
+  if (globalThis.powerbi) return;
+  const reports = new WeakMap();
+  function initialize(element) {
+    const listeners = new Map();
+    let filters = [];
+    function emit(type) {
+      for (const listener of listeners.get(type) ?? []) listener({ type, target: element });
+    }
+    // Let callers subscribe synchronously after get(), as they can after embedding a report.
+    async function reload() {
+      filters = [];
+      await Promise.resolve();
+      emit('loaded');
+      emit('rendered');
+    }
+    void reload();
+    reports.set(element, {
+      on(type, handler) {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type).add(handler);
+      },
+      off(type, handler) {
+        if (handler) listeners.get(type)?.delete(handler);
+        else listeners.delete(type);
+      },
+      reload,
+      print: () => Promise.resolve(),
+      getFilters: () => Promise.resolve(structuredClone(filters)),
+      async setFilters(value) {
+        filters = structuredClone(value);
+        await Promise.resolve();
+        emit('rendered');
+      },
+    });
+  }
+  globalThis.powerbi = {
+    get(element) {
+      if (!element?.matches?.('.paqvilo-powerbi-placeholder[data-mirage-component="powerbi"]')) return undefined;
+      if (!reports.has(element)) initialize(element);
+      return reports.get(element);
+    },
+  };
+}
+
 // The host never requests a Power BI report. Trusted fixtures may supply local markup.
 const POWERBI_INPUTS = [
   ['path', 'data-powerbi-path'],
@@ -2857,7 +2908,7 @@ function powerBiPlaceholderMarkup(args, options) {
       ? 'The powerbi tag emits a placeholder: a secure (AAD or powerbiembedded) report needs the embed token that the platform service principal issues, which a local runtime cannot obtain; check it on the live site with Lense. No request is made.'
       : 'The powerbi tag emits a placeholder; the Power BI report is not rendered locally and no request is made.',
   });
-  return `<div class="paqvilo-powerbi-placeholder" data-mirage-component="powerbi"${attributes}>Power BI report is not rendered locally.</div>`;
+  return `<div ${LOCAL_POWERBI_ATTRIBUTES}${attributes}>Power BI report is not rendered locally.</div>`;
 }
 
 // Learn (Dataverse Liquid tags, powerbi): authentication_type is case-insensitive and Anonymous is the default.

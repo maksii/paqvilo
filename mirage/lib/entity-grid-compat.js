@@ -1126,6 +1126,7 @@
     renderColumnHeader(column, row, sortParts, layout) {
       const th = document.createElement('th');
       th.setAttribute('scope', 'col');
+      if (column.LogicalName?.includes('.')) th.dataset.logicalname = column.LogicalName;
       // The platform writes the unrounded width (style="width:15.686274509803921%;").
       th.setAttribute(
         'style',

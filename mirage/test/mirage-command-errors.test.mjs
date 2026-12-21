@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { inspect } from 'node:util';
 import { runMirageCommand } from '../cli-command.mjs';
+import { parseMirageOptions } from '../cli-options.mjs';
 import { parseToolArgs } from '../tool-options.mjs';
 import { assertOfflineState } from '../lib/offline-state.mjs';
 import { initialState } from '../lib/bootstrap.mjs';
@@ -248,7 +249,31 @@ test('a persona catalogue that is not an object is named without a stray dot', a
   assert.throws(() => validatePersonaCatalog(null), { message: 'State: personaCatalog must be an object' });
 });
 
-test('a repeated single-value option is refused in one line; repeatable options stay repeatable', async (t) => {
+test('serve accepts forwarded single values, keeps repeatable roots and protects the ownership argument', () => {
+  const { values } = parseMirageOptions([
+    'serve',
+    '--preset',
+    'a',
+    '--state',
+    'one.json',
+    '--solution-root',
+    'core',
+    '--preset',
+    'b',
+    '--state=two.json',
+    '--solution-root',
+    'extension',
+  ]);
+  assert.equal(values.preset, 'b');
+  assert.equal(values.state, 'two.json');
+  assert.deepEqual(values['solution-root'], ['core', 'extension']);
+  assert.throws(() => parseMirageOptions(['serve', '--start-token', 'one', '--start-token', 'two']), {
+    code: 'invalid_argument',
+    message: '--start-token may be given only once',
+  });
+});
+
+test('outside startup a repeated single-value option is refused in one line; repeatable options stay repeatable', async (t) => {
   const dir = await workspace(t);
   for (const [args, code] of [
     [['inspect', '--project', 'a.yml', '--project', 'b.yml'], 1],

@@ -117,7 +117,9 @@ jobs:
           mkdir -p "$NODE_V8_COVERAGE"
           npm run ci:verify -- --suite ${{ matrix.suite }} --${{ matrix.lane }} --prepared ${{ matrix.shard && format('--shard {0}', matrix.shard) || '' }}
       - name: Convert the collected process coverage to LCOV
-        run: node node_modules/c8/bin/c8.js report --temp-directory "$RUNNER_TEMP/paqvilo-v8-coverage" --report-dir coverage --reporter lcov
+        # The Lense unit reports exceed Node's default heap when parsed together. Keep c8's single
+        # merge for stable branch counts and give only the reporter extra headroom.
+        run: node --max-old-space-size=8192 node_modules/c8/bin/c8.js report --temp-directory "$RUNNER_TEMP/paqvilo-v8-coverage" --report-dir coverage --reporter lcov
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: sonar-coverage-${{ matrix.artifact }}

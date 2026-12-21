@@ -1364,10 +1364,11 @@ const privilegeFor = (method, segment) => {
  * duplicate values never become Active: the key is Failed, as its index job would end, and ALTERNATE_KEY_DUPLICATES names the
  * duplicate values. Unique seeded keys stay as they are (Active). Runs inside a store transaction at install and reseed.
  */
-export function failDuplicateSeededKeys(api, diagnostic = () => {}) {
+export function failDuplicateSeededKeys(api, diagnostic = () => {}, include = () => true) {
   for (const [logical, mapping] of Object.entries(api.store.state.mappings ?? {})) {
     for (const key of mapping.alternateKeys ?? []) {
-      if (key.indexStatus !== undefined || key.builtIn || !(key.attributes ?? []).length) continue;
+      if (key.indexStatus !== undefined || key.builtIn || !(key.attributes ?? []).length || !include(logical, key))
+        continue;
       const duplicates = keyDuplicates(api, logical, key);
       if (!duplicates.length) continue;
       key.indexStatus = 'Failed';
@@ -1382,6 +1383,23 @@ export function failDuplicateSeededKeys(api, diagnostic = () => {}) {
       });
     }
   }
+}
+
+// Reapplying a Solution replaces imported key declarations, including their activation status. The
+// organization is already installed on sibling startup and source reload. Check any newly seeded rows
+// as at install. Otherwise revisit only failed keys whose status was lost during composition.
+export function recheckSeededKeys(state, previous) {
+  const prior = new Set(previous.provenance?.datasetSlices);
+  const added = state.provenance?.datasetSlices?.some((id) => !prior.has(id));
+  const diagnostics = [];
+  failDuplicateSeededKeys(
+    { store: { state } },
+    (entry) => diagnostics.push(entry),
+    (logical, key) =>
+      added ||
+      previous.mappings[logical]?.alternateKeys?.some((old) => old.name === key.name && old.indexStatus === 'Failed'),
+  );
+  return diagnostics;
 }
 
 // A table stored before its status columns were kept with it gets them when the organization starts.

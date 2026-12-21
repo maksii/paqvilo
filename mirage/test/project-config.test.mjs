@@ -724,3 +724,139 @@ test('a wildcard exemption expiry is an exact UTC instant and needs an exempt ob
       /webApiWildcardExpiresAt/,
     );
 });
+
+test('standalone projects inherit a catalogue site with its personal checkout and file bases', async (t) => {
+  const root = await workspace(t);
+  const projectFile = path.join(root, 'portals', 'mirage.dataverse.project.yml');
+  const catalogue = path.join(root, 'paqvilo.config.yml');
+  await fs.writeFile(
+    catalogue,
+    `
+defaultSite: sample
+defaults:
+  mirage:
+    solutionRoots: [base]
+    platform: { QueryLinkEntityLimit: 1, evidence: Invented organization limit }
+    pluginAssemblyBuilds: builds
+    pluginSandboxAssemblies: sandbox
+    uploadedAssemblies: placeholder
+    deploymentProfiles:
+      default: sample
+      profiles:
+        sample:
+          environmentVariables: { sourceRoot: settings.json }
+    dataPacks: [{ id: suite, module: pack.mjs }]
+sites:
+  sample:
+    source: portal
+    environments: { dev: https://sample.example.test }
+  other:
+    mirage: {runtime: {kind: model-driven}, pluginAssemblyBuilds: other}
+`,
+  );
+  await fs.writeFile(path.join(root, 'paqvilo.config.local.yml'), 'sourceRoot: solutions\n');
+  await fs.writeFile(path.join(root, 'pack.mjs'), 'throw new Error("never import during config loading");');
+  await fs.writeFile(projectFile, 'version: 2\nextends: ../paqvilo.config.yml\nruntime: {kind: dataverse-api}');
+  const project = await loadProjectConfig(projectFile);
+  assert.deepEqual(project.solutionRoots, [path.join(root, 'solutions/base')]);
+  assert.equal(project.platform.QueryLinkEntityLimit, 1);
+  assert.equal(project.pluginAssemblyBuilds, path.join(root, 'builds'));
+  assert.equal(project.pluginSandboxAssemblies, path.join(root, 'sandbox'));
+  assert.equal(project.uploadedAssemblies, 'placeholder');
+  assert.equal(project.dataverse.enabled, true);
+  assert.equal(
+    project.deploymentProfiles.profiles.sample.environmentVariables,
+    path.join(root, 'solutions/settings.json'),
+  );
+  assert.deepEqual(project.dataPacks, [{ id: 'suite', module: path.join(root, 'pack.mjs') }]);
+  await fs.writeFile(
+    projectFile,
+    'version: 2\ncatalogue: ../paqvilo.config.yml\nsite: other\npluginSandboxAssemblies: local\ndataPacks: []',
+  );
+  const other = await loadProjectConfig(projectFile);
+  assert.equal(other.runtime.kind, 'model-driven');
+  assert.equal(other.pluginAssemblyBuilds, path.join(root, 'other'));
+  assert.equal(other.pluginSandboxAssemblies, path.join(root, 'portals/local'));
+  assert.deepEqual(other.dataPacks, []);
+  const alternate = path.join(root, 'other');
+  await fs.mkdir(path.join(alternate, 'base'), { recursive: true });
+  const result = await execFileAsync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `
+    import {loadProjectConfig} from '${new URL('../lib/project-config.mjs', import.meta.url)}';
+    const project = await loadProjectConfig(process.argv[1]);
+    console.log(JSON.stringify(project.solutionRoots));
+  `,
+      projectFile,
+    ],
+    { env: { ...process.env, PAQVILO_REPO: alternate } },
+  );
+  assert.deepEqual(JSON.parse(result.stdout), [path.join(alternate, 'base')]);
+  await fs.writeFile(projectFile, 'version: 2\nextends: ../paqvilo.config.yml\nsite: unknown');
+  await assert.rejects(loadProjectConfig(projectFile), /unknown site/i);
+});
+
+test('mirage start applies the inherited deployment profile and the final forwarded preset and state', async (t) => {
+  const root = await workspace(t);
+  const bin = fileURLToPath(new URL('../../bin/paqvilo.mjs', import.meta.url));
+  await fs.writeFile(
+    path.join(root, 'paqvilo.config.yml'),
+    `
+sites:
+  sample:
+    mirage:
+      runtime: {kind: dataverse-api}
+      dataverse: {enabled: true, tls: false, tds: {enabled: false}}
+      dataPacks: [./pack.mjs]
+      deploymentProfiles:
+        default: test
+        profiles:
+          test:
+            environmentVariables: profile.json
+`,
+  );
+  await fs.writeFile(path.join(root, 'profile.json'), '{"EnvironmentVariables":[]}');
+  await fs.writeFile(
+    path.join(root, 'pack.mjs'),
+    `
+    export default {
+      id: 'shared-fixtures', name: 'Shared', description: 'Inherited pack', matches: () => true,
+      presets: () => ({ b: { name: 'Forwarded', load: () => ({ tables: {} }) } }),
+    };
+  `,
+  );
+  await fs.writeFile(path.join(root, 'standalone.yml'), 'version: 2\nextends: ./paqvilo.config.yml');
+  const run = async (action, ...flags) => {
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [bin, 'mirage', action, '--project', 'standalone.yml', ...flags, '--json'],
+      { cwd: root },
+    );
+    return JSON.parse(stdout);
+  };
+  try {
+    const started = await run(
+      'start',
+      '--preset',
+      'a',
+      '--preset=b',
+      '--state',
+      'first.json',
+      '--state',
+      'second.json',
+      '--port',
+      '0',
+    );
+    assert.equal(started.ok, true);
+    assert.equal(started.stateFile, path.join(root, 'second.json'));
+    await assert.rejects(fs.stat(path.join(root, 'first.json')), { code: 'ENOENT' });
+    const api = async (name) => (await fetch(new URL('/_sim/api/' + name, started.adminUrl))).json();
+    assert.equal((await api('status')).lastAppliedPreset.id, 'b');
+    assert.equal((await api('environment')).profileSelection.profile, 'test');
+  } finally {
+    assert.equal((await run('stop')).ok, true);
+  }
+});

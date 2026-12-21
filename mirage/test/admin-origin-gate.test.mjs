@@ -74,6 +74,7 @@ const REFUSED = [
   ['POST', '/__sim/api/session/portal-ticket', { action: 'sign-in', contactId: 'alex' }],
   ['POST', '/__sim/api/personas/select', { contactId: 'alex' }],
   ['PUT', '/__sim/api/environment/variables/variable-1', { value: 'value-1' }],
+  ['PATCH', '/__sim/api/environment/variables', { values: { sample_Url: 'new' } }],
   ['DELETE', '/__sim/api/messages/message-1'],
   ['POST', '/__sim/api/flow-runs', {}],
   ['GET', '/__sim/api/records/contact'],

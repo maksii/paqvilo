@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { launchRuntimeCompanions } from './runtime-companions.mjs';
 import { liveDataverseSettings } from './live-dataverse-settings.mjs';
 import { STATE_CLAIM } from './state-file-claim.mjs';
 import { onProjectCodeFault } from './project-code-watch.mjs';
@@ -33,7 +35,7 @@ import { offlineSessionState } from './model-driven/offline.mjs';
 import { canvasAppNames, solutionApps } from './model-driven/catalogue.mjs';
 import { createSolutionMetadataOverlay } from './dataverse-solution-metadata.mjs';
 import { createSourceSolutionComponentStorage } from './dataverse-source-components.mjs';
-import { applySolutionData } from './solution-data.mjs';
+import { applySolutionData, solutionSeedRows } from './solution-data.mjs';
 import {
   ADMIN_CSP,
   adminAssetFile,
@@ -70,6 +72,7 @@ import {
   appTraceSurface,
   staffActor,
 } from './organization-host.mjs';
+import { observedConfig } from './project-config.mjs';
 import { deploymentProfilesSummary, withDefinedVariables } from './deployment-profiles.mjs';
 import { createCanvasHandler } from './canvas-http.mjs';
 import { createCanvasRuntime } from './canvas-runtime.mjs';
@@ -91,7 +94,7 @@ import { createPackRoutes, routes as PACK_ROUTES } from './sim-pack-routes.mjs';
 import {
   createEnvironmentRoutes,
   environmentVariableTable,
-  applyEnvironmentOverride,
+  applyEnvironmentOverrides,
   routes as ENVIRONMENT_ROUTES,
 } from './sim-environment-routes.mjs';
 import { docsLinks } from './docs-links.mjs';
@@ -294,6 +297,7 @@ function profileDefaultLocation({ setup, project }) {
     loadOrganizationSources({
       solutionRoots,
       solutionOrder: options.solutionOrder,
+      analysisLimits: options.analysisLimits,
       modelDriven,
       lcid,
       cacheFile: sourceCacheFile,
@@ -301,6 +305,7 @@ function profileDefaultLocation({ setup, project }) {
       diagnostic: (entry) => sourceDiagnostic(entry),
       uninstalled,
       pluginAssemblyBuilds: options.pluginAssemblyBuilds,
+      pluginAssemblySources: options.pluginAssemblySources,
       selectedPluginRoot: options.selectedPluginRoot,
     });
   let sources = await readSources();
@@ -348,6 +353,7 @@ function profileDefaultLocation({ setup, project }) {
   });
   bootstrapTimings.stateSeedMs = Math.round(performance.now() - seedStarted);
   let organization,
+    companions,
     dataverse,
     managedIdentity,
     watcher,
@@ -481,6 +487,7 @@ function profileDefaultLocation({ setup, project }) {
     });
   const config = () => ({
     ...store.state.simulator,
+    pluginOutbound: organizationHost.pluginOutbound(),
     runtime,
     simulation,
     dataverse: dvSummary(),
@@ -499,9 +506,12 @@ function profileDefaultLocation({ setup, project }) {
     });
     return loaded && withDefinedVariables(loaded, solutionData.environmentVariables);
   };
-  const environmentOverrides = () => ({
+  const configuredVariables = () => ({
     ...profile?.environmentVariables,
     ...options.environmentVariables,
+  });
+  const environmentOverrides = () => ({
+    ...configuredVariables(),
     ...store.state.simulator?.environmentVariables,
   });
   const solutionDataOptions = (next) => ({
@@ -603,7 +613,12 @@ function profileDefaultLocation({ setup, project }) {
         workflows: sources.workflows,
         clientResources: sources.clientResources,
         mappings: store.snapshot({ sections: ['mappings'] }).mappings,
-        bindings: graphBindings({ environmentVariables: options.environmentVariables, profile }),
+        bindings: graphBindings({
+          environmentVariables: options.environmentVariables,
+          profile,
+          connectors: organizationHost.connectors,
+          references: sources.solutionData?.connectionReferences,
+        }),
       }),
     });
   /** @type {Array<[string, (url: URL) => any]>} */
@@ -648,6 +663,10 @@ function profileDefaultLocation({ setup, project }) {
       await cleanup(() => sourceComponents?.close());
       await cleanup(() => model?.close());
       // One close order (organization-host.mjs): backend, organization, API, managed identity.
+      if (companions) {
+        await cleanup(() => organizationHost.settle());
+        await cleanup(() => companions.close());
+      }
       await cleanup(() => organizationHost.close());
       await cleanup(() => store.closeRecordStorage());
       adminServer?.closeAllConnections();
@@ -871,8 +890,9 @@ function profileDefaultLocation({ setup, project }) {
       } catch {
         throw fail('Administration identifier has invalid URL encoding.');
       }
-      const items = await change(() =>
-        changeOperationOverride({
+      const items = await change(() => {
+        store.companionScope?.assertWritable('operations', [decoded]);
+        return changeOperationOverride({
           key: decoded,
           method: req.method,
           readBody: () => readBody(req),
@@ -881,8 +901,8 @@ function profileDefaultLocation({ setup, project }) {
           initial: config,
           fail,
           apply: (next, commit) => organizationHost.applyOperationOverrides(next, commit),
-        }),
-      );
+        });
+      });
       void json(res, 200, items);
       return true;
     };
@@ -916,8 +936,14 @@ function profileDefaultLocation({ setup, project }) {
       staffSession: sessionHandler,
       dataverseAdmin,
       configure: async (patch) => {
-        if (Object.keys(patch).some((key) => key !== 'operations'))
+        if (Object.keys(patch).some((key) => key !== 'operations' && key !== 'pluginOutbound'))
           throw fail('Change runtime configuration in Setup and restart this instance.', 409, 'RuntimeRestartRequired');
+        store.companionScope?.assertWritable('config', Object.keys(patch));
+        const applyOutbound = organizationHost.stagePluginOutbound(patch, fail);
+        if (applyOutbound && !Object.hasOwn(patch, 'operations')) {
+          applyOutbound();
+          return exposed();
+        }
         // Each entry is refused as PATCH /_sim/api/operations/<key> refuses it; the checked map is the patch itself.
         checkOperationOverrides(patch.operations, operations, fail);
         const overrides = patch.operations ?? {};
@@ -927,6 +953,7 @@ function profileDefaultLocation({ setup, project }) {
             store.state.simulator.operations = overrides;
           }),
         );
+        applyOutbound?.();
         return exposed();
       },
       shutdown: () => {
@@ -1025,8 +1052,16 @@ function profileDefaultLocation({ setup, project }) {
       library: () => boot.presetLibrary,
       simulation: policy,
     });
-    // /_sim/api/environment (sim-environment-routes.mjs): Solution environment variables and local overrides; deployment
-    // profile files are read by the Power Pages host only.
+    // Standalone publishes directly from the store without recompiling the portal. Restore the original Solution,
+    // deployment profile or launch value on clear inside that same transaction.
+    const setOverrides = (values) =>
+      store.transact(() => {
+        store.companionScope?.assertWritable('variables', Object.keys(values));
+        const seeds = Object.values(values).includes(null)
+          ? solutionSeedRows(sources.solutionData, { environmentVariables: configuredVariables() })
+          : {};
+        applyEnvironmentOverrides(store, store.state, values, seeds.environmentvariablevalue);
+      });
     const environmentRoutes = createEnvironmentRoutes({
       csrf: () => adminToken,
       change,
@@ -1042,16 +1077,7 @@ function profileDefaultLocation({ setup, project }) {
           profile
             ? `The standalone host does not switch deployment profiles while it runs: ${profileDefaultLocation(options)} and restart.`
             : 'No deploymentProfiles are configured for this runtime.',
-        setOverride: async (schemaName, value) => {
-          await store.transact(() =>
-            applyEnvironmentOverride(store, store.state, schemaName, value, {
-              secrets: organization.api?.secrets ?? null,
-            }),
-          );
-          return environmentVariableTable(store, { secrets: organization.api?.secrets ?? null }).definitions.find(
-            (item) => item.schemaName === schemaName,
-          );
-        },
+        setOverrides,
         extra: () => ({
           solutionRoots,
           live: { supported: false, reason: 'The live bridge belongs to the Power Pages host.' },
@@ -1266,6 +1292,7 @@ function profileDefaultLocation({ setup, project }) {
       }
       dataverse = await organizationHost.startApi({
         host,
+        observed: observedConfig(options.observed),
         tls: dataverseCertificate && { key: dataverseCertificate.key, cert: dataverseCertificate.cert },
         managedIdentities: managedIdentityList,
         managedIdentityMode: settings.managedIdentity?.mode ?? 'appservice',
@@ -1402,6 +1429,46 @@ function profileDefaultLocation({ setup, project }) {
       await previous?.close();
     }
     if (options.watch !== false && [...watchedRoots, ...canvasWatch.roots].length) await restartWatcher();
+    if (options.companionServices?.length) {
+      // Rebase just the temporary settings inside the store transaction. Committed SDK writes between
+      // the initial snapshot and attachment or teardown must survive both transitions.
+      const saveState = (state, { rebase }) => {
+        const commit = () =>
+          store.transact(
+            () => {
+              rebase(store.state);
+            },
+            { isolated: true },
+          );
+        const next = state.simulator?.operations ?? {};
+        return isDeepStrictEqual(next, store.state.simulator?.operations ?? {})
+          ? commit()
+          : organizationHost.applyOperationOverrides(next, commit);
+      };
+      companions = await launchRuntimeCompanions(
+        [
+          {
+            services: options.companionServices,
+            portal: localOrigin,
+            admin: adminOrigin,
+            csrf: adminToken,
+            startupPreset,
+          },
+        ],
+        {
+          dataverse,
+          applications: settings.applications,
+          store,
+          host: organizationHost,
+          saveState,
+          error: fail,
+          change,
+          diagnostic,
+          onShutdown: options.onShutdown,
+          startupPhase,
+        },
+      );
+    }
     bootstrapTimings.listenerMs = Math.round(performance.now() - startedAt);
     bootstrapTimings.startupMs = bootstrapTimings.listenerMs;
     bootstrapTimings.memory = { rss: process.memoryUsage().rss, heapUsed: process.memoryUsage().heapUsed };

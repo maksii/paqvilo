@@ -17,6 +17,9 @@ using System.Web.Script.Serialization;
 #endif
 using Microsoft.Xrm.Sdk;
 using Microsoft.Xrm.Sdk.Query;
+#if PAQVILO_WORKFLOW
+using Microsoft.Xrm.Sdk.Workflow;
+#endif
 
 #if !PAQVILO_CORECLR
 // The sandbox worker targets .NET Framework 4.7 or later: ServicePointManager.SecurityProtocol is SystemDefault there
@@ -200,7 +203,7 @@ public static class PaqviloPluginHost {
  // installed SDK, so interface checks behave as they do online; the concrete type is local (native
  // CDSRunTime.Sandbox.Contract.GrpcSandboxPluginExecutionContext), so GetType names differ.
  static object ContextProxy(Dictionary<string,object> context,InvocationLease lease=null){return new LocalContext(context,lease);}
- sealed class LocalContext:
+ class LocalContext:
 #if PAQVILO_CONTEXT7
   IPluginExecutionContext7
 #else
@@ -252,6 +255,43 @@ public static class PaqviloPluginHost {
   public bool IsApplicationUser{get{return V<bool>("IsApplicationUser");}}
 #endif
  }
+#if PAQVILO_WORKFLOW
+ sealed class WorkflowContext:LocalContext,IWorkflowContext {
+  internal WorkflowContext(Dictionary<string,object> data,InvocationLease lease):base(data,lease){}
+  public string StageName {get{return Stage==20?"PreOperation":"PostOperation";}}
+  public int WorkflowCategory {get{Lease.Check();return 0;}}
+  public int WorkflowMode {get{Lease.Check();return 1-Mode;}}
+  IWorkflowContext IWorkflowContext.ParentContext {get{Lease.Check();return null;}}
+ }
+
+ // The trigger supplies a registered type and bound values only. Neither XAML nor VB is loaded by the worker.
+ static void RunActivity(Type type,Dictionary<string,object> context,InvocationLease lease) {
+  if(!typeof(System.Activities.CodeActivity).IsAssignableFrom(type))throw Unsupported("The registered type is not a CodeActivity.");
+  var activity=(System.Activities.CodeActivity)Activator.CreateInstance(type);
+  var invoker=new System.Activities.WorkflowInvoker(activity);
+  invoker.Extensions.Add(new WorkflowContext(context,lease));
+  invoker.Extensions.Add(new LocalServiceFactory(lease));
+  invoker.Extensions.Add(new LocalTracing(lease));
+  var inputs=new Dictionary<string,object>();
+  foreach(var pair in (ParameterCollection)context["InputParameters"]) {
+   var property=type.GetProperty(pair.Key);
+   if(property==null || !typeof(System.Activities.InArgument).IsAssignableFrom(property.PropertyType))
+    throw Unsupported("Unknown CodeActivity input "+pair.Key);
+   var argumentType=property.PropertyType.GetGenericArguments()[0];
+   var value=pair.Value;
+   if(value!=null && !argumentType.IsInstanceOfType(value)){
+    if(argumentType==typeof(Guid))value=Guid.Parse((string)value);
+    else if(argumentType==typeof(Money))value=new Money(Convert.ToDecimal(value,CultureInfo.InvariantCulture));
+    else if(argumentType==typeof(OptionSetValue))value=new OptionSetValue(Convert.ToInt32(value,CultureInfo.InvariantCulture));
+    else if(argumentType==typeof(DateTime))value=DateTime.Parse((string)value,CultureInfo.InvariantCulture,DateTimeStyles.RoundtripKind);
+    else value=Convert.ChangeType(value,argumentType,CultureInfo.InvariantCulture);
+   }
+   inputs.Add(pair.Key,value);
+  }
+  var outputs=(ParameterCollection)context["OutputParameters"];
+  foreach(var pair in invoker.Invoke(inputs))outputs[pair.Key]=pair.Value;
+ }
+#endif
  sealed class Services:IServiceProvider {
   readonly Dictionary<string,object> Context;readonly InvocationLease Lease;
   public Services(Dictionary<string,object> context,InvocationLease lease){Context=context;Lease=lease;}
@@ -662,11 +702,18 @@ public static class PaqviloPluginHost {
   InvocationLease lease=null;bool pluginExecuting=false;var invocationId=Get(input,"invocationId") as string;try{
    PinUtc();InstallSandboxCultures();var context=Map(Get(input,"context")).ToDictionary(p=>p.Key,p=>Decode(p.Value));context["InputParameters"]=Decode(Get(input,"inputParameters"));context["OutputParameters"]=Decode(Get(input,"outputParameters"));context["SharedVariables"]=Decode(Get(input,"sharedVariables"));context["PreEntityImages"]=Images(Get(input,"preImages"));context["PostEntityImages"]=Images(Get(input,"postImages"));
    Outbound.Value=new OutboundPolicy(invocationId,Get(input,"outboundRewrites"));
-   lease=new InvocationLease(context,invocationId);var assembly=LoadPlugin(Str(input,"assembly"));var expected=Str(input,"expectedAssemblyName");if(expected.Length>0&&assembly.GetName().Name!=expected)throw Unsupported("CLR assembly identity differs from the exported registration.");var type=assembly.GetType(Str(input,"typeName"),true);if(!typeof(IPlugin).IsAssignableFrom(type))throw Unsupported("The configured original type does not implement IPlugin.");
+   lease=new InvocationLease(context,invocationId);var assembly=LoadPlugin(Str(input,"assembly"));var expected=Str(input,"expectedAssemblyName");if(expected.Length>0&&assembly.GetName().Name!=expected)throw Unsupported("CLR assembly identity differs from the exported registration.");var type=assembly.GetType(Str(input,"typeName"),true);
    // Debug is a trusted local descriptor opt-in. Gate before construction so constructor and Execute breakpoints bind.
    if(Object.Equals(Get(input,"debug"),true)&&!Debugger.IsAttached){Send(new {kind="debug-wait",invocationId=invocationId,pid=Process.GetCurrentProcess().Id});while(!Debugger.IsAttached)Thread.Sleep(50);}
+#if PAQVILO_WORKFLOW
+   pluginExecuting=true;
+   RunActivity(type,context,lease);
+#else
+   if(!typeof(IPlugin).IsAssignableFrom(type))throw Unsupported("The configured original type does not implement IPlugin.");
    object plugin;var ctor=type.GetConstructor(new[]{typeof(string),typeof(string)});if(ctor!=null)plugin=ctor.Invoke(new object[]{Get(input,"unsecureConfiguration"),Get(input,"secureConfiguration")});else{ctor=type.GetConstructor(new[]{typeof(string)});plugin=ctor!=null?ctor.Invoke(new object[]{Get(input,"unsecureConfiguration")}):Activator.CreateInstance(type);}
-   pluginExecuting=true;((IPlugin)plugin).Execute(new Services(context,lease));pluginExecuting=false;var parameters=(ParameterCollection)context["InputParameters"];Send(new {kind="result",invocationId=invocationId,target=parameters.Contains("Target")?Wire(parameters["Target"]):null,inputParameters=Wire(parameters),outputParameters=Wire(context["OutputParameters"]),sharedVariables=Wire(context["SharedVariables"]),assemblyFullName=type.Assembly.FullName,sdkFullName=typeof(IPlugin).Assembly.FullName});return 0;
+   pluginExecuting=true;((IPlugin)plugin).Execute(new Services(context,lease));
+#endif
+   pluginExecuting=false;var parameters=(ParameterCollection)context["InputParameters"];Send(new {kind="result",invocationId=invocationId,target=parameters.Contains("Target")?Wire(parameters["Target"]):null,inputParameters=Wire(parameters),outputParameters=Wire(context["OutputParameters"]),sharedVariables=Wire(context["SharedVariables"]),assemblyFullName=type.Assembly.FullName,sdkFullName=typeof(IPlugin).Assembly.FullName});return 0;
   }catch(Exception cause){while(cause is TargetInvocationException&&cause.InnerException!=null)cause=cause.InnerException;var plugin=cause as InvalidPluginExecutionException;var fault=cause as FaultException<OrganizationServiceFault>;var detail=fault==null?null:fault.Detail;int callbackCode=0;bool callback=lease!=null&&lease.TryError(cause,out callbackCode);Send(new {kind="failure",invocationId=invocationId,duringPluginExecute=pluginExecuting,pluginException=plugin!=null,code=cause is NotSupportedException&&(!pluginExecuting||IsAdapterUnsupported(cause))?"LocalPluginSdkUnsupported":"PluginValidation",message=cause.Message,exceptionType=cause.GetType().FullName,errorCode=plugin!=null?(object)plugin.ErrorCode:detail!=null?(object)detail.ErrorCode:callback?(object)callbackCode:null,operationStatus=plugin==null?null:plugin.Status.ToString(),exceptionDetails=plugin!=null?(object)plugin.ExceptionDetails:detail!=null?(object)detail.ErrorDetails:null});return 1;}finally{if(lease!=null)lease.Close();}
  }
 }

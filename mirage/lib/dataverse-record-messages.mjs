@@ -250,7 +250,7 @@ async function mergeRows(api, ctx, body, target, subordinate, transact = (fn) =>
   await transact(() =>
     writeMerge(
       api.store,
-      { mapping, changes, identity: ctx.identity },
+      { mapping, changes, identity: ctx.identity, awaitIo: true },
       {
         update: (id, data) => updated(mapping.logicalName, id, data),
         moveChild: ({ childMapping, row, rel }) =>

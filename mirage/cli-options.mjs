@@ -28,6 +28,9 @@ export const MIRAGE_COMMAND_OPTIONS = Object.freeze({
   ],
   preflight: [...sourceOptions, ...runtimeOptionNames, 'preset', 'pack-module', 'scenario', 'strict', 'json'],
   serve: [
+    'profile',
+    'dataverse-enabled',
+    'dataverse-port',
     ...sourceOptions,
     ...runtimeOptionNames,
     'port',
@@ -116,6 +119,8 @@ export function parseMirageOptions(argv) {
     'state-dir': { type: 'string' },
     origin: { type: 'string' },
     cdp: { type: 'string' },
+    'dataverse-enabled': { type: 'boolean' },
+    'dataverse-port': { type: 'string' },
     preset: { type: 'string' },
     'preset-mode': { type: 'string' },
     'apply-configuration': { type: 'boolean' },
@@ -152,7 +157,10 @@ export function parseMirageOptions(argv) {
     // Given by the toolkit command that starts and records this runtime (lense/process-identity.mjs).
     'start-token': { type: 'string' },
   };
-  return parseRaw({ args: joinNegativeValues(argv, options), allowPositionals: true, tokens: true, options });
+  return parseRaw(
+    { args: joinNegativeValues(argv, options), allowPositionals: true, tokens: true, options },
+    ([command = 'serve']) => command === 'serve',
+  );
 }
 
 export function checkMirageSyntax({ positionals, tokens, values }) {

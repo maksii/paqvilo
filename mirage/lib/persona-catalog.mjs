@@ -1,5 +1,7 @@
 import { validatePortalOverrides } from './portal-overrides.mjs';
 import { requiredArgument } from './required-argument.mjs';
+import { personaCatalogError, personaStartPath } from './persona-path.mjs';
+export { personaStartPath };
 
 const object = (value) =>
   value !== null &&
@@ -16,32 +18,6 @@ const ordered = (a, b) =>
   (a.order ?? 1000) - (b.order ?? 1000) ||
   String(a.label ?? a.key ?? a.id).localeCompare(String(b.label ?? b.key ?? b.id), 'en', { sensitivity: 'base' }) ||
   String(a.key ?? a.id).localeCompare(String(b.key ?? b.id));
-const personaCatalogError = (message) =>
-  Object.assign(new Error(message), { code: 'InvalidPersonaCatalog', status: 400 });
-
-export function personaStartPath(value, source = 'Persona startPath') {
-  const fail = (message) => {
-    throw Object.assign(personaCatalogError(message), source === 'returnUrl' ? { invalidParameter: 'returnUrl' } : {});
-  };
-  if (
-    typeof value !== 'string' ||
-    !value.startsWith('/') ||
-    value.startsWith('//') ||
-    // eslint-disable-next-line no-control-regex -- This parser intentionally recognizes control bytes in untrusted text.
-    /[\\\u0000-\u001f\u007f]/.test(value)
-  )
-    fail(`${source} must be a relative path starting with "/"`);
-  let decoded;
-  try {
-    decoded = decodeURIComponent(value.split(/[?#]/, 1)[0]);
-  } catch {
-    fail(`${source} has invalid path encoding`);
-  }
-  // eslint-disable-next-line no-control-regex -- This parser intentionally recognizes control bytes in untrusted text.
-  if (decoded.startsWith('//') || /[\\\u0000-\u001f\u007f]/.test(decoded))
-    fail(`${source} must be a relative path starting with "/"`);
-  return value;
-}
 
 /** Versioned, declarative metadata. Identity/role/account grants are never
  * authored here. Contexts reference configured profiles rather than file paths. */
@@ -123,9 +99,10 @@ function validatePersonaGroups(groups, helpers) {
 
 function validatePersonaGroup(group, index, { keys, id, text, order, list, unique }) {
   const at = `groups[${index}]`;
-  keys(group, ['id', 'label', 'order', 'subgroups'], at);
+  keys(group, ['id', 'label', 'hint', 'order', 'subgroups'], at);
   id(group, 'id', at);
   text(group, 'label', at, 60, true);
+  text(group, 'hint', at, 160);
   order(group, at);
   const subgroups = group.subgroups === undefined ? [] : list(group.subgroups, `${at}.subgroups`);
   subgroups.forEach((subgroup, sub) =>
@@ -135,9 +112,10 @@ function validatePersonaGroup(group, index, { keys, id, text, order, list, uniqu
 }
 
 function validatePersonaSubgroup(subgroup, path, { keys, id, text, order }) {
-  keys(subgroup, ['id', 'label', 'order'], path);
+  keys(subgroup, ['id', 'label', 'hint', 'order'], path);
   id(subgroup, 'id', path);
   text(subgroup, 'label', path, 60, true);
+  text(subgroup, 'hint', path, 160);
   order(subgroup, path);
 }
 
@@ -364,9 +342,18 @@ function extensions(value, at, fail) {
   }
 }
 
-/** Primary entries win as a whole; groups additionally merge their subgroups.
- * Used by additive datasets and by effective pack/state catalogue resolution. */
-export function mergePersonaCatalogs(primary, fallback) {
+function mergeGroupText(target, slice) {
+  target.label = slice.label;
+  if (slice.hint !== undefined) target.hint = slice.hint;
+  const subgroups = new Map((slice.subgroups ?? []).map((entry) => [entry.id, entry]));
+  for (const subgroup of target.subgroups ?? [])
+    if (subgroups.has(subgroup.id)) mergeGroupText(subgroup, subgroups.get(subgroup.id));
+}
+
+/** Primary entries win as a whole. A dataset can explicitly refine group and subgroup display text. */
+export function mergePersonaCatalogs(primary, fallback, { groupMetadata = 'existing' } = {}) {
+  if (!['existing', 'slice'].includes(groupMetadata))
+    throw personaCatalogError('groupMetadata must be existing or slice.');
   if (!primary) return fallback ? structuredClone(fallback) : undefined;
   if (!fallback) return structuredClone(primary);
   const merge = (a = [], b = [], field = 'id') => {
@@ -376,8 +363,12 @@ export function mergePersonaCatalogs(primary, fallback) {
   };
   const groups = merge(primary.groups, fallback.groups);
   const originals = new Map(fallback.groups.map((group) => [group.id, group]));
-  for (const group of groups)
-    if (originals.has(group.id)) group.subgroups = merge(group.subgroups, originals.get(group.id).subgroups);
+  for (const group of groups) {
+    const slice = originals.get(group.id);
+    if (!slice) continue;
+    group.subgroups = merge(group.subgroups, slice.subgroups);
+    if (groupMetadata === 'slice') mergeGroupText(group, slice);
+  }
   return {
     version: 1,
     groups,

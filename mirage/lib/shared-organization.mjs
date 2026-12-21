@@ -1,0 +1,240 @@
+// One set of transaction, persistence and organization services. Each portal owns its request-facing
+// providers. A request may suspend during an SDK call and resume after another site served a request.
+import { isDeepStrictEqual } from 'node:util';
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+export function sharedOrganizationHost() {
+  const scopes = new AsyncLocalStorage();
+  const primary = {};
+  const projections = [];
+  const current = () => scopes.getStore() ?? primary;
+  const bindStore = (store) => {
+    // All ordinary store fields (including the transaction queue, committed events, counters and indexes)
+    // belong to the organization. Only the portal integration points depend on the originating listener.
+    for (const name of [
+      'virtualTables',
+      'observed',
+      'portalAuthorization',
+      'onCommitted',
+      'onSave',
+      'onRuleEvaluated',
+      'presetLibrary',
+    ]) {
+      primary[name] = store[name];
+      Object.defineProperty(store, name, {
+        configurable: true,
+        get: () => current()[name],
+        set: (value) => {
+          current()[name] = value;
+        },
+      });
+    }
+    Object.defineProperty(store, 'portalPermissions', {
+      get: () => current().permissions?.() ?? store.state.permissions,
+    });
+  };
+  return {
+    bindStore,
+    current,
+    projections,
+    companionPortals: [],
+    apiTables: [],
+    permissionViews: [],
+    profiles: [],
+    refreshers: [],
+    attach: (fn) => scopes.run({}, fn),
+    // Server callbacks need an explicit scope even when a host invokes them from a different async resource.
+    bind(fn) {
+      const site = current();
+      return (...args) => scopes.run(site, fn, ...args);
+    },
+  };
+}
+
+// A single model-driven mutation observer needs the union of the exported site management rows.
+// Merge fresh projections only; never change the imported portal or its export.
+export function sharedManagementTables(providers) {
+  const tables = {};
+  for (const provide of providers) {
+    for (const [logical, table] of Object.entries(provide())) {
+      const existing = tables[logical];
+      if (!existing) {
+        tables[logical] = table;
+        continue;
+      }
+      const seen = new Set(existing.rows.map((row) => row[table.idColumn]));
+      for (const row of table.rows) {
+        if (seen.has(row[table.idColumn]))
+          throw new Error(`The shared organization has duplicate ${logical} id ${row[table.idColumn]}.`);
+        existing.rows.push(row);
+      }
+      Object.assign(existing.fields, table.fields);
+      existing.protectedIds.push(...table.protectedIds);
+    }
+  }
+  return tables;
+}
+
+export async function additionalPortalOptions(cfg, args, cwd) {
+  const members = cfg?.site?.organization?.portals;
+  if (!members) return [];
+  const { loadConfig } = await import('../../lense/config.mjs');
+  const { runtimeOptions, configuredSettingKeys } = await import('./config-keys.mjs');
+  return Promise.all(
+    members
+      .filter((site) => site !== cfg.siteName)
+      .map(async (site) => {
+        const member = await loadConfig({ cwd, site, config: cfg.configFile, repo: args.repo, portals: 'selected' });
+        const catalogue = member.mirageConfig;
+        // A named profile can span sites. A sibling without that profile retains its own defaults.
+        const selection = Object.hasOwn(catalogue.profiles ?? {}, args.profile)
+          ? {
+              profile: args.profile,
+              'dataverse-enabled': args['dataverse-enabled'],
+              'dataverse-port': args['dataverse-port'],
+            }
+          : {};
+        return {
+          ...runtimeOptions({ catalogue, args: selection }),
+          setup: { config: cfg.configFile, site },
+          configuredSettings: configuredSettingKeys({ catalogue }),
+          sourceDir: member.sourceDir,
+          origin: /^https:\/\//i.test(member.origin) ? member.origin : null,
+          dataModel: catalogue.dataModel,
+          port: catalogue.port ?? 0,
+        };
+      }),
+  );
+}
+
+function sharedProfileValues(portals, field) {
+  const values = new Map();
+  for (const { startupProfile } of portals) {
+    for (const [name, value] of Object.entries(startupProfile?.[field] ?? {})) {
+      const key = field === 'environmentVariables' ? name.toLowerCase() : name;
+      if (values.has(key) && !isDeepStrictEqual(values.get(key)[1], value))
+        throw new Error('Conflicting shared startup profile setting ' + field + '.' + name + '.');
+      values.set(key, [name, value]);
+    }
+  }
+  return values.size ? Object.fromEntries(values.values()) : undefined;
+}
+
+// One Dataverse listener, operation catalogue and set of environment values serve all sites.
+export function sharedStartupSettings(primary, siblings) {
+  const portals = [primary, ...siblings];
+  const dataverse = sharedProfileValues(portals, 'dataverse');
+  const environmentVariables = sharedProfileValues(portals, 'environmentVariables');
+  return {
+    ...(dataverse && { dataverse: { ...primary.dataverse, ...dataverse } }),
+    ...(environmentVariables && { environmentVariables: { ...primary.environmentVariables, ...environmentVariables } }),
+    operations: sharedProfileValues(portals, 'operations'),
+  };
+}
+
+// One base is applied by the owner. Compare profile declarations before considering the explicit
+// launch override, so --preset can replace a common base without creating an apparent conflict.
+export function sharedStartupPreset(primary, siblings) {
+  const base = primary.startupProfile?.preset ?? primary.preset;
+  for (const { startupProfile } of siblings)
+    if (startupProfile?.preset && startupProfile.preset !== base)
+      throw new Error('Shared organization startup profiles require the same base preset.');
+  return primary.preset ?? base;
+}
+
+// A sibling may choose its own site settings. The parent supplies the organization, packs and launch controls.
+// In particular an omitted setting must not inherit another listener's identity provider or observed behavior.
+export function sharedPortalOptions(primary, portal) {
+  const options = { ...primary };
+  for (const key of [
+    'sourceDir',
+    'origin',
+    'setup',
+    'configuredSettings',
+    'startupProfile',
+    'personaContexts',
+    'identityProvider',
+    'liveBridge',
+    'localOverrides',
+    'compat',
+    'head',
+    'deploymentProfile',
+    'deploymentProfiles',
+    'dataModel',
+    'observed',
+    'render',
+    'pcf',
+    'implicitGrant',
+    'logs',
+    'contentPolicyDefaults',
+    'richTextCompatibility',
+    'importedSources',
+  ])
+    options[key] = portal[key];
+  return { ...options, port: portal.port ?? 0, preset: null, initial: undefined };
+}
+
+// Sparse model-driven edits do not contain the website lookup unless the edit changed it. Preserve
+// the website identity independently of edited fields when composing a shared organization.
+export function sharedOverlay(overlay, table, row, previous) {
+  const website = table.kind === 'website' ? row[table.idColumn] : row[table.prefix + 'websiteid'];
+  return {
+    ...overlay(table, row, previous),
+    _website: website?.id ?? website,
+  };
+}
+
+export function recordsOfWebsite(records, website) {
+  return Object.fromEntries(
+    Object.entries(records).filter(([, patch]) => !patch?._website || patch._website === website.id),
+  );
+}
+
+// A deployment profile references the files of one export. Persist the selection independently of
+// which listener starts first, while preserving the original state layout for a single portal.
+export function portalDeploymentPin(key) {
+  const name = key ?? 'deploymentProfilePin';
+  return {
+    read(simulator) {
+      const pins = key ? simulator?.deploymentProfilePins : simulator;
+      return pins?.[name] ?? null;
+    },
+    write(simulator, value) {
+      if (key) simulator.deploymentProfilePins ??= {};
+      const pins = key ? simulator.deploymentProfilePins : simulator;
+      if (value === null) delete pins[name];
+      else pins[name] = value;
+    },
+  };
+}
+
+// Deployment profiles can map different Pages files, but a Dataverse variable or connection has
+// one value for the whole organization. A reload by another listener must keep those values.
+export function sharedProfileBindings(providers) {
+  const variables = new Map(),
+    references = new Map();
+  for (const provide of providers) {
+    const { environmentVariables, connectionReferences } = provide();
+    for (const [name, value] of Object.entries(environmentVariables)) {
+      const key = name.toLowerCase();
+      if (variables.has(key) && variables.get(key) !== value)
+        throw new Error('Conflicting environment variable in shared organization: ' + name);
+      variables.set(key, value);
+    }
+    for (const row of connectionReferences) {
+      const key = row.logicalName.toLowerCase(),
+        existing = references.get(key);
+      if (existing && (existing.connectorId !== row.connectorId || existing.connectionId !== row.connectionId))
+        throw new Error('Conflicting connection reference in shared organization: ' + row.logicalName);
+      references.set(key, row);
+    }
+  }
+  return { environmentVariables: Object.fromEntries(variables), connectionReferences: [...references.values()] };
+}
+
+// Configured rules may include grants imported by a previously selected site.
+export function websitePermissionState(portal, state) {
+  if (state.simulator?.permissionSource !== 'configured') return state;
+  const ids = new Set(portal.records.filter((row) => row.kind === 'tablepermission').map((row) => row.id));
+  return { ...state, permissions: (state.permissions ?? []).filter((rule) => !rule.imported || ids.has(rule.id)) };
+}

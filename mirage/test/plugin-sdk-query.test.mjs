@@ -86,6 +86,13 @@ const query = () => ({
 const run = (store, q, p = profile) =>
   dispatchSdkCall({ store, profile: p, message: { method: 'RetrieveMultiple', userId: user, arguments: [q] } });
 
+test('the SDK uses the executed FetchXML root with XML whitespace around the attribute separator', () => {
+  const query = '<fetch><entity name = "root"><attribute name="title"/></entity></fetch>';
+  const sdk = run(data(), { $type: 'FetchExpression', query });
+  assert.equal(sdk.entityName, 'root');
+  assert.equal(sdk.entities[0].id, rootId);
+});
+
 test('SDK Fetch XML boolean spellings retain distinct and aggregate results with native ordinary identity columns', () => {
   const store = data();
   store.state.tables.root.push({ rootid: childId, title: 'Parent' });

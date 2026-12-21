@@ -350,10 +350,9 @@ export const TOOL_OPTIONS = Object.fromEntries(
 
 /**
  * node:util parseArgs whose refusal is one line naming the option and pointing at --help, never parseArgs' own text,
- * and which refuses a single-value option given twice (`invalid_argument`), as the Lense command line does: the one
- * parse point of the direct Mirage commands and the public tools.
+ * and which refuses a repeated single-value option unless the startup command opts into last-value overrides.
  */
-export const parseRaw = (config) => parseOptions(config);
+export const parseRaw = parseOptions;
 
 /**
  * The arguments with a negative number after a string option joined to it (`--rows -1` -> `--rows=-1`): parseArgs

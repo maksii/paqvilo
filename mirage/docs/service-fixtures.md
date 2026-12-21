@@ -56,7 +56,8 @@ No remote report request is made.
   reports it. The markup that hosted Power Pages writes around the report is not recorded. A site whose
   `frame-src`, or the loopback confinement policy, does not allow `https://app.powerbi.com` blocks the frame in the
   browser.
-- Any other tag renders a labelled placeholder (its inputs as `data-powerbi-*` attributes, with URL user names,
+- Any other tag renders a labelled `.powerbi.portal-pbi-embedded.paqvilo-powerbi-placeholder` container (its inputs
+  as `data-powerbi-*` attributes, with URL user names,
   passwords and query values redacted) and reports `LIQUID_POWERBI_PLACEHOLDER`. This covers an anonymous path in another shape (another scheme, host, port
   or route, or credentials in the URL), so a value never becomes a script URL or a frame of another origin. `AAD` and
   `powerbiembedded` reports need an embed token that the platform's own Microsoft Entra application or Power BI
@@ -65,3 +66,16 @@ No remote report request is made.
 - A site whose native output was captured empty can set
   `observed: { powerBiOutput: empty, evidence: <path to capture> }` to render nothing
   (`LIQUID_POWERBI_OBSERVED_EMPTY`). A trusted fixture that answers `html` takes precedence over the observation.
+
+On a page with a built-in placeholder, `window.powerbi.get(container)` returns a stable local handle for that element.
+Subscribe with `on('loaded', handler)` and `on('rendered', handler)` immediately after the first `get`. The two events
+fire in that order on the next microtask. Use `off(event, handler)` to remove one handler or `off(event)` to remove
+all handlers for the event. The following methods return promises.
+
+- `setFilters(filters)` stores a copy on this handle and emits `rendered`. `getFilters()` returns a copy.
+- `reload()` clears the filters and repeats the load and render events.
+- `print()` resolves without opening a print dialog.
+
+This client makes no network requests and renders no report data. It leaves an existing client alone. A trusted pack
+that returns its own HTML can provide its own client. Neither fixture markup nor a public iframe alone installs the
+local client.

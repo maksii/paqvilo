@@ -18,6 +18,13 @@ const MIRAGE = {
       'connectorScripts:\n  - connector: x_5finventedapi\n    sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"\n',
   },
   port: { kind: 'number', stage: 2, example: 'port: 0\n' },
+  companionServices: {
+    kind: 'list',
+    stage: 5,
+    example:
+      'companionServices:\n  - name: worker\n    command: [node, worker.mjs]\n    port: 0\n    readinessPath: /ready\n',
+  },
+  profiles: { kind: 'object', stage: 5, example: 'profiles:\n  team-a:\n    preset: invented-starter\n' },
   preset: { kind: 'string', stage: 5, example: 'preset: invented-starter\n' },
   presetMode: { kind: 'choice', choices: ['bootstrap', 'always'], stage: 5, example: 'presetMode: bootstrap\n' },
   presetConfiguration: {
@@ -66,6 +73,11 @@ const MIRAGE = {
     example: 'uploadedAssemblies: placeholder\n',
   },
   pluginAssemblyBuilds: { kind: 'string', stage: 9, example: 'pluginAssemblyBuilds: ./build/plugins\n' },
+  pluginAssemblySources: {
+    kind: 'list',
+    stage: 9,
+    example: 'pluginAssemblySources:\n  - ./src/plugins\n  - { sourceRoot: ../shared/plugins }\n',
+  },
   pluginOutbound: { kind: 'object', stage: 9, example: 'pluginOutbound:\n  allow: loopback\n' },
   pluginSandboxAssemblies: { kind: 'string', stage: 9, example: 'pluginSandboxAssemblies: ./sandbox-assemblies\n' },
   dataverse: {
@@ -134,6 +146,8 @@ const MIRAGE = {
 // A secret-bearing member of a non-redacted key: the application secret is an environment variable name.
 // What a reference looks like for each references-only key (secret-resolver.mjs, connector-runtime.mjs, mirage/docs/dataverse-api.md).
 const REDACT_HELP = {
+  companionServices:
+    'Use only trusted commands. Reference local credentials with placeholders and keep literal secrets out of the project.',
   secrets:
     'References only: each <vault>/<secret> entry names an environment variable (variable: NAME) or carries source: protected with a protectedValue written by the secrets CLI. Validation refuses value and secret fields.',
   connections:

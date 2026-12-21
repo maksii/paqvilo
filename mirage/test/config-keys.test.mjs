@@ -39,6 +39,7 @@ import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
 
 const cli = fileURLToPath(new URL('../cli.mjs', import.meta.url));
 const NEW_KEYS = [
+  'companionServices',
   'connectorScripts',
   'connections',
   'secrets',
@@ -52,6 +53,7 @@ const NEW_KEYS = [
   'logs',
   'uploadedAssemblies',
   'pluginAssemblyBuilds',
+  'pluginAssemblySources',
   'pluginOutbound',
   'pluginSandboxAssemblies',
   'implicitGrant',
@@ -112,9 +114,13 @@ const outcome = (fn) => {
 test('the key lists derive from the table and keep every pre-migration key', () => {
   assert.deepEqual(
     [...catalogueKeys()].sort(),
-    [...PRE_MIGRATION_CATALOGUE, ...NEW_KEYS.filter((key) => MIRAGE_SETTINGS[key].scopes.includes('catalogue'))].sort(),
+    [
+      'profiles',
+      ...PRE_MIGRATION_CATALOGUE,
+      ...NEW_KEYS.filter((key) => MIRAGE_SETTINGS[key].scopes.includes('catalogue')),
+    ].sort(),
   );
-  assert.deepEqual([...projectKeys()].sort(), [...PRE_MIGRATION_PROJECT_SETTINGS, ...NEW_KEYS].sort());
+  assert.deepEqual([...projectKeys()].sort(), [...PRE_MIGRATION_PROJECT_SETTINGS, ...NEW_KEYS, 'observed'].sort());
   for (const [key, row] of Object.entries(MIRAGE_SETTINGS))
     assert.ok(
       row.scopes.every((scope) => ['catalogue', 'project', 'portal'].includes(scope)),
@@ -335,6 +341,48 @@ test('runtimeIdentity is stable, limited to identity rows and redacts secrets', 
   assert.equal(JSON.stringify(a).includes('INVENTED_TOKEN'), false);
   assert.notEqual(runtimeIdentity({ secrets: { token: 'env:OTHER' } }).secrets, a.secrets);
   assert.equal(runtimeIdentity({}).secrets, null);
+});
+
+test('jqueryReadyBeforeLoad is an opt-in boolean that prevents reusing an incompatible portal runtime', () => {
+  const resolve = (compat) =>
+    runtimeOptions({
+      catalogue: resolveMirageConfig({ compat }, { configDir: process.cwd(), sourceRoot: process.cwd() }),
+    });
+  const enabled = resolve({ jqueryReadyBeforeLoad: true });
+  assert.equal(enabled.localOverrides.compat.jqueryReadyBeforeLoad, true);
+  const disabled = resolve({ jqueryReadyBeforeLoad: false });
+  assert.equal(runtimeIdentity(enabled).jqueryReadyBeforeLoad, true);
+  assert.equal(runtimeIdentity(disabled).jqueryReadyBeforeLoad, false);
+  assert.deepEqual(runtimeIdentity(disabled), runtimeIdentity(resolve(undefined)));
+  assert.notDeepEqual(runtimeIdentity(enabled), runtimeIdentity(disabled));
+  for (const kind of ['model-driven', 'dataverse-api']) {
+    const identity = runtimeIdentity({ ...enabled, runtime: { kind } });
+    assert.equal(Object.hasOwn(identity, 'jqueryReadyBeforeLoad'), false);
+  }
+  assert.throws(
+    () => parseSetting('compat', { jqueryReadyBeforeLoad: 'true' }),
+    /non-boolean mirage.compat.jqueryReadyBeforeLoad/,
+  );
+});
+
+test('changing the standalone expansion limit starts a new service without exposing the evidence', async () => {
+  const identity = async (dataverseExpandLimit) => {
+    const project = await resolveProjectConfig(
+      {
+        version: 2,
+        runtime: { kind: 'dataverse-api' },
+        solutions: ['invented'],
+        observed: { dataverseExpandLimit, evidence: 'Private observation' },
+      },
+      'standalone.yml',
+      { checkSources: false },
+    );
+    return runtimeIdentity(runtimeOptions({ project }));
+  };
+  const joined = await identity('joined');
+  assert.notDeepEqual(joined, await identity('root'));
+  assert.equal(JSON.stringify(joined).includes('Private observation'), false);
+  await assert.rejects(identity('invalid'), /dataverseExpandLimit/);
 });
 
 test('project files: v1 reports unknown keys, v2 rejects them, pending parsers report a diagnostic', async (t) => {

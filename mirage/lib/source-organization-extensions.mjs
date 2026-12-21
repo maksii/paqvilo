@@ -267,6 +267,8 @@ export async function sourceOrganizationExtensions({
   };
   const plugin = solutionPluginExtension(pluginsOf);
   const workflow = workflowExtension({
+    uploadedAssemblies,
+    pluginRuntimeCache,
     facts: () => sources.facts,
     handlers: workflowHandlers,
     overrides: workflowOverrides,

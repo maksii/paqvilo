@@ -283,14 +283,18 @@ function schema() {
   return state;
 }
 
-async function fixture(t, facts, { handlers = new Map(), clock = null } = {}) {
+async function fixture(t, facts, { handlers = new Map(), clock = null, extra = [] } = {}) {
   const store = await new DataStore({ state: schema(), ...(clock ? { clock } : {}) }).init();
   // A controlled clock runs the store's jobs on a manual scheduler: timers fire only when the test advances it.
   const scheduler = clock ? storeScheduler(store, createScheduler({ clock, manual: true })) : null;
   if (scheduler) t.after(() => scheduler.close());
   const diagnostics = [];
   const { request } = await startAdminApi(t, store, {
-    extensions: [...EXTENSIONS, workflowExtension({ facts, handlers, diagnostic: (entry) => diagnostics.push(entry) })],
+    extensions: [
+      ...extra,
+      ...EXTENSIONS,
+      workflowExtension({ facts, handlers, diagnostic: (entry) => diagnostics.push(entry) }),
+    ],
   });
   const widget = () => store.tableRows('x_widget').find((row) => row.x_widgetid === WIDGET);
   const jobs = (id) =>
@@ -1758,4 +1762,121 @@ test('a real-time parent that starts a draft child or a child of another table i
     assert.equal(widget().x_name, 'alpha');
     assert.deepEqual(store.tableRows('x_note'), []);
   }
+});
+
+// @test-kind contract: default owner resolution is independent of the order packs seeded systemuser rows
+test('ownerless real-time and background runs choose SYSTEM, preserving explicit ownership', async (t) => {
+  const definition = (number, mode) =>
+    fact(
+      WF(number),
+      workflowXaml(
+        createRow('x_note', {
+          x_name: { type: 'String', value: String(number) },
+        }),
+      ),
+      { mode, runas: 0, triggeroncreate: true },
+    );
+  const { store, request, settle } = await fixture(t, [
+    definition(81, 1),
+    definition(82, 0),
+    definition(83, 1),
+    definition(84, 0),
+  ]);
+  const caller = (await request('GET', '/WhoAmI')).json.UserId;
+  const users = store.tableRows('systemuser');
+  const system = users.find((user) => user.fullname === 'SYSTEM').systemuserid;
+  users.unshift(
+    ...users.splice(
+      users.findIndex((user) => user.systemuserid === caller),
+      1,
+    ),
+  );
+  assert.notEqual(users[0].systemuserid, system);
+  for (const row of store.tableRows('workflow'))
+    if ([WF(83), WF(84)].includes(row.workflowid)) row.owninguser = { id: caller, logical_name: 'systemuser' };
+  const response = await request('POST', '/x_widgets', { x_name: 'new' });
+  assert.equal(response.status, 204, JSON.stringify(response.json));
+  await settle();
+  assert.deepEqual(Object.fromEntries(store.tableRows('x_note').map((row) => [row.x_name, row.createdby.id])), {
+    81: system,
+    82: system,
+    83: caller,
+    84: caller,
+  });
+});
+
+test('SendEmail queues a local draft in the outbox', async (t) => {
+  const { createOutbox } = await import('../lib/outbox.mjs');
+  const outboxProvider = {
+    name: 'invented-outbox',
+    install(api) {
+      api.providers = { ...api.providers, outbox: createOutbox({ store: api.store }) };
+    },
+  };
+  const draft = created('email');
+  const send = (...after) =>
+    workflowXaml(
+      `<Assign To="${draft}" Value="${q('[New Entity("email")]')}" />`,
+      ...setSteps('Mail', 'email', 'email', { subject: { type: 'String', value: 'Workflow message' } }),
+      `<mxswa:SendEmail Entity="${draft}" EntityId="[MailId]" />`,
+      ...after,
+    );
+  const { store, request } = await fixture(t, [fact(WF(85), send(), { mode: 1, triggeroncreate: true })], {
+    extra: [outboxProvider],
+  });
+  const response = await request('POST', '/x_widgets', { x_name: 'mail' });
+  assert.equal(response.status, 204, JSON.stringify(response.json));
+  const [email] = store.tableRows('email');
+  assert.equal(email?.subject, 'Workflow message');
+  assert.equal(email.statuscode, 6);
+  assert.equal(store.tableRows('paqvilo_outboxentry').length, 1);
+  const definition = store.tableRows('workflow').find((row) => row.workflowid === WF(85));
+  definition.xaml = send(stopWorkflow('Canceled', 'Roll back mail'));
+  const refused = await request('POST', '/x_widgets', { x_name: 'canceled' });
+  assert.equal(refused.status, 400, JSON.stringify(refused.json));
+  assert.equal(refused.json.error.message, 'Roll back mail');
+  assert.equal(store.tableRows('email').length, 1);
+  assert.equal(store.tableRows('paqvilo_outboxentry').length, 1);
+});
+
+// @test-kind security: AssignEntity executes as the workflow owner, including a refusal for an owner without roles
+test('AssignEntity runs Assign with the workflow owner and assigns the primary row', async (t) => {
+  const { store, request } = await fixture(t, [
+    fact(WF(86), workflowXaml('<Persist/>'), { mode: 1, runas: 0, primaryentity: 'account', triggeroncreate: true }),
+  ]);
+  const system = store.tableRows('systemuser').find((user) => user.fullname === 'SYSTEM');
+  const definition = store.tableRows('workflow').find((row) => row.workflowid === WF(86));
+  definition.xaml = workflowXaml(
+    literal('EntityReference', ['systemuser', system.systemuserid], 'NewOwner'),
+    `<mxswa:AssignEntity Entity="${PRIMARY}" EntityName="account" EntityId="${q('[InputEntities("primaryEntity").Id]')}" Owner="[NewOwner]" />`,
+  );
+  const seen = [];
+  store.setPluginPipeline(
+    ({ operation, stage }) => {
+      seen.push([operation, stage]);
+    },
+    ({ operation }) => operation === 'assign',
+  );
+  const response = await request('POST', '/accounts', { name: 'Owned' });
+  assert.equal(response.status, 204, JSON.stringify(response.json));
+  assert.ok(
+    seen.some(([operation, stage]) => operation === 'assign' && stage === 20),
+    JSON.stringify(seen),
+  );
+  assert.equal(store.tableRows('account').at(-1).ownerid.id, system.systemuserid);
+  const organizationId = store.tableRows('organization')[0].organizationid;
+  const appId = uuidV5(organizationId, 'invented-restricted-owner');
+  await createApplicationUser(
+    store,
+    { organizationId, tenantId: 'local' },
+    { appId, displayName: 'Restricted', roles: [] },
+  );
+  store.tableRows('workflow').find((row) => row.workflowid === WF(86)).owninguser = {
+    id: uuidV5(organizationId, `systemuser:app:${appId}`),
+    logical_name: 'systemuser',
+  };
+  const refused = await request('POST', '/accounts', { name: 'Refused' });
+  assert.equal(refused.status, 400, JSON.stringify(refused.json));
+  assert.match(refused.json.error.message, /privilege|access|denied/i);
+  assert.ok(!store.tableRows('account').some((row) => row.name === 'Refused'));
 });

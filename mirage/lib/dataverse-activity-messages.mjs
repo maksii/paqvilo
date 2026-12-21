@@ -567,13 +567,14 @@ function outboxEntry(api, ctx, email, state) {
 }
 
 // SendEmail (bound to one email): IssueSend moves it to Pending Send or to Sent; TrackingToken is stored when given.
-async function sendEmail(api, ctx) {
+// A classic workflow already holds the change slot and transaction of its triggering write.
+export async function sendEmail(api, ctx, { nested = false } = {}) {
   const args = argsOf(ctx);
   const issueSend = flagOf(args, 'IssueSend');
   const trackingToken = textOf(args, 'TrackingToken');
   authorize(api, ctx, 'email', 'write', ctx.target.row);
   const outbox = api.providers?.outbox ?? null;
-  await write(api, async () => {
+  const send = async () => {
     await updated(api, ctx, 'email', ctx.target.id, {
       ...sendState(issueSend),
       ...(trackingToken == null ? {} : { trackingtoken: trackingToken }),
@@ -590,7 +591,9 @@ async function sendEmail(api, ctx) {
         ),
         { nested: true },
       );
-  });
+  };
+  if (nested) await send();
+  else await write(api, send);
   return respond(ctx, 'SendEmail', { Subject: ctx.target.row.subject ?? null });
 }
 

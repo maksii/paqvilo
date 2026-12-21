@@ -19,6 +19,7 @@ import { stopCodeAppDevServer } from '../lense/code-app-dev-stop.mjs';
 import { runWrapper } from '../lense/code-app-dev-wrapper.mjs';
 import { childStdioGate, assertChildStdioDrain } from '../test-browser/helpers/child-stdio-gate.mjs';
 import { ownedFixture, removeFixtureDirectory } from '../mirage/testing/owned-fixture.mjs';
+import { holdLoopbackPort } from '../mirage/lib/loopback-port.mjs';
 
 const CLI_HANG_GUARD_MS = 170_000; // hang guard only: a blocked synchronous child cannot be ended by the test runner
 
@@ -242,10 +243,9 @@ test('multiple app servers start, reuse external listeners and stop only owned c
   ownedFixture(t).add(() => close(external));
   // The owned app must really listen, so its port is reserved and released a moment before it starts. This is the only
   // test that keeps a real listener: it asserts that the started app answers, which a stand-in cannot show.
-  const reservation = http.createServer();
-  await listen(reservation);
+  const reservation = await holdLoopbackPort();
   const port = reservation.address().port;
-  await close(reservation);
+  await new Promise((resolve) => reservation.close(resolve));
   const script = path.join(root, 'server.mjs');
   await fs.writeFile(
     script,

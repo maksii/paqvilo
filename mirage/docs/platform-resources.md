@@ -5,6 +5,12 @@ order: compatibility modules for form and grid controls, Bootstrap plugins, date
 objects and service endpoints. They derive from reusable platform contracts; third-party packages and fonts keep their
 upstream licenses. Capturing a signed-in reference's assets is a separate, explicit operation.
 
+With `confinePortalPages: true`, Mirage maps script and stylesheet references under
+`https://content.powerapps.com/resource/powerappsportal/dist/` to the same loopback paths when the platform manifest
+recognizes the bundle. This preserves query strings and uses the existing local or captured provider. Other origins,
+unknown bundles and URLs inside authored script text stay unchanged and remain subject to the page's content security
+policy. Disable confinement to inspect the original tags under the site's own policy.
+
 ## Fallback styles
 
 Until you capture a site's shell, toolkit-authored structural rules stand in for platform styles. The icon symbols and

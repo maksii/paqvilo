@@ -1211,10 +1211,13 @@ async function dispatchRead(t) {
       },
     },
   };
-  await t.store.readOperation(async () => {
-    await preparePortalRead(t, () => dispatch(buffered));
-    if (response?.status === 200 && !response.raw) attachments = captureAttachments(t, response.body);
-  });
+  await t.store.readOperation(
+    async () => {
+      await preparePortalRead(t, () => dispatch(buffered));
+      if (response?.status === 200 && !response.raw) attachments = captureAttachments(t, response.body);
+    },
+    { allowPluginCallback: true },
+  );
   if (!response) throw new DataError('The read operation produced no response.', 500, 'InvalidReadResponse');
   for (const { row, column, load } of attachments) row[column] = await load();
   if (response.raw) {
@@ -2053,6 +2056,7 @@ const pick = (params, names) => {
   return out;
 };
 const queryOptions = (t, extra = {}) => ({
+  awaitIo: true,
   dialect: 'dataverse',
   portalRequest: true,
   metadata: t.deps.metadata,
@@ -2184,9 +2188,9 @@ const readNotFound = (t, mapping, key) => {
   if (!fileKind(t)) error.details = { ...error.details, hideInner: true };
   return error;
 };
-const readRecord = (t, mapping, id, key) => {
+const readRecord = async (t, mapping, id, key) => {
   if (id == null) throw readNotFound(t, mapping, key);
-  const row = t.store.get(mapping.logicalName, id, t.deps.identity, { portalRequest: true });
+  const row = await t.store.get(mapping.logicalName, id, t.deps.identity, { portalRequest: true, awaitIo: true });
   if (!row) throw readNotFound(t, mapping, key);
   return row;
 };
@@ -2343,7 +2347,9 @@ function manyToManyChain(store, rule) {
     seen.add(current.id);
     if (current.relationship?.intersect) return true;
     const parentId = current.parentPermissionId ?? current.parentId;
-    current = store.state.permissions.find((item) => String(item.id).toLowerCase() === String(parentId).toLowerCase());
+    current = (store.portalPermissions ?? store.state.permissions).find(
+      (item) => String(item.id).toLowerCase() === String(parentId).toLowerCase(),
+    );
   }
   return false;
 }
@@ -2393,7 +2399,7 @@ function unresolvedScopeGrant(store, table, identity = {}) {
     ...(identity.id || identity.contactId ? ['Authenticated Users'] : []),
   ]);
   const ids = new Set((identity.roleIds ?? []).map((id) => String(id).toLowerCase()));
-  return (store.state.permissions ?? []).some(
+  return (store.portalPermissions ?? store.state.permissions ?? []).some(
     (rule) =>
       rule.enabled === false &&
       rule.disabledCode === 'PERMISSION_RELATIONSHIP_UNRESOLVED' &&
@@ -2465,8 +2471,8 @@ function withOrderedColumns(params) {
   return read;
 }
 
-function getCollection(t, options) {
-  return send(t, 200, collectionPayload(t, options));
+async function getCollection(t, options) {
+  return send(t, 200, await collectionPayload(t, options));
 }
 
 /**
@@ -2489,7 +2495,7 @@ function permissionPredicateColumns(t, mapping) {
   return columns;
 }
 
-function collectionPayload(t, { mapping = t.mapping, policy = t.policy, ids } = {}) {
+async function collectionPayload(t, { mapping = t.mapping, policy = t.policy, ids } = {}) {
   const { store, deps } = t;
   assertCollectionQuery(t, mapping, policy, t.url.searchParams);
   const url = selectedUrl(t.url, policy);
@@ -2507,7 +2513,7 @@ function collectionPayload(t, { mapping = t.mapping, policy = t.policy, ids } = 
     const wildcardCursor = url.searchParams.get('$skiptoken') && policy.fields.includes('*');
     for (const column of predicate) if (!wildcardCursor || !policy.readable(column)) policy.assert(column);
   }
-  const result = store.query(
+  const result = await store.query(
     mapping.logicalName,
     withOrderedColumns(paging.params),
     deps.identity,
@@ -2516,14 +2522,7 @@ function collectionPayload(t, { mapping = t.mapping, policy = t.policy, ids } = 
   );
   const specs = apply ? [] : parseExpand(url.searchParams.get('$expand'));
   const nested = nestedCollections(t, mapping, specs);
-  const value = apply
-    ? result.value.map((row) => withApplyAnnotations(t.formatter.formatEntity(row, mapping, { etag: false }), row))
-    : result.value.map((row) => {
-        const shaped = shapeEntity(t, policy, mapping, row, { expand: specs });
-        return nested
-          ? shapeNestedCollections(shaped, specs, false)
-          : linkExpandedCollections(t, mapping, shaped, specs);
-      });
+  const value = await shapeCollectionRows(t, mapping, result.value, { apply, policy, specs, nested });
   const envelope =
     nested && result['@odata.count'] === undefined
       ? { ...result, totalRecordCount: result.totalRecordCount ?? 0 }
@@ -2536,6 +2535,20 @@ function collectionPayload(t, { mapping = t.mapping, policy = t.policy, ids } = 
     value,
     apply ? null : paging,
   );
+}
+
+async function shapeCollectionRows(t, mapping, rows, { apply, policy, specs, nested }) {
+  const value = [];
+  for (const row of rows) {
+    if (apply) value.push(withApplyAnnotations(t.formatter.formatEntity(row, mapping, { etag: false }), row));
+    else {
+      const shaped = shapeEntity(t, policy, mapping, row, { expand: specs });
+      if (nested) value.push(shapeNestedCollections(shaped, specs, false));
+      else if (specs.length) value.push(await linkExpandedCollections(t, mapping, shaped, specs));
+      else value.push(shaped);
+    }
+  }
+  return value;
 }
 
 // The annotations an $apply answer writes itself (data.mjs navigationGroups: AttributeName) stay before their property.
@@ -2566,7 +2579,7 @@ function applyContextParams(policy, result) {
  * nested options; a keyed read's expansion carries neither). The lookup is the platform's, outside the column list.
  */
 const NEXT_LINK_OPTIONS = ['select', 'filter', 'orderby', 'top'];
-function linkExpandedCollections(t, mapping, row, specs) {
+async function linkExpandedCollections(t, mapping, row, specs) {
   for (const spec of specs) {
     const rel = ownRelationship(mapping, spec.navigation);
     const children = row[spec.navigation];
@@ -2576,7 +2589,9 @@ function linkExpandedCollections(t, mapping, row, specs) {
     const navigation =
       Object.entries(target.relationships ?? {}).find(([, item]) => item.many === false && item.from === rel.to)?.[0] ??
       rel.to;
-    const parent = mapping.nameColumn ? t.store.get(mapping.logicalName, parentId, { admin: true }) : null;
+    const parent = mapping.nameColumn
+      ? await t.store.get(mapping.logicalName, parentId, { admin: true }, { awaitIo: true })
+      : null;
     const lookup = `_${rel.to}_value`;
     for (const [index, child] of children.entries()) {
       if (!child || typeof child !== 'object') continue;
@@ -2735,6 +2750,7 @@ async function getFetch(t) {
   const counted = url.searchParams.get('$count') === 'true';
   const execute = () =>
     store.fetchXml(authoredXml, deps.identity, {
+      awaitIo: true,
       profile: 'webapi',
       portalRequest: true,
       authoredPortalFetchXml: true,
@@ -2744,7 +2760,7 @@ async function getFetch(t) {
   const fetched =
     typeof store.withPortalReadSources === 'function'
       ? await store.withPortalReadSources(deps.identity, { fetchXml: xml }, execute)
-      : execute();
+      : await execute();
   const body = fetchBody(t, fetched, { xml, authoredXml, nativePolicy, counted, project });
   return send(t, 200, body);
 }
@@ -2869,11 +2885,11 @@ function addFetchResponseAnnotations(body, fetched, info, nativePolicy, xml, sto
   body['@Microsoft.Dynamics.CRM.morerecords'] = true;
 }
 
-function getCount(t) {
+async function getCount(t) {
   const { url, store, deps } = t;
   const { mapping, params } = assertOwnTableRead(t, 'count', url.searchParams);
   params.set('$select', mapping.idColumn);
-  const result = store.query(mapping.logicalName, params, deps.identity, undefined, queryOptions(t));
+  const result = await store.query(mapping.logicalName, params, deps.identity, undefined, queryOptions(t));
   return sendText(t, Math.min(result.value.length, WEBAPI_COUNT_LIMIT));
 }
 
@@ -2902,11 +2918,18 @@ function linkChildPages(t, mapping, row, specs, moreChildren) {
   }
 }
 
-function entityResponse(t, mapping, policy, id, params, { portalPrimaryKeyProjection = false, context = params } = {}) {
+async function entityResponse(
+  t,
+  mapping,
+  policy,
+  id,
+  params,
+  { portalPrimaryKeyProjection = false, context = params } = {},
+) {
   const expand = parseExpand(params.get('$expand'));
   const moreChildren =
     t.method === 'GET' && t.target.kind === 'entity' && nestedCollections(t, mapping, expand) ? new Set() : null;
-  const result = t.store.query(
+  const result = await t.store.query(
     mapping.logicalName,
     params,
     t.deps.identity,
@@ -2937,7 +2960,7 @@ function assertKeyedQuery(t, params) {
   }
 }
 
-function entityProjection(t) {
+async function entityProjection(t) {
   const { url, mapping, policy, target } = t;
   // Every supplied option is column-checked, even ones a single entity ignores.
   assertKeyedQuery(t, url.searchParams);
@@ -2951,7 +2974,7 @@ function entityProjection(t) {
   if (unresolvedScopeGrant(t.store, mapping.logicalName, t.deps.identity)) assertTableReadable(t, mapping);
   assertUnlinkedParentGrant(t, mapping, 'read');
   assertNoEmptyOption(url.searchParams, ['$filter']);
-  readRecord(t, mapping, id, target.key);
+  await readRecord(t, mapping, id, target.key);
   assertReadExpansion(t, mapping, params.get('$expand'), true);
   const portalPrimaryKeyProjection =
     GUID_PATTERN.test(target.key) && url.searchParams.size === 1 && Boolean(parseSelect(params.get('$select'))?.length);
@@ -2963,8 +2986,8 @@ function entityProjection(t) {
   return entityResponse(t, mapping, policy, id, params, { portalPrimaryKeyProjection, context });
 }
 
-function getEntity(t) {
-  const body = entityProjection(t);
+async function getEntity(t) {
+  const body = await entityProjection(t);
   // A gateway that drops record preconditions drops If-None-Match on reads too: 200 with the body for the current ETag
   // (dec17-portal read-if-none-match-current-etag-304, two runs).
   const match = ignoresWriteHeaders(t) ? undefined : t.req.headers['if-none-match'];
@@ -2989,7 +3012,7 @@ export function readWebApiSummaryEntity(url, deps, project) {
     throw new DataError('Data summarization requires an entity set or an entity URL.', 404, 'ResourceNotFound');
   // A primary key or a declared, active alternate key resolves as the Web API GET resolves it (locate, findByKey).
   const t = summaryReadContext(url, deps, target);
-  return preparePortalRead(t, () => project(entityProjection(t), t.mapping));
+  return preparePortalRead(t, async () => project(await entityProjection(t), t.mapping));
 }
 
 /**
@@ -3009,8 +3032,8 @@ export function readWebApiSummaryCollection(url, deps, project, { prefer } = {})
       'InvalidDataSummaryRequest',
     );
   const t = summaryReadContext(url, deps, target, prefer);
-  return preparePortalRead(t, () => {
-    const body = collectionPayload(t);
+  return preparePortalRead(t, async () => {
+    const body = await collectionPayload(t);
     return project(body.value, t.mapping, { apply: url.searchParams.has('$apply') });
   });
 }
@@ -3024,14 +3047,14 @@ function summaryReadContext(url, deps, target, prefer) {
   return { ...requestContext({ method: 'GET', headers }, null, url, deps, target, 'GET'), summary: true };
 }
 
-function navigationTarget(t) {
+async function navigationTarget(t) {
   const rel = t.mapping.relationships[t.target.segment];
   if (rel.many === false) t.policy.assertPath([t.target.segment]);
   else assertCollectionNavigation(t);
   const targetMapping = t.store.resolveMapping(rel.entity);
   const targetPolicy = webApiPolicy(policyPortal(t.store, t.deps), t.store, targetMapping.logicalName);
   const { id } = locate(t, t.mapping, t.target.key);
-  const parent = readRecord(t, t.mapping, id, t.target.key);
+  const parent = await readRecord(t, t.mapping, id, t.target.key);
   const related = t.store
     .queryContext(t.deps.identity, { metadata: t.deps.metadata, portalRequest: true })
     .related(parent, rel, t.mapping.logicalName)
@@ -3058,8 +3081,8 @@ function assertCollectionNavigation(t) {
   }
 }
 
-function getNavigation(t) {
-  const { rel, targetMapping, targetPolicy, related } = navigationTarget(t);
+async function getNavigation(t) {
+  const { rel, targetMapping, targetPolicy, related } = await navigationTarget(t);
   if (rel.many !== false) return getCollection(t, { mapping: targetMapping, policy: targetPolicy, ids: related });
   const params = pick(t.url.searchParams, ['$select', '$expand']);
   targetPolicy.assertQuery(params);
@@ -3070,7 +3093,7 @@ function getNavigation(t) {
     { navigation: t.target.segment, expand: parseExpand(params.get('$expand')) },
   ]);
   if (!related.length) return sendNoContent(t);
-  return send(t, 200, entityResponse(t, targetMapping, targetPolicy, related[0], params));
+  return send(t, 200, await entityResponse(t, targetMapping, targetPolicy, related[0], params));
 }
 
 // A navigation's $count is refused in routeTarget; a segment that names no navigation is not a resource.
@@ -3083,9 +3106,9 @@ async function getProperty(t, raw) {
   if (mapping.relationships?.[target.segment]) throw notFound(raw ? '$value' : target.segment);
   policy.assert(target.segment);
   const { id } = locate(t, mapping, target.key);
-  readRecord(t, mapping, id, target.key);
+  await readRecord(t, mapping, id, target.key);
   const params = new URLSearchParams({ $select: target.segment });
-  const result = t.store.query(mapping.logicalName, params, t.deps.identity, undefined, queryOptions(t, { id }));
+  const result = await t.store.query(mapping.logicalName, params, t.deps.identity, undefined, queryOptions(t, { id }));
   const formatted = t.formatter.formatEntity(result.value[0] ?? {}, mapping, { etag: false });
   const lookup = /^_(.+)_value$/.test(target.segment) ? target.segment : `_${target.segment}_value`;
   let value = own(formatted, target.segment) ? formatted[target.segment] : formatted[lookup];
@@ -3305,7 +3328,7 @@ function assertUpdatePermissionQueryAdmission(t, mapping) {
     return;
   const xml = `<fetch><entity name="${xmlEscapeAttribute(mapping.logicalName)}"><attribute name="${xmlEscapeAttribute(mapping.idColumn)}"/></entity></fetch>`;
   const query = compilePermissionFetchXml(xml, {
-    permissions: store.state.permissions,
+    permissions: store.portalPermissions ?? store.state.permissions,
     identity,
     mappings: store.state.mappings,
     operation: 'update',
@@ -3379,9 +3402,9 @@ function representationParams(t, mapping) {
   assertExpandReadable(t, mapping, params.get('$expand'));
   return params;
 }
-function representationBody(t, mapping, id, params) {
+async function representationBody(t, mapping, id, params) {
   try {
-    return entityResponse(t, mapping, t.policy, id, params);
+    return await entityResponse(t, mapping, t.policy, id, params);
   } catch (error) {
     if (error?.code !== 'NotFound') throw error;
     throw readDenied(t.store, mapping.logicalName);
@@ -3395,7 +3418,7 @@ function writeAndRepresent(t, mapping, params, write) {
         const outcome = await write();
         const row = outcome.row ?? outcome;
         const id = row[mapping.idColumn];
-        return { outcome, id, body: params ? representationBody(t, mapping, id, params) : null };
+        return { outcome, id, body: params ? await representationBody(t, mapping, id, params) : null };
       },
       { incremental: true },
     ),
@@ -3411,7 +3434,7 @@ async function createInNavigation(t) {
   const navigation = target.segment;
   const rel = mapping.relationships[navigation];
   const { id } = locate(t, mapping, target.key);
-  readRecord(t, mapping, id, target.key);
+  await readRecord(t, mapping, id, target.key);
   const childMapping = store.resolveMapping(rel.entity);
   const childPolicy = webApiPolicy(policyPortal(store, t.deps), store, childMapping.logicalName);
   const body = await readBody(t);
@@ -3724,7 +3747,7 @@ async function fileColumnTransfer(t) {
   if (download) policy.assert(target.segment);
   else policy.assertWrite({ [target.segment]: null }, 'update');
   const { id } = locate(t, mapping, target.key);
-  const read = fileColumnRow(t, download, id);
+  const read = await fileColumnRow(t, download, id);
   if (!read) throw recordNotFound(mapping, target.key);
   const row = fileReferenceRow(read, target.segment);
   // A field-security projection may hide an existing file. Never re-read its
