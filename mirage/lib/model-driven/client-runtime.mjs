@@ -747,7 +747,7 @@ function ribbonResult(result, clause, signal) {
     if (typeof value !== 'boolean') return { reason: 'The exported enable rule did not return a Boolean.' };
     return { enabled: value !== ['true', '1'].includes(clause.InvertResult) };
   };
-  if (typeof result?.then !== 'function') return enabled(result);
+  if (typeof result?.then !== 'function') return Promise.resolve(enabled(result));
   return new Promise((resolve) => {
     const cancel = () => finish({ enabled: false });
     const finish = (value) => {
@@ -1867,7 +1867,7 @@ export function createFormClientRuntime(hostInput) {
             if (signal.aborted) break;
             results.push(invokeRule(clause, selection, signal));
           } catch {
-            results.push({ reason: 'The exported enable rule could not run.' });
+            results.push(Promise.resolve({ reason: 'The exported enable rule could not run.' }));
             break;
           }
         }

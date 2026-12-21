@@ -155,6 +155,29 @@ test('a pending rule does not delay its siblings, expires at ten seconds and can
   assert.deepEqual(results.slice(2), [['fresh', false, undefined, true]]);
 });
 
+test('combined rules wait for pending results even when another callback throws synchronously', async () => {
+  const pending = Promise.withResolvers();
+  const runtime = fixture({
+    check: () => pending.promise,
+    fail: () => {
+      throw new Error('unavailable');
+    },
+  });
+  const check = parse().enableRules[0].clauses[1];
+  const answers = [];
+  await runtime.evaluateRibbon([
+    {
+      clauses: [check, { ...check, functionName: 'Demo.fail' }],
+      update: (...result) => answers.push(result),
+    },
+  ]);
+  await setImmediate();
+  assert.deepEqual(answers, []);
+  pending.resolve(true);
+  await setImmediate();
+  assert.deepEqual(answers, [[false, 'The exported enable rule could not run.', false]]);
+});
+
 test('rejection, invalid results and missing functions never enable an inverted or combined rule', async () => {
   const check = parse({ extra: 'InvertResult="true"' }).enableRules[0].clauses[1];
   for (const Demo of [
