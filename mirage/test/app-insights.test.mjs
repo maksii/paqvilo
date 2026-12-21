@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { appInsightsAttributes } from '../lib/app-insights.mjs';
+import { appInsightsAttributes, appInsightsTables } from '../lib/app-insights.mjs';
 import { createSimulator } from '../api.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.mjs';
 import { createLocalDiskStorage } from '../lib/storage-local-disk.mjs';
@@ -16,7 +16,7 @@ const key = '50000000-0000-4000-8000-000000000002';
 const connection = 'InstrumentationKey=' + key + ';IngestionEndpoint=https://ingest.invalid/';
 const role = '50000000-0000-4000-8000-000000000003';
 
-async function fixture(t, categories = 'All', connectionString = connection) {
+async function fixture(t, categories = 'All', connectionString = connection, serverLogic) {
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'sim-app-insights-'));
   const cleanup = ownedFixture(t);
   cleanup.remove(() => fs.rm(dir, { recursive: true, force: true }));
@@ -46,9 +46,10 @@ async function fixture(t, categories = 'All', connectionString = connection) {
     'pack.mjs':
       "export default { id:'test-insights', name:'Invented', description:'Synthetic', matches:()=>true, presets:()=>({}), serverLogics:{sample:({runExportedServerLogic})=>runExportedServerLogic()} };",
     'sample.js':
+      serverLogic ??
       'function get(){ Server.Logger.Warn("sample"); Server.Logger.Log("' +
-      connection +
-      '"); Server.Logger.Error("Bearer private-value"); throw new Error("test exception\\nnext line\\n    at hidden.js:1"); }',
+        connection +
+        '"); Server.Logger.Error("Bearer private-value"); throw new Error("test exception\\nnext line\\n    at hidden.js:1"); }',
   };
   for (const [name, value] of Object.entries(files)) await fs.writeFile(path.join(dir, name), value);
   const sim = await createSimulator({
@@ -289,6 +290,80 @@ test('only completed portal sign-in and sign-out emit authentication events and 
   assert.deepEqual((await signOut({})).customEvents, []);
 });
 
+test('a server logic collection read reports one correlated Web API dependency without query data', async (t) => {
+  const sim = await fixture(
+    t,
+    'All',
+    connection,
+    `function get() {
+    Server.Logger.Log('before');
+    const response = JSON.parse(Server.Connector.Dataverse.RetrieveMultipleRecords('contacts', '$select=contactid&$top=1'));
+    Server.Logger.Log('after');
+    return { rows: JSON.parse(response.Body).value.length };
+  }`,
+  );
+  const response = await fetch(sim.url + '/_api/serverlogics/sample?probe=private-value', {
+    headers: { __RequestVerificationToken: sim.csrf },
+  });
+  assert.equal(response.status, 200);
+  const { tables, tree } = await read(sim, response);
+  const store = tree.spans.find((span) => span.kind === 'store' && span.operation === 'retrievemultiple');
+  assert.equal(store?.attributes.rowCount, 1);
+  assert.equal(tables.dependencies.length, 1);
+  const [api] = tables.dependencies;
+  assert.equal(api.operation_Id, tables.requests[0].operation_Id);
+  assert.equal(api.operation_ParentId, tables.requests[0].id);
+  assert.equal(api.type, 'PowerPagesWebApi');
+  assert.equal(api.target, 'PowerPagesWebApi');
+  assert.equal(api.name, 'PowerPagesWebApi GET');
+  assert.equal(api.resultCode, '200');
+  assert.equal(api.customDimensions.Operation, api.name);
+  assert.equal(api.customDimensions.ResourceType, api.type);
+  assert.equal(api.customDimensions.ResourceName, 'GET');
+  assert.equal(api.customDimensions.RequestName, 'GET /_api/serverlogics/sample');
+  assert.equal(api.customDimensions.EntityLogicalName, undefined);
+  assert.equal(api.timestamp, store.startedAt);
+  assert.equal(api.duration, store.durationMs);
+  assert.deepEqual(
+    tables.traces.map((item) => item.message),
+    ['before', 'after'],
+  );
+  assert.doesNotMatch(JSON.stringify(tables), /private-value|contactid|contacts/);
+});
+
+test('server logic keeps the request estimate for keyed reads, writes and ambiguous store calls', () => {
+  const request = {
+    kind: 'http',
+    spanId: 'request',
+    operation: 'get',
+    origin: { host: 'power-pages' },
+    attributes: { appInsightsTypes: 'Dependencies', requestPath: '/_api/serverlogics/sample', statusCode: 200 },
+    startedAt: '2026-01-01T00:00:00.000Z',
+    durationMs: 100,
+  };
+  const logic = { kind: 'server-logic', spanId: 'logic', parentSpanId: request.spanId };
+  for (const operations of [
+    ['retrieve'],
+    ['update'],
+    ['retrievemultiple', 'retrievemultiple'],
+    ['create', 'retrievemultiple'],
+  ]) {
+    const calls = operations.map((operation, index) => ({
+      kind: 'store',
+      module: 'dataverse',
+      spanId: String(index),
+      parentSpanId: logic.spanId,
+      operation,
+      startedAt: '2026-01-01T00:00:00.010Z',
+      durationMs: 20,
+    }));
+    const { tables } = appInsightsTables([request, logic, ...calls], (id) => id);
+    assert.equal(tables.dependencies.length, 1);
+    assert.equal(tables.dependencies[0].timestamp, request.startedAt);
+    assert.equal(tables.dependencies[0].duration, request.durationMs);
+  }
+});
+
 test('server logic traces and runtime failures remain distinct from failed request status', async (t) => {
   const sim = await fixture(t);
   const { tables } = await read(
@@ -309,6 +384,8 @@ test('server logic traces and runtime failures remain distinct from failed reque
   assert.equal(api.customDimensions.RequestName, 'GET /_api/serverlogics/sample');
   assert.equal(api.resultCode, tables.requests[0].resultCode);
   assert.equal(api.success, false);
+  assert.equal(api.timestamp, tables.requests[0].timestamp);
+  assert.equal(api.duration, tables.requests[0].duration);
   assert.equal(tables.traces[0].customDimensions.Method, 'GET');
   assert.equal(tables.traces[0].customDimensions.Message, 'sample');
   assert.match(tables.exceptions[0].outerMessage, /test exception next line/);

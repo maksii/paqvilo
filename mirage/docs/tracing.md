@@ -497,8 +497,10 @@ Application Insights or verifies Azure resource access.
 `cloud_RoleInstance` and `cloud_RoleName` use `PowerPages Data Export` so the documented role filter matches.
 `operation_Name` uses the portal method and path. The local `PortalId` comes from the website record.
 Hosted exports use the provisioned portal ID, which can differ from the Dataverse website ID.
-For server logic endpoints, the local `PowerPagesWebApi` dependency uses the enclosing request's status and
-duration as an approximation. Blob dependencies use the hosted type `Azure Blob` and local storage operation names.
+For server logic endpoints, the local `PowerPagesWebApi` dependency uses the enclosing request's status.
+When the only direct Dataverse operation is a store `RetrieveMultiple` read, the dependency uses that read's
+start time and duration. Otherwise the request's timing remains an approximation. Internal read
+and plug-in spans remain in the trace. Blob dependencies use the hosted type `Azure Blob` and local storage operation names.
 Successful Dataverse dependencies use result code `0`. On sign-out, `customDimensions.Action` uses the observed
 Power Pages value `logOut`. The local sign-in action `SignIn` has not been confirmed in a hosted export.
 

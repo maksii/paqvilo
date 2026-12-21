@@ -90,7 +90,25 @@ function requestContext(span, hex) {
   };
 }
 
-function addRequest(tables, span, row, context) {
+// A server logic collection read has its own timing within the enclosing request.
+// Multiple store calls may implement a single operation, so only use an unambiguous
+// direct read. Keep the request estimate for older or incomplete traces.
+function serverReadTimings(spans) {
+  const requests = new Map();
+  const reads = new Map();
+  for (const span of spans) {
+    if (span.async || span.status === 'running') continue;
+    if (span.kind === 'server-logic') requests.set(span.spanId, span.parentSpanId);
+    if (span.kind !== 'store' && span.kind !== 'dataverse') continue;
+    const request = requests.get(span.parentSpanId);
+    if (!request) continue;
+    const collection = span.kind === 'store' && span.module === 'dataverse' && span.operation === 'retrievemultiple';
+    reads.set(request, collection && !reads.has(request) ? span : null);
+  }
+  return reads;
+}
+
+function addRequest(tables, span, row, context, read) {
   const { enabled, dimensions, requestId, operationName } = context;
   const status = span.attributes.statusCode;
   if (enabled.has('Requests'))
@@ -104,13 +122,18 @@ function addRequest(tables, span, row, context) {
       success: status < 400,
     });
   if (enabled.has('Dependencies') && /^\/_api\/serverlogics\/[^/]+\/?$/i.test(dimensions.RequestPath)) {
+    const type = 'PowerPagesWebApi';
+    const name = type + ' ' + dimensions.Method;
+    const timing = read ?? span;
     tables.dependencies.push({
-      ...row({ RequestName: operationName }),
+      ...row({ RequestName: operationName, Operation: name, ResourceType: type, ResourceName: dimensions.Method }),
+      timestamp: timing.startedAt,
       operation_ParentId: requestId,
-      type: 'PowerPagesWebApi',
-      name: 'PowerPagesWebApi ' + dimensions.Method,
+      type,
+      target: type,
+      name,
       resultCode: String(status),
-      duration: span.durationMs,
+      duration: timing.durationMs,
       success: status < 400,
     });
   }
@@ -149,6 +172,7 @@ function telemetryRow(span, { dimensions, requestId, operationId, operationName 
 export function appInsightsTables(spans, hex) {
   const tables = { requests: [], dependencies: [], traces: [], exceptions: [], customEvents: [] };
   const contexts = new Map();
+  const reads = serverReadTimings(spans);
   for (const span of spans) {
     const context = span.kind === 'http' ? requestContext(span, hex) : contexts.get(span.parentSpanId);
     if (!context || span.async || span.status === 'running') continue;
@@ -160,7 +184,7 @@ export function appInsightsTables(spans, hex) {
       continue;
     }
     contexts.set(span.spanId, context);
-    if (span.kind === 'http') addRequest(tables, span, row, context);
+    if (span.kind === 'http') addRequest(tables, span, row, context, reads.get(span.spanId));
     if (enabled.has('Traces')) addLogs(tables, span, row);
     if (enabled.has('Exceptions') && span.error && ['server-logic', 'render'].includes(span.kind))
       addException(tables, span, row);
