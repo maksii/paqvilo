@@ -147,7 +147,8 @@ for (const [view, width] of [
     await previous.press('Enter');
     await previous.press('Enter');
     assert.equal(await focused(next), true);
-    await size.press('ArrowDown');
+    // macOS opens the native menu on ArrowDown. Type the leading digit to change size by keyboard.
+    await size.press(process.platform === 'darwin' ? '2' : 'ArrowDown');
     assert.equal(await size.inputValue(), '20');
     assert.equal(await focused(size), true);
   });

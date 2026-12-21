@@ -178,16 +178,27 @@ test('T7: the startup lines are two clicks away, the Log stream tab then Startup
   assert.equal(await page.locator('#activity-errors').count(), 0);
   await page.locator('.ui-log-row').first().waitFor();
   // Click 2: only startup lines, in the address and as a chip.
+  // The filter chip and pressed button render while the filtered log request is pending.
+  const reached = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  ownedFixture(t).add(() => release.resolve());
+  await page.route('**/__sim/api/logs?*type=startup*', async (route) => {
+    reached.resolve();
+    await release.promise;
+    await route.continue();
+  });
   await startup.click();
   await page.waitForFunction(() => location.hash === '#activity?tab=log&type=startup');
   await page.locator('#activity-chip-type').waitFor();
   await page.locator('#activity-startup[aria-pressed="true"]').waitFor();
   const types = page.locator('table[data-table="activity-log"] tbody tr td:nth-child(2)');
-  await page.waitForFunction(() =>
-    [...document.querySelectorAll('table[data-table="activity-log"] tbody tr td:nth-child(2)')].every(
-      (cell) => cell.innerText.trim() === 'startup',
-    ),
-  );
+  await reached.promise;
+  await page.getByText('Loading log lines…').waitFor();
+  assert.equal(await page.locator('#content').getAttribute('aria-busy'), 'true');
+  assert.equal(await types.count(), 0, 'the unfiltered rows are gone while the startup read is pending');
+  release.resolve();
+  // An empty list passes every(). Read the rows only once the filtered response has rendered.
+  await workspaceSettled(page);
   const shown = await types.allInnerTexts();
   assert.ok(shown.length > 0 && shown.every((text) => text.trim() === 'startup'), shown.join());
   // A second click clears it and the other lines come back.

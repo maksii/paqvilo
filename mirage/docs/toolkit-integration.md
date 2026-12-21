@@ -79,7 +79,7 @@ sites:
 
 ```sh
 paqvilo mirage start --config paqvilo.config.yml --site writers --portals all --json
-paqvilo mirage status --config paqvilo.config.yml --portals all --json
+paqvilo mirage status --config paqvilo.config.yml --json
 paqvilo mirage stop --config paqvilo.config.yml --site readers
 ```
 

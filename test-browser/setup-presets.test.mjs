@@ -229,8 +229,10 @@ test('Quick setup leaves project data unselected and distinguishes same-name, bl
   assert.match(await form.innerText(), /Install the missing pack/);
   assert.match(await form.innerText(), /Last applied.*other/i);
   assert.match(await form.innerText(), /older.*skipped/i);
+  assert.equal(await select.locator('option').nth(1).getAttribute('value'), 'starter');
   await select.focus();
-  await page.keyboard.press('ArrowDown');
+  // macOS opens the native menu on ArrowDown. Type the first letter of Shared to select it by keyboard.
+  await page.keyboard.press(process.platform === 'darwin' ? 's' : 'ArrowDown');
   assert.equal(await select.inputValue(), 'starter');
   assert.match(await form.innerText(), /Twelve sample records <img src=x>/);
   assert.equal(await form.locator('img').count(), 0);

@@ -69,7 +69,8 @@ test('injected Lense coverage moves only exact function ranges, including nested
 });
 
 test('c8 leaves a missed branch and untouched sibling at zero with browser-only and merged coverage', async (t) => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'paqvilo-function-coverage-'));
+  // Match the physical working directory c8 sees even when the temporary root is a symlink.
+  const dir = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'paqvilo-function-coverage-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const raw = path.join(dir, 'raw');
   await fs.mkdir(raw);
