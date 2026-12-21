@@ -145,11 +145,22 @@ function analysisSiteArgs(catalogue, site, args) {
   };
 }
 
+function analysisSiteName(catalogue, site) {
+  return (
+    site ?? catalogue.settings.values.PAQVILO_SITE ?? catalogue.root.defaultSite ?? Object.keys(catalogue.sites)[0]
+  );
+}
+
+// Without a portal target, --source adds a local analysis root alongside all declared project sources.
+function standaloneAnalysisSource(source) {
+  return { sourceDir: source ? path.resolve(source) : null, analysisSourceKind: 'source', analysisWholeProject: true };
+}
+
 async function analyzeSiteReport(catalogue, site, args, failOn) {
-  const name = site ?? catalogue.settings.values.PAQVILO_SITE ?? catalogue.root.defaultSite;
+  const name = analysisSiteName(catalogue, site);
   try {
     const cfg = mirageOnlySite(catalogue.sites[name])
-      ? standaloneCatalogueConfiguration(catalogue, name, args)
+      ? { ...standaloneCatalogueConfiguration(catalogue, name, args), ...standaloneAnalysisSource(args.source) }
       : await loadConfig(analysisSiteArgs(catalogue, site, args));
     if (args.project) cfg.mirageConfig.project = path.resolve(args.project);
     const siteName = cfg.siteName ?? name;
@@ -183,9 +194,7 @@ function printAnalyzeReport(reports) {
 function localAnalysisReport(args, failOn) {
   const projectFile = args.project ? path.resolve(args.project) : null;
   const cfg = {
-    sourceDir: args.source ? path.resolve(args.source) : null,
-    analysisSourceKind: 'source',
-    analysisWholeProject: Boolean(projectFile),
+    ...standaloneAnalysisSource(args.source),
     configDir: projectFile ? path.dirname(projectFile) : process.cwd(),
     mirageConfig: { project: projectFile },
   };
@@ -204,16 +213,15 @@ function localAnalysisReport(args, failOn) {
 // Checked before any source is read, with the same message lense doctor gives for an unknown environment.
 function checkEnvironmentOption(catalogue, args) {
   if (args.all || !args.env) return;
-  const name =
-    args.site ??
-    catalogue.settings.values.PAQVILO_SITE ??
-    catalogue.root.defaultSite ??
-    Object.keys(catalogue.sites)[0];
+  const name = analysisSiteName(catalogue, args.site);
   const site = catalogue.sites[name];
-  if (!site || mirageOnlySite(site) || Object.hasOwn(site.environments, args.env)) return;
+  if (!site) return;
+  const environments = Object.keys(site.environments ?? {});
+  if (!environments.length && mirageOnlySite(site)) environments.push('local');
+  if (environments.includes(args.env)) return;
   throw Object.assign(
     new Error(
-      `Unknown environment "${args.env}" for site "${name}". Known: ${Object.keys(site.environments).join(', ') || '(none)'}. Run "${paqviloCommand(['lense', 'list'], { script: 'list', config: catalogue.configFile })}" to see them.`,
+      `Unknown environment "${args.env}" for site "${name}". Known: ${environments.join(', ') || '(none)'}. Run "${paqviloCommand(['lense', 'list'], { script: 'list', config: catalogue.configFile })}" to see them.`,
     ),
     { code: 'invalid_argument' },
   );

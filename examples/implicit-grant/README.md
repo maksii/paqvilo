@@ -106,6 +106,10 @@ retries the read within the same request budget.
 
 ### Verify
 
+Run these checks from the root of a prepared Paqvilo source checkout after installing the Function dependencies.
+The npm package includes the demo and launcher. The launcher and browser tests are available in the source checkout.
+The browser test launches Microsoft Edge on every platform, including Linux. Install Edge before running it.
+
 ```sh
 npm run test:implicit-grant
 node --test --import ./test/browser-bootstrap.mjs --test-timeout=120000 examples/implicit-grant/flow-browser.test.mjs

@@ -11,10 +11,45 @@ const stable = (value) =>
   );
 const same = (a, b) => a === b || stable(a) === stable(b);
 
+// The server locates the page and the editor locates the row using the same linked identity.
+const recordKey = (value) =>
+  String(value ?? '')
+    .replace(/[{}]/g, '')
+    .toLowerCase();
+export function linkedRecord(mapping, id, partition) {
+  const target = recordKey(id);
+  return (row) =>
+    recordKey(row[mapping.idColumn] ?? row.id) === target &&
+    (mapping.tableType !== 'Elastic' || (row.partitionid ?? null) === partition);
+}
+
+// The store reads an ISO date-time without a zone as UTC. Date.parse would use the editor's local zone.
+function scheduledTime(value) {
+  if (typeof value !== 'string') return Number.NaN;
+  const text = value.trim();
+  return Date.parse(/[T ]/i.test(text) && !/(?:Z|[+-]\d\d:?\d\d)$/i.test(text) ? text + 'Z' : text);
+}
+
 // A binding writes the underlying lookup (and potentially its partition), and changing state
 // may assign a default status. Include these implicit writes in comparison and recovery.
-function affectedFields(mapping, key) {
+function affectedFields(mapping, key, patch, ...rows) {
   if (key === 'statecode' && mapping.stateStatusDefaults) return [key, 'statuscode'];
+  // stampActivityUpdate moves the opposite endpoint when a single appointment edit crosses it.
+  // Recovery needs both snapshots because a competing edit can introduce or remove the crossing.
+  if (mapping.logicalName === 'appointment') {
+    if (
+      key === 'scheduledstart' &&
+      !Object.hasOwn(patch, 'scheduledend') &&
+      rows.some((row) => scheduledTime(patch.scheduledstart) > scheduledTime(row.scheduledend))
+    )
+      return [key, 'scheduledend'];
+    if (
+      key === 'scheduledend' &&
+      !Object.hasOwn(patch, 'scheduledstart') &&
+      rows.some((row) => scheduledTime(patch.scheduledend) < scheduledTime(row.scheduledstart))
+    )
+      return [key, 'scheduledstart'];
+  }
   if (!key.endsWith('@odata.bind')) return [key];
   const navigation = key.slice(0, -11);
   const field = mapping.relationships?.[navigation]?.from ?? navigation;
@@ -24,7 +59,7 @@ function affectedFields(mapping, key) {
 // Fingerprint only the original values touched by the patch. Send a fixed-size header even for
 // large records, without exposing field contents in URLs or headers. Both hosts check it at commit.
 export async function recordBaseline(mapping, row, patch) {
-  const fields = Object.keys(patch).flatMap((key) => affectedFields(mapping, key));
+  const fields = Object.keys(patch).flatMap((key) => affectedFields(mapping, key, patch, row));
   const before = Object.fromEntries(fields.map((key) => [key, Object.hasOwn(row, key) ? [row[key]] : []]));
   const partition = mapping.tableType === 'Elastic' ? [row.partitionid] : [];
   const bytes = new TextEncoder().encode(stable([mapping.idColumn, row[mapping.idColumn], partition, before]));
@@ -46,6 +81,10 @@ export function recordChanges({ original, mapping }, draft) {
   );
   if (!changed.length) throw new Error('No fields changed. Edit a value or select Cancel.');
   const patch = Object.fromEntries(changed);
+  if (mapping.logicalName === 'appointment' && Object.hasOwn(patch, 'scheduleddurationminutes'))
+    throw new Error(
+      'Keep scheduleddurationminutes unchanged. Edit scheduledstart or scheduledend to change the duration.',
+    );
   for (const key of ['modifiedon', 'versionnumber']) {
     if (Object.hasOwn(patch, key)) throw new Error('Keep ' + key + ' unchanged. The simulator manages this value.');
   }
@@ -56,7 +95,9 @@ export function conflictingFields({ mapping, original }, latest, patch) {
   const fields = new Set();
   const keys = [];
   for (const key of Object.keys(patch)) {
-    const changed = affectedFields(mapping, key).filter((field) => !same(original[field], latest[field]));
+    const changed = affectedFields(mapping, key, patch, original, latest).filter(
+      (field) => !same(original[field], latest[field]),
+    );
     if (changed.length) keys.push(key);
     for (const field of changed) fields.add(field);
   }

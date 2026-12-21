@@ -210,7 +210,9 @@ jobs:
   publish:
     name: Publish (${{ matrix.variant }})
     needs: build
-    if: inputs.publish == true
+    # Manual and reusable runs skip changes. Require the build matrix itself to have succeeded.
+    if: >-
+      !cancelled() && needs.build.result == 'success' && inputs.publish == true
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:

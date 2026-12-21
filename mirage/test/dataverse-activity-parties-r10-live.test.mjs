@@ -6,6 +6,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { emptyState } from '../lib/data.mjs';
+import { callerParties } from '../lib/dataverse-activity-parties.mjs';
 import { jsonRequests, signedInDataverse } from './support/signed-in-dataverse.mjs';
 
 const APP = '10000000-0000-4000-8000-0000000000b0';
@@ -109,6 +110,68 @@ test('an email to an account and a contact addresses them by their email and kee
   assert.equal(contact.json.emailaddress1, 'ada@example.invalid');
   const account = await send('GET', `accounts(${ACCOUNT})?$select=emailaddress1`);
   assert.equal(account.json.emailaddress1, 'ltd@example.invalid');
+});
+
+// @test-kind contract: typed activity references keep the email's parties independent of other tables sharing its ID
+test('a matching phone call ID neither supplies email recipients nor loses parties when the email changes', async (t) => {
+  const { send, me } = await start(t);
+  const call = await send('POST', 'phonecalls', {
+    activityid: EMAIL,
+    subject: 'Call',
+    'regardingobjectid_contact@odata.bind': `/contacts(${CONTACT})`,
+    phonecall_activity_parties: [{ participationtypemask: 2, addressused: 'call@example.invalid' }],
+  });
+  assert.equal(call.status, 204);
+  const callParties = async () => {
+    const answer = await send(
+      'GET',
+      `phonecalls(${EMAIL})/phonecall_activity_parties?$select=participationtypemask,addressused,_partyid_value`,
+    );
+    assert.equal(answer.status, 200);
+    return answer.json.value
+      .map((party) => [party.participationtypemask, party.addressused, party._partyid_value])
+      .sort((a, b) => a[0] - b[0]);
+  };
+  const before = await callParties();
+  assert.deepEqual(before, [
+    [2, 'call@example.invalid', null],
+    [8, null, CONTACT],
+    [9, null, me],
+  ]);
+  const email = await send('POST', 'emails', {
+    activityid: EMAIL,
+    subject: 'Mail',
+    email_activity_parties: [{ participationtypemask: 2, addressused: 'mail@example.invalid' }],
+  });
+  assert.equal(email.status, 204);
+  const path = `emails(${EMAIL})`;
+  assert.equal((await send('GET', path + '?$select=torecipients')).json.torecipients, 'mail@example.invalid;');
+  const patched = await send('PATCH', path, {
+    email_activity_parties: [],
+    'regardingobjectid_contact@odata.bind': `/contacts(${OTHER_CONTACT})`,
+  });
+  assert.equal(patched.status, 204);
+  const read = await send('GET', path + '?$select=torecipients,_regardingobjectid_value');
+  assert.equal(read.json.torecipients, null);
+  assert.equal(read.json._regardingobjectid_value, OTHER_CONTACT);
+  assert.deepEqual(await callParties(), before);
+});
+
+// @test-kind compatibility: legacy stored party rows can carry a bare activity ID without a table
+test('untyped activity references still match by ID while typed references require a matching table', () => {
+  const bare = { activityid: EMAIL, participationtypemask: 2 };
+  const wrapped = { activityid: { id: EMAIL }, participationtypemask: 2 };
+  const phone = { activityid: { id: EMAIL, logicalName: 'PhoneCall' }, participationtypemask: 2 };
+  const annotated = {
+    activityid: { value: EMAIL },
+    [`_activityid_value${LOGICAL}`]: 'email',
+    participationtypemask: 2,
+  };
+  const store = { state: { tables: { activityparty: [bare, wrapped, phone, annotated] } } };
+  assert.deepEqual(callerParties(store, EMAIL), [bare, wrapped, phone, annotated]);
+  assert.deepEqual(callerParties(store, EMAIL, 'email'), [bare, wrapped, annotated]);
+  assert.deepEqual(callerParties(store, EMAIL, 'phonecall'), [bare, wrapped, phone]);
+  assert.deepEqual(callerParties(store, TASK, 'email'), []);
 });
 
 test('a task re-regarded or cleared moves its Regarding party, and a closed task ends', async (t) => {

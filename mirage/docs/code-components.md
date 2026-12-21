@@ -432,12 +432,17 @@ keeps it (operation, table, message, error code and HTTP status) in `__paqviloPc
 and writes a console warning. A `WebAPI` control on sources without any imported table mapping reports
 `PCF_WEBAPI_MAPPING_MISSING`.
 
-`utils.getEntityMetadata(table, columns)` reads `/_api/EntityDefinitions(LogicalName='<table>')` with the requested
-columns in `$expand` and the `pcf-entity-logical-name` header, as the Power Pages host does; a request without that
-header gets 404 "Resource not found for the segment EntityMetadata.". Its `Attributes` is a collection with `get`,
-`getByIndex`, `forEach` and `getLength`. Mirage also requires a signed-in contact and a table in the exported Solution
-metadata, and answers only the request shape the host sends; a refusal under these local rules records
-`PCF_ENTITY_DEFINITIONS_LOCAL_ACCESS`.
+### Table metadata
+
+`utils.getEntityMetadata(table, columns)` requests `/_api/EntityDefinitions(LogicalName='<table>')` with the
+requested columns in `$expand` and the `pcf-entity-logical-name` header. Handle rejection in your control.
+By default this request returns 403 `9004010E`. Without the host header it returns 404 `9004010C`.
+
+If your site returns metadata for that request, set
+[`observed.webApiEntityDefinitions`](../../docs/configuration.md#observed-platform-behaviour) to `answered` with
+evidence. Mirage then requires the host's request shape, a matching header, a signed-in contact and a table in the
+exported Solution metadata. A refusal under the local access rules records `PCF_ENTITY_DEFINITIONS_LOCAL_ACCESS`.
+On success, the `Attributes` collection supports `get`, `getByIndex`, `forEach` and `getLength`.
 
 ## Localized resources
 

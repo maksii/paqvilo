@@ -71,7 +71,7 @@ import {
   untrackedEntries,
 } from './state-tracking.mjs';
 import { jsonChunks, stateDigest } from './state-stream.mjs';
-import { stampActivityAddresses } from './dataverse-activity-parties.mjs';
+import { belongsToActivity, stampActivityAddresses } from './dataverse-activity-parties.mjs';
 import { initializationFingerprint, initializationDelta, initializationEntries } from './state-initialization.mjs';
 import { validatePersonaCatalog } from './persona-catalog.mjs';
 import {
@@ -4215,7 +4215,7 @@ export class DataStore {
       const party = table[index];
       if (
         Number(party.participationtypemask) === ACTIVITY_REGARDING_PARTY &&
-        String(scalar(party.activityid?.id ?? party.activityid)).toLowerCase() === id
+        belongsToActivity(party, id, mapping.logicalName)
       )
         this.removeRow(parties.logicalName, table, index);
     }

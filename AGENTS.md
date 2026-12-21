@@ -48,8 +48,9 @@ Follow the user's scope.
 
 ## Inspect and validate
 
-Run from the toolkit checkout with the Node version in `.node-version` (the dependency check reports an older one as
-not ready). Use Node commands for JSON (npm adds a preamble):
+Run from the toolkit checkout with the Node.js version in `.node-version` and the npm version in `package.json` under
+`packageManager`. The dependency check accepts the wider Node.js range supported by the published package.
+Use Node commands for JSON (npm adds a preamble):
 
 ```sh
 node scripts/ensure-dependencies.mjs --check --json --browser msedge

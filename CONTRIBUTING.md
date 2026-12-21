@@ -27,9 +27,10 @@ npm run setup:repo
 On Windows, use a short checkout path such as `D:\src\paqvilo` if Git reports `Filename too long` for the
 example portal. A failed checkout can leave tracked files missing.
 
-`setup:repo` installs the locked dependencies of the root, Mirage, the SDK clients and the example projects
-(`npm run ci:prepare -- --quality`), primes the offline package-smoke cache (`npm run cache:package`) and sets
-`core.hooksPath` to the tracked `.githooks/` in the repository configuration (`npm run hooks:install`). `npm run setup` runs only
+`setup:repo` runs `npm run ci:prepare -- --quality` to install the toolkit, Mirage, the three npm SDK clients and the
+examples. The project example links to this checkout without a lockfile. Use `npm run ci:sdk:prepare` for the
+Python and .NET fixtures. Setup also primes the offline package-smoke cache (`npm run cache:package`) and
+configures or verifies the tracked Git hooks (`npm run hooks:install`). `npm run setup` runs only
 the dependency bootstrap that the published package also uses. In PowerShell, call `npm.cmd` when passing script
 arguments after `--`.
 

@@ -132,9 +132,6 @@ export function isSecuredField(field) {
 const idColumnOf = (mapping) => mapping.idColumn ?? `${mapping.logicalName}id`;
 const idOf = (mapping, row, prefix = '') => row?.[`${prefix}${idColumnOf(mapping)}`];
 
-// Field sharing keys AttributeId on the column's metadata id.
-const attributeIdOf = (organizationId, entity, name) => metadataComponentId(organizationId, 'attribute', entity, name);
-
 // The 403 status, AccessDenied code and principal-type wording are a guess.
 /** The column-security refusal of a write (also used by dataverse-customapi.mjs for low-code plug-in changes). */
 export function denied(operation, user, name, entity) {
@@ -212,6 +209,9 @@ function createFieldSecurity({
   const reporter = onceReporter(diagnostic);
   const report = (entry) => reporter.report(entry, `${entry.code}\u0000${entry.table}\u0000${entry.column}`);
   const rows = (logical) => store.tableRows(logical);
+  // Shares and reported privileges use the same MetadataId as EntityDefinitions, including imported columns.
+  const attributeIdOf = (entity, name) =>
+    metadataComponentId(organizationId(), 'attribute', entity, name, store.state.mappings);
   const isAdmin = (user) => isSystemAdministrator(principals, user);
   const mappingField = (mapping, name, source = metadataFields(mapping?.logicalName)) => ({
     ...source?.[name],
@@ -349,7 +349,7 @@ function createFieldSecurity({
     if (isAdmin(user)) return { create: true, read: true, update: true, unmasked: UNMASK_ALL };
     const { profiles, principals: ids } = scopeOf('systemuser', user.systemuserid);
     const perm = grantsOf(profiles).get(`${key(entity)}.${key(name)}`) ?? {};
-    const shared = sharedOf(ids, recordId, attributeIdOf(organizationId(), entity, name));
+    const shared = sharedOf(ids, recordId, attributeIdOf(entity, name));
     return {
       create: perm.cancreate === ALLOWED,
       read: perm.canread === ALLOWED || shared.read,
@@ -437,7 +437,7 @@ function createFieldSecurity({
           scope ??= scopeOf('systemuser', user.systemuserid);
           grants ??= grantsOf(scope.profiles);
           const permission = grants.get(`${key(logical)}.${key(column)}`) ?? {};
-          const shared = sharedOf(scope.principals, recordId, attributeIdOf(organizationId(), logical, column));
+          const shared = sharedOf(scope.principals, recordId, attributeIdOf(logical, column));
           access = rights(
             permission.canread === ALLOWED || shared.read,
             permission.cancreate === ALLOWED,
@@ -636,7 +636,7 @@ function createFieldSecurity({
     retrievePrivileges(kind, id) {
       const { profiles } = scopeOf(kind, id);
       return [...grantsOf(profiles).values()].map((g) => ({
-        AttributeId: attributeIdOf(organizationId(), g.entity, g.name),
+        AttributeId: attributeIdOf(g.entity, g.name),
         CanCreate: g.cancreate,
         CanRead: g.canread,
         CanReadUnMasked: g.canreadunmasked,

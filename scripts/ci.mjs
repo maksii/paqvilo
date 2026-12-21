@@ -63,7 +63,9 @@ function environment(name, value) {
 }
 export function verifyClrSdk(sdk) {
   if (createHash('sha256').update(fs.readFileSync(sdk)).digest('hex') !== SDK_DLL_SHA256)
-    throw new Error('CLR SDK fixture DLL digest mismatch; run ci:prepare to restore the verified public fixture.');
+    throw new Error(
+      'CLR SDK fixture DLL digest mismatch; use npm run ci:prepare to restore the verified public fixture.',
+    );
 }
 
 /**
@@ -217,7 +219,7 @@ function requireEcosystemFixtures() {
   for (const [repository, , , members] of ECOSYSTEM)
     for (const member of members)
       if (!fs.existsSync(path.join(ecosystemRoot(), repository.replace('/', '__'), member)))
-        throw new Error('Incomplete CI validation: public ecosystem fixtures missing; run ci:prepare.');
+        throw new Error('Incomplete CI validation: public ecosystem fixtures missing; use npm run ci:prepare.');
   // Not a PAQVILO_ name: the toolkit rejects unknown PAQVILO_ settings in every spawned CLI.
   environment('PAQ_TEST_ECOSYSTEM_FIXTURES', ecosystemRoot());
 }
@@ -342,7 +344,7 @@ export function requireExampleBrowserDependency(project, checkout = root) {
   const expected = lock.packages?.['node_modules/playwright-core']?.version;
   if (!actual || !expected || actual !== expected)
     throw new Error(
-      'Incomplete example validation: resolved Playwright differs from the toolkit lockfile; run ci:prepare.',
+      'Incomplete example validation: resolved Playwright differs from the toolkit lockfile; use npm run ci:prepare.',
     );
 }
 
@@ -503,18 +505,18 @@ function requireLockedClients(projects, preparation) {
 function requireSdkClients() {
   requireLockedClients(
     ['mirage/test-sdk/tds', 'mirage/test-sdk/dynamics-web-api', 'mirage/test-sdk/cert-auth'],
-    'ci:prepare --quality',
+    'npm run ci:prepare -- --quality',
   );
 }
 
 function requireQualityDependencies() {
   requireSdkClients();
-  requireLockedClients(['examples/implicit-grant/functions'], 'ci:prepare --quality');
+  requireLockedClients(['examples/implicit-grant/functions'], 'npm run ci:prepare -- --quality');
   for (const project of ['examples/project', 'examples/company-operations']) {
     const dependency = path.join(root, project, 'node_modules/paqvilo');
     if (!fs.existsSync(path.join(dependency, 'package.json')) || fs.realpathSync(dependency) !== fs.realpathSync(root))
       throw new Error(
-        'Incomplete quality validation: fixture self-imports must link this checkout; run ci:prepare --quality.',
+        'Incomplete quality validation: fixture self-imports must link this checkout; use npm run ci:prepare -- --quality.',
       );
     requireExampleBrowserDependency(project);
   }
@@ -544,18 +546,18 @@ function requireClrFixtureFile({ required = true } = {}) {
     path.join(root, '.paqvilo/ci/sdk-reference/reference/lib/net462/Microsoft.Xrm.Sdk.dll');
   if (!fs.existsSync(sdk)) {
     if (!required) return;
-    throw new Error('Incomplete CI validation: CLR SDK fixture missing; run ci:prepare.');
+    throw new Error('Incomplete CI validation: CLR SDK fixture missing; use npm run ci:prepare.');
   }
   verifyClrSdk(sdk);
   environment('PAQ_TEST_XRM_SDK', sdk);
 }
 
 function requireExampleFixtures() {
-  requireLockedClients(['examples/implicit-grant/functions'], 'ci:prepare --suite examples');
+  requireLockedClients(['examples/implicit-grant/functions'], 'npm run ci:prepare -- --suite examples');
   for (const project of ['examples/project', 'examples/company-operations']) {
     const dependency = path.join(root, project, 'node_modules/paqvilo');
     if (!fs.existsSync(path.join(dependency, 'package.json')) || fs.realpathSync(dependency) !== fs.realpathSync(root))
-      throw new Error(`Incomplete CI validation: ${project} must link to this checkout; run ci:prepare.`);
+      throw new Error(`Incomplete CI validation: ${project} must link to this checkout; use npm run ci:prepare.`);
     requireExampleBrowserDependency(project);
   }
   if (unitPlatformNeedsSdk()) requireSdkProjectionDriver();
@@ -563,7 +565,7 @@ function requireExampleFixtures() {
 
 function requireSdkProjectionDriver() {
   if (!fs.existsSync(path.join(root, 'examples/company-operations/plugins/SdkProbes/bin/Release/net462/SdkProbes.exe')))
-    throw new Error('Incomplete CI validation: SDK projection driver build missing; run ci:prepare.');
+    throw new Error('Incomplete CI validation: SDK projection driver build missing; use npm run ci:prepare.');
 }
 
 /** Recheck mutable prerequisites before reusing evidence for an otherwise identical source tree. */

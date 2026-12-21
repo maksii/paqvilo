@@ -70,6 +70,19 @@ test('core commands reject extra positionals and retain preflight invocation exi
   assert.match(help.stdout, /Commands:/);
 });
 
+test('Solution order is validated even when inspection or standalone preflight skips root resolution', async () => {
+  for (const [command, ...args] of [
+    ['inspect', '--source', fixture],
+    ['inspect', '--runtime', 'dataverse-api', '--solution-root', fixture],
+    ['preflight', '--runtime', 'dataverse-api', '--solution-root', fixture],
+  ]) {
+    const result = await runMirage(command, ...args, '--solution-order', 'bogus', '--json');
+    assert.equal(result.status, command === 'preflight' ? 2 : 1, command);
+    assert.equal(result.stderr, '');
+    assert.equal(JSON.parse(result.stdout).error.message, '--solution-order must be derived or explicit');
+  }
+});
+
 test('render and matrix limits reject invalid values before running', () => {
   for (const value of ['nope', '0', '1.5', '1e3', '9007199254740992']) {
     for (const tool of ['render-sweep', 'portal-matrix']) {

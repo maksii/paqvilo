@@ -32,7 +32,7 @@ function settingsYaml() {
 const cup = (n) => ({ x_cupid: R(n), x_label: `Cup ${n}`, x_rank: n });
 
 // A JSON.NET portal with seven cups and three plates under Global grants, paged by the keyset cursor.
-async function cupSite(t, observed = {}) {
+async function cupSite(t, observed = {}, cups = [1, 2, 3, 4, 5, 6, 7].map(cup)) {
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'pp-r14-'));
   ownedFixture(t).remove(() => fs.rm(dir, { recursive: true, force: true }));
   await fs.writeFile(path.join(dir, 'website.yml'), `adx_websiteid: ${R(100)}\nadx_name: Cups`);
@@ -62,7 +62,7 @@ async function cupSite(t, observed = {}) {
           },
         },
         tables: {
-          x_cup: [1, 2, 3, 4, 5, 6, 7].map(cup),
+          x_cup: cups,
           x_plate: [1, 2, 3].map((n) => ({ x_plateid: R(50 + n), x_title: `Plate ${n}` })),
           contact: [{ contactid: VISITOR, fullname: 'Invented Visitor' }],
         },
@@ -138,6 +138,40 @@ test('the paging cookie resumes after its row under the options it is sent with'
     { headers: SIZE(2) },
   );
   assert.deepEqual(labels(reversed), ['1']);
+});
+
+// @test-kind contract: a keyset page without $orderby continues in primary key order even when its last row leaves the result.
+test('an implicit primary key cursor survives filtering out or deleting the last row', async (t) => {
+  const call = await cupSite(t);
+  const first = await call('/_api/x_cups?$select=x_label&$filter=x_rank gt 0', { headers: SIZE(2) });
+  assert.deepEqual(labels(first), ['1', '2']);
+  const narrowed = new URL(first.json['@odata.nextLink']);
+  narrowed.searchParams.set('$filter', 'x_rank gt 2');
+  const second = await call(narrowed.pathname + narrowed.search, { headers: SIZE(2) });
+  assert.deepEqual(labels(second), ['3', '4']);
+  assert.equal((await call(`/_api/x_cups(${R(2)})`, { method: 'DELETE' })).status, 204);
+  assert.deepEqual(await walk(call, first, SIZE(2)), [['3', '4'], ['5', '6'], ['7']]);
+});
+
+// @test-kind contract: an empty text order key stays distinct from null after its row leaves the result.
+test('a keyset cursor at an empty string survives filtering out the last row in either direction', async (t) => {
+  const cups = ['', '', null, null, 'A', 'B', 'C'].map((x_label, index) => ({ ...cup(index + 1), x_label }));
+  const call = await cupSite(t, {}, cups);
+  const ranks = (answer) => answer.json.value.map((row) => row.x_rank);
+  for (const [direction, before, after] of [
+    ['asc', [3, 4, 1, 2], [5, 6, 7]],
+    ['desc', [7, 6, 5, 1], [2, 3, 4]],
+  ]) {
+    const first = await call(`/_api/x_cups?$select=x_rank,x_label&$filter=x_rank gt 0&$orderby=x_label ${direction}`, {
+      headers: SIZE(4),
+    });
+    assert.deepEqual(ranks(first), before, direction);
+    const next = new URL(first.json['@odata.nextLink']);
+    next.searchParams.set('$filter', `x_rank ne ${before.at(-1)}`);
+    const second = await call(next.pathname + next.search, { headers: SIZE(4) });
+    assert.deepEqual(ranks(second), after, direction);
+    assert.equal(second.json['@odata.nextLink'], undefined);
+  }
 });
 
 test('a deleted next-page row is skipped and another table refuses the token', async (t) => {

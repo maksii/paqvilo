@@ -21,13 +21,18 @@ pinned to the old version. For a prerelease build, follow [branch packages](bran
 
 - **Project setup.** Choose export folders, check prerequisites and recover an unfinished configuration on a
   narrow or wide screen. Locked defaults and shared settings stay intact when you edit an individual profile.
+  [Select existing worktrees](configuration.md#choose-an-existing-checkout-for-each-environment) per environment
+  for the portal, Solution exports and plug-in builds. Paqvilo reads local edits and leaves each branch in place.
 - **Lense.** Inspect a selected element, compare sources and return to the originating control with the keyboard.
   Each panel tab keeps its own search. The [Lense guide](lense.md) explains when a change can be applied in the
   browser and when it needs deployment. Actions on a live portal can still change live data.
+- **Local data presets.** In a Mirage Power Pages preview, open **Tweaks → Data presets** to find and review a
+  preset. **Apply now** replaces the sections it supplies for everyone using that runtime. Check
+  [where edits are saved](../mirage/docs/sim-administration.md#data-presets) before switching.
 - **Mirage administration.** Follow a request in [Activity](../mirage/docs/tracing.md) and check the steps behind a
   permission decision. Open queue or outbox details on demand. Changing views no longer lets an earlier
-  response replace your current selection. [Switch several rules](../mirage/docs/sim-administration.md)
-  in one request and undo the latest batch even after a restart.
+  response replace your current selection. [Switch several rules](../mirage/docs/sim-administration.md#switch-declarative-rules-together)
+  in one request. Persisted runtimes can undo the latest batch after a restart. In dry-run mode, undo before stopping.
 - **Forms, lists and queries.** Check lookup views, many-to-many subgrids and responsive forms against your
   export. Literal FetchXML `ne` and `neq` now match stored nulls in numeric, money, Boolean and choice columns.
   Distinct queries can page by cookie when the projected row keys are unambiguous. Recheck tests that assumed
@@ -35,6 +40,8 @@ pinned to the old version. For a prerelease build, follow [branch packages](bran
 - **Dataverse Web API.** [Create related rows](../mirage/docs/dataverse-api.md#creating-related-rows) with
   binds to a parent or an earlier sibling. Multipart batches accept LF line endings and spaces in query expressions.
   Read custom many-to-many links through the intersect entity set and change them through `$ref`.
+  [Replace a note's attachment](../mirage/docs/dataverse-api.md#files-and-images) with a block upload that
+  keeps the original note ID.
 - **CLR plug-ins.** The default HTTP clients now refuse external destinations. Use
   [`pluginOutbound`](../mirage/docs/dataverse-plugins.md#clr-plug-in-http) to route requests to a local service.
   If that service needs to call Mirage, it must acknowledge the request before making the callback.
@@ -45,6 +52,24 @@ pinned to the old version. For a prerelease build, follow [branch packages](bran
   bounds file reads and releases pending work when a session closes. See [runtime loading](../mirage/docs/runtime-performance.md).
 - **Contributors.** [Local checks](../CONTRIBUTING.md#local-validation) can compare a topic against its release
   branch. If a single-branch clone lacks that history, validation explains how to fetch it before the costly jobs start.
+
+### Recheck Web API clients after upgrading
+
+Test portal and Dataverse clients separately. For a write, check the stored row as well as the response.
+When [comparing Dataverse responses](../mirage/docs/dataverse-api.md#record-and-compare-web-api-responses),
+expect generated IDs, timestamps and ETags to vary between runs.
+
+- **Paging.** Follow the returned `@odata.nextLink`. Repeat `Prefer: odata.maxpagesize=N` on each
+  [Dataverse request](../mirage/docs/dataverse-api.md#queries-and-metadata) to keep the page size stable.
+  [Portal paging](../mirage/docs/dataverse-parity.md#portal-web-api-paging) depends on permissions and site
+  behaviour. Use the observed settings only when you have evidence from your portal.
+- **Portal code components.** Handle a rejected [table metadata request](../mirage/docs/code-components.md#table-metadata).
+  Mirage now returns 403 `9004010E` by default for the host's `getEntityMetadata` request.
+- **Dataverse bulk writes.** Include `@odata.type` on each standard-table target in `CreateMultiple`,
+  `UpdateMultiple` and `UpsertMultiple`. A missing type on a populated target now returns 400 by default before
+  any rows change. See [bulk request requirements](../mirage/docs/dataverse-api.md#records-and-bulk).
+- **Appointment updates.** Send both `scheduledstart` and `scheduledend` when moving an appointment. If you
+  move only the start past the end, both times move to the new start and the duration becomes zero.
 
 ## Earlier releases
 

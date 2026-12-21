@@ -234,6 +234,65 @@ test('an email written with parties drops those of no accepted type, by POST or 
   assert.deepEqual(fault(post), [404, '0x80040217', message]);
 });
 
+async function failedPartyReplacement(t, existing) {
+  const { send } = await start(t);
+  const path = `emails(${EMAIL})`;
+  const read = () => send('GET', path + '?$select=subject,torecipients');
+  const party = { participationtypemask: 2, addressused: 'original@example.invalid' };
+  if (existing) {
+    const seed = await send('POST', 'emails', {
+      activityid: EMAIL,
+      subject: 'original',
+      email_activity_parties: [party],
+    });
+    assert.equal(seed.status, 204);
+  }
+  const before = await read();
+  assert.equal(before.status, existing ? 200 : 404);
+  const originalParties = await partiesOf(send, EMAIL);
+  assert.deepEqual(
+    originalParties,
+    existing
+      ? [
+          [2, party.addressused],
+          [9, null],
+        ]
+      : [],
+  );
+
+  // The second insert fails after the parent write, removal of any old recipients and first insert.
+  const next = {
+    ...party,
+    activitypartyid: '30000000-0000-4000-8000-0000000003d0',
+    addressused: 'new@example.invalid',
+  };
+  const patch = (parties) =>
+    send('PATCH', path, { subject: 'updated', email_activity_parties: parties }, existing ? { 'If-Match': '*' } : {});
+  const refused = await patch([next, next]);
+  assert.deepEqual([refused.status, refused.json.error.code], [412, '0x80040237']);
+  const after = await read();
+  assert.equal(after.status, before.status);
+  if (existing) assert.deepEqual(after.json, before.json);
+  assert.deepEqual(await partiesOf(send, EMAIL), originalParties);
+
+  // The failed write must leave the new party id available for a valid request.
+  assert.equal((await patch([next])).status, 204);
+  const saved = await read();
+  assert.equal(saved.status, 200);
+  assert.equal(saved.json.subject, 'updated');
+  assert.equal(saved.json.torecipients, 'new@example.invalid;');
+  assert.deepEqual(await partiesOf(send, EMAIL), [
+    [2, next.addressused],
+    [9, null],
+  ]);
+}
+
+// @test-kind contract: a late party failure rolls back the existing activity, its version and its original parties
+test('a rejected party replacement leaves the existing email unchanged', (t) => failedPartyReplacement(t, true));
+
+// @test-kind contract: an upsert and the parties it creates are one atomic store mutation
+test('a rejected party replacement leaves no new email or parties', (t) => failedPartyReplacement(t, false));
+
 test('a task written with parties creates them as rows: a PATCH refuses them, a POST checks each party', async (t) => {
   const { send, me } = await start(t);
   const ids = ['01', '02', '03', '04'].map((n) => `30000000-0000-4000-8000-0000000003${n}`);

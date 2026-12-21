@@ -1,4 +1,4 @@
-// SendEmail and BackgroundSendEmail capture outgoing email in the outbox (outbox.mjs) through the full Web API.
+// @test-kind contract: SendEmail and BackgroundSendEmail capture outgoing email in the local outbox through the full Web API.
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -102,6 +102,26 @@ test("SendEmail with IssueSend false captures a delivered entry with the email's
   assert.deepEqual(entry.source, { kind: 'SendEmail', id });
 });
 
+test('SendEmail captures only the email parties when a phone call shares its activity ID', async (t) => {
+  const { store, outbox, act, email } = await fixture(t);
+  const id = '30000000-0000-4000-8000-0000000000b1';
+  const call = await act('phonecalls', {
+    activityid: id,
+    subject: 'Call',
+    phonecall_activity_parties: [{ participationtypemask: 2, addressused: 'call@example.test' }],
+  });
+  assert.equal(call.status, 204, call.text);
+  await email({
+    activityid: id,
+    subject: 'Mail',
+    email_activity_parties: [{ participationtypemask: 2, addressused: 'mail@example.test' }],
+  });
+  assert.equal(emailRow(store, id).torecipients, 'mail@example.test;');
+  const sent = await act(`emails(${id})/Microsoft.Dynamics.CRM.SendEmail`, { IssueSend: false });
+  assert.equal(sent.status, 200, sent.text);
+  assert.deepEqual(outbox.list()[0].to, ['mail@example.test']);
+});
+
 test('SendEmail with IssueSend true queues the entry and BackgroundSendEmail marks it delivered', async (t) => {
   const { store, outbox, act, email } = await fixture(t);
   const id = await email({ subject: 'Queued one', torecipients: 'q@example.test' });
@@ -139,6 +159,50 @@ test('attachments are referenced by name, size and type; the bytes stay out of t
     { name: 'x-note.txt', contentType: 'text/plain', size: bytes.length, key: null },
   ]);
   assert.ok(!JSON.stringify(outbox.list()).includes(bytes.toString('base64')));
+});
+
+test('a template sharing an email ID supplies no attachments to SendEmail or BackgroundSendEmail', async (t) => {
+  const { store, outbox, act, email } = await fixture(t);
+  const id = await email({ subject: 'No attachments' });
+  await store.create('template', { templateid: id, title: 'Sample', templatetypecode: 'contact' }, { admin: true });
+  await store.create(
+    'activitymimeattachment',
+    {
+      objectid: { id, logical_name: 'template' },
+      objecttypecode: 'template',
+      filename: 'template-only.txt',
+      body: Buffer.from('sample').toString('base64'),
+    },
+    { admin: true },
+  );
+  assert.equal((await act(`emails(${id})/Microsoft.Dynamics.CRM.SendEmail`, { IssueSend: true })).status, 200);
+  const background = await act('BackgroundSendEmail', { Query: null });
+  assert.equal(background.status, 200, background.text);
+  assert.deepEqual(JSON.parse(background.text).HasAttachments, [false]);
+  assert.deepEqual(outbox.list()[0].attachments, []);
+});
+
+// @test-kind compatibility: an older stored attachment can reference the email by ID alone
+test('untyped attachment references still match by email ID', async (t) => {
+  const { store, outbox, act, email } = await fixture(t);
+  const id = await email({ subject: 'Legacy reference' });
+  store.state.tables.activitymimeattachment = [
+    { activitymimeattachmentid: '10000000-0000-4000-8000-000000000001', objectid: id, filename: 'old.txt' },
+    {
+      activitymimeattachmentid: '10000000-0000-4000-8000-000000000002',
+      objectid: id,
+      objecttypecode: 'template',
+      filename: 'other.txt',
+    },
+  ];
+  assert.equal((await act(`emails(${id})/Microsoft.Dynamics.CRM.SendEmail`, { IssueSend: true })).status, 200);
+  assert.deepEqual(
+    outbox.list()[0].attachments.map((entry) => entry.name),
+    ['old.txt'],
+  );
+  const background = await act('BackgroundSendEmail', { Query: null });
+  assert.equal(background.status, 200, background.text);
+  assert.deepEqual(JSON.parse(background.text).HasAttachments, [true]);
 });
 
 test('without an outbox SendEmail changes the statuscode only', async (t) => {

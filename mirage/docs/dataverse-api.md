@@ -30,9 +30,13 @@ cascades ([contract modules](dataverse-contract-modules.md)) have replay cases o
 | Managed identity endpoints | `/msi/token` or `/metadata/identity/oauth2/token`, by [mode](#managed-identity-and-federated-credentials)                                                                                     |
 | SQL (TDS) endpoint         | A separate loopback TCP listener, reported as `tdsPort` ([SQL endpoint](#sql-tds-endpoint))                                                                                                   |
 
-Error responses use the Dataverse error envelope (except a malformed `Prefer` header and an unknown `MSCRMCallerID`,
-described below) and never contain .NET stack traces. The JSON reader accepts one leading UTF-8 BOM and keeps numeric
-literals exactly as sent, so a typed conversion error echoes your value.
+Check the HTTP status and `Content-Type` before parsing an error. Most JSON errors use the Dataverse `error`
+envelope. Routing can fail earlier. For example, `?x=1&x=2` on an entity set returns 400 with top-level `Message`,
+`ExceptionMessage`, `ExceptionType`, `StackTrace` and `ErrorCode` fields. The stack trace simulates the service.
+A malformed `Prefer` header and an unknown `MSCRMCallerID` also have their own responses, described below.
+
+The JSON reader accepts one leading UTF-8 BOM and keeps numeric literals exactly as sent, so a typed conversion
+error echoes your value.
 
 ## Enable it
 
@@ -82,7 +86,7 @@ Unknown keys are refused.
 | `tds`                                                            | `{ enabled, port }`. Default `{ enabled: true, port: 0 }`. Port `1433` or `5558` is opt-in. See [SQL endpoint](#sql-tds-endpoint).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `pluginTimeoutSeconds`                                           | Execution limit of a custom API's trusted handler ([custom API handlers](../../docs/project-extensions.md#custom-api-handlers)); past it the call fails with 400 `0x80040224` and its writes roll back. 1 to 3600, default `120` (the platform's 2-minute sandbox limit).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `asyncStartDelayMs`                                              | Delay before an asynchronous plug-in step or web hook job may start after its commit, 0 to 600000, default `1000`. See [asynchronous steps](dataverse-plugins.md#asynchronous-steps-and-system-jobs).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `maxUploadSessions`, `maxUploadBytes`                            | Memory bounds for in-flight uploads: open sessions (chunked `PATCH`, `Initialize*BlocksUpload`, SAS upload) and bytes held across them plus inline note and attachment SAS download copies. Exceeding either answers 400 naming the setting. Sessions expire after 15 minutes without a block. Defaults `32` and `268435456` (256 MiB).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `maxUploadSessions`, `maxUploadBytes`                            | Memory bounds for in-flight uploads: open sessions (chunked `PATCH`, `Initialize*BlocksUpload`, SAS upload) and bytes held across them plus inline note and attachment SAS download copies. Idle sessions do not expire. At capacity, Mirage can evict the least recently used range or download session. Open block uploads keep their slots. A request that still exceeds a limit gets 400 naming the setting. Defaults `32` and `268435456` (256 MiB).                                                                                                                                                                                                                                                                                                                                                                                   |
 | `currencyCode`, `currencySymbol`                                 | Base currency (`transactioncurrency` row). Defaults `USD` and `$`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `localeId`                                                       | Organization LCID (`organization.localeid` and `languagecode`). Default `1033`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `gitRemoteDirectory`                                             | Local Git working directory standing in for the source-control remote. No organization URL or remote credential belongs here.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
@@ -283,7 +287,9 @@ Cascading shares are described under [cascade](dataverse-contract-modules.md#cas
   Grouped results and aggregates do not add these flags automatically.
 - Entity sets match case-sensitively by set name; a logical name or another casing answers 404 `0x80060888`
   ("Resource not found for the segment ...").
-- `$skip` and `$format` answer 400 `0x80060888`; OData `$search` answers 501 `0x8006088a`.
+- On an entity set, `$skip` and `$format` return 400 `0x80060888` and `$search=probe` returns 501 `0x8006088a`.
+  On a single property, `$format=json` requests minimal JSON, overriding `Accept`. For `$metadata`, request XML.
+  Asking for JSON there returns 415.
 - URLs up to 32,768 characters are accepted; a longer one answers the listener's 414 page. A path
   segment over 260 characters answers 400 "Bad Request - Invalid URL". Request bodies are limited to 128 MB (413 `0x8004418a`).
 - `$filter` nests parentheses, lambdas and function calls up to 100 levels.
@@ -296,7 +302,9 @@ Cascading shares are described under [cascade](dataverse-contract-modules.md#cas
 - A key that finds no row answers 404 `0x80060891` for an alternate key and `0x80040217` for the row's id.
 - A `$filter` value with a character XML cannot hold answers 500 `0x0`.
 - A malformed `Prefer` header (an unterminated quoted string, or `\` outside quotes) answers 400
-  `{ "Message", "ErrorCode": "0x80097303" }`. Unknown or empty preferences are ignored.
+  with `Message` and `ErrorCode` (`0x80097303`). Omit `odata.maxpagesize` when you have no size to request.
+  On an authenticated collection read, `Prefer: odata.maxpagesize=` returns an empty 500 response. A value such
+  as `1.5` returns 405 `0x80060888`. Use a 32-bit integer.
 
 ### Headers
 
@@ -313,8 +321,11 @@ Cascading shares are described under [cascade](dataverse-contract-modules.md#cas
   without it the write replaces them. `Consistency` is accepted as a no-op.
 - An update or upsert by key repeats the key text of the request in `Location` and `OData-EntityId`, also when the row now
   holds another key value.
-- A 200 answer is compressed when the request accepts it, with `br` before `gzip`.
-- `x-ms-client-request-id` is echoed. Every response carries `x-ms-service-request-id`, `REQ_ID` and `x-ms-dop-hint`.
+- A 200 JSON response uses Brotli for `Accept-Encoding: gzip, deflate, br`. If both `br` and `gzip` have weights
+  below 1, the last one listed wins. Errors and `application/octet-stream` downloads stay uncompressed.
+- When tracing is enabled, Mirage records `x-ms-client-request-id` as `clientRequestId` on the HTTP span.
+  The response omits that header. Save `x-ms-service-request-id` when present. It can differ from `REQ_ID`,
+  and early failures can omit `REQ_ID` and `x-ms-dop-hint`.
   Authenticated responses carry `x-ms-ratelimit-burst-remaining-xrm-requests` and
   `x-ms-ratelimit-time-remaining-xrm-requests` only while the matching `serviceProtection` limit is set.
 
@@ -380,6 +391,11 @@ A table created through `EntityDefinitions` is tracked only when the POST or a l
 true; omitted, it is off.
 
 ## Queries and metadata
+
+Follow `@odata.nextLink` as returned. Repeat `Prefer: odata.maxpagesize=N` on each request to keep the same
+page size. Changing it mid-query can change how many rows remain under `$top`. For a query ordered by a lookup,
+Mirage can resume from the saved parent name even if the last row of the previous page has been deleted.
+The [portal Web API](dataverse-parity.md#portal-web-api-paging) has separate paging rules.
 
 - Query options `$select`, `$filter`, `$orderby`, `$top`, `$expand`, `$count`, annotations and `$apply` (run by the
   local query engine). Paging with `odata.maxpagesize` and `$skiptoken`. Navigation properties and `$ref`.

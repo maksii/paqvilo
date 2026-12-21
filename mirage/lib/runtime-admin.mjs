@@ -1,6 +1,6 @@
 // Generic local administration shared by portal and solution-only hosts.
 import fs from 'node:fs/promises';
-import { recordBaseline } from '../admin/record-edit.mjs';
+import { linkedRecord, recordBaseline } from '../admin/record-edit.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
 import { platformSettingEntries, validatePlatformOverrides } from './platform-settings.mjs';
 import { sameToken } from './admin-origin.mjs';
@@ -129,12 +129,23 @@ export function createRuntimeAdminRouter({
     const identity = { admin: true };
     const pageSize = Math.min(100, Math.max(1, Number.parseInt(url.searchParams.get('pageSize'), 10) || 25));
     const search = (url.searchParams.get('search') ?? '').trim().toLowerCase();
-    const rows = store
-      .rows(entity, identity)
-      .filter((row) => !search || JSON.stringify(row).toLowerCase().includes(search));
+    // References to a linked ID can fill earlier pages. Locate the exact row during the normal
+    // filtered read and return only its page, without reading the other pages into the browser.
+    const target =
+      search && url.searchParams.get('focus') === 'id'
+        ? linkedRecord(store.resolveMapping(entity), search, url.searchParams.get('partitionid'))
+        : null;
+    const rows = [];
+    let index = -1;
+    for (const row of store.rows(entity, identity)) {
+      if (index < 0 && target?.(row)) index = rows.length;
+      else if (search && !JSON.stringify(row).toLowerCase().includes(search)) continue;
+      rows.push(row);
+    }
     // sort=<column>&order=asc|desc: the admin's sortable record table sorts the whole table before paging.
     const sortKey = url.searchParams.get('sort');
     if (sortKey) {
+      const selected = rows[index];
       const direction = url.searchParams.get('order') === 'desc' ? -1 : 1;
       const empty = (value) => value === null || value === undefined || value === '';
       rows.sort((a, b) => {
@@ -148,10 +159,12 @@ export function createRuntimeAdminRouter({
           (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y))) * direction
         );
       });
+      if (index >= 0) index = rows.indexOf(selected);
     }
+    const requested = index >= 0 ? Math.floor(index / pageSize) + 1 : Number.parseInt(url.searchParams.get('page'), 10);
     const total = rows.length,
       pageSizeCount = Math.max(1, Math.ceil(total / pageSize)),
-      page = Math.min(pageSizeCount, Math.max(1, Number.parseInt(url.searchParams.get('page'), 10) || 1));
+      page = Math.min(pageSizeCount, Math.max(1, requested || 1));
     return json(res, 200, {
       items: rows.slice((page - 1) * pageSize, page * pageSize),
       total,

@@ -61,5 +61,42 @@ test('reusable and manual Docker builds still smoke every supported variant befo
   const push = build.steps.findIndex((step) => step.id === 'push');
   assert.ok(smoke >= 0 && smoke < push);
   assert.equal(publish.needs, 'build');
-  assert.equal(publish.if, 'inputs.publish == true');
+  assert.equal(publish.if, "!cancelled() && needs.build.result == 'success' && inputs.publish == true");
+});
+
+// These two jobs follow an intentional skip further up the chain. Without an explicit status check GitHub adds
+// success(). Read the actual conjunctions from YAML, rejecting any clause outside these two guards.
+function runsAfterSkip(job, { cancelled = false, publish = false, results }) {
+  const clauses = job.if?.split(' && ') ?? [];
+  if (!clauses.includes('!cancelled()')) return false;
+  const checks = new Map([
+    ['!cancelled()', !cancelled],
+    ['inputs.publish == true', publish],
+    ...Object.entries(results).map(([name, result]) => [`needs.${name}.result == 'success'`, result === 'success']),
+  ]);
+  return clauses.every((clause) => {
+    assert.ok(checks.has(clause), clause);
+    return checks.get(clause);
+  });
+}
+
+test('reusing the gated main archive still builds the image after successful npm publication or dry run', () => {
+  const { image } = parse(readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8')).jobs;
+  assert.deepEqual(image.needs, ['plan', 'publish']);
+  const results = { plan: 'success', publish: 'success' };
+  assert.equal(runsAfterSkip(image, { results }), true);
+  assert.equal(runsAfterSkip(image, { results, cancelled: true }), false);
+  for (const job of image.needs)
+    for (const result of ['failure', 'cancelled', 'skipped'])
+      assert.equal(runsAfterSkip(image, { results: { ...results, [job]: result } }), false, job + ' ' + result);
+});
+
+test('skipping Docker change classification permits publishing only successful builds on request', () => {
+  const { publish } = workflow.jobs;
+  const results = { build: 'success' };
+  assert.equal(runsAfterSkip(publish, { results, publish: true }), true);
+  assert.equal(runsAfterSkip(publish, { results, publish: false }), false);
+  assert.equal(runsAfterSkip(publish, { results, publish: true, cancelled: true }), false);
+  for (const build of ['failure', 'cancelled', 'skipped'])
+    assert.equal(runsAfterSkip(publish, { results: { build }, publish: true }), false, build);
 });
