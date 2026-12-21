@@ -39,7 +39,10 @@ function addLogs(tables, span, row) {
     const nonErrorLevel = ['warn', 'warning'].includes(level) ? 2 : 1;
     const severityLevel = level === 'error' ? 3 : nonErrorLevel;
     tables.traces.push({
-      ...row({ Source: source, LogLevel: ['Verbose', 'Info', 'Warning', 'Error'][severityLevel] }, event),
+      ...row(
+        { Source: source, Message: event.message, LogLevel: ['Verbose', 'Info', 'Warning', 'Error'][severityLevel] },
+        event,
+      ),
       message: event.message,
       severityLevel,
     });
@@ -72,46 +75,69 @@ function addException(tables, span, row) {
 function requestContext(span, hex) {
   const { statusCode, appInsightsTypes, portalId, correlationId, auditId, requestPath } = span.attributes;
   if (span.origin?.host !== 'power-pages' || !appInsightsTypes || !statusCode) return null;
+  const method = span.operation?.toUpperCase() ?? 'UNKNOWN';
   return {
     enabled: new Set(appInsightsTypes.split(',')),
-    dimensions: { PortalId: portalId, CorrelationId: correlationId ?? auditId, RequestPath: requestPath },
+    dimensions: {
+      PortalId: portalId,
+      CorrelationId: correlationId ?? auditId,
+      RequestPath: requestPath,
+      Method: method,
+    },
+    operationName: method + ' ' + requestPath,
     requestId: hex(span.spanId, 16),
     operationId: hex(span.traceId, 32),
   };
 }
 
 function addRequest(tables, span, row, context) {
-  const { enabled, dimensions, requestId } = context;
+  const { enabled, dimensions, requestId, operationName } = context;
   const status = span.attributes.statusCode;
   if (enabled.has('Requests'))
     tables.requests.push({
       ...row(),
       id: requestId,
-      name: span.operation.toUpperCase() + ' ' + dimensions.RequestPath,
+      name: operationName,
       url: dimensions.RequestPath,
       resultCode: String(status),
       duration: span.durationMs,
       success: status < 400,
     });
+  if (enabled.has('Dependencies') && /^\/_api\/serverlogics\/[^/]+\/?$/i.test(dimensions.RequestPath)) {
+    tables.dependencies.push({
+      ...row({ RequestName: operationName }),
+      operation_ParentId: requestId,
+      type: 'PowerPagesWebApi',
+      name: 'PowerPagesWebApi ' + dimensions.Method,
+      resultCode: String(status),
+      duration: span.durationMs,
+      success: status < 400,
+    });
+  }
   if (enabled.has('AuthEvents')) addAuthEvents(tables, span, row);
 }
 
 function addDependency(tables, span, row, call, enabled) {
   if (!enabled.has('Dependencies')) return;
   const { type, name, ...details } = call;
+  const ok = span.status === 'ok';
+  const result = type === 'Dataverse' && ok ? '0' : (span.attributes.status ?? span.error?.code ?? span.status);
   tables.dependencies.push({
-    ...row(details),
+    ...row({ ...details, RequestName: name }),
     type,
     name,
     duration: span.durationMs,
-    success: span.status === 'ok',
-    resultCode: String(span.attributes.status ?? span.error?.code ?? span.status),
+    success: ok,
+    resultCode: String(result),
   });
 }
 
-function telemetryRow(span, { dimensions, requestId, operationId }) {
+function telemetryRow(span, { dimensions, requestId, operationId, operationName }) {
   return (extra, event) => ({
     timestamp: event ? new Date(Date.parse(span.startedAt) + event.offsetMs).toISOString() : span.startedAt,
+    cloud_RoleName: 'PowerPages Data Export',
+    cloud_RoleInstance: 'PowerPages Data Export',
+    operation_Name: operationName,
     operation_Id: operationId,
     ...(span.kind === 'http' && !event ? {} : { operation_ParentId: requestId }),
     customDimensions: { ...dimensions, ...extra },

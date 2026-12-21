@@ -494,6 +494,12 @@ Application Insights or verifies Azure resource access.
 | Dependencies | `dependencies` | Instrumented Dataverse and Liquid reads, SharePoint document calls, Blob reads and storage requests, flow runs, connector and server logic HTTP calls. Nested service activity stays in the original trace. |
 | AuthEvents   | `customEvents` | `PortalAuthenticationEvent` for completed portal sign-in and sign-out.                                                                                                                                      |
 
+`cloud_RoleInstance` and `cloud_RoleName` use `PowerPages Data Export` so the documented role filter matches.
+`operation_Name` uses the portal method and path. The local `PortalId` comes from the website record.
+Hosted exports use the provisioned portal ID, which can differ from the Dataverse website ID.
+For server logic endpoints, the local `PowerPagesWebApi` dependency uses the enclosing request's status and
+duration as an approximation. Successful Dataverse dependencies use result code `0`.
+
 `customDimensions.CorrelationId` uses the local audit correlation when present. `operation_Id` follows the
 [OTLP mapping](#export). The projection omits request query strings, bodies, headers, user identifiers from auth
 events and connection settings. Paths and free-form log and error text may still contain identifying data.

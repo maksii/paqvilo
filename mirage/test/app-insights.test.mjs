@@ -106,7 +106,7 @@ test('service boundaries exclude calls internal to flows, connectors, non-portal
   const root = traces.start({
     kind: 'http',
     name: 'GET /',
-    operation: 'GET',
+    operation: null,
     origin: { host: 'power-pages' },
     attributes: { appInsightsTypes: 'Dependencies', requestPath: '/', statusCode: 200 },
   });
@@ -125,6 +125,7 @@ test('service boundaries exclude calls internal to flows, connectors, non-portal
   });
   root.end();
   const { tables } = await projectionFor(sim, root.traceId);
+  assert.equal(tables.dependencies[0].customDimensions.Method, 'UNKNOWN');
   assert.deepEqual(
     tables.dependencies.map(({ type, name, success }) => [type, name, success]),
     [
@@ -194,6 +195,7 @@ test('a portal request correlates its Liquid messages and read without including
   assert.equal(request.name, 'GET /');
   assert.equal(request.success, true);
   assert.equal(request.resultCode, '200');
+  assert.equal(tables.dependencies.find((item) => item.type === 'Dataverse').resultCode, '0');
   assert.equal(request.customDimensions.PortalId, 'site');
   assert.notEqual(request.customDimensions.CorrelationId, request.operation_Id);
   assert.deepEqual(
@@ -209,6 +211,9 @@ test('a portal request correlates its Liquid messages and read without including
   );
   for (const row of Object.values(tables).flat()) {
     assert.equal(row.customDimensions.CorrelationId, tree.root.attributes.auditId);
+    assert.equal(row.cloud_RoleInstance, 'PowerPages Data Export');
+    assert.equal(row.cloud_RoleName, 'PowerPages Data Export');
+    assert.equal(row.operation_Name, request.name);
     assert.equal(row.operation_Id, request.operation_Id);
   }
 });
@@ -299,6 +304,13 @@ test('server logic traces and runtime failures remain distinct from failed reque
       ['ServerLogic', 3, 'Bearer [redacted]'],
     ],
   );
+  const api = tables.dependencies.find((item) => item.type === 'PowerPagesWebApi');
+  assert.equal(api.name, 'PowerPagesWebApi GET');
+  assert.equal(api.customDimensions.RequestName, 'GET /_api/serverlogics/sample');
+  assert.equal(api.resultCode, tables.requests[0].resultCode);
+  assert.equal(api.success, false);
+  assert.equal(tables.traces[0].customDimensions.Method, 'GET');
+  assert.equal(tables.traces[0].customDimensions.Message, 'sample');
   assert.match(tables.exceptions[0].outerMessage, /test exception next line/);
   assert.doesNotMatch(JSON.stringify(tables), /ingest\.invalid|private-value|hidden\.js/);
   assert.doesNotMatch(JSON.stringify(tables.exceptions), /\bat .*\.js|stack/i);
