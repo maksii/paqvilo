@@ -2678,7 +2678,8 @@
   // ---- metadata filter apply (serialized-query)
   document.addEventListener('click', (event) => {
     const button = event.target.closest('[data-serialized-query]');
-    if (!button) return;
+    // The modern list handles its own Apply click and refreshes in place.
+    if (!button || button.closest('[data-pp-modern-list-filter]')) return;
     const list = button.closest('.entitylist');
     const target = document.querySelector(button.getAttribute('data-target') ?? null); // NOSONAR: actual attributes exclude inherited dataset values
     if (!target) return;

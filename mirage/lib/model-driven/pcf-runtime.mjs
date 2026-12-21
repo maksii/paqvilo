@@ -772,10 +772,72 @@ const dataTypeOf = (field) => {
 };
 const linkName = /^[a-z_][a-z\d_]*$/i;
 
-/** A PCF DataSet over the model-driven view query engine.
- * query(input) runs the view query ({ view, page, pageSize, sort, direction, filters, columns, links }) and answers
- * { rows, total, more }. baseFilters narrow it (a related subgrid's parent); openRecord(entity, id) navigates. */
-/** Canvas scalar PCF lifecycle: every manifest property binds to an app value, without a Dataverse field facade. */
+const objectProperty = (property) =>
+  property.ofType === 'Object' && property.usage === 'output' && Boolean(property.schemaInput);
+const objectRecord = (value) =>
+  value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype;
+const safeMember = (name) =>
+  name.length > 0 && name.length <= 255 && !['__proto__', 'constructor', 'prototype'].includes(name.toLowerCase());
+
+// StandardControl.getOutputSchema returns a subset of JSON Schema. Never resolve references or load a schema URL.
+function validOutputSchema(schema, depth, budget) {
+  if (depth > 12 || --budget.left < 0 || !objectRecord(schema) || Object.hasOwn(schema, '$ref')) return false;
+  if (schema.type === 'array') return validOutputSchema(schema.items, depth + 1, budget);
+  if (schema.type === 'object')
+    return (
+      objectRecord(schema.properties) &&
+      Object.entries(schema.properties).every(
+        ([name, item]) => safeMember(name) && validOutputSchema(item, depth + 1, budget),
+      )
+    );
+  return ['string', 'integer', 'number', 'boolean'].includes(schema.type);
+}
+
+// The browser has the component's schema. The action endpoint independently accepts only bounded JSON data.
+export function validCanvasPcfObject(value, schema) {
+  let left = 4096;
+  function check(item, rule, depth) {
+    if (depth > 12 || --left < 0) return false;
+    if (item === null) return true;
+    if (Array.isArray(item))
+      return (
+        (!rule || rule.type === 'array') &&
+        item.length <= left &&
+        item.every((child) => check(child, rule?.items, depth + 1))
+      );
+    if (objectRecord(item))
+      return (
+        (!rule || rule.type === 'object') &&
+        Object.entries(item).every(
+          ([key, child]) =>
+            safeMember(key) &&
+            (!rule || Object.hasOwn(rule.properties, key)) &&
+            check(child, rule?.properties[key], depth + 1),
+        )
+      );
+    if (depth === 0) return false;
+    if (rule?.type === 'integer') return Number.isSafeInteger(item);
+    if (rule && rule.type !== typeof item) return false;
+    return typeof item === 'boolean' || Number.isFinite(item) || (typeof item === 'string' && item.length <= 65536);
+  }
+  return check(value, schema, 0);
+}
+
+// Browser snapshots re-create the entire JSON tree. Object key order can change, array positions cannot.
+function sameCanvasOutput(a, b, depth = 0) {
+  if (Object.is(a, b)) return true;
+  if (depth > 12) return false;
+  if (Array.isArray(a))
+    return Array.isArray(b) && a.length === b.length && a.every((item, i) => sameCanvasOutput(item, b[i], depth + 1));
+  if (!objectRecord(a) || !objectRecord(b)) return false;
+  const keys = Object.keys(a);
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every((key) => Object.hasOwn(b, key) && sameCanvasOutput(a[key], b[key], depth + 1))
+  );
+}
+
+/** Canvas PCF lifecycle: manifest properties bind to app values without a Dataverse field facade. */
 export function renderCanvasPcfControl(definition, initialProperties, options = {}) {
   const element = document.createElement('div');
   element.className = 'canvas-pcf';
@@ -795,6 +857,8 @@ export function renderCanvasPcfControl(definition, initialProperties, options = 
   };
   const admission = pcfAdmission(definition, { platformLibraries: definition.platformLibraries });
   const properties = definition.properties ?? [];
+  const objects = properties.filter(objectProperty);
+  let schemas;
   const clean = () => {
     observer?.disconnect();
     observer = undefined;
@@ -857,6 +921,15 @@ export function renderCanvasPcfControl(definition, initialProperties, options = 
     else type = 'text';
     return { type, format: /DateOnly/i.test(property.ofType) ? 'DateOnly' : undefined };
   };
+  function inputValue(property, field) {
+    let value = values[property.name] ?? property.defaultValue ?? null;
+    if (objectProperty(property)) return value;
+    if (value != null && field.type === 'number' && typeof value === 'string' && value.trim() !== '')
+      value = Number(value);
+    if (field.type === 'boolean' && ['true', 'false', '0', '1'].includes(value))
+      value = value === 'true' || value === '1';
+    return typed(value, property, field);
+  }
   function refresh(changed) {
     const disabled = /disabled|view/i.test(String(values.DisplayMode ?? ''));
     element.inert = disabled;
@@ -869,16 +942,11 @@ export function renderCanvasPcfControl(definition, initialProperties, options = 
     const next = Object.create(null);
     for (const property of properties) {
       const field = fieldFor(property);
-      let value = values[property.name] ?? property.defaultValue ?? null;
-      if (value != null && field.type === 'number' && typeof value === 'string' && value.trim() !== '')
-        value = Number(value);
-      if (field.type === 'boolean' && ['true', 'false', '0', '1'].includes(value))
-        value = value === 'true' || value === '1';
-      value = typed(value, property, field);
+      const value = inputValue(property, field);
       const raw = value != null && field.type === 'date' ? rawDate(value, field) : value;
       next[property.name] = {
         raw,
-        formatted: value == null ? '' : String(value),
+        formatted: value == null || objectProperty(property) ? '' : String(value),
         type: property.ofType,
         error: false,
         errorMessage: '',
@@ -901,7 +969,7 @@ export function renderCanvasPcfControl(definition, initialProperties, options = 
       queued = false;
       const batch = [...pendingChanges];
       pendingChanges.clear();
-      if (!instance || destroyed || failed) return;
+      if (!instance || destroyed || failed || (objects.length && !schemas)) return;
       try {
         refresh(batch);
         trace('updateView');
@@ -912,6 +980,12 @@ export function renderCanvasPcfControl(definition, initialProperties, options = 
       }
     });
   }
+  function outputValue(property, value) {
+    if (!objectProperty(property)) return typed(value, property, fieldFor(property));
+    if (!validCanvasPcfObject(value, schemas[property.name]))
+      throw new Error(`Canvas PCF output ${property.name} does not match its schema.`);
+    return structuredClone(value);
+  }
   const notify = () => {
     if (!instance || destroyed || failed || context.mode.isControlDisabled) return;
     try {
@@ -921,7 +995,7 @@ export function renderCanvasPcfControl(definition, initialProperties, options = 
       const next = Object.create(null);
       for (const property of properties)
         if (['bound', 'output'].includes(property.usage) && Object.hasOwn(outputs, property.name))
-          next[property.name] = typed(outputs[property.name], property, fieldFor(property));
+          next[property.name] = outputValue(property, outputs[property.name] ?? null);
       if (Object.keys(next).length) {
         trace('getOutputs');
         options.onOutputs?.(next);
@@ -933,8 +1007,8 @@ export function renderCanvasPcfControl(definition, initialProperties, options = 
   const ready = Promise.resolve().then(async () => {
     try {
       if (!definition.admitted || !admission.admitted || admission.dataset)
-        throw new Error(definition.reason ?? admission.reason ?? 'Canvas PCF requires an admitted scalar manifest.');
-      if (properties.some((property) => !scalarType(property.ofType)))
+        throw new Error(definition.reason ?? admission.reason ?? 'Canvas PCF requires an admitted manifest.');
+      if (properties.some((property) => !scalarType(property.ofType) && !objectProperty(property)))
         throw new Error('Canvas PCF property type is not supported.');
       const loaded = await loadComponent(definition, admission, () => destroyed);
       if (!loaded || destroyed) return;
@@ -942,6 +1016,23 @@ export function renderCanvasPcfControl(definition, initialProperties, options = 
       if (virtual) view = virtualView(element);
       instance = new loaded.Constructor();
       refresh(properties.map((property) => property.name));
+      if (objects.length) {
+        trace('getOutputSchema');
+        const output = await instance.getOutputSchema?.(context);
+        if (destroyed) return;
+        if (
+          !objectRecord(output) ||
+          objects.some(
+            ({ name }) =>
+              !Object.hasOwn(output, name) ||
+              !['object', 'array'].includes(output[name]?.type) ||
+              !validOutputSchema(output[name], 0, { left: 4096 }),
+          )
+        )
+          throw new Error('Canvas PCF requires a valid output schema for each Object property.');
+        schemas = structuredClone(output);
+        refresh(properties.map((property) => property.name));
+      }
       trace('init');
       instance.init(context, notify, state, ...(virtual ? [] : [element]));
       trace('updateView');
@@ -956,7 +1047,10 @@ export function renderCanvasPcfControl(definition, initialProperties, options = 
     element,
     ready,
     update(next) {
-      const changed = Object.keys(next).filter((key) => !Object.is(values[key], next[key]));
+      const changed = Object.keys(next).filter((key) => {
+        if (Object.is(values[key], next[key])) return false;
+        return !objects.some(({ name }) => name === key) || !sameCanvasOutput(values[key], next[key]);
+      });
       values = { ...next };
       if (changed.length) schedule(changed);
     },
@@ -973,6 +1067,9 @@ export function renderCanvasPcfControl(definition, initialProperties, options = 
   };
 }
 
+/** A PCF DataSet over the model-driven view query engine.
+ * query(input) runs the view query ({ view, page, pageSize, sort, direction, filters, columns, links }) and answers
+ * { rows, total, more }. baseFilters narrow it (a related subgrid's parent); openRecord(entity, id) navigates. */
 export function createDatasetHost({
   table,
   tables = {},
@@ -1153,6 +1250,7 @@ export function createDatasetHost({
     dataset.loading = true;
     dataset.error = false;
     dataset.errorMessage = '';
+    dataset.errorCode = 0;
     updated();
     try {
       const sort = assertDatasetSorting(dataset, table, fail);
@@ -1191,10 +1289,18 @@ export function createDatasetHost({
       if (revision !== generation) return;
       dataset.records = {};
       dataset.sortedRecordIds = [];
+      selected = [];
       dataset.error = true;
       dataset.errorMessage = error.message;
       dataset.errorCode = error.code ?? 'LocalDatasetError';
-      dataset.paging.hasNextPage = false;
+      Object.assign(dataset.paging, {
+        totalResultCount: -1,
+        hasNextPage: false,
+        hasPreviousPage: page > 1,
+        pageNumber: page,
+        firstPageNumber: page,
+        lastPageNumber: page,
+      });
     } finally {
       if (revision === generation) {
         dataset.loading = false;

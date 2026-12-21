@@ -35,7 +35,7 @@ optional static check of authored JavaScript, see [web resource lint](model-driv
 | Exported component                          | Local behaviour                                                                                                |
 | ------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | Main form XML                               | Tabs, sections, fields, labels, supported related grids and controls                                           |
-| JavaScript web resources                    | Declared local files load in exported form-library order; no remote lookup or expression evaluation            |
+| JavaScript web resources                    | Local form libraries load in parallel before OnLoad. Only declared local scripts run.                          |
 | Form events                                 | OnLoad, column OnChange, OnSave; execution context, named functions, constant parameters and save cancellation |
 | Classic ribbon and modern AppAction actions | Exported buttons, named handlers and supported parameters and rules                                            |
 | Standard field and dataset PCF              | Declared compiled bundle and CSS, manifest properties, lifecycle, outputs and disposal                         |

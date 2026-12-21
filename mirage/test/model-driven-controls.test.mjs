@@ -220,6 +220,196 @@ test('Canvas PCF host passes every property changed within one tick to one updat
   }
 });
 
+const objectControl = {
+  name: 'tst_Invented.Editor',
+  admitted: true,
+  constructor: 'Invented.Editor',
+  type: 'standard',
+  properties: [
+    { name: 'Schema', usage: 'input', ofType: 'SingleLine.Text' },
+    { name: 'Data', usage: 'output', ofType: 'Object', schemaInput: 'Schema' },
+  ],
+};
+
+// @test-kind compatibility+contract: Microsoft Learn StandardControl.getOutputSchema describes schema loading before init, and the Canvas host checks outputs before publication.
+test('Canvas obtains the output schema before init and validates nested objects and arrays', async (t) => {
+  const browser = stubBrowser();
+  t.after(browser.restore);
+  const calls = [],
+    published = [];
+  let notify;
+  const Data = { 'Display Name': 'Test', rows: [{ n: 3 }] };
+  globalThis.Invented = {
+    Editor: class extends StubEditor {
+      async getOutputSchema(context) {
+        calls.push(['schema', context.parameters.Schema.raw]);
+        return {
+          Data: {
+            type: 'object',
+            properties: {
+              'Display Name': { type: 'string' },
+              rows: { type: 'array', items: { type: 'object', properties: { n: { type: 'integer' } } } },
+            },
+          },
+        };
+      }
+      init(_context, changed) {
+        calls.push('init');
+        notify = changed;
+      }
+      updateView() {
+        calls.push('updateView');
+      }
+      getOutputs() {
+        calls.push('outputs');
+        return { Data };
+      }
+    },
+  };
+  const host = renderCanvasPcfControl(
+    objectControl,
+    { Schema: 'input' },
+    { onOutputs: (values) => published.push(values.Data) },
+  );
+  t.after(() => host.destroy());
+  await host.ready;
+  assert.deepEqual(calls, [['schema', 'input'], 'init', 'updateView']);
+  notify();
+  assert.deepEqual(published, [Data]);
+  assert.equal(calls.at(-1), 'outputs');
+  Data.rows[0].n = 'invalid';
+  notify();
+  assert.equal(published.length, 1);
+  assert.equal(published[0].rows[0].n, 3);
+  assert.equal(host.inspect().state, 'failed');
+});
+
+// @test-kind contract: an unchanged Object payload survives snapshot serialization without another updateView
+test('Canvas PCF compares object fields by name and arrays by position across snapshots', async (t) => {
+  const browser = stubBrowser();
+  t.after(browser.restore);
+  const views = [];
+  globalThis.Invented = {
+    Editor: class extends StubEditor {
+      getOutputSchema() {
+        const properties = { name: { type: 'string' }, rows: { type: 'array', items: { type: 'integer' } } };
+        return { Data: { type: 'object', properties } };
+      }
+      updateView(context) {
+        views.push([...context.updatedProperties]);
+      }
+    },
+  };
+  const host = renderCanvasPcfControl(objectControl, { Schema: 'a', Data: { name: 'test', rows: [1, 2] } });
+  t.after(() => host.destroy());
+  await host.ready;
+  views.length = 0;
+  host.update({ Schema: 'a', Data: { rows: [1, 2], name: 'test' } });
+  await flush();
+  assert.deepEqual(views, []);
+  host.update({ Schema: 'b', Data: { name: 'test', rows: [1, 2] } });
+  await flush();
+  host.update({ Schema: 'b', Data: { name: 'test', rows: [2, 1] } });
+  await flush();
+  host.update({ Schema: 'b', Data: null });
+  await flush();
+  assert.deepEqual(views, [['Schema'], ['Data'], ['Data']]);
+});
+
+// @test-kind contract: a missing, malformed or unsupported Object schema stops a trusted control before init
+test('Canvas refuses Object outputs without usable schemas', async (t) => {
+  const browser = stubBrowser();
+  t.after(browser.restore);
+  let initializations = 0;
+  for (const output of [
+    undefined,
+    { Other: { type: 'object', properties: {} } },
+    { Data: { type: 'array' } },
+    { Data: { type: 'object', properties: { constructor: { type: 'string' } } } },
+    { Data: { type: 'object', properties: { created: { type: 'date' } } } },
+    { Data: { type: 'object', properties: {}, $ref: '#/definitions/other' } },
+  ]) {
+    globalThis.Invented = {
+      Editor: class extends StubEditor {
+        getOutputSchema() {
+          return output;
+        }
+        init() {
+          initializations++;
+        }
+      },
+    };
+    const host = renderCanvasPcfControl(objectControl, {});
+    await host.ready;
+    assert.equal(host.inspect().state, 'failed');
+    host.destroy();
+  }
+  assert.equal(initializations, 0);
+});
+
+// @test-kind contract: asynchronous schema lookup cannot revive a removed control or cause an update before init
+test('Canvas drops pending schema work when the PCF is destroyed', async (t) => {
+  const browser = stubBrowser();
+  t.after(browser.restore);
+  const pending = Promise.withResolvers();
+  const calls = [];
+  globalThis.Invented = {
+    Editor: class extends StubEditor {
+      getOutputSchema() {
+        calls.push('schema');
+        return pending.promise;
+      }
+      init() {
+        calls.push('init');
+      }
+      updateView() {
+        calls.push('updateView');
+      }
+      destroy() {
+        calls.push('destroy');
+      }
+    },
+  };
+  const host = renderCanvasPcfControl(objectControl, { Schema: 'a' });
+  await flush();
+  host.update({ Schema: 'b' });
+  await flush();
+  host.destroy();
+  pending.resolve({ Data: { type: 'object', properties: {} } });
+  await host.ready;
+  assert.deepEqual(calls, ['schema', 'destroy']);
+});
+
+// @test-kind unproven: https://dianabirkelbach.wordpress.com/2022/02/28/async-requests-inside-pcf-init-and-updateview/ describes overlapping standard PCF calls. The local test uses explicit gates.
+test('standard PCF init and updateView promises leave the same live context available to later updates', async (t) => {
+  const browser = stubBrowser();
+  t.after(browser.restore);
+  const pending = Promise.withResolvers();
+  const calls = [];
+  globalThis.Invented = {
+    Editor: class extends StubEditor {
+      async init() {
+        await pending.promise;
+        calls.push('init completed');
+      }
+      async updateView(context) {
+        const captured = context.parameters.Value.raw;
+        if (captured === 'first') await pending.promise;
+        calls.push([captured, context.parameters.Value.raw]);
+      }
+    },
+  };
+  const host = renderCanvasPcfControl({ ...objectControl, properties: editorProperties }, { Value: 'first' });
+  t.after(() => host.destroy());
+  await flush();
+  host.update({ Value: 'second' });
+  await flush();
+  pending.resolve();
+  await host.ready;
+  await flush();
+  assert.deepEqual(calls, [['second', 'second'], 'init completed', ['first', 'second']]);
+});
+
 // @test-kind contract: a component resource settles on its load event however long the browser takes, so a slow same-origin load does not fail the component.
 test('PCF resource load waits for the load event after fifteen seconds', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });

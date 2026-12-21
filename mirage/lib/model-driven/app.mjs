@@ -113,6 +113,7 @@ let catalogue,
   generation = 0,
   tabObserver,
   commandObserver,
+  commandRevision = 0,
   staffIdentity,
   staffSession,
   staffSessionGeneration = 0,
@@ -603,7 +604,11 @@ function commandUnavailable(command) {
   if (!command.supported) return command.reason ?? 'This exported command is not supported locally.';
   if (catalogue.clientExtensions?.trusted !== true)
     return 'Trust local Solution client extensions in configuration to run this command.';
-  const missing = command.actions?.find(
+  const handlers = [
+    ...command.actions,
+    ...(command.enableRules ?? []).flatMap((rule) => rule.clauses.filter((clause) => clause.type === 'CustomRule')),
+  ];
+  const missing = handlers.find(
     (action) =>
       !catalogue.clientExtensions.resources?.some(
         (resource) =>
@@ -664,7 +669,8 @@ async function runButton(element, action) {
     await run(action);
   } finally {
     element.removeAttribute('aria-busy');
-    if (element.isConnected) element.disabled = wasDisabled;
+    // Solution actions own their state after a rule refresh, including a still pending evaluation.
+    if (element.isConnected && !element.dataset.solutionCommand) element.disabled = wasDisabled;
   }
 }
 async function run(action) {
@@ -1240,7 +1246,7 @@ function renderAreaPicker() {
     $('#sidebar').append(footer);
   }
 }
-function renderCommands(mode) {
+function renderCommands(mode, { loading = false } = {}) {
   commandObserver?.disconnect();
   const commands = $('#commands');
   commands.replaceChildren();
@@ -1270,9 +1276,10 @@ function renderCommands(mode) {
     }),
   );
   appendSolutionCommands(mode, commands, firstFormAction);
+  if (!loading) void refreshCommandRules(mode);
   commandObserver = new ResizeObserver(() => fitCommands(commands));
   commandObserver.observe(commands);
-  fitCommands(commands);
+  if (loading) fitCommands(commands);
   for (const [index, entry] of [...commands.querySelectorAll('button')].entries())
     if (!entry.dataset.solutionCommand)
       bindModel(entry, modelBinding('platform-command', `${mode}:${index}`, { sourceKind: 'platform' }));
@@ -1466,31 +1473,22 @@ function selectedDeleteTitle() {
 function appendSolutionCommands(mode, commands, firstFormAction) {
   for (const command of table?.commands ?? []) {
     if (!command.locations?.includes(mode)) continue;
-    const context = {
-      mode,
-      entity: table.entity,
-      selection: [...selected],
-      formType: mode === 'form' ? loadedFormType : undefined,
-      existing: Boolean(record?.[table.idColumn]),
-      read: (name) => record?.[name],
-    };
-    if (command.supported && !evaluateRibbonRules(command.displayRules, context)) continue;
-    const unavailable = commandUnavailable(command),
-      disabled = Boolean(unavailable) || !evaluateRibbonRules(command.enableRules, context);
     const entry = button(
       command.label,
       async () => {
+        const runtime = clientRuntime;
+        const revision = commandRevision;
         await clientReady;
-        const runtime = (clientRuntime ??= createShellClient({ clientEvents: [], tabs: [] }));
-        await runtime.command(command, [...selected]);
-        renderCommands(mode);
+        if (!entry.isConnected || runtime !== clientRuntime || revision !== commandRevision) return;
+        try {
+          await runtime.command(command, mode === 'grid' ? [...selected] : []);
+        } finally {
+          // A command may already have called refreshRibbon, reloaded the page or navigated away.
+          if (entry.isConnected && runtime === clientRuntime && revision === commandRevision)
+            void refreshCommandRules(mode);
+        }
       },
-      {
-        disabled,
-        title: disabled
-          ? (unavailable ?? 'The exported enable rule is not satisfied.')
-          : 'Exported Solution command · local data only',
-      },
+      { disabled: true },
     );
     entry.dataset.solutionCommand = command.id;
     bindModel(
@@ -1512,7 +1510,7 @@ function fitCommands(commands) {
   if (!more || !share) return;
   for (const node of children) {
     if (/* NOSONAR: hasAttribute ignores inherited dataset properties */ node.hasAttribute('data-command-overflow')) {
-      node.hidden = false;
+      node.hidden = node.dataset.ruleHidden !== undefined;
       node.removeAttribute('data-command-overflow'); // NOSONAR: preserve DOM attribute operations
     }
   }
@@ -1524,7 +1522,7 @@ function fitCommands(commands) {
       innerWidth <= 650 ? 0 : commands.clientWidth - 14 - [...pinned].reduce((sum, node) => sum + width(node), 0),
     overflow = false;
   for (const node of children) {
-    if (pinned.has(node)) continue;
+    if (pinned.has(node) || node.hidden) continue;
     const needed = width(node);
     overflow ||= needed > remaining;
     if (overflow) {
@@ -1542,21 +1540,64 @@ function setOverflowMenuState(more, commands) {
   if (overflowing) more.removeAttribute('title');
   else more.title = 'No additional commands';
 }
-function refreshCommandRules(mode) {
+function commandState(node, enabled, reason) {
+  node.disabled = !enabled;
+  node.title = enabled
+    ? 'Exported Solution command · local data only'
+    : (reason ?? 'The exported enable rule is not satisfied.');
+}
+
+function customCommandResult(node, enabled, reason, hidden) {
+  if (!node.isConnected) return;
+  commandState(node, enabled, reason);
+  // The command bar hides false results. Keep evaluation errors visible with a diagnostic.
+  if (hidden) {
+    node.toggleAttribute('data-rule-hidden', true);
+    node.hidden = true;
+    fitCommands(node.parentElement);
+  }
+}
+
+function refreshCommandRules(mode, { preserve = false } = {}) {
+  const commands = $('#commands');
   const context = {
     mode,
     entity: table.entity,
-    selection: [...selected],
+    selection: mode === 'grid' ? [...selected] : [],
     formType: mode === 'form' ? loadedFormType : undefined,
     existing: Boolean(record?.[table.idColumn]),
     read: (name) => record?.[name],
   };
-  for (const node of document.querySelectorAll('[data-solution-command]')) {
-    const command = table.commands?.find((command) => command.id === node.dataset.solutionCommand);
+  const entries = [];
+  const definitions = new Map(table.commands?.map((command) => [command.id, command]));
+  for (const node of commands.querySelectorAll('[data-solution-command]')) {
+    const command = definitions.get(node.dataset.solutionCommand);
     if (!command) continue;
-    node.hidden = command.supported && !evaluateRibbonRules(command.displayRules, context);
-    node.disabled = Boolean(commandUnavailable(command)) || !evaluateRibbonRules(command.enableRules, context);
+    const hidden = command.supported && !evaluateRibbonRules(command.displayRules, context);
+    const unavailable = commandUnavailable(command);
+    const clauses = [];
+    const eligible = !hidden && !unavailable && evaluateRibbonRules(command.enableRules, context, clauses);
+    if (eligible && clauses.length) {
+      entries.push({
+        key: node,
+        clauses,
+        begin: () => {
+          node.toggleAttribute('data-rule-hidden', false);
+          node.hidden = false;
+          commandState(node, false, 'Checking the exported enable rule…');
+        },
+        update: (enabled, reason, hide) => customCommandResult(node, enabled, reason, hide),
+      });
+    } else {
+      node.toggleAttribute('data-rule-hidden', hidden);
+      node.hidden = hidden;
+      commandState(node, eligible, unavailable);
+    }
   }
+  if (!preserve) commandRevision++;
+  const started = clientRuntime?.evaluateRibbon(entries, context.selection, { preserve });
+  fitCommands(commands);
+  return started;
 }
 const preferenceKey = () => `view.${app.uniqueName}.${table.entity}.${query.view}`;
 function savePreferences() {
@@ -1658,13 +1699,14 @@ async function loadGrid() {
   history.replaceState({ ...history.state, grid: gridSnapshot() }, '', location.href);
   const token = ++generation;
   selected = new Set();
-  renderCommands('grid');
+  renderCommands('grid', { loading: true });
   contentLoading('Loading records…');
   try {
     const result = await api(tablePath() + '?query=' + encodeURIComponent(JSON.stringify(query)));
     if (token !== generation) return;
     current = result;
-    renderCommands('grid');
+    // Grid rules need their own Xrm context and a populated page before their first evaluation.
+    clientRuntime ??= createShellClient({ clientEvents: [], tabs: [] });
     renderGrid();
     contentLoaded();
     return true;
@@ -1978,6 +2020,7 @@ function enableInfiniteGrid(scroll, footer, all, count, renderRows) {
         more: result.more && result.rows.length > 0,
       };
       renderRows();
+      void refreshCommandRules('grid');
       all.checked = selected.size === current.rows.length;
       all.indeterminate = selected.size > 0 && !all.checked;
       count.textContent = current.total >= 0 ? `Rows: ${totalLabel(current)}` : `Rows loaded: ${current.rows.length}`;
@@ -2785,14 +2828,19 @@ async function renderRecord({ loaded = false, loadState = 1 } = {}) {
   if (catalogue.clientExtensions?.trusted === true)
     clientReady = ready
       .then(() => (initializing ? runtime.prepare() : undefined))
-      .then(() => runsOnLoad && runtime.dispatch('onload', undefined, loadState, { formHandlers: initializing }));
+      .then(() => runtime === clientRuntime && renderGeneration === generation && refreshCommandRules('form'))
+      .then(() => {
+        if (runsOnLoad && runtime === clientRuntime && renderGeneration === generation)
+          return runtime.dispatch('onload', undefined, loadState, { formHandlers: initializing });
+      });
   else await ready;
   await clientReady;
   if (runtime !== clientRuntime || renderGeneration !== generation) return;
   dropRemovedControlState(selectedForm);
   for (const [name, states] of clientControlState)
     for (const [key, value] of states) applyControlState(name, key, value);
-  renderCommands('form');
+  // OnLoad may have changed a field. Recheck built-in conditions without launching custom handlers twice.
+  await refreshCommandRules('form', { preserve: true });
 }
 
 function renderRecordStatus() {
@@ -2826,7 +2874,7 @@ function prepareRecordSurface() {
   content.className = 'record-content';
   const existing = Boolean(record[table.idColumn]);
   document.title = `${existing ? (record[table.nameColumn] ?? table.singular) : 'New ' + table.singular} - ${app.name} · Mirage`;
-  renderCommands('form');
+  renderCommands('form', { loading: true });
   const recordCard = document.createElement('div');
   recordCard.className = 'record-card';
   content.append(recordCard);
@@ -3474,6 +3522,11 @@ function createShellClient(selectedForm) {
       return initialRecord;
     },
     extensions: catalogue.clientExtensions,
+    ribbonGrid: () =>
+      record ? undefined : { rows: current?.rows ?? [], columns: current?.columns, selected, total: current?.total },
+    refreshRibbon: () => {
+      if (runtime === clientRuntime) void refreshCommandRules(record ? 'form' : 'grid');
+    },
     metadata: (entity) => ensureMetadata(entity),
     getFormType: () => loadedFormType,
     staffContext: staffSession?.current?.context,
@@ -3862,6 +3915,7 @@ function renderSubgrid(cell) {
     load,
   });
   panel.append(results, footer);
+  let pageLoaded;
   async function load() {
     const token = ++sequence;
     if (!panel.isConnected || lifetime.signal.aborted) return;
@@ -3911,6 +3965,18 @@ function renderSubgrid(cell) {
         setSort: (value) => (sort = value),
         bindView,
       });
+      if (pageLoaded)
+        void run(async () => {
+          await clientReady;
+          if (token === sequence && panel.isConnected)
+            await pageLoaded({
+              table: target,
+              rows: result.rows,
+              columns: result.columns,
+              total: result.total,
+              selected: selectedRelated,
+            });
+        });
     } catch (error) {
       if (panel.isConnected && token === sequence) {
         bindView('error');
@@ -3924,7 +3990,11 @@ function renderSubgrid(cell) {
       }
     }
   }
-  queueMicrotask(() => run(load));
+  queueMicrotask(() => {
+    if (!cell.dashboard && !lifetime.signal.aborted)
+      pageLoaded = clientRuntime?.bindSubgrid(cell.sourceControl?.id, { refresh: load, signal: lifetime.signal });
+    void run(load);
+  });
   return panel;
 }
 
@@ -4993,8 +5063,6 @@ function reloadKeepsRuntime(reload) {
     query = { page: 1, pageSize: 50, ...storage.get(`view.${app.uniqueName}.${entity}.${view}`, {}), ...restore, view };
     if (!(await loadGrid())) return;
     remember({ label: table.label, app: app.uniqueName, url: targetUrl(entity, { view }) });
-    // A list page has its own client: the closed form's Xrm.Page never answers here, and getPageContext says entitylist.
-    if (!clientRuntime) clientRuntime = createShellClient({ clientEvents: [], tabs: [] });
   }
 }
 

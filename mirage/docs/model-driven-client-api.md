@@ -14,7 +14,9 @@ Every client object is bounded: reading a member that is not listed below throws
 
 ## Events and commands
 
-- **Form libraries** load in exported order. Enabled OnLoad, attribute OnChange and OnSave handlers receive the
+- **Form libraries** load in parallel. Move initialization that depends on other libraries into OnLoad, which runs
+  after all form libraries load. Handlers and ribbon actions still run in the order declared in the export.
+  Enabled OnLoad, attribute OnChange and OnSave handlers receive the
   execution context when the export asks for it, then the exported parameters. Parameters must be primitive constants;
   JavaScript expressions are rejected. Promise-returning handlers are awaited.
 - **OnLoad** runs once per loaded form, not per tab switch. A save or `data.refresh()` reloads the open form in place:
@@ -22,10 +24,20 @@ Every client object is bounded: reading a member that is not listed below throws
 - **OnChange.** `setValue` marks the field dirty without firing OnChange; `fireOnChange()` fires it.
 - **OnSave.** `preventDefault()` cancels the local save, including Save & Close. Saving from inside an active
   lifecycle handler rejects; finish the handler first.
-- **Ribbon commands.** Classic JavaScript actions support `PrimaryControl`, `SelectedControlSelectedItemIds`,
-  `SelectedEntityTypeName` and primitive parameters, and the rules `FormStateRule`, `EntityRule`, `ValueRule` and
-  `SelectionCountRule`. Modern AppAction exports support a JavaScript web resource with the `PrimaryControl` parameter;
-  an explicit zero-sequence modern form action appears before the standard form actions. Unsupported actions,
+- **Ribbon commands.** Classic JavaScript actions and `CustomRule` enable functions receive the same exported
+  arguments. Use `PrimaryControl` for the form or `SelectedControl` for the main grid. The grid exposes `getGrid()`,
+  `getEntityName()` and `refreshRibbon()`. Pass the selected, unselected or all loaded rows as IDs, counts or references
+  (for example, `SelectedControlSelectedItemIds`). References include `Id`, `Name` and `TypeName`. Mirage also accepts
+  `SelectedEntityTypeName`, `PrimaryEntityTypeName`, `FirstPrimaryItemId`, `PrimaryItemIds` and primitive parameters.
+- **Enable rules.** Return a Boolean or a Promise of a Boolean. Mirage starts the handlers in export order before
+  OnLoad and lets their promises settle independently. After a script changes a field, call
+  `formContext.ui.refreshRibbon()` to run the page commands' rules again. The latest evaluation wins.
+  The [documented ten-second limit](https://learn.microsoft.com/power-apps/developer/model-driven-apps/define-ribbon-enable-rules#custom-rule)
+  applies to each returned promise. A false result or timeout hides the command. A rejected promise leaves the
+  command disabled with a reason. The local ordering and rejection behavior have no native recording. Built-in
+  checks include `FormStateRule`, `EntityRule`, `ValueRule` and `SelectionCountRule`.
+- **Other commands.** Modern AppAction exports support a JavaScript web resource with the `PrimaryControl` parameter.
+  An explicit zero-sequence modern form action appears before the standard form actions. Unsupported actions,
   parameters, rules and missing libraries leave the command disabled with the reason. `$LocLabels:` labels use the
   imported Solution LCID, falling back to the first exported label.
 - **Inactive records.** A two-state row in state 1 opens as disabled form type 4 with Save hidden. A script can call
@@ -44,7 +56,7 @@ Every client object is bounded: reading a member that is not listed below throws
 | Control             | `getName`, `getAttribute`, `getControlType`, `getParent`, `getDisabled`, `setDisabled`, `getVisible`, `setVisible`, `getLabel`, `setLabel`, `setFocus`, `setNotification`, `clearNotification`; Choice and Choices controls add `getOptions`, `addOption`, `removeOption`, `clearOptions`                                                                          |
 | `data`              | `entity`, `getIsDirty`, `isValid`, `save(saveOptions?)`, `refresh(save?)`, `addOnLoad`, `removeOnLoad`                                                                                                                                                                                                                                                             |
 | `data.entity`       | `getId`, `getEntityName`, `getPrimaryAttributeValue`, `getIsDirty`, `isValid`, `attributes`, `addOnSave`, `removeOnSave`, `save(mode?)`                                                                                                                                                                                                                            |
-| `ui`                | `controls`, `getFormType` (1 create, 2 existing, 4 disabled inactive), `formSelector` (`getCurrentItem`, `items`; an item has `getId`, `getLabel`), `tabs` (`getName`, `getLabel`, `setLabel`, `getVisible`, `setVisible`, `sections`), `setFormNotification`, `clearFormNotification`, `close`                                                                    |
+| `ui`                | `controls`, `getFormType` (1 create, 2 existing, 4 disabled inactive), `formSelector` (`getCurrentItem`, `items`; an item has `getId`, `getLabel`), `tabs` (`getName`, `getLabel`, `setLabel`, `getVisible`, `setVisible`, `sections`), `setFormNotification`, `clearFormNotification`, `refreshRibbon`, `close`                                                   |
 | Tab section         | `getName`, `getLabel`, `setLabel`, `getParent`, `getVisible`, `setVisible`                                                                                                                                                                                                                                                                                         |
 | Collections         | `get(name \| index \| predicate)`, `getLength`, `forEach`                                                                                                                                                                                                                                                                                                          |
 | `Xrm.Page`          | The current `formContext`                                                                                                                                                                                                                                                                                                                                          |
@@ -55,6 +67,14 @@ Every client object is bounded: reading a member that is not listed below throws
 | `Xrm.WebApi`        | `retrieveRecord`, `retrieveMultipleRecords`, `createRecord`, `updateRecord`, `deleteRecord`, `execute`, `executeMultiple`, `isAvailableOffline`, `online`, `offline`                                                                                                                                                                                               |
 
 ### Attributes and controls
+
+- Use `formContext.getControl('<subgrid ID>')` for a native read-only subgrid. It exposes `getName`, `getLabel`,
+  `getControlType`, `getGridType`, `getEntityName`, `refresh`, `addOnLoad` and `removeOnLoad`. Register a load handler
+  before opening the tab. In the handler, `executionContext.getEventSource().getGrid()` reports the loaded page
+  (`getRows`, `getSelectedRows`) and the filtered count across pages (`getTotalRecordCount`). Closing the tab
+  clears the page. Read `row.data.entity` for `getId`, `getEntityName`, `getPrimaryAttributeValue`,
+  `getEntityReference` and `attributes.get('<view column>').getValue()`. Inline editing, editable grid events
+  and dataset PCF controls are outside this API.
 
 - Only columns bound on the selected form (body, header and footer controls) are attributes; `getAttribute` and
   `getControl` return `null` for any other column, including an unbound primary key. Header and footer controls are

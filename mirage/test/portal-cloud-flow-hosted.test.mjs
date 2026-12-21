@@ -185,6 +185,31 @@ async function upstreamRun(response, runs) {
   return run;
 }
 
+// @test-kind observation: sl-dec21 flow-sizes, two signed-in demo runs with a short response and padded eventData
+test('the flow JSON limit counts the entire decoded request, before looking up or dispatching the flow', async (t) => {
+  const { post, runs } = await hostedSite(t);
+  const flow = FLOWS.text;
+  const padded = (size, character) =>
+    event({ text: 'hello', padding: character.repeat(size - event({ text: 'hello', padding: '' }).length) });
+  const limit = 2 ** 21;
+  const large = padded(limit + 1, 'x');
+  const refused = await post(flow.id, large);
+  assert.equal(refused.status, 500);
+  assert.equal(refused.headers.get('content-type'), 'text/html; charset=utf-8');
+  assert.match(await refused.text(), /<html/i);
+  assert.equal(runs(flow).length, 0);
+  const formBody = (padding) =>
+    new URLSearchParams({ eventData: JSON.stringify({ text: 'hello', padding }) }).toString();
+  const form = formBody('x'.repeat(20_000_000 - formBody('').length));
+  for (const answer of [
+    await post(flow.id, padded(limit, 'x')),
+    await post(flow.id, padded(1100000, 'é')),
+    await post(flow.id, form, { type: 'application/x-www-form-urlencoded' }),
+  ])
+    assert.deepEqual([answer.status, await answer.text()], [200, 'invented plain hello']);
+  assert.equal(runs(flow).length, 3);
+});
+
 // F8 request and envelope groups: shell.ajaxSafePost's form body and a JSON eventData string; the flow receives siteId,
 // siteUrl and userId first, the schema is not enforced, and a 200 Response passes through as text/html.
 test('an eventData string runs the flow with siteId, siteUrl and userId, unvalidated, and its 200 body passes through', async (t) => {
@@ -461,7 +486,7 @@ async function enableTrigger(app, cookie) {
     },
   );
   assert.equal(exported.status, 200, await exported.text());
-  return async (flowId, payload) => {
+  return async (flowId, payload, raw = false) => {
     const response = await fetch(app.url + '/_api/serverlogics/invented-trigger', {
       method: 'POST',
       headers: {
@@ -471,11 +496,38 @@ async function enableTrigger(app, cookie) {
       },
       body: JSON.stringify({ flowId, payload }),
     });
+    if (raw) return response;
     assert.equal(response.status, 200, await response.clone().text());
     const envelope = JSON.parse((await response.json()).data);
     return typeof envelope === 'string' ? JSON.parse(envelope) : envelope;
   };
 }
+
+// @test-kind observation: sl-dec21 payload, demo TriggerAsync with 2,200,000 and 2,500,000 characters of ASCII padding
+test('a large TriggerAsync payload can finish the flow but time out the calling script', async (t) => {
+  const padded = (n) => ({ text: 'example', padding: 'a'.repeat(n) });
+  const large = padded(2500000);
+  const { app, runs, signedIn } = await hostedSite(t, {
+    observed: {
+      serverLogicResponse: 'hosted',
+      serverLogicTimeout: { seconds: 120, flowPayloadBytes: Buffer.byteLength(JSON.stringify(large)) },
+    },
+  });
+  const trigger = await enableTrigger(app, signedIn);
+  const flow = FLOWS.text;
+  const normal = await trigger(flow.id, padded(2200000));
+  assert.equal(normal.StatusCode, 200);
+  const response = await trigger(flow.id, large, true);
+  assert.equal(response.status, 400);
+  const result = await response.json();
+  assert.equal(result.error, 'Script execution timed out after 120 seconds');
+  assert.equal(result.success, false);
+  assert.equal(result.serverLogicName, 'invented-trigger');
+  assert.deepEqual(
+    runs(flow).map((row) => row.status),
+    ['Succeeded', 'Succeeded'],
+  );
+});
 
 // @test-kind unproven+security: https://olashyn.dev/server-logic-cloud-flows/ reports the zero GUID for anonymous calls on both paths. No native capture here. Caller data must never override the injected identity.
 test('anonymous flow requests replace a supplied userId with the zero GUID on both paths', async (t) => {

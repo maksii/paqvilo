@@ -23,6 +23,7 @@
 // ponytail: in-memory wait timers re-armed by rearm(); move them to a due-time job row when committedJobs gains one.
 // The flowrun status text values and the Approvals timeout outputs are guesses of the native ones.
 import { DataError } from './data-error.mjs';
+import { organizationRecord } from './organization-context.mjs';
 import { stampMs, storeScheduler, systemClock, systemIds } from './runtime-clock.mjs';
 import { runTrackedFlow, triggerPrincipal } from './flow-runtime.mjs';
 import { runOwned } from './dataverse-transaction-context.mjs';
@@ -30,6 +31,8 @@ import { flowVault } from './flow-vault.mjs';
 const OPEN = new Set(['Running', 'Waiting']);
 const TERMINAL = new Set(['Succeeded', 'Failed', 'Cancelled', 'TimedOut']);
 const ACTION_STATUSES = new Set(['Succeeded', 'Failed', 'Skipped', 'TimedOut']);
+// https://learn.microsoft.com/power-automate/dataverse/cloud-flow-run-metadata
+const DEFAULT_HISTORY_SECONDS = 28 * 24 * 60 * 60;
 // child: a parent run waiting on a child flow run (wait.id is the child run id); the child's completion resumes it.
 const WAIT_KINDS = new Set(['delay', 'approval', 'webhook', 'child']);
 // The outcome of a parent's Workflow action from its child run's end: a Response below 400 succeeds, anything else fails it.
@@ -126,7 +129,7 @@ export function createFlowRunStore({
       status: row.status,
       starttime: row.starttime,
       endtime: row.endtime ?? null,
-      triggertype: row.triggertype ?? null,
+      triggertype: entry.trigger ?? row.triggertype ?? null,
       correlationId: row.correlationid ?? null,
       errorCode: row.errorcode ?? null,
       errorMessage: row.errormessage ?? null,
@@ -189,6 +192,9 @@ export function createFlowRunStore({
     const all = runs(),
       rows = table();
     const tracked = newestFirst(rows.filter((row) => all[row.flowrunid]));
+    // The elastic-table expiry job may already have removed completed rows since the last pruning pass.
+    const retained = new Set(tracked.map((row) => row.flowrunid));
+    for (const id of Object.keys(all)) if (!retained.has(id)) delete all[id];
     const remove = new Set(
       tracked
         .slice(keepRuns)
@@ -266,19 +272,25 @@ export function createFlowRunStore({
         throw new DataError('A flow run needs its workflow id.', 400, 'InvalidRequest');
       const id = ids.uuid(),
         at = iso(stampMs(store, clock));
+      const triggerName = trigger == null ? null : String(trigger);
+      const recurring = triggerName === 'Recurrence';
       await write(() => {
         store.insertRow('flowrun', table(), {
           flowrunid: id,
           name: id,
           workflowid: processId,
+          workflow: processId,
           status: 'Running',
           starttime: at,
+          createdon: at,
+          modifiedon: at,
           endtime: null,
-          triggertype: trigger == null ? null : String(trigger),
+          triggertype: recurring ? 'Scheduled' : triggerName,
           correlationid: correlationId ?? id,
         });
         runs()[id] = {
           processId,
+          ...(recurring ? { trigger: triggerName } : {}),
           definitionHash,
           input: clone(input),
           parameters: clone(parameters),
@@ -354,12 +366,16 @@ export function createFlowRunStore({
           throw new DataError('Only a running flow run can wait.', 409, 'FlowRunNotRunning');
         // A child wait: the child run records its owner (parent run, action path); a child that already ended resumes it now.
         if (wait.kind === 'child') {
-          const child = entryOf(wait.id);
-          child.entry.parent = { runId, actionPath };
-          if (TERMINAL.has(child.row.status)) ended = childAnswers.get(wait.id) ?? { status: child.row.status };
+          // Completion can already have discarded the history row. The pending answer belongs to the parent.
+          ended = childAnswers.get(wait.id);
+          if (!ended || indexOf(wait.id) >= 0) {
+            const child = entryOf(wait.id);
+            child.entry.parent = { runId, actionPath };
+            if (TERMINAL.has(child.row.status)) ended ??= { status: child.row.status };
+          }
           childAnswers.delete(wait.id);
         }
-        setRow(index, { status: 'Waiting' });
+        setRow(index, { status: 'Waiting', modifiedon: iso(stampMs(store, clock)) });
         entry.wait = recorded;
         entry.volatile = clone(volatile ?? {});
       });
@@ -407,7 +423,7 @@ export function createFlowRunStore({
           opened[live.wait.actionPath] = clone(outcome.outputs ?? {});
         } else live.journal[live.wait.actionPath] = { status, outputs: clone(outcome.outputs ?? {}) };
         live.wait = null;
-        setRow(index, { status: 'Running' });
+        setRow(index, { status: 'Running', modifiedon: iso(stampMs(store, clock)) });
         // journal answers every occurrence-keyed entry (flow-runtime.mjs replays 'path#2' for a loop body's second run); steps
         // keeps the first-occurrence mocks for callers that execute the replay directly. Neither is written to state.
         const journal = Object.fromEntries(
@@ -444,13 +460,18 @@ export function createFlowRunStore({
         throw new DataError('A completed flow run needs a terminal status.', 400, 'InvalidRequest');
       disarm(runId);
       let parent = null;
+      let unretained;
       await write(() => {
         const { index, row, entry } = entryOf(runId);
         if (TERMINAL.has(row.status)) return; // a run cancelled meanwhile keeps its status
         const at = stampMs(store, clock);
+        // An open row backs a resumable execution. Only completed history is eligible for elastic-table expiry.
+        const ttl = organizationRecord(store)?.flowruntimetoliveinseconds ?? DEFAULT_HISTORY_SECONDS;
         setRow(index, {
           status,
           endtime: iso(at),
+          modifiedon: iso(at),
+          ...(ttl > 0 ? { ttlinseconds: ttl } : {}),
           duration: Math.max(0, at - Date.parse(row.starttime)),
           ...(error
             ? { errorcode: String(error.code ?? 'FlowRunFailed'), errormessage: String(error.message ?? '') }
@@ -467,11 +488,15 @@ export function createFlowRunStore({
           childAnswers.set(runId, { status, outputs: clone(outputs), error: clone(error) });
           if (childAnswers.size > 200) childAnswers.delete(childAnswers.keys().next().value);
         }
+        if (ttl === 0) {
+          unretained = view(runId);
+          store.removeRow('flowrun', table(), index);
+        }
         pruneIn();
       });
       controllers.delete(runId);
       if (parent && resumeRun) await resumeRun(parent.runId, childOutcome({ status, outputs, error }));
-      return view(runId);
+      return unretained ?? view(runId);
     },
 
     async cancel(runId) {

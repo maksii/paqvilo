@@ -3121,6 +3121,10 @@ export class DataStore {
             const traceRetentionBackup = boundary.pluginTraceRows?.size ? cloneInternal(this.state) : null;
             if (traceRetentionBackup) this.rowTransaction = null;
             const retainedTraces = !error.persistenceFailure && this.restorePluginTraceLogs(boundary);
+            // An isolated request (SOAP or custom API) can run PreValidation outside its transaction.
+            // Keep those completed SDK writes and events together. A visible changeset still rolls back as a unit.
+            const keepIndependent = boundary.independentCommit && (!isolated || !pluginVisible);
+            const retained = keepIndependent ? this.committedEventCandidates.slice(0, boundary.eventCount) : [];
             // Elastic main operations commit independently, even inside a failed changeset or a failed PostOperation.
             // Restore only those rows after rollback: earlier standard-table writes remain transactional.
             if (!error.persistenceFailure && boundary.elasticWrites?.size) {
@@ -3135,10 +3139,6 @@ export class DataStore {
                   else rows.push(clone(row));
                 }
                 this.state.rowVersion = Math.max(this.state.rowVersion ?? 0, boundary.elasticVersion ?? 0);
-                const retained =
-                  boundary.independentCommit && !isolated
-                    ? this.committedEventCandidates.slice(0, boundary.eventCount)
-                    : [];
                 const events = [...new Set([...retained, ...(boundary.elasticEvents ?? [])])],
                   staged = this.stageOnCommit(events);
                 await this.save();
@@ -3152,17 +3152,13 @@ export class DataStore {
                 if (traceRetentionBackup) throw traceRetentionError(error, saveError);
                 throw saveError;
               }
-            } else if (!error.persistenceFailure && ((boundary.independentCommit && !isolated) || retainedTraces)) {
+            } else if (!error.persistenceFailure && (keepIndependent || retainedTraces)) {
               try {
-                const events =
-                    boundary.independentCommit && !isolated
-                      ? this.committedEventCandidates.slice(0, boundary.eventCount)
-                      : [],
-                  staged = this.stageOnCommit(events);
+                const staged = this.stageOnCommit(retained);
                 await this.save();
                 this.committed();
                 if (isolated) this._state = frame.working;
-                this.dispatchCommittedEvents(events);
+                this.dispatchCommittedEvents(retained);
                 this.afterStagedCommit(staged);
               } catch (saveError) {
                 if (boundary.persistenceBackup !== null) this.state = backupState(boundary.persistenceBackup);
@@ -3637,7 +3633,7 @@ export class DataStore {
       previousRows = this.rowTransaction;
     const pluginCaller = Boolean(this.pluginParentContext || pluginInvocationDepth(this) > 0);
     const previousFailures = [];
-    if (!pluginCaller)
+    if (!pluginCaller || !joined)
       for (let parent = previousBoundary; parent; parent = parent.parent)
         previousFailures.push([parent, parent.transactionFailure]);
     // A nested RowTransaction is the call's savepoint: it journals the call's row writes instead of copying the
@@ -3677,9 +3673,8 @@ export class DataStore {
         this.rowIndexes = null;
         this.restorePluginTraceLogs(boundary);
         if (this.committedEventCandidates) this.committedEventCandidates.length = boundary.eventCount;
-        // A service request initiated by a flow/connector can fail and be handled
-        // by that caller. Its plug-in transaction failure belongs to this primary
-        // request; a plug-in's own nested SDK call still poisons its active caller.
+        // A flow or an independent PreValidation step may handle a failed request. Its transaction failure
+        // stays with that request. A nested SDK call that joined an active plug-in transaction still aborts it.
         for (const [parent, failure] of previousFailures) {
           if (failure === undefined) delete parent.transactionFailure;
           else parent.transactionFailure = failure;

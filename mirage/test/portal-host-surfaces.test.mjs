@@ -281,6 +281,32 @@ test('a serverLogicTimeoutMs above ServerLogic/TimeoutInSeconds runs exported co
   });
 });
 
+// @test-kind contract: observed hosted timeouts may shorten the site deadline, never raise it or change local mode.
+test('the hosted deadline follows a recorded cap and validates its optional flow boundary', async (t) => {
+  const { observedConfig } = await import('../lib/project-config.mjs');
+  const observed = { serverLogicResponse: 'hosted', evidence: 'Invented site with an observed cap' };
+  for (const serverLogicTimeout of [
+    null,
+    {},
+    { seconds: 0 },
+    { seconds: 241 },
+    { seconds: 1.5 },
+    { seconds: 2, flowPayloadBytes: -1 },
+    { seconds: 10, extra: true },
+  ]) {
+    assert.throws(() => observedConfig({ ...observed, serverLogicTimeout }), /serverLogicTimeout/);
+  }
+  const result = await serverLogicHost(t, {
+    settings: [['ServerLogic/TimeoutInSeconds', '240']],
+    logic: "function get(){ return '{}'; }",
+    options: { serverLogicTimeoutMs: 5000, observed: { ...observed, serverLogicTimeout: { seconds: 120 } } },
+  });
+  assert.match(
+    result.sim.state().diagnostics.find((entry) => entry.code === 'SERVER_LOGIC_TIMEOUT_LOCAL').message,
+    /120 s/,
+  );
+});
+
 // @test-kind contract: createSimulator refuses a serverLogicTimeoutMs that is not a finite number greater than 0
 test('createSimulator refuses a serverLogicTimeoutMs that is not a finite number greater than 0', async () => {
   for (const serverLogicTimeoutMs of [0, -1, Number.NaN, Infinity, '5000', null])

@@ -14,6 +14,7 @@ import { formMetadataApplies } from './portal-field.mjs';
 import { siteSetting } from './redirects.mjs';
 import {
   schemaFromFormXml,
+  formLookupView,
   nativeControlKind,
   formChoiceField,
   acceptsFormChoice,
@@ -28,6 +29,7 @@ import {
 import { parseDateValue } from './dataverse-values.mjs';
 import {
   nativeFormActions,
+  lookupViewContains,
   nativeFormActionApplies,
   nativeFormWorkflowId,
   NATIVE_STATE_ACTIONS,
@@ -1419,6 +1421,37 @@ function lookupBindingId(value) {
   }
 }
 
+// A custom picker may offer a different set of rows. Resolve the target and the allowed views from the
+// exported form, not from a posted view identifier. A modal can also offer the form's other enabled views.
+async function submittedLookupInView(
+  field,
+  value,
+  { target, mapping, store, metadata, identity, website, readProvider },
+) {
+  if (!field.lookupView && !metadata?.views?.length) return true;
+  const recordId = value?.id ?? value?.value ?? value;
+  let entity = target ?? value?.logical_name;
+  if (!entity) {
+    const relations = Object.values(mapping.relationships ?? {}).filter(
+      (relation) => relation.many === false && relation.from === field.name,
+    );
+    entity =
+      relations.length > 1 ? store.bareLookupHolder(relations, { [field.name]: value })?.entity : relations[0]?.entity;
+  }
+  if (!entity) return true;
+  entity = canonical(entity);
+  const view = formLookupView(field, entity, metadata);
+  if (!view?.fetchXml) return true;
+  const others = field.lookupStyle === 'dropdown' ? [] : (field.lookupOtherViews ?? []);
+  const { idColumn } = store.resolveMapping(entity);
+  for (const candidate of [view, ...others]) {
+    if (candidate.entity !== entity || !candidate.fetchXml) continue;
+    if (await lookupViewContains(candidate, { entity, idColumn, recordId, identity, website, readProvider }))
+      return true;
+  }
+  return false;
+}
+
 // A save updates the record that the form's record source names; a posted recordId may only repeat that record.
 // A record reached through the current contact or an associated record is never replaced by a posted recordId.
 async function savedRecordId({ bodyRecordId, query, ...source }) {
@@ -2070,6 +2103,7 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
       return {
         // A FormXml-only rich text editor binding is a plain textarea without code component metadata (platform.mjs).
         ...formRichTextField(field, metadata),
+        lookupStyle: Number(portalField(metadata ?? {}, 'controlstyle')) === 756150000 ? 'dropdown' : field.lookupStyle,
         required: Boolean(
           portalField(
             metadata ?? {},
@@ -2092,6 +2126,7 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
   const fields = new Set(effectiveFields.map((field) => canonical(field.name)));
   const values = {};
   const changed = {};
+  const lookupTargets = new Map();
   // Columns decoded from a field component's hidden input keep their exact numeric digits, as postback text does.
   const pcfDecoded = new Set();
   for (const [key, posted] of Object.entries(body.values)) {
@@ -2104,6 +2139,7 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
     if (!fields.has(column) || (binding && !relation))
       fail(`Field '${key}' is not bound to this native form`, 403, 'FormFieldNotBound');
     values[key] = value;
+    if (binding) lookupTargets.set(column, relation.entity);
     changed[column] = binding
       ? value === null // NOSONAR: preserve lazy branch evaluation and coercion
         ? null
@@ -2118,6 +2154,10 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
   if (!current)
     fail(`Entity '${schema.entity}' With Id = ${canonical(recordId)} Does Not Exist`, 404, 'FormRecordNotFound');
   const scalar = (value) => value?.id ?? value?.value ?? value;
+  const comparable = (value) => {
+    const raw = String(scalar(value));
+    return /^\{?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}?$/i.test(raw) ? canonical(raw) : raw;
+  };
   const empty = (value) =>
     value === undefined || value === null || value === '' || (Array.isArray(value) && !value.length);
   // A secured column the form read masked or null (column security of the reader, data.mjs get) and posted back unchanged
@@ -2317,6 +2357,26 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
     // Preserve a malformed numeric textbox as text so it cannot become JSON null.
     if (hasChange && !empty(value) && !field.hidden && !field.readOnly) {
       const control = nativeControlKind(field);
+      if (
+        control === 'lookup' &&
+        !assigned.has(key) &&
+        !empty(scalar(value)) &&
+        (create || comparable(current[field.name]) !== comparable(value)) &&
+        !(await submittedLookupInView(field, value, {
+          target: lookupTargets.get(key),
+          mapping,
+          store,
+          metadata,
+          identity,
+          website: portal.website,
+          readProvider,
+        }))
+      )
+        invalid(
+          field,
+          'FormLookupOutsideView',
+          field.validationMessage || `Choose a record from the ${field.label} lookup.`,
+        );
       // Native lists validate posted values against the exported options, before
       // invoking Dataverse. The Web API may accept unlisted integer values.
       if (control === 'picklist' && !acceptsFormChoice(field, value))
@@ -2627,10 +2687,6 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
   // lookup stay in the Target, so a currency column's base value is computed and a never-stored column posted empty is
   // written null. On-save values are always written.
   if (!create) {
-    const comparable = (value) => {
-      const raw = String(scalar(value));
-      return /^\{?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}?$/i.test(raw) ? canonical(raw) : raw;
-    };
     const lookupColumns = new Set(
       effectiveFields.filter((field) => field.type === 'lookup').map((field) => canonical(field.name)),
     );

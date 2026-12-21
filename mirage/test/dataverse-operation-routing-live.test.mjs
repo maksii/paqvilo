@@ -93,11 +93,11 @@ function fixtureState() {
   return state;
 }
 
-async function start(t) {
+async function start(t, state = fixtureState()) {
   const { api, store, token } = await signedInDataverse(t, {
     app: APP,
     secret: SECRET,
-    state: fixtureState(),
+    state,
     extensions: [...EXTENSIONS, { name: 'customapi', install: (host) => installCustomApis(host) }],
   });
   const send = async (method, path, body, extra = {}) => {
@@ -329,6 +329,42 @@ test('RetrieveEntity writes complex attribute types, spelled numbers, option set
   const { Privileges } = await read('Privileges');
   assert.deepEqual(Object.keys(Privileges[0]).slice(5, 8), ['CanBeParentEntityReference', 'CanBeRecordFilter', 'Name']);
   assert.equal(Privileges[0].CanBeRecordFilter, false);
+});
+
+// @test-kind observation: sl-dec21 metadata-or, two direct runs returned all 12 named tables and a stamp containing "!"
+test('RetrieveMetadataChanges accepts more than ten LogicalName alternatives', async (t) => {
+  const state = fixtureState();
+  const names = Array.from({ length: 12 }, (_, i) => 'x_name' + i);
+  for (const logicalName of names) {
+    state.mappings[logicalName] = {
+      logicalName,
+      entitySet: logicalName + 's',
+      idColumn: logicalName + 'id',
+      nameColumn: 'x_name',
+      userConfigured: true,
+      fields: { x_name: { dataverseType: 'nvarchar' } },
+    };
+    state.tables[logicalName] = [];
+  }
+  const { send } = await start(t, state);
+  const query = {
+    Properties: { PropertyNames: ['LogicalName'] },
+    Criteria: {
+      FilterOperator: 'Or',
+      Conditions: names.map((Value) => ({
+        PropertyName: 'LogicalName',
+        ConditionOperator: 'Equals',
+        Value: { Value, Type: 'System.String' },
+      })),
+    },
+  };
+  const { status, json } = await send(
+    'GET',
+    'RetrieveMetadataChanges(Query=@q)?@q=' + encodeURIComponent(JSON.stringify(query)),
+  );
+  assert.equal(status, 200);
+  assert.match(json.ServerVersionStamp, /^\d+!/);
+  assert.deepEqual(json.EntityMetadata.map((table) => table.LogicalName).sort(), names.toSorted());
 });
 
 // Live metadata-changes-in-or, metadata-changes-unknown-property.

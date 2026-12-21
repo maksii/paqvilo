@@ -838,16 +838,7 @@ export function webApiErrorOptions(req, url, deps) {
  */
 export async function handleWebApi(req, res, url, deps) {
   const cache = readCache(req, url, deps);
-  if (cache?.hit) {
-    const { status, body, headers, wireText } = cache.hit;
-    return deps.json(
-      res,
-      status,
-      structuredClone(body),
-      { ...headers, ...correlationHeaders(status, { method: req.method }) },
-      ...(wireText === undefined ? [] : [{ wireText }]),
-    );
-  }
+  if (cache?.hit) return sendCachedRead(deps.json, res, cache.hit);
   try {
     await route(req, res, url, cache ? { ...deps, json: cache.capture(deps.json) } : deps);
   } catch (cause) {
@@ -883,6 +874,41 @@ export async function handleWebApi(req, res, url, deps) {
 // unless observed.
 const readCaches = new WeakMap();
 const READ_CACHE_LIMIT = 500;
+function sendCachedRead(json, res, { status, body, headers, wireText }) {
+  return json(
+    res,
+    status,
+    structuredClone(body),
+    { ...headers, ...correlationHeaders(status, { method: 'GET' }) },
+    ...(wireText === undefined ? [] : [{ wireText }]),
+  );
+}
+// sl-dec21: after a direct Dataverse update a repeated keyed $select stayed stale.
+// Never use an old projection after an external write without re-running authorization.
+// Restrict replay to the same flat fields, without links, expansions or masked/null changes.
+function sameProjection(before, after) {
+  return (
+    Object.keys(before).length === Object.keys(after).length &&
+    Object.entries(before).every(
+      ([key, value]) =>
+        Object.hasOwn(after, key) &&
+        ['string', 'number', 'boolean'].includes(typeof value) &&
+        typeof after[key] === typeof value,
+    )
+  );
+}
+function keyedReadRevision(url, deps) {
+  if (
+    deps.portal?.observed?.webApiReadCache?.externalUpdates !== 'stale' ||
+    deps.portalWriteRevision == null ||
+    !/^\/_api\/\w+\([\da-f-]{36}\)$/i.test(url.pathname) ||
+    !url.searchParams.has('$select') ||
+    [...url.searchParams.keys()].some((key) => key !== '$select')
+  )
+    return null;
+  // A reset, a policy edit, a portal reload or a write from the site drops stale reads.
+  return [deps.portalWriteRevision, deps.store.tablesRevision([])];
+}
 function cachedPreference(header) {
   if (header == null) return null;
   // A quoted annotation list may hold commas: drop the whole directive, then the empty items it leaves. The page size is
@@ -902,8 +928,15 @@ function readCache(req, url, deps) {
   const store = deps.store;
   // The observed window, also for an observation that did not come through lib/project-config.mjs.
   const lifetime = Number.isInteger(seconds) && seconds >= 195 && seconds <= 414;
-  if (!lifetime || req.method !== 'GET' || req.headers['if-none-match'] || typeof store?.dataRevision !== 'function')
+  if (
+    !lifetime ||
+    req.method !== 'GET' ||
+    req.headers['if-none-match'] ||
+    req.headers['if-match'] ||
+    typeof store?.dataRevision !== 'function'
+  )
     return null;
+  const revision = String(store.dataRevision());
   const identity = deps.identity ?? {};
   const sorted = (values) => [...(values ?? [])].map(String).sort(compareText);
   const key = JSON.stringify({
@@ -918,7 +951,7 @@ function readCache(req, url, deps) {
     prefer: cachedPreference(req.headers.prefer),
     accept: req.headers.accept ?? null,
     component: req.headers['pcf-entity-logical-name'] ?? null,
-    revision: String(store.dataRevision()),
+    revision: keyedReadRevision(url, deps) ?? revision,
   });
   const now = Number(store.clock?.now?.() ?? Date.now());
   let entries = readCaches.get(store);
@@ -927,7 +960,8 @@ function readCache(req, url, deps) {
     readCaches.set(store, entries);
   }
   const found = entries.get(key);
-  if (found && found.expires > now) return { hit: found };
+  const current = found && found.expires > now ? found : null;
+  if (current?.revision === revision) return { hit: current };
   entries.delete(key);
   return {
     capture:
@@ -937,6 +971,10 @@ function readCache(req, url, deps) {
         const wireText =
           options && Object.keys(options).every((name) => name === 'wireText') ? options.wireText : undefined;
         if (status === 200 && body && typeof body === 'object' && (!options || typeof wireText === 'string')) {
+          if (current && sameProjection(current.body, body)) {
+            entries.set(key, current);
+            return sendCachedRead(json, out, current);
+          }
           const kept = Object.fromEntries(
             Object.entries(headers).filter(
               ([name]) => !['x-ms-request-id', 'server-timing'].includes(name.toLowerCase()),
@@ -944,6 +982,7 @@ function readCache(req, url, deps) {
           );
           if (entries.size >= READ_CACHE_LIMIT) entries.delete(entries.keys().next().value);
           entries.set(key, {
+            revision,
             status,
             body: structuredClone(body),
             headers: kept,
@@ -2189,6 +2228,9 @@ function propertyName(mapping, name, definition) {
  */
 function assertSelectLessRead(policy) {
   if (policy.fields.includes('*')) return;
+  // Without a list or a columns view there is no implicit projection. The read grant is checked first
+  // (https://carldesouza.com/calling-dynamics-365-webapi-from-power-apps-portal/).
+  if (!policy.fields.length) throw allColumnsDenied(policy.mapping.logicalName);
   policy.assertSelectLess();
 }
 

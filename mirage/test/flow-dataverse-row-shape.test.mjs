@@ -120,15 +120,41 @@ test('Dataverse connector answers GetItem, ListRecords, CreateRecord and UpdateO
     [`statuscode${FORMATTED}`]: 'Open',
     statuscode: 1,
   };
-  assert.deepEqual(withoutEtag(await invoke('GetItem', { entityName: 'x_children', recordId: CHILD })), child);
+  const metadata = 'x-ms-odata-metadata-full';
+  assert.deepEqual(
+    withoutEtag(await invoke('GetItem', { entityName: 'x_children', recordId: CHILD, [metadata]: false })),
+    child,
+  );
   assert.deepEqual(
     withoutEtag(
-      await invoke('GetItem', { entityName: 'x_children', recordId: CHILD, $select: '_x_parentid_value,statuscode' }),
+      await invoke('GetItem', {
+        entityName: 'x_children',
+        recordId: CHILD,
+        $select: '_x_parentid_value,statuscode',
+        [metadata]: false,
+      }),
     ),
     { ...lookup(PARENT, 'Invented parent'), [`statuscode${FORMATTED}`]: 'Open', statuscode: 1, x_childid: CHILD },
   );
   const listed = await invoke('ListRecords', { entityName: 'x_children', $select: '_x_parentid_value' });
-  assert.deepEqual(listed.value.map(withoutEtag), [{ ...lookup(PARENT, 'Invented parent'), x_childid: CHILD }]);
+  const edit = `x_children(${CHILD})`;
+  const url = '/api/data/v9.2/' + edit;
+  const read = { entityName: 'x_children', recordId: CHILD, $select: '_x_parentid_value' };
+  assert.deepEqual(await invoke('GetItem', read), listed.value[0]);
+  assert.deepEqual(await invoke('GetItem', { ...read, [metadata]: true }), listed.value[0]);
+  assert.deepEqual(listed.value.map(withoutEtag), [
+    {
+      ...lookup(PARENT, 'Invented parent'),
+      x_childid: CHILD,
+      '@odata.type': '#Microsoft.Dynamics.CRM.x_child',
+      '@odata.id': url,
+      '@odata.editLink': edit,
+      'x_childid@odata.type': '#Guid',
+      '_x_parentid_value@odata.type': '#Guid',
+      'x_parentid@odata.associationLink': url + '/x_parentid/$ref',
+      'x_parentid@odata.navigationLink': url + '/x_parentid',
+    },
+  ]);
   const fetched = await invoke('ListRecords', {
     entityName: 'x_children',
     fetchXml:
@@ -143,6 +169,7 @@ test('Dataverse connector answers GetItem, ListRecords, CreateRecord and UpdateO
       entityName: 'x_children',
       'item/x_name': 'Created child',
       'item/x_parentid@odata.bind': `x_parents(${PARENT})`,
+      [metadata]: true,
     }),
   );
   assert.deepEqual(
@@ -150,13 +177,58 @@ test('Dataverse connector answers GetItem, ListRecords, CreateRecord and UpdateO
     [PARENT, 'x_parent', 'Invented parent'],
   );
   assert.equal(Object.hasOwn(created, 'x_parentid'), false);
+  assert.equal(created['@odata.editLink'], `x_children(${created.x_childid})`);
   const updated = withoutEtag(
-    await invoke('UpdateOnlyRecord', { entityName: 'x_children', recordId: CHILD, 'item/statuscode': 2 }),
+    await invoke('UpdateOnlyRecord', {
+      entityName: 'x_children',
+      recordId: CHILD,
+      'item/statuscode': 2,
+      [metadata]: true,
+    }),
   );
+  assert.equal(updated['@odata.id'], url);
+  const upsert = { entityName: 'x_children', recordId: CHILD, 'item/x_name': 'Upserted child' };
+  assert.equal((await invoke('UpdateRecord', { ...upsert, [metadata]: true }))['@odata.id'], url);
+  const minimal = await invoke('UpdateRecord', { ...upsert, [metadata]: false });
+  assert.equal(Object.hasOwn(minimal, '@odata.id'), false);
+  assert.equal(minimal[`statuscode${FORMATTED}`], 'Closed');
+  await assert.rejects(invoke('CreateRecord', { entityName: 'x_children', [metadata]: 1 }), { status: 400 });
+  assert.equal(data.tableRows('x_child').length, 2);
   assert.deepEqual(
     [updated.statuscode, updated[`statuscode${FORMATTED}`], updated._x_parentid_value],
     [2, 'Closed', PARENT],
   );
+});
+
+// @test-kind observation: https://linnzawwin.blogspot.com/2025/07/dataverse-connectors-return-full.html compares full, omitted and minimal metadata on List rows.
+test('List rows defaults to full metadata, keeps display annotations when disabled, and leaves FetchXML alone', async () => {
+  const connectors = createConnectorRuntime({
+    store: store([{ x_childid: CHILD, x_parentid: PARENT, statuscode: 1 }]),
+  });
+  const list = async (parameters) =>
+    (
+      await connectors.invoke({
+        connectorId: 'shared_commondataserviceforapps',
+        operationId: 'ListRecords',
+        parameters: { entityName: 'x_children', ...parameters },
+        context: { principal: profile },
+      })
+    ).body.value;
+  const flag = 'x-ms-odata-metadata-full';
+  const full = await list({});
+  assert.deepEqual(await list({ [flag]: true }), full);
+  assert.equal(full[0]['@odata.type'], '#Microsoft.Dynamics.CRM.x_child');
+  const minimal = await list({ [flag]: false });
+  assert.deepEqual(minimal.map(withoutEtag), [
+    {
+      ...lookup(PARENT, 'Invented parent'),
+      x_childid: CHILD,
+      statuscode: 1,
+      [`statuscode${FORMATTED}`]: 'Open',
+    },
+  ]);
+  const fetchXml = '<fetch><entity name="x_child"><attribute name="x_parentid"/></entity></fetch>';
+  assert.deepEqual(await list({ fetchXml, [flag]: false }), await list({ fetchXml, [flag]: true }));
 });
 
 test('A row trigger body carries _<lookup>_value, choice integers, the id column and SdkMessage; GetItem reads the lookup id from it', async (t) => {

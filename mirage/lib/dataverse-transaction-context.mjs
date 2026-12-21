@@ -25,7 +25,10 @@ export async function runAtomic(api, fn, { pluginVisible = true } = {}) {
     await api.store.flushCommittedEvents?.();
     // Standard writes roll back. Elastic writes have independent commit semantics;
     // their preserved events are flushed by the store after restoring that state.
-    if ((api.store.elasticCommitSequence ?? 0) === elasticSequence) api.changes?.rewind(revision);
+    // A request's top-level PreValidation can commit independent SDK writes. Its restored row version
+    // includes those events, whereas a changeset rolls back to the original revision.
+    if ((api.store.elasticCommitSequence ?? 0) === elasticSequence)
+      api.changes?.rewind(pluginVisible ? revision : api.changes.current());
     throw error;
   }
 }

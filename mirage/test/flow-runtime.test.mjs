@@ -552,11 +552,18 @@ test('GetItem selects columns without a pipeline and preserves attributes added 
     reply: { type: 'Response', runAfter: { read: ['Succeeded'] }, inputs: { body: "@body('read')" } },
   });
   assert.equal(inspectFlowDefinition(d).supported, true);
-  // The connector answers a Web API row: the selected columns, the id and the row's @odata.etag.
+  // The connector answers the selected columns and id with full metadata by default.
   const etag = data.etag(data.tableRows('widget').find((r) => r.widgetid === row.widgetid));
+  const metadata = {
+    '@odata.etag': etag,
+    '@odata.type': '#Microsoft.Dynamics.CRM.widget',
+    '@odata.id': `/api/data/v9.2/widgets(${row.widgetid})`,
+    '@odata.editLink': `widgets(${row.widgetid})`,
+    'widgetid@odata.type': '#Guid',
+  };
   assert.deepEqual(executeFlowDefinition({ definition: d, input: {}, store: data, serviceProfile: profile }), {
     status: 200,
-    body: { '@odata.etag': etag, title: 'Original', widgetid: row.widgetid },
+    body: { ...metadata, title: 'Original', widgetid: row.widgetid },
   });
   assert.equal(data.get('widgets', row.widgetid, { admin: true }).other, 'Unselected');
   const columns = [];
@@ -572,7 +579,7 @@ test('GetItem selects columns without a pipeline and preserves attributes added 
   );
   assert.deepEqual(executeFlowDefinition({ definition: d, input: {}, store: data, serviceProfile: profile }), {
     status: 200,
-    body: { '@odata.etag': etag, title: 'Plugin title', added: 'Plugin attribute', widgetid: row.widgetid },
+    body: { ...metadata, title: 'Plugin title', added: 'Plugin attribute', widgetid: row.widgetid },
   });
   assert.deepEqual(columns, [
     { allColumns: false, columns: ['title'] },

@@ -16,6 +16,7 @@
 // runs again once it has one (see the behaviour section).
 import { COMMON_DEFAULTS, CONTROL_CATALOGUE, controlKind, unsupportedControls } from './canvas-controls.mjs';
 import { prepareCanvasSource } from './canvas-components.mjs';
+import { validCanvasPcfObject } from './model-driven/pcf-runtime.mjs';
 import { CANVAS_ASSETS, canvasAssetUrls } from './canvas-assets.mjs';
 import {
   CAUSE,
@@ -2362,6 +2363,26 @@ export function createCanvasApp({
     Boolean(descriptor) && ['output', 'bound'].includes(descriptor.usage);
   const supportedComponentValueType = (numeric, text, date, enumeration, type) =>
     numeric || text || date || enumeration || type === 'twooptions';
+  function checkedComponentValue(descriptor, value) {
+    const type = descriptor.ofType.toLowerCase();
+    const invalid = () =>
+      fail(`Code component property ${descriptor.name} has an invalid value.`, 'CanvasInputInvalid');
+    if (type === 'object') {
+      if (descriptor.usage !== 'output' || !descriptor.schemaInput || !validCanvasPcfObject(value)) throw invalid();
+      return structuredClone(value);
+    }
+    const integer = isIntegerComponentType(type);
+    const numeric = isNumericComponentType(type, integer);
+    const text = isTextComponentType(type);
+    const enumeration = type === 'enum';
+    const date = ['datetime.dateonly', 'datetime.datetime'].includes(type);
+    if (
+      !validComponentValue(type, value, integer, numeric, text, enumeration, date) ||
+      !supportedComponentValueType(numeric, text, date, enumeration, type)
+    )
+      throw invalid();
+    return value;
+  }
   function codeComponentAction(request) {
     const entry = hosted(request.control);
     const definition = source.codeComponents?.[entry.name];
@@ -2377,21 +2398,8 @@ export function createCanvasApp({
       const descriptor = definition.properties.find((item) => item.name === property);
       if (!writableComponentProperty(descriptor))
         throw fail(`Code component property ${property} is not writable.`, 'CanvasActionInvalid');
-      const type = descriptor.ofType.toLowerCase();
-      const integer = isIntegerComponentType(type);
-      const numeric = isNumericComponentType(type, integer);
-      const text = isTextComponentType(type);
-      const enumeration = type === 'enum';
-      const date = ['datetime.dateonly', 'datetime.datetime'].includes(type);
-      if (
-        !validComponentValue(type, value, integer, numeric, text, enumeration, date) ||
-        !supportedComponentValueType(numeric, text, date, enumeration, type)
-      )
-        throw fail(`Code component property ${property} has an invalid value.`, 'CanvasInputInvalid');
-      changes.push([
-        `pcf:${entry.name}.${property}${scope.itemIndex !== undefined ? '#' + scope.itemIndex : ''}`,
-        value,
-      ]);
+      const key = `pcf:${entry.name}.${property}${scope.itemIndex !== undefined ? '#' + scope.itemIndex : ''}`;
+      changes.push([key, checkedComponentValue(descriptor, value)]);
     }
     for (const [key, value] of changes) {
       state.inputs.set(key, value);

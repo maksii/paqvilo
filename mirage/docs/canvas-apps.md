@@ -86,8 +86,15 @@ exported `RaiseOnReset` inputs trigger it after a settled action, with bounded f
 event order is not reproduced. Missing, recursive or excessive expansions and unsupported contracts are diagnosed;
 unknown legacy directions are warned about.
 
-PCF requires `canvas.codeComponents: true` and the exact exported Solution manifest and resources. Admitted scalar
+PCF requires `canvas.codeComponents: true` and the exact exported Solution manifest and resources. Admitted
 standard controls get `init`/`updateView`/`getOutputs`/`destroy`, typed property bindings, outputs and declared events.
+For an [Object output](https://learn.microsoft.com/en-us/power-apps/developer/component-framework/sample-controls/object-output),
+declare a single `required-for="schema"` dependency on an input property. The browser calls `getOutputSchema(context)`
+before `init` and checks returned values against the named schema before sending them to the app. Power Fx can read
+the result in `OnChange`, for example `Self.Data.'Display Name'`. The local subset covers objects with named
+properties and arrays with typed items, including nested strings, numbers, integers and booleans. The action endpoint
+checks the declared output and bounded JSON shape separately. It does not execute the browser component or its schema.
+
 A virtual control also needs its platform libraries as `<Library>@<version>.js` files in `modelDriven.clientSources`
 (see [PCF inputs and limits](model-driven-customizations.md#pcf-inputs-and-limits)); there is no CDN fallback. Refusals
 use `CANVAS_PCF_*` codes: `CANVAS_PCF_TRUST_REQUIRED`, `CANVAS_PCF_MANIFEST_UNAVAILABLE`,
@@ -115,6 +122,9 @@ are incomplete. Admission runs code you chose to trust; it does not prove native
 - Delegable Dataverse queries push down; other queries read up to 500 rows with a delegation warning. This is not
   native delegation behaviour. Connector actions need a configured local implementation; cloud connectors never run. One
   behaviour formula may wait for at most 50 connector answers.
+- On a single column, `Count` counts numeric values and `CountA` counts nonblank values, including empty text.
+  Both use the local row limit for data source projections. `CountRows` on a Dataverse table reads the current
+  local count. Mirage does not emulate the service's count cache.
 
 ## Debugging and routes
 

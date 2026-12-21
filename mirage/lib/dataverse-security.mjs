@@ -366,6 +366,13 @@ export function privilegeId(organizationId, name, store) {
   return storedPrivilegeId(store, name) ?? uuidV5(organizationId, `privilege:${name}`);
 }
 
+/** Microsoft's miscellaneous Merge privilege is present in imported catalogues, not the minimal local role templates. */
+export function requireMergePrivilege(store, principals, user, logical) {
+  if (storedPrivilegeId(store, 'prvMerge') === undefined) return;
+  const granted = principals.privileges(user).get('prvMerge') > 0;
+  if (!granted) throw principals.deniedError(user, 'prvMerge', logical);
+}
+
 /** privilegeName('Read', 'Account') or privilegeName('read', 'Account') -> 'prvReadAccount'. */
 export function privilegeName(operation, schemaName) {
   const right = OPERATION_RIGHT[operation] ?? operation;

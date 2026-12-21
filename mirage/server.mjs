@@ -2245,9 +2245,13 @@ export async function createSimulator(options) {
   const audit = new AuditLog({ entityNames: (name) => store.entityNames(name) }),
     trace = new AsyncLocalStorage();
   // A commit made inside a request marks it (retriesSourceConflict).
+  let portalWriteRevision = 0;
   store.onCommitted = () => {
     const committing = trace.getStore();
-    if (committing) committing.committedData = true;
+    if (committing) {
+      committing.committedData = true;
+      portalWriteRevision++;
+    }
   };
   // The organization host's trace store (docs/design/tracing.md): every portal request opens an http root span in it.
   const traces = organizationHost.traces;
@@ -3107,11 +3111,15 @@ export async function createSimulator(options) {
   // not JSON answers an empty 500; a body without an eventData string runs the flow without waiting for its Response.
   // The cloud-flow request body: URL-encoded fields or JSON (an empty body is {}); undefined when it does not parse.
   const cloudFlowBody = async (req) => {
-    const bytes = (await rawBody(req)).toString('utf8');
+    const form = /^application\/x-www-form-urlencoded\b/i.test(String(req.headers['content-type'] ?? ''));
+    // The signed-in form endpoint accepted a 20,000,000-byte event (sl-dec21).
+    const body = (await rawBody(req, form ? 20 * 1024 * 1024 : MAX_RAW_BODY)).toString('utf8');
     try {
-      if (/^application\/x-www-form-urlencoded\b/i.test(String(req.headers['content-type'] ?? '')))
-        return Object.fromEntries(new URLSearchParams(bytes));
-      return bytes.trim() ? JSON.parse(bytes) : {};
+      if (form) return Object.fromEntries(new URLSearchParams(body));
+      // The JSON reader counts the outer request in UTF-16 code units, including escaping
+      // and whitespace. A form's eventData value does not pass through it (sl-dec21).
+      if (body.length > 2 ** 21) return undefined;
+      return body.trim() ? JSON.parse(body) : {};
     } catch {
       return undefined;
     }
@@ -6594,6 +6602,7 @@ export async function createSimulator(options) {
       });
       // A local placeholder, a disabled operation and a web role refusal keep their own answer (no native capture of a
       // role refusal yet): they are no exception of the code.
+      if (cause.code === 'ServerLogicTimeout') return failure(400, cause.message);
       if ([403, 501, 503].includes(cause.status)) return failure(cause.status, cause.message);
       return failure(400, 'Exception occurred while processing this request');
     }
@@ -6606,6 +6615,7 @@ export async function createSimulator(options) {
   };
   const webApiReadDeps = (identity) => ({
     store,
+    portalWriteRevision,
     portal: {
       ...portal,
       webApiViews: solutionMetadata.views,

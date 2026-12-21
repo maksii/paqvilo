@@ -5,6 +5,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { DataStore, emptyState } from '../lib/data.mjs';
+import { createChangeLog } from '../lib/dataverse-changes.mjs';
+import { runAtomic } from '../lib/dataverse-transaction-context.mjs';
 import { dataverseSettings } from '../lib/dataverse-settings.mjs';
 import { createOrganizationRuntime } from '../lib/dataverse-organization.mjs';
 import { dispatchSdkCall, prepareClrRuntime } from '../lib/plugin-clr.mjs';
@@ -14,6 +16,7 @@ import childProcess from 'node:child_process';
 import { createTraceStore } from '../lib/trace-store.mjs';
 import { once } from 'node:events';
 import { CLR_SKIP, clrSdk, compileClr } from './fixtures/clr-sdk.mjs';
+import { attachClrSteps } from './fixtures/plugin-pipeline.mjs';
 
 const objectId = '71000000-0000-0000-0000-000000000001';
 // The response class follows the request class, as the recorded native sdkSurface scenario shows: WhoAmIRequest answers
@@ -41,6 +44,142 @@ var notifier=(IServiceEndpointNotificationService)p.GetService(typeof(IServiceEn
 try{notifier.Execute(new EntityReference("serviceendpoint",new Guid("76000000-0000-0000-0000-000000000002")),c);Check(false,"failing endpoint");}catch(FaultException<OrganizationServiceFault> fault){trace.Trace("endpoint fault {0:x8}",fault.Detail.ErrorCode);}
 trace.Trace("probe completed");
 }}}`;
+
+async function prepareProbe(root, sourceText, profile) {
+  const sdk = clrSdk(),
+    proxy = path.join(path.dirname(sdk), 'Microsoft.Crm.Sdk.Proxy.dll'),
+    source = path.join(root, 'Probe.cs'),
+    assembly = path.join(root, 'Probe.dll');
+  await fs.writeFile(source, sourceText);
+  compileClr(source, assembly, {
+    references: [sdk, proxy, 'System.ServiceModel.dll', 'System.Runtime.Serialization.dll'],
+  });
+  const user = profile.userId;
+  return prepareClrRuntime({
+    trust: 'execute-local-assembly',
+    root,
+    assembly: path.basename(assembly),
+    typeName: 'Invented.Probe',
+    sdkRoot: path.dirname(sdk),
+    sdkAssembly: path.basename(sdk),
+    cacheRoot: path.join(root, 'cache'),
+    serviceProfile: profile,
+    context: { executionUserId: user, initiatingUserId: user, organizationId: user, businessUnitId: user },
+  });
+}
+
+// @test-kind compatibility: Learn database transactions, synchronous PreOperation joins the transaction but an outermost PreValidation does not
+test(
+  'a rejected Create leaves an SDK SetState committed only from top-level PreValidation',
+  { skip: CLR_SKIP },
+  async (t) => {
+    const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-sdk-state-'));
+    ownedFixture(t).remove(() => removeFixtureDirectory(root));
+    const id = '72000000-0000-4000-8000-000000000001';
+    const source = `using System;
+using System.ServiceModel;
+using Microsoft.Xrm.Sdk;
+using Microsoft.Crm.Sdk.Messages;
+namespace Invented {
+  public sealed class Probe : IPlugin {
+    public void Execute(IServiceProvider provider) {
+      var c = (IPluginExecutionContext)provider.GetService(typeof(IPluginExecutionContext));
+      if (c.MessageName == "SetStateDynamicEntity") throw new InvalidPluginExecutionException("PostOperation refused");
+      var factory = (IOrganizationServiceFactory)provider.GetService(typeof(IOrganizationServiceFactory));
+      var service = factory.CreateOrganizationService(c.UserId);
+      var target = new EntityReference("x_item", new Guid("${id}"));
+      try {
+        service.Execute(new SetStateRequest {
+          EntityMoniker = target, State = new OptionSetValue(1), Status = new OptionSetValue(2)
+        });
+      } catch (FaultException<OrganizationServiceFault> fault) {
+        if (!fault.Message.Contains("PostOperation refused")) throw;
+        ((Entity)c.InputParameters["Target"])["x_name"] = "caught";
+        return;
+      }
+      var changed = service.Retrieve(target.LogicalName, target.Id, new Microsoft.Xrm.Sdk.Query.ColumnSet("statecode"));
+      if (changed.GetAttributeValue<OptionSetValue>("statecode").Value != 1)
+        throw new InvalidPluginExecutionException("SetState had no effect");
+      throw new InvalidPluginExecutionException("Rejected after SetState at " + c.Stage + " transaction=" + c.IsInTransaction);
+    }
+  }
+}`;
+    const runtime = await prepareProbe(root, source, {
+      userId: objectId,
+      evidence: 'Invented SetState probe',
+      grants: [{ entity: 'x_item', operations: ['read', 'update'] }],
+    });
+    for (const [stage, boundary, refuseState] of [
+      [10, 'plain', false],
+      [20, 'plain', false],
+      [10, 'changeset', false],
+      [10, 'request', false],
+      [20, 'request', false],
+      [10, 'plain', true],
+      [20, 'plain', true],
+    ]) {
+      const state = emptyState();
+      state.mappings.x_item = {
+        entitySet: 'x_items',
+        idColumn: 'x_itemid',
+        fields: { statecode: { dataverseType: 'state' }, statuscode: { dataverseType: 'status' } },
+      };
+      state.tables.x_item = [{ x_itemid: id, statecode: 0, statuscode: 1 }];
+      const store = new DataStore({ state });
+      const step = {
+        id: '73000000-0000-4000-8000-000000000002',
+        entity: 'x_item',
+        message: 'Create',
+        stage,
+        rank: 1,
+        mode: 0,
+        typeName: 'Invented.Probe',
+        enabled: true,
+        assemblyId: 'invented',
+        supportedDeployment: 0,
+        filteringAttributes: [],
+        images: [],
+      };
+      const steps = [step];
+      if (refuseState)
+        steps.push({
+          ...step,
+          id: '73000000-0000-4000-8000-000000000003',
+          message: 'SetStateDynamicEntity',
+          stage: 40,
+        });
+      await attachClrSteps(t, { store, steps, runtime });
+      const changes = createChangeLog(store);
+      ownedFixture(t).add(changes.close);
+      const revision = changes.current();
+      const create = () => store.create('x_item', { x_name: 'refuse' }, { admin: true });
+      const result =
+        boundary === 'plain'
+          ? create()
+          : runAtomic({ store, changes }, create, { pluginVisible: boundary === 'changeset' });
+      const joined = boundary === 'changeset' || stage === 20;
+      if (refuseState && !joined) {
+        await result;
+        assert.deepEqual(
+          store.tableRows('x_item').map((row) => row.x_name),
+          [undefined, 'caught'],
+        );
+      } else {
+        await assert.rejects(
+          result,
+          refuseState
+            ? (error) => error.details?.innerCode === '0x8009000c'
+            : new RegExp('Rejected after SetState at ' + stage + ' transaction=' + (joined ? 'True' : 'False')),
+        );
+        assert.equal(store.tableRows('x_item').length, 1);
+      }
+      const item = store.tableRows('x_item').find((row) => row.x_itemid === id);
+      assert.deepEqual([item.statecode, item.statuscode], !joined && !refuseState ? [1, 2] : [0, 1]);
+      if (!refuseState)
+        assert.deepEqual(await changes.since('x_item', revision), { changed: joined ? [] : [id], deleted: [] });
+    }
+  },
+);
 
 // A loopback web hook receiver in its own process (the synchronous I/O bridge posts while this thread waits).
 const RECEIVER = `import http from 'node:http';
@@ -85,14 +224,6 @@ test(
       await removeFixtureDirectory(root);
     });
     hook = await receiver(root);
-    const sdk = clrSdk(),
-      proxy = path.join(path.dirname(sdk), 'Microsoft.Crm.Sdk.Proxy.dll'),
-      source = path.join(root, 'Probe.cs'),
-      assembly = path.join(root, 'Probe.dll');
-    await fs.writeFile(source, SOURCE);
-    compileClr(source, assembly, {
-      references: [sdk, proxy, 'System.ServiceModel.dll', 'System.Runtime.Serialization.dll'],
-    });
 
     const state = emptyState();
     state.mappings.x_item = { entitySet: 'x_items', idColumn: 'x_itemid' };
@@ -133,17 +264,7 @@ test(
       grants: [{ entity: 'x_item', operations: ['read', 'create', 'update', 'delete'] }],
     };
     // No dependencies: the runtime supplies Microsoft.Crm.Sdk.Proxy from the SDK folder, as the sandbox does.
-    const runtime = await prepareClrRuntime({
-      trust: 'execute-local-assembly',
-      root,
-      assembly: path.basename(assembly),
-      typeName: 'Invented.Probe',
-      sdkRoot: path.dirname(sdk),
-      sdkAssembly: path.basename(sdk),
-      cacheRoot: path.join(root, 'cache'),
-      serviceProfile: profile,
-      context: { executionUserId: user, initiatingUserId: user, organizationId: user, businessUnitId: user },
-    });
+    const runtime = await prepareProbe(root, SOURCE, profile);
     assert.ok(runtime.files.some((file) => path.basename(file.path) === 'Microsoft.Crm.Sdk.Proxy.dll'));
     const step = {
         id: '73000000-0000-0000-0000-000000000001',

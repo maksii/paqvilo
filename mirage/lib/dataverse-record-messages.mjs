@@ -9,6 +9,7 @@ import { parseEntityReference } from './data.mjs';
 import { LINKED_JSON_TYPE } from './dataverse-json-response.mjs';
 import { contextUrl, preferenceApplied } from './dataverse-odata.mjs';
 import { relationshipsOf } from './dataverse-standard.mjs';
+import { requireMergePrivilege } from './dataverse-security.mjs';
 import {
   entryMessageActive,
   mergeChanges,
@@ -19,7 +20,7 @@ import {
 import { recordToSdkEntity } from './plugin-clr.mjs';
 import { metadataCacheMiss, unsupportedTable } from './dataverse-operation-signatures.mjs';
 
-// Only account and contact are documented for Merge; lead and incident are assumed to merge too.
+// Microsoft Learn: Merge table rows using the Web API (lead and incident require their Dynamics apps).
 const MERGE_TABLES = new Set(['account', 'contact', 'lead', 'incident']);
 const FIELD_TYPE_FLAG = {
   ValidForCreate: 'validForCreate',
@@ -161,6 +162,7 @@ async function merge(api, ctx) {
   if (typeof performParentingChecks !== 'boolean') throw invalid('The PerformParentingChecks parameter is required.');
   body = { ...body, PerformParentingChecks: performParentingChecks };
   const { mapping } = target;
+  requireMergePrivilege(api.store, api.principals, ctx.user, mapping.logicalName);
   // Merge runs its own plug-in pipeline around the merge (Target, SubordinateId, PerformParentingChecks, UpdateContent),
   // with the table as PrimaryEntityName; the writes below are its main operation's (recorded native mergeAccount).
   // One transaction holds the pipeline and the writes, so a failing step undoes the merge.
@@ -197,6 +199,21 @@ async function merge(api, ctx) {
   return { status: 204 };
 }
 
+// Check the hierarchy against a Web API lookup binding as well as the SDK's stored reference form.
+function boundMergeParent(api, mapping, content) {
+  const relations = relationshipsOf(api.store, mapping.logicalName, mapping.relationships);
+  for (const [name, value] of Object.entries(content)) {
+    const nav = lookupBindNav(api, mapping, name);
+    if (!nav) continue;
+    const rel = relations[nav];
+    if (!['parentaccountid', 'parentcustomerid'].includes(rel.from ?? nav)) continue;
+    if (value === null) return null;
+    const ref = parseEntityReference(value);
+    if (ref) return { id: ref.id, logical_name: rel.entity };
+  }
+  return undefined;
+}
+
 // The merge's own writes: the target gains the subordinate's empty values and UpdateContent, the subordinate is
 // deactivated, and its children move to the target.
 async function mergeRows(api, ctx, body, target, subordinate, transact = (fn) => write(api, fn)) {
@@ -205,15 +222,17 @@ async function mergeRows(api, ctx, body, target, subordinate, transact = (fn) =>
   const fields = mapping.fields ?? {};
   const targetRow = rowOf(api, mapping, target.id);
   const subRow = rowOf(api, mapping, subordinate.id);
-  // Merge has no documented privilege of its own: update on both records and append on moved children are checked.
+  // Check update on both records and append on moved children before writing.
   authorize(api, ctx, mapping, 'update', targetRow);
   authorize(api, ctx, mapping, 'update', subRow);
   const contentAllowed = (name) =>
     !name.startsWith('@') &&
     name !== idColumn &&
     (Object.hasOwn(fields, name) || lookupBindNav(api, mapping, name) !== null);
+  const content = Object.fromEntries(Object.entries(body.UpdateContent ?? {}).filter(([name]) => contentAllowed(name)));
   const changes = mergeChanges(api.store, mapping, targetRow, subRow, {
-    content: Object.fromEntries(Object.entries(body.UpdateContent ?? {}).filter(([name]) => contentAllowed(name))),
+    content,
+    boundParent: boundMergeParent(api, mapping, content),
     performParentingChecks: body.PerformParentingChecks,
     metadataFields: api.metadataFields,
   });

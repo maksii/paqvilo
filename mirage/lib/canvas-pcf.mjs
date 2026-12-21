@@ -1,5 +1,5 @@
 // Canvas PCF admission uses exact exported identities and explicit local code trust.
-// Canvas has no Dataverse WebAPI or dataset PCF contract (Microsoft PCF limitations).
+// This local Canvas host has no Dataverse WebAPI or dataset PCF adapter.
 import { prepareCanvasSource } from './canvas-components.mjs';
 import { pcfAdmission } from './model-driven/pcf-runtime.mjs';
 import { createHash } from 'node:crypto';
@@ -46,6 +46,36 @@ function propertyDefault(property, ofType) {
   return { defaultValue: value };
 }
 
+// The Canvas object-output sample binds an input (usually a hidden text property) to each object schema.
+function schemaInput(component, property) {
+  if (property.usage !== 'output') return null;
+  const dependencies = (component.propertyDependencies ?? []).filter((item) => item.output === property.name);
+  if (dependencies.length !== 1 || dependencies[0]['required-for'] !== 'schema') return null;
+  const input = dependencies[0].input;
+  const inputs = component.properties.filter((item) => item.name === input);
+  if (inputs.length !== 1 || inputs[0].usage !== 'input') return null;
+  return component.properties.filter((item) => item.name === property.name).length === 1 ? input : null;
+}
+
+function canvasProperty(component, property) {
+  const types = property.types ?? [];
+  const ofType = property['of-type'] ?? property.ofType ?? (types.length === 1 ? types[0] : null);
+  const schema = ofType === 'Object' ? schemaInput(component, property) : null;
+  if (
+    !safeProperty(property.name) ||
+    (!schema && !SCALAR.test(ofType ?? '')) ||
+    !['input', 'bound', 'output'].includes(property.usage)
+  )
+    return null;
+  return {
+    name: property.name,
+    usage: property.usage,
+    ofType,
+    required: ['true', '1'].includes(String(property.required)),
+    ...(schema ? { schemaInput: schema } : propertyDefault(property, ofType)),
+  };
+}
+
 function canvasCodeComponent(control, catalog, { enabled = false, platformLibraries = [] } = {}) {
   const matches = [...(catalog?.controls?.values() ?? [])].filter(
     (entry) => identity(entry.schemaName) === identity(control.componentName),
@@ -69,25 +99,14 @@ function canvasCodeComponent(control, catalog, { enabled = false, platformLibrar
     );
   const properties = [];
   for (const property of component.properties ?? []) {
-    const types = property.types ?? [];
-    const ofType = property['of-type'] ?? property.ofType ?? (types.length === 1 ? types[0] : null);
-    if (
-      !safeProperty(property.name) ||
-      !SCALAR.test(ofType ?? '') ||
-      !['input', 'bound', 'output'].includes(property.usage)
-    )
-      return refuse(
-        'CANVAS_PCF_PROPERTY_UNSUPPORTED',
-        'The manifest contains an unsupported or ambiguous property contract.',
-      );
     try {
-      properties.push({
-        name: property.name,
-        usage: property.usage,
-        ofType,
-        required: ['true', '1'].includes(String(property.required)),
-        ...propertyDefault(property, ofType),
-      });
+      const descriptor = canvasProperty(component, property);
+      if (!descriptor)
+        return refuse(
+          'CANVAS_PCF_PROPERTY_UNSUPPORTED',
+          'The manifest contains an unsupported or ambiguous property contract.',
+        );
+      properties.push(descriptor);
     } catch {
       return refuse('CANVAS_PCF_DEFAULT_UNSUPPORTED', 'The manifest contains an invalid scalar default.');
     }

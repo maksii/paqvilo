@@ -2082,6 +2082,8 @@ export const FUNCTIONS = {
       );
     },
   },
+  Count: countColumn('Count', (item) => isNumeric(item)),
+  CountA: countColumn('CountA', (item) => !isBlank(item)),
   CountRows: {
     min: 1,
     max: 1,
@@ -2407,6 +2409,34 @@ export const FUNCTIONS = {
 function asRows(fx, value, operation, fn) {
   const rows = rowsOf(fx, value, operation);
   return rows instanceof FxError ? rows : fn(rows);
+}
+// Learn "Count, CountA, CountIf, and CountRows": the first two operate on one column, without text coercion.
+function countColumn(name, include) {
+  return {
+    min: 1,
+    max: 1,
+    fn: (fx, value) =>
+      asRows(fx, value, name, (rows) => {
+        let column,
+          error,
+          count = 0;
+        for (const row of rows) {
+          const keys = isRecord(row) ? Object.keys(row) : [];
+          column ??= keys[0];
+          if (keys.length !== 1 || keys[0] !== column) {
+            error = firstError(row) ?? fail('InvalidArgument', `${name} needs a single-column table.`);
+            break;
+          }
+          const item = row[column];
+          if (item instanceof FxError) {
+            error = item;
+            break;
+          }
+          if (include(item)) count++;
+        }
+        return error ?? count;
+      }),
+  };
 }
 // Blank first in ascending order. Power Fx's placement of blanks and its text collation are not known; text compares by code
 // unit here.

@@ -326,13 +326,16 @@ function applyObservedBasics(value, label, observed) {
       !cache ||
       typeof cache !== 'object' ||
       Array.isArray(cache) ||
-      Object.keys(cache).some((key) => key !== 'seconds') ||
+      Object.keys(cache).some((key) => key !== 'seconds' && key !== 'externalUpdates') ||
+      (cache.externalUpdates !== undefined && cache.externalUpdates !== 'stale') ||
       !Number.isInteger(cache.seconds) ||
       cache.seconds < 195 ||
       cache.seconds > 414
     )
-      throw new Error(`${label}.webApiReadCache must be { seconds } with an integer from 195 to 414`);
-    observed.webApiReadCache = { seconds: cache.seconds };
+      throw new Error(
+        `${label}.webApiReadCache must be { seconds } with an integer from 195 to 414 and optional externalUpdates: stale`,
+      );
+    observed.webApiReadCache = { ...cache };
   }
   if (value.webApiTwoDigitYearMax != null) {
     if (
@@ -785,6 +788,22 @@ function applyObservedWildcardExpiry(value, label, observed) {
   observed.webApiWildcardExpiresAt = expires;
 }
 
+function applyServerLogicTimeout(value, label, observed) {
+  if (value === undefined) return;
+  const { seconds, flowPayloadBytes } = value ?? {};
+  if (
+    !Number.isInteger(seconds) ||
+    seconds < 1 ||
+    seconds > 240 ||
+    (flowPayloadBytes !== undefined && (!Number.isSafeInteger(flowPayloadBytes) || flowPayloadBytes < 1)) ||
+    Object.keys(value).some((key) => !['seconds', 'flowPayloadBytes'].includes(key))
+  )
+    throw new Error(
+      `${label}.serverLogicTimeout requires seconds (1 to 240) and optional positive integer flowPayloadBytes`,
+    );
+  observed.serverLogicTimeout = { ...value };
+}
+
 /**
  * Observed platform behaviour that the export cannot express, recorded per site with the
  * evidence for it: `{ loginPath?, headers?, webApiInnerError?, anonymousDataAccess?, bootstrapStylesheet?, evidence }`.
@@ -821,6 +840,7 @@ export function observedConfig(value, label = 'observed') {
         'webApiFetchXmlTransport',
         'webApiReadCache',
         'webApiSelfNnPermissionErrors',
+        'serverLogicTimeout',
         'serverLogicParentODataError',
         'serverLogicCollectionActionErrors',
         'dataverseAttributeErrorContexts',
@@ -860,6 +880,7 @@ export function observedConfig(value, label = 'observed') {
   // An observation names one tenant: a placeholder is never recorded as observed.
   applyObservedAuthority(value, label, observed);
   applyObservedSelfNnErrors(value, label, observed);
+  applyServerLogicTimeout(value.serverLogicTimeout, label, observed);
   applyObservedServerLogicNames(value, label, observed, 'serverLogicParentODataError');
   applyObservedServerLogicNames(value, label, observed, 'serverLogicCollectionActionErrors');
   applyObservedChoices(value, label, observed);

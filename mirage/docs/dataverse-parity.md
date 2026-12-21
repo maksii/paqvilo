@@ -728,8 +728,12 @@ throwing:
   `pcf-entity-logical-name`) and the local data revision: a hosted site answered a repeated URL with the annotations and
   the page of its first read whatever the later `Prefer` asked; it keeps only 200 JSON
   answers, never answers a conditional request, and a local write or permission change (both move the data revision)
-  reads afresh, so only provider data can be served stale. A cached answer is replayed as it was: it opens no trace span
-  and raises no provider-column diagnostic.
+  reads afresh by default. A cache hit opens no provider trace span and raises no provider-column diagnostic.
+  To test stale data after an external update, use `webApiReadCache: { seconds: 210, externalUpdates: stale }`.
+  A keyed GET with only `$select` can then return the original flat projection until expiry. A different URL reads
+  current values. After an external update Mirage rechecks access and the result shape before serving old values.
+  A portal write, policy edit or site reload invalidates these entries. Collection queries and expansions still
+  follow the data revision. This option does not cache the Liquid `user` object.
 
 For a table exported as a custom activity, each inherited `activitypointer` column (`activityid`, `subject`,
 `description` and the others) a request names is checked against `Webapi/activitypointer/fields`, whatever the table's

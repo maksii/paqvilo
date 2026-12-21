@@ -467,6 +467,7 @@
     const body = table.querySelector('tbody');
     const sentinel = element.querySelector('[data-pp-modern-list-more]');
     const dialog = element.querySelector('[data-pp-modern-list-dialog]');
+    const filterPanel = element.querySelector('[data-pp-modern-list-filter]');
     let definitions = [];
     const handlers = { loaded: new Set(), rowclick: new Set(), cellclick: new Set() };
     const rows = [],
@@ -477,7 +478,8 @@
       observer = null,
       generation = 0,
       search = '',
-      metaFilter = '',
+      // renderListFilter prefills the controls from this serialized query before the grid starts.
+      metaFilter = filterPanel ? (new URLSearchParams(location.search).get('mf') ?? '') : '',
       sortExpression = layout.SortExpression ?? '',
       disabled = [];
     const headerCell = (name) => head.querySelector(`th[data-logical-name="${CSS.escape(name)}"]`);
@@ -905,7 +907,6 @@
       void restart();
     });
     // The metadata filter panel is the classic one (renderListFilter); its inputs serialize as the grid's metaFilter query.
-    const filterPanel = element.querySelector('[data-pp-modern-list-filter]');
     filterPanel?.querySelector('.btn-entitylist-filter-submit')?.addEventListener('click', (event) => {
       event.preventDefault();
       const query = new URLSearchParams();

@@ -341,7 +341,13 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
   });
   // ServerLogic/TimeoutInSeconds (default 120, at most 240) bounds the run on the platform. A local run defaults to 5 s; an
   // explicit timeout from a direct caller sets the bound up to that platform limit.
-  const seconds = Math.min(Number(settingOf(portal, 'ServerLogic/TimeoutInSeconds')) || 120, 240);
+  const observedTimeout = hosted && (store?.observed ?? portal?.observed)?.serverLogicTimeout;
+  const seconds = Math.min(
+    Number(settingOf(portal, 'ServerLogic/TimeoutInSeconds')) || 120,
+    observedTimeout?.seconds ?? 240,
+    240,
+  );
+  const flowTimedOut = Symbol('flowTimedOut');
   const bound = Math.max(100, Math.min(timeout ?? 5000, seconds * 1000));
   // A run that throws or reaches its limit is a server-logic failure (500), never an unsupported operation (501).
   const failed = (message) => failure(message, 500, 'ServerLogicFailed');
@@ -350,7 +356,9 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
   if (hosted && /\bfunction\s*\(/i.test(code)) throw failed('Use a named function or an arrow in hosted Server Logic.');
   const timedOut = () =>
     failure(
-      `Server logic exceeded its time limit of ${bound} ms (serverLogicTimeoutMs, at most ServerLogic/TimeoutInSeconds).`,
+      hosted
+        ? `Script execution timed out after ${seconds} seconds`
+        : `Server logic exceeded its time limit of ${bound} ms (serverLogicTimeoutMs, at most ServerLogic/TimeoutInSeconds).`,
       500,
       'ServerLogicTimeout',
     );
@@ -424,6 +432,14 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
       if (!services.triggerFlow) return unavailable('CloudFlow.TriggerAsync', 'SERVER_LOGIC_FLOW_UNAVAILABLE');
       const payload = powerPagesFlowPayload(parsePayload(message.payload), { portal, portalId, siteUrl, identity });
       const answer = await services.triggerFlow({ flowId: canonical(message.flowId), payload, identity });
+      // sl-dec21: the flow can finish even when the caller times out. Replay the
+      // site's observed payload boundary after dispatch without sleeping the worker.
+      if (
+        observedTimeout?.flowPayloadBytes &&
+        answer.status === 200 &&
+        Buffer.byteLength(message.payload ?? '') >= observedTimeout.flowPayloadBytes
+      )
+        return flowTimedOut;
       if (hosted) return hostedFlowEnvelope(answer);
       // A flow without a Response action answers 202 Accepted with an empty Body, reported as success.
       return envelope(answer.status ?? 200, answer.status === 202 ? '' : (answer.body ?? ''), answer.headers);
@@ -573,7 +589,9 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
       if (bridges[message.kind]) {
         let answer;
         try {
-          answer = { value: await bridges[message.kind](message) };
+          const value = await bridges[message.kind](message);
+          if (value === flowTimedOut) return stop(timedOut());
+          answer = { value };
         } catch (error) {
           answer = { value: envelope(error.status ?? 500, '', {}, error.message) };
         }

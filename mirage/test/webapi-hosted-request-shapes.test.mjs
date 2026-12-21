@@ -142,6 +142,33 @@ async function portal(t, { observed = HOSTED, settings = [], permissions, extraM
   return { app, call };
 }
 
+// @test-kind observation: signed-in demo sl-dec21 sl-cache, repeated keyed read after a Dataverse update and a different projection
+test('a site can serve an earlier keyed read after an external update, until the portal writes', async (t) => {
+  const observed = { ...HOSTED, webApiReadCache: { seconds: 300, externalUpdates: 'stale' } };
+  const { app, call } = await portal(t, { observed });
+  const key = `/_api/x_items(${ITEM})`;
+  const read = () => call('GET', key + '?$select=x_name');
+  const first = await read();
+  assert.equal(first.json.x_name, 'Invented item');
+  await app.store.update('x_item', ITEM, { x_name: 'Outside' }, { admin: true });
+  assert.equal((await read()).text, first.text);
+  assert.equal((await call('GET', key + '?$select=x_itemid,x_name')).json.x_name, 'Outside');
+  assert.equal((await call('PATCH', key, { x_name: 'Inside' })).status, 204);
+  assert.equal((await read()).json.x_name, 'Inside');
+});
+
+// @test-kind contract: a stale-read observation never overrides the current visitor's permissions
+test('stale keyed reads do not survive loss of access', async (t) => {
+  const observed = { ...HOSTED, webApiReadCache: { seconds: 300, externalUpdates: 'stale' } };
+  const { app, call } = await portal(t, { observed });
+  const read = () => call('GET', `/_api/x_items(${ITEM})?$select=x_name`);
+  assert.equal((await read()).status, 200);
+  await app.store.transact(() => {
+    app.store.state.permissions = [];
+  });
+  assert.equal((await read()).status, 403);
+});
+
 // dec17-portal write-upsert-create-by-patch and write-if-match-star-absent-row (demo runs a and b of two sessions): PATCH on
 // an absent key, with and without If-Match: *, answered 404 9004010D and created no row.
 test('a gateway that drops write preconditions answers PATCH on an absent key with 404 and creates nothing', async (t) => {
