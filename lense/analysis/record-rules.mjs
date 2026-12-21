@@ -333,7 +333,7 @@ function analyzeStorageKeys(entries, emit) {
         const separator = part.indexOf('=');
         if (separator < 1 || part.slice(0, separator).trim().toLowerCase() !== 'accountkey') return false;
         const key = part.slice(separator + 1).trim();
-        return key && !externalValue(key);
+        return key.length > 0 && !externalValue(key);
       });
     if (literal) emit('PP-SEC-005', record, 'value');
   }

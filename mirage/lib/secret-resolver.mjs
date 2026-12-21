@@ -213,6 +213,12 @@ export function environmentVariablePayload(state, options) {
   );
 }
 
+function siteSettingVariable(target, byId, effective) {
+  const id = idOf(target);
+  const schema = lower(target?.schemaName ?? id);
+  return byId.get(id) ?? (Object.hasOwn(effective, schema) ? effective[schema] : null);
+}
+
 /**
  * Site settings bound to environment variables (importer `settingEnvironmentVariables`: setting name → schema name or
  * definition id). Non-secret bindings take the effective value; Secret bindings resolve through the resolver as
@@ -235,8 +241,7 @@ export async function bindSiteSettings(
   for (const [setting, target] of Object.entries(bindings ?? {})) {
     // An environment-sourced setting never uses a stale value from the Table source.
     delete next[setting];
-    const schema = lower(target?.schemaName ?? idOf(target));
-    const entry = byId.get(idOf(target)) ?? (Object.hasOwn(effective, schema) ? effective[schema] : null);
+    const entry = siteSettingVariable(target, byId, effective);
     if (!entry) {
       diagnostic({
         code: 'SITE_SETTING_ENVIRONMENT_VARIABLE_UNMATCHED',

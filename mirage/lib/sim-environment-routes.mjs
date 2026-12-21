@@ -49,7 +49,8 @@ export function environmentVariableTable(store, { secrets = null } = {}) {
       const definitionId = key(row[definitionMapping.idColumn]);
       const current = valueFor(definitionId);
       const secret = isSecretDefinition(row);
-      const reference = secret ? secretReferenceOf(row, current ? current.value : row.defaultvalue) : null;
+      const candidate = current ? current.value : row.defaultvalue;
+      const reference = secret ? secretReferenceOf(row, candidate) : null;
       return {
         id: definitionId,
         schemaName: row.schemaname ?? row.schemaName ?? null,
