@@ -110,17 +110,27 @@ the registration replaces the exported bytes for type checks, preflight and `clr
 mismatched or unreadable build is `PLUGIN_ASSEMBLY_BUILD_INVALID` and the exported file is used; a missing build is not
 reported. Builds are read at source import: restart or reload after rebuilding.
 
-For a timestamp check at import or reload, set `pluginAssemblySources` to a single folder such as
-`./src/plugins` or to a non-empty list. The paths resolve relative to the catalogue or project that declares them.
-For example, one build can combine code from three checkouts.
+For a timestamp check at import or reload, set `pluginAssemblySources` to a single folder or a non-empty list.
+String paths resolve from the catalogue or project that declares them. In a catalogue, use
+`{ sourceRoot: <relative path> }` to follow the selected checkout. For example, a shared build can include
+a fixed folder and two repositories beside the portal checkout.
 
 ```yaml
 pluginAssemblyBuilds: ./build/plugins
 pluginAssemblySources:
-  - ../RepoA/Plugins
-  - ../RepoB/Plugins
-  - ../RepoC/Plugins
+  - ./shared/Plugins
+  - { sourceRoot: ../SolutionA/src }
+  - { sourceRoot: ../SolutionB/src }
 ```
+
+The active `sourceRoot` follows a personal catalogue override, `PAQVILO_REPO` or its alias `PAQVILO_SOURCE_ROOT`,
+and `--repo` in increasing priority. With a [source profile](../../docs/configuration.md#paths-trust-and-precedence),
+folders inside a selected repository follow its worktree. If multiple components select the same repository,
+the plug-in selection wins, followed by Solutions and then the portal. Other relative entries keep their path
+from the selected portal checkout, falling back to Solutions and then plug-ins for profiles without a portal.
+This lets parallel checkouts keep the same sibling layout. Source entries do not select trusted DLLs.
+An inherited catalogue setting retains its catalogue anchors. In a standalone project file itself, both forms
+resolve relative to the project folder.
 
 Mirage compares every accepted local DLL with the newest `.cs` file across all listed folders. A newer source
 produces one `PLUGIN_ASSEMBLY_BUILD_STALE` warning per affected DLL. The bootstrap report names the source and DLL.

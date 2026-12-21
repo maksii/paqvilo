@@ -53,7 +53,7 @@ preset); register only modules you trust. A preset is found only when its pack's
 | Site `source` and `mirage.solutionRoots`          | Resolved source root                               |
 | Pack modules, `mirage.project`, local head assets | Catalogue directory                                |
 | `--repo`                                          | Invoking working directory; overrides `sourceRoot` |
-| `PAQVILO_REPO`                                    | Catalogue directory; overrides `sourceRoot`        |
+| `PAQVILO_REPO` or `PAQVILO_SOURCE_ROOT`           | Catalogue directory, overriding `sourceRoot`       |
 | `PAQVILO_<SITE>_SOURCE`                           | Catalogue directory                                |
 | Paths inside a standalone Mirage project          | That project file's directory                      |
 
@@ -83,6 +83,7 @@ resolved paths under `resolved` (programmatic: [`resolveCatalogue`](public-api.m
 | Variable                                                | Meaning                                                                                                            |
 | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | `PAQVILO_REPO`                                          | Portal checkout/worktree root for shared relative site sources (`--repo`)                                          |
+| `PAQVILO_SOURCE_ROOT`                                   | Alias for `PAQVILO_REPO`. Shell values win over `.env`. If both names occur together, `PAQVILO_REPO` wins.         |
 | `PAQVILO_SITE`, `PAQVILO_ENV`                           | Site and its environment                                                                                           |
 | `PAQVILO_URL`, `PAQVILO_SOURCE`                         | Site URL or export folder instead of the configured one; ignored when `--site` (or for the URL, `--env`) is passed |
 | `PAQVILO_PORTALS`                                       | `selected` or `all`                                                                                                |
@@ -194,16 +195,17 @@ paqvilo mirage dev --site api --source-profile staging
 
 ### Paths, trust and precedence
 
-- `branch` is an exact short local branch name. Its checkout must already exist. `repo` points at a checkout
-  root and defaults to the source root (`--repo` before `PAQVILO_REPO` before `sourceRoot`). A component's own
-  `repo` takes priority. `repo` alone selects its current branch. Pin `worktree` to a particular checkout of the
+- `branch` is an exact short local branch name. Its checkout must already exist. A component's `repo` points at a
+  checkout root and takes priority over `--repo`, then `PAQVILO_REPO` or `PAQVILO_SOURCE_ROOT`, then `sourceRoot`.
+  `repo` alone selects its current branch. Pin `worktree` to a particular checkout of the
   same repository to disambiguate matches. Both paths are relative to the catalogue directory or absolute.
   A supplied branch must match. Detached, missing or ambiguous selections fail. Paqvilo reads Git locally and
   never fetches, switches branches, creates worktrees or cleans files. Local edits are included. A branch or
   `--baseline` comparison does not identify a deployed version.
 - `portal` resolves the site's `source` in its selected tree. A direct `--source` or effective personal source
   override wins for that component. `solutions` moves the full non-empty `mirage.solutionRoots` list together.
-  Keep paths inside the respective checkout. For exports from several independent repositories, omit
+  A sibling path like `../SolutionA/export` resolves from the configured source root and must fall inside the
+  repository selected by `solutions.repo`. For exports from several independent repositories, omit
   `solutions` and use explicit paths for each root, or repeat `--solution-root` on Mirage commands that support it
   to replace the list. The Solution dependency or explicit layering policy stays in effect.
 - `plugins` selects prebuilt DLLs at the same relative path as the trusted catalogue-relative
@@ -301,6 +303,7 @@ report as a `PROJECT_CONFIG_KEY_UNKNOWN` warning; a version 2 file is refused.
 | `dataPacks`               | catalogue, project         | Trusted pack modules (`{ id, module }` or a path); [data packs](../mirage/docs/data-packs.md).                                                                                                                                                |
 | `connectorScripts`        | catalogue, project         | Trusted custom connector C# scripts (`{ connector, sha256 }`); any other `script.csx` is refused.                                                                                                                                             |
 | `port`                    | catalogue                  | Local port (default 8787; 0 chooses a free port).                                                                                                                                                                                             |
+| `companionServices`       | project                    | [Trusted local companions](../mirage/docs/standalone-organization.md#companion-services) for a version 2 model-driven or Dataverse API project.                                                                                               |
 | `profiles`                | catalogue                  | [Startup profiles](../mirage/docs/data-packs.md#startup-profiles) for teams sharing a portal state.                                                                                                                                           |
 | `preset`                  | catalogue, project         | Startup data preset ID.                                                                                                                                                                                                                       |
 | `presetMode`              | catalogue, project         | `always` (default) or `bootstrap`. `always` reapplies the preset at startup, resetting local edits; `bootstrap` applies it only when no state file exists.                                                                                    |
@@ -323,7 +326,7 @@ report as a `PROJECT_CONFIG_KEY_UNKNOWN` warning; a version 2 file is refused.
 | `pluginOutbound`          | catalogue, project         | Loopback HTTP policy and optional URL prefix rewrites for CLR plug-ins. See [CLR plug-in HTTP](../mirage/docs/dataverse-plugins.md#clr-plug-in-http).                                                                                         |
 | `uploadedAssemblies`      | catalogue, project         | `clr` (default) or `placeholder`: the default mode of a registered plug-in step whose type is in an assembly with uploaded content; [uploaded assemblies](../mirage/docs/dataverse-plugins.md#uploaded-assemblies-run-by-default).            |
 | `pluginAssemblyBuilds`    | catalogue, project         | Folder of locally built plug-in assemblies, `<assembly name>.dll`, used instead of the exported Solution file when name, version and public key token match; [Solution steps](../mirage/docs/dataverse-plugins.md#registration).              |
-| `pluginAssemblySources`   | catalogue, project         | C# source folder or non-empty list of folders. Mirage warns when a local DLL is older than the newest `.cs` file across [all roots](../mirage/docs/dataverse-plugins.md#registration).                                                        |
+| `pluginAssemblySources`   | catalogue, project         | C# folder or list for stale DLL checks. Mix file-relative strings with `{ sourceRoot: ../SolutionA/src }` to [follow a checkout](../mirage/docs/dataverse-plugins.md#registration).                                                           |
 | `pluginSandboxAssemblies` | catalogue, project         | Folder of assemblies the platform sandbox supplies (top-level `*.dll`), added to every uploaded or exported plug-in assembly's CLR runtime unless its package has the same file; [plug-in dependencies](../mirage/docs/dataverse-plugins.md). |
 | `dataverse`               | catalogue, project         | Simulated Dataverse Web API on its own loopback origin; [Dataverse API](../mirage/docs/dataverse-api.md).                                                                                                                                     |
 | `runtime`                 | catalogue, project         | `power-pages`, `model-driven` or `dataverse-api`.                                                                                                                                                                                             |
@@ -337,7 +340,7 @@ report as a `PROJECT_CONFIG_KEY_UNKNOWN` warning; a version 2 file is refused.
 | `providers`               | catalogue, project         | `storage`, `routes`, `messaging` and `outbox`; [storage providers](../mirage/docs/storage-providers.md), [messaging](../mirage/docs/messaging-and-outbox.md).                                                                                 |
 | `canvas`                  | catalogue, project         | Canvas surface switch (`enabled`) and project canvas sources (`sources`); [canvas apps](../mirage/docs/canvas-apps.md#setup-and-sources).                                                                                                     |
 | `pcf`                     | catalogue, project         | PCF build outputs (`sources`), byte cap (`maxResourceBytes`, 8 MiB), React/Fluent UI files (`platformLibraries`), Liquid datasets (`liquidDatasetBinding`: `none` default, `view`); [PCF](../mirage/docs/code-components.md).                 |
-| `codeApps`                | project                    | Code apps served under `/_apps/code/`; [code apps](../mirage/docs/code-apps.md).                                                                                                                                                              |
+| `codeApps`                | catalogue, project         | Code apps served under `/_apps/code/`; [code apps](../mirage/docs/code-apps.md).                                                                                                                                                              |
 
 <!-- /settings-table -->
 

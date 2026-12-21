@@ -814,47 +814,55 @@ Live access uses the selected connected browser identity. Exact parity requires 
             onShutdown: () => stop?.(),
           });
           const discovery = path.join(stateDir, 'simulator', `session-${process.pid}.json`);
-          await fs.mkdir(path.dirname(discovery), { recursive: true });
-          await fs.writeFile(
-            discovery,
-            JSON.stringify(
-              {
-                pid: process.pid,
-                // The machine this number belongs to: on a shared folder another host must not read it as its own.
-                host: lockHost(),
-                runtime,
-                project: project?.configFile ?? null,
-                sourceDir: null,
-                ...startedSources(siteSettings, roots, simulator),
-                stateFile,
-                url: simulator.url,
-                adminUrl: adminEntryOf(simulator),
-                appsUrl: simulator.appsUrl,
-                discovery,
-              },
-              null,
-              2,
-            ),
-          );
-          out(
-            JSON.stringify(
-              {
-                pid: process.pid,
-                runtime,
-                simulation: simulator.status().simulation,
-                ...startedSources(siteSettings, roots, simulator),
-                url: simulator.url,
-                adminUrl: adminEntryOf(simulator),
-                appsUrl: simulator.appsUrl,
-                dataverse: simulator.status().dataverse,
-                discovery,
-              },
-              null,
-              2,
-            ),
-          );
-          ({ stop } = registerRuntimeShutdown({ close: () => simulator.close(), discovery }));
-          reportStartup({ phase: 'ready', elapsedMs: Math.round(performance.now()) });
+          try {
+            await fs.mkdir(path.dirname(discovery), { recursive: true });
+            await fs.writeFile(
+              discovery,
+              JSON.stringify(
+                {
+                  pid: process.pid,
+                  // The machine this number belongs to: on a shared folder another host must not read it as its own.
+                  host: lockHost(),
+                  runtime,
+                  project: project?.configFile ?? null,
+                  sourceDir: null,
+                  ...startedSources(siteSettings, roots, simulator),
+                  stateFile,
+                  url: simulator.url,
+                  adminUrl: adminEntryOf(simulator),
+                  appsUrl: simulator.appsUrl,
+                  discovery,
+                },
+                null,
+                2,
+              ),
+            );
+            ({ stop } = registerRuntimeShutdown({ close: () => simulator.close(), discovery }));
+            const started = simulator.status();
+            out(
+              JSON.stringify(
+                {
+                  pid: process.pid,
+                  runtime,
+                  simulation: started.simulation,
+                  startupPreset: started.startupPreset,
+                  ...startedSources(siteSettings, roots, simulator),
+                  url: simulator.url,
+                  adminUrl: adminEntryOf(simulator),
+                  appsUrl: simulator.appsUrl,
+                  dataverse: started.dataverse,
+                  discovery,
+                },
+                null,
+                2,
+              ),
+            );
+            reportStartup({ phase: 'ready', elapsedMs: Math.round(performance.now()) });
+          } catch (error) {
+            // An unpublished standalone runtime can already own live companion processes.
+            await (stop ? stop() : simulator.close());
+            throw error;
+          }
         }
       } else if (project && command === 'inspect') {
         const selected = args.portal ? project.portals.filter((p) => p.id === args.portal) : project.portals;

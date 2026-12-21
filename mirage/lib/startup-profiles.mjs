@@ -63,6 +63,29 @@ function readiness(entry, field) {
   return url.href;
 }
 
+// Compare ignoring case on every platform so the same profile also works on Windows.
+const reservedPrefix = /^(?:PAQVILO|MIRAGE|LD|DYLD|COMPLUS|DOTNET_STARTUP|NODE)_/i;
+const reservedName =
+  /^(?:PORT|__proto__|constructor|prototype|ENV|BASH_ENV|PYTHONPATH|RUBYOPT|PERL5OPT|JAVA_TOOL_OPTIONS|PATH|PATHEXT|COMSPEC|SYSTEMROOT)$/i;
+
+export function companionProcessOptions({ passEnv = [], captureStderr = false, env }, field) {
+  if (typeof captureStderr !== 'boolean') throw new Error(field + '.captureStderr must be boolean.');
+  const taken = new Set(Object.keys(env ?? {}).map((key) => key.toUpperCase()));
+  for (const key of list(passEnv, field + '.passEnv')) {
+    if (
+      typeof key !== 'string' ||
+      !/^[a-z_][a-z0-9_]*$/i.test(key) ||
+      reservedPrefix.test(key) ||
+      reservedName.test(key)
+    )
+      throw new Error(field + '.passEnv requires valid, non-reserved environment names.');
+    if (taken.has(key.toUpperCase()))
+      throw new Error(field + '.passEnv names must be distinct and cannot also be declared in env.');
+    taken.add(key.toUpperCase());
+  }
+  return { passEnv: [...passEnv], captureStderr };
+}
+
 function serviceOverrides(entry, field, outbound) {
   const {
     pluginRules = {},
@@ -102,6 +125,7 @@ function serviceOverrides(entry, field, outbound) {
     field,
   );
   return {
+    ...companionProcessOptions(entry, field),
     entraAuthority,
     clientId,
     admin,
@@ -113,7 +137,7 @@ function serviceOverrides(entry, field, outbound) {
 }
 
 // Share the command, cwd and environment validation and pinned loopback probes with Code App dev servers.
-function companions(services, at, base, outbound) {
+export function companions(services, at, base, outbound) {
   const apps = list(services, at).map((entry, index) => {
     const field = at + '[' + index + ']';
     map(entry, field, [
@@ -121,6 +145,8 @@ function companions(services, at, base, outbound) {
       'command',
       'cwd',
       'env',
+      'passEnv',
+      'captureStderr',
       'timeoutMs',
       'readinessUrl',
       'readinessPath',

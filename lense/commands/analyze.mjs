@@ -7,7 +7,7 @@ import {
   parseAnalysisLimitOptions,
   parseAnalysisLimits,
 } from '../analysis/limits.mjs';
-import { configuredAnalysisRoots } from '../analysis/project.mjs';
+import { analysisSiteName, configuredAnalysisSources } from '../analysis/project.mjs';
 import { standaloneCatalogueConfiguration } from '../standalone-mirage.mjs';
 import path from 'node:path';
 import { paqviloCommand } from '../command-hint.mjs';
@@ -45,9 +45,15 @@ export function analysisBudget(args = {}, site = null) {
 
 /** Runs the analysis for a configuration; the label roots come back beside it for the text report. */
 export function analyzeConfigured(cfg, failOn, budget = {}) {
-  const sourceRoots = configuredAnalysisRoots(cfg);
-  const analysis = analyzeProject(cfg.sourceDir, { failOn, sourceRoots, ...budget });
-  return { analysis, labelRoots: analysisLabelRoots(sourceRoots) };
+  const { sourceRoots, site } = configuredAnalysisSources(cfg);
+  const inherited = analysisBudget({}, site);
+  const analysis = analyzeProject(cfg.sourceDir, {
+    failOn,
+    sourceRoots,
+    limits: { ...inherited.limits, ...budget.limits },
+    limitSources: { ...inherited.limitSources, ...budget.limitSources },
+  });
+  return { analysis, labelRoots: analysisLabelRoots(sourceRoots.slice(0, analysis.coverage.limits.roots)) };
 }
 
 // Label roots name absolute paths for the text report only: non-enumerable, so JSON.stringify leaves them out.
@@ -143,12 +149,6 @@ function analysisSiteArgs(catalogue, site, args) {
       ? { env: catalogue.sites[site].defaultEnv ?? Object.keys(catalogue.sites[site].environments)[0] }
       : {}),
   };
-}
-
-function analysisSiteName(catalogue, site) {
-  return (
-    site ?? catalogue.settings.values.PAQVILO_SITE ?? catalogue.root.defaultSite ?? Object.keys(catalogue.sites)[0]
-  );
 }
 
 // Without a portal target, --source adds a local analysis root alongside all declared project sources.

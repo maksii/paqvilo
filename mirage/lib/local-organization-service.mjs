@@ -291,6 +291,34 @@ export function messageFilters(store, entity) {
   );
 }
 
+function assertBulkAvailable(store, profile, entity, operation) {
+  const message = operation === 'createmultiple' ? 'CreateMultiple' : 'UpdateMultiple';
+  // Natively the table's sdkmessagefilter for the message makes it available (recorded native sdkSurface: a
+  // plug-in's UpdateMultiple/CreateMultiple on custom tables); a profile's bulkTables entry is an optional extra.
+  const granted = (profile.bulkTables ?? []).some(
+    (table) => table.entity === entity && table.messages.includes(message),
+  );
+  const filters = granted ? null : messageFilters(store, entity);
+  if (!granted && !filters?.has(message.toLowerCase())) {
+    // A table whose filter catalogue lacks the message: the platform's MessageProcessor.Empty refusal (the recorded
+    // native fault of Merge on a table without its filter; assumed the same for the bulk messages).
+    if (filters?.size)
+      throw new DataError(
+        `The '${message}' method does not support entities of type '${entity}'. MessageProcessorCache returned MessageProcessor.Empty. `,
+        400,
+        'InvalidRequest',
+        { innerCode: '0x80040800' },
+      );
+    fail(
+      'Bulk requires explicit source-evidenced standard table and available SDK message capability.',
+      'LocalPluginBulkUnsupported',
+    );
+  }
+  // The elastic bulk semantics (per-target commits) are not implemented for SDK callers.
+  if (tableName(entity) && isElastic(store.resolveMapping(entity)))
+    fail('SDK bulk on an elastic table is not supported locally.', 'LocalPluginBulkUnsupported');
+}
+
 /** Explicit local backend grants are independent of portal roles. No default system user. */
 export function validateServiceProfile(profile) {
   if (!profile || !uuid.test(profile.userId ?? '') || !evidenced(profile.evidence) || !Array.isArray(profile.grants))
@@ -917,31 +945,7 @@ export function localOrganizationService(store, profile, records, { diagnostic =
 
     bulk(operation, targets, { responseToken, awaitIo = false } = {}) {
       const entity = targets?.[0]?.logicalName;
-      const message = operation === 'createmultiple' ? 'CreateMultiple' : 'UpdateMultiple';
-      // Natively the table's sdkmessagefilter for the message makes it available (recorded native sdkSurface: a
-      // plug-in's UpdateMultiple/CreateMultiple on custom tables); a profile's bulkTables entry is an optional extra.
-      const granted = (profile.bulkTables ?? []).some(
-        (table) => table.entity === entity && table.messages.includes(message),
-      );
-      const filters = granted ? null : messageFilters(store, entity);
-      if (!granted && !filters?.has(message.toLowerCase())) {
-        // A table whose filter catalogue lacks the message: the platform's MessageProcessor.Empty refusal (the recorded
-        // native fault of Merge on a table without its filter; assumed the same for the bulk messages).
-        if (filters?.size)
-          throw new DataError(
-            `The '${message}' method does not support entities of type '${entity}'. MessageProcessorCache returned MessageProcessor.Empty. `,
-            400,
-            'InvalidRequest',
-            { innerCode: '0x80040800' },
-          );
-        fail(
-          'Bulk requires explicit source-evidenced standard table and available SDK message capability.',
-          'LocalPluginBulkUnsupported',
-        );
-      }
-      // The elastic bulk semantics (per-target commits) are not implemented for SDK callers.
-      if (tableName(entity) && isElastic(store.resolveMapping(entity)))
-        fail('SDK bulk on an elastic table is not supported locally.', 'LocalPluginBulkUnsupported');
+      assertBulkAvailable(store, profile, entity, operation);
       const entry = awaitIo ? (_operation, _entity, run) => run({ authorized: true }) : internal;
       const write = records
         ? (update, id, values, { postWriteEffects, ...writeOptions } = {}) =>

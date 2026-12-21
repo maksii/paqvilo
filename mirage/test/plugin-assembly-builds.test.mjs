@@ -444,6 +444,131 @@ test('pluginAssemblySources validates every source path and resolves each agains
     assert.throws(() => parseSetting('pluginAssemblySources', invalid), /pluginAssemblySources/);
 });
 
+test('pluginAssemblySources accepts mixed anchors and rejects malformed or rooted sourceRoot paths', () => {
+  const configDir = path.resolve('project/config');
+  const sourceRoot = path.resolve('project/checkout/Portals');
+  const relative = { sourceRoot: '../SolutionA/src' };
+  const resolve = (value) =>
+    resolveCatalogueSettings({ pluginAssemblySources: value }, { configDir, sourceRoot }).pluginAssemblySources;
+  assert.deepEqual(resolve(['shared', relative]), [
+    path.resolve(configDir, 'shared'),
+    path.resolve(sourceRoot, relative.sourceRoot),
+  ]);
+  assert.equal(resolve(relative), path.resolve(sourceRoot, relative.sourceRoot));
+  assert.deepEqual(parseSetting('pluginAssemblySources', [relative], { base: configDir }), [
+    path.resolve(configDir, relative.sourceRoot),
+  ]);
+  for (const invalid of [
+    {},
+    { source: 'src' },
+    { ...relative, extra: 'src' },
+    ...['', false, null, [], 'bad\npath', '/root', 'C:/root', 'C:root', '\\\\server\\share'].map((sourceRoot) => ({
+      sourceRoot,
+    })),
+  ]) {
+    assert.throws(() => parseSetting('pluginAssemblySources', ['src', invalid]), /pluginAssemblySources\[1\]/);
+    assert.throws(() => resolve(invalid), /pluginAssemblySources/);
+  }
+});
+
+async function writeSource(folder, day) {
+  await fs.mkdir(folder, { recursive: true });
+  const file = path.join(folder, 'Rule.cs');
+  await fs.writeFile(file, '// Invented source');
+  const date = new Date(2020, 0, day);
+  await fs.utimes(file, date, date);
+  return file;
+}
+
+test('sourceRoot C# folders follow personal checkouts and selected portal worktree siblings in reports', async (t) => {
+  withoutToolkitEnvironment(t);
+  const { fixture, buildFolder } = await sources(t, { builds: { [NAME + '.dll']: current() } });
+  const { configDir, repo, git } = sourceWorktreeFixture(t);
+  const config = path.join(configDir, 'paqvilo.config.yml');
+  const preview = path.join(configDir, 'preview', 'Portals');
+  git('worktree', 'add', '-qb', 'preview', preview);
+  await fs.mkdir(path.join(fixture.portal, 'web-pages'));
+  for (const root of [repo, preview]) await fs.cp(fixture.portal, path.join(root, 'site'), { recursive: true });
+  const pathFromRoot = '../SolutionA/src';
+  const shared = path.join(configDir, 'shared');
+  const mainFile = await writeSource(path.resolve(repo, pathFromRoot), 5);
+  const previewFile = await writeSource(path.resolve(preview, pathFromRoot), 4);
+  await writeSource(shared, 1);
+  const build = path.join(buildFolder, NAME + '.dll');
+  const date = new Date(2020, 0, 3);
+  await fs.utimes(build, date, date);
+  const mirage = {
+    solutionRoots: [fixture.solution],
+    pluginAssemblyBuilds: buildFolder,
+    pluginAssemblySources: ['shared', { sourceRoot: pathFromRoot }],
+  };
+  const site = {
+    source: 'site',
+    environments: { local: 'https://widget.example.invalid' },
+    sourceProfiles: { preview: { portal: { branch: 'preview' } } },
+  };
+  await fs.writeFile(config, JSON.stringify({ sourceRoot: 'wrong', defaults: { mirage }, sites: { widget: site } }));
+  await fs.writeFile(path.join(configDir, '.env'), 'PAQVILO_SOURCE_ROOT=main\n');
+  for (const [profile, file] of [
+    ['default', mainFile],
+    ['preview', previewFile],
+  ]) {
+    const inputs = await resolveReportInputs({ config, site: 'widget', 'source-profile': profile });
+    assert.deepEqual(inputs.pluginAssemblySources, [shared, path.dirname(file)]);
+    const { diagnostics } = await bootstrapReport(inputs, { noCache: true });
+    assert.deepEqual(
+      diagnostics.filter((note) => note.code === 'PLUGIN_ASSEMBLY_BUILD_STALE').map((note) => note.sourceFile),
+      [file],
+    );
+    assert.ok(!diagnostics.some((note) => note.code === 'PLUGIN_ASSEMBLY_SOURCES_UNAVAILABLE'));
+  }
+  const projectFile = path.join(configDir, 'nested', 'project.yml');
+  await fs.mkdir(path.dirname(projectFile));
+  await fs.writeFile(projectFile, 'version: 2\nextends: ../paqvilo.config.yml\nruntime: {kind: model-driven}\n');
+  assert.deepEqual((await loadProjectConfig(projectFile)).pluginAssemblySources, [shared, path.dirname(mainFile)]);
+});
+
+test('a sibling plug-in repository moves explicit sourceRoot entries with trusted builds only', async (t) => {
+  withoutToolkitEnvironment(t);
+  const { fixture } = await sources(t);
+  await fs.mkdir(path.join(fixture.portal, 'web-pages'));
+  const { configDir, repo, dev } = sourceWorktreeFixture(t);
+  const config = path.join(configDir, 'paqvilo.config.yml');
+  const file = await writeSource(path.join(dev, 'src'), 4);
+  await writeSource(path.join(repo, 'src'), 6);
+  const selected = path.join(dev, 'builds');
+  await fs.mkdir(selected);
+  const build = path.join(selected, NAME + '.dll');
+  await fs.writeFile(build, current());
+  const date = new Date(2020, 0, 3);
+  await fs.utimes(build, date, date);
+  const mirage = {
+    solutionRoots: [fixture.solution],
+    pluginAssemblyBuilds: 'main/builds',
+    pluginAssemblySources: [{ sourceRoot: '../main/src' }],
+  };
+  const site = {
+    source: fixture.portal,
+    environments: { local: 'https://widget.example.invalid' },
+    mirage,
+    sourceProfiles: { preview: { plugins: { repo: 'main', branch: 'feature/dev' } } },
+  };
+  await fs.writeFile(config, JSON.stringify({ sourceRoot: 'Portals', sites: { widget: site } }));
+  const result = await boundedCommand(t, process.execPath, [
+    path.join(import.meta.dirname, '../bootstrap-report.mjs'),
+    '--config',
+    config,
+    '--site',
+    'widget',
+    '--source-profile',
+    'preview',
+    '--no-cache',
+  ]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(result.stdout.includes(file), result.stdout);
+  assert.ok(result.stdout.includes(build));
+});
+
 test('portal, CLI and standalone report the latest source across repositories, including on reload', async (t) => {
   withoutToolkitEnvironment(t);
   const { fixture, buildFolder } = await sources(t, { builds: { [NAME + '.dll']: current() } });

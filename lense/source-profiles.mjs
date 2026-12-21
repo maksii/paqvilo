@@ -1,6 +1,8 @@
 // A profile selects already checked-out files. The catalogue, extension modules and
 // credentials keep their original anchors, even when a selected worktree contains copies.
+import fs from 'node:fs';
 import path from 'node:path';
+import { realLocalPath } from './local-file.mjs';
 import { containedSourcePath, resolveSourceWorktree } from './source-worktree.mjs';
 import { portalSourceDir } from './portal-model.mjs';
 
@@ -16,8 +18,8 @@ export function sourceProfileName(site, envName, opts = {}) {
 }
 
 function selectedPath(selection, original, label) {
-  const relative = path.isAbsolute(original) ? path.relative(selection.repo, original) : original;
-  return containedSourcePath(selection.root, relative, label);
+  const relative = path.isAbsolute(original) ? relativeToRepo(selection.repo, original) : null;
+  return containedSourcePath(selection.root, relative ?? original, label);
 }
 
 function selectPortal(site, worktree, label) {
@@ -29,13 +31,28 @@ function selectPortal(site, worktree, label) {
   site.sourceDir = sourceDir;
 }
 
-function selectSolutions(site, worktree, label) {
+// Git reports canonical checkout paths. Match an alias of the repo itself but leave the suffix
+// (including missing directories or links) for validation in the selected worktree.
+function relativeToRepo(repo, original) {
+  const relative = path.relative(repo, original);
+  if (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)) return relative;
+  for (let at = original; at !== path.dirname(at); at = path.dirname(at)) {
+    if (fs.existsSync(at) && path.relative(repo, realLocalPath(at)) === '') return path.relative(at, original);
+  }
+  return null;
+}
+
+function selectSolutions(site, worktree, label, { sourceRoot }) {
   if (!site.mirage?.solutionRoots?.length) throw new Error(`${label} requires a non-empty mirage.solutionRoots list.`);
-  const solutionRoots = site.mirage.solutionRoots.map((root) => selectedPath(worktree, root, label));
+  const solutionRoots = site.mirage.solutionRoots.map((root) => {
+    // A sibling path starts at the configured checkout. Rebase it only if it lands inside the selected repo.
+    const original = /^\.\.(?:[\\/]|$)/.test(root) ? path.resolve(sourceRoot, root) : root;
+    return selectedPath(worktree, original, label);
+  });
   site.mirage = { ...site.mirage, solutionRoots };
 }
 
-function selectPlugins(site, worktree, label, configDir) {
+function selectPlugins(site, worktree, label, { configDir }) {
   const builds = site.mirage?.pluginAssemblyBuilds;
   if (!builds)
     throw new Error(
@@ -43,13 +60,35 @@ function selectPlugins(site, worktree, label, configDir) {
     );
   const original = path.resolve(configDir, builds);
   // A profile may relocate an existing trust decision only within the same repository.
-  const relative = path.relative(worktree.repo, original);
+  const relative = relativeToRepo(worktree.repo, original) ?? original;
   containedSourcePath(worktree.repo, relative, label);
   const pluginAssemblyBuilds = containedSourcePath(worktree.root, relative, label);
   site.mirage = { ...site.mirage, pluginAssemblyBuilds, selectedPluginRoot: worktree.root };
 }
 
 const selectComponent = { portal: selectPortal, solutions: selectSolutions, plugins: selectPlugins };
+
+// Only sourceRoot entries opt into relocation. The same repo can have separate selected branches for builds,
+// Solutions and the portal. Prefer the selected build's checkout when the source belongs to more than one.
+function selectPluginSources(site, sourceRoot, selection) {
+  const sources = site.mirage?.pluginAssemblySources;
+  if (!sources) return;
+  const { plugins, solutions, portal } = selection;
+  const selected = [plugins, solutions, portal].filter(Boolean);
+  const relocate = (entry) => {
+    if (typeof entry === 'string') return entry;
+    const original = path.resolve(sourceRoot, entry.sourceRoot);
+    for (const worktree of selected) {
+      const relative = relativeToRepo(worktree.repo, original);
+      if (relative != null) return containedSourcePath(worktree.root, relative, 'mirage.pluginAssemblySources');
+    }
+    // Parallel sets of sibling repositories can use the same ../Solution/src layout in each checkout.
+    const anchor = portal ?? solutions ?? plugins;
+    return path.resolve(anchor?.root ?? sourceRoot, entry.sourceRoot);
+  };
+  const pluginAssemblySources = Array.isArray(sources) ? sources.map(relocate) : relocate(sources);
+  site.mirage = { ...site.mirage, pluginAssemblySources };
+}
 
 export function selectProfile(catalogue, original, name, opts, personalSource) {
   const { configDir, sourceRoot } = catalogue;
@@ -74,8 +113,9 @@ export function selectProfile(catalogue, original, name, opts, personalSource) {
     const key = JSON.stringify([spec.repo, spec.branch, spec.worktree]);
     if (!worktrees.has(key)) worktrees.set(key, resolveSourceWorktree(spec, { configDir, sourceRoot, label }));
     const worktree = worktrees.get(key);
-    selectComponent[component](site, worktree, label, configDir);
+    selectComponent[component](site, worktree, label, catalogue);
     sourceSelection[component] = { ...worktree };
   }
+  selectPluginSources(site, sourceRoot, sourceSelection);
   return { site, sourceRoot, sourceSelection };
 }

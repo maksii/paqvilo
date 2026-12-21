@@ -37,9 +37,11 @@ pinned to the old version. For a prerelease build, follow [branch packages](bran
 - **Shared organizations.** [Startup profiles](../mirage/docs/data-packs.md#startup-profiles) apply each dataset
   once across portals. Each slice can register plug-in rules, record its provenance, patch existing records,
   refine persona groups and grant permissions to its own website alongside exported rules.
-- **Local services.** A portal can allocate a free
-  loopback port per companion. A service can use Mirage's local Dataverse and Entra endpoints. Its URL rewrites,
-  operation modes, environment overrides and rule switches last only while the services are attached.
+- **Local services.** Portal profiles and [standalone projects](../mirage/docs/standalone-organization.md#companion-services)
+  can start trusted companions on free loopback ports. A companion and CLR plug-ins can share a temporary
+  local Entra credential. Use [`passEnv` and `captureStderr`](../mirage/docs/data-packs.md#companion-services)
+  to pass selected environment variables and diagnose startup failures. URL rewrites, operation modes,
+  environment overrides and rule switches last only while the services are attached.
 - **Forms, lists and queries.** Check lookup views, many-to-many subgrids and responsive forms against your
   export. Literal FetchXML `ne` and `neq` now match stored nulls in numeric, money, Boolean and choice columns.
   Distinct queries can page by cookie when the projected row keys are unambiguous. Recheck tests that assumed
@@ -56,13 +58,16 @@ pinned to the old version. For a prerelease build, follow [branch packages](bran
   The service can [call back into Mirage](../mirage/docs/dataverse-plugins.md#service-callbacks-during-clr-execution)
   to obtain a token and read committed records before it replies. Each successful SDK write from an asynchronous
   step survives a later exception in that step. Synchronous steps still roll back with the parent write.
-  For builds spanning repositories, list each source directory in `pluginAssemblySources`. A stale build
-  diagnostic names the newest C# source and the affected assemblies.
+  For builds spanning repositories, list each source directory in `pluginAssemblySources`. Use a
+  `{ sourceRoot: '../Plugins/src' }` entry to follow the selected checkout. A stale build diagnostic
+  names the newest C# source and the affected assemblies.
 - **Portal sign-in and Azure Functions.** The [contact access example](../examples/implicit-grant/README.md)
   shows how to verify a portal ID token and check a contact's current Dataverse permission. Try both the allowed
   request and the denied one locally.
-- **Large projects.** [Static analysis](static-analysis.md) recognizes exported `PluginAssemblies/ServiceEndpoints.xml`
-  as Solution metadata. Ordered queries can avoid sorting an entire table. Source inspection defers unused reads,
+- **Large projects.** [Static analysis](static-analysis.md) follows `extends` and `site` in standalone
+  project files to inherit declared sources and analysis limits. It recognizes exported
+  `PluginAssemblies/ServiceEndpoints.xml` as Solution metadata. Ordered queries can avoid sorting an entire table.
+  Source inspection defers unused reads,
   bounds file reads and releases pending work when a session closes. See [runtime loading](../mirage/docs/runtime-performance.md).
 - **Contributors.** [Local checks](../CONTRIBUTING.md#local-validation) can compare a topic against its release
   branch. If a single-branch clone lacks that history, validation explains how to fetch it before the costly jobs start.

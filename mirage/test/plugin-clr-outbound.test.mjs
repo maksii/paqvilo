@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { Worker } from 'node:worker_threads';
 import { parseSetting, resolveCatalogueSettings, runtimeIdentity, runtimeOptions } from '../lib/config-keys.mjs';
+import { readStateFile } from '../lib/state-storage.mjs';
 import { createSimulator } from '../server.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { CLR_SKIP, clrSdk, compileClr } from './fixtures/clr-sdk.mjs';
@@ -119,7 +120,7 @@ namespace Invented.WidgetRules {
  }
 }`;
 
-async function uploadedPlugin(t) {
+async function uploadedPlugin(t, code = source) {
   const fixture = await pluginFixture(t);
   const initial = fixture.app.store.snapshot();
   await fixture.app.close();
@@ -127,7 +128,7 @@ async function uploadedPlugin(t) {
   const folder = path.join(fixture.solution, 'PluginAssemblies/Invented.WidgetRules');
   const dll = 'Invented.WidgetRules.dll';
   const file = path.join(fixture.dir, 'Outbound.cs');
-  await fs.writeFile(file, source);
+  await fs.writeFile(file, code);
   await fs.writeFile(
     path.join(folder, 'Invented.WidgetRules.xml'),
     assemblyXml.replace(
@@ -135,7 +136,9 @@ async function uploadedPlugin(t) {
       `<FileName>/PluginAssemblies/Invented.WidgetRules/${dll}</FileName><PluginTypes>`,
     ),
   );
-  compileClr(file, path.join(folder, dll), { references: [clrSdk(), 'System.Net.Http.dll'] });
+  compileClr(file, path.join(folder, dll), {
+    references: [clrSdk(), 'System.Net.Http.dll', 'System.Runtime.Serialization.dll'],
+  });
   return { sourceDir: fixture.portal, solutionRoots: [fixture.solution], initial, watch: false };
 }
 
@@ -423,5 +426,173 @@ test(
       await app.close();
     }
     await assert.rejects(fetch(origin + '/ready'), /fetch failed/);
+  },
+);
+
+const credentialPlugin = `using System;
+using System.Collections.Generic;
+using System.Net.Http;
+using System.Runtime.Serialization.Json;
+using Microsoft.Xrm.Sdk;
+using Microsoft.Xrm.Sdk.Query;
+[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+namespace Invented.WidgetRules {
+ public sealed class Token { public string access_token; }
+ public sealed class Identity { public string UserId; }
+ public sealed class Validate : IPlugin {
+  static T Read<T>(HttpResponseMessage response) {
+   response.EnsureSuccessStatusCode();
+   using (var stream = response.Content.ReadAsStreamAsync().GetAwaiter().GetResult())
+    return (T)new DataContractJsonSerializer(typeof(T)).ReadObject(stream);
+  }
+  public void Execute(IServiceProvider services) {
+   var factory = (IOrganizationServiceFactory)services.GetService(typeof(IOrganizationServiceFactory));
+   var service = factory.CreateOrganizationService(null);
+   var query = new QueryExpression("environmentvariablevalue") { ColumnSet = new ColumnSet("schemaname", "value") };
+   var settings = new Dictionary<string,string>();
+   foreach (var row in service.RetrieveMultiple(query).Entities) {
+    var schema = (string)row["schemaname"];
+    settings[schema] = (string)row["value"];
+    if (schema != "fx_ClientSecret") continue;
+    var single = service.Retrieve(row.LogicalName, row.Id, new ColumnSet("value"));
+    var request = new OrganizationRequest("RetrieveEnvironmentVariableValue");
+    request["DefinitionSchemaName"] = schema;
+    if (settings[schema] != (string)single["value"] || settings[schema] != (string)service.Execute(request).Results["Value"])
+     throw new Exception("Different SDK values for the same variable");
+   }
+   var authority = settings["fx_Authority"];
+   if (!authority.EndsWith("/" + settings["fx_TenantId"])) throw new Exception("Wrong local authority tenant");
+   var origin = new Uri(authority).GetLeftPart(UriPartial.Authority);
+   using (var client = new HttpClient()) {
+    var form = new FormUrlEncodedContent(new Dictionary<string,string> {
+     {"grant_type","client_credentials"}, {"scope",origin + "/.default"},
+     {"client_id", settings["fx_ClientId"]}, {"client_secret", settings["fx_ClientSecret"]}
+    });
+    var response = client.PostAsync(authority + "/oauth2/v2.0/token", form).GetAwaiter().GetResult();
+    var token = Read<Token>(response);
+    client.DefaultRequestHeaders.Add("Authorization", "Bearer " + token.access_token);
+    var context = (IPluginExecutionContext)services.GetService(typeof(IPluginExecutionContext));
+    var target = (Entity)context.InputParameters["Target"];
+    var who = client.GetAsync(origin + "/api/data/v9.2/WhoAmI").GetAwaiter().GetResult();
+    target["fx_note"] = Read<Identity>(who).UserId;
+    // Deliberately trace the synthetic value to exercise both redaction paths.
+    ((ITracingService)services.GetService(typeof(ITracingService))).Trace(
+      "bound=" + settings["fx_ClientSecret"] + " authority=" + authority + " relay=" + settings["fx_Relay"]);
+   }
+  }
+ }
+}`;
+
+// Check the generated secret inside its owning process. Only booleans leave the service.
+const credentialCompanion = `
+import fs from 'node:fs/promises';
+import http from 'node:http';
+const { PORT, MIRAGE_ORIGIN, MIRAGE_CLIENT_SECRET: secret, MIRAGE_COMPANION_ORIGIN: origin,
+  MIRAGE_AUTHORITY_URL: authority, MIRAGE_DATAVERSE_ORIGIN: api, MIRAGE_CLIENT_ID: id,
+  MIRAGE_TENANT_ID: tenant, SECRET, AUTHORITY, CLIENT, TENANT } = process.env;
+http.createServer(async (req, res) => {
+  if(req.url === '/ready') return res.end();
+  const saved = await fs.readFile('checkpoint.json', 'utf8');
+  const logs = await (await fetch(MIRAGE_ORIGIN+'/_sim/api/logs')).json();
+  const traces = await (await fetch(MIRAGE_ORIGIN+'/_sim/api/trace/export?format=json')).json();
+  const exported = await (await fetch(MIRAGE_ORIGIN+'/_sim/api/state/export')).json();
+  const clean = text => ![secret, origin, authority, api].some(value => text.includes(value));
+  res.end(JSON.stringify({
+    interpolated: Boolean(secret && SECRET === secret && AUTHORITY === authority && CLIENT === id && TENANT === tenant),
+    checkpoint: clean(saved),
+    logs: Boolean(logs.items?.length && clean(JSON.stringify(logs.items))),
+    traces: Boolean(traces.traces?.length && !JSON.stringify(traces).includes(secret)),
+    exported: Boolean(exported.tables && clean(JSON.stringify(exported))),
+  }));
+}).listen(Number(PORT),'127.0.0.1');`;
+
+test(
+  'a CLR step obtains a local token using ephemeral companion credentials from SDK environment variables',
+  { skip: CLR_SKIP },
+  async (t) => {
+    const fixture = await uploadedPlugin(t, credentialPlugin);
+    const dir = path.dirname(fixture.sourceDir);
+    const stateFile = path.join(dir, 'checkpoint.json');
+    const appId = pluginId(101);
+    const environmentVariables = {
+      fx_ClientId: '${clientId}',
+      fx_ClientSecret: '${clientSecret}',
+      fx_TenantId: '${tenantId}',
+      fx_Authority: '${authorityUrl}',
+      fx_Relay: '${origin}',
+    };
+    for (const name of Object.keys(environmentVariables)) {
+      const folder = path.join(fixture.solutionRoots[0], 'environmentvariabledefinitions', name);
+      await fs.mkdir(folder, { recursive: true });
+      await fs.writeFile(
+        path.join(folder, 'environmentvariabledefinition.xml'),
+        '<environmentvariabledefinition schemaname="' +
+          name +
+          '"><type>100000000</type></environmentvariabledefinition>',
+      );
+    }
+    await fs.writeFile(path.join(dir, 'relay.mjs'), credentialCompanion);
+    const relay = {
+      name: 'relay',
+      port: 0,
+      command: [process.execPath, 'relay.mjs'],
+      readinessPath: '/ready',
+      entraAuthority: 'local',
+      clientId: appId,
+      environmentVariables,
+      env: { SECRET: '${clientSecret}', AUTHORITY: '${authorityUrl}', CLIENT: '${clientId}', TENANT: '${tenantId}' },
+    };
+    const startupProfile = parseSetting('profiles', { team: { companionServices: [relay] } }, { base: dir }).team;
+    const app = await createSimulator({
+      ...fixture,
+      stateFile,
+      trace: { level: 'full' },
+      persistence: { journalThresholdBytes: 0 },
+      startupProfile,
+      dataverse: {
+        enabled: true,
+        port: 0,
+        tls: false,
+        applications: [{ appId, displayName: 'Synthetic relay', roles: ['System Administrator'] }],
+      },
+    });
+    ownedFixture(t).add(() => app.close());
+    await app.store.transact(() => {
+      app.store.tableRows('organization')[0].plugintracelogsetting = 2;
+    });
+    const response = await fetch(app.url + '/_api/fx_widgets', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', __RequestVerificationToken: app.csrf },
+      body: JSON.stringify({ fx_title: 'Local grant' }),
+    });
+    await response.arrayBuffer();
+    assert.equal(response.status, 204);
+    const marker = 'bound=[companion secret] authority=[companion value] relay=[companion value]';
+    assert.ok(app.state().diagnostics.some((note) => note.code === 'PLUGIN_CLR_TRACE' && note.message === marker));
+    const expected = app.store.state.tables.systemuser.find((user) => user.applicationid === appId).systemuserid;
+    const port = Number(new URL(app.store.state.simulator.environmentVariables.fx_Relay).port);
+    assert.ok(Number.isInteger(port) && port > 0 && port <= 65535);
+    const origin = 'http://127.0.0.1:' + port;
+    const check = async () => {
+      const state = await readStateFile(stateFile);
+      assert.equal((await fs.readFile(stateFile)).includes(origin), false);
+      assert.equal(state.tables.fx_widget.at(-1).fx_note, expected);
+      assert.ok(state.tables.plugintracelog.some((row) => row.messageblock === marker));
+      assert.equal(
+        state.tables.environmentvariablevalue.some((row) => Object.hasOwn(environmentVariables, row.schemaname)),
+        false,
+      );
+      assert.deepEqual(Object.keys(state.simulator.environmentVariables ?? {}), []);
+    };
+    assert.deepEqual(await (await fetch(origin + '/check', { redirect: 'error' })).json(), {
+      interpolated: true,
+      checkpoint: true,
+      logs: true,
+      traces: true,
+      exported: true,
+    });
+    await check();
+    await app.close();
+    await check();
   },
 );

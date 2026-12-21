@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual, promisify } from 'node:util';
 import { execFile } from 'node:child_process';
 import YAML from 'yaml';
-import { catalogueRoot, loadCatalogue, readEnvSettings } from '../config.mjs';
+import { catalogueRoot, loadCatalogue, sourceRootVariable } from '../config.mjs';
 import { assertScaffoldPath } from '../scaffold.mjs';
 import {
   breakStaleLock,
@@ -907,7 +907,8 @@ export class SetupStore {
         const catalogue = loadCatalogue({ config: this.file }, this.processEnv);
         const shared = files.personal === null ? catalogue.root : document(files.shared, 'Shared configuration').raw;
         const personal = files.personal === null ? {} : document(files.personal, 'Personal configuration').raw;
-        const { values, origin } = readEnvSettings(this.directory, this.processEnv);
+        const { values, origin } = catalogue.settings;
+        const rootVariable = sourceRootVariable(catalogue.settings);
         result.settings = {
           sourceRoot: catalogue.root.sourceRoot ?? '.',
           resolvedSourceRoot: catalogue.sourceRoot,
@@ -927,7 +928,7 @@ export class SetupStore {
           dataverse: catalogue.root.defaults?.mirage?.dataverse ?? {},
           modelDriven: catalogue.root.defaults?.mirage?.modelDriven ?? {},
           effective: Object.fromEntries(
-            ['PAQVILO_SITE', 'PAQVILO_ENV', 'PAQVILO_BROWSER', 'PAQVILO_REPO', 'PAQVILO_SCOPE', 'PAQVILO_BASELINE']
+            ['PAQVILO_SITE', 'PAQVILO_ENV', 'PAQVILO_BROWSER', rootVariable, 'PAQVILO_SCOPE', 'PAQVILO_BASELINE']
               .filter((key) => values[key])
               .map((key) => [key, { value: values[key], origin: origin[key] }]),
           ),

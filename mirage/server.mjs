@@ -35,8 +35,8 @@ import { isDatasetPermission } from './lib/dataset-permissions.mjs';
 import { forgetDatasetPlugin, resetDatasetSlices } from './lib/dataset-slices.mjs';
 import { datasetApplied } from './lib/startup-dataset.mjs';
 import { focusPersonas, profileDatasets, profileOperations } from './lib/startup-profiles.mjs';
-import { startCompanions } from './lib/companion-services.mjs';
-import { attachCompanionOverrides } from './lib/companion-overrides.mjs';
+import { launchRuntimeCompanions } from './lib/runtime-companions.mjs';
+import { assertConfigurationIdentifier, editRuleBatch } from './lib/plugin-rule-batch.mjs';
 import { preserveDataOwnedTables, preserveOrganizationPresetSections } from './lib/organization-presets.mjs';
 import { createModelDrivenRecordService, createModelDrivenWebApi } from './lib/dataverse-model-driven.mjs';
 import { createStaffSessions, createStaffSessionHandler } from './lib/staff-session.mjs';
@@ -67,7 +67,7 @@ import { nativeRichTextReady } from './lib/richtext-readiness.mjs';
 import { renderSettings } from './lib/render-settings.mjs';
 import { createSetupHandler } from '../lense/setup/server.mjs';
 import { parseExactJson, stringifyExactJson, isExactNumeric } from './lib/exact-numeric.mjs';
-import { jsonChunks, stateDigest } from './lib/state-stream.mjs';
+import { jsonChunks } from './lib/state-stream.mjs';
 import {
   attachODataReaderDetails,
   attachODataJsonSource,
@@ -819,53 +819,6 @@ function assertPermissionEditable(target, item, key, portal) {
       409,
       'SOURCE_PERMISSION_READ_ONLY',
     );
-}
-function assertConfigurationIdentifier(key) {
-  if (typeof key !== 'string' || !key.trim() || ['__proto__', 'prototype', 'constructor'].includes(key))
-    throw error('Invalid configuration identifier.');
-}
-function ruleBatchTargets(state, rules, undo) {
-  if (!rules || typeof rules !== 'object' || Array.isArray(rules) || !Object.keys(rules).length)
-    throw error('Expected a nonempty rules object.');
-  const byId = new Map(state.plugins.map((rule) => [rule.id, rule]));
-  return Object.entries(rules).map(([id, value]) => {
-    assertConfigurationIdentifier(id);
-    if (!undo && typeof value !== 'boolean') throw error('Rule flags must be boolean.');
-    if (undo && (!value || typeof value !== 'object' || Array.isArray(value))) throw error('Invalid undo record.', 409);
-    if (!byId.has(id)) throw error('Configuration item not found.', undo ? 409 : 404);
-    return byId.get(id);
-  });
-}
-function restoreRuleFlags(targets, originals) {
-  for (const rule of targets) {
-    const original = originals[rule.id];
-    if (Object.hasOwn(original, 'enabled')) rule.enabled = original.enabled;
-    else delete rule.enabled;
-  }
-}
-// Keep one inverse in the same transaction so a restart can restore omitted flags too.
-// A later edit of a targeted rule invalidates that inverse.
-function editRuleBatch(state, patch) {
-  if (Object.keys(patch).length !== 1) throw error('Send only rules or a batch ID to undo.');
-  const undo = Object.hasOwn(patch, 'undo');
-  if (undo && (typeof patch.undo !== 'string' || !patch.undo.trim())) throw error('Expected a batch ID to undo.');
-  if (undo && patch.undo !== state.pluginBatchUndo?.id) throw error('Rule batch is no longer available.', 409);
-  const rules = undo ? state.pluginBatchUndo.rules : patch.rules;
-  const targets = ruleBatchTargets(state, rules, undo);
-  const digest = () => stateDigest(targets, { sortKeys: true });
-  if (undo) {
-    if (digest() !== state.pluginBatchUndo.digest) throw error('A rule in this batch has changed.', 409);
-    restoreRuleFlags(targets, rules);
-    delete state.pluginBatchUndo;
-    return { undone: patch.undo };
-  }
-  const previous = Object.fromEntries(
-    targets.map((rule) => [rule.id, Object.hasOwn(rule, 'enabled') ? { enabled: rule.enabled } : {}]),
-  );
-  for (const rule of targets) rule.enabled = rules[rule.id];
-  const batchId = randomUUID();
-  state.pluginBatchUndo = { id: batchId, rules: previous, digest: digest() };
-  return { batchId };
 }
 // Plug-in rules, permissions and endpoints are lists of items with an id; endpoints belong to the simulator section.
 function editListedConfiguration(target, { kind, key, method, body }, portal) {
@@ -6693,7 +6646,7 @@ export async function createSimulator(options) {
               (Object.hasOwn(pluginPatch, 'undo') ? store.state.pluginBatchUndo?.rules : pluginPatch.rules) ?? {},
             ),
           );
-          const result = await store.transact(() => editRuleBatch(store.state, pluginPatch), {
+          const result = await store.transact(() => editRuleBatch(store.state, pluginPatch, error), {
             incremental: true,
             isolated: true,
           });
@@ -6704,7 +6657,7 @@ export async function createSimulator(options) {
         state.simulator ??= config();
         const body = method === 'DELETE' ? null : (pluginPatch ?? (await jsonObjectBody(req)));
         const key = id ?? body?.id ?? body?.logicalName ?? randomUUID();
-        assertConfigurationIdentifier(key);
+        assertConfigurationIdentifier(key, error);
         if (kind === 'plugins') store.companionScope?.assertWritable('plugins', [key]);
         if (!['POST', 'PATCH', 'DELETE'].includes(method)) throw error('Unsupported configuration operation.', 405);
         // The edit as a function of a state: checked on this snapshot, applied again to the live state when it commits
@@ -11073,38 +11026,18 @@ export async function createSimulator(options) {
       startupPreset,
     };
     const launchCompanions = async (portals) => {
-      const services = portals.flatMap((entry) => entry.services);
-      if (!services.length) return;
-      startupPhase('companion-services');
-      companions = await startCompanions(services, {
-        portals,
+      companions = await launchRuntimeCompanions(portals, {
         dataverse,
         applications: dataverseConfig.applications,
-        attach: (plan) =>
-          change(() =>
-            attachCompanionOverrides(plan, { store, host: organizationHost, saveState, editRuleBatch, error, change }),
-          ),
-        onRestoreFailure: () =>
-          recordDiagnostic({
-            code: 'COMPANION_SERVICE_RESTORE_FAILED',
-            message: 'Could not restore the runtime after a startup profile companion service exited.',
-          }),
-        handleSignals: Boolean(onShutdown),
-        onFailure: () => {
-          for (const entry of portals) {
-            if (portalGroup) entry.startupPreset.organizationCompanions = 'stopped';
-            if (entry.services.length) entry.startupPreset.companionServices = 'stopped';
-          }
-          recordDiagnostic({
-            code: 'COMPANION_SERVICE_EXITED',
-            message: 'A startup profile companion service stopped unexpectedly.',
-          });
-        },
+        store,
+        host: organizationHost,
+        saveState,
+        error,
+        change,
+        diagnostic: recordDiagnostic,
+        onShutdown,
+        startupPhase,
       });
-      for (const entry of portals) {
-        if (portalGroup) entry.startupPreset.organizationCompanions ??= 'ready';
-        if (entry.services.length) entry.startupPreset.companionServices ??= 'ready';
-      }
     };
     if (portalGroup) {
       portalGroup.companionPortals.push(companionPortal);

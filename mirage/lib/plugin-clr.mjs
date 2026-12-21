@@ -3,6 +3,7 @@ export { drivePluginIo };
 import { initializePluginOperation } from './plugin-operation-context.mjs';
 import { designedWait } from './project-code-watch.mjs';
 import { cloneStateData } from './state-clone.mjs';
+import { companionReader } from './companion-credentials.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs/promises';
 import syncFs from 'node:fs';
@@ -1373,7 +1374,7 @@ export function dispatchSdkCall(args) {
         args: args.message.arguments,
         diagnostic: args.diagnostic,
       });
-    return args.store.traces?.enabled ? args.store.traces.wrap(sdkCallSpan(args.message), call) : call();
+    return args.store.traces?.enabled ? args.store.traces.wrap(sdkCallSpan(args.message, args.store), call) : call();
   }
   return drivePluginIo(sdkCallSteps(args));
 }
@@ -1405,7 +1406,7 @@ function* sdkCallSteps(args) {
   store.pluginSdkRequests = (store.pluginSdkRequests ?? 0) + 1;
   try {
     if (!store.traces?.enabled) return yield* dispatchSdkCallCore(args);
-    const result = store.traces.wrap(sdkCallSpan(message), (span) => drivePluginIo(tracedSdkCall(args, span)));
+    const result = store.traces.wrap(sdkCallSpan(message, store), (span) => drivePluginIo(tracedSdkCall(args, span)));
     return yield* awaitPluginIo(result);
   } catch (error) {
     const method = message.method === 'Execute' ? message.arguments?.[0]?.requestName : message.method;
@@ -1452,7 +1453,7 @@ const createdIdOf = (value) => {
   if (value?.$type === 'OrganizationResponse' && value.responseName === 'Create') return sdkId(value.results?.id);
   return null;
 };
-function sdkCallSpan(message) {
+function sdkCallSpan(message, store) {
   const [first, second] = message.arguments ?? [];
   const request = first?.$type === 'OrganizationRequest' ? first : null;
   const target = request ? request.parameters?.values?.Target : first;
@@ -1469,7 +1470,7 @@ function sdkCallSpan(message) {
       userId: message.userId ?? null,
       parentContext: message.parentContext ? true : undefined,
     },
-    input: () => message.arguments ?? [],
+    input: () => companionReader(store.companionScope)?.traceInput(message.arguments ?? []) ?? message.arguments ?? [],
   };
 }
 const sdkAnswerSummary = (value) =>
@@ -2731,6 +2732,7 @@ function* executePooledClr(runtime, input, options, verified) {
   if (pluginExecutionDepth() + 1 > PLUGIN_MAX_DEPTH) throw pluginDepthFault();
   const sdkParentContext = selectSdkEntryParent(clrSdkEntryContext(input), input.sdkFrameworkSource);
   const timeout = clrTimeout(runtime.descriptor);
+  const credentials = companionReader(store?.companionScope);
   const invocationId = session ? randomUUID() : null;
   const invocation = {
     ...input,
@@ -2825,7 +2827,7 @@ function* executePooledClr(runtime, input, options, verified) {
       }
       let packet;
       while ((packet = next())) {
-        const message = packet.message;
+        const message = credentials ? credentials.redact(packet.message) : packet.message;
         if (message.kind === 'owned-child') {
           if (!Number.isInteger(message.pid) || message.pid <= 0)
             fail('Invalid owned CLR process.', 'LocalPluginProtocol', 500);
@@ -2864,6 +2866,7 @@ function* executePooledClr(runtime, input, options, verified) {
                 diagnostic,
               });
             value = yield* awaitPluginIo(independentSdkCalls ? independentSdkRequest(store, message, call) : call());
+            if (credentials) value = credentials.sdkValue(message, value);
           } catch (cause) {
             error = { code: cause.code ?? 'LocalPluginSdkError', message: cause.message };
             if (cause.code === 'LocalPluginTagDuplicate') error.clrExceptionType = 'System.ArgumentException';

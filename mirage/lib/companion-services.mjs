@@ -1,8 +1,10 @@
 // Startup-profile services are trusted local processes. Keep credentials out of configuration, output and state.
 import net from 'node:net';
 import { isDeepStrictEqual } from 'node:util';
+import { companionEnvironment } from './companion-environment.mjs';
+import { captureCompanionStderr } from './companion-stderr.mjs';
 import { pluginOutboundSettings } from './config-keys.mjs';
-import { companionCredentials } from './companion-credentials.mjs';
+import { companionCredentials, secretMarker } from './companion-credentials.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { startCodeAppDevServers } from '../../lense/code-app-dev-servers.mjs';
@@ -42,12 +44,21 @@ async function reserve(signal) {
   }
 }
 
-function interpolate(value, urls, name) {
-  return value.replace(/\$\{(?:([\w-]+)\.)?origin\}/g, (_, key) => {
-    const url = urls.get(key ?? name);
-    if (!url) throw new Error('Unknown companion origin in service ' + name + '.');
-    return url.origin;
-  });
+function interpolate(value, urls, name, identity) {
+  // Substitute once: neither a supplied credential nor an interpolated URL is itself a template.
+  return value.replace(
+    /\$\{(?:([\w-]+)\.)?(origin|clientId|clientSecret|tenantId|authorityUrl)\}/g,
+    (_, key, field) => {
+      if (field !== 'origin') {
+        if (key || !identity?.[field])
+          throw new Error('Unavailable companion identity in service ' + name + ': ' + field);
+        return identity[field];
+      }
+      const url = urls.get(key ?? name);
+      if (!url) throw new Error('Unknown companion origin in service ' + name + '.');
+      return url.origin;
+    },
+  );
 }
 function merge(target, entries) {
   for (const [key, value] of Object.entries(entries)) {
@@ -57,23 +68,37 @@ function merge(target, entries) {
   }
 }
 
-function resolveOrigins(value, urls, name) {
-  if (typeof value === 'string') return interpolate(value, urls, name);
+function resolveTemplate(value, urls, name, identity) {
+  if (typeof value === 'string') return interpolate(value, urls, name, identity);
   if (!value || typeof value !== 'object') return value;
-  if (Array.isArray(value)) return value.map((entry) => resolveOrigins(entry, urls, name));
-  return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, resolveOrigins(entry, urls, name)]));
+  const resolve = (entry) => resolveTemplate(entry, urls, name, identity);
+  if (Array.isArray(value)) return value.map(resolve);
+  return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, resolve(entry)]));
 }
 
 function serviceApp(service, urls, owner, context, revocations, plan) {
   const { devServer, name } = service;
   const url = urls.get(name);
-  const resolve = (value) => resolveOrigins(value, urls, name);
-  merge(plan.values, resolve(service.environmentVariables));
+  const credentials = companionCredentials(service, context, revocations);
+  const resolve = (value) => resolveTemplate(value, urls, name);
+  const environment = (value) =>
+    resolveTemplate(value, urls, name, {
+      clientId: credentials.MIRAGE_CLIENT_ID,
+      clientSecret: credentials.MIRAGE_CLIENT_SECRET,
+      tenantId: context.dataverse?.tenantId,
+      authorityUrl: context.dataverse?.authority,
+    });
+  merge(plan.values, environment(service.environmentVariables));
+  for (const [schema, template] of Object.entries(service.environmentVariables)) {
+    if (template?.includes('${clientSecret}'))
+      plan.secretBindings.set(schema, { secret: credentials.MIRAGE_CLIENT_SECRET, value: plan.values[schema] });
+  }
   merge(plan.rules, service.pluginRules);
   merge(plan.operations, resolve(service.operations));
   for (const { from, to } of service.rewrites) plan.rewrites.push({ from, to: resolve(to) });
   const env = {
-    ...resolve(devServer.env),
+    ...companionEnvironment(service),
+    ...environment(devServer.env),
     ...(service.dynamic && { PORT: url.port }),
     MIRAGE_COMPANION_ORIGIN: url.origin,
     MIRAGE_ORIGIN: owner.admin,
@@ -81,7 +106,8 @@ function serviceApp(service, urls, owner, context, revocations, plan) {
     MIRAGE_PORTAL_ORIGIN: owner.portal,
     MIRAGE_DATAVERSE_ORIGIN: context.dataverse?.origin ?? '',
     MIRAGE_AUTHORITY_URL: context.dataverse?.authority ?? '',
-    ...companionCredentials(service, context, revocations),
+    MIRAGE_TENANT_ID: context.dataverse?.tenantId ?? '',
+    ...credentials,
   };
   return { ...service, localAppUrl: url.href, devServer: { ...devServer, env } };
 }
@@ -101,6 +127,7 @@ function companionRewrites(rewrites) {
 async function prepare(services, reservations, context, signal, revocations) {
   const plan = {
     apps: [],
+    secretBindings: new Map(),
     values: Object.create(null),
     rules: Object.create(null),
     operations: Object.create(null),
@@ -123,6 +150,8 @@ async function prepare(services, reservations, context, signal, revocations) {
     }
     for (const service of scoped) plan.apps.push(serviceApp(service, urls, owner, context, revocations, plan));
   }
+  // Compare the resolved values for conflicts before replacing secret-bearing values with inert markers.
+  for (const schema of plan.secretBindings.keys()) plan.values[schema] = secretMarker;
   plan.rewrites = companionRewrites(plan.rewrites);
   return plan;
 }
@@ -162,6 +191,7 @@ export async function startCompanions(services, context) {
         inheritedEnv: Object.fromEntries(Object.entries(process.env).filter(([key]) => inherited.test(key))),
         releaseReservation: (app) => app.reservation?.launch(),
         output: null,
+        captureStderr: (app, stream) => captureCompanionStderr(app, stream, plan.apps, context.portals ?? [context]),
         onFailure: unexpectedExit,
       });
     } finally {

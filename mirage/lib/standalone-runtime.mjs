@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { launchRuntimeCompanions } from './runtime-companions.mjs';
 import { liveDataverseSettings } from './live-dataverse-settings.mjs';
 import { STATE_CLAIM } from './state-file-claim.mjs';
 import { onProjectCodeFault } from './project-code-watch.mjs';
@@ -351,6 +353,7 @@ function profileDefaultLocation({ setup, project }) {
   });
   bootstrapTimings.stateSeedMs = Math.round(performance.now() - seedStarted);
   let organization,
+    companions,
     dataverse,
     managedIdentity,
     watcher,
@@ -660,6 +663,10 @@ function profileDefaultLocation({ setup, project }) {
       await cleanup(() => sourceComponents?.close());
       await cleanup(() => model?.close());
       // One close order (organization-host.mjs): backend, organization, API, managed identity.
+      if (companions) {
+        await cleanup(() => organizationHost.settle());
+        await cleanup(() => companions.close());
+      }
       await cleanup(() => organizationHost.close());
       await cleanup(() => store.closeRecordStorage());
       adminServer?.closeAllConnections();
@@ -883,8 +890,9 @@ function profileDefaultLocation({ setup, project }) {
       } catch {
         throw fail('Administration identifier has invalid URL encoding.');
       }
-      const items = await change(() =>
-        changeOperationOverride({
+      const items = await change(() => {
+        store.companionScope?.assertWritable('operations', [decoded]);
+        return changeOperationOverride({
           key: decoded,
           method: req.method,
           readBody: () => readBody(req),
@@ -893,8 +901,8 @@ function profileDefaultLocation({ setup, project }) {
           initial: config,
           fail,
           apply: (next, commit) => organizationHost.applyOperationOverrides(next, commit),
-        }),
-      );
+        });
+      });
       void json(res, 200, items);
       return true;
     };
@@ -930,6 +938,7 @@ function profileDefaultLocation({ setup, project }) {
       configure: async (patch) => {
         if (Object.keys(patch).some((key) => key !== 'operations' && key !== 'pluginOutbound'))
           throw fail('Change runtime configuration in Setup and restart this instance.', 409, 'RuntimeRestartRequired');
+        store.companionScope?.assertWritable('config', Object.keys(patch));
         const applyOutbound = organizationHost.stagePluginOutbound(patch, fail);
         if (applyOutbound && !Object.hasOwn(patch, 'operations')) {
           applyOutbound();
@@ -1047,6 +1056,7 @@ function profileDefaultLocation({ setup, project }) {
     // deployment profile or launch value on clear inside that same transaction.
     const setOverrides = (values) =>
       store.transact(() => {
+        store.companionScope?.assertWritable('variables', Object.keys(values));
         const seeds = Object.values(values).includes(null)
           ? solutionSeedRows(sources.solutionData, { environmentVariables: configuredVariables() })
           : {};
@@ -1419,6 +1429,46 @@ function profileDefaultLocation({ setup, project }) {
       await previous?.close();
     }
     if (options.watch !== false && [...watchedRoots, ...canvasWatch.roots].length) await restartWatcher();
+    if (options.companionServices?.length) {
+      // Rebase just the temporary settings inside the store transaction. Committed SDK writes between
+      // the initial snapshot and attachment or teardown must survive both transitions.
+      const saveState = (state, { rebase }) => {
+        const commit = () =>
+          store.transact(
+            () => {
+              rebase(store.state);
+            },
+            { isolated: true },
+          );
+        const next = state.simulator?.operations ?? {};
+        return isDeepStrictEqual(next, store.state.simulator?.operations ?? {})
+          ? commit()
+          : organizationHost.applyOperationOverrides(next, commit);
+      };
+      companions = await launchRuntimeCompanions(
+        [
+          {
+            services: options.companionServices,
+            portal: localOrigin,
+            admin: adminOrigin,
+            csrf: adminToken,
+            startupPreset,
+          },
+        ],
+        {
+          dataverse,
+          applications: settings.applications,
+          store,
+          host: organizationHost,
+          saveState,
+          error: fail,
+          change,
+          diagnostic,
+          onShutdown: options.onShutdown,
+          startupPhase,
+        },
+      );
+    }
     bootstrapTimings.listenerMs = Math.round(performance.now() - startedAt);
     bootstrapTimings.startupMs = bootstrapTimings.listenerMs;
     bootstrapTimings.memory = { rss: process.memoryUsage().rss, heapUsed: process.memoryUsage().heapUsed };

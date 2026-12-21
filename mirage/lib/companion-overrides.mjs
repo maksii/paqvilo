@@ -1,6 +1,7 @@
 // Service-scoped changes share the admin batch validators. A checkpoint sees the prior values even if the
 // runtime dies before normal shutdown. Unrelated SDK and administration changes pass through untouched.
 import { isDeepStrictEqual } from 'node:util';
+import { bindCompanionCredentials, companionReader } from './companion-credentials.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { applyEnvironmentOverrides, environmentVariableTable } from './sim-environment-routes.mjs';
 import { checkOperationOverrides } from './operation-override-route.mjs';
@@ -163,6 +164,7 @@ export async function attachCompanionOverrides(plan, { store, host, saveState, e
   if (![plan.values, plan.rules, plan.operations].some((entries) => Object.keys(entries).length)) {
     policy.apply();
     store.companionScope = { assertWritable };
+    bindCompanionCredentials(store.companionScope, plan.secretBindings, [], plan.apps);
     return () => {
       policy.restore();
       delete store.companionScope;
@@ -178,20 +180,31 @@ export async function attachCompanionOverrides(plan, { store, host, saveState, e
   try {
     policy.apply();
     await saveState(state, { rebase });
+    const definitions = plan.secretBindings?.size ? environmentVariableTable(store).definitions : [];
+    bindCompanionCredentials(store.companionScope, plan.secretBindings, definitions, plan.apps);
     store.companionScope.assertState = guardedState(store, plan, scoped, error);
   } catch (error_) {
     policy.restore();
     delete store.companionScope;
     throw error_;
   }
-  return () =>
-    change(async () => {
+  return () => {
+    // Revoke even an in-flight CLR reader before waiting for the change queue or writing the checkpoint.
+    const scope = store.companionScope;
+    companionReader(scope).revoke();
+    return change(async () => {
       policy.restore();
       const restore = (target) => Object.assign(target, project(target));
       const state = store.snapshot(undefined, { forkTables: true });
       restore(state);
-      delete store.companionScope.assertState;
-      await saveState(state, { rebase: restore });
+      const { assertState } = scope;
+      delete scope.assertState;
+      try {
+        await saveState(state, { rebase: restore });
+      } finally {
+        scope.assertState = assertState;
+      }
       delete store.companionScope;
     });
+  };
 }

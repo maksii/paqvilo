@@ -4,7 +4,8 @@
 // it, and every createSimulator option assembly resolves the rows through `runtimeOptions()`.
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { startupProfiles, launchEnvironment } from './startup-profiles.mjs';
+import { companionEnvironment } from './companion-environment.mjs';
+import { companions, startupProfiles, launchEnvironment } from './startup-profiles.mjs';
 import { runtimeSettings } from './runtime-config.mjs';
 import { simulationSettings } from './simulation-settings.mjs';
 import { dataverseSettings } from './dataverse-settings.mjs';
@@ -38,6 +39,27 @@ const pluginFolder = {
   },
   resolve: (value, { configDir }) => path.resolve(configDir, value),
 };
+
+function pluginSourceFolder(value, label, base, sourceRoot) {
+  if (!isPlainObject(value)) {
+    text(value, label);
+    return base ? path.resolve(base, value) : value;
+  }
+  if (!Object.hasOwn(value, 'sourceRoot') || Object.keys(value).length !== 1)
+    throw new Error(label + ' must contain only sourceRoot');
+  const folder = value.sourceRoot;
+  text(folder, label + '.sourceRoot');
+  if (path.win32.isAbsolute(folder) || /^[a-z]:/i.test(folder))
+    throw new Error(label + '.sourceRoot must be a relative path');
+  return sourceRoot ? path.resolve(sourceRoot, folder) : folder;
+}
+
+function pluginSourceFolders(value, label, base, sourceRoot = base) {
+  if (value == null) return null;
+  if (!Array.isArray(value)) return pluginSourceFolder(value, label, base, sourceRoot);
+  if (!value.length) throw new Error(label + ' must contain at least one source folder');
+  return Array.from(value, (folder, index) => pluginSourceFolder(folder, label + '[' + index + ']', base, sourceRoot));
+}
 
 function pluginPrefix(input, label, target) {
   text(input, label);
@@ -293,6 +315,14 @@ export const MIRAGE_SETTINGS = Object.freeze({
     resolve: (value) => (Number.isInteger(value) ? value : null),
     fallback: null,
   },
+  companionServices: {
+    scopes: ['project'],
+    option: 'companionServices',
+    identity: true,
+    redact: true,
+    doc: 'Trusted local companions of a standalone version 2 project.',
+    parse: (value, label, base) => companions(value, label, base, pluginOutboundSettings),
+  },
   profiles: {
     scopes: ['catalogue'],
     option: null,
@@ -495,15 +525,10 @@ export const MIRAGE_SETTINGS = Object.freeze({
     scopes: ['catalogue', 'project'],
     option: 'pluginAssemblySources',
     identity: true,
-    doc: 'Optional C# source folder or non-empty list of folders for timestamp warnings about stale local plug-in builds.',
-    parse(value, label, base) {
-      if (!Array.isArray(value)) return pluginFolder.parse(value, label, base);
-      if (!value.length) throw new Error(label + ' must contain at least one source folder');
-      return Array.from(value, (folder, index) => {
-        text(folder, label + '[' + index + ']');
-        return base ? path.resolve(base, folder) : folder;
-      });
-    },
+    doc: 'C# source folder or list of folders for stale build warnings. Use { sourceRoot: path } to follow a checkout.',
+    parse: (value, label, base) => pluginSourceFolders(value, label, base),
+    resolve: (value, { configDir, sourceRoot }) =>
+      pluginSourceFolders(value, 'mirage.pluginAssemblySources', configDir, sourceRoot),
   },
   // Trusted project content, as dataPacks are: every top-level *.dll joins each uploaded-assembly CLR runtime as an
   // assembly the platform sandbox supplies (plugin-uploaded.mjs readSandboxAssemblies), read once per host start.
@@ -610,7 +635,7 @@ export const MIRAGE_SETTINGS = Object.freeze({
     parse: (value, label, base) => pcfSettings(value, label, base),
   },
   codeApps: {
-    scopes: ['project'],
+    scopes: ['catalogue', 'project'],
     option: 'codeApps',
     identity: true,
     pending: 'code-apps-config.mjs',
@@ -772,9 +797,25 @@ const stable = (value) => {
   return value;
 };
 
+function companionEnvironmentIdentity(options) {
+  const services = [...(options.companionServices ?? []), ...(options.startupProfile?.companionServices ?? [])];
+  const selected = services.filter((service) => service.passEnv?.length);
+  const clients = new Set(services.map((service) => service.clientId?.toLowerCase()));
+  const applications = (options.dataverse?.applications ?? []).filter(
+    (app) => app.secretEnvironmentVariable && clients.has(app.appId),
+  );
+  if (!selected.length && !applications.length) return {};
+  // Changing a checkout path or rotating a local app credential requires a fresh child process.
+  const values = {
+    forwarded: selected.map(companionEnvironment),
+    credentials: applications.map((app) => [app.appId, process.env[app.secretEnvironmentVariable]]),
+  };
+  return { companionEnvironment: 'sha256:' + createHash('sha256').update(JSON.stringify(values)).digest('hex') };
+}
+
 /** The options that decide whether a running runtime can be reused; secret-bearing ones are hashed. */
 export function runtimeIdentity(options = {}) {
-  const identity = {};
+  const identity = companionEnvironmentIdentity(options);
   if (options.analysisLimits) identity.analysisLimits = stable(options.analysisLimits);
   // Record false too. Earlier portal runtimes always held load and recorded no setting.
   if ((options.runtime?.kind ?? 'power-pages') === 'power-pages')
