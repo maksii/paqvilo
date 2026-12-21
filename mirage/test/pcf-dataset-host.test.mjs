@@ -108,6 +108,35 @@ test('a dataset PCF pages, sorts, filters and formats records over the view quer
   assert.match(dataset.errorMessage, /one column/);
 });
 
+test('a rejected lookup sort clears stale selection and paging, and a successful refresh clears the error', async () => {
+  const message = 'The $orderby expression must evaluate to a single value of primitive type.';
+  const { dataset, load } = host({
+    query: async (input) => {
+      if (input.sort === 'x_parentid') throw Object.assign(new Error(message), { code: '0x80060888' });
+      return { rows: [rows[input.page - 1]], total: rows.length };
+    },
+  });
+  dataset.paging.setPageSize(1);
+  await load();
+  await dataset.paging.loadExactPage(2);
+  dataset.setSelectedRecordIds(dataset.sortedRecordIds);
+  assert.deepEqual(dataset.getSelectedRecordIds(), [rows[1].x_childid]);
+  dataset.sorting.push({ name: 'x_parentid', sortDirection: 0 });
+  await dataset.refresh();
+  assert.deepEqual([dataset.error, dataset.errorCode, dataset.errorMessage], [true, '0x80060888', message]);
+  assert.deepEqual(dataset.sortedRecordIds, []);
+  assert.deepEqual(dataset.records, {});
+  assert.deepEqual(dataset.getSelectedRecordIds(), []);
+  assert.equal(dataset.paging.hasPreviousPage, false);
+  assert.equal(dataset.paging.totalResultCount, -1);
+  assert.equal(dataset.paging.pageNumber, 1);
+  dataset.sorting.length = 0;
+  await dataset.refresh();
+  assert.deepEqual([dataset.error, dataset.errorCode, dataset.errorMessage], [false, 0, '']);
+  assert.deepEqual(dataset.sortedRecordIds, [rows[0].x_childid]);
+  assert.equal(dataset.paging.totalResultCount, rows.length);
+});
+
 // @test-kind unproven: local model of model-driven dataset linking and openDatasetItem over imported tables; no native capture of the model-driven host
 test('a dataset PCF links an imported table and opens its records', async () => {
   const { dataset, load, queries, opened } = host();

@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore } from '../lib/data.mjs';
+import { createPrincipals } from '../lib/dataverse-security.mjs';
 import { dispatchSdkCall } from '../lib/plugin-clr.mjs';
 
 const caller = '10000000-0000-4000-8000-0000000000e1',
@@ -48,7 +49,7 @@ const profile = {
     { entity: 'part', operations: ['read', 'update'] },
   ],
 };
-const execute = (store) =>
+const execute = (store, subordinateId = duplicate) =>
   dispatchSdkCall({
     store,
     profile,
@@ -63,7 +64,7 @@ const execute = (store) =>
             $type: 'ParameterCollection',
             values: {
               Target: { $type: 'EntityReference', logicalName: 'gadget', id: master, name: null },
-              SubordinateId: { $type: 'Guid', value: duplicate },
+              SubordinateId: { $type: 'Guid', value: subordinateId },
               UpdateContent: { $type: 'Entity', logicalName: 'gadget', id: master, attributes: { size: 'large' } },
               PerformParentingChecks: false,
             },
@@ -100,6 +101,41 @@ test('SDK Merge on a table with a Merge filter runs the Merge pipeline around th
     seen.some((entry) => entry === 'update/20 < Merge'),
     'the main operation Updates run under Merge',
   );
+});
+
+// @test-kind compatibility: Microsoft Learn web service errors MergeEntitiesIdenticalError distinguishes self-merge from malformed input.
+test('SDK Merge rejects identical records with the merge fault and malformed IDs as invalid arguments', () => {
+  const store = storeOf(true);
+  assert.throws(
+    () => execute(store, master),
+    (error) => error.details?.innerCode === '0x80045305',
+  );
+  assert.throws(
+    () => execute(store, 'invalid'),
+    (error) => error.details?.innerCode === '0x80040203',
+  );
+  assert.equal(store.tableRows('gadget')[0].size, undefined);
+});
+
+// @test-kind security: SDK Merge as an organization user respects the imported miscellaneous privilege independently of row permissions.
+test('SDK Merge checks the organization user for an imported prvMerge', () => {
+  const store = storeOf(true);
+  store.state.tables.privilege = [{ privilegeid: merge, name: 'prvMerge' }];
+  const checked = [];
+  const principals = {
+    ...createPrincipals(store),
+    authorize: ({ operation, entity }) => checked.push([operation, entity]),
+  };
+  store.recordPipeline = { organizationApi: { principals } };
+  assert.throws(
+    () => execute(store),
+    (error) => error.status === 403 && error.message.includes('prvMerge'),
+  );
+  assert.deepEqual(checked, [
+    ['update', 'gadget'],
+    ['update', 'gadget'],
+  ]);
+  assert.equal(store.tableRows('gadget')[1].statecode, 0);
 });
 
 test('SDK Merge availability follows the sdkmessagefilter rows, not a table list', () => {

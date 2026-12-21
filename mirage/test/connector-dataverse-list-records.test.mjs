@@ -81,7 +81,8 @@ function setup(extraGrants = []) {
 
 test('List rows answers 5,000 rows with an @odata.nextLink whose skip token reads the next page; pagination follows it', async () => {
   const { list } = setup();
-  const first = await list({ $orderby: 'x_name' });
+  const first = await list({ $orderby: 'x_name', 'x-ms-odata-metadata-full': false });
+  assert.equal(Object.hasOwn(first.body.value[0], '@odata.id'), false);
   assert.equal(first.body.value.length, 5000);
   assert.equal(first.nextLink, first.body['@odata.nextLink']);
   const skiptoken = new URL(first.nextLink, 'http://localhost/').searchParams.get('$skiptoken');
@@ -125,11 +126,18 @@ test('fetchXml runs through the secured SDK fetch with the same paging', async (
 
 test('$expand reads related rows through the SDK service grants and keeps $select', async () => {
   const { list, connectors } = setup();
-  const answer = await list({
+  const query = {
     $filter: `x_parentid eq ${id(1000)}`,
     $select: 'x_name',
     $expand: 'x_parent_children($select=x_name)',
-  });
+  };
+  const full = await list(query);
+  const expanded = full.body.value[0].x_parent_children;
+  assert.equal(expanded.length, 1);
+  assert.equal(expanded[0]['@odata.id'], `/api/data/v9.2/x_children(${id(201)})`);
+  assert.equal(expanded[0]['@odata.type'], '#Microsoft.Dynamics.CRM.x_child');
+  assert.equal(Object.hasOwn(expanded[0], '_x_parentid_value'), false);
+  const answer = await list({ ...query, 'x-ms-odata-metadata-full': false });
   // Web API rows: the row and each expanded collection row carry their @odata.etag.
   const [parent] = answer.body.value,
     [child] = parent.x_parent_children;
@@ -168,7 +176,13 @@ test('$expand reads related rows through the SDK service grants and keeps $selec
             apiId: '/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps',
             operationId: 'ListRecords',
           },
-          parameters: { entityName: 'x_parents', $expand: 'x_parent_children', fetchXml: '<fetch/>', $skiptoken: 'x' },
+          parameters: {
+            entityName: 'x_parents',
+            $expand: 'x_parent_children',
+            fetchXml: '<fetch/>',
+            $skiptoken: 'x',
+            'x-ms-odata-metadata-full': false,
+          },
         },
       },
     },

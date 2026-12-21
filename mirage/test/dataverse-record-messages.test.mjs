@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { DataError } from '../lib/data-error.mjs';
 import { install } from '../lib/dataverse-record-messages.mjs';
+import { createPrincipals, DEPTH, ensureSecurityModel } from '../lib/dataverse-security.mjs';
 
 const ORIGIN = 'http://127.0.0.1:5555';
 const VERSION = 'v9.2';
@@ -88,7 +89,12 @@ function fixtureState() {
     entitySet: 'incidents',
     idColumn: 'incidentid',
     nameColumn: 'title',
-    fields: { title: text, statecode: { dataverseType: 'int' } },
+    fields: {
+      title: text,
+      parentcaseid: lookup,
+      statecode: { dataverseType: 'int' },
+      statuscode: { dataverseType: 'int' },
+    },
   };
   state.mappings.widget = { logicalName: 'widget', entitySet: 'widgets', idColumn: 'widgetid', fields: { name: text } };
   for (const logical of ['account', 'contact', 'incident', 'widget', 'entitymap', 'attributemap'])
@@ -184,6 +190,7 @@ function setup({ fieldSecurity = null } = {}) {
   const ops = new Map();
   const authorized = [];
   const principals = {
+    ...createPrincipals(store),
     authorize: (options) => {
       authorized.push(options);
       if (options.user.denied) throw new DataError('Privilege denied', 403, 'PermissionDenied');
@@ -280,6 +287,7 @@ test("Merge fills the target's empty values, applies UpdateContent, moves childr
   assert.equal(target.revenue, 100, 'a populated target value is kept');
   const subordinate = t.row('account', ACCOUNT_B, 'accountid');
   assert.equal(subordinate.statecode, 1);
+  assert.equal(subordinate.statuscode, 2);
   assert.equal(refId(subordinate.masterid), ACCOUNT_A);
   assert.equal(
     refId(t.row('contact', CONTACT_1, 'contactid').parentaccountid),
@@ -357,6 +365,8 @@ test('Merge with PerformParentingChecks refuses two different parents and writes
   t.row('account', ACCOUNT_B, 'accountid').parentaccountid = ref(ACCOUNT_D, 'account', 'Delta');
   const error = await failure(t.call('Merge', { body: mergeBody({ PerformParentingChecks: true }) }));
   assert.equal(error.status, 400);
+  assert.equal(error.details.innerCode, '0x80045316');
+  assert.equal(error.message, 'Merge warning: sub-entity will be differently parented.');
   assert.equal(
     t.row('account', ACCOUNT_B, 'accountid').statecode,
     0,
@@ -367,6 +377,19 @@ test('Merge with PerformParentingChecks refuses two different parents and writes
   const res = await t.call('Merge', { body: mergeBody({ PerformParentingChecks: false }) });
   assert.equal(res.status, 204);
   assert.equal(refId(t.row('contact', CONTACT_1, 'contactid').parentaccountid), ACCOUNT_A);
+});
+
+// @test-kind contract: the account parent is parentaccountid, not every reference to the account table.
+test('Merge parenting checks ignore unrelated self-lookups and accept a stored active choice', async () => {
+  const t = setup();
+  const mapping = t.store.state.mappings.account;
+  mapping.fields.x_related = lookup;
+  mapping.relationships.x_related = { entity: 'account', from: 'x_related', to: 'accountid', many: false };
+  t.row('account', ACCOUNT_B, 'accountid').x_related = ref(ACCOUNT_D, 'account', 'Other');
+  t.row('account', ACCOUNT_A, 'accountid').statecode = { value: 0, label: 'Active' };
+  const result = await t.call('Merge', { body: mergeBody({ PerformParentingChecks: true }) });
+  assert.equal(result.status, 204);
+  assert.equal(refId(t.row('account', ACCOUNT_A, 'accountid').x_related), ACCOUNT_D);
 });
 
 test('Merge authorizes both records for update and the moved children for append, and writes nothing when denied', async () => {
@@ -385,7 +408,58 @@ test('Merge authorizes both records for update and the moved children for append
   assert.equal(denied.row('account', ACCOUNT_B, 'accountid').statecode, 0, 'no write happens before authorization');
 });
 
-test('Merge ignores UpdateContent for incident', async () => {
+// @test-kind security: when an imported privilege catalogue includes prvMerge the caller must hold it as well as the record grants.
+test('an imported Merge privilege is required independently of record update access', async () => {
+  const roleid = 'd7c9d2c1-6c37-4cd3-bcae-41b5cd8f8aec';
+  const privilegeid = 'a8550bd0-a64b-4a33-a0c7-3dc2085a69f3';
+  for (const granted of [false, true]) {
+    const t = setup();
+    Object.assign(t.store.state.tables, {
+      privilege: [{ privilegeid, name: 'prvMerge' }],
+      role: [{ roleid, name: 'Imported role' }],
+      systemuserroles: [{ systemuserid: USER.systemuserid, roleid }],
+      roleprivileges: granted ? [{ roleid, privilegeid, privilegedepthmask: DEPTH.Global }] : [],
+    });
+    if (granted) {
+      assert.equal((await t.call('Merge', { body: mergeBody() })).status, 204);
+      assert.equal(t.row('account', ACCOUNT_B, 'accountid').statecode, 1);
+      assert.equal(t.authorized.filter((item) => item.operation === 'update').length, 2);
+    } else {
+      const error = await failure(t.call('Merge', { body: mergeBody() }));
+      assert.equal(error.status, 403);
+      assert.match(error.message, /prvMerge/);
+      assert.equal(t.row('account', ACCOUNT_A, 'accountid').telephone1, null);
+      assert.equal(t.row('account', ACCOUNT_B, 'accountid').statecode, 0);
+    }
+  }
+});
+
+// @test-kind security: a generated administrator role needs an explicit grant when the imported catalogue includes prvMerge.
+test('Merge distinguishes a local administrator role from an explicit imported privilege grant', async () => {
+  const privilegeid = 'a8550bd0-a64b-4a33-a0c7-3dc2085a69f3';
+  const appId = 'd1e00000-0000-4000-8000-0000000000aa';
+  for (const assigned of [null, 'System Customizer', 'System Administrator']) {
+    const t = setup();
+    const tables = t.store.state.tables;
+    tables.privilege = [{ privilegeid, privilegerowid: privilegeid, name: 'prvMerge' }];
+    const ids = await ensureSecurityModel(t.store, {
+      organizationId: '30000000-0000-4000-8000-111111111111',
+      uniqueName: 'demo',
+      applications: [{ appId, displayName: 'Demo', roles: ['System Administrator'] }],
+    });
+    const user = tables.systemuser.find((item) => item.systemuserid === ids.userIds[appId]);
+    if (assigned)
+      tables.roleprivileges.push({ roleid: ids.roleIds[assigned], privilegeid, privilegedepthmask: DEPTH.Global });
+    const result = t.call('Merge', { body: mergeBody(), user });
+    if (assigned !== 'System Administrator') {
+      assert.equal((await failure(result)).status, 403);
+      assert.equal(t.row('account', ACCOUNT_B, 'accountid').statecode, 0);
+    } else assert.equal((await result).status, 204);
+  }
+});
+
+// @test-kind compatibility: Microsoft Learn merge cases and Incident table statuscode define Canceled/Merged (2/2000).
+test('Merge ignores UpdateContent for incident and cancels the subordinate as merged', async () => {
   const t = setup();
   const res = await t.call('Merge', {
     body: {
@@ -397,7 +471,125 @@ test('Merge ignores UpdateContent for incident', async () => {
   });
   assert.equal(res.status, 204);
   assert.equal(t.row('incident', INCIDENT_1, 'incidentid').title, 'Printer', 'the incident target keeps its title');
-  assert.equal(t.row('incident', INCIDENT_2, 'incidentid').statecode, 1);
+  const subordinate = t.row('incident', INCIDENT_2, 'incidentid');
+  assert.equal(subordinate.statecode, 2);
+  assert.equal(subordinate.statuscode, 2000);
+});
+
+// @test-kind compatibility: Microsoft Learn merge cases and web service errors NoIncidentMergeHavingSameParent.
+test('case merge always requires child cases to have the same parent', async () => {
+  const t = setup();
+  const parent = ref(ACCOUNT_C, 'incident', 'Existing parent');
+  t.row('incident', INCIDENT_1, 'incidentid').parentcaseid = parent;
+  t.row('incident', INCIDENT_2, 'incidentid').parentcaseid = ref(ACCOUNT_D, 'incident', 'Other parent');
+  const body = {
+    Target: typed('incident', 'incidentid', INCIDENT_1),
+    Subordinate: typed('incident', 'incidentid', INCIDENT_2),
+    PerformParentingChecks: false,
+  };
+  const error = await failure(t.call('Merge', { body }));
+  assert.equal(error.status, 400);
+  assert.equal(error.details.innerCode, '0x8003f450');
+  assert.equal(error.message, 'Child cases having different parent case associated can not be merged.');
+  assert.equal(t.row('incident', INCIDENT_2, 'incidentid').statecode, 0);
+  t.row('incident', INCIDENT_2, 'incidentid').parentcaseid = parent;
+  assert.equal((await t.call('Merge', { body })).status, 204);
+});
+
+// @test-kind compatibility: Mark Carrington's Merge Permissions and Microsoft Learn Lead table state/status options.
+test('Merge disqualifies a subordinate lead using the configured default status', async () => {
+  const t = setup();
+  t.store.state.mappings.lead = {
+    logicalName: 'lead',
+    entitySet: 'leads',
+    idColumn: 'leadid',
+    fields: {
+      statecode: { dataverseType: 'int', columnMetadata: { states: [{ value: 2, defaultStatus: 7 }] } },
+      statuscode: { dataverseType: 'int' },
+    },
+  };
+  t.store.state.tables.lead = [ACCOUNT_A, ACCOUNT_B].map((leadid) => ({ leadid, statecode: 0, statuscode: 1 }));
+  const body = {
+    Target: typed('lead', 'leadid', ACCOUNT_A),
+    Subordinate: typed('lead', 'leadid', ACCOUNT_B),
+    PerformParentingChecks: false,
+  };
+  assert.equal((await t.call('Merge', { body })).status, 204);
+  const subordinate = t.row('lead', ACCOUNT_B, 'leadid');
+  assert.equal(subordinate.statecode, 2);
+  assert.equal(subordinate.statuscode, 7);
+});
+
+// @test-kind compatibility: Dataverse state/status pairs keep a configured reason for the inactive state on Merge.
+test('Merge derives the inactive reason from status metadata when no state default was exported', async () => {
+  const t = setup();
+  t.store.state.mappings.account.fields.statuscode = {
+    dataverseType: 'picklist',
+    columnMetadata: {
+      statuses: [
+        { value: 1, state: 0 },
+        { value: 17, state: 1 },
+      ],
+    },
+  };
+  await t.call('Merge', { body: mergeBody() });
+  assert.equal(t.row('account', ACCOUNT_B, 'accountid').statuscode, 17);
+});
+
+// @test-kind compatibility: Microsoft Learn service errors MergeLossOfParentingWarning and MergeCyclicalParentingError.
+test('Merge warns of a lost parent and refuses an account ancestry cycle even without optional checks', async () => {
+  const t = setup();
+  t.row('account', ACCOUNT_A, 'accountid').parentaccountid = null;
+  const warning = await failure(t.call('Merge', { body: mergeBody({ PerformParentingChecks: true }) }));
+  assert.equal(warning.details.innerCode, '0x80045317');
+  assert.equal(warning.message, 'Merge warning: sub-entity might lose parenting.');
+  t.row('account', ACCOUNT_C, 'accountid').parentaccountid = ref(ACCOUNT_A, 'account', 'Alpha');
+  const cycle = await failure(t.call('Merge', { body: mergeBody() }));
+  assert.equal(cycle.details.innerCode, '0x80045300');
+  assert.equal(cycle.message, 'Merge could create cyclical parenting.');
+  assert.equal(t.row('account', ACCOUNT_A, 'accountid').telephone1, null);
+  assert.equal(t.row('account', ACCOUNT_B, 'accountid').statecode, 0);
+});
+
+// @test-kind contract: a polymorphic child lookup belongs to the named table even when its GUID is reused.
+test('Merge moves only children referring to the subordinate table and ID', async () => {
+  const t = setup();
+  t.row('contact', CONTACT_2, 'contactid').parentaccountid = ref(ACCOUNT_B, 'contact', 'Other record');
+  await t.call('Merge', { body: mergeBody() });
+  assert.equal(refId(t.row('contact', CONTACT_1, 'contactid').parentaccountid), ACCOUNT_A);
+  assert.equal(refId(t.row('contact', CONTACT_2, 'contactid').parentaccountid), ACCOUNT_B);
+});
+
+// @test-kind compatibility: Microsoft Learn MergeEntityNotActiveError, MergeActiveQuoteError, and Carrington's Merge Permissions.
+test('Merge rejects an inactive participant or active subordinate quote without changing the target', async () => {
+  for (const id of [ACCOUNT_A, ACCOUNT_B]) {
+    const t = setup();
+    t.row('account', id, 'accountid').statecode = 1;
+    const error = await failure(t.call('Merge', { body: mergeBody() }));
+    assert.equal(error.details.innerCode, '0x80045304');
+    assert.equal(t.row('account', ACCOUNT_A, 'accountid').telephone1, null);
+  }
+  const t = setup();
+  t.store.state.tables.quote = [
+    { customerid: ref(ACCOUNT_B, 'account', 'Beta'), statecode: 1 },
+    { customerid: ref(ACCOUNT_A, 'account', 'Alpha'), statecode: 1 },
+    { customerid: ref(ACCOUNT_B, 'contact', 'Other record'), statecode: 1 },
+  ];
+  const error = await failure(t.call('Merge', { body: mergeBody() }));
+  assert.equal(error.details.innerCode, '0x80045302');
+  assert.equal(t.row('account', ACCOUNT_A, 'accountid').telephone1, null);
+  t.store.state.tables.quote[0].statecode = 0;
+  assert.equal((await t.call('Merge', { body: mergeBody() })).status, 204);
+});
+
+// @test-kind compatibility: an UpdateContent bind participates in the account hierarchy checked for MergeCyclicalParentingError.
+test('Merge checks the actual parent specified by an UpdateContent binding', async () => {
+  const t = setup();
+  t.row('account', ACCOUNT_D, 'accountid').parentaccountid = ref(ACCOUNT_B, 'account', 'Beta');
+  const body = mergeBody({ UpdateContent: { 'parentaccountid@odata.bind': `accounts(${ACCOUNT_D})` } });
+  const error = await failure(t.call('Merge', { body }));
+  assert.equal(error.details.innerCode, '0x80045300');
+  assert.equal(t.row('account', ACCOUNT_B, 'accountid').statecode, 0);
 });
 
 test('Merge applies a lookup bind in UpdateContent', async () => {

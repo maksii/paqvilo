@@ -4,7 +4,7 @@ import { readLocalFile, readLocalFileSync } from '../../lense/local-file.mjs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
-import { DataError } from './data.mjs';
+import { DataError, parseFetchXml } from './data.mjs';
 import { parseSolutionXml, descendants, childText } from './solution-xml.mjs';
 import { executeFlowDefinition, runTrackedFlow, traceFlowRun } from './flow-runtime.mjs';
 import { flowRunsOf } from './flow-runs.mjs';
@@ -16,8 +16,12 @@ import { environmentVariablePayload } from './secret-resolver.mjs';
 import { isLoopbackUrl, loopbackFetch } from './dataverse-webhooks.mjs';
 import { tracedFetch } from './trace-hosts.mjs';
 import { organizationPrincipalContext } from './dataverse-principal-context.mjs';
+import { baseHeaders } from './dataverse-odata.mjs';
 import { siteSetting } from './redirects.mjs';
 import { portalRecordWrites } from './form-service.mjs';
+import { serverLogicParentODataError } from './server-logic-parent-odata.mjs';
+import { hostedMissingRow, hostedCustomApiFailure, serverLogicWriteHeaders } from './server-logic.mjs';
+import { hostedServerLogicRead } from './server-logic-read.mjs';
 import { stripTrailingCharacter } from './text-scanning.mjs';
 // URL rewrites (longest prefix wins), applied before the loopback check: the connector runtime's one rule.
 import { rewrite as rewritten } from './connector-runtime.mjs';
@@ -57,14 +61,15 @@ const plainObject = (value) => value !== null && typeof value === 'object' && !A
  * The trigger body of a Power Pages flow request (the HTTP route and CloudFlow.TriggerAsync): siteId, siteUrl and userId,
  * then the event data. siteId is the site's Portal.id, the value Mirage gives Microsoft.Dynamic365.Portal.id: `portalId` (the
  * site's observed.portalId) or else the exported website id, lower case (portal-client-object.mjs); siteUrl is the host's site
- * origin without a trailing slash; userId the caller's contact id (null for an anonymous caller: not captured).
+ * origin without a trailing slash; userId the caller's contact id. The anonymous zero GUID follows the report at
+ * https://olashyn.dev/server-logic-cloud-flows/ for both paths, without a local native capture.
  * The injected values win over same-named event data. Hosted session F8 (request and envelope groups, two runs).
  */
 export function powerPagesFlowPayload(eventData, { portal, portalId = null, siteUrl, identity } = {}) {
   const injected = {
     siteId: String(portalId ?? portal?.website?.id ?? '').toLowerCase() || null,
     ...(siteUrl ? { siteUrl: stripTrailingCharacter(String(siteUrl), '/') } : {}),
-    userId: identity?.contactId ?? identity?.id ?? null,
+    userId: identity?.contactId ?? identity?.id ?? '00000000-0000-0000-0000-000000000000',
   };
   return { ...injected, ...(plainObject(eventData) ? eventData : {}), ...injected };
 }
@@ -172,6 +177,21 @@ const envelope = (status, body = '', headers = {}, serverError = null) => ({
   ServerErrorMessage: serverError,
   Headers: headers ?? {},
 });
+function hostedFlowEnvelope({ status = 200, body }) {
+  const result = envelope(status, status === 202 ? '' : body);
+  delete result.Headers;
+  if (status >= 400) {
+    const detail = parseBody(body);
+    const reason = detail?.Message;
+    if (Object.hasOwn(POWER_PAGES_FLOW_REFUSALS, reason)) {
+      result.Body = null;
+      result.ReasonPhrase = reason;
+      result.ServerError = true;
+      result.ServerErrorMessage = 'Cloud flow trigger validation failed: ' + reason;
+    }
+  }
+  return result;
+}
 const settingOf = (portal, name) => siteSetting(portal ?? {}, name);
 const settingFlag = (value, fallback) =>
   value == null || String(value).trim() === '' ? fallback : /^(?:true|1)$/i.test(String(value).trim());
@@ -260,6 +280,16 @@ const parsePayload = (text) => {
   return value;
 };
 
+function serverLogicFetchXml(message, params, store) {
+  const query = Object.fromEntries(params);
+  const xml = query.fetchXml ?? query.fetchxml;
+  if (!xml) return null;
+  const entity = parseFetchXml(xml).children.find((node) => node.name === 'entity')?.attrs.name;
+  if (entity?.toLowerCase() !== store.resolveMapping(message.entitySet).logicalName.toLowerCase())
+    throw failure('FetchXML must query the requested table.', 400, 'InvalidRequest');
+  return xml;
+}
+
 /** A server-logic time limit (ms) is unset or a finite number greater than 0; `name` names it in the error. */
 export function assertServerLogicTimeout(value, name = 'timeout') {
   if (value !== undefined && !(typeof value === 'number' && Number.isFinite(value) && value > 0))
@@ -295,6 +325,7 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
   portalId = null,
   timeout,
   environmentVariables,
+  hosted = (store?.observed ?? portal?.observed)?.serverLogicResponse === 'hosted',
   services = {},
 }) {
   assertServerLogicTimeout(timeout);
@@ -310,13 +341,24 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
   });
   // ServerLogic/TimeoutInSeconds (default 120, at most 240) bounds the run on the platform. A local run defaults to 5 s; an
   // explicit timeout from a direct caller sets the bound up to that platform limit.
-  const seconds = Math.min(Number(settingOf(portal, 'ServerLogic/TimeoutInSeconds')) || 120, 240);
+  const observedTimeout = hosted && (store?.observed ?? portal?.observed)?.serverLogicTimeout;
+  const seconds = Math.min(
+    Number(settingOf(portal, 'ServerLogic/TimeoutInSeconds')) || 120,
+    observedTimeout?.seconds ?? 240,
+    240,
+  );
+  const flowTimedOut = Symbol('flowTimedOut');
   const bound = Math.max(100, Math.min(timeout ?? 5000, seconds * 1000));
   // A run that throws or reaches its limit is a server-logic failure (500), never an unsupported operation (501).
   const failed = (message) => failure(message, 500, 'ServerLogicFailed');
+  // The hosted source check also rejects this spelling inside a string literal. It accepts
+  // named functions and arrows (sl-dec21). This is a compatibility check, not a sandbox.
+  if (hosted && /\bfunction\s*\(/i.test(code)) throw failed('Use a named function or an arrow in hosted Server Logic.');
   const timedOut = () =>
     failure(
-      `Server logic exceeded its time limit of ${bound} ms (serverLogicTimeoutMs, at most ServerLogic/TimeoutInSeconds).`,
+      hosted
+        ? `Script execution timed out after ${seconds} seconds`
+        : `Server logic exceeded its time limit of ${bound} ms (serverLogicTimeoutMs, at most ServerLogic/TimeoutInSeconds).`,
       500,
       'ServerLogicTimeout',
     );
@@ -382,13 +424,23 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
         url: message.url,
         payload: message.payload == null || message.payload === '' ? null : parsePayload(message.payload),
         identity,
+        hosted,
       });
-      return envelope(answer.status, answer.body ?? '', answer.headers);
+      return answer.connectorError ?? envelope(answer.status, answer.body ?? '', answer.headers);
     },
     async flow(message) {
       if (!services.triggerFlow) return unavailable('CloudFlow.TriggerAsync', 'SERVER_LOGIC_FLOW_UNAVAILABLE');
       const payload = powerPagesFlowPayload(parsePayload(message.payload), { portal, portalId, siteUrl, identity });
       const answer = await services.triggerFlow({ flowId: canonical(message.flowId), payload, identity });
+      // sl-dec21: the flow can finish even when the caller times out. Replay the
+      // site's observed payload boundary after dispatch without sleeping the worker.
+      if (
+        observedTimeout?.flowPayloadBytes &&
+        answer.status === 200 &&
+        Buffer.byteLength(message.payload ?? '') >= observedTimeout.flowPayloadBytes
+      )
+        return flowTimedOut;
+      if (hosted) return hostedFlowEnvelope(answer);
       // A flow without a Response action answers 202 Accepted with an empty Body, reported as success.
       return envelope(answer.status ?? 200, answer.status === 202 ? '' : (answer.body ?? ''), answer.headers);
     },
@@ -537,7 +589,9 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
       if (bridges[message.kind]) {
         let answer;
         try {
-          answer = { value: await bridges[message.kind](message) };
+          const value = await bridges[message.kind](message);
+          if (value === flowTimedOut) return stop(timedOut());
+          answer = { value };
         } catch (error) {
           answer = { value: envelope(error.status ?? 500, '', {}, error.message) };
         }
@@ -546,19 +600,33 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
       if (!['query', 'get', 'create', 'update', 'delete'].includes(message.kind)) return;
       let answer;
       try {
-        const params = new URLSearchParams(String(message.options ?? '').replace(/^\?/, ''));
+        const supplied = new URLSearchParams(String(message.options ?? '').replace(/^\?/, ''));
+        // A keyed read takes projections only. Collection options must never replace the addressed row.
+        const params = new URLSearchParams(
+          Object.fromEntries(
+            [...supplied].filter(
+              ([key]) => message.kind !== 'get' || key === '$select' || key === '$expand' || key.startsWith('@'),
+            ),
+          ),
+        );
+        const parentError = serverLogicParentODataError(store, identity, message, params);
+        if (parentError) return reply(message, { value: parentError });
         let data,
           status = 200;
-        if (message.kind === 'query')
-          data = store.query(message.entitySet, params, identity, undefined, { dialect: 'dataverse' });
-        else if (message.kind === 'get') {
+        const options = { dialect: 'dataverse', includeKeys: hosted };
+        const xml = serverLogicFetchXml(message, params, store);
+        if (message.kind === 'query') {
+          if (hosted && xml) {
+            data = store.fetchXml(xml, identity, {
+              ...options,
+              profile: 'webapi',
+              returnTotal: params.get('$count') === 'true',
+            });
+          } else data = store.query(message.entitySet, params, identity, undefined, options);
+        } else if (message.kind === 'get') {
           const row = store.get(message.entitySet, message.id, identity);
           if (row && params.size) {
-            const mapping = store.resolveMapping(message.entitySet);
-            const requested = params.get('$filter');
-            const idFilter = `${mapping.idColumn} eq '${String(message.id).replaceAll("'", "''")}'`;
-            params.set('$filter', requested ? `(${requested}) and (${idFilter})` : idFilter);
-            data = store.query(message.entitySet, params, identity, undefined, { dialect: 'dataverse' }).value[0];
+            data = store.query(message.entitySet, params, identity, undefined, { ...options, id: message.id }).value[0];
           } else data = row;
         } else {
           if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method))
@@ -590,19 +658,17 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
             status = 204;
           }
         }
-        if (['query', 'get'].includes(message.kind) && !data) status = 404;
-        answer = {
-          value: {
-            StatusCode: status,
-            Body: data === undefined ? '' : stringifyExactJson(data),
-            IsSuccessStatusCode: status < 400,
-            ReasonPhrase:
-              status === 404 ? 'Not Found' : status === 204 ? 'No Content' : status === 201 ? 'Created' : 'OK', // NOSONAR: preserve lazy branch evaluation and coercion
-            ServerError: false,
-            ServerErrorMessage: null,
-            Headers: {},
-          },
-        };
+        if (message.kind === 'query' || message.kind === 'get') {
+          if (!data && hosted) return reply(message, { value: hostedMissingRow(message) });
+          if (hosted) {
+            const read = hostedServerLogicRead({ store, message, params, data, siteUrl });
+            answer = { value: envelope(200, read.body, read.headers) };
+          } else answer = { value: envelope(data ? 200 : 404, data === undefined ? '' : stringifyExactJson(data)) };
+        } else {
+          const id = message.kind === 'create' ? data?.[store.resolveMapping(message.entitySet).idColumn] : message.id;
+          const headers = serverLogicWriteHeaders(message, id, siteUrl, hosted);
+          answer = { value: envelope(hosted ? 204 : status, hosted ? '' : data, headers) };
+        }
       } catch (error) {
         answer = {
           value: {
@@ -643,8 +709,9 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
  * ponytail: inline literal function parameters only (no @alias parameters).
  */
 export function organizationCustomApi(organization, { principal, origin = 'http://localhost' } = {}) {
-  return async ({ method, url, payload, identity }) =>
+  return async ({ method, url, payload, identity, hosted = false }) =>
     invokeOrganizationOperation(organization, {
+      hosted,
       method,
       url,
       payload,
@@ -670,9 +737,24 @@ function splitFunctionParameters(text) {
   return parts;
 }
 
+// Hosted unbound action response (sl-dec21). Keep the organization's own request IDs and local limits.
+function hostedActionHeaders(organization, principal, requestId) {
+  const { expires, 'cache-control': cache, ...headers } = baseHeaders(requestId);
+  return {
+    ...headers,
+    ...organization.limits?.headers(principal),
+    Vary: 'Accept-Encoding',
+    'X-Content-Type-Options': 'nosniff',
+    'Cache-Control': cache,
+    'Content-Type': 'application/json; odata.metadata=minimal',
+    Allow: 'OPTIONS, GET, HEAD, POST',
+    Expires: expires,
+  };
+}
+
 /* NOSONAR: preserve asynchronous lifecycle and concurrent operation ordering */ async function invokeOrganizationOperation(
   organization,
-  { method, url, payload, identity, principal, origin },
+  { method, url, payload, identity, principal, origin, hosted },
 ) {
   const verb = String(method ?? '').toUpperCase();
   const path = String(url ?? '')
@@ -717,8 +799,21 @@ function splitFunctionParameters(text) {
           null)
         : null,
     };
-    if (id && !target.row) return error(404, `${mapping.logicalName} With Id = ${id} Does Not Exist`);
-    // Table permissions govern what server logic reaches; the native status and code of a denial are a guess.
+    if (id && !target.row)
+      return hosted
+        ? { connectorError: hostedCustomApiFailure(404, verb, url) }
+        : error(404, `${mapping.logicalName} With Id = ${id} Does Not Exist`);
+    // On the demo a bound POST with no create grant is refused before dispatch. Keep the row read gate too.
+    if (
+      hosted &&
+      target.row &&
+      verb === 'POST' &&
+      !identity?.admin &&
+      store.state.settings.permissionMode !== 'permissive' &&
+      !store.rules(mapping.logicalName, 'create', identity).length
+    ) {
+      return { connectorError: hostedCustomApiFailure(403, verb, url, mapping.logicalName) };
+    }
     if (target.row && !store.allowed(mapping.logicalName, 'read', target.row, identity ?? {}))
       return {
         status: 403,
@@ -735,22 +830,38 @@ function splitFunctionParameters(text) {
     binding,
     entity: mapping?.logicalName,
   });
-  if (!operation) return error(404, `Resource not found for the segment '${name}'.`);
+  if (!operation)
+    return hosted && !set
+      ? { connectorError: hostedCustomApiFailure(400, verb, url) }
+      : error(404, `Resource not found for the segment '${name}'.`);
+  // The observed portal fails a collection-bound action before it can return outputs.
+  if (
+    hosted &&
+    binding === 'collection' &&
+    verb === 'POST' &&
+    store.observed?.serverLogicCollectionActionErrors?.includes(name.toLowerCase())
+  )
+    return { connectorError: hostedCustomApiFailure(500, verb, url) };
   try {
     // The Web API operation call (dataverse-api.mjs runOperation) for the principal's systemuser row.
     const user = store.tableRows('systemuser').find((row) => canonical(row.systemuserid) === canonical(principal));
     const principalContext = organizationPrincipalContext(store, user);
+    const hostedAction = hosted && !set && verb === 'POST';
+    const version = hostedAction ? 'v9.1' : 'v9.2';
     const c = {
       method: verb,
-      url: new URL(path, `${origin}/api/data/v9.2/`),
-      route: { version: 'v9.2' },
+      url: new URL(path, `${origin}/api/data/${version}/`),
+      route: { version },
       params,
       body: verb === 'POST' ? (payload ?? {}) : undefined,
       user: principalContext.user,
       caller: principalContext.caller,
       identity: principalContext.identity,
+      // This portal bridge supplies the visitor independently of the Dataverse principal and operation inputs.
+      portalContactId:
+        identity && !identity.admin && !identity.dataverse ? canonical(identity.contactId ?? identity.id) : null,
       origin,
-      version: 'v9.2',
+      version,
       target,
       prefer: {},
       headers: {},
@@ -758,7 +869,9 @@ function splitFunctionParameters(text) {
       api: organization.api,
     };
     const answer = await operation.handle(c);
-    return { status: answer?.status ?? 200, body: answer?.body ?? '', headers: answer?.headers ?? {} };
+    const status = answer?.status ?? 200;
+    const defaults = hostedAction && status === 200 ? hostedActionHeaders(organization, principal, c.requestId) : {};
+    return { status, body: answer?.body ?? '', headers: { ...defaults, ...answer?.headers } };
   } catch (cause) {
     return {
       status: cause.status ?? 500,
@@ -910,8 +1023,8 @@ export function runExportedCloudFlow({
     );
     return typeof answer?.then === 'function' ? answer.then(portalAnswer) : portalAnswer(answer);
   }
-  // A run that waits before its Response answers 202 { runId, status: 'Waiting' } here, marked held: the portal request then
-  // waits for that Response outside the store transaction (awaitPortalFlowResponse). The flowrun triggertype text is a guess.
+  // A waiting run holds the portal request only when the workflow has a Response action. Otherwise the caller receives
+  // 202 while the run stays scheduled. The flowrun triggertype text is a guess.
   return runTrackedFlow({
     runs,
     processId: record.processId,
@@ -922,11 +1035,12 @@ export function runExportedCloudFlow({
       if (responseClosed) runs.closeResponse?.(runId);
       onRun?.(runId);
     },
-  }).then((answer) =>
-    answer?.status === 'Waiting'
-      ? (answer.response ?? { status: 202, body: { runId: answer.runId, status: 'Waiting' }, held: answer.runId })
-      : portalAnswer(answer),
-  );
+  }).then((answer) => {
+    if (answer?.status !== 'Waiting') return portalAnswer(answer);
+    if (answer.response) return answer.response;
+    const { runId } = answer;
+    return { status: 202, body: { runId, status: 'Waiting' }, ...(workflowAnswers(workflow) ? { held: runId } : {}) };
+  });
 }
 
 // Power Automate "Limits of automated, scheduled, and instant flows": an inbound request (an instant flow's trigger) has

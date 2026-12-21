@@ -14,7 +14,7 @@ import { valueRowOf } from './dataverse-org-messages.mjs';
 import { messageCollection } from './dataverse-message-context.mjs';
 import { toFetchXml } from './dataverse-soap-query.mjs';
 import { parseXmlDocument, planFetch } from './fetchxml-engine.mjs';
-import { assertNativeFetchXml, nativeFetchSchema, nativeNodeXml } from './fetchxml-native.mjs';
+import { assertNativeFetchXml, nativeFetchSchema, nativeNodeXml, SYSTEM_DATES } from './fetchxml-native.mjs';
 import { globalMetadataVersion } from './metadata-version.mjs';
 import { metadataCacheMiss, unsupportedTable } from './dataverse-operation-signatures.mjs';
 import { conditionGuid, dateTimeBehavior, fieldKind, isDateOnlyField, parseDateValue } from './dataverse-values.mjs';
@@ -555,7 +555,6 @@ const SYSTEM_LOOKUPS = new Set([
   'owningteam',
   'owningbusinessunit',
 ]);
-const SYSTEM_DATES = new Set(['createdon', 'modifiedon', 'overriddencreatedon']);
 const columnKindOf = (api) =>
   Object.assign(
     (entity, attribute) => {
@@ -580,13 +579,13 @@ function primaryIdOf(api, logical) {
   }
 }
 
-// A value the column's type cannot hold is refused by the query service, with its annotations, where a FetchXML read
-// refuses it without them (live cov9-fetchxml boolean-literal-case.to-query-expression.yes, eq.yes).
+// The query service annotates invalid operands and date groupings where a direct read refuses them without annotations
+// (live cov9-fetchxml boolean-literal-case.to-query-expression.yes, eq.yes and sl-dec21 direct, conversion).
 function convertedForQuery(xml, api) {
   try {
     return parsedFetch(xml, api, { convert: true });
   } catch (error) {
-    if (error instanceof DataError && error.details?.operand)
+    if (error instanceof DataError && (error.details?.operand || error.details?.innerCode === '0x80041135'))
       error.details = {
         ...error.details,
         unannotated: false,

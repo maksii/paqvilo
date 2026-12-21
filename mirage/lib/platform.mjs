@@ -104,6 +104,15 @@ const escape = (value) =>
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
   );
 
+/** The lookup's exported default for both dropdown rendering and form submission. */
+export function formLookupView(field, entity, metadata) {
+  if (field.lookupView?.entity === entity) return field.lookupView;
+  return (metadata?.views ?? []).find(
+    (candidate) =>
+      candidate.entity === entity && candidate.queryType === 64 && candidate.isDefault && candidate.fetchXml,
+  );
+}
+
 /** Complete an exported lookup view without silently dropping later pages. */
 export async function readLookupView(fetchXml, readProvider, identity) {
   const root = lookupFetchRoot(fetchXml);
@@ -3765,16 +3774,7 @@ function prepopulateValue(row, identity, now) {
         const targetMapping = store.resolveMapping(entity);
         // Without a DefaultViewId the choices come from the target's default lookup view (querytype 64;
         // its active-records filter leaves deactivated rows out of the dropdown).
-        const view =
-          field.lookupView?.entity === entity
-            ? field.lookupView
-            : ((metadata?.views ?? []).find(
-                (candidate) =>
-                  candidate.entity === entity &&
-                  candidate.queryType === 64 &&
-                  candidate.isDefault &&
-                  candidate.fetchXml,
-              ) ?? null);
+        const view = formLookupView(field, entity, metadata);
         const labelColumn = view?.fields?.[0]?.name;
         const labelField = metadata?.entities?.[entity]?.fields?.[labelColumn] ?? targetMapping.fields?.[labelColumn];
         const labelLcid = formLanguage.lcid ?? formLanguage.defaultLcid;

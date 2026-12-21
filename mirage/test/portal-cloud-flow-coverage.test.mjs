@@ -162,13 +162,14 @@ test('a request without the CSRF token or X-Requested-With, or from an identity 
 });
 
 // A run store on a manual scheduler, and one request to the Waiting flow through runExportedCloudFlow.
-async function heldRun(t, minutes = 1, { diagnostic } = {}) {
+async function heldRun(t, minutes = 1, { diagnostic, responds = true } = {}) {
   const clock = fixedClock();
   const store = await new DataStore({ state: emptyState(), clock, ids: sequentialIds() }).init();
   const scheduler = createScheduler({ clock, manual: true });
   ownedFixture(t).add(() => scheduler.close());
   const definition = structuredClone(FLOWS[WAITING].definition);
   definition.actions.pause.inputs.interval.count = minutes;
+  if (!responds) delete definition.actions.reply;
   const runs = createHostFlowRuns({
     store,
     clock,
@@ -187,6 +188,19 @@ async function heldRun(t, minutes = 1, { diagnostic } = {}) {
   });
   return { store, scheduler, runs, answer };
 }
+
+// @test-kind contract: a flow with no Response keeps its scheduled work after the portal accepts it
+test('an accepted flow continues past the response deadline when it has no Response action', async (t) => {
+  const { store, scheduler, runs, answer } = await heldRun(t, 5, { responds: false });
+  assert.equal(answer.status, 202);
+  assert.equal(answer.held, undefined);
+  assert.equal(await awaitPortalFlowResponse(store, answer), answer);
+  const { runId } = answer.body;
+  assert.equal(runs.get(runId).status, 'Waiting');
+  await scheduler.advance(300_000);
+  assert.equal(runs.get(runId).status, 'Succeeded');
+  assert.equal(runs.responseClosed(runId), false);
+});
 
 // @test-kind observation: hosted session F8 delay group (paqvilo-developer hosted-f8 summary-F8.md, two runs): a flow that waits 5, 60, 100 or 110 s before its Response answers the held request with that Response
 test('a request whose run waits before its Response is answered with that Response when the run resumes', async (t) => {

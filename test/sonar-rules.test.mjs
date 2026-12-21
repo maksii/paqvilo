@@ -72,10 +72,14 @@ test('only findings the working tree adds are reported, NOSONAR lines excepted, 
       '',
     ].join('\n'),
   );
-  write('lib/fresh.mjs', 'export const fresh = isNaN(5);\nPromise.resolve(6);\n');
+  write(
+    'lib/fresh.mjs',
+    'export const fresh = isNaN(5);\nPromise.resolve(6);\nexport const code = text => text.charCodeAt(0);\nexport const point = text => text.codePointAt(0);\n',
+  );
   const untracked = [
     'lib/fresh.mjs:1 unicorn/prefer-number-properties',
     'lib/fresh.mjs:2 @typescript-eslint/no-floating-promises',
+    'lib/fresh.mjs:3 unicorn/prefer-code-point',
   ];
 
   // Both scans only read the fixture repository, so they run concurrently.

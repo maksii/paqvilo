@@ -3,7 +3,7 @@ import { settingsJson } from './native-services.mjs';
 import { DataError, parseFetchXml } from './data.mjs';
 import { planFetch } from './fetchxml-engine.mjs';
 import { serializePermissionFetchXml } from './permission-query.mjs';
-import { contextualViewFetchXml } from './platform.mjs';
+import { contextualViewFetchXml, readLookupView } from './platform.mjs';
 import { escapeXmlAttribute } from './paging-validation.mjs';
 
 /** Actions are resolved again from the exported component, never from client configuration. */
@@ -75,6 +75,10 @@ function nativeFormActionQuery(filter, { entity, idColumn, recordId, identity, c
     throw criterionRefused('an aggregate or grouped FetchXML criterion has no per-record result (not captured).');
   if (root.attrs.name.toLowerCase() !== entity.toLowerCase())
     throw criterionRefused(`it queries ${root.attrs.name}, not the form table ${entity}.`);
+  return formRecordQuery(fetch, root, idColumn, recordId);
+}
+
+function formRecordQuery(fetch, root, idColumn, recordId, limited = false) {
   const fields = root.children.filter((node) => node.name === 'attribute');
   const projectsId =
     !fields.length ||
@@ -83,11 +87,12 @@ function nativeFormActionQuery(filter, { entity, idColumn, recordId, identity, c
   // The match reads the record key from each row. A portal read is distinct by default (the permission compiler
   // qualifies it, lib/permission-query.mjs) and a distinct row carries only its selected columns, so select the key.
   if (!projectsId) root.children.push({ name: 'attribute', attrs: { name: idColumn }, children: [] });
-  root.children.push({
-    name: 'filter',
-    attrs: { type: 'and' },
-    children: [{ name: 'condition', attrs: { attribute: idColumn, operator: 'eq', value: recordId }, children: [] }],
-  });
+  if (!limited)
+    root.children.push({
+      name: 'filter',
+      attrs: { type: 'and' },
+      children: [{ name: 'condition', attrs: { attribute: idColumn, operator: 'eq', value: recordId }, children: [] }],
+    });
   return serializePermissionFetchXml(fetch, 0, false);
 }
 
@@ -95,6 +100,18 @@ const recordKey = (value) =>
   String(value ?? '')
     .replace(/[{}]/g, '')
     .toLowerCase();
+
+/** Check the selected key against the exported view under the same visitor as the rendered lookup. */
+export async function lookupViewContains(view, { entity, idColumn, recordId, website, identity, readProvider }) {
+  const xml = contextualViewFetchXml(view.fetchXml, { identity, website });
+  const { fetch, root, aggregate } = planFetch(parseFetchXml(xml));
+  if (aggregate || root.attrs.name.toLowerCase() !== entity) return false;
+  // Adding an ID filter before TOP or an explicit later page would change the eligible records.
+  const limited = fetch.attrs.top != null || Number(fetch.attrs.page) > 1 || fetch.attrs['paging-cookie'] != null;
+  const query = formRecordQuery(fetch, root, idColumn, recordId, limited);
+  const rows = await readLookupView(query, readProvider, identity);
+  return rows.some((row) => recordKey(row[idColumn]) === recordKey(recordId));
+}
 
 /** Evaluate the selected record against an exported action criterion using regular table permissions. */
 export async function nativeFormActionApplies(action, scope) {

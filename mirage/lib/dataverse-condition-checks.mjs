@@ -28,6 +28,7 @@ export const QUERY_FAULTS = {
   '0x80040216': 'UnExpected',
   '0x80040239': 'InvalidDateTime',
   '0x80041103': 'QueryBuilderNoAttribute',
+  '0x80041135': 'QueryBuilderInvalidDateGrouping',
   '0x80041139': 'QueryBuilderInvalidAttributeValue',
 };
 

@@ -166,7 +166,13 @@ import { platformStylesStatus, formStyleDiagnostics } from './lib/platform-style
 import { LiveBridge, normalizeLiveRecord } from './lib/live.mjs';
 import { AssetCache } from './lib/asset-cache.mjs';
 import { capturePortalShell } from './lib/shell-capture.mjs';
-import { serverLogicName, serverLogicUnsupported } from './lib/server-logic.mjs';
+import {
+  hostedLogicName,
+  hostedLogicQuery,
+  hostedLogicText,
+  serverLogicName,
+  serverLogicUnsupported,
+} from './lib/server-logic.mjs';
 import {
   assertOperationRole,
   assertServerLogicEnabled,
@@ -2239,9 +2245,13 @@ export async function createSimulator(options) {
   const audit = new AuditLog({ entityNames: (name) => store.entityNames(name) }),
     trace = new AsyncLocalStorage();
   // A commit made inside a request marks it (retriesSourceConflict).
+  let portalWriteRevision = 0;
   store.onCommitted = () => {
     const committing = trace.getStore();
-    if (committing) committing.committedData = true;
+    if (committing) {
+      committing.committedData = true;
+      portalWriteRevision++;
+    }
   };
   // The organization host's trace store (docs/design/tracing.md): every portal request opens an http root span in it.
   const traces = organizationHost.traces;
@@ -3101,11 +3111,15 @@ export async function createSimulator(options) {
   // not JSON answers an empty 500; a body without an eventData string runs the flow without waiting for its Response.
   // The cloud-flow request body: URL-encoded fields or JSON (an empty body is {}); undefined when it does not parse.
   const cloudFlowBody = async (req) => {
-    const bytes = (await rawBody(req)).toString('utf8');
+    const form = /^application\/x-www-form-urlencoded\b/i.test(String(req.headers['content-type'] ?? ''));
+    // The signed-in form endpoint accepted a 20,000,000-byte event (sl-dec21).
+    const body = (await rawBody(req, form ? 20 * 1024 * 1024 : MAX_RAW_BODY)).toString('utf8');
     try {
-      if (/^application\/x-www-form-urlencoded\b/i.test(String(req.headers['content-type'] ?? '')))
-        return Object.fromEntries(new URLSearchParams(bytes));
-      return bytes.trim() ? JSON.parse(bytes) : {};
+      if (form) return Object.fromEntries(new URLSearchParams(body));
+      // The JSON reader counts the outer request in UTF-16 code units, including escaping
+      // and whitespace. A form's eventData value does not pass through it (sl-dec21).
+      if (body.length > 2 ** 21) return undefined;
+      return body.trim() ? JSON.parse(body) : {};
     } catch {
       return undefined;
     }
@@ -3259,6 +3273,7 @@ export async function createSimulator(options) {
       siteUrl: new URL(localOrigin).origin,
       portalId: observedPortalId(),
       timeout: serverLogicTimeoutMs,
+      hosted: hostedServerLogic(),
       environmentVariables: environmentVariablePayload(store.state),
       services: serverLogicServices(),
     };
@@ -6519,8 +6534,6 @@ export async function createSimulator(options) {
   // has no function for the method or throws, and a refused token sends the Web API's own 401 envelope as that string
   // without a requestId.
   const hostedServerLogic = () => (config().observed ?? portal.observed)?.serverLogicResponse === 'hosted';
-  // The hosted envelope writes a quotation mark inside a string as \\u0022 (the captured data and error strings); the
-  // other characters are written as JSON.stringify writes them (no capture had any other character to escape).
   // A hosted envelope also carries the site's X-Frame-Options and the gateway's request id, the envelope's requestId, and
   // Server-Timing, the response code alone for a write and with the correlation id for a GET (dec17-portal serverlogic-*,
   // demo runs a and b).
@@ -6535,7 +6548,7 @@ export async function createSimulator(options) {
         ...headers,
       },
       {
-        wireText: JSON.stringify(body).replaceAll(/\\(.)/g, (all, next) => (next === '"' ? String.raw`\u0022` : all)),
+        wireText: hostedLogicText(body),
       },
     );
   const hostedServerLogicCall = async (req, res, url, name) => {
@@ -6551,9 +6564,10 @@ export async function createSimulator(options) {
       hostedEnvelope(
         res,
         status,
-        { requestId: randomUUID(), success: false, serverLogicName: record?.name ?? name, error: text, ...extra },
+        { requestId: randomUUID(), success: false, serverLogicName: name || undefined, error: text, ...extra },
         headers,
       );
+    if (!name) return failure(400, 'Exception occurred while processing this request');
     if (!record || config().mode === 'live') return failure(404, 'Server Logic not found in Dataverse');
     if (isWrite(req.method)) {
       try {
@@ -6564,7 +6578,7 @@ export async function createSimulator(options) {
         return hostedEnvelope(
           res,
           answer.status,
-          { success: false, serverLogicName: record.name, error: JSON.stringify(answer.body) },
+          { success: false, serverLogicName: name, error: JSON.stringify(answer.body) },
           headers,
         );
       }
@@ -6575,7 +6589,7 @@ export async function createSimulator(options) {
         name: record.name,
         method: req.method,
         body: isWrite(req.method) ? (await rawBody(req)).toString('utf8') : '',
-        query: Object.fromEntries(url.searchParams),
+        query: hostedLogicQuery(url.searchParams),
         requestUrl: url.href,
         requestHeaders: redactPayload(req.headers).value,
       });
@@ -6588,18 +6602,20 @@ export async function createSimulator(options) {
       });
       // A local placeholder, a disabled operation and a web role refusal keep their own answer (no native capture of a
       // role refusal yet): they are no exception of the code.
+      if (cause.code === 'ServerLogicTimeout') return failure(400, cause.message);
       if ([403, 501, 503].includes(cause.status)) return failure(cause.status, cause.message);
       return failure(400, 'Exception occurred while processing this request');
     }
     return hostedEnvelope(
       res,
       200,
-      { requestId: randomUUID(), success: true, data: raw, serverLogicName: record.name },
+      { requestId: randomUUID(), success: true, data: raw, serverLogicName: name },
       headers,
     );
   };
   const webApiReadDeps = (identity) => ({
     store,
+    portalWriteRevision,
     portal: {
       ...portal,
       webApiViews: solutionMetadata.views,
@@ -8025,8 +8041,9 @@ export async function createSimulator(options) {
         key: pcfWebResourceKey,
         fail: (status, message) => error(message, status),
       });
+    const hostedName = hostedLogicName(url.pathname);
+    if (hostedName !== null && hostedServerLogic()) return await hostedServerLogicCall(req, res, url, hostedName);
     const serverLogic = serverLogicName(url.pathname);
-    if (serverLogic !== null && hostedServerLogic()) return await hostedServerLogicCall(req, res, url, serverLogic);
     if (serverLogic !== null) {
       if (
         operationPortal().serverLogics.some((record) => record.name.toLowerCase() === serverLogic.toLowerCase()) &&

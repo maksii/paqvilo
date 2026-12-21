@@ -838,19 +838,11 @@ export function webApiErrorOptions(req, url, deps) {
  */
 export async function handleWebApi(req, res, url, deps) {
   const cache = readCache(req, url, deps);
-  if (cache?.hit) {
-    const { status, body, headers, wireText } = cache.hit;
-    return deps.json(
-      res,
-      status,
-      structuredClone(body),
-      { ...headers, ...correlationHeaders(status, { method: req.method }) },
-      ...(wireText === undefined ? [] : [{ wireText }]),
-    );
-  }
+  if (cache?.hit) return sendCachedRead(deps.json, res, cache.hit);
   try {
     await route(req, res, url, cache ? { ...deps, json: cache.capture(deps.json) } : deps);
   } catch (cause) {
+    cache?.discard();
     if (res.headersSent) throw cause;
     const response = webApiErrorResponse(cause, webApiErrorOptions(req, url, deps));
     deps.onError?.(cause, response);
@@ -883,6 +875,41 @@ export async function handleWebApi(req, res, url, deps) {
 // unless observed.
 const readCaches = new WeakMap();
 const READ_CACHE_LIMIT = 500;
+function sendCachedRead(json, res, { status, body, headers, wireText }) {
+  return json(
+    res,
+    status,
+    structuredClone(body),
+    { ...headers, ...correlationHeaders(status, { method: 'GET' }) },
+    ...(wireText === undefined ? [] : [{ wireText }]),
+  );
+}
+// sl-dec21: after a direct Dataverse update a repeated keyed $select stayed stale.
+// Never use an old projection after an external write without re-running authorization.
+// Restrict replay to the same flat fields, without links, expansions or masked/null changes.
+function sameProjection(before, after) {
+  return (
+    Object.keys(before).length === Object.keys(after).length &&
+    Object.entries(before).every(
+      ([key, value]) =>
+        Object.hasOwn(after, key) &&
+        ['string', 'number', 'boolean'].includes(typeof value) &&
+        typeof after[key] === typeof value,
+    )
+  );
+}
+function keyedReadRevision(url, deps) {
+  if (
+    deps.portal?.observed?.webApiReadCache?.externalUpdates !== 'stale' ||
+    deps.portalWriteRevision == null ||
+    !/^\/_api\/\w+\([\da-f-]{36}\)$/i.test(url.pathname) ||
+    !url.searchParams.has('$select') ||
+    [...url.searchParams.keys()].some((key) => key !== '$select')
+  )
+    return null;
+  // A reset, a policy edit, a portal reload or a write from the site drops stale reads.
+  return [deps.portalWriteRevision, deps.store.tablesRevision([])];
+}
 function cachedPreference(header) {
   if (header == null) return null;
   // A quoted annotation list may hold commas: drop the whole directive, then the empty items it leaves. The page size is
@@ -902,8 +929,15 @@ function readCache(req, url, deps) {
   const store = deps.store;
   // The observed window, also for an observation that did not come through lib/project-config.mjs.
   const lifetime = Number.isInteger(seconds) && seconds >= 195 && seconds <= 414;
-  if (!lifetime || req.method !== 'GET' || req.headers['if-none-match'] || typeof store?.dataRevision !== 'function')
+  if (
+    !lifetime ||
+    req.method !== 'GET' ||
+    req.headers['if-none-match'] ||
+    req.headers['if-match'] ||
+    typeof store?.dataRevision !== 'function'
+  )
     return null;
+  const revision = String(store.dataRevision());
   const identity = deps.identity ?? {};
   const sorted = (values) => [...(values ?? [])].map(String).sort(compareText);
   const key = JSON.stringify({
@@ -918,7 +952,7 @@ function readCache(req, url, deps) {
     prefer: cachedPreference(req.headers.prefer),
     accept: req.headers.accept ?? null,
     component: req.headers['pcf-entity-logical-name'] ?? null,
-    revision: String(store.dataRevision()),
+    revision: keyedReadRevision(url, deps) ?? revision,
   });
   const now = Number(store.clock?.now?.() ?? Date.now());
   let entries = readCaches.get(store);
@@ -927,16 +961,28 @@ function readCache(req, url, deps) {
     readCaches.set(store, entries);
   }
   const found = entries.get(key);
-  if (found && found.expires > now) return { hit: found };
-  entries.delete(key);
+  const current = found && found.expires > now ? found : undefined;
+  if (current?.revision === revision) return { hit: current };
+  // Leave a live candidate in place while rechecking access. An overlapping
+  // read must not see a miss, or resurrect an invalidated entry when it finishes.
+  if (!current) entries.delete(key);
+  const unchanged = () => entries.get(key) === current;
+  const discard = () => {
+    if (unchanged()) entries.delete(key);
+  };
   return {
+    discard,
     capture:
       (json) =>
       (out, status, body, headers = {}, options) => {
         // An answer written as its own text (an indented JSON.NET portal) is kept with that text; other options are not.
         const wireText =
           options && Object.keys(options).every((name) => name === 'wireText') ? options.wireText : undefined;
-        if (status === 200 && body && typeof body === 'object' && (!options || typeof wireText === 'string')) {
+        if (status !== 200 || !body || typeof body !== 'object' || (options && typeof wireText !== 'string')) {
+          discard();
+        } else if (unchanged()) {
+          if (current && sameProjection(current.body, body)) return sendCachedRead(json, out, current);
+          discard();
           const kept = Object.fromEntries(
             Object.entries(headers).filter(
               ([name]) => !['x-ms-request-id', 'server-timing'].includes(name.toLowerCase()),
@@ -944,6 +990,7 @@ function readCache(req, url, deps) {
           );
           if (entries.size >= READ_CACHE_LIMIT) entries.delete(entries.keys().next().value);
           entries.set(key, {
+            revision,
             status,
             body: structuredClone(body),
             headers: kept,
@@ -1854,7 +1901,7 @@ const usesPortalIdentifiers = (deps) =>
 
 // Apply wire encoding only at the final response sink. Buffered reads retain their
 // structured payload through commit, attachment hydration and response tracing.
-function responseWriter(req, target, deps, mapping) {
+export function jsonNetReadText(payload, deps, mapping) {
   // The JSON.NET gateway writes a whole money amount as a double, 1000.0 (dec17-portal prefer-include-annotations-*, demo
   // runs a and b: creditlimit 1000 answered 1000.0 in all nine reads). Only the read table's own money columns are known.
   const money = new Map();
@@ -1870,10 +1917,14 @@ function responseWriter(req, target, deps, mapping) {
     if (/^-?\d+$/.test(text) && mapping && isMoney(key)) return JSON.rawJSON(text + '.0');
     return exact ? JSON.rawJSON(text) : value;
   };
+  return JSON.stringify(payload, jsonNetValue, 2).replaceAll('\n', '\r\n');
+}
+
+function responseWriter(req, target, deps, mapping) {
   return (out, status, payload, headers = {}) => {
     if (target.segment == null) {
       if (status === 200 && req.method === 'GET' && deps.portal?.observed?.webApiReadResponse === 'jsonnet-indented') {
-        const text = JSON.stringify(payload, jsonNetValue, 2).replaceAll('\n', '\r\n');
+        const text = jsonNetReadText(payload, deps, mapping);
         return deps.json(out, status, payload, headers, { wireText: text });
       }
       if (status === 204 && ['POST', 'PATCH'].includes(req.method) && usesPortalIdentifiers(deps)) {
@@ -1977,7 +2028,7 @@ function expansionContextColumns(t, spec, rel, target) {
   return expandedListedColumns(t, target).filter((name) => name !== '*');
 }
 /** OData context URL: $metadata#set(select,nav(select)) as the platform publishes it. */
-function contextUrl(t, mapping, params, { entity = false } = {}) {
+export function contextUrl(t, mapping, params, { entity = false } = {}) {
   const describe = (select, expand, owner) => {
     const parts = [...(select ?? [])];
     for (const spec of expand ?? []) {
@@ -2142,7 +2193,7 @@ const readRecord = (t, mapping, id, key) => {
 
 // ---- reads
 
-function collectionBody(t, mapping, params, result, value, paging) {
+export function collectionBody(t, mapping, params, result, value, paging) {
   // Collections carry the context and the CRM count annotations
   // (totalrecordcount is -1 without $count), with or without a Prefer header.
   const body = { '@odata.context': contextUrl(t, mapping, params) };
@@ -2185,6 +2236,9 @@ function propertyName(mapping, name, definition) {
  */
 function assertSelectLessRead(policy) {
   if (policy.fields.includes('*')) return;
+  // Without a list or a columns view there is no implicit projection. The read grant is checked first
+  // (https://carldesouza.com/calling-dynamics-365-webapi-from-power-apps-portal/).
+  if (!policy.fields.length) throw allColumnsDenied(policy.mapping.logicalName);
   policy.assertSelectLess();
 }
 
@@ -2592,7 +2646,7 @@ function fetchContext(t, mapping, info, { empty = false } = {}) {
       column.alias == null &&
       !column.aliased &&
       !column.aggregate &&
-      !(ignoredNames && t.policy.virtualName(column.attribute)),
+      !(ignoredNames && t.policy?.virtualName(column.attribute)),
   );
   const parts = [],
     lookups = [];
@@ -2691,6 +2745,12 @@ async function getFetch(t) {
     typeof store.withPortalReadSources === 'function'
       ? await store.withPortalReadSources(deps.identity, { fetchXml: xml }, execute)
       : execute();
+  const body = fetchBody(t, fetched, { xml, authoredXml, nativePolicy, counted, project });
+  return send(t, 200, body);
+}
+
+export function fetchBody(t, fetched, { xml, authoredXml = xml, nativePolicy, counted, project }) {
+  const { store, mapping } = t;
   const info = fetched.columns;
   const body = { '@odata.context': fetchContext(t, mapping, info, { empty: fetched.entities.length === 0 }) };
   if (
@@ -2707,7 +2767,7 @@ async function getFetch(t) {
     const value = project(t.formatter.formatFetchRow(row, info, { authoredPortalFetchXml: true }), info);
     return info.aggregate ? value : t.formatter.orderEntity(value, mapping);
   });
-  return send(t, 200, body);
+  return body;
 }
 
 // A FetchXML read with returntotalrecordcount="true" answers the total as @odata.count, as $count=true does (dec17-portal

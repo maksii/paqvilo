@@ -6,6 +6,7 @@
 // CreateMultiple, then its updates through UpdateMultiple. DeleteMultiple on a standard table runs PreValidation and refuses
 // (405 0x8004023b); on an elastic table it deletes each target. Merge runs the Web API Merge main operation on a table with a Merge message filter and refuses others.
 import { DataError } from './data-error.mjs';
+import { scalar } from './dataverse-values.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { initializePluginOperation } from './plugin-operation-context.mjs';
@@ -32,7 +33,13 @@ import { relationshipsOf } from './dataverse-standard.mjs';
 import { cascadeAction } from './relationship-cascade.mjs';
 import { PLATFORM_TYPES } from './dataverse-operation-contracts.mjs';
 import { requestMessage } from './dataverse-sdk-message-catalogue.mjs';
-import { ACCESS_RIGHTS, createPrincipals, grantAccessNow, revokeAccessNow } from './dataverse-security.mjs';
+import {
+  ACCESS_RIGHTS,
+  createPrincipals,
+  grantAccessNow,
+  requireMergePrivilege,
+  revokeAccessNow,
+} from './dataverse-security.mjs';
 import { nextRowVersion } from './dataverse-changes.mjs';
 
 const EMPTY = '00000000-0000-0000-0000-000000000000';
@@ -541,17 +548,23 @@ function callerDelegation(store) {
       sdkFromSandbox: false,
       ...writeOptions,
     });
-  const named = (inputs, target, main, imageRecords) =>
-    runMessagePipeline(store, {
-      message: name === 'SetState' ? 'SetStateDynamicEntity' : name,
-      entity: target.logicalName,
-      id: target.id,
-      inputs: { ...inputs, ...fromSandbox },
-      main,
-      imageRecords,
-      autoTransact: !['RetrievePrincipalAccess', 'RetrieveSharedPrincipalsAndAccess'].includes(name),
-      ...pipelineOptions,
-    });
+  const named = (inputs, target, main, imageRecords) => {
+    const autoTransact = !['RetrievePrincipalAccess', 'RetrieveSharedPrincipalsAndAccess'].includes(name);
+    const run = () =>
+      runMessagePipeline(store, {
+        message: name === 'SetState' ? 'SetStateDynamicEntity' : name,
+        entity: target.logicalName,
+        id: target.id,
+        inputs: { ...inputs, ...fromSandbox },
+        main,
+        imageRecords,
+        autoTransact,
+        ...pipelineOptions,
+      });
+    // Enter before stage 20 marks the message transactional. Only a completed SDK request may advance
+    // an independent PreValidation caller's rollback point, never the message's internal Update.
+    return autoTransact ? store.sdkMutation(run) : run();
+  };
   switch (name) {
     case 'Assign': {
       const target = reference(parameters.Target, 'Target'),
@@ -830,16 +843,25 @@ function callerDelegation(store) {
         id: parameters.SubordinateId?.$type === 'Guid' ? parameters.SubordinateId.value : null,
       };
       const content = parameters.UpdateContent;
-      if (!GUID.test(subordinate.id ?? '') || same(subordinate.id, target.id))
+      if (!GUID.test(subordinate.id ?? ''))
         fail('SDK Merge requires a SubordinateId Guid of another record.', 'InvalidArgument', 400, {
           innerCode: '0x80040203',
         });
+      if (same(subordinate.id, target.id))
+        mergeFault('0x80045305', 'Merge cannot be performed on master and sub-entities that are identical.');
       if (content != null && content.$type !== 'Entity') fail('SDK Merge UpdateContent requires an Entity.');
       if (typeof parameters.PerformParentingChecks !== 'boolean')
         fail('The PerformParentingChecks parameter is required.', 'InvalidArgument', 400, { innerCode: '0x80040203' });
       const mapping = store.resolveMapping(target.logicalName),
         targetRow = existing(target, 'update'),
         subordinateRow = existing(subordinate, 'update');
+      if (profile.dataverseSecurity && profile.dataverseSecurity !== 'system')
+        requireMergePrivilege(
+          store,
+          store.recordPipeline.organizationApi.principals,
+          profile.dataverseSecurity,
+          target.logicalName,
+        );
       const values = Object.fromEntries(
         Object.entries(sdkValueToRecord(content ?? { $type: 'Entity', attributes: {} })).filter(
           ([column]) => column !== mapping.idColumn,
@@ -1206,17 +1228,91 @@ const MERGE_SYSTEM_COLUMNS = new Set([
 ]);
 const refOf = (value) => (value !== null && typeof value === 'object' ? value.id : value);
 
-function checkMergeParents(relationships, mapping, targetRow, subRow) {
-  const sameRef = (a, b) => a != null && b != null && same(a, b);
-  for (const [nav, rel] of relationships) {
-    if (rel.many || rel.entity !== mapping.logicalName) continue;
-    const left = refOf(targetRow[rel.from ?? nav]),
-      right = refOf(subRow[rel.from ?? nav]);
-    if (left != null && right != null && !sameRef(left, right))
-      fail('The Target and Subordinate records have different parent records.', 'InvalidRequest', 400, {
-        innerCode: '0x80040203',
-      });
+// Microsoft Learn web service error codes, Merge* and NoIncidentMergeHavingSameParent.
+function mergeFault(innerCode, message) {
+  fail(message, 'InvalidRequest', 400, { innerCode });
+}
+
+function checkMergeParent(left, right) {
+  if (refOf(right) == null) return;
+  if (refOf(left) == null) mergeFault('0x80045317', 'Merge warning: sub-entity might lose parenting.');
+  const differentTypes = left.logical_name && right.logical_name && !same(left.logical_name, right.logical_name);
+  if (!same(refOf(left), refOf(right)) || differentTypes)
+    mergeFault('0x80045316', 'Merge warning: sub-entity will be differently parented.');
+}
+
+function checkMergeParents(logicalName, relationships, targetRow, subRow, parentingChecks) {
+  if (logicalName === 'incident') {
+    const left = refOf(targetRow.parentcaseid);
+    const right = refOf(subRow.parentcaseid);
+    if (left && right && !same(left, right))
+      mergeFault('0x8003f450', 'Child cases having different parent case associated can not be merged.');
+    return;
   }
+  if (!parentingChecks) return;
+  if (logicalName === 'account') return checkMergeParent(targetRow.parentaccountid, subRow.parentaccountid);
+  if (logicalName === 'contact') return checkMergeParent(targetRow.parentcustomerid, subRow.parentcustomerid);
+  // Other SDK tables can expose Merge through their message filter. Keep the existing different-parent check.
+  for (const [nav, rel] of relationships) {
+    if (rel.many || rel.entity !== logicalName) continue;
+    const column = rel.from ?? nav;
+    if (refOf(targetRow[column]) != null) checkMergeParent(targetRow[column], subRow[column]);
+  }
+}
+
+function checkMergeHierarchy(store, mapping, targetRow, subRow, updates, boundParent) {
+  const { logicalName, idColumn } = mapping;
+  const column = logicalName === 'account' ? 'parentaccountid' : 'parentcustomerid';
+  const parentId = (value) => (value?.logical_name && !same(value.logical_name, logicalName) ? null : refOf(value));
+  const parent = Object.hasOwn(updates, column) ? updates[column] : targetRow[column];
+  let next = parentId(boundParent === undefined ? parent : boundParent);
+  if (!next) return;
+  // Reparenting the subordinate's children can also put the surviving row under itself.
+  const visited = new Set([targetRow[idColumn], subRow[idColumn]].map((id) => String(id).toLowerCase()));
+  const rows = store.tableRows(logicalName);
+  while (next) {
+    const key = String(next).toLowerCase();
+    if (visited.has(key)) {
+      if (logicalName === 'contact') mergeFault('0x80040509', 'Loop exists in the contacts hierarchy.');
+      mergeFault('0x80045300', 'Merge could create cyclical parenting.');
+    }
+    visited.add(key);
+    next = parentId(rows[store.rowIndex(mapping, rows, next)]?.[column]);
+  }
+}
+
+function checkMergeRecords(store, mapping, targetRow, subRow) {
+  const { logicalName, idColumn } = mapping;
+  if (!['account', 'contact', 'lead', 'incident'].includes(logicalName)) return;
+  if (Number(scalar(targetRow.statecode) ?? 0) !== 0 || Number(scalar(subRow.statecode) ?? 0) !== 0)
+    mergeFault('0x80045304', 'Merge cannot be performed on entity that is inactive.');
+  if (logicalName !== 'account' && logicalName !== 'contact') return;
+  const active = store
+    .tableRows('quote')
+    .some(
+      (quote) =>
+        Number(scalar(quote.statecode)) === 1 &&
+        same(quote.customerid?.logical_name, logicalName) &&
+        same(refOf(quote.customerid), subRow[idColumn]),
+    );
+  if (active) mergeFault('0x80045302', 'Merge cannot be performed on sub-entity that has active quote.');
+}
+
+function mergeDeactivation(mapping, definition) {
+  // Cases are canceled as Merged. Leads are disqualified using the configured default status for that state.
+  if (mapping.logicalName === 'incident') return { statecode: 2, statuscode: 2000 };
+  const statecode = mapping.logicalName === 'lead' ? 2 : 1;
+  const facts = (field) => ({ ...field, ...field?.columnMetadata });
+  const state = facts(definition('statecode'));
+  const explicit =
+    (state.states ?? state.options ?? []).find((option) => Number(option.value) === statecode)?.defaultStatus ??
+    mapping.stateStatusDefaults?.[statecode];
+  if (explicit != null) return { statecode, statuscode: explicit };
+  const status = facts(definition('statuscode'));
+  const reasons = (status.statuses ?? status.options ?? []).filter((option) => Number(option.state) === statecode);
+  if (reasons.length === 1) return { statecode, statuscode: reasons[0].value };
+  if (mapping.logicalName === 'lead') return { statecode, statuscode: 4 };
+  return { statecode };
 }
 
 function mergeChildren(store, relationships, mapping, subRow, idColumn) {
@@ -1234,6 +1330,8 @@ function mergeChildren(store, relationships, mapping, subRow, idColumn) {
       continue;
     const childMapping = store.resolveMapping(rel.entity);
     for (const row of store.tableRows(childMapping.logicalName)) {
+      const type = row[rel.to]?.logical_name;
+      if (type && !same(type, mapping.logicalName)) continue;
       const left = refOf(row[rel.to]),
         right = refOf(subRow[rel.from ?? idColumn]);
       if (left != null && right != null && same(left, right)) children.push({ childMapping, row, rel });
@@ -1247,21 +1345,21 @@ function mergeChildren(store, relationships, mapping, subRow, idColumn) {
  * subordinate's values it lacks and content (the UpdateContent columns; an incident merge ignores them), the subordinate
  * is deactivated (the inactive state with its default status) and then marked merged into the target (masterid and
  * merged, when declared), and the child rows of every relationship whose Merge cascades ({ childMapping, row, rel };
- * rel.to is the child's lookup column) move to the target. performParentingChecks refuses two different non-null parents
- * on the table's self lookup. metadataFields: the runtime column definitions (Web API), when there are any.
- * ponytail: the missing-parent variant of PerformParentingChecks (async cascade docs) is not modelled.
+ * rel.to is the child's lookup column) move to the target. Optional parenting checks warn about a changed or lost
+ * parent. They cannot disable the hierarchy rules. metadataFields: the runtime column definitions (Web API).
  */
 export function mergeChanges(
   store,
   mapping,
   targetRow,
   subRow,
-  { content = {}, performParentingChecks = false, metadataFields } = {},
+  { content = {}, performParentingChecks = false, metadataFields, boundParent } = {},
 ) {
   const { idColumn } = mapping,
     fields = mapping.fields ?? {},
     relationships = Object.entries(relationshipsOf(store, mapping.logicalName, mapping.relationships));
-  if (performParentingChecks) checkMergeParents(relationships, mapping, targetRow, subRow);
+  checkMergeRecords(store, mapping, targetRow, subRow);
+  checkMergeParents(mapping.logicalName, relationships, targetRow, subRow, performParentingChecks);
   const copied = Object.fromEntries(
     Object.keys(fields)
       .filter(
@@ -1273,17 +1371,15 @@ export function mergeChanges(
   // Exported metadata nests column facts under columnMetadata; runtime definitions may hold them at the top level.
   const definition = (column) => store.fieldDefinition(mapping.logicalName, column, metadataFields);
   const declared = (column) => Object.hasOwn(fields, column) || Boolean(definition(column));
-  const inactive = 1,
-    state = { ...definition('statecode'), ...definition('statecode')?.columnMetadata },
-    inactiveStatus =
-      (state.states ?? state.options ?? []).find((option) => Number(option.value) === inactive)?.defaultStatus ??
-      mapping.stateStatusDefaults?.[inactive];
+  const target = mapping.logicalName === 'incident' ? copied : { ...copied, ...content };
+  if (mapping.logicalName === 'account' || mapping.logicalName === 'contact')
+    checkMergeHierarchy(store, mapping, targetRow, subRow, target, boundParent);
   const children = mergeChildren(store, relationships, mapping, subRow, idColumn);
   return {
     targetId: targetRow[idColumn],
     subordinateId: subRow[idColumn],
-    target: { ...copied, ...(mapping.logicalName === 'incident' ? {} : content) },
-    deactivation: { statecode: inactive, ...(inactiveStatus == null ? {} : { statuscode: inactiveStatus }) },
+    target,
+    deactivation: mergeDeactivation(mapping, definition),
     mergedMark: {
       ...(declared('masterid') ? { masterid: { id: targetRow[idColumn], logical_name: mapping.logicalName } } : {}),
       ...(declared('merged') ? { merged: true } : {}),

@@ -7,6 +7,7 @@ import { DataStore, emptyState } from '../lib/data.mjs';
 import { createSourceSolutionComponentStorage } from '../lib/dataverse-source-components.mjs';
 import {
   solutionDocumentComponents,
+  mergeSolutionCustomizationEntries,
   applySolutionPayloads,
   removeSolutionPayloads,
   withSolutionAppMembers,
@@ -183,6 +184,55 @@ test('app members use known canonical targets, retain source reference provenanc
   assert.match(rows[0].id, /^[a-f\d]{8}-[a-f\d]{4}-5[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/);
   assert.equal(JSON.stringify(components), snapshot);
 });
+
+function roundTripPayload(xml) {
+  const state = emptyState();
+  applySolutionPayloads(state, '77777777-7777-4777-8777-777777777780', solutionDocumentComponents(xml), {
+    definitionOf: standardTableDef,
+  });
+  const read = () => solutionDocumentComponents(mergeSolutionCustomizationEntries([], xml, state)[0].data.toString());
+  return { state, read };
+}
+
+for (const appKey of [`<AppModuleId>${APP}</AppModuleId>`, '<UniqueName>new_app</UniqueName>'])
+  test(`an exported app with ${appKey.includes('UniqueName') ? 'a generated' : 'an explicit'} ID retains a named sitemap reference once and respects a removed membership`, () => {
+    const { state, read } = roundTripPayload(
+      `<ImportExportXml><AppModules><AppModule>${appKey}<AppModuleIdUnique>${FORM}</AppModuleIdUnique>
+    <AppModuleComponents><AppModuleComponent type="62" schemaName="New_App"/><AppModuleComponent type="62" schemaName="other"/></AppModuleComponents>
+    </AppModule></AppModules><AppModuleSiteMaps><AppModuleSiteMap><SiteMapId>${CLIENT}</SiteMapId>
+    <SiteMapUniqueName>new_app</SiteMapUniqueName></AppModuleSiteMap></AppModuleSiteMaps></ImportExportXml>`,
+    );
+    const member = state.tables.appmodulecomponent;
+    assert.equal(member.length, 1);
+    assert.equal(member[0].componenttype, 62);
+    assert.equal(member[0].objectid, CLIENT);
+    assert.equal(member[0].appmoduleidunique, FORM);
+    const names = () =>
+      read()
+        .find((component) => component.kind === 'appmodule')
+        .members.map((item) => item.entity);
+    assert.deepEqual(names().sort(), ['new_app', 'other']);
+    member.pop();
+    assert.deepEqual(names(), ['other'], 'unresolved references survive but a removed membership does not return');
+  });
+
+for (const escaped of [false, true])
+  test(`a saved view keeps ${escaped ? 'escaped' : 'inline'} role display XML through import, edit and clear without changing its layout`, () => {
+    const initial = `<DisplayConditions><Role Id="{${APP}}"></Role></DisplayConditions>`;
+    const updated = `<DisplayConditions><Role Id="{${CLIENT}}"></Role></DisplayConditions>`;
+    const { state, read } = roundTripPayload(
+      `<ImportExportXml><SavedQueries><savedquery><savedqueryid>${FORM}</savedqueryid>
+    <roledisplayconditionsxml>${escaped ? initial.replaceAll('<', '&lt;') : initial}</roledisplayconditionsxml><layoutxml><grid name="items"/></layoutxml>
+    </savedquery></SavedQueries></ImportExportXml>`,
+    );
+    const row = state.tables.savedquery[0];
+    assert.equal(row.roledisplayconditionsxml, initial);
+    row.roledisplayconditionsxml = updated;
+    assert.equal(read()[0].row.roledisplayconditionsxml, updated);
+    row.roledisplayconditionsxml = null;
+    assert.equal(read()[0].row.roledisplayconditionsxml, '');
+    assert.equal(read()[0].row.layoutxml, '<grid name="items"></grid>');
+  });
 
 test('large application memberships resolve each source or existing table key within a bounded read budget', () => {
   const count = 2000,

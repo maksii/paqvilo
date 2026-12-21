@@ -143,6 +143,82 @@ async function setup() {
     sessions: createWebFormSessions(),
   };
 }
+// @test-kind unproven: https://olashyn.dev/lookup-filtering-in-2024/ reports the submitted record must be in the view. The exact refusal is not captured.
+test('native lookup saves recheck the selected or default view before writing a changed selection', async () => {
+  const options = await setup();
+  const { store, schemas } = options;
+  const field = schemas.create.fields.find((field) => field.name === 'parentcustomerid');
+  const view = {
+    entity: 'account',
+    fetchXml:
+      '<fetch distinct="true"><entity name="account"><attribute name="name"/><filter><condition attribute="statecode" operator="eq" value="0"/></filter></entity></fetch>',
+  };
+  store.state.tables.account[0].statecode = 0;
+  store.state.tables.account.push({ accountid: 'closed', name: 'Closed', statecode: 1 });
+  field.lookupView = view;
+  const create = (id) =>
+    submitPortalForm(
+      'entityform',
+      'create',
+      {
+        values: { fullname: 'New', 'customer@odata.bind': `/accounts(${id})` },
+      },
+      options,
+    );
+  await assert.rejects(create('closed'), { code: 'FormLookupOutsideView' });
+  assert.equal(store.state.tables.contact.length, 0);
+  const { recordId } = await create('org');
+  delete field.lookupView;
+  options.metadata = { views: [{ ...view, queryType: 64, isDefault: true }] };
+  const edit = (value) =>
+    submitPortalForm(
+      'entityform',
+      'edit',
+      {
+        recordId,
+        values: { fullname: 'Edited', 'customer@odata.bind': value },
+      },
+      options,
+    );
+  await assert.rejects(edit('/accounts(closed)'), { code: 'FormLookupOutsideView' });
+  assert.equal(store.state.tables.contact[0].fullname, 'New');
+  store.state.tables.account[0].statecode = 1;
+  assert.equal((await edit('/accounts(org)')).record.parentcustomerid.id, 'org');
+  assert.equal((await edit(null)).record.parentcustomerid, null);
+});
+
+// @test-kind unproven: a local lookup's permitted choices come from the visible control's views under the reader's grants.
+test('a lookup honors the view limit and alternative picker views without overriding table permissions', async () => {
+  const options = await setup();
+  const { store, schemas } = options;
+  const field = schemas.create.fields.find((field) => field.name === 'parentcustomerid');
+  store.state.tables.account.push({ accountid: 'later', name: 'Zebra' });
+  field.lookupView = {
+    entity: 'account',
+    fetchXml:
+      '<fetch top="1"><entity name="account"><attribute name="accountid"/><order attribute="name"/></entity></fetch>',
+  };
+  field.lookupOtherViews = [
+    { entity: 'account', fetchXml: '<fetch><entity name="account"><attribute name="accountid"/></entity></fetch>' },
+  ];
+  const select = () =>
+    submitPortalForm(
+      'entityform',
+      'create',
+      {
+        values: { fullname: 'Picker', parentcustomerid: { id: 'later', logical_name: 'account' } },
+      },
+      options,
+    );
+  field.lookupStyle = 'dropdown';
+  await assert.rejects(select(), { code: 'FormLookupOutsideView' });
+  delete field.lookupStyle;
+  assert.equal((await select()).record.parentcustomerid.id, 'later');
+  store.state.permissions.find((grant) => grant.entity === 'account').roles = ['Other'];
+  await assert.rejects(select(), { code: 'FormLookupOutsideView' });
+  assert.equal(store.state.tables.contact.length, 1);
+});
+
 test('native forms save bound fields through table permissions independently of Web API settings', async () => {
   const options = await setup();
   const saved = await submitPortalForm(

@@ -154,6 +154,25 @@ test('Dataverse.InvokeCustomApi runs the custom API through the organization', a
   assert.equal(JSON.parse(ok.Body).Result, 'echo:hi');
   assert.equal(callers.length, 1);
   assert.deepEqual([missing.StatusCode, missing.IsSuccessStatusCode], [404, false]);
+  // sl-dec21 demo unbound action, two runs. The connector's API version is independent of the standalone API.
+  const hosted = await run(
+    t,
+    `function post(){return Server.Connector.Dataverse.InvokeCustomApi('post','fx_Echo','{"Text":"hi"}');}`,
+    { services, hosted: true },
+  );
+  assert.equal(hosted.StatusCode, 200);
+  assert.match(
+    JSON.parse(hosted.Body)['@odata.context'],
+    /\/api\/data\/v9\.1\/\$metadata#Microsoft\.Dynamics\.CRM\.fx_EchoResponse$/,
+  );
+  assert.equal(JSON.parse(hosted.Body).Result, 'echo:hi');
+  assert.ok(hosted.Headers.REQ_ID);
+  assert.equal(hosted.Headers.REQ_ID, hosted.Headers['x-ms-service-request-id']);
+  assert.equal(hosted.Headers['Content-Type'], 'application/json; odata.metadata=minimal');
+  assert.equal(hosted.Headers['OData-Version'], '4.0');
+  assert.equal(hosted.Headers.Allow, 'OPTIONS, GET, HEAD, POST');
+  assert.equal(hosted.Headers.Public, 'OPTIONS,GET,HEAD,POST');
+  assert.equal(hosted.Headers['Cache-Control'], 'no-cache');
   // Without the host service the bridge answers an error envelope, never a success.
   const unwired = await run(
     t,
@@ -197,6 +216,24 @@ test('CloudFlow.TriggerAsync answers the trigger pipeline envelope, including th
     }),
   )[0];
   assert.deepEqual([refused.StatusCode, refused.IsSuccessStatusCode], [403, false]);
+});
+
+test('a pending TriggerAsync that reaches the worker limit is a server logic timeout', async (t) => {
+  // Keep the host guard frozen so this exercises the RPC deadline in the worker.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = Promise.withResolvers();
+  const triggerFlow = t.mock.fn(() => pending.promise);
+  const code =
+    "async function post(){ return await Server.Connector.CloudFlow.TriggerAsync('77777777-7777-4777-8777-777777777750'); }";
+  try {
+    await assert.rejects(run(t, code, { timeout: 100, services: { triggerFlow } }), {
+      code: 'ServerLogicTimeout',
+      status: 500,
+    });
+    assert.equal(triggerFlow.mock.callCount(), 1);
+  } finally {
+    pending.resolve({ status: 200, body: {} });
+  }
 });
 
 // @test-kind security: server code can reach only declared loopback hosts

@@ -6,13 +6,14 @@ import vm from 'node:vm';
 // terminates it only when it has not answered at its limit.
 // One RPC channel (Atomics.wait over a SharedArrayBuffer) carries every bridge to the parent
 // (exported-operations.mjs runExportedServerLogic): Dataverse CRUD, custom APIs, cloud flows and HTTP.
+class ConnectorTimeout extends Error {}
 const rpc = (kind, args) => {
   const bytes = new SharedArrayBuffer(1024 * 1024);
   const control = new SharedArrayBuffer(8);
   const flags = new Int32Array(control);
   parentPort.postMessage({ kind, ...args, bytes, control });
   if (Atomics.wait(flags, 0, 0, workerData.timeout) === 'timed-out')
-    throw new Error(`Local ${kind} operation timed out`);
+    throw new ConnectorTimeout(`Local ${kind} operation timed out`);
   const answer = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes, 0, flags[1])));
   if (answer.error) throw new Error(answer.error);
   return JSON.stringify(answer.value);
@@ -123,10 +124,10 @@ try {
   parentPort.postMessage({ kind: 'result', raw });
 } catch (error) {
   answered();
-  // A vm limit stop is reported as such, so the host never classifies a timeout by its message text.
+  // Report VM and connector limits explicitly so the host never classifies a timeout by its message text.
   parentPort.postMessage({
     kind: 'failure',
-    timeout: error?.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT',
+    timeout: error instanceof ConnectorTimeout || error?.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT',
     message: String(error?.message).slice(0, 1000),
   });
 }

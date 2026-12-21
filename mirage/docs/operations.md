@@ -54,6 +54,37 @@ request headers with credential values redacted.
 | `Server.Logger.Log/Warn/Error`                                                   | Lines go to the diagnostics stream (`SERVER_LOGIC_LOG`) with the operation id (`Server.Context.ActivityId`).                                                                                                                                                                                                                                                                                                                                                                        |
 | `Server.EnvironmentVariable.get(name)`                                           | Non-secret effective values; see [environment variables and secrets](deployment-profiles.md#environment-variable-types-effective-values-and-secrets).                                                                                                                                                                                                                                                                                                                               |
 
+### Reproduce a hosted Server Logic call
+
+Set [`observed.serverLogicResponse`](../../docs/configuration.md#observed-platform-behaviour) to `hosted` with
+evidence from your site. The default `local` mode keeps its diagnostic envelope. Both modes run only the operations
+you enable locally.
+
+- Parse the HTTP response first. On success, `data` is the string returned by the handler. Parse it again if it
+  contains JSON and check the application's result. A returned `{ "ok": false }` can arrive with HTTP 200 and
+  `success: true`. An uncaught exception produces a generic 400. Use the request ID to investigate.
+- Use flat names when you plan to download the site with PAC. Hosted routing keeps the full name after
+  `/_api/serverlogics/`, including a trailing slash. Repeated query values are comma-separated. Prefer arrows or named
+  functions. The observed source check rejects `function (` even inside a string literal.
+- Check `IsSuccessStatusCode` before parsing a Dataverse response. Hosted reads return a JSON string in `Body`.
+  Create and update return 204 with an empty body. Read the ID from `Headers.entityId`, which is also available on
+  local creates and updates. Local creates retain their 201 response with a projected row.
+- For a Custom API, start with an unbound action. The demo returned 400 for an unknown API, 403 for a bound POST
+  without a create grant and 404 for an absent target. One collection-bound action returned 500. To reproduce
+  that error, list only affected actions in `observed.serverLogicCollectionActionErrors`. Other registered actions
+  still run. Verify the binding and deployed metadata on your site. Mirage does not reproduce the site's metadata
+  cache lifetime.
+- The plug-in receives the visitor separately from the executing Dataverse user. Use `IsPortalsClientCall` and
+  `PortalsContactId` in the plug-in context or `isPortalsClientCall` and `portalsContactId` in a pack handler.
+  A contact ID passed in a request body cannot establish the caller.
+
+If a child read or expansion fails with `9004010D` and `0x80040216` through a Parent permission on a Contact-scoped
+table, compare the same read using `fetchXml=` plus the encoded XML. Table permissions still apply. Only configure
+`observed.serverLogicParentODataError` for child tables where you have reproduced this particular failure.
+Our demo returned successful reads, so this model is opt-in. See Olashyn's
+[Server Logic examples](https://olashyn.dev/server-logic-the-good-the-bad-the-ugly/) and
+[Custom API findings](https://olashyn.dev/server-logic-custom-apis/) for the site differences.
+
 ### Server logic site settings and principal
 
 - `ServerLogic/Enabled` false refuses every call with 403 `ServerLogicDisabled` (`SERVER_LOGIC_DISABLED`).
@@ -64,9 +95,16 @@ request headers with credential values redacted.
 - Time limit: a local run defaults to 5 seconds. The simulator option `serverLogicTimeoutMs` (milliseconds, a finite
   number above 0, else a `TypeError`) replaces the default. The applied limit is capped at
   `ServerLogic/TimeoutInSeconds` (default 120, at most 240) and never below 100 ms; a site value above the local limit
-  records `SERVER_LOGIC_TIMEOUT_LOCAL` (info). A run stopped at the limit answers 500 `ServerLogicTimeout`
+  records `SERVER_LOGIC_TIMEOUT_LOCAL` (info). In local mode a run stopped at the limit answers 500 `ServerLogicTimeout`
   (`Server logic exceeded its time limit of 5000 ms (serverLogicTimeoutMs, at most ServerLogic/TimeoutInSeconds).`),
   and an exception the exported code does not catch answers 500 `ServerLogicFailed` with the exception's message.
+- In hosted response mode the timeout answer is HTTP 400 with `Script execution timed out after N seconds`.
+  The message uses the site's limit. The worker still stops at its shorter local limit. If a recording shows
+  a shorter platform deadline, set `observed.serverLogicTimeout: { seconds: 120 }` to cap the site setting.
+  Optionally include `flowPayloadBytes` in that object to reproduce a `TriggerAsync` flow with an HTTP 200 response whose
+  caller times out. Use the first failing UTF-8 payload size you measured, before adding portal fields.
+  The simulation keeps the successful flow run and ends the caller immediately, without a two-minute wait.
+  No payload threshold is assumed by default.
 - `InvokeCustomApi` never runs as SYSTEM. Under enhanced authorization it runs as the visitor's mapped Dataverse user
   when there is one; otherwise as the site's application user: the observed one
   (`observed.portalApplicationUserId`) when that row exists, else a local application user `# Portals-<site name>`
@@ -157,10 +195,21 @@ Error bodies are `{ "ErrorCode", "Message" }` as `application/json; charset=utf-
 | A consumer whose workflow is not in the sources                                                                                                                                                                                       | 404 `00000008` `FlowNotFound`, with `CLOUD_FLOW_DEFINITION_MISSING`: select the flow's Solution or configure a local mock or handler |
 | A body without an `eventData` string (raw JSON, `eventData` as an object, empty)                                                                                                                                                      | The flow runs and its Response action fails                                                                                          |
 
+For JSON requests the browser route accepts up to 2,097,152 UTF-16 code units, including the outer
+`eventData` wrapper, escaping and whitespace. Larger JSON within the local request limit returns an HTML
+500 error before a flow starts. URL-encoded forms bypass this JSON check and have a local 20 MiB request limit.
+
 The trigger body is `siteId` (the site's `Portal.id`: the
 [observed](../../docs/configuration.md#observed-platform-behaviour) `portalId`, else the website id), `siteUrl` (the
-site origin, no trailing slash) and `userId` (the contact id; `null` for an anonymous caller, which is not captured), then the event data; the injected values win over
-same-named event data. `Server.Connector.CloudFlow.TriggerAsync` sends the same three values.
+site origin, no trailing slash) and `userId` (the contact ID), then the event data. The injected values take precedence.
+For anonymous callers Mirage uses the zero GUID reported in
+[Olashyn's cloud flow tests](https://olashyn.dev/server-logic-cloud-flows/). The signed-in demo checks did not
+verify this anonymous case.
+
+Pass the input object as a JSON string to `Server.Connector.CloudFlow.TriggerAsync`. Browser calls wrap that string in
+`eventData`. Both paths use the same flow roles. Validate inputs in the flow, even when the page calls Server Logic
+first. A flow with no Response action returns 202 while delayed work continues. Hosted Server Logic returns a null
+`Body` and `IncorrectFlowId` in `ReasonPhrase` for an unknown flow.
 
 | Flow outcome                                                                                                                            | Answer                                                                                                                  |
 | --------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
@@ -412,7 +461,11 @@ that principal's explicit backend grants.
   also `read` on its row, and a `userId` that is no systemuser answers 403 `LocalBackendIdentityRequired`. A custom API
   handler joins the run's transaction. Without an organization these four answer 501 `OperationUnsupported`.
 - Not run: `GetRelevantRows` (no relevance index; 501), background operations, the `…WithOrganization` operations and
-  the MCP operations. Connector headers, full metadata and exact native envelopes are not reproduced.
+  the MCP operations. Connector headers and generated service identifiers can differ.
+- For OData reads, `ListRecords` and `GetItem` include full metadata by default. Set
+  `x-ms-odata-metadata-full` to false to omit type, ID, edit and relationship links while retaining formatted
+  values, lookup annotations and paging. FetchXML output is unchanged. To request the additional metadata on
+  `CreateRecord`, `UpdateRecord` or `UpdateOnlyRecord`, set the option to true. Links use local Web API paths.
 
 ### Custom connectors
 
@@ -473,11 +526,14 @@ Both hosts keep one run store (capability `flow-runs`). Every flow kind (row tri
 request flows, child flows) runs as a tracked run inside the caller's transaction; run-store writes happen outside it,
 so a rolled-back execution keeps its `Failed` row.
 
-- **Rows.** One standard `flowrun` row per run: `flowrunid`, `workflowid`, `status` (`Running`, `Waiting`, `Succeeded`,
+- **Rows.** Mirage writes history immediately. Scheduled runs use `Scheduled` in the table and `Recurrence`
+  in the simulator. Use `workflow` to expand the related workflow and `createdon` or `modifiedon` for time filters.
+  Each run records `flowrunid`, `workflowid`, `status` (`Running`, `Waiting`, `Succeeded`,
   `Failed`, `Cancelled`, `TimedOut`), `starttime`, `endtime`, `duration`, `triggertype`, `correlationid`, and
   `errorcode`/`errormessage` on failure. Replay state lives in `state.simulator.flowRuns[<runId>]` (definition hash,
   trigger input until the run ends, configured `steps`, the journal of executed connector actions, the current wait).
-- **Retention.** The newest 200 runs, the journals of the newest 50 finished runs and 200 finished approvals are kept
+- **Retention.** The organization's `flowruntimetoliveinseconds` sets the lifetime of completed rows
+  (28 days by default). Zero discards completed history. Local limits also apply. The newest 200 runs, the journals of the newest 50 finished runs and 200 finished approvals are kept
   (`FLOW_RUN_JOURNAL_PRUNED`); running and waiting runs and pending approvals are never pruned.
 - **Waits.** A run suspends on a `Wait` (`inputs.interval { count, unit }` with Second to Week, or
   `inputs.until.timestamp`) or a waiting approval, recording

@@ -75,11 +75,14 @@ export function ensureSolutionComponentMapping(state, component, definitionOf) {
   return mapping;
 }
 
+function appModuleId(node) {
+  const name = value(node, 'UniqueName', 'uniquename');
+  return guid(value(node, 'AppModuleId', 'appmoduleid')) || (name ? sourceRecordId('appmodule', name) : '');
+}
+
 function appendAppModules(root, out, add, title) {
   for (const node of [...nodes(root, 'AppModule'), ...nodes(root, 'appmodule')]) {
-    const appName = value(node, 'UniqueName', 'uniquename');
-    const appId =
-      guid(value(node, 'AppModuleId', 'appmoduleid')) || (appName ? sourceRecordId('appmodule', appName) : '');
+    const appId = appModuleId(node);
     add(
       'appmodule',
       appId,
@@ -139,6 +142,8 @@ function solutionEntityContainers(root, name, entityDir, enclosingEntity) {
     : [{ node: root, entity: lower(enclosingEntity ?? entityDir ?? /(?:^|\/)Entities\/([^/]+)\//i.exec(name)?.[1]) }];
 }
 
+const viewRoleConditions = (node) => child(node, 'roledisplayconditionsxml') ?? child(node, 'RoleDisplayConditionsXml');
+
 function appendEntityComponents(containers, add, title) {
   for (const { node: container, entity } of containers) {
     for (const node of nodes(container, 'systemform'))
@@ -157,7 +162,8 @@ function appendEntityComponents(containers, add, title) {
         entity,
         labelsOf(child(node, 'LocalizedNames')),
       );
-    for (const node of nodes(container, 'savedquery'))
+    for (const node of nodes(container, 'savedquery')) {
+      const conditions = viewRoleConditions(node);
       add(
         'savedquery',
         value(node, 'savedqueryid'),
@@ -166,6 +172,7 @@ function appendEntityComponents(containers, add, title) {
           returnedtypecode: entity,
           fetchxml: xmlOf(child(node, 'fetchxml')),
           layoutxml: xmlOf(child(node, 'layoutxml')),
+          ...(conditions && { roledisplayconditionsxml: xmlOf(conditions) }),
           querytype: Number(value(node, 'querytype') ?? 0),
           isdefault: value(node, 'isdefault') === '1',
           ...managedFlags(node),
@@ -173,6 +180,7 @@ function appendEntityComponents(containers, add, title) {
         entity,
         labelsOf(child(node, 'LocalizedNames')),
       );
+    }
   }
 }
 
@@ -493,8 +501,15 @@ function reflectAppMembers(node, app, state) {
     child(node, 'appmodulecomponents') ?? { name: 'AppModuleComponents', attrs: {}, children: [], text: '' };
   const references = container.children.filter((node) => /^(?:AppModuleComponent|appmodulecomponent)$/.test(node.name));
   const refType = (ref) => Number(ref.attrs.type ?? ref.attrs.componenttype);
-  const refId = (ref) => guid(ref.attrs.id ?? ref.attrs.objectid);
   const refEntity = (ref) => lower(ref.attrs.schemaName ?? ref.attrs.logicalname);
+  // Import resolves named sitemap references to object IDs. Use that same identity for edits and removals.
+  const resolveId = (ref) => {
+    const id = guid(ref.attrs.id ?? ref.attrs.objectid);
+    if (refType(ref) !== 62 || validId(id) || !refEntity(ref)) return id;
+    const sitemap = state.tables?.sitemap?.find((row) => lower(row.appmoduleuniquename) === refEntity(ref));
+    return guid(sitemap?.sitemapid);
+  };
+  const refIds = new Map(references.map((ref) => [ref, resolveId(ref)]));
   const organization = guid(state.dataverse?.organizationId);
   const canonicalEntityId = (entity) =>
     validId(organization) && Object.hasOwn(state.mappings ?? {}, entity)
@@ -502,14 +517,14 @@ function reflectAppMembers(node, app, state) {
       : null;
   const matches = (ref, row) =>
     refType(ref) === Number(row.componenttype) &&
-    (refId(ref) === guid(row.objectid) ||
+    (refIds.get(ref) === guid(row.objectid) ||
       (refType(ref) === 1 && refEntity(ref) && canonicalEntityId(refEntity(ref)) === guid(row.objectid)));
   const known = (ref) => {
     if (refType(ref) === 1) return Boolean(refEntity(ref) && Object.hasOwn(state.mappings ?? {}, refEntity(ref)));
     const table = { 26: 'savedquery', 29: 'workflow', 60: 'systemform', 61: 'webresource', 62: 'sitemap' }[
       refType(ref)
     ];
-    const id = refId(ref);
+    const id = refIds.get(ref);
     return Boolean(
       table &&
       (state.dataverse?.solutionPayloads?.[id] ||
@@ -564,6 +579,14 @@ function reflectPayloadName(node, row) {
   if (node.attrs.Name !== undefined) node.attrs.Name = row.name;
 }
 
+function reflectViewRoles(node, xml) {
+  const conditions = viewRoleConditions(node);
+  if (xml === undefined || xmlOf(conditions) === xml) return;
+  const name = conditions?.name ?? 'roledisplayconditionsxml';
+  if (!xml || conditions?.children.length === 0) putText(node, name, xml ?? '');
+  else putXml(node, name, xml, { inner: true });
+}
+
 function reflectPayloadFields(node, table, row) {
   if (table === 'systemform') {
     putXml(node, 'form', row.formxml);
@@ -573,6 +596,7 @@ function reflectPayloadFields(node, table, row) {
   if (table === 'savedquery') {
     putXml(node, 'fetchxml', row.fetchxml, { inner: true });
     putXml(node, 'layoutxml', row.layoutxml, { inner: true });
+    reflectViewRoles(node, row.roledisplayconditionsxml);
     putText(node, 'querytype', row.querytype);
     putText(node, 'isdefault', row.isdefault ? 1 : 0);
   }
@@ -593,7 +617,7 @@ function reflectPayloadNode(source, state, bag) {
   const shape = payloadShape[node.name];
   if (shape) {
     const [table, idName] = shape,
-      key = guid(value(node, idName));
+      key = table === 'appmodule' ? appModuleId(node) : guid(value(node, idName));
     // A form, view or app of a Solution source has a row of its own; only an edited or deleted one differs from its file.
     const edited = state.dataverse?.sourceSolutionComponents?.overlays?.[`${table}/${key}`] !== undefined;
     if (bag[key] || edited) {

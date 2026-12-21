@@ -20,7 +20,10 @@ import { isLoopbackUrl, loopbackFetch } from './dataverse-webhooks.mjs';
 import { DEAD_LETTER_SUFFIX } from './message-bus.mjs';
 import { localOrganizationService, validateServiceProfile } from './local-organization-service.mjs';
 import { parseExpand, parseSelect } from './odata-query.mjs';
+import { isElastic, samePartition } from './dataverse-elastic.mjs';
+import { scalar } from './dataverse-values.mjs';
 import { createWebApiFormatter } from './webapi-format.mjs';
+import { httpRow, linkNavigations } from './dataverse-json-response.mjs';
 import { shapeOwnerAnnotations } from './dataverse-records.mjs';
 import { registerSettingParser } from './config-keys.mjs';
 import { CONNECTION_REFERENCE, connectionsSettingParser } from './connection-settings.mjs';
@@ -127,18 +130,29 @@ const capability = (
 // and reads through the organization's internal entries (store.recordPipeline); nothing here writes the store directly.
 // Out of scope (listed in the capability record at inventory): GetRelevantRows (no relevance search), PerformBackgroundOperation,
 // the *WithOrganization variants (other environments) and InvokeMCP*.
+const FULL_METADATA = 'x-ms-odata-metadata-full';
 export const DATAVERSE_OPERATION_SPEC = Object.freeze({
-  CreateRecord: { parameters: ['entityName'], item: true, level: 'behaviour' },
+  CreateRecord: { parameters: ['entityName', FULL_METADATA], item: true, level: 'behaviour' },
   // Native "Upsert a row": updates the row with this id, or creates it with this id when it does not exist.
-  UpdateRecord: { parameters: ['entityName', 'recordId'], item: true, level: 'behaviour' },
+  UpdateRecord: { parameters: ['entityName', 'recordId', FULL_METADATA], item: true, level: 'behaviour' },
   // Native "Update a row": the row must exist (NotFound otherwise).
-  UpdateOnlyRecord: { parameters: ['entityName', 'recordId'], item: true, level: 'behaviour' },
+  UpdateOnlyRecord: { parameters: ['entityName', 'recordId', FULL_METADATA], item: true, level: 'behaviour' },
   DeleteRecord: { parameters: ['entityName', 'recordId', 'partitionId'], level: 'behaviour' },
-  GetItem: { parameters: ['entityName', 'recordId', '$select', 'partitionId'], level: 'behaviour' },
+  GetItem: { parameters: ['entityName', 'recordId', '$select', 'partitionId', FULL_METADATA], level: 'behaviour' },
   // fetchXml runs through the SDK service's secured fetch(); $expand reads each related table through the SDK service
   // (grants, predicates, the Web API read projection); pages of 5,000 rows continue through $skiptoken / @odata.nextLink.
   ListRecords: {
-    parameters: ['entityName', '$select', '$filter', '$orderby', '$top', '$expand', 'fetchXml', '$skiptoken'],
+    parameters: [
+      'entityName',
+      '$select',
+      '$filter',
+      '$orderby',
+      '$top',
+      '$expand',
+      'fetchXml',
+      '$skiptoken',
+      FULL_METADATA,
+    ],
     level: 'behaviour',
   },
   AssociateEntities: {
@@ -208,29 +222,41 @@ function expandRows(store, service, entity, rows, specs, select) {
         ['$orderby', spec.orderby],
       ].filter(([, v]) => v != null),
     );
-    const targets = service.query(rel.entity, query).value,
-      keys = targets.map((target) => target[rel.to]);
+    const targets = service.query(rel.entity, query).value;
+    // Retain the join keys before the nested projection drops lookup columns or their companion partition IDs.
+    const targetMapping = store.resolveMapping(rel.entity);
+    const keys = targets.map((target) => joinKey(target, rel.to, targetMapping, mapping, rel.many !== false));
     expandRows(store, service, rel.entity, targets, spec.expand, spec.select);
     for (const row of rows) {
-      let linked = row[rel.from] == null ? [] : targets.filter((_, i) => same(keys[i], row[rel.from]));
+      const from = joinKey(row, rel.from, mapping, targetMapping, rel.many === false);
+      let linked =
+        from.id == null
+          ? []
+          : targets.filter((_, i) => same(keys[i].id, from.id) && samePartition(keys[i].partition, from.partition));
       if (spec.top != null) linked = linked.slice(0, Number(spec.top));
       row[spec.navigation] = rel.many === false ? (linked[0] ?? null) : linked;
     }
   }
-  if (select)
+  if (select && select !== '*')
     rows.splice(
       0,
       rows.length,
       ...rows.map((row) =>
         selected(
-          store,
-          entity,
+          mapping,
           row,
           select,
           specs.map((s) => s.navigation),
         ),
       ),
     );
+}
+function joinKey(row, name, mapping, other, lookup) {
+  const value = row[name];
+  let partition;
+  if (lookup && isElastic(other)) partition = row[`${name}pid`] ?? value?.partitionid;
+  if (!lookup && isElastic(mapping)) partition = row.partitionid;
+  return { id: scalar(value), partition };
 }
 function expandable(relationships, navigation, mapping) {
   const rel = Object.hasOwn(relationships, navigation) ? relationships[navigation] : null;
@@ -245,10 +271,17 @@ function expandable(relationships, navigation, mapping) {
 }
 // A selected lookup property (_<name>_value) names the stored lookup column <name>.
 const lookupColumn = (name) => /^_(.+)_value$/.exec(name)?.[1] ?? name;
-const selected = (store, logical, row, select, navigations) => {
+const identityColumns = (mapping) => (isElastic(mapping) ? [mapping.idColumn, 'partitionid'] : [mapping.idColumn]);
+function includeRowIdentity(mapping, select) {
+  const columns = typeof select === 'string' ? parseSelect(select) : null;
+  if (!columns) return select;
+  for (const key of identityColumns(mapping)) if (!columns.includes(key)) columns.push(key);
+  return columns.join(',');
+}
+const selected = (mapping, row, select, navigations) => {
   const keep = new Set([
     ...parseSelect(select).flatMap((name) => [name, lookupColumn(name)]),
-    store.resolveMapping(logical).idColumn,
+    ...identityColumns(mapping),
     ...navigations,
   ]);
   return Object.fromEntries(Object.entries(row).filter(([key]) => keep.has(key.split('@')[0])));
@@ -260,7 +293,9 @@ const selected = (store, logical, row, select, navigations) => {
 // annotations, choice, state and status columns as integers with a FormattedValue, the table id column and the row's
 // @odata.etag. The shared Web API formatter (webapi-format.mjs) shapes the stored-shape row the SDK service answered, after
 // that service's read projection (column security, computed columns); FetchXML rows keep the Web API FetchXML shape.
-function dataverseConnectorRows(store) {
+// A connector can run without a listening Dataverse host. Its row links, like its nextLink, are local relative URLs.
+const fullRowContext = { headers: { accept: 'application/json;odata.metadata=full' }, origin: '', version: 'v9.2' };
+function dataverseConnectorRows(store, full = false) {
   const settings = store.state?.settings ?? {};
   const formatter = createWebApiFormatter({
     store,
@@ -271,11 +306,36 @@ function dataverseConnectorRows(store) {
     shapeOwnerAnnotations(out);
     return out;
   };
+  const readDefinition = (mapping, key) =>
+    store.fieldDefinition(mapping.logicalName, key, store.recordPipeline?.readFields);
+  const annotate = (row, mapping) => {
+    // Keep the connector's values. The Web API also converts numbers to HTTP serialization tokens.
+    const annotated = httpRow(fullRowContext, mapping, { ...row }, readDefinition);
+    for (const key of Object.keys(annotated)) if (key.includes('@odata.')) row[key] = annotated[key];
+    const relationships = mapping.relationships ?? {};
+    if (row['@odata.id']) linkNavigations(row, row['@odata.id'], Object.keys(relationships));
+  };
+  const present = (row, mapping, expand, select) => {
+    if (full) annotate(row, mapping);
+    // The partition participates in the ETag and row address even when the caller omitted it from $select.
+    if (isElastic(mapping) && parseSelect(select)?.includes('partitionid') === false) delete row.partitionid;
+    const relationships = mapping.relationships ?? {};
+    for (const spec of expand) {
+      const value = row[spec.navigation];
+      const relationship = relationships[spec.navigation];
+      if (!value || !relationship) continue;
+      const target = formatter.mappingFor(relationship.entity);
+      for (const item of Array.isArray(value) ? value : [value]) present(item, target, spec.expand ?? [], spec.select);
+    }
+    return row;
+  };
   return {
-    row: (entity, value, expand = []) =>
-      value == null || typeof value !== 'object'
-        ? value
-        : owned(formatter.formatEntity(value, formatter.mappingFor(entity), { etag: true, expand })),
+    row(entity, value, expand = [], select) {
+      if (value == null || typeof value !== 'object') return value;
+      const mapping = formatter.mappingFor(entity);
+      const row = owned(formatter.formatEntity(value, mapping, { etag: true, expand }));
+      return present(row, mapping, expand, select);
+    },
     fetched: (answer) =>
       answer.columns
         ? answer.entities.map((row) => owned(formatter.formatFetchRow(row, answer.columns)))
@@ -390,6 +450,8 @@ function getDataverseItem(service, entity, p, rows) {
         selected ? { allColumns: false, columns: selected } : undefined,
         p.partitionId != null ? { partitionId: p.partitionId } : {},
       ),
+      [],
+      p.$select,
     ),
   };
 }
@@ -437,15 +499,13 @@ function listDataverseRecords(store, service, entity, p, shape) {
   const q = {};
   for (const key of ['$filter', '$orderby', '$top', ...(p.$expand ? [] : ['$select'])])
     if (p[key] !== undefined) q[key] = p[key];
-  // A selected row keeps its id column, as a Web API row does.
-  const idColumn = store.resolveMapping(entity).idColumn;
-  if (typeof q.$select === 'string' && !parseSelect(q.$select).includes(idColumn)) q.$select += `,${idColumn}`;
+  if (q.$select != null) q.$select = includeRowIdentity(store.resolveMapping(entity), q.$select);
   const { value: all, ...rest } = service.query(entity, q);
   const rows = all.slice((page - 1) * LIST_PAGE, page * LIST_PAGE);
   const expand = p.$expand ? parseExpand(p.$expand) : [];
   if (p.$expand) expandRows(store, service, entity, rows, expand, p.$select);
   return answer(
-    rows.map((row) => shape.row(entity, row, expand)),
+    rows.map((row) => shape.row(entity, row, expand, p.$select)),
     all.length > page * LIST_PAGE,
     rest,
   );
@@ -605,8 +665,12 @@ function dataverseProvider(store, diagnostic) {
           .map(([k, v]) => [k.slice(5), v]),
       ),
     });
-    // Answer rows in the connector's Web API row shape (dataverseConnectorRows).
-    const rows = dataverseConnectorRows(store);
+    // Full metadata is the observed read default. Keep the existing write shape unless explicitly requested.
+    // FetchXML has its own projection independent of this setting.
+    const full = p[FULL_METADATA] ?? (operationId === 'GetItem' || operationId === 'ListRecords');
+    if (typeof full !== 'boolean')
+      throw new DataError('Return Full Metadata requires a boolean.', 400, 'LocalFlowExpression');
+    const rows = dataverseConnectorRows(store, full);
     switch (operationId) {
       // Row writes run on the asynchronous pipeline (a flow action is not nested inside a plug-in): a synchronous service
       // endpoint step's post is awaited in process, so Mirage keeps serving while it waits and an in-process receiver answers.

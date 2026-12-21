@@ -38,14 +38,13 @@ const RESTRICTED_LINKS = {
   exists: 'Exists',
   in: 'In',
 };
+export const SYSTEM_DATES = new Set(['createdon', 'modifiedon', 'overriddencreatedon']);
 const SYSTEM_COLUMNS = new Set([
-  'createdon',
-  'modifiedon',
+  ...SYSTEM_DATES,
   'versionnumber',
   'statecode',
   'statuscode',
   'importsequencenumber',
-  'overriddencreatedon',
   'timezoneruleversionnumber',
   'utcconversiontimezonecode',
 ]);
@@ -454,7 +453,7 @@ function convertAttribute(state, node, logical) {
     );
   // Column security refuses a column the caller may not read first, whatever its type.
   if (state.aggregate && !state.schema.guarded(logical, name))
-    assertAggregateType(aggregate, definition, name === state.schema.primaryKey(logical));
+    assertAggregateType(node.attrs, definition, name === state.schema.primaryKey(logical));
   if (definition?.dataverseType === 'image' && /^(?:true|1)$/i.test(groupby ?? '')) state.sortsImage = true;
   if (alias != null) state.aliases.push(alias);
   state.attributes.push({ logical, name, aggregate, dategrouping });
@@ -473,12 +472,20 @@ function assertAggregateAttribute(node) {
       `An alias must be specified for every attribute in an aggregate query. NodeXml: ${nativeNodeXml(node)}`,
       '0x8004110b',
     );
-  if (dategrouping != null && !DATE_GROUPINGS.has(dategrouping))
-    throw conversion(`Invalid value '${dategrouping}' for dategrouping`, '0x80041135');
+  if (dategrouping != null && !DATE_GROUPINGS.has(dategrouping)) throw invalidDateGrouping(dategrouping);
 }
 
+const invalidDateGrouping = (value) => conversion(`Invalid value '${value}' for dategrouping`, '0x80041135');
+
 // SUM and AVG take numbers; MAX and MIN also dates (live 2026-12-17, every column type).
-function assertAggregateType(aggregate, definition, key) {
+function assertAggregateType({ name, aggregate, dategrouping }, definition, key) {
+  // A date group without a unit is an empty grouping, both on reads and on conversion (sl-dec21 date-null).
+  if (
+    aggregate == null &&
+    dategrouping == null &&
+    (definition ? fieldKind(definition) === 'datetime' : SYSTEM_DATES.has(name))
+  )
+    throw invalidDateGrouping('');
   const ordered = aggregate === 'min' || aggregate === 'max';
   if (!definition || (!ordered && aggregate !== 'sum' && aggregate !== 'avg')) return;
   const type = aggregateTypeName(definition, { key, ordered });

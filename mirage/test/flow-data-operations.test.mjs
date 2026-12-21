@@ -34,6 +34,23 @@ test('ParseJson parses text, validates the schema and fails on a mismatch', asyn
   assert.equal(invalid.body.body.error.code, 'InvalidJSON');
 });
 
+// @test-kind observation: https://johnliu.net/blog/2018/6/a-thesis-on-the-parse-json-action-in-microsoft-flow/ reports failures on later null and non-integral scores.
+test('ParseJson checks every array item against the declared integer schema', async () => {
+  const parse = (second, type) => {
+    const schema = { type: 'array', items: { type: 'object', properties: { score: { type } } } };
+    const content = JSON.stringify([{ score: 3 }, { score: second }]);
+    return run(flow({ Parse: { type: 'ParseJson', inputs: { content, schema } } }, 'Parse'));
+  };
+  for (const value of [null, 1.5]) {
+    const { body } = await parse(value, 'integer');
+    assert.equal(body.status, 'Failed');
+    assert.equal(body.body.error.code, 'ValidationFailed');
+  }
+  assert.equal((await parse(4, 'integer')).body.status, 'Succeeded');
+  assert.equal((await parse(1.5, 'number')).body.status, 'Succeeded');
+  assert.equal((await parse(null, ['integer', 'null'])).body.status, 'Succeeded');
+});
+
 test('Select maps items with item(), Query filters with a boolean where and Join joins with a delimiter', async () => {
   const select = await run(
     flow(

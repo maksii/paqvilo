@@ -265,6 +265,12 @@ test('navigateTo validates page input; custom pages pass name, entityName and re
     Xrm.Navigation.navigateTo({ pageType: 'custom', name: 'x_invented_page', recordId: 'invented' }),
     /GUID/,
   );
+  const id = '77777777-7777-4777-8777-77777777777a';
+  for (const malformed of ['{' + id, id + '}'])
+    await assert.rejects(
+      Xrm.Navigation.navigateTo({ pageType: 'custom', name: 'x_invented_page', recordId: malformed }),
+      /GUID/,
+    );
   await assert.rejects(Xrm.Navigation.navigateTo({ pageType: 'custom' }), /logical name/);
   await assert.rejects(
     Xrm.Navigation.navigateTo({ pageType: 'dashboard' }),

@@ -267,6 +267,60 @@ test('WebApi sends query options unchanged to the canonical local staff query en
   await assert.rejects(online.retrieveRecord('x_item', 'id'), /disposed/);
 });
 
+// @test-kind compatibility: Microsoft Learn configure-event-handlers-legacy documents nonsequential form library loading.
+test('form libraries can finish out of order and OnLoad still waits for every script', async () => {
+  const scripts = [],
+    events = [];
+  const libraries = ['first-form.js', 'second-form.js'];
+  const { runtime, host } = runtimeFixture({
+    extensions: {
+      trusted: true,
+      resources: libraries.map((name) => ({ name, type: 'script', url: '/_apps/' + name })),
+    },
+    form: { libraries: [...libraries, libraries[0]], clientEvents: [] },
+  });
+  host.environment.document = { createElement: () => ({}), head: { append: (script) => scripts.push(script) } };
+  runtime.formContext.data.addOnLoad(() => events.push('loaded'));
+  const ready = runtime.prepare().then(() => runtime.dispatch('onload'));
+  assert.equal(scripts.length, 2);
+  assert.ok(scripts.every((script) => script.async));
+  scripts[1].onload();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, []);
+  scripts[0].onload();
+  await ready;
+  assert.deepEqual(events, ['loaded']);
+});
+
+test('command action libraries continue to load serially and execute in declaration order', async () => {
+  const scripts = [],
+    events = [];
+  const libraries = ['first-command.js', 'second-command.js'];
+  const { runtime, host } = runtimeFixture({
+    extensions: {
+      trusted: true,
+      resources: libraries.map((name) => ({ name, type: 'script', url: '/_apps/' + name })),
+    },
+    scope: { first: () => events.push('first'), second: () => events.push('second') },
+  });
+  host.environment.document = { createElement: () => ({}), head: { append: (script) => scripts.push(script) } };
+  const actions = ['first', 'second'].map((functionName, index) => ({
+    functionName,
+    library: libraries[index],
+    parameters: [],
+  }));
+  const running = runtime.command({ supported: true, actions });
+  assert.equal(scripts.length, 1);
+  assert.equal(scripts[0].async, false);
+  scripts[0].onload();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, ['first']);
+  assert.equal(scripts.length, 2);
+  scripts[1].onload();
+  await running;
+  assert.deepEqual(events, ['first', 'second']);
+});
+
 test('exported script load settles on its load event however long the browser takes', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const appended = [];

@@ -9,6 +9,7 @@ import path from 'node:path';
 import { createSimulator } from '../server.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { powerPagesFlowAnswer } from '../lib/exported-operations.mjs';
+import { flowRunsOf } from '../lib/flow-runs.mjs';
 
 const g = (n) => `f8000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const SITE = 'F8000000-0000-4000-8000-0000000000AA';
@@ -63,11 +64,16 @@ const FLOWS = {
   draft: { id: g(11), state: 0, actions: { reply: reply({ kind: 'draft' }) } },
   missing: { id: g(12), workflow: false },
   unlinked: { id: g(13), consumer: false, actions: { reply: reply({ kind: 'unlinked' }) } },
+  anonymousEcho: { id: g(14), roles: [ANONYMOUS], actions: { reply: reply({ body: '@triggerBody()' }) } },
+  delayedSilent: {
+    id: g(15),
+    actions: { wait: { type: 'Wait', inputs: { interval: { count: 5, unit: 'Minute' } } } },
+  },
 };
 
 // The site records the hosted trigger-schema behaviour (observed.powerPagesFlowTriggerSchema not-enforced, hosted session F8
 // envelope group) unless `triggerSchema` is null: Mirage's default then enforces the declared schema.
-async function hostedSite(t, { observed = null, triggerSchema = 'not-enforced' } = {}) {
+async function hostedSite(t, { observed = null, triggerSchema = 'not-enforced', anonymousLogic = false } = {}) {
   const observations = {
     ...(triggerSchema ? { powerPagesFlowTriggerSchema: triggerSchema } : {}),
     ...observed,
@@ -83,7 +89,7 @@ async function hostedSite(t, { observed = null, triggerSchema = 'not-enforced' }
     ].join('\n'),
     'portal/Home.webpage.yml': 'adx_webpageid: home\nadx_name: Home\nadx_partialurl: /\nadx_isroot: true',
     // Server logic that triggers a flow through Server.Connector.CloudFlow.TriggerAsync and returns the envelope.
-    'portal/invented-trigger.serverlogic.yml': `adx_serverlogicid: invented-trigger\nadx_name: invented-trigger\nadx_serverlogic_adx_webrole:\n- ${AUTHENTICATED}`,
+    'portal/invented-trigger.serverlogic.yml': `adx_serverlogicid: invented-trigger\nadx_name: invented-trigger\nadx_serverlogic_adx_webrole:\n- ${anonymousLogic ? ANONYMOUS : AUTHENTICATED}`,
     'portal/invented-trigger.js':
       'async function post(){ const input = JSON.parse(Server.Context.Body); return await Server.Connector.CloudFlow.TriggerAsync(input.flowId, JSON.stringify(input.payload)); }',
     'solution/Other/Solution.xml':
@@ -178,6 +184,31 @@ async function upstreamRun(response, runs) {
   assert.ok(run, `the message names the run ${runId}`);
   return run;
 }
+
+// @test-kind observation: sl-dec21 flow-sizes, two signed-in demo runs with a short response and padded eventData
+test('the flow JSON limit counts the entire decoded request, before looking up or dispatching the flow', async (t) => {
+  const { post, runs } = await hostedSite(t);
+  const flow = FLOWS.text;
+  const padded = (size, character) =>
+    event({ text: 'hello', padding: character.repeat(size - event({ text: 'hello', padding: '' }).length) });
+  const limit = 2 ** 21;
+  const large = padded(limit + 1, 'x');
+  const refused = await post(flow.id, large);
+  assert.equal(refused.status, 500);
+  assert.equal(refused.headers.get('content-type'), 'text/html; charset=utf-8');
+  assert.match(await refused.text(), /<html/i);
+  assert.equal(runs(flow).length, 0);
+  const formBody = (padding) =>
+    new URLSearchParams({ eventData: JSON.stringify({ text: 'hello', padding }) }).toString();
+  const form = formBody('x'.repeat(20_000_000 - formBody('').length));
+  for (const answer of [
+    await post(flow.id, padded(limit, 'x')),
+    await post(flow.id, padded(1100000, 'é')),
+    await post(flow.id, form, { type: 'application/x-www-form-urlencoded' }),
+  ])
+    assert.deepEqual([answer.status, await answer.text()], [200, 'invented plain hello']);
+  assert.equal(runs(flow).length, 3);
+});
 
 // F8 request and envelope groups: shell.ajaxSafePost's form body and a JSON eventData string; the flow receives siteId,
 // siteUrl and userId first, the schema is not enforced, and a 200 Response passes through as text/html.
@@ -445,9 +476,7 @@ test('observed.portalId takes a GUID with evidence', async () => {
   assert.throws(() => observedConfig({ portalId: 'f8000000-0000-4000-8000-0000000000bb' }), /evidence/);
 });
 
-// @test-kind observation: hosted session F8 outcomes and envelope groups (paqvilo-developer hosted-f8 summary-F8.md, two runs) through Server.Connector.CloudFlow.TriggerAsync: the envelope carries the flow API's answer, so a Terminate Succeeded before the Response is a 400, not a success; the server-logic route and envelope are Paqvilo's local bridge
-test('CloudFlow.TriggerAsync answers what the flow API answers, including a run that ended without its Response', async (t) => {
-  const { app, signedIn } = await hostedSite(t);
+async function enableTrigger(app, cookie) {
   const exported = await fetch(
     app.url + '/__sim/api/operations/' + encodeURIComponent('server-logic:invented-trigger'),
     {
@@ -457,16 +486,93 @@ test('CloudFlow.TriggerAsync answers what the flow API answers, including a run 
     },
   );
   assert.equal(exported.status, 200, await exported.text());
-  const trigger = async (flowId, payload) => {
+  return async (flowId, payload, raw = false) => {
     const response = await fetch(app.url + '/_api/serverlogics/invented-trigger', {
       method: 'POST',
-      headers: { 'content-type': 'application/json', cookie: signedIn, __RequestVerificationToken: app.csrf },
+      headers: {
+        'content-type': 'application/json',
+        ...(cookie ? { cookie } : {}),
+        __RequestVerificationToken: app.csrf,
+      },
       body: JSON.stringify({ flowId, payload }),
     });
+    if (raw) return response;
     assert.equal(response.status, 200, await response.clone().text());
     const envelope = JSON.parse((await response.json()).data);
     return typeof envelope === 'string' ? JSON.parse(envelope) : envelope;
   };
+}
+
+// @test-kind observation: sl-dec21 payload, demo TriggerAsync with 2,200,000 and 2,500,000 characters of ASCII padding
+test('a large TriggerAsync payload can finish the flow but time out the calling script', async (t) => {
+  const padded = (n) => ({ text: 'example', padding: 'a'.repeat(n) });
+  const large = padded(2500000);
+  const { app, runs, signedIn } = await hostedSite(t, {
+    observed: {
+      serverLogicResponse: 'hosted',
+      serverLogicTimeout: { seconds: 120, flowPayloadBytes: Buffer.byteLength(JSON.stringify(large)) },
+    },
+  });
+  const trigger = await enableTrigger(app, signedIn);
+  const flow = FLOWS.text;
+  const normal = await trigger(flow.id, padded(2200000));
+  assert.equal(normal.StatusCode, 200);
+  const response = await trigger(flow.id, large, true);
+  assert.equal(response.status, 400);
+  const result = await response.json();
+  assert.equal(result.error, 'Script execution timed out after 120 seconds');
+  assert.equal(result.success, false);
+  assert.equal(result.serverLogicName, 'invented-trigger');
+  assert.deepEqual(
+    runs(flow).map((row) => row.status),
+    ['Succeeded', 'Succeeded'],
+  );
+});
+
+// @test-kind unproven+security: https://olashyn.dev/server-logic-cloud-flows/ reports the zero GUID for anonymous calls on both paths. No native capture here. Caller data must never override the injected identity.
+test('anonymous flow requests replace a supplied userId with the zero GUID on both paths', async (t) => {
+  const { app, post, runs } = await hostedSite(t, { anonymousLogic: true });
+  const trigger = await enableTrigger(app, null);
+  const payload = { text: 'invented', userId: CONTACT, MixedCase: true, Count: 3 };
+  const expected = {
+    ...payload,
+    userId: '00000000-0000-0000-0000-000000000000',
+    siteId: SITE.toLowerCase(),
+    siteUrl: new URL(app.url).origin,
+  };
+  const direct = await post(FLOWS.anonymousEcho.id, event(payload), { cookie: null });
+  assert.equal(direct.status, 200);
+  assert.deepEqual((await direct.json()).body, expected);
+  const bridged = await trigger(FLOWS.anonymousEcho.id, payload);
+  assert.equal(bridged.StatusCode, 200);
+  assert.deepEqual(JSON.parse(bridged.Body).body, expected);
+  const refused = await trigger(FLOWS.echo.id, payload);
+  assert.equal(refused.StatusCode, 403);
+  assert.deepEqual(JSON.parse(refused.Body), { ErrorCode: '00000003', Message: 'MissingPermissions' });
+  assert.equal(runs(FLOWS.echo).length, 0);
+});
+
+// @test-kind compatibility: https://learn.microsoft.com/power-pages/configure/cloud-flow-integration describes 202 without a Response. https://olashyn.dev/server-logic-cloud-flows/ reports immediate acceptance via TriggerAsync.
+test('a delayed flow without a Response answers 202 on both paths without registering a response waiter', async (t) => {
+  const { app, post, signedIn, runs } = await hostedSite(t);
+  const trigger = await enableTrigger(app, signedIn);
+  const wait = t.mock.method(flowRunsOf(app.store), 'awaitResponse', async () => ({ status: 'TimedOut' }));
+  const direct = await post(FLOWS.delayedSilent.id, event({ text: 'invented' }));
+  assert.equal(direct.status, 202);
+  assert.deepEqual(await flowError(direct), { ErrorCode: '0000000B', Message: 'Default' });
+  const bridged = await trigger(FLOWS.delayedSilent.id, { text: 'invented' });
+  assert.deepEqual([bridged.StatusCode, bridged.IsSuccessStatusCode, bridged.Body], [202, true, '']);
+  assert.equal(wait.mock.callCount(), 0);
+  assert.deepEqual(
+    runs(FLOWS.delayedSilent).map((run) => run.status),
+    ['Waiting', 'Waiting'],
+  );
+});
+
+// @test-kind observation: hosted session F8 outcomes and envelope groups (paqvilo-developer hosted-f8 summary-F8.md, two runs) through Server.Connector.CloudFlow.TriggerAsync: the envelope carries the flow API's answer, so a Terminate Succeeded before the Response is a 400, not a success; the server-logic route and envelope are Paqvilo's local bridge
+test('CloudFlow.TriggerAsync answers what the flow API answers, including a run that ended without its Response', async (t) => {
+  const { app, signedIn } = await hostedSite(t);
+  const trigger = await enableTrigger(app, signedIn);
   const unanswered = await trigger(FLOWS.terminate.id, { runStatus: 'Succeeded' });
   assert.deepEqual([unanswered.StatusCode, unanswered.IsSuccessStatusCode], [400, false]);
   assert.equal(JSON.parse(unanswered.Body).ErrorCode, 'IncorrectPayload');

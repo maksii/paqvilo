@@ -5,6 +5,7 @@
 import { mappedODataPropertyOrder, orderODataProperties } from './odata-property-order.mjs';
 import { columnOptions } from './column-options.mjs';
 import { fiscalPeriodName } from './fiscal-calendar.mjs';
+import { isElastic } from './dataverse-elastic.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
 import { compileFormattedTimeZone } from './formatted-time-zone.mjs';
 import { pickLabel } from './solution-xml.mjs';
@@ -109,21 +110,23 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     return (labels ? pickLabel(labels) : null) ?? mapping?.label ?? undefined;
   };
   const storedRows = new Map();
-  const storedRow = (mapping, id) => {
+  // An elastic partition is case sensitive, even when the GUID is not.
+  const indexKey = (mapping, key, partition) => (isElastic(mapping) ? JSON.stringify([key, partition ?? null]) : key);
+  const storedRow = (mapping, id, partition = id?.partitionid) => {
     const key = rowKey(id);
     if (key == null) return null;
-    // String ids of local tables go through the store's primary-key index. It answers null for site,
-    // elastic and non-string-keyed tables, which keep the per-request index below.
+    // The store's primary-key index is keyed by ID alone. Elastic rows require the partition as well.
     // ponytail: those tables index every row once per request; upgrade: indexed lookup over virtual rows.
     const raw = scalar(id);
-    const subset = typeof raw === 'string' ? store.primaryKeySubset(mapping, [raw]) : null;
+    const subset = typeof raw === 'string' && !isElastic(mapping) ? store.primaryKeySubset(mapping, [raw]) : null;
     if (subset) return subset.findLast((row) => rowKey(row[mapping.idColumn]) === key) ?? null;
     if (!storedRows.has(mapping.logicalName)) {
       const index = new Map();
-      for (const row of store.tableRows(mapping.logicalName)) index.set(rowKey(row[mapping.idColumn]), row);
+      for (const row of store.tableRows(mapping.logicalName))
+        index.set(indexKey(mapping, rowKey(row[mapping.idColumn]), row.partitionid), row);
       storedRows.set(mapping.logicalName, index);
     }
-    return storedRows.get(mapping.logicalName).get(key) ?? null;
+    return storedRows.get(mapping.logicalName).get(indexKey(mapping, key, partition)) ?? null;
   };
   // FetchXML columns and expanded rows can resolve the same table repeatedly. A resolution
   // creates a new wrapper and can merge virtual relationships into a fresh object.
@@ -138,13 +141,13 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
    * even when the caller can't read the related table (the platform: anonymous
    * reference terms carry their list name although lists are denied).
    */
-  const targetName = (logical, id) => {
-    const key = `${logical}\u0000${rowKey(id)}`;
+  const targetName = (logical, id, partition) => {
+    const key = `${logical}\u0000${rowKey(id)}${partition == null ? '' : '\u0000' + partition}`;
     if (!names.has(key)) {
       let name;
       try {
         const mapping = mappingFor(logical);
-        name = primaryNameValue(mapping, storedRow(mapping, id));
+        name = primaryNameValue(mapping, storedRow(mapping, id, partition));
       } catch (error) {
         if (error.status !== 404) throw error;
       }
@@ -269,7 +272,8 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     if (lookup && !unnamedLookup(mapping.logicalName, attribute, row)) {
       const fallbackName = isLookupObject(value) ? value.name : undefined;
       // Only the target name is shared. Each referring row has its own saved fallback.
-      name = targetName(lookup.entity, id) ?? fallbackName;
+      const partition = value?.partitionid ?? row?.[`${attribute}pid`];
+      name = targetName(lookup.entity, id, partition) ?? fallbackName;
     }
     if (name != null) out[`${key}${FORMATTED}`] = name;
     if (navigation && lookup?.navigation && !unnavigatedLookup(mapping.logicalName, attribute, lookup.entity))
@@ -292,6 +296,16 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     if (value != null && stored?.[key] === value && typeof stored[name] === 'string') out[name] = stored[name];
   };
 
+  const lookupSource = (stored, attribute, value) => {
+    if (!stored || !own(stored, attribute)) return value;
+    const saved = stored[attribute];
+    if (!formatting.projectedLookups) return saved;
+    // Selecting _column_value strips the reference type. Only restore it for the same projected ID.
+    if (typeof value !== 'string' || !value || !isLookupObject(saved) || rowKey(value) !== rowKey(saved.id))
+      return value;
+    return { ...saved, id: value };
+  };
+
   const formatEntityProperty = (out, key, value, mapping, stored, expanded) => {
     const spec = expanded.get(key);
     const relationship = spec && (mapping.relationships?.[key] ?? navigationOf?.(mapping, key));
@@ -303,7 +317,7 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     const lookupProperty = /^_(.+)_value$/.exec(key);
     if (lookupProperty) {
       const attribute = lookupProperty[1];
-      const source = stored && own(stored, attribute) ? stored[attribute] : value;
+      const source = lookupSource(stored, attribute, value);
       writeLookup(out, mapping, attribute, source ?? null, key, { row: stored });
       return;
     }
@@ -412,7 +426,7 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
    */
   function formatEntity(projected, mapping, { etag = true, expand = [], keyed = false } = {}) {
     if (projected == null) return projected;
-    const stored = storedRow(mapping, projected[mapping.idColumn]);
+    const stored = storedRow(mapping, projected[mapping.idColumn], projected.partitionid);
     const out = {};
     if (etag && stored && rowVersioned(mapping)) out['@odata.etag'] = store.etag(stored);
     if (formatting.primaryKeyFirst && !isPrivate(mapping.idColumn) && own(projected, mapping.idColumn))
@@ -447,7 +461,7 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     const rootMapping = mappingFor(info.root);
     const out = {};
     if (!info.aggregate && row[info.idColumn] != null && rowVersioned(rootMapping)) {
-      const stored = storedRow(rootMapping, row[info.idColumn]);
+      const stored = storedRow(rootMapping, row[info.idColumn], row.partitionid);
       if (stored) out['@odata.etag'] = store.etag(stored);
     }
     const byKey = new Map(info.columns.map((column) => [column.key, column]));

@@ -42,7 +42,7 @@ before(async () => {
 });
 after(() => browser?.close());
 
-async function launch(t) {
+async function launch(t, filters = []) {
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'modern-list-configuration-'));
   ownedFixture(t).remove(() => fs.rm(dir, { recursive: true, force: true }));
   const solutionDir = path.join(dir, 'solution');
@@ -102,6 +102,9 @@ async function launch(t) {
         `adx_view: ${VIEW_ALL}`,
         `adx_views: '{"Type":"ViewMetadata","Views":[{"Type":"View","ViewId":"${VIEW_ALL}","DisplayName":[{"Type":"LanguageResources","LCID":1033,"Value":"All spots"}]},{"Type":"View","ViewId":"${VIEW_RANK}","DisplayName":[{"Type":"LanguageResources","LCID":1033,"Value":"Spots by rank"}]}]}'`,
         'adx_searchenabled: true',
+        ...(filters.length
+          ? ['adx_filter_enabled: true', `adx_filter_definition: '${JSON.stringify({ entity: { filters } })}'`]
+          : []),
         `adx_settings: '{"Type":"CrmEntityFormView-GridMetadata","ItemActions":[{"Type":"CrmEntityFormView-DeleteAction"}],"ExtendedItemActions":[{"Type":"WorkflowAction","Workflow":{"Id":"71000000-0000-4000-8000-000000000099","LogicalName":"workflow"}}]}'`,
       ].join('\n'),
     ],
@@ -286,6 +289,32 @@ test('a modern list is pages-native-container with pages-grid and reads its conf
     },
   );
   assert.equal(calls[2][2].page, 2);
+  assert.deepEqual(errors, []);
+});
+
+// @test-kind contract: the local modern list must apply its prefilled controls on the first read and use the edited values on Apply.
+test('a modern list reads the URL metadata filters before loading rows and replaces them on Apply', async (t) => {
+  const filters = ['0', '1'].map((id) => ({
+    'adx.id': id,
+    'adx.filtertype': 'textfilter',
+    'adx.attribute': 'x_name',
+    'adx.uiname': 'Name ' + id,
+  }));
+  const app = await launch(t, filters);
+  const { page, errors, calls } = await openSignedIn(t, app, '/?mf=0=Spot%261=4');
+  const rows = page.locator('pages-native-container tbody tr');
+  await rows.first().waitFor();
+  const filter = page.locator('[data-pp-modern-list-filter]');
+  assert.equal(await filter.locator('[id="0"]').inputValue(), 'Spot');
+  assert.equal(await filter.locator('[id="1"]').inputValue(), '4');
+  assert.equal(calls[1][2].metaFilter, '0=Spot&1=4');
+  assert.deepEqual(await rows.locator('td:first-child').allTextContents(), ['Spot 4']);
+  await filter.locator('[id="1"]').fill('2');
+  await filter.locator('.btn-entitylist-filter-submit').click();
+  await rows.getByText('Spot 2', { exact: true }).waitFor();
+  assert.deepEqual(await rows.locator('td:first-child').allTextContents(), ['Spot 2']);
+  assert.equal(calls[2][2].metaFilter, '0=Spot&1=2');
+  assert.equal(new URL(page.url()).search, '?mf=0=Spot%261=4');
   assert.deepEqual(errors, []);
 });
 
