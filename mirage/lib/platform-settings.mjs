@@ -1,6 +1,7 @@
 import { organizationRecord } from './organization-context.mjs';
 import { DataError } from './data-error.mjs';
 import { requiresWindow } from './dataverse-standard.mjs';
+import { parseDateValue } from './dataverse-values.mjs';
 import { parseXmlDocument } from './fetchxml-engine.mjs';
 import { PLATFORM_SETTINGS, validatePlatformOverrides } from './platform-setting-definitions.mjs';
 
@@ -194,13 +195,22 @@ function stampActivityClose(row, previous, entity) {
   row.actualend ??= row.modifiedon;
   if (calendar && state === 1) row.actualdurationminutes ??= row.scheduleddurationminutes ?? null;
 }
+const scheduledTime = (value) => (typeof value === 'string' || value instanceof Date ? parseDateValue(value) : null);
 // The minutes of an activity's scheduled window, which the platform keeps whatever the caller writes (live
 // cov13-writes/1797727726543: writes.r13-appointment-create-derived-columns.patch.end answers 120 after the end moved, and
 // .patch.duration keeps 90 for a written 20; writes.r13-phonecall-create-parties-and-defaults.patch.times answers 20 and
 // .patch.duration keeps it for a written 5).
-function windowMinutes(row) {
-  if (row.scheduledstart == null || row.scheduledend == null) return;
-  row.scheduleddurationminutes = Math.round((Date.parse(row.scheduledend) - Date.parse(row.scheduledstart)) / MINUTE);
+function windowMinutes(row, requireCalendar, moved) {
+  const start = scheduledTime(row.scheduledstart);
+  const end = scheduledTime(row.scheduledend);
+  if (requireCalendar) assertCalendarWindow(row, start, end, moved);
+  // An unrelated edit to an imported row must not turn an unreadable time into a NaN duration.
+  if (!start || !end) return;
+  if (requireCalendar && end.ms < start.ms) {
+    if (moved === 'scheduledstart') row.scheduledend = row.scheduledstart;
+    else row.scheduledstart = row.scheduledend;
+    row.scheduleddurationminutes = 0;
+  } else row.scheduleddurationminutes = Math.round((end.ms - start.ms) / MINUTE);
 }
 // A single appointment endpoint that crosses the other moves both to the supplied time. Two supplied endpoints
 // must be ordered, and neither may be cleared (cov14-writes/1797787266172 writes.r14-appointment-window-*).
@@ -208,25 +218,21 @@ export function stampActivityUpdate(row, changes, previous, entity, activity) {
   if (!activity) return;
   const start = Object.hasOwn(changes, 'scheduledstart');
   const end = Object.hasOwn(changes, 'scheduledend');
-  if ((start || end) && requiresWindow(entity)) {
-    if (start !== end && Date.parse(row.scheduledend) < Date.parse(row.scheduledstart)) {
-      if (start) row.scheduledend = row.scheduledstart;
-      else row.scheduledstart = row.scheduledend;
-    }
-    assertCalendarWindow(row);
-  }
-  windowMinutes(row);
+  const moved = start ? 'scheduledstart' : 'scheduledend';
+  windowMinutes(row, (start || end) && requiresWindow(entity), start !== end ? moved : null);
   stampActivityClose(row, previous, entity);
 }
 // A calendar activity is created with its window, and no end before its start (live cov13-writes/1797727726543
 // writes.r13-appointment-create-derived-columns.no-times and .end-before-start, each with its .upsert twin; no row is
 // written).
-function assertCalendarWindow(row) {
+function assertCalendarWindow(row, start, end, moved) {
   if (row.scheduledstart == null || row.scheduledend == null)
     throw new DataError('An appointment must have scheduled start and scheduled end set.', 400, 'InvalidArgument', {
       innerCode: '0x80040275',
     });
-  if (Date.parse(row.scheduledend) < Date.parse(row.scheduledstart))
+  if (!start || !end)
+    throw new DataError('Use valid dates for scheduledstart and scheduledend.', 400, 'InvalidArgument');
+  if (!moved && end.ms < start.ms)
     throw new DataError('scheduled start must be less than or equal to scheduled end', 400, 'InvalidArgument', {
       innerCode: '0x80040203',
     });
@@ -241,8 +247,7 @@ export function stampActivityCreate(entity, row, activity) {
   if (!activity) return;
   if (row.scheduledend != null && row.scheduledstart == null) row.scheduledstart = row.scheduledend;
   if (row.scheduledstart != null && row.scheduledend == null) row.scheduledend = row.scheduledstart;
-  if (requiresWindow(entity)) assertCalendarWindow(row);
-  windowMinutes(row);
+  windowMinutes(row, requiresWindow(entity));
   if (entity !== EMAIL) return;
   row.isunsafe ??= 0;
   row.attachmentcount ??= 0;

@@ -69,15 +69,18 @@ function assertPagingCursor(cursor, query, context, preference, pageSize, keyset
 // a first page ending at n2 that the new filter excludes).
 function keysetValues(order) {
   const values = Object.fromEntries(
-    (order ?? []).filter((spec) => typeof spec?.name === 'string').map((spec) => [spec.name, spec.last]),
+    (order ?? [])
+      .filter((spec) => typeof spec?.name === 'string')
+      // cursorText uses '' for both null and empty text. Keep the same empty marker as a Dataverse cursor.
+      .map((spec) => [spec.name, spec.lastEmpty ? { empty: true } : spec.last]),
   );
   return Object.keys(values).length ? { values } : {};
 }
 function keysetAfter(cursor) {
   const values = cursor.values;
-  return values && typeof values === 'object' && !Array.isArray(values)
-    ? { id: cursor.after, values }
-    : { id: cursor.after };
+  // Without $orderby the id is the complete sort key. An empty tuple lets keysetPage compare that id
+  // after the row leaves the result. An explicit order still needs its values or the cursor row.
+  return { id: cursor.after, values: values && typeof values === 'object' && !Array.isArray(values) ? values : {} };
 }
 
 // The page size a read asks for. The unfiltered Global read in PCF session F ignored maxpagesize without $top; the portal

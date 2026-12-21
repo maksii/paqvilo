@@ -954,7 +954,7 @@ export function install(api) {
     }
     sessions.set(token, { ...session, touchedAt: clock() });
   };
-  // Every use of a session is activity: the idle TTL restarts.
+  // A read refreshes the order used to evict range and download sessions at capacity.
   const liveSession = (token) => {
     purge();
     const session = sessions.get(token);

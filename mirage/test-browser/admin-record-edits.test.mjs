@@ -76,7 +76,7 @@ async function host(t, standalone = false, elastic = false) {
     await (elastic ? tab.locator('tr').filter({ hasText: 'West' }).locator('[data-edit="records"]') : buttons).click();
     return JSON.parse(await tab.locator('#editor-json').inputValue());
   };
-  return { page, edit, read, mutate, api };
+  return { page, edit, read, mutate, api, store: app.store };
 }
 
 async function submit(tab, value) {
@@ -244,6 +244,7 @@ test('lookup bindings and default status changes protect the stored fields they 
   const saved = await read();
   assert.equal(saved.ownerid, changed.ownerid);
   assert.equal(saved.statuscode, changed.statuscode);
+  assert.match(await page.locator('#editor-error').innerText(), /Changed elsewhere: ownerid, statuscode\./);
   const conflict = await page.locator('#record-conflict textarea').inputValue();
   assert.match(conflict, /ownerid/);
   assert.match(conflict, /statuscode/);
@@ -276,6 +277,32 @@ test('elastic records edit, compare and delete the selected partition even with 
   assert.equal(await (await page.request.get(api + '?partitionid=West')).json(), null);
   assert.equal((await read()).fullname, original.fullname);
   assert.equal((await (await page.request.get(api + '?partitionid=East')).json()).fullname, original.fullname);
+});
+
+test('a record link opens the matching partition beyond the first page in one bounded read', async (t) => {
+  const { page, store, api, read } = await host(t, true, true);
+  await store.transact(() => {
+    const rows = store.state.tables.contact;
+    for (let i = 0; i < 120; i++) rows.push({ ...original, partitionid: 'Area-' + i });
+  });
+  const requests = [];
+  page.on('response', (response) => {
+    if (new URL(response.url()).pathname.startsWith('/__sim/api/records/')) requests.push(response);
+  });
+  await page.goto(new URL('/_sim/#records?entity=contact&id=alex&partitionid=Area-119', api).href);
+  await workspaceSettled(page);
+  assert.equal(requests.length, 1);
+  const result = await requests[0].json();
+  assert.equal(result.total, 123);
+  assert.ok(result.items.length <= result.pageSize);
+  assert.equal(await page.locator('#editor').isVisible(), true);
+  assert.equal(result.page, result.pageCount);
+  const draft = JSON.parse(await page.locator('#editor-json').inputValue());
+  assert.equal(draft.partitionid, 'Area-119');
+  await submit(page, { ...draft, fullname: 'Updated last' });
+  await expectClosed(page);
+  assert.equal((await (await page.request.get(api + '?partitionid=Area-119')).json()).fullname, 'Updated last');
+  assert.equal((await read()).fullname, original.fullname);
 });
 
 test('rejected baselines and deletion during conflict recovery leave no phantom record or lost draft', async (t) => {

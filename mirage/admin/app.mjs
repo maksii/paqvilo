@@ -1,6 +1,6 @@
 import { personaSessionPanel, personaManagementPanel, mountPersonaAdministration } from './persona-manager.mjs';
 import * as kit from './ui-kit.mjs';
-import { recordBaseline, recordChanges, conflictingFields } from './record-edit.mjs';
+import { recordBaseline, recordChanges, conflictingFields, linkedRecord } from './record-edit.mjs';
 import {
   KPIS,
   findingsTimeline,
@@ -782,6 +782,11 @@ function stopRecordRead() {
   recordRead = undefined;
   recordLoading = false;
 }
+function linkedPageOptions() {
+  const link = pendingRoute?.view === 'records' ? pendingRoute.params : null;
+  if (!filter || link?.get('id') !== filter) return {};
+  return link.has('partitionid') ? { focus: 'id', partitionid: link.get('partitionid') } : { focus: 'id' };
+}
 async function loadRecords() {
   stopRecordRead();
   if (state?.data && !state.summaryMode) return;
@@ -801,6 +806,7 @@ async function loadRecords() {
           page: settings.page,
           pageSize: settings.size,
           search: filter,
+          ...linkedPageOptions(),
           // The runtime sorts the whole table before paging (sortable headers).
           ...(settings.sort ? { sort: settings.sort.key, order: settings.sort.order } : {}),
         }),
@@ -1139,16 +1145,7 @@ async function followRecord(route) {
   const id = route.params.get('id');
   const mapping = recordMapping();
   const { idColumn } = mapping;
-  const key = (value) =>
-    String(value ?? '')
-      .replace(/[{}]/g, '')
-      .toLowerCase();
-  const partition = route.params.get('partitionid');
-  const match = recordRows().find(
-    (row) =>
-      key(row[idColumn] ?? row.id) === key(id) &&
-      (mapping.tableType !== 'Elastic' || (row.partitionid ?? null) === partition),
-  );
+  const match = recordRows().find(linkedRecord(mapping, id, route.params.get('partitionid')));
   if (match) await openEditor('records', String(match[idColumn] ?? match.id), match.partitionid);
   else {
     routeNotice = `No ${selectedEntity} record has ID ${id}; the list shows records whose values contain it.`;
@@ -5887,7 +5884,7 @@ async function saveRecord(path, context, draft) {
       throw new Error('The record or mapping changed. Copy your draft and reopen the record.', { cause: error });
     const saved = fields.map((key) => [key, Object.hasOwn(latest, key) ? latest[key] : '(field absent)']);
     context.conflict = { latest, patch, keys, saved: json(Object.fromEntries(saved)) };
-    throw new Error('Changed elsewhere: ' + keys.join(', ') + '. Your draft has not been saved.', { cause: error });
+    throw new Error('Changed elsewhere: ' + fields.join(', ') + '. Your draft has not been saved.', { cause: error });
   }
 }
 

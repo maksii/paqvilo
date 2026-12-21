@@ -341,10 +341,11 @@ if (isEntryPoint(import.meta.url)) {
   answerHelp(process.argv.slice(2), {
     name: 'git-hooks',
     usage: `Usage: node scripts/git-hooks.mjs install|pre-commit|pre-push
-  install      sets core.hooksPath to .githooks in this checkout (writes the Git configuration)
+  install      configures .githooks or verifies an existing shared toolkit hook directory
   pre-commit   checks the staged snapshot: test kinds and the quality scripts its change scope selects
   pre-push     runs scoped validation, or release:check for a matching release tag, on a clean worktree
-Offline. Takes no options; --help prints this help. See CONTRIBUTING.md.`,
+Checks may need network access for tool and dependency downloads. Dependency changes also trigger npm registry
+audits during pre-push validation. Takes no options. See CONTRIBUTING.md.`,
   });
   try {
     if (process.argv[2] === 'install') install();

@@ -93,14 +93,15 @@ async function checkPort(name, address) {
 function checkDependencies() {
   const toolkit = dependencyReadiness(toolkitRoot);
   if (!toolkit.ready) throw new Error(toolkit.reason);
+  const functions = dependencyReadiness(functionsRoot);
+  const install = 'Run npm --prefix examples/implicit-grant/functions ci.';
+  if (!functions.ready) throw new Error(`Function dependencies are missing or out of date. ${install}`);
   const require = createRequire(path.join(functionsRoot, 'package.json'));
-  for (const dependency of Object.keys(require('./package.json').dependencies)) {
+  for (const dependency of functions.dependencies) {
     try {
       require.resolve(dependency);
     } catch {
-      throw new Error(
-        `Function dependency ${dependency} is missing. Run npm --prefix examples/implicit-grant/functions ci.`,
-      );
+      throw new Error(`Function dependency ${dependency} is missing. ${install}`);
     }
   }
 }

@@ -10,6 +10,7 @@ import { idOf, argsOf, rowOf } from './dataverse-message-context.mjs';
 // one on the same span, and Book on a series validates attendees against the first occurrence only.
 import { randomUUID } from 'node:crypto';
 import { DataError } from './data-error.mjs';
+import { belongsToActivity } from './dataverse-activity-parties.mjs';
 import { fixedScaleNumeric } from './exact-numeric.mjs';
 import { metadataCacheMiss, unsupportedTable } from './dataverse-operation-signatures.mjs';
 import { privilegeName, uuidV5 } from './dataverse-security.mjs';
@@ -370,14 +371,22 @@ function busyBlocks(store, resourceId, fromMs, toMs, exceptActivity = null) {
 
 function appendBusyParty(store, party, fromMs, toMs, exceptActivity, blocks) {
   const activityId = idOf(party.activityid);
-  if (!activityId || sameId(activityId, exceptActivity)) return;
-  const row = rowOf(store, 'appointment', 'activityid', activityId);
+  if (!activityId) return;
+  const row =
+    belongsToActivity(party, activityId, 'appointment') && rowOf(store, 'appointment', 'activityid', activityId);
   if (row) {
+    if (exceptActivity?.logical === 'appointment' && sameId(activityId, exceptActivity.id)) return;
     const startMs = Date.parse(row.scheduledstart);
     const endMs = Date.parse(row.scheduledend);
     if (row.statecode === 0 && startMs < toMs && fromMs < endMs) blocks.push({ activityId, startMs, endMs });
     return;
   }
+  appendBusySeries(store, party, activityId, fromMs, toMs, exceptActivity, blocks);
+}
+
+function appendBusySeries(store, party, activityId, fromMs, toMs, exceptActivity, blocks) {
+  if (!belongsToActivity(party, activityId, 'recurringappointmentmaster')) return;
+  if (exceptActivity?.logical === 'recurringappointmentmaster' && sameId(activityId, exceptActivity.id)) return;
   const master = rowOf(store, 'recurringappointmentmaster', 'activityid', activityId);
   if (!master) return;
   for (const occurrence of seriesOccurrences(store, master, fromMs, toMs))
@@ -681,20 +690,20 @@ function availableSpans(store, resourceId, fromMs, toMs) {
 }
 
 // The attendees (resources) of an activity, from its activityparty rows.
-const attendeesOf = (store, activityId) =>
+const attendeesOf = (store, activityId, logical = 'appointment') =>
   tableOf(store, 'activityparty')
-    .filter((row) => sameId(idOf(row.activityid), activityId))
+    .filter((row) => belongsToActivity(row, activityId, logical))
     .map((row) => idOf(row.partyid))
     .filter(Boolean);
 
-function setAttendees(store, activityId, attendeeIds) {
+function setAttendees(store, activityId, attendeeIds, logical = 'appointment') {
   const parties = tableOf(store, 'activityparty');
   for (let i = parties.length - 1; i >= 0; i -= 1)
-    if (sameId(idOf(parties[i].activityid), activityId)) parties.splice(i, 1);
+    if (belongsToActivity(parties[i], activityId, logical)) parties.splice(i, 1);
   for (const partyId of attendeeIds) {
     parties.push({
       activitypartyid: randomUUID(),
-      activityid: activityId,
+      activityid: { id: activityId, logical_name: logical },
       partyid: partyId,
       partyobjecttypecode: 'systemuser',
       participationtypemask: 5,
@@ -769,7 +778,7 @@ function createSeries(store, fields, attendeeIds) {
   checkRule(rule);
   tableOf(store, 'recurrencerule').push(rule);
   tableOf(store, 'recurringappointmentmaster').push(master);
-  setAttendees(store, activityid, attendeeIds);
+  setAttendees(store, activityid, attendeeIds, 'recurringappointmentmaster');
   return master;
 }
 
@@ -1096,7 +1105,10 @@ function operations(api) {
         const startMs = optionalInstant(args.scheduledstart);
         const endMs = optionalInstant(args.scheduledend);
         if (startMs === null || endMs === null || endMs <= startMs) throw schedulingInvalid();
-        const errors = conflictsFor(store, attendees, startMs, endMs, idOf(args.activityid));
+        const errors = conflictsFor(store, attendees, startMs, endMs, {
+          id: idOf(args.activityid),
+          logical: 'appointment',
+        });
         const activityId = idOf(args.activityid) ?? randomUUID();
         if (errors.length)
           return respond(c, 'Book', { Notifications: [], ValidationResult: validationResult(activityId, errors) });
@@ -1129,14 +1141,17 @@ function operations(api) {
         const startMs = optionalInstant(args.scheduledstart ?? args.starttime) ?? Date.parse(row.scheduledstart);
         const endMs = optionalInstant(args.scheduledend ?? args.endtime) ?? Date.parse(row.scheduledend);
         if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) throw schedulingInvalid();
-        const errors = conflictsFor(store, attendeesOf(store, row.activityid), startMs, endMs, row.activityid);
+        const logical = 'ruleid' in row ? 'recurringappointmentmaster' : 'appointment';
+        const errors = conflictsFor(store, attendeesOf(store, row.activityid, logical), startMs, endMs, {
+          id: row.activityid,
+          logical,
+        });
         if (errors.length)
           return respond(c, 'Reschedule', {
             Notifications: [],
             ValidationResult: validationResult(row.activityid, errors),
           });
         // The transaction may replace the state, so the row is read again inside it.
-        const logical = 'ruleid' in row ? 'recurringappointmentmaster' : 'appointment';
         await write(() => {
           const current = rowOf(store, logical, 'activityid', row.activityid);
           current.scheduledstart = iso(startMs);
@@ -1171,7 +1186,10 @@ function operations(api) {
           const endMs = Date.parse(row.scheduledend);
           return validationResult(
             activityId,
-            conflictsFor(store, attendeesOf(store, activityId), startMs, endMs, activityId),
+            conflictsFor(store, attendeesOf(store, activityId), startMs, endMs, {
+              id: activityId,
+              logical: 'appointment',
+            }),
           );
         });
         return respond(c, 'Validate', { Result });
@@ -1236,7 +1254,7 @@ function operations(api) {
               statecode: 0,
               statuscode: 1,
             });
-            setAttendees(store, instanceId, attendeesOf(store, master.activityid));
+            setAttendees(store, instanceId, attendeesOf(store, master.activityid, 'recurringappointmentmaster'));
           }
         });
         return respond(c, 'CreateInstance', { SeriesCanBeExpanded: pending.length > chosen.length });

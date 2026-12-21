@@ -1,6 +1,5 @@
 import path from 'node:path';
 import { loadCatalogue, resolveConfig, mirageOnlySite } from './config.mjs';
-import { hasSourceProfiles } from './source-reports.mjs';
 import { catalogueStateFile } from '../mirage/lib/source-state.mjs';
 import { resolveSolutionRoots } from '../mirage/lib/solution-roots.mjs';
 import { loadProjectConfig, projectStateFile } from '../mirage/lib/project-config.mjs';
@@ -21,8 +20,10 @@ export async function catalogueReport(catalogue, options, checked = new Map()) {
     Object.keys(catalogue.sites)[0];
   for (const [name, site] of Object.entries(catalogue.sites)) {
     if (options.site && options.site !== name) continue;
-    const cfg = checked.get(name) ?? (await siteConfiguration(catalogue, name, site, options, name === selected));
-    sites.push(await resolvedSite(catalogue, name, cfg));
+    // Only the selected launch inherits one-off choices. Keep its implicit site implicit so PAQVILO_SOURCE applies.
+    const args = name === selected ? options : { site: name };
+    const cfg = checked.get(name) ?? (await siteConfiguration(catalogue, name, site, args));
+    sites.push(await resolvedSite(catalogue, name, cfg, args));
   }
   return {
     schemaVersion: 1,
@@ -33,7 +34,7 @@ export async function catalogueReport(catalogue, options, checked = new Map()) {
   };
 }
 
-async function resolvedSite(catalogue, name, cfg) {
+async function resolvedSite(catalogue, name, cfg, args) {
   const mirage = cfg.mirageConfig;
   const selection = cfg.sourceSelection;
   const project = mirage.project ? await loadProjectConfig(mirage.project) : null;
@@ -44,6 +45,7 @@ async function resolvedSite(catalogue, name, cfg) {
   if (!project && cfg.sourceDir)
     roots = (await resolveSolutionRoots({ sourceDir: cfg.sourceDir, catalogue: mirage })).roots;
   const stateRoot = miragePaths(cfg).discoveryRoot;
+  const sourceOverride = args.source ? 'command line' : !args.site && catalogue.settings.origin.PAQVILO_SOURCE;
   return {
     name,
     ...(selection && { environment: cfg.envName, sourceSelection: selection }),
@@ -58,6 +60,7 @@ async function resolvedSite(catalogue, name, cfg) {
     },
     provenance: {
       ...catalogue.provenance.sites[name],
+      ...(cfg.sourceDir && sourceOverride && { sourceDir: sourceOverride }),
       ...(selection?.portal && { sourceDir: 'source profile' }),
       ...(selection?.solutions && { solutionRoots: 'source profile' }),
       ...(selection && { stateFile: 'source profile' }),
@@ -66,14 +69,8 @@ async function resolvedSite(catalogue, name, cfg) {
   };
 }
 
-async function siteConfiguration(catalogue, name, site, options, selected) {
+async function siteConfiguration(catalogue, name, site, options) {
   if (mirageOnlySite(site))
-    return (await import('./standalone-mirage.mjs')).standaloneCatalogueConfiguration(
-      catalogue,
-      name,
-      selected ? options : {},
-    );
-  if (!hasSourceProfiles(site) && options['source-profile'] === undefined)
-    return resolveConfig(catalogue, { ...options, site: name }, { checkSource: false });
-  return resolveConfig(catalogue, selected ? options : { site: name }, { checkSource: false });
+    return (await import('./standalone-mirage.mjs')).standaloneCatalogueConfiguration(catalogue, name, options);
+  return resolveConfig(catalogue, options, { checkSource: false });
 }

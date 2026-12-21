@@ -27,6 +27,7 @@ const TEAM_PROFILE = 'dddddddd-0000-4000-8000-000000000002';
 const W1 = 'cccccccc-0000-4000-8000-000000000001';
 const W2 = 'cccccccc-0000-4000-8000-000000000002';
 const MGR = 'eeeeeeee-0000-4000-8000-000000000001';
+const COLUMN_ID = 'dfba1000-0000-4000-8000-000000000001';
 const SETTINGS = {
   organizationId: ORG,
   tenantId: 'tenant-test',
@@ -411,6 +412,25 @@ test('field sharing grants read to one record and the principal named in the sha
   assert.equal(t.project(t.user(OUTSIDER_OID), t.formatted(W1)).secret, null);
 });
 
+test('field sharing uses the imported column id for both projection and record permissions', async () => {
+  const t = await setup();
+  t.mapping.fieldMetadata = { secret: { MetadataId: COLUMN_ID } };
+  const basic = t.user(BASIC_OID);
+  await t.add('principalobjectattributeaccess', {
+    principalobjectattributeaccessid: randomUUID(),
+    objectid: { id: W1 },
+    attributeid: COLUMN_ID,
+    principalid: { id: t.sid(BASIC_OID) },
+    readaccess: true,
+    updateaccess: false,
+  });
+  assert.equal(t.api.fieldSecurity.canRead(basic, 'widget', 'secret', W1), true);
+  assert.equal(t.project(basic, t.formatted(W1)).secret, 's1');
+  assert.equal(t.project(basic, t.formatted(W2)).secret, null);
+  assert.equal(t.project(t.user(OUTSIDER_OID), t.formatted(W1)).secret, null);
+  assert.throws(() => t.write('update', basic, { secret: 'changed' }, { widgetid: W1 }), { status: 403 });
+});
+
 test('writes: create needs cancreate, update needs canupdate or an update share, errors carry the inner codes', async () => {
   const t = await setup();
   const basic = t.user(BASIC_OID);
@@ -491,6 +511,11 @@ test('RetrievePrincipalAttributePrivileges reports the profile permissions and c
       CanReadUnMasked: 1,
       CanUpdate: 0,
     },
+  ]);
+  // An imported column keeps its MetadataId with the same grants as before.
+  t.mapping.fields.secret.MetadataId = COLUMN_ID.toUpperCase();
+  assert.deepEqual(call('systemuser', t.sid(BASIC_OID), t.user(BASIC_OID)).body.AttributePrivileges, [
+    { ...body.AttributePrivileges[0], AttributeId: COLUMN_ID },
   ]);
   // An administrator reads any principal.
   assert.deepEqual(call('systemuser', t.sid(OUTSIDER_OID), t.user(ADMIN_OID)).body.AttributePrivileges, []);

@@ -116,6 +116,7 @@ import { organizationRecord } from './organization-context.mjs';
 import { apiVersionAnswer, apiVersionProblem, unavailableVersionBody } from './dataverse-api-version.mjs';
 import {
   acceptedType,
+  acceptsOData401,
   dataverse401Response,
   dataverseJson,
   dataverseJsonResponse,
@@ -2217,17 +2218,14 @@ function platformRefusal(status, code, message, requestId) {
 // A part addressed to another http(s) origin runs here and names that origin in its @odata.context, as text only; the same
 // host in another case or with its default port written out is this origin again (live cov8-cross
 // cross.batch-part-absolute-other-host, .upper-host, .explicit-port). Nothing else in the part is known to carry it.
-function partOwnContext(result, url, origin) {
-  let own;
-  try {
-    own = new URL(url);
-  } catch {
-    return result;
-  }
+function partContextOrigin(url, origin) {
+  return /^https?:$/.test(url.protocol) ? url.origin : origin;
+}
+function partOwnContext(result, own, origin) {
   const context = result.body?.['@odata.context'];
-  if (!/^https?:$/.test(own.protocol) || own.origin === origin || typeof context !== 'string') return result;
+  if (own === origin || typeof context !== 'string') return result;
   if (!context.startsWith(`${origin}/`)) return result;
-  return { ...result, body: { ...result.body, '@odata.context': own.origin + context.slice(origin.length) } };
+  return { ...result, body: { ...result.body, '@odata.context': own + context.slice(origin.length) } };
 }
 
 // The bearer check alone, for an answer that comes after it but before the caller is resolved.
@@ -2439,7 +2437,19 @@ function handleDataRequest(d, request) {
   const { url, path = url.pathname, headers = {}, caller } = request;
   // A kept answer skips the dispatch, not the privileges the request's own headers need.
   bypassRequestSettings(d, headers, caller);
-  return d.definitionReads({ path, search: url.search, headers }, answer);
+  // Apply a batch part's context before the cache serializes it. Other links still name the listener.
+  const origin = request.embedded ? partContextOrigin(url, request.origin) : request.origin;
+  return d.definitionReads(
+    {
+      origin,
+      apiVersion: route.version,
+      odata401: !request.embedded && acceptsOData401(headers),
+      path,
+      search: url.search,
+      headers,
+    },
+    origin === request.origin ? answer : async () => partOwnContext(await answer(), origin, request.origin),
+  );
 }
 async function handleTaggedDataRequest(
   d,
@@ -3159,11 +3169,12 @@ async function answerBatch(d, c, common) {
       // A part's engine error carries its request id once: the part serialiser expects a string, not the top-level pair.
       else if (Array.isArray(result.headers?.REQ_ID)) result.headers.REQ_ID = c.requestId;
     }
-    result = partOwnContext(result, part.url, c.origin);
+    const target = new URL(part.url);
+    result = partOwnContext(result, partContextOrigin(target, c.origin), c.origin);
     const collection = Array.isArray(result.body?.value);
     // A part that accepts OData 4.01 is still answered in 4.0 (live cov5-cross cross.batch-part-accept-metadata-and-maxversion).
     result = dataverseJsonResponse(
-      encodeDataverseText(parseDataverseRoute(new URL(part.url).pathname), result),
+      encodeDataverseText(parseDataverseRoute(target.pathname), result),
       part.headers?.accept,
       d.typeLayout,
     );
@@ -3210,7 +3221,7 @@ async function answerBatch(d, c, common) {
   // (live cov-writes writes.batch-outer-prefer-representation, cov2-writes writes.json-batch-continue-on-error).
   const applied = preferenceApplied({ annotations: common.prefer.annotations });
   // A batch that accepts OData 4.01 states it, while its parts stay 4.0 (live cov5-cross ...maxversion.top-level).
-  const version = String(c.req.headers['odata-maxversion'] ?? '').trim() === '4.01' ? { 'OData-Version': '4.01' } : {};
+  const version = acceptsOData401(c.req.headers) ? { 'OData-Version': '4.01' } : {};
   return {
     ...result,
     headers: { ...result.headers, ...(applied ? { 'Preference-Applied': applied } : {}), ...version },

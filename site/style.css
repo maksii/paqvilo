@@ -1258,9 +1258,7 @@ kbd {
     sans-serif;
   text-align: center;
   box-shadow: 0 0 0 2px #fff;
-  transition:
-    left 0.16s ease-out,
-    top 0.16s ease-out;
+  transition: left 0.16s ease-out;
 }
 /* A ring that breathes until the reader has used the tour once: the chips are controls, not labels. */
 .spot span::after {
@@ -1316,22 +1314,8 @@ kbd {
   background: var(--green);
   color: var(--ink);
   box-shadow: 0 0 0 2px var(--ink);
-}
-/* The active chip steps off the element it marks. */
-.spot.to-left:hover span,
-.spot.to-left:focus-visible span,
-.spot.to-left.is-on span {
+  /* Vertical movement covers the number on the next row. */
   left: -26px;
-}
-.spot.to-up:hover span,
-.spot.to-up:focus-visible span,
-.spot.to-up.is-on span {
-  top: -26px;
-}
-.spot.to-down:hover span,
-.spot.to-down:focus-visible span,
-.spot.to-down.is-on span {
-  top: calc(100% + 4px);
 }
 /* On small screenshots the original hit areas overlap. Put the numbers below the image and
    highlight the corresponding rectangle in the image row. */

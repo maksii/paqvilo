@@ -173,6 +173,9 @@ jobs:
     needs:
       - plan
       - publish
+    # Reusing main's archive skips ci. Require the release plan and npm job themselves to have succeeded.
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && needs.publish.result == 'success'
     # Images follow the npm dist-tag: a stable release moves latest, a dry run builds and tests without pushing.
     permissions:
       contents: read

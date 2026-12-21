@@ -6435,7 +6435,7 @@ export function createRecordHandlers({
   }
   async function replaceParties(c, mapping, id, { rel, parties }) {
     const partyMapping = store.resolveMapping(rel.entity);
-    for (const party of callerParties(store, id))
+    for (const party of callerParties(store, id, mapping.logicalName))
       await store.removeRecordAsync(rel.entity, party[partyMapping.idColumn], c.identity);
     const activity = { id, logical_name: mapping.logicalName };
     for (const party of parties)
@@ -6462,14 +6462,16 @@ export function createRecordHandlers({
     if (http && body && typeof body === 'object') assertNoDeepUpdate(mapping, body);
     // The key row is read inside the write slot, so concurrent upserts of one new key create once and then update.
     let key;
-    const outcome = await runWrite(() => {
+    const outcome = await runWrite(async () => {
       key = lookupKey(c, mapping, c.route.key);
-      return upsertNow(c, mapping, key, body, {
+      const result = await upsertNow(c, mapping, key, body, {
         ifMatch: c.headers['if-match'],
         ifNoneMatch: c.headers['if-none-match'],
       });
+      // A rejected party must roll back the parent write and every earlier party change in this PATCH.
+      if (replacement) await replaceParties(c, mapping, result.id, replacement);
+      return result;
     });
-    if (replacement) await runWrite(() => replaceParties(c, mapping, outcome.id, replacement));
     // The headers repeat the key of the request as it was sent, also when the row now holds another (live open38).
     const keyText = isElastic(mapping)
       ? recordKey(mapping, { [mapping.idColumn]: outcome.id, partitionid: c.partitionId })

@@ -271,10 +271,20 @@ function probes(t, fixture, { head = pin, dirty = '', pythonFailure = false } = 
 
 test('required SDK preparation rejects missing and stale receipts before executing a client', (t) => {
   const files = fixture(t);
-  assert.throws(() => requireSdkFixtures(files.root), /receipt missing/);
+  assert.throws(() => requireSdkFixtures(files.root), /receipt missing\. Run npm run ci:sdk:prepare\./);
   files.ready();
   fs.appendFileSync(path.join(files.pythonSource, 'requirements.lock.txt'), '# changed lock\n');
-  assert.throws(() => requireSdkFixtures(files.root), /receipt is stale/);
+  assert.throws(() => requireSdkFixtures(files.root), /receipt is stale\. Run npm run ci:sdk:prepare\./);
+});
+
+test('SDK recovery distinguishes missing samples from an external Git checkout', (t) => {
+  const { root, sample } = fixture(t);
+  assert.throws(() => requireSdkSample(root), /checkout is missing\. Run npm run ci:sdk:prepare\./);
+  fs.mkdirSync(sample, { recursive: true });
+  const marker = path.join(sample, '.git');
+  fs.writeFileSync(marker, 'gitdir: ../invented');
+  assert.throws(() => requireSdkSample(root), /Move the external checkout.*PowerApps-Samples.*ci:sdk:prepare/);
+  assert.equal(fs.readFileSync(marker, 'utf8'), 'gitdir: ../invented');
 });
 
 test('SDK preparation refuses unhashed pins and direct requirement drift before downloads', async (t) => {
@@ -489,7 +499,7 @@ test('a failed locked restore revokes the previous preparation receipt', async (
     /SDK preparation failed/,
   );
   assert.equal(fs.existsSync(files.receipt), false);
-  assert.throws(() => requireSdkFixtures(files.root), /receipt missing/);
+  assert.throws(() => requireSdkFixtures(files.root), /receipt missing\. Run npm run ci:sdk:prepare\./);
 });
 
 test('preparation recreates an invalid warm venv within its owned folder', async (t) => {

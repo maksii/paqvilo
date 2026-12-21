@@ -28,8 +28,17 @@ const ADDRESS_COLUMNS = { email: { sender: FROM, torecipients: TO } };
 
 const lower = (value) => String(value ?? '').toLowerCase();
 const idOf = (value) => lower(value?.id ?? value);
-const partiesOf = (store, id) =>
-  (store.state.tables?.[PARTY_TABLE] ?? []).filter((party) => idOf(party.activityid) === lower(id));
+// Activity tables may share an ID. Keep ID-only matching for older rows without a lookup type.
+export function belongsToActivity(party, id, logical) {
+  const ref = party.activityid;
+  const key = ref?.id ?? ref;
+  if (idOf(key?.value ?? key) !== lower(id)) return false;
+  const table =
+    ref?.logical_name ?? ref?.logicalName ?? party['_activityid_value@Microsoft.Dynamics.CRM.lookuplogicalname'];
+  return !logical || !table || lower(table) === lower(logical);
+}
+const partiesOf = (store, id, logical) =>
+  (store.state.tables?.[PARTY_TABLE] ?? []).filter((party) => belongsToActivity(party, id, logical));
 
 // The address of a resolved party: its own addressused, else the party row's address column.
 function addressOf(store, party) {
@@ -49,7 +58,7 @@ function addressOf(store, party) {
  */
 export function stampActivityAddresses(store, logical, row, idColumn, { replace = false } = {}) {
   if (!row || !ADDRESSED_TABLES.has(logical)) return;
-  const parties = partiesOf(store, row[idColumn]);
+  const parties = partiesOf(store, row[idColumn], logical);
   const addressed = partyListMasks(standardPartyLists(logical)) ?? new Set();
   for (const party of parties)
     if (party.addressused == null && party.partyid && addressed.has(Number(party.participationtypemask)))
@@ -76,7 +85,8 @@ function stampAddressColumns(row, parties, columns, replace) {
 const platformParty = (party) => [OWNER, REGARDING].includes(Number(party.participationtypemask));
 
 /** The caller's parties of an activity, the ones a PATCH of its collection of parties replaces. */
-export const callerParties = (store, id) => partiesOf(store, id).filter((party) => !platformParty(party));
+export const callerParties = (store, id, logical) =>
+  partiesOf(store, id, logical).filter((party) => !platformParty(party));
 
 /** Whether a navigation of an activity is its collection of parties (<activity>_activity_parties). */
 export const isPartyCollection = (rel) => rel?.many === true && !rel.intersect && rel.entity === PARTY_TABLE;

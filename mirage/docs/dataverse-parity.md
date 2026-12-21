@@ -657,27 +657,47 @@ without `cdscode` or inner error. An `any` or `all` lambda needs no listing of i
 collection is false. A collection read's collection-valued `$expand` carries, in each child row, the parent lookup with
 its formatted value, navigation and table annotations, and `<navigation>@odata.nextLink`.
 
-A portal Web API collection answers at most 5,000 rows per response, with an absolute `@odata.nextLink` carrying
+### Portal Web API paging
+
+An OData collection returns at most 5,000 rows per response, with an absolute `@odata.nextLink` carrying
 `$skiptoken` when more rows follow. `Prefer: odata.maxpagesize=N` pages a query with `$top`, a nonempty `$filter`
-or a permission predicate. A Global-scope read without `$top` or `$filter` ignores the preference. A page holds at most
-N rows when the preference applies. Its next link preserves the query, including `$top` when present. A captured portal
-read filtered by two IDs returned one row per page without `$top`. Mirage applies `$top` to the whole result across
-pages. The portal's next link of a permission-filtered read
-carries the permission filter, so following it is checked like a `$filter` on the lookup that scope reads: with only the
-logical lookup listed it answers 403 `90040101` naming `_<lookup>_value`. Mirage's next link is a signed cursor that
-follows the same checks; it is signed for its query, the visitor and the local data: a changed query, a different
-visitor or a committed change answers 400 (restart the query). No `Preference-Applied` header is sent.
+or a permission predicate. A Global-scope read without `$top` or `$filter` ignores the preference by default.
+When the preference applies, each page holds at most N rows. For example, a recorded read filtered by two IDs
+returned one row per page without `$top`. The next link preserves the query, including `$top` when present.
+Mirage applies `$top` across pages of a top-level collection. In an expanded child collection, `$top` limits
+each page separately. The portal sends no `Preference-Applied` header.
+
+Follow the link as returned, with the same visitor. By default, changing the query, switching visitor or committing
+a data change invalidates the signed cursor. Restart the query after a 400 for an invalid cursor. Permission checks
+still apply. A link that carries a permission filter on a lookup can return 403 `90040101` naming `_<lookup>_value`
+if only the logical lookup is listed.
+
+If your portal behaves differently, use [observed query settings](#observed-query-settings) with evidence.
+`webApiGlobalPaging: maxpagesize` applies the page size to unfiltered Global reads and repeats the total on each
+page for `$count=true`. With `webApiPagingCursor: keyset`, a collection can continue across writes. The next
+request uses its own query options and page size, so repeat `Prefer: odata.maxpagesize=N` to keep the same size.
+The cursor still requires the same path and visitor. Expanded child links keep the original query and data revision.
+If you enable `webApiReadCache`, repeating a URL with a different page size can return the cached page.
+
+For `fetchXml` queries, check `@Microsoft.Dynamics.CRM.morerecords` and
+`@Microsoft.Dynamics.CRM.fetchxmlpagingcookie` instead of waiting for `@odata.nextLink`. To include the total,
+use `<fetch count="2" page="1" returntotalrecordcount="true">` and read `@odata.count`. Combining `$count=true`
+with `Prefer: odata.maxpagesize=2` on a FetchXML query without `count` can return 500 `9004010A`.
 
 With an active wildcard exemption, a valid cursor can continue using a readable permission column from the local
 grant even when the Solution does not list that column. Caller-authored query fields still require schema validation.
 
-Every portal Web API response carries `x-ms-request-id`. A JSON answer to a GET, success or error of any status, also
-carries `Server-Timing: response-code; desc=<status>, correlationId; desc=<request id>`; an answer to a write (POST, PUT,
-PATCH, DELETE: 204 or error) carries `Server-Timing: response-code; desc=<status>` alone, and a text or binary answer
-neither, as on a hosted site; no response carries `OData-Version`. A file column upload with `x-ms-transfer-mode:
-chunked` answers 500 `9004010A`: the portal takes a file in one request.
+### Portal Web API response headers
 
-#### Provider-backed tables on the portal Web API
+Look for `x-ms-request-id` on portal Web API responses. The portal omits `OData-Version`. A JSON GET response,
+including an error, normally carries `Server-Timing: response-code; desc=<status>, correlationId; desc=<request id>`.
+Writes carry only `Server-Timing: response-code; desc=<status>`. Text and binary downloads omit `Server-Timing`,
+as can a refused range request. An invalid `Range` such as `bytes=abc` can return an HTML 400 before the portal
+handles the request.
+
+Upload a file column in one request. Sending `x-ms-transfer-mode: chunked` returns 500 `9004010A`.
+
+### Provider-backed tables on the portal Web API
 
 What a hosted site answered for a custom-provider virtual table, with the provider healthy and with the provider
 throwing:

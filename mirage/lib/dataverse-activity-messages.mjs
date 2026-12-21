@@ -12,6 +12,7 @@ import { readMessageRecords } from './dataverse-message-context.mjs';
 import { randomUUID } from 'node:crypto';
 import { DataError } from './data-error.mjs';
 import { parseEntityReference } from './data.mjs';
+import { belongsToActivity } from './dataverse-activity-parties.mjs';
 import { objectTypeCode } from './dataverse-metadata.mjs';
 import { modelOf } from './dataverse-misc-messages.mjs';
 import { annotationMatcher, contextUrl, parsePrefer } from './dataverse-odata.mjs';
@@ -288,6 +289,22 @@ async function removeParent(api, ctx) {
 
 // ---- Email
 
+// A template or another activity can share an email ID. Honor both the lookup and the type column when present.
+const EMAIL_TARGETS = new Set([
+  'email',
+  'activitypointer',
+  String(objectTypeCode('email')),
+  String(objectTypeCode('activitypointer')),
+]);
+function emailAttachment(row, id) {
+  const field = refId(row.objectid) == null ? 'activityid' : 'objectid';
+  const target = row[field];
+  if (idText(refId(target)) !== idText(id)) return false;
+  const logical =
+    target?.logical_name ?? target?.logicalName ?? row[`_${field}_value@Microsoft.Dynamics.CRM.lookuplogicalname`];
+  return [logical, row.objecttypecode].every((type) => !type || EMAIL_TARGETS.has(idText(type)));
+}
+
 // BackgroundSendEmail: the pending outgoing emails the caller can read. Query null: every visible email. A FetchExpression runs
 // its FetchXML, and a QueryExpression on email runs as FetchXML (the async path's conversion). Either way only Pending Send (6)
 // rows are returned, and none changes state. HasAttachments says, per returned email, whether it has attachment rows.
@@ -335,7 +352,7 @@ async function backgroundSendEmail(api, ctx) {
       for (const entry of queued) await outbox.markDelivered(entry.id);
     });
   return respond(ctx, 'BackgroundSendEmail', {
-    HasAttachments: pending.map((row) => attachments.some((a) => idText(refId(a.objectid)) === idText(row.activityid))),
+    HasAttachments: pending.map((row) => attachments.some((a) => emailAttachment(a, row.activityid))),
     EntityCollection: pending,
   });
 }
@@ -513,7 +530,7 @@ function attachmentSize(row) {
 
 function outboxEntry(api, ctx, email, state) {
   const id = idText(email.activityid);
-  const parties = api.store.tableRows('activityparty').filter((row) => idText(refId(row.activityid)) === id);
+  const parties = api.store.tableRows('activityparty').filter((row) => belongsToActivity(row, id, 'email'));
   const list = (column, mask) => [
     ...new Set(
       [
@@ -526,7 +543,7 @@ function outboxEntry(api, ctx, email, state) {
   ];
   const attachments = api.store
     .tableRows('activitymimeattachment')
-    .filter((row) => idText(refId(row.objectid) ?? refId(row.activityid)) === id)
+    .filter((row) => emailAttachment(row, id))
     .sort((a, b) => (a.attachmentnumber ?? 0) - (b.attachmentnumber ?? 0))
     .map((row) => ({
       name: row.filename ?? null,

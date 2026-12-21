@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { WIDGET, keyRulesApi } from './support/dataverse-key-rules.mjs';
+import { queryRulesApi } from './support/dataverse-query-rules.mjs';
 
 const TABLE = "EntityDefinitions(LogicalName='widget')?$select=LogicalName,SchemaName";
 const times = async (count, read) => {
@@ -32,6 +33,42 @@ test('the sixth read of a definition is tagged and kept, and later reads get it 
   assert.equal(later.headers['content-type'], 'application/json; charset=utf-8');
   for (const name of ['odata-version', 'expires', 'preference-applied', 'x-content-type-options'])
     assert.equal(later.headers[name], undefined, name);
+});
+
+// @test-kind contract: a cached definition must keep the service root of the requested Web API version.
+test('each API version keeps its own definition body and read count', async (t) => {
+  const { get, api } = await queryRulesApi(t);
+  const read = (version) => get(`../${version}/${TABLE}`);
+  const current = await times(6, () => read('v9.2'));
+  assert.ok(current.headers.get('etag'));
+  for (const version of ['v8.2', 'v9.0', 'v9.1', 'V9.2']) {
+    const fresh = await read(version);
+    assert.equal(fresh.status, 200);
+    assert.ok(fresh.json['@odata.context'].startsWith(`${api.origin}/api/data/${version}/`), version);
+    assert.equal(fresh.headers.get('etag'), null);
+  }
+  const older = await times(5, () => read('v8.2'));
+  assert.ok(older.headers.get('etag'));
+  assert.deepEqual((await read('v8.2')).json, older.json);
+  assert.deepEqual((await read('v9.2')).json, current.json);
+});
+
+// @test-kind contract: Mirage must keep the negotiated 4.01 control names and never send them to 4.0 clients.
+test('a kept definition uses its negotiated OData format across repeated and mixed reads', async (t) => {
+  const { send } = await keyRulesApi(t);
+  const read401 = () => send('GET', TABLE, { headers: { 'odata-maxversion': '4.01' } });
+  const modern = await times(6, read401);
+  assert.ok(modern.headers.etag);
+  assert.ok(modern.json['@context']);
+  assert.equal((await read401()).text, modern.text);
+  const legacy = await send('GET', TABLE);
+  assert.equal(legacy.headers.etag, undefined);
+  assert.equal(legacy.json['@odata.context'], modern.json['@context']);
+  assert.equal(legacy.json['@context'], undefined);
+  const kept = await times(6, () => send('GET', TABLE, { headers: { 'odata-maxversion': '4.0' } }));
+  assert.equal(kept.text, legacy.text);
+  assert.ok(kept.headers.etag);
+  assert.equal((await read401()).text, modern.text);
 });
 
 test('a definition read that names the tag answers 304 at any time, and no other condition does', async (t) => {
@@ -94,6 +131,31 @@ test('the parts of a $batch share the kept answers', async (t) => {
   const head = part.slice(0, part.indexOf('\r\n\r\n'));
   assert.match(head, /^ETag: "1033\d+"$/m);
   assert.doesNotMatch(head, /^(?:OData-Version|Expires):/m);
+});
+
+// @test-kind contract: a cached batch part keeps its own context origin without changing the listener's answer.
+test('a definition read in a batch keeps the part origin after the sixth read', async (t) => {
+  const { send, base } = await keyRulesApi(t);
+  const other = 'https://contoso.invalid';
+  const body = `--b\r\nContent-Type: application/http\r\nContent-Transfer-Encoding: binary\r\n\r\nGET ${other}/api/data/v9.2/${TABLE} HTTP/1.1\r\nAccept: application/json\r\n\r\n\r\n--b--\r\n`;
+  const read = async () => {
+    const batch = await send('POST', '$batch', { body, headers: { 'content-type': 'multipart/mixed;boundary=b' } });
+    assert.equal(batch.status, 200, batch.text);
+    return {
+      head: batch.text.slice(0, batch.text.indexOf('{')),
+      text: batch.text.slice(batch.text.indexOf('{'), batch.text.lastIndexOf('}') + 1),
+    };
+  };
+  const first = await read();
+  assert.equal(new URL(JSON.parse(first.text)['@odata.context']).origin, other);
+  assert.equal((await times(5, read)).text, first.text);
+  const kept = await read();
+  assert.match(kept.head, /^ETag: "1033\d+"$/m);
+  assert.doesNotMatch(kept.head, /^(?:OData-Version|Expires):/m);
+  assert.equal(kept.text, first.text);
+  const local = await times(7, () => send('GET', TABLE));
+  assert.equal(new URL(local.json['@odata.context']).origin, new URL(base).origin);
+  assert.equal((await read()).text, first.text);
 });
 
 test('a kept table list and its count keep nosniff, a kept table does not', async (t) => {

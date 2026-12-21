@@ -41,6 +41,7 @@ const scripts = [
   ['project-boundary.mjs', /Takes no options/, 1],
   ['sonar-rules.mjs', /--base <rev>/, 2],
   ['check-workflows.mjs', /--cache-key[\s\S]*--provision/, 1],
+  ['git-hooks.mjs', /pre-commit[\s\S]*pre-push[\s\S]*downloads[\s\S]*registry/, 1],
   ['release-check.mjs', /Takes no options/, 1],
   ['codeql.mjs', /Takes no options/, 1],
   ['docker-image.mjs', /tags[\s\S]*VARIANT[\s\S]*DIST_TAG[\s\S]*BRANCH, SHA/, 1],

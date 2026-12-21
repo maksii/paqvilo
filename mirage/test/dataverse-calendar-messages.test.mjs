@@ -323,6 +323,72 @@ test('Book refuses a conflicting appointment without writing it, and an invalid 
   );
 });
 
+test('Book keeps the parties of a same-ID email out of appointment scheduling', async () => {
+  const t = await setup();
+  const activityid = '77777777-7777-4777-8777-777777777777';
+  const emailParty = {
+    activitypartyid: UNKNOWN,
+    activityid: { id: activityid, logical_name: 'email' },
+    partyid: RESOURCE,
+    participationtypemask: 2,
+  };
+  t.store.state.tables.activityparty = [emailParty];
+  const scheduledstart = '2026-11-22T10:00:00Z';
+  const scheduledend = '2026-11-22T11:00:00Z';
+  const booked = await action(t.api, 'Book', {
+    user: t.admin,
+    body: { activityid, scheduledstart, scheduledend, requiredattendees: [OTHER] },
+  });
+  assert.equal(booked.body.ValidationResult.ValidationSuccess, true);
+  const parties = rows(t, 'activityparty');
+  assert.deepEqual(
+    parties.find((party) => party.activitypartyid === UNKNOWN),
+    emailParty,
+  );
+  assert.deepEqual(parties.find((party) => party.partyid === OTHER).activityid, {
+    id: activityid,
+    logical_name: 'appointment',
+  });
+  assert.deepEqual(await busy(t, scheduledstart, scheduledend), []);
+  // The email's party is occupied in another appointment. It must not block this appointment's validation.
+  const other = await action(t.api, 'Book', {
+    user: t.admin,
+    body: { scheduledstart, scheduledend, requiredattendees: [RESOURCE] },
+  });
+  assert.equal(other.body.ValidationResult.ValidationSuccess, true);
+  const validated = await action(t.api, 'Validate', { user: t.admin, body: { Activities: [{ activityid }] } });
+  assert.equal(validated.body.Result[0].ValidationSuccess, true);
+});
+
+test('an appointment with a series ID still respects that series when checking availability', async () => {
+  const t = await setup();
+  const series = await action(t.api, 'Book', { user: t.admin, body: weekly() });
+  const activityid = series.body.ValidationResult.ActivityId;
+  const slot = { activityid, scheduledstart: '2026-11-02T09:00:00Z', scheduledend: '2026-11-02T10:00:00Z' };
+  const book = (resource) => action(t.api, 'Book', { user: t.admin, body: { ...slot, requiredattendees: [resource] } });
+  assert.equal((await book(RESOURCE)).body.ValidationResult.ValidationSuccess, false);
+  assert.equal((await book(OTHER)).body.ValidationResult.ValidationSuccess, true);
+  const blocks = await busy(t, '2026-11-02T00:00:00Z', '2026-11-10T00:00:00Z');
+  assert.deepEqual(
+    blocks.map((block) => block.Start),
+    ['2026-11-02T09:00:00.000Z', '2026-11-04T09:00:00.000Z', '2026-11-09T09:00:00.000Z'],
+  );
+});
+
+// @test-kind compatibility: older calendar rows may identify the parent appointment by a bare ID
+test('QuerySchedule includes untyped attendees of an appointment', async () => {
+  const t = await setup();
+  const activityid = UNKNOWN;
+  const scheduledstart = '2026-11-22T10:00:00Z';
+  const scheduledend = '2026-11-22T11:00:00Z';
+  t.store.state.tables.appointment = [{ activityid, scheduledstart, scheduledend, statecode: 0 }];
+  t.store.state.tables.activityparty = [{ activityid, partyid: RESOURCE, participationtypemask: 5 }];
+  assert.deepEqual(
+    (await busy(t, scheduledstart, scheduledend)).map((entry) => entry.SourceId),
+    [activityid],
+  );
+});
+
 test('Reschedule moves an appointment when it is free, and Validate reports its own time as valid', async () => {
   const t = await setup();
   const booked = await action(t.api, 'Book', {

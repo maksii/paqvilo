@@ -66,28 +66,29 @@ export async function discoverSolutionRoots(
   return ordered;
 }
 
+// Direct inspection and standalone runtimes can skip Solution discovery entirely.
+export function assertSolutionOrder(order, project) {
+  if (order === undefined) return;
+  if (project) throw new Error('--solution-order is supplied by the project configuration (solutionOrder).');
+  if (!['derived', 'explicit'].includes(order)) throw new Error('--solution-order must be derived or explicit');
+}
+
 /**
  * Solution roots of a run, resolved alike by `serve`, `bootstrap-report` and project-less
  * tools: explicit --solution-root values, else the catalogue site's mirage
  * `solutionRoots`, else roots discovered next to the portal repository. The roots are a
  * set layered in derived order (definition before extension, independent roots by name)
- * unless the order is explicitly requested (`--solution-order explicit`, or the
- * catalogue site's `solutionOrder: explicit`), which keeps the listed order.
+ * unless the order is explicit. For either list, `--solution-order` takes precedence
+ * over the catalogue site's `solutionOrder`. Discovery always derives its own order.
  */
 export async function resolveSolutionRoots({ sourceDir, explicitRoots, explicitOrder, catalogue, cacheFile } = {}) {
-  if (explicitOrder !== undefined && !['derived', 'explicit'].includes(explicitOrder))
-    throw new Error('--solution-order must be derived or explicit');
-  if (explicitRoots?.length)
+  assertSolutionOrder(explicitOrder);
+  const listed = explicitRoots?.length ? explicitRoots : catalogue?.solutionRoots;
+  if (listed?.length)
     return {
-      roots: explicitRoots.map((root) => path.resolve(root)),
-      order: explicitOrder === 'explicit' ? 'explicit' : 'derived',
-      source: 'cli',
-    };
-  if (catalogue?.solutionRoots?.length)
-    return {
-      roots: catalogue.solutionRoots.map((root) => path.resolve(root)),
-      order: catalogue.solutionOrder === 'explicit' ? 'explicit' : 'derived',
-      source: 'catalogue',
+      roots: listed.map((root) => path.resolve(root)),
+      order: (explicitOrder ?? catalogue?.solutionOrder) === 'explicit' ? 'explicit' : 'derived',
+      source: explicitRoots?.length ? 'cli' : 'catalogue',
     };
   if (sourceDir === undefined)
     requiredArgument(

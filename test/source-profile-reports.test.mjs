@@ -124,6 +124,57 @@ test('an unavailable branch reports the affected environment and cannot pass a w
   assert.equal(original.resolved.sites[0].sourceDir, prod);
 });
 
+// @test-kind contract: a multi-site path report applies launch overrides only to the active site, with or without profiles.
+test('one-off source and environment choices stay on the selected site without source profiles', async (t) => {
+  withoutToolkitEnvironment(t);
+  const fx = createFixture();
+  t.after(fx.cleanup);
+  const config = fx.file('paqvilo.config.yml');
+  fs.writeFileSync(
+    config,
+    JSON.stringify({
+      defaultSite: 'main',
+      sourceRoot: '.',
+      sites: {
+        main: { source: 'shared', environments: { dev: 'https://dev.test', test: 'https://test.test' } },
+        other: { source: 'other', environments: { stage: 'https://other.test' } },
+      },
+    }),
+  );
+  const args = { config, env: 'test', source: fx.dir };
+  const resolved = await resolveCatalogue(args, {});
+  assert.deepEqual(
+    resolved.sites.map((site) => [site.name, site.sourceDir, site.provenance.sourceDir]),
+    [
+      ['main', fx.dir, 'command line'],
+      ['other', fx.file('other'), 'catalogue'],
+    ],
+  );
+  assert.deepEqual(await resolveCatalogue({ ...args, 'source-profile': 'default' }, {}), resolved);
+  const output = [];
+  t.mock.method(console, 'log', (text) => output.push(text));
+  assert.equal(await list(null, { ...args, json: true }), 0);
+  const report = JSON.parse(output.pop());
+  assert.equal(report.inEffect.source, fx.dir);
+  assert.deepEqual(report.resolved, resolved);
+
+  const env = { PAQVILO_SOURCE: 'personal', PAQVILO_ENV: 'test', PAQVILO_OTHER_SOURCE: 'other-personal' };
+  const implicit = await resolveCatalogue({ config }, env);
+  assert.deepEqual(
+    implicit.sites.map((site) => [site.sourceDir, site.provenance.sourceDir]),
+    [
+      [fx.file('personal'), 'shell'],
+      [fx.file('other-personal'), 'shell'],
+    ],
+  );
+  const explicit = await resolveCatalogue({ config, site: 'main' }, env);
+  assert.deepEqual(
+    explicit.sites.map((site) => site.sourceDir),
+    [fx.file('shared')],
+  );
+  assert.equal(explicit.sites[0].provenance.sourceDir, 'catalogue');
+});
+
 test('a one-off profile targets only the active environment and preserves the defaults of unrelated sites', async (t) => {
   const { config, stage, prod } = fixture(t);
   const catalogue = JSON.parse(fs.readFileSync(config, 'utf8'));

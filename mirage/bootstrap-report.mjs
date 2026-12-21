@@ -27,7 +27,7 @@ import { SolutionFileCache } from './lib/solution-cache.mjs';
 import { importSolutionMetadata } from './lib/solution-metadata.mjs';
 import { importSolutionData, applySolutionData } from './lib/solution-data.mjs';
 import { buildPermissionModel, portalWebRoles } from './lib/permissions.mjs';
-import { resolveSolutionRoots } from './lib/solution-roots.mjs';
+import { assertSolutionOrder, resolveSolutionRoots } from './lib/solution-roots.mjs';
 import { catalogueStateFile } from './lib/source-state.mjs';
 import { loadProjectConfig, projectOrigin, observedConfig } from './lib/project-config.mjs';
 import {
@@ -239,36 +239,39 @@ function reportWebApiSettings(portal, state) {
     }));
 }
 
+async function projectReportInputs(args) {
+  const project = await loadProjectConfig(args.project);
+  const portal = project.portals.find((item) => item.id === (args.portal ?? project.defaultPortal));
+  if (!portal) throw new Error(`Portal '${args.portal}' is not configured in ${project.configFile}`);
+  return {
+    label: `${path.basename(project.configFile)}#${portal.id}`,
+    configFile: project.configFile,
+    sourceDir: portal.sourceDir,
+    solutionRoots: portal.solutionRoots,
+    order: project.solutionOrder,
+    deploymentProfile: args['deployment-profile'] ?? portal.deploymentProfile ?? undefined,
+    deploymentProfiles: portal.deploymentProfiles,
+    dataModel: args['data-model'] ?? portal.dataModel ?? undefined,
+    origin: projectOrigin(project, portal),
+    observed: portal.observed,
+    platform: portal.platform,
+    environmentVariables: project.environmentVariables,
+    pluginAssemblyBuilds: project.pluginAssemblyBuilds ?? null,
+    lcid: project.lcid,
+    cacheFile: path.join(
+      project.stateDirectory ??
+        path.join(path.dirname(project.configFile), '.paqvilo/simulator/projects', project.stateNamespace),
+      portal.id,
+      'cache',
+      'solution-sources.json',
+    ),
+  };
+}
+
 export async function resolveReportInputs(args) {
   assertSourceProfileFlags(args);
-  if (args.project) {
-    const project = await loadProjectConfig(args.project);
-    const portal = project.portals.find((item) => item.id === (args.portal ?? project.defaultPortal));
-    if (!portal) throw new Error(`Portal '${args.portal}' is not configured in ${project.configFile}`);
-    return {
-      label: `${path.basename(project.configFile)}#${portal.id}`,
-      configFile: project.configFile,
-      sourceDir: portal.sourceDir,
-      solutionRoots: portal.solutionRoots,
-      order: project.solutionOrder,
-      deploymentProfile: args['deployment-profile'] ?? portal.deploymentProfile ?? undefined,
-      deploymentProfiles: portal.deploymentProfiles,
-      dataModel: args['data-model'] ?? portal.dataModel ?? undefined,
-      origin: projectOrigin(project, portal),
-      observed: portal.observed,
-      platform: portal.platform,
-      environmentVariables: project.environmentVariables,
-      pluginAssemblyBuilds: project.pluginAssemblyBuilds ?? null,
-      lcid: project.lcid,
-      cacheFile: path.join(
-        project.stateDirectory ??
-          path.join(path.dirname(project.configFile), '.paqvilo/simulator/projects', project.stateNamespace),
-        portal.id,
-        'cache',
-        'solution-sources.json',
-      ),
-    };
-  }
+  assertSolutionOrder(args['solution-order'], args.project);
+  if (args.project) return projectReportInputs(args);
   if (args.source && !args.site && args['source-profile'] && args['source-profile'] !== 'default')
     throw new Error('Include --site when using --source-profile with --source.');
   let cfg;
@@ -289,8 +292,12 @@ export async function resolveReportInputs(args) {
   const siteMirage = cfg?.mirageConfig;
   // The same cache as `cli.mjs serve` for this site (next to its state; "default" without --site).
   const stateRoot = path.join(cfg?.stateDir ?? path.join(process.cwd(), '.paqvilo'), 'simulator');
+  const selection =
+    cfg?.sourceSelection && args['solution-order']
+      ? { ...cfg, mirageConfig: { ...siteMirage, solutionOrder: args['solution-order'] } }
+      : cfg;
   const cacheFor = (roots) => {
-    const file = catalogueStateFile(stateRoot, cfg ?? { siteName: 'default' }, roots);
+    const file = catalogueStateFile(stateRoot, selection ?? { siteName: 'default' }, roots);
     return path.join(path.dirname(file), 'cache', 'solution-sources.json');
   };
   // The same resolution as `cli.mjs serve`: --solution-root, else the catalogue site's

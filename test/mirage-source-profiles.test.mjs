@@ -5,6 +5,7 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { connectRuntime } from '../mirage/testing/runtime.mjs';
+import { resolveReportInputs } from '../mirage/bootstrap-report.mjs';
 import { runMirageCommand } from '../mirage/cli-command.mjs';
 import { catalogueStateFile } from '../mirage/lib/source-state.mjs';
 import { loadCatalogue, loadConfig } from '../lense/config.mjs';
@@ -79,7 +80,7 @@ test('a profile follows the selected environment into a real Mirage child and ca
   );
 });
 
-test('direct render keeps state separate for different reference origins and reversed explicit Solution layers', async (t) => {
+async function directProfile(t) {
   const { directory, defaults } = await workspace(t);
   const config = path.join(directory, 'direct.json');
   const roots = ['one', 'two'].map((name) => path.join(directory, name));
@@ -90,7 +91,13 @@ test('direct render keeps state separate for different reference origins and rev
     sourceProfile: 'current',
     sourceProfiles: { current: { portal: { repo: path.join(defaults, 'portal') } } },
   };
-  await fs.writeFile(config, JSON.stringify({ sites: { sample: site } }));
+  const save = () => fs.writeFile(config, JSON.stringify({ sites: { sample: site } }));
+  return { directory, config, roots, site, save };
+}
+
+test('direct render keeps state separate for different reference origins and reversed explicit Solution layers', async (t) => {
+  const { directory, config, roots, save } = await directProfile(t);
+  await save();
   const render = async (origin, layers) => {
     const errors = [];
     const code = await runMirageCommand(
@@ -116,6 +123,69 @@ test('direct render keeps state separate for different reference origins and rev
   assert.equal(await render('https://one.invalid', roots), 1);
   assert.equal(await render('https://two.invalid', roots), 2);
   assert.equal(await render('https://two.invalid', roots.toReversed()), 3);
+});
+
+test('profile state and bootstrap cache follow the same Solution order for catalogue and CLI roots', async (t) => {
+  const { config, roots, site, save } = await directProfile(t);
+  site.mirage = { solutionRoots: roots, solutionOrder: 'explicit' };
+  await save();
+  const render = async (cliRoots, order, expectedOrder) => {
+    const report = await resolveReportInputs({ config, 'solution-root': cliRoots, 'solution-order': order });
+    assert.equal(report.rootSource, cliRoots ? 'cli' : 'catalogue');
+    assert.deepEqual(report.solutionRoots, cliRoots ?? site.mirage.solutionRoots);
+    assert.equal(report.order, expectedOrder);
+    const errors = [];
+    const code = await runMirageCommand(
+      [
+        'render',
+        '--config',
+        config,
+        ...(order ? ['--solution-order', order] : []),
+        ...(cliRoots ?? []).flatMap((root) => ['--solution-root', root]),
+      ],
+      { stdout: { write() {} }, stderr: { write: (line) => errors.push(line) } },
+    );
+    assert.equal(code, 0, errors.join(''));
+    const stateFile = path.resolve(path.dirname(report.cacheFile), '..', 'state.json');
+    await fs.access(stateFile);
+    return stateFile;
+  };
+  const derived = await render(undefined, 'derived', 'derived');
+  const explicit = await render(undefined, undefined, 'explicit');
+  assert.notEqual(explicit, derived);
+  const reversed = await render(roots.toReversed(), undefined, 'explicit');
+  assert.notEqual(reversed, explicit);
+  assert.equal(await render(roots.toReversed(), 'derived', 'derived'), derived);
+  site.mirage.solutionOrder = 'derived';
+  await save();
+  assert.equal(await render(undefined, 'explicit', 'explicit'), explicit);
+  assert.equal(await render(roots.toReversed(), 'explicit', 'explicit'), reversed);
+});
+
+test('bootstrap-report rejects Solution order overrides when a project supplies the order', async (t) => {
+  const { directory, defaults, run } = await workspace(t);
+  const project = path.join(directory, 'project.json');
+  const portals = [{ id: 'sample', path: path.join(defaults, 'portal') }];
+  await fs.writeFile(project, JSON.stringify({ version: 1, portals, solutions: [], solutionOrder: 'derived' }));
+  assert.equal((await resolveReportInputs({ project })).order, 'derived');
+  for (const order of ['explicit', 'bogus']) {
+    const result = await run([
+      'mirage',
+      'bootstrap-report',
+      '--project',
+      project,
+      '--solution-order',
+      order,
+      '--no-cache',
+      '--json',
+    ]);
+    assert.equal(result.status, 1, order);
+    assert.equal(result.stderr, '');
+    assert.equal(
+      JSON.parse(result.stdout).error.message,
+      '--solution-order is supplied by the project configuration (solutionOrder).',
+    );
+  }
 });
 
 test('standalone Mirage keeps the ordered Solution checkout separate from the portal and honours explicit roots', async (t) => {

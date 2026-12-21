@@ -1,4 +1,4 @@
-import { dataverseJson, dataverseJsonResponse } from './dataverse-json-response.mjs';
+import { dataverse401Response, dataverseJson, dataverseJsonResponse } from './dataverse-json-response.mjs';
 
 // The organization keeps the answers of table definitions that are read again and again (live December 2026, read-only probes of
 // 34 addresses, open29 *.000 and q17w-s7 s.metadata.header.*):
@@ -44,7 +44,7 @@ const namesTag = (header, etag) =>
 export function createDefinitionReads({ store, metadata, typeLayout, notModified }) {
   let version;
   let reads = new Map();
-  return async function read({ path, search, headers }, answer) {
+  return async function read({ origin, apiVersion, odata401, path, search, headers }, answer) {
     const address = decoded(path.replace(/^\/api\/data\/v[\d.]+\//i, ''));
     if (!isKept(address)) return answer();
     const current = metadata.etag().slice(1, -1);
@@ -53,7 +53,8 @@ export function createDefinitionReads({ store, metadata, typeLayout, notModified
       reads = new Map();
     }
     const etag = `"${store.state.settings?.languageCode ?? 1033}${version}"`;
-    const key = address + search;
+    // @odata.context names the listener and API version. OData 4.01 spells it @context.
+    const key = `${odata401 ? '4.01' : '4.0'} ${origin}/api/data/${apiVersion}/${address}${search}`;
     const entry = reads.get(key) ?? { count: 0 };
     if (entry.body !== undefined) {
       if (namesTag(headers['if-none-match'], etag)) return notModified(etag);
@@ -79,7 +80,8 @@ export function createDefinitionReads({ store, metadata, typeLayout, notModified
     reads.set(key, entry);
     entry.count += 1;
     if (entry.count < READS_BEFORE_KEPT) return result;
-    const shaped = dataverseJsonResponse(result, headers.accept, typeLayout);
+    const negotiated = dataverseJsonResponse(result, headers.accept, typeLayout);
+    const shaped = odata401 ? dataverse401Response(negotiated, headers) : negotiated;
     const type = shaped.headers?.['Content-Type'] ?? shaped.headers?.['content-type'];
     entry.body = typeof shaped.body === 'string' ? shaped.body : dataverseJson(shaped.body, type);
     return { ...result, headers: { ...result.headers, ETag: etag, expires: undefined } };

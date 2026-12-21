@@ -42,7 +42,8 @@ const createSimulator = async (options) => {
 const adminEntryOf = (simulator) => new URL('/_sim/', simulator.adminUrl).href;
 // The command modules load after the invocation has been parsed and checked: their module graph is most of this
 // process's start-up, and an invocation refused for its options or its command never needs it.
-let importPortal, createPortalRenderer, builtinPresets, presetDescriptor, resolveSolutionRoots, loadOrganizationSources;
+let importPortal, createPortalRenderer, builtinPresets, presetDescriptor, loadOrganizationSources;
+let assertSolutionOrder, resolveSolutionRoots;
 let bootstrapProject, loadProjectConfig, projectOrigin, projectStateFile, projectSummary;
 let resolveDeploymentProfiles, loadDeploymentProfiles, deploymentProfilesSummary;
 let runtimeOptions, configuredSettingKeys, startupPresetChoice, commandLinePreset;
@@ -51,7 +52,7 @@ const loadCommandModules = async () => {
   await loadPresets();
   ({ importPortal } = await import('./lib/importer.mjs'));
   ({ createPortalRenderer } = await import('./lib/liquid.mjs'));
-  ({ resolveSolutionRoots } = await import('./lib/solution-roots.mjs'));
+  ({ assertSolutionOrder, resolveSolutionRoots } = await import('./lib/solution-roots.mjs'));
   ({ loadOrganizationSources } = await import('./lib/solution-runtime-source.mjs'));
   ({ bootstrapProject, loadProjectConfig, projectOrigin, projectStateFile, projectSummary } =
     await import('./lib/project-config.mjs'));
@@ -657,6 +658,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
         ),
       );
     } else {
+      assertSolutionOrder(args['solution-order'], args.project);
       assertPathOptions(args, INPUT_PATHS);
       const project = args.project ? await loadProjectConfig(args.project) : null;
       const siteSettings = effectiveSelection(await catalogueSiteMirage(args, cwd, project), args);
@@ -670,8 +672,6 @@ Live access uses the selected connected browser identity. Exact parity requires 
       if (project && args.source) throw new Error('Use either --project or --source, not both.');
       if (project && args['solution-root']?.length)
         throw new Error('--solution-root is supplied by the project configuration.');
-      if (project && args['solution-order'])
-        throw new Error('--solution-order is supplied by the project configuration (solutionOrder).');
       if (project && args['data-model'])
         throw new Error("--data-model is supplied by the project configuration (the portal's dataModel).");
       if (args['data-model'] != null && !['standard', 'enhanced'].includes(args['data-model']))

@@ -455,10 +455,11 @@ Outside `/_sim/api`: `/_sim/events` (server-sent `logs` and `trace` channels), `
 Use `PATCH /_sim/api/plugins` with the usual `x-sim-csrf` header and a nonempty map of rule IDs to booleans.
 For example, `{"rules":{"a":false,"b":true}}` disables rule `a` and enables rule `b`. The response is
 `{"batchId":"<id>"}` (200). An invalid flag (400) or unknown ID (404) leaves every rule unchanged.
-The batch and its previous flags persist in one transaction, a single commit on [journaled stores](state-storage.md).
+Mirage applies the batch and records the previous flags in one transaction, a single commit on [journaled stores](state-storage.md).
 
-To restore the latest batch, send `{"undo":"<id>"}` to the same PATCH route with the returned batch ID. This works
-after restart and restores omitted flags too. A successful undo returns `{"undone":"<id>"}` (200) and consumes
+To restore the latest batch, send `{"undo":"<id>"}` to the same PATCH route with the returned batch ID. This also restores omitted flags.
+With persisted state you can undo after a restart. In dry-run mode, undo before stopping Mirage.
+A successful undo returns `{"undone":"<id>"}` (200) and consumes
 the undo record. A later batch replaces the record. A stale ID or a changed or missing target rule returns 409
 without overwriting any changes. Use `GET /_sim/api/plugins` to read the rule list.
 

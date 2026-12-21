@@ -38,6 +38,75 @@ function catalogue(fx, origin, sites = { sample: {} }) {
   return file;
 }
 
+// @test-kind contract: implicit selection analyzes the first standalone site when no defaultSite is configured.
+test('analyze selects a standalone first site without a default site or portal', async (t) => {
+  const fx = createFixture();
+  t.after(fx.cleanup);
+  fx.write('schema/Other/Solution.xml', '<SolutionManifest><Version>1.0.0.0</Version></SolutionManifest>');
+  for (const kind of ['dataverse-api', 'model-driven']) {
+    const config = fx.file('analysis-catalogue.json');
+    const mirage = { runtime: { kind }, solutionRoots: ['schema'] };
+    fs.writeFileSync(config, JSON.stringify({ sites: { organization: { mirage } } }));
+    const unknown = await run(fx.dir, 'analyze', config, '--env', 'missing', '--json');
+    assert.equal(unknown.status, 1, kind);
+    assert.match(JSON.parse(unknown.stdout).errors[0].message, /Unknown environment "missing"/);
+    const local = await run(fx.dir, 'analyze', config, '--env', 'local', '--json');
+    assert.equal(local.status, 0, local.stdout + local.stderr);
+    const result = await run(fx.dir, 'analyze', config, '--json');
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const { reports } = JSON.parse(result.stdout);
+    assert.deepEqual(
+      reports.map((report) => report.site),
+      ['organization'],
+    );
+    assert.ok(reports[0].analysis.coverage.roots.some((root) => root.kind === 'solution'));
+    assert.ok(reports[0].analysis.coverage.domains.some((domain) => domain.domain === 'alm' && domain.recognized > 0));
+  }
+});
+
+// @test-kind contract: --source adds a standalone analysis root without dropping declared Solution or project roots.
+test('analyze checks explicit sources on implicit, named and all standalone catalogue sites', async (t) => {
+  const fx = createFixture();
+  t.after(fx.cleanup);
+  fx.write('schema/Other/Solution.xml', '<SolutionManifest><Version>1.0.0.0</Version></SolutionManifest>');
+  fx.write('bad/Other/Solution.xml', '<Broken');
+  fx.write('portal/web-files/.keep', '');
+  fx.write('project.json', JSON.stringify({ version: 2, portals: ['portal'], solutions: ['schema'] }));
+  const sites = {
+    organization: { mirage: { runtime: { kind: 'dataverse-api' }, solutionRoots: ['schema'] } },
+    application: { mirage: { runtime: { kind: 'model-driven' }, project: './project.json' } },
+  };
+  const config = fx.file('analysis-catalogue.json');
+  fs.writeFileSync(config, JSON.stringify({ sites }));
+  for (const selection of [[], ['--site', 'organization'], ['--all']]) {
+    for (const source of ['bad', 'missing']) {
+      const result = await run(fx.dir, 'analyze', config, ...selection, '--source', source, '--json');
+      assert.equal(result.status, 1, [selection, source].join(' '));
+      const { reports, ok } = JSON.parse(result.stdout);
+      assert.equal(ok, false);
+      assert.deepEqual(
+        reports.map((report) => report.site),
+        selection.includes('--all') ? Object.keys(sites) : ['organization'],
+      );
+      for (const { site, analysis } of reports) {
+        assert.equal(analysis.complete, false);
+        const kinds = analysis.coverage.roots.map((root) => root.kind);
+        assert.deepEqual(
+          kinds,
+          site === 'application' ? ['source', 'project', 'portal', 'solution'] : ['source', 'solution'],
+        );
+        assert.ok(analysis.coverage.roots.find((root) => root.kind === 'solution').complete);
+        if (source === 'missing')
+          assert.deepEqual(analysis.coverage.skipped, [{ file: 'source-1', reason: 'unreadable-source-root' }]);
+        else
+          assert.ok(
+            analysis.findings.some((item) => item.ruleId === 'DV-SOURCE-001' && item.file === 'bad/Other/Solution.xml'),
+          );
+      }
+    }
+  }
+});
+
 test('doctor remains advisory, analyze gates errors and neither requests a configured portal', async (t) => {
   const fx = createFixture();
   t.after(fx.cleanup);

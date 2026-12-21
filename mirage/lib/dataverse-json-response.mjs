@@ -107,9 +107,11 @@ const unprefixed = (value) => {
     }),
   );
 };
+export const acceptsOData401 = (headers) => String(headers['odata-maxversion'] ?? '').trim() === '4.01';
+
 /** The answer of a request that accepts OData 4.01 (OData-MaxVersion). A response without content keeps 4.0. */
 export function dataverse401Response(result, headers = {}) {
-  if (String(headers['odata-maxversion'] ?? '').trim() !== '4.01') return result;
+  if (!acceptsOData401(headers)) return result;
   const { body } = result;
   if (!body || typeof body !== 'object' || Buffer.isBuffer(body)) return result;
   // The names no longer tell annotations apart, so the order is settled first and kept.
