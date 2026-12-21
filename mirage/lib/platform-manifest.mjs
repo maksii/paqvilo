@@ -927,7 +927,7 @@ export function localizePlatformBundles(html) {
   }
   const parts = [];
   let start = 0;
-  for (const offset of offsets.sort((a, b) => a - b)) {
+  for (const offset of offsets.toSorted((a, b) => a - b)) {
     parts.push(html.slice(start, offset));
     start = offset + PLATFORM_CDN.length;
   }

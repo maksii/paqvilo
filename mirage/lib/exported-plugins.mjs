@@ -2263,9 +2263,8 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
   const inSpan = (span, fn) => (span ? tracing.run(span, fn) : fn());
   // A webhook or CLR wait suspends the current step, preserving the stage and its remaining registrations.
   /* NOSONAR: single-pass routine, splitting it would change shared state */ const run = function* () {
-    for (let index = 0; index < matched.length; index++) {
-      const item = matched[index],
-        bridged = bridgedStep(item) === 1;
+    for (const item of matched) {
+      const bridged = bridgedStep(item) === 1;
       if (['create', 'update'].includes(operation)) changedAttributes = Object.keys(target ?? {});
       else if (['createmultiple', 'updatemultiple'].includes(operation))
         changedAttributes = [...new Set((targets ?? []).flatMap((entry) => Object.keys(entry.attributes ?? {})))];
