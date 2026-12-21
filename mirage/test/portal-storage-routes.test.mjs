@@ -23,7 +23,7 @@ const WEBFILE = 'b0000000-0000-4000-8000-000000000081';
 const CONTACT = 'c0000000-0000-4000-8000-000000000081';
 const CLIENT = '99999999-9999-4999-8999-999999999981';
 
-async function portalFixture(t, { settings = [], providers } = {}) {
+async function portalFixture(t, { settings = [], providers, extraFiles = {} } = {}) {
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'portal-storage-'));
   ownedFixture(t).remove(() => fs.rm(dir, { recursive: true, force: true }));
   const source = path.join(dir, 'portal'),
@@ -33,6 +33,7 @@ async function portalFixture(t, { settings = [], providers } = {}) {
     'Home.webpage.yml': 'adx_webpageid: home\nadx_name: Home\nadx_partialurl: /\nadx_isroot: true',
     'web-files/logo.webfile.yml': `adx_webfileid: ${WEBFILE}\nadx_name: logo.txt\nadx_partialurl: logo.txt\nadx_parentpageid: home\nfilename: logo.txt`,
     'web-files/logo.txt': 'export bytes',
+    ...extraFiles,
     'sitesetting.yml':
       settings
         .map(
@@ -171,6 +172,63 @@ test('an Azure Blob Storage web file is served from route portalWebFiles and nev
   assert.equal(await served.text(), 'cloud bytes');
 });
 
+// @test-kind compatibility+contract: Learn power-pages/configure/web-files Cloud Blob Address, mapped to a local provider
+test('cloud web files use the supplied container and case-sensitive blob name even without an exported attachment', async (t) => {
+  const providers = { storage: { cloud: { kind: 'local-disk', root: 'cloud' } }, routes: { portalWebFiles: 'cloud' } };
+  const { sim, stateDir } = await portalFixture(t, {
+    settings: [['WebFiles/StorageLocation', 'AzureBlobStorage']],
+    providers,
+    extraFiles: {
+      'web-files/poster.webfile.yml':
+        'adx_webfileid: poster\nadx_name: Poster\nadx_partialurl: poster.txt\nadx_parentpageid: home\nadx_cloudblobaddress: assets/News/Issue 1.txt',
+      'web-files/expired.webfile.yml':
+        'adx_webfileid: expired\nadx_name: Expired\nadx_partialurl: expired.txt\nadx_parentpageid: home\nadx_cloudblobaddress: assets/News/Issue 1.txt\nadx_expirationdate: 2001-01-01',
+      'web-files/logo.webfile.yml': `adx_webfileid: ${WEBFILE}\nadx_name: logo.txt\nadx_partialurl: logo.txt\nadx_parentpageid: home\nmspp_cloudblobaddress: assets/News/issue 1.txt`,
+    },
+  });
+  const cloud = createLocalDiskStorage({ root: path.join(stateDir, 'cloud') });
+  await cloud.put(`webfiles/${WEBFILE}/logo.txt`, Buffer.from('legacy bytes'));
+  for (const name of ['Issue 1.txt', 'issue 1.txt']) {
+    const hex = Buffer.from('News/' + name).toString('hex');
+    await cloud.put(`webfiles/by-address/assets/${hex}`, Buffer.from(name));
+  }
+  await cloud.close();
+  const poster = await fetch(`${sim.url}/poster.txt`);
+  assert.equal(poster.status, 200);
+  assert.equal(await poster.text(), 'Issue 1.txt');
+  assert.match(poster.headers.get('content-disposition'), /poster\.txt$/);
+  const cached = await fetch(`${sim.url}/poster.txt`, { headers: { 'if-none-match': poster.headers.get('etag') } });
+  assert.equal(cached.status, 304);
+  const logo = await fetch(`${sim.url}/logo.txt`);
+  assert.equal(logo.status, 200);
+  assert.equal(await logo.text(), 'issue 1.txt');
+  const expired = await fetch(`${sim.url}/expired.txt`);
+  assert.equal(expired.status, 404, 'release rules apply independently to records pointing to the same blob');
+});
+
+// @test-kind security: an invalid cloud address cannot select an unrelated object or expose a query in diagnostics
+test('cloud web files reject signed URLs without disclosing them or falling back to a local file', async (t) => {
+  const providers = { storage: { cloud: { kind: 'local-disk', root: 'cloud' } }, routes: { portalWebFiles: 'cloud' } };
+  const { sim, stateDir } = await portalFixture(t, {
+    settings: [['WebFiles/StorageLocation', 'AzureBlobStorage']],
+    providers,
+    extraFiles: {
+      'web-files/logo.webfile.yml': `adx_webfileid: ${WEBFILE}\nadx_name: logo.txt\nadx_partialurl: logo.txt\nadx_parentpageid: home\nadx_cloudblobaddress: https://example.invalid/assets/file.txt?sig=invented-secret`,
+    },
+  });
+  const cloud = createLocalDiskStorage({ root: path.join(stateDir, 'cloud') });
+  await cloud.put(`webfiles/${WEBFILE}/logo.txt`, Buffer.from('legacy bytes'));
+  await cloud.close();
+  const response = await fetch(`${sim.url}/logo.txt`);
+  assert.equal(response.status, 503);
+  assert.doesNotMatch(await response.text(), /invented-secret|legacy bytes|export bytes/);
+  const diagnostics = await (
+    await fetch(`${sim.url}/__sim/api/diagnostics`, { headers: { 'x-sim-csrf': sim.csrf } })
+  ).text();
+  assert.match(diagnostics, /WEBFILE_CLOUD_STORAGE_UNAVAILABLE/);
+  assert.doesNotMatch(diagnostics, /invented-secret/);
+});
+
 test('an Azure Blob Storage web file without a portalWebFiles provider is unavailable', async (t) => {
   const { sim } = await portalFixture(t, { settings: [['WebFiles/StorageLocation', 'AzureBlobStorage']] });
   const response = await fetch(`${sim.url}/logo.txt`);
@@ -283,6 +341,36 @@ test('an explicit note location stays in Dataverse and an explicit Azure locatio
   assert.equal(placeholder.filename, upload.name + '.txt');
   const { Url } = JSON.parse(Buffer.from(placeholder.documentbody, 'base64').toString());
   assert.ok(await cloud.get(Url));
+});
+
+// @test-kind compatibility+contract: Learn power-pages/configure/enable-azure-storage, container selection on the local route
+test('cloud notes use the form container ahead of the site container and reject malformed names before writing', async () => {
+  const options = await formFixture();
+  const cloud = guardProvider(createMemoryStorage({ id: 'cloud' }));
+  const save = () =>
+    submitPortalForm(
+      'entityform',
+      'notes',
+      { values: { fullname: 'Invented' }, attachments: [upload] },
+      { ...options, cloudAttachments: () => cloud },
+    );
+  const metadata = options.portal.forms[0].metadata;
+  options.portal.settings['FileStorage/CloudStorageContainerName'] = 'site-notes';
+  await save();
+  metadata.mspp_attachfilestoragelocation = 756150001;
+  metadata.mspp_containername = 'form-notes';
+  await save();
+  const { annotation, contact } = options.store.state.tables;
+  for (const [index, container] of ['site-notes', 'form-notes'].entries()) {
+    const { Url } = JSON.parse(Buffer.from(annotation[index].documentbody, 'base64').toString());
+    assert.equal(Url.split('/')[0], container);
+    assert.ok(await cloud.get(Url));
+  }
+  metadata.mspp_containername = '../wrong';
+  await assert.rejects(save(), { code: 'FormAttachmentContainerInvalid' });
+  assert.equal(annotation.length, 2);
+  assert.equal(contact.length, 2);
+  assert.equal((await cloud.list()).items.length, 2);
 });
 
 test('a partial cloud upload cleans attempted objects and a retry saves only one set of files', async () => {

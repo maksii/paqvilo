@@ -1,4 +1,5 @@
 // Power Pages Liquid rendering for exported portal sources.
+import { auditText } from './audit-log.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { debugMarkup, debugScript, exportFieldFile } from './source-debug.mjs';
 import { renderSettings } from './render-settings.mjs';
@@ -1469,8 +1470,14 @@ class NoOutputTag extends Tag {
   async render(context) {
     if (this.tagName === 'log') {
       const message = this.attributes.get('message');
-      context.diagnostic('liquid-log', formatOutput(message ? await context.resolve(message.value) : ''), {
-        level: 'info',
+      const text = auditText(formatOutput(message ? await context.resolve(message.value) : ''));
+      const attribute = this.attributes.get('level');
+      const value = attribute ? String(await context.resolve(attribute.value)).toLowerCase() : 'info';
+      const level = ['warning', 'error'].includes(value) ? value : 'info';
+      context.diagnostic('liquid-log', text, { level });
+      context.engine.portalHost.traces?.current()?.event('trace', {
+        message: text,
+        attributes: { source: 'Liquid', level },
       });
     }
   }
@@ -2336,6 +2343,7 @@ export function createPortalRenderer(
   };
   const portalHost = {
     portal,
+    traces: options.traces,
     choiceColumns,
     get observed() {
       return options.observed ?? portal.observed;

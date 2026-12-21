@@ -163,12 +163,20 @@ definition default → Solution value → selected profile → project `environm
 value. Seeding writes it into the `environmentvariablevalue` row, so Web API reads, `RetrieveEnvironmentVariableValue`
 and `effectiveEnvironmentVariables(state)` (`mirage/lib/secret-resolver.mjs`) agree.
 
-Server logic reads non-secret values with `Server.EnvironmentVariable.get(name)` (case-insensitive);
-`runExportedServerLogic` reads them from the store when its caller passes none. A Secret variable answers `null` there
-and records `SECRET_NOT_EXPOSED_TO_SERVER_LOGIC`, because Power Pages hands secrets to a site through a site setting
-bound to the variable (`environmentvariable` with `source` 1, recorded as `settingEnvironmentVariables`). Such settings
-stay classified secret through local overrides: page inspection (`/_sim/api/page-resources`, Lense) shows `[secret]` and
-never the value, while rendering still receives it.
+The enhanced [Site Setting table](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/reference/entities/mspp_sitesetting)
+uses `mspp_source` 0 for Table and 1 for Environment Variable. Mirage uses the definition lookup
+(`mspp_environmentvariable` or `_mspp_environmentvariable_value`) first. If the exported ID is absent or differs from
+the locally seeded ID, Mirage tries `mspp_envvar_schema` case-insensitively. It also accepts the equivalent short and
+`adx_` keys. Profile switches and Solution reloads compute settings from the incoming environment rows. Removing a
+Solution default also removes its local fallback, including any former Key Vault reference. A missing
+definition or unsupported Data source variable leaves the setting unset and records a warning.
+
+Server logic reads non-secret values with `Server.EnvironmentVariable.get(name)` (case-insensitive).
+Mirage returns `null` and records `SECRET_NOT_EXPOSED_TO_SERVER_LOGIC` for a Secret variable there. Use
+`Server.SiteSetting.Get(name)` for an authorized, bound setting. Mirage resolves it as the organization's local
+SYSTEM principal. Live [Power Pages site settings](https://learn.microsoft.com/en-us/power-platform/alm/power-pages/environment-variables-for-site-settings#configure-environment-variables-as-secrets)
+require the site's own app to have secret read access. Page inspection (`/_sim/api/page-resources`, Lense) shows
+`[secret]` even after local overrides. Keep secret values out of page content, responses and log messages.
 
 A Secret variable's value is a Key Vault reference, never the secret:
 
@@ -194,7 +202,10 @@ secrets:
     protectedValue: AQAAANCMnd8BFdERjHoAwE/Cl+sBAAAA # base64; validated as base64 at load
 ```
 
-- A `value` or `secret` key is refused: secret values never live in configuration, state or profiles.
+- The resolver rejects `value` and `secret` keys. Solution seeding and `UpsertEnvironmentVariable` reject nonempty literal
+  values and defaults for Secret variables. The simulator administration table hides malformed imported references.
+  Local version matching follows [Key Vault's case-insensitive identifiers](https://learn.microsoft.com/en-us/azure/key-vault/general/about-keys-secrets-certificates#object-identifiers).
+  Mirage models one current version per entry and permits short fixture versions such as `v2`.
 - `RetrieveEnvironmentVariableSecretValue` resolves the reference for the caller when a `secrets` map exists: 200
   resolved, 403 principal not in `allow`, 404 unbound or missing, 400 expired, disabled or not a Key Vault Secret; 501
   without a `secrets` map. These refusal statuses are local choices, not captured native responses.

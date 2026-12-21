@@ -1,5 +1,26 @@
 import fs from 'node:fs/promises';
 import { readLocalFile } from '../../lense/local-file.mjs';
+import { portalField } from './portal-field.mjs';
+import { validBlobContainer } from './storage-settings.mjs';
+
+/**
+ * Learn power-pages/configure/web-files: Cloud Blob Address is <container>/<filename>, never a URL.
+ * Keep blob names case-sensitive on lower-case-only providers and separate them from other storage routes.
+ * Without an address, existing projects use the export's record id and file name.
+ */
+export function webFileBlobKey(asset, name) {
+  const address = String(portalField(asset.metadata ?? {}, 'cloudblobaddress', '')).trim();
+  if (!address) return `webfiles/${String(asset.id).replace(/[{}]/g, '').toLowerCase()}/${name.toLowerCase()}`;
+  const [container, ...parts] = address.split('/');
+  if (
+    address.length > 100 ||
+    !validBlobContainer(container) ||
+    !parts.length ||
+    parts.some((part) => !part || part === '.' || part === '..' || /[\\?#\p{Cc}]/u.test(part))
+  )
+    return null;
+  return `webfiles/by-address/${container}/${Buffer.from(parts.join('/')).toString('hex')}`;
+}
 
 /** A source path that no longer names a file: deleted, or replaced by a folder, since the portal was loaded. */
 const GONE = new Set(['ENOENT', 'ENOTDIR', 'EISDIR']);

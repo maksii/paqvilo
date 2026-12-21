@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createSimulator } from '../server.mjs';
+import { uuidV5 } from '../lib/dataverse-security.mjs';
 import {
   resolveDeploymentProfiles,
   profileSelection,
@@ -241,6 +242,112 @@ test(
       assert.equal(await fs.readFile(path.join(fixture.root, name), 'utf8'), content);
   },
 );
+
+test('site settings follow profile switches, local overrides and fresh Solution values in the same reload', async (t) => {
+  const fixture = await profileFixture(t);
+  await fs.writeFile(
+    path.join(fixture.sourceDir, 'sitesetting.yml'),
+    'adx_sitesettingid: s1\nadx_name: Api/Url\nadx_source: 1\nadx_envvar_schema: sample_Url',
+  );
+  await fs.writeFile(
+    path.join(fixture.sourceDir, 'web-templates/Main.webtemplate.source.html'),
+    "<p>{{ settings['Api/Url'] }}</p>",
+  );
+  const app = ownedClose(t, await createSimulator({ ...fixture, watch: false }));
+  const put = async (route, body) => {
+    const response = await fetch(`${app.url}/__sim/api/environment/${route}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', 'x-sim-csrf': app.csrf },
+      body: JSON.stringify(body),
+    });
+    assert.equal(response.status, 200, await response.text());
+  };
+  const check = async (value) => {
+    assert.equal(
+      app.state().data.environmentvariablevalue.find((row) => row.schemaname === 'sample_Url')?.value,
+      value,
+    );
+    assert.equal(app.portal.settings['Api/Url'], value);
+    assert.ok((await (await fetch(app.url)).text()).includes(`<p>${value}</p>`));
+  };
+  await check('dev variable');
+  await put('profiles', { profile: 'test' });
+  await check('test variable');
+  await put('variables/sample_Url', { value: 'Manual' });
+  await check('Manual');
+  await put('variables/sample_Url', { value: null });
+  await check('test variable');
+  await put('profiles', { profile: 'test', enabled: { environmentVariables: false } });
+  await check('Exported variable');
+  await fs.writeFile(
+    path.join(fixture.root, 'solution/environmentvariabledefinitions/sample_Url/environmentvariablevalues.json'),
+    JSON.stringify({ value: 'Changed variable' }),
+  );
+  await app.reload();
+  await check('Changed variable');
+});
+
+// @test-kind security: switching to a denied Key Vault reference immediately removes the previously resolved secret from the portal.
+test('reloading an environment profile rechecks the portal principal against the new secret reference', async (t) => {
+  const fixture = await profileFixture(t);
+  const organizationId = '77777777-7777-4777-8777-777777777777';
+  const variable = `FX_PROFILE_KEY_${process.pid}`;
+  const value = 'invented-local-profile-secret';
+  const previous = process.env[variable];
+  t.after(() => {
+    if (previous === undefined) delete process.env[variable];
+    else process.env[variable] = previous;
+  });
+  process.env[variable] = value;
+  await fs.writeFile(
+    path.join(fixture.sourceDir, 'sitesetting.yml'),
+    'adx_sitesettingid: s1\nadx_name: Api/Key\nadx_source: 1\nadx_envvar_schema: sample_Url',
+  );
+  await fs.writeFile(
+    path.join(fixture.root, 'solution/environmentvariabledefinitions/sample_Url/environmentvariabledefinition.xml'),
+    '<environmentvariabledefinition schemaname="sample_Url"><type>100000005</type><secretstore>0</secretstore></environmentvariabledefinition>',
+  );
+  const reference = (key) => `https://fx-vault.vault.azure.net/secrets/${key}`;
+  await fs.writeFile(
+    path.join(fixture.root, 'solution/environmentvariabledefinitions/sample_Url/environmentvariablevalues.json'),
+    JSON.stringify({ value: reference('base') }),
+  );
+  const setKey = (key) =>
+    fs.writeFile(
+      path.join(fixture.root, 'profiles/dev-settings.json'),
+      JSON.stringify({
+        ...JSON.parse(fixture.files['profiles/dev-settings.json']),
+        EnvironmentVariables: [{ SchemaName: 'sample_Url', Value: reference(key) }],
+      }),
+    );
+  await setKey('first');
+  const app = ownedClose(
+    t,
+    await createSimulator({
+      ...fixture,
+      watch: false,
+      dataverse: { organizationId },
+      secrets: {
+        'fx-vault/first': { variable, allow: [uuidV5(organizationId, 'systemuser:SYSTEM')] },
+        'fx-vault/second': { variable, allow: [] },
+      },
+    }),
+  );
+  assert.equal(app.portal.settings['Api/Key'], value);
+  assert.doesNotMatch(JSON.stringify(app.state()), new RegExp(value));
+  await setKey('second');
+  await app.reload();
+  assert.equal(Object.hasOwn(app.portal.settings, 'Api/Key'), false);
+  assert.ok(app.state().diagnostics.some((d) => d.code === 'SITE_SETTING_SECRET_UNRESOLVED'));
+  assert.doesNotMatch(JSON.stringify(app.state()), new RegExp(value));
+  await setKey('first');
+  await app.reload();
+  assert.equal(app.portal.settings['Api/Key'], value);
+  assert.equal(
+    app.state().diagnostics.some((d) => d.code === 'SITE_SETTING_SECRET_UNRESOLVED'),
+    false,
+  );
+});
 
 test('a profile selected while a reload reads the sources stays in force after it', async (t) => {
   const fixture = await profileFixture(t);

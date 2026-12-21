@@ -8,25 +8,14 @@
 import { registerSettingParser } from './config-keys.mjs';
 import { secretSettings, secretsSettingParser } from './secret-settings.mjs';
 import { systemClock } from './runtime-clock.mjs';
+import { parseSecretReference, SECRET_TYPE } from './secret-reference.mjs';
 
-const SECRET_TYPE = 100000005;
+const DATA_SOURCE_TYPE = 100000004;
 const KEY_VAULT_STORE = 0;
-const ARM =
-  /^\/subscriptions\/[^/]+\/resourceGroups\/[^/]+\/providers\/Microsoft\.KeyVault\/vaults\/([^/]+)\/secrets\/([^/]+)(?:\/([^/]+))?\/?$/i;
-const VAULT_URI = /^https:\/\/([^./]+)\.vault\.azure\.net(?::443)?\/secrets\/([^/?#]+)(?:\/([^/?#]+))?\/?$/i;
 const lower = (value) => String(value ?? '').toLowerCase();
 
-/** The vault, secret name and optional version of a Key Vault reference, or null when it is not one. */
-export function parseSecretReference(reference) {
-  const text = typeof reference === 'string' ? reference.trim() : '';
-  const match = ARM.exec(text) ?? VAULT_URI.exec(text);
-  if (!match) return null;
-  const [, vault, name, version = null] = match;
-  return { vault: lower(vault), name: lower(name), version, key: `${lower(vault)}/${lower(name)}` };
-}
-
 // The `secrets` contract lives in secret-settings.mjs, so the config-load path validates it without this module.
-export { secretSettings };
+export { secretSettings, parseSecretReference };
 
 // Windows DPAPI, loaded only when a protected secret is read (lense/dataverse/connection.mjs refuses other hosts).
 const dpapi = {
@@ -65,7 +54,7 @@ export function createSecretResolver({
     if (entry.disabled) return { ...base, status: 'disabled', reason: `Secret ${parsed.key} is disabled.` };
     if (entry.expiresOn && Date.parse(entry.expiresOn) <= now())
       return { ...base, status: 'expired', reason: `Secret ${parsed.key} expired on ${entry.expiresOn}.` };
-    if (parsed.version && parsed.version !== entry.versions?.current)
+    if (parsed.version && lower(parsed.version) !== lower(entry.versions?.current))
       return { ...base, status: 'missing', reason: `Secret ${parsed.key} has no version ${parsed.version}.` };
     if (entry.source === 'environment' && !env[entry.variable])
       return { ...base, status: 'missing', reason: `Environment variable ${entry.variable} is not set.` };
@@ -172,8 +161,14 @@ const rowsOf = (state, logical) => state?.tables?.[logical] ?? [];
 const idOf = (value) => lower(value !== null && typeof value === 'object' ? (value.id ?? value.value) : value);
 
 /** True when a definition holds secret material: the Secret type, or a value kept in a non-Key Vault secret store. */
-const isSecretDefinition = (row) =>
+export const isSecretDefinition = (row) =>
   Number(row?.type) === SECRET_TYPE || Number(row?.secretstore ?? KEY_VAULT_STORE) === 1;
+
+/** Only recognised references are safe to show, even for values imported from old snapshots. */
+export const secretReferenceOf = (definition, value) => {
+  if (Number(definition.secretstore ?? KEY_VAULT_STORE) !== KEY_VAULT_STORE) return null;
+  return parseSecretReference(value) ? value.trim() : null;
+};
 
 /**
  * The effective environment variables, keyed by lower-case schema name. Layers, lowest first: the definition default,
@@ -182,11 +177,6 @@ const isSecretDefinition = (row) =>
  * Non-secret entries: { schemaName, id, type, value }. Secret entries: { schemaName, id, type, secret: true, reference }, where
  * reference is the Key Vault reference (null when the store holds the secret itself); resolve it with the resolver.
  */
-const secretReferenceOf = (definition, value) => {
-  if (Number(definition.secretstore ?? KEY_VAULT_STORE) === 1) return null;
-  return value == null ? null : String(value);
-};
-
 export function effectiveEnvironmentVariables(state, { overrides = [] } = {}) {
   const layers = (Array.isArray(overrides) ? overrides : [overrides]).map(
     (layer) => new Map(Object.entries(layer ?? {}).map(([name, value]) => [lower(name), value])),
@@ -237,14 +227,31 @@ export async function bindSiteSettings(
 ) {
   const next = { ...settings },
     secretNames = [];
+  const byId = new Map(
+    Object.values(effective)
+      .filter((entry) => entry.id)
+      .map((entry) => [entry.id, entry]),
+  );
   for (const [setting, target] of Object.entries(bindings ?? {})) {
-    const entry = Object.values(effective).find((e) => lower(e.schemaName) === idOf(target) || e.id === idOf(target));
+    // An environment-sourced setting never uses a stale value from the Table source.
+    delete next[setting];
+    const schema = lower(target?.schemaName ?? idOf(target));
+    const entry = byId.get(idOf(target)) ?? (Object.hasOwn(effective, schema) ? effective[schema] : null);
     if (!entry) {
       diagnostic({
         code: 'SITE_SETTING_ENVIRONMENT_VARIABLE_UNMATCHED',
         severity: 'warning',
         setting,
         message: `Site setting ${setting} names an environment variable that is not imported.`,
+      });
+      continue;
+    }
+    if (entry.type === DATA_SOURCE_TYPE) {
+      diagnostic({
+        code: 'SITE_SETTING_ENVIRONMENT_VARIABLE_UNSUPPORTED',
+        severity: 'warning',
+        setting,
+        message: 'Power Pages site settings do not support Data source environment variables.',
       });
       continue;
     }
@@ -258,7 +265,6 @@ export async function bindSiteSettings(
       : { status: 'unbound' };
     if (answer.status === 'resolved') next[setting] = answer.value;
     else {
-      delete next[setting];
       diagnostic({
         code: 'SITE_SETTING_SECRET_UNRESOLVED',
         severity: 'warning',

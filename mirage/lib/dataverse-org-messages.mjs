@@ -14,6 +14,7 @@ import { contextUrl } from './dataverse-odata.mjs';
 import { webServerPage } from './dataverse-request-path.mjs';
 import { parseEntityReference } from './data.mjs';
 import { registerInternalMessage } from './dataverse-addon-common.mjs';
+import { hasInvalidSecretValue } from './secret-reference.mjs';
 
 const TIMELINE_ROLLUP = new Set(['account', 'contact', 'opportunity', 'lead']);
 const ENV_DEFINITION = 'environmentvariabledefinition';
@@ -637,6 +638,15 @@ function operations(api) {
         authorizeUpsert(c, ENV_DEFINITION, definition);
         const valueRow = definition ? valueRowOf(store, definition.environmentvariabledefinitionid) : null;
         if (args.Value !== undefined) authorizeUpsert(c, ENV_VALUE, valueRow);
+        // A type change also retains any omitted value and default. Check both before the first write.
+        if (
+          hasInvalidSecretValue(
+            type,
+            args.Value === undefined ? valueRow?.value : args.Value,
+            args.DefaultValue === undefined ? definition?.defaultvalue : args.DefaultValue,
+          )
+        )
+          throw invalid('Secret environment variable values must be Key Vault secret references.');
         await write(async () => {
           const id = await upsertDefinition(c, schemaName, definition, definitionFieldsOf(args, type));
           if (args.Value !== undefined) await upsertValue(c, id, schemaName, args.Value);

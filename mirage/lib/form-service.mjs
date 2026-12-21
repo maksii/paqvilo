@@ -12,6 +12,7 @@ import { isSecuredField } from './dataverse-fls.mjs';
 import { portalField } from './importer.mjs';
 import { formMetadataApplies } from './portal-field.mjs';
 import { siteSetting } from './redirects.mjs';
+import { validBlobContainer } from './storage-settings.mjs';
 import {
   schemaFromFormXml,
   formLookupView,
@@ -1371,9 +1372,19 @@ export function portalRecordWrites(store, options = {}) {
   };
 }
 
-// The provider key of a cloud attachment: attachments/<uuid>/<file name in key characters>.
-const cloudKey = (name) =>
-  `attachments/${randomUUID()}/${
+// Form and step metadata take precedence over the site's legacy container. The provider owns the account.
+function attachmentContainer(portal, component) {
+  const container =
+    String(portalField(component, 'containername', '')).trim() ||
+    String(siteSetting(portal, 'FileStorage/CloudStorageContainerName') ?? '').trim() ||
+    'attachments';
+  if (!validBlobContainer(container))
+    fail('The form attachment storage container name is invalid.', 500, 'FormAttachmentContainerInvalid');
+  return container;
+}
+
+const cloudKey = (container, name) =>
+  `${container}/${randomUUID()}/${
     String(name)
       .toLowerCase()
       .replace(/[^a-z0-9_.-]/g, '-')
@@ -2609,10 +2620,10 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
     const location = String(portalField(componentMetadata, 'attachfilestoragelocation') ?? '').trim();
     if (location && !['756150000', '756150001'].includes(location))
       fail('The form attachment storage location is unsupported.', 501, 'FormAttachmentLocationUnsupported');
-    const usesCloud = location
-      ? location === '756150001'
-      : Boolean(String(siteSetting(portal, 'FileStorage/CloudStorageAccount') ?? '').trim());
-    if (usesCloud) {
+    const container = formAttachmentInDataverse(portal, componentMetadata)
+      ? null
+      : attachmentContainer(portal, componentMetadata);
+    if (container) {
       try {
         cloudStore = cloudAttachments?.() ?? null;
         if (!cloudStore)
@@ -2644,7 +2655,7 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
       const problem = formAttachmentFileProblem(componentMetadata, { name: file.name, type: file.type, size }, text);
       if (problem) fail(problem.message, 400, problem.code);
       const placeholder = cloudStore
-        ? { key: cloudKey(file.name), type: String(file.type || 'application/octet-stream') }
+        ? { key: cloudKey(container, file.name), type: String(file.type || 'application/octet-stream') }
         : null;
       if (placeholder) cloudUploads.push({ ...placeholder, content: file.content });
       const stored = placeholder

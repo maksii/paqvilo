@@ -1032,14 +1032,15 @@ function effectiveProfileChanges(changes, profile) {
   const settings = {};
   // Enhanced data model: a site setting can name an environment variable instead of a static value. The binding is
   // recorded here (no environment variable state exists at import time); secret-resolver.mjs bindSiteSettings applies
-  // the effective value, or resolves a Secret type through the secrets resolver. The export field names
-  // (`environmentvariable` lookup, `source` 1 = Environment variable) are a guess not yet checked against a real export.
+  // the effective value. The mspp_sitesetting table defines source 0 (Table) and 1 (Environment Variable).
+  // Keep the schema name too, as Solution seeding generates local definition IDs.
   const settingEnvironmentVariables = {};
   for (const r of byKind('sitesetting')) {
     settings[r.name] = String(field(r, 'value', ''));
-    const bound = id(field(r, 'environmentvariable'));
-    // Assumed native default for adx_sitesetting source: the static value (0).
-    if (bound && Number(field(r, 'source', 0)) === 1) settingEnvironmentVariables[r.name] = bound;
+    if (Number(field(r, 'source', 0)) !== 1) continue;
+    const lookup = id(field(r, 'environmentvariable', r._mspp_environmentvariable_value));
+    const schemaName = String(field(r, 'envvar_schema', '')).trim();
+    settingEnvironmentVariables[r.name] = lookup && schemaName ? { id: lookup, schemaName } : lookup || schemaName;
   }
   const webFiles = [];
   const webFileRecords = byKind('webfile');
@@ -1062,7 +1063,9 @@ function effectiveProfileChanges(changes, profile) {
     const file = attachments[index];
     // Partial URLs are relative to the parent page; leading slashes are dropped as for pages.
     const partial = field(r, 'partialurl') == null ? null : String(field(r, 'partialurl')).replace(/^\/+/, '');
-    if (!file || parent === null || partial == null) {
+    // A Cloud Blob Address can be the entire content reference. Keep its route even if PAC exported no attachment.
+    const hasBlob = Boolean(String(field(r, 'cloudblobaddress', '')).trim());
+    if ((!file && !hasBlob) || parent === null || partial == null) {
       diagnostics.push({
         code: 'webfile-missing',
         file: r._file,

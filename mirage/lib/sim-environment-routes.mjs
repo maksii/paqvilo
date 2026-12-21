@@ -1,7 +1,7 @@
 // /_sim/api/environment administration shared by both hosts: environment variable definitions with their local values
 // and secret reference status, local overrides (PUT/DELETE /environment/variables/<schemaName>) and the deployment profile
 // selection (PUT /environment/profiles). A host passes `environment`; a piece it cannot serve answers { supported: false, reason }.
-import { parseSecretReference } from './secret-resolver.mjs';
+import { isSecretDefinition, parseSecretReference, secretReferenceOf } from './secret-resolver.mjs';
 import { sourceRecordId } from './source-record-id.mjs';
 
 const TABLES = { definition: 'environmentvariabledefinition', value: 'environmentvariablevalue' };
@@ -48,9 +48,8 @@ export function environmentVariableTable(store, { secrets = null } = {}) {
     definitions: (tables[definitionMapping.logicalName] ?? []).map((row) => {
       const definitionId = key(row[definitionMapping.idColumn]);
       const current = valueFor(definitionId);
-      const secret = Number(row.secretstore ?? 0) === 1 || Number(row.type) === 100000005;
-      const reference =
-        secret && Number(row.secretstore ?? 0) !== 1 ? (current?.value ?? row.defaultvalue ?? null) : null;
+      const secret = isSecretDefinition(row);
+      const reference = secret ? secretReferenceOf(row, current ? current.value : row.defaultvalue) : null;
       return {
         id: definitionId,
         schemaName: row.schemaname ?? row.schemaName ?? null,

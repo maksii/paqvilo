@@ -134,6 +134,26 @@ test('a missing blob is NotFound with the Azure code; an ETag mismatch is Precon
   assert.equal(Buffer.concat(chunks).toString(), '34');
 });
 
+// @test-kind contract: normalize Azurite 3.38.0 empty range responses and wildcard preconditions for the storage contract
+test('a range at or beyond EOF fails even on empty blobs and a wildcard read only asks for properties', async () => {
+  const s = azurite();
+  for (const bytes of ['', 'abcd']) {
+    const saved = await s.put('fx/edge', Buffer.from(bytes));
+    for (const start of [bytes.length, bytes.length + 1])
+      await assert.rejects(s.get('fx/edge', { range: { start } }), code('InvalidRange', 'InvalidRange'));
+    const before = fake.requests.length;
+    const result = await s.get('fx/edge', { ifNoneMatch: '*' });
+    assert.equal(result.notModified, true);
+    assert.equal(result.body, null);
+    assert.equal(result.etag, saved.etag);
+    assert.deepEqual(
+      fake.requests.slice(before).map((request) => request.method),
+      ['HEAD'],
+    );
+  }
+  await assert.rejects(s.get('fx/absent', { ifNoneMatch: '*' }), code('NotFound', 'BlobNotFound'));
+});
+
 // @test-kind security: a wrong account key is refused and never echoed
 test('a wrong account key is refused with 403 by the endpoint and maps to Unauthorized without the key', async () => {
   const wrong = Buffer.from('fx-a-different-invented-key').toString('base64');

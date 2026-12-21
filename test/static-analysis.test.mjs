@@ -326,6 +326,31 @@ test('literal secrets and unresolved environment values remain absent from findi
   assert.equal(JSON.stringify(report).includes(canary), false);
 });
 
+// @test-kind security: Azure review findings expose source locations and fixed remediation, never values.
+test('Azure setting diagnostics withhold storage keys, ingestion identifiers and unknown telemetry values', (t) => {
+  const canary = 'analysis-invented-azure-setting';
+  const root = project(t, {
+    'sitesetting.yml': [
+      '- adx_name: WebFiles/CloudStorageAccount',
+      '  adx_value: AccountName=example;AccountKey=' + canary,
+      '- mspp_name: AppInsights/ConnectionString',
+      '  mspp_value: InstrumentationKey=' + canary,
+    ].join('\n'),
+    'types/powerpagecomponent.xml': component(9, { value: canary }, '<name>AppInsights/EnabledTelemetryTypes</name>'),
+  });
+  const report = analyzeProject(root);
+  assert.equal(report.complete, true);
+  assert.deepEqual(
+    report.findings.map(({ ruleId, field }) => [ruleId, field]),
+    [
+      ['PP-SEC-005', 'value'],
+      ['PP-AI-002', 'value'],
+      ['PP-AI-003', 'value'],
+    ],
+  );
+  assert.equal(JSON.stringify(report).includes(canary), false);
+});
+
 test('aggregate YAML records keep distinct canonical field locations and duplicate settings unresolved', (t) => {
   const root = project(t, {
     'sitesetting.yml':

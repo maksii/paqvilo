@@ -80,6 +80,7 @@ function* recordCandidates(portal, suffixes) {
 
 function* webFileCandidates(portal) {
   for (const file of portal.webFiles) {
+    if (!file.file) continue; // No local attachment to scan for a blob-backed web file.
     const mime = String(file.mimeType ?? '');
     // Inventory classification, not a URL/sanitization allowlist: font and binary
     // subtypes occur under both font/* and application/* media types.

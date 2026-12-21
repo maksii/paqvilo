@@ -967,6 +967,28 @@ function assertUploadable(files, limits, blocked) {
   // The environment's SharePoint integration: on with the storage route, unless observed off (sharePointIntegration).
   const integrationOn = () =>
     store.observed?.sharePointIntegration !== 'off' && sharepoint.describe().level === 'behaviour';
+  // Instrument actual document calls after admission. Neither file contents, paths nor provider errors are span payloads.
+  async function call(operation, ...args) {
+    const traces = store.traces;
+    if (!traces?.enabled || !traces.current()) return sharepoint[operation](...args);
+    const child = traces.start({
+      kind: 'native-service',
+      module: 'sharepoint',
+      operation,
+      name: 'SharePoint ' + operation,
+    });
+    try {
+      const result = await traces.run(child, () => sharepoint[operation](...args));
+      child.end();
+      return result;
+    } catch (error) {
+      child.fail({
+        code: error instanceof DataError ? error.code : 'SharePointError',
+        message: 'Document operation failed.',
+      });
+      throw error;
+    }
+  }
   const locationOf = (logical, id) =>
     activeLocations(
       store,
@@ -1032,7 +1054,7 @@ function assertUploadable(files, limits, blocked) {
     if (!location && path.length)
       throw new DataError(`The folder '${path.join('/')}' does not exist in this location.`, 404, 'NotFound');
     const entries = location
-      ? await sharepoint.listDocuments(location.sharepointdocumentlocationid, system, { path })
+      ? await call('listDocuments', location.sharepointdocumentlocationid, system, { path })
       : [];
     // Local: folders first, each group in the requested order (FileLeafRef: the name; Modified: the change time).
     const [field, direction] = String(body.sortExpression ?? 'FileLeafRef ASC').split(/\s+/);
@@ -1086,7 +1108,7 @@ function assertUploadable(files, limits, blocked) {
     if (!location && path.length)
       throw new DataError(`The folder '${path.join('/')}' does not exist in this location.`, 404, 'NotFound');
     const ensure = async () =>
-      (location ??= await sharepoint.ensureLocation({ logicalName: target.logical, id: target.id }, {}, system));
+      (location ??= await call('ensureLocation', { logicalName: target.logical, id: target.id }, {}, system));
     if (action === 'addfolder') return addFolder(res, fields, path, ensure);
     if (deleting) return deleteItem(res, fields, { target, location, path });
     return addFiles(res, files, fields, { target, path, ensure, limits });
@@ -1100,7 +1122,7 @@ function assertUploadable(files, limits, blocked) {
     assertNewName(fields.name);
     if (path.length >= MAX_FOLDER_DEPTH)
       throw new DataError(`Folders nest at most ${MAX_FOLDER_DEPTH} levels.`, 400, 'SharePointInvalidName');
-    await sharepoint.createFolder((await ensure()).sharepointdocumentlocationid, { path, name: fields.name }, system);
+    await call('createFolder', (await ensure()).sharepointdocumentlocationid, { path, name: fields.name }, system);
     return send(res, 204, null);
   }
 
@@ -1109,12 +1131,12 @@ function assertUploadable(files, limits, blocked) {
     const name = String(fields.id ?? '');
     assertName(name);
     if (!location) throw new DataError('The record has no documents.', 404, 'NotFound');
-    const entry = (await sharepoint.listDocuments(location.sharepointdocumentlocationid, system, { path })).find(
+    const entry = (await call('listDocuments', location.sharepointdocumentlocationid, system, { path })).find(
       (item) => lower(item.name) === lower(name),
     );
     if (!entry) throw new DataError(`The document '${name}' does not exist in this location.`, 404, 'NotFound');
-    if (entry.folder) await sharepoint.deleteFolder(location.sharepointdocumentlocationid, [...path, name], system);
-    else await sharepoint.delete(location.sharepointdocumentlocationid, name, { path }, system);
+    if (entry.folder) await call('deleteFolder', location.sharepointdocumentlocationid, [...path, name], system);
+    else await call('delete', location.sharepointdocumentlocationid, name, { path }, system);
     span(target, { fileName: name });
     return send(res, 204, null);
   }
@@ -1125,13 +1147,12 @@ function assertUploadable(files, limits, blocked) {
     assertUploadable(files, limits, blockedExtensions());
     const folder = (await ensure()).sharepointdocumentlocationid;
     if (fields.overwrite !== 'true') {
-      const existing = new Set(
-        (await sharepoint.listDocuments(folder, system, { path })).map((item) => lower(item.name)),
-      );
+      const existing = new Set((await call('listDocuments', folder, system, { path })).map((item) => lower(item.name)));
       if (files.some((file) => existing.has(lower(file.name)))) throw sameNameExists();
     }
     for (const file of files) {
-      const stored = await sharepoint.upload(
+      const stored = await call(
+        'upload',
         folder,
         {
           name: file.name,
@@ -1180,7 +1201,7 @@ function assertUploadable(files, limits, blocked) {
     if (!integrationOn())
       throw new DataError('SharePoint integration is not enabled.', 500, 'SharePointIntegrationDisabled');
     if (!location) throw missing();
-    const file = await sharepoint.download(location.sharepointdocumentlocationid, name, system, { path });
+    const file = await call('download', location.sharepointdocumentlocationid, name, system, { path });
     span(target, { fileName: file.name, fileSize: file.bytes?.length ?? null, mimetype: file.contentType ?? null });
     res.writeHead(200, {
       'content-type': file.contentType,

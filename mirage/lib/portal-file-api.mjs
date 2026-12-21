@@ -36,6 +36,7 @@ import { portalRecordWrites } from './form-service.mjs';
 import { readRawBody } from './http-body.mjs';
 import { platformErrorDocument } from './page-error-presentation.mjs';
 import { siteSetting } from './redirects.mjs';
+import { validBlobContainer } from './storage-settings.mjs';
 import { contentDisposition, siteHeaders } from './response-headers.mjs';
 import { assertAntiForgeryToken, correlationHeaders, webApiErrorResponse } from './webapi-handler.mjs';
 
@@ -92,7 +93,6 @@ const own = (code, message, status = 400) => new DataError(message, status, code
 
 const AZURE_SUFFIX = '.azure.txt';
 const ACCOUNT = /^[a-z0-9]{3,24}$/;
-const CONTAINER = /^(?=.{3,63}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 const ROUTES = [
   {
@@ -306,7 +306,7 @@ function azureStorage(deps) {
   const account = text(siteSetting(deps.portal, 'Site/FileManagement/BlobStorageAccountName'));
   const container = text(siteSetting(deps.portal, 'Site/FileManagement/BlobStorageContainerName'));
   if (!account || !container) throw fu('FU00022');
-  if (!ACCOUNT.test(account) || !CONTAINER.test(container)) throw fu('FU00007');
+  if (!ACCOUNT.test(account) || !validBlobContainer(container)) throw fu('FU00007');
   let storage = null,
     reason = 'route portalCloudAttachments has no provider';
   try {

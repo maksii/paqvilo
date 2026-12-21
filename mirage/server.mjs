@@ -71,7 +71,7 @@ import {
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readLocalFile } from '../lense/local-file.mjs';
-import { readWebFileSource, webFileSourcePaths } from './lib/web-file-source.mjs';
+import { readWebFileSource, webFileBlobKey, webFileSourcePaths } from './lib/web-file-source.mjs';
 import { onProjectCodeFault } from './lib/project-code-watch.mjs';
 import { packHandlerAnswer } from './lib/pack-handler-answer.mjs';
 import { collectPackExport } from './lib/pack-exports.mjs';
@@ -81,7 +81,8 @@ import { deferredStateClaim, STATE_CLAIM } from './lib/state-file-claim.mjs';
 import { randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { AuditLog, auditQuery } from './lib/audit-log.mjs';
+import { appInsightsAttributes } from './lib/app-insights.mjs';
+import { AuditLog, auditQuery, auditText } from './lib/audit-log.mjs';
 import { watchSources } from './lib/source-watcher.mjs';
 import {
   resolveDeploymentProfiles,
@@ -256,7 +257,7 @@ import { createModelDrivenStorage } from './lib/model-driven-storage.mjs';
 import { createMappedTables, createSolutionMetadataOverlay } from './lib/dataverse-solution-metadata.mjs';
 import { writeJsonChunks } from './lib/json-response.mjs';
 import { createSourceSolutionComponentStorage } from './lib/dataverse-source-components.mjs';
-import { importSolutionData, applySolutionData } from './lib/solution-data.mjs';
+import { importSolutionData, applySolutionData, solutionEnvironmentState } from './lib/solution-data.mjs';
 import {
   scanSolutionSources,
   buildSolutionSchema,
@@ -1652,12 +1653,9 @@ export async function createSimulator(options) {
       .map(([name]) => name.split('/')[1].toLowerCase());
   portalGroup?.apiTables.push(webApiTables);
   portalGroup?.profiles.push(() => activeProfiles);
-  const applySolutions = (state, { owned = false } = {}) => {
+  const solutionBindings = (state) => {
     const bindings = portalGroup ? sharedProfileBindings(portalGroup.profiles) : activeProfiles;
-    return applySolutionData(state, solutionData, {
-      owned,
-      presetLibrary: generatedPresets,
-      webApiTables: portalGroup ? portalGroup.apiTables.flatMap((tables) => tables()) : webApiTables(),
+    return {
       // Local values set in _sim (simulator.environmentVariables) win over project-level overrides.
       environmentVariables: Object.fromEntries(
         Object.entries({
@@ -1667,8 +1665,15 @@ export async function createSimulator(options) {
         }).map(([name, value]) => [name.toLowerCase(), value]),
       ),
       connectionReferences: bindings.connectionReferences,
-    });
+    };
   };
+  const applySolutions = (state, { owned = false } = {}) =>
+    applySolutionData(state, solutionData, {
+      owned,
+      presetLibrary: generatedPresets,
+      webApiTables: portalGroup ? portalGroup.apiTables.flatMap((tables) => tables()) : webApiTables(),
+      ...solutionBindings(state),
+    });
   const compilePermissions = (state) => {
     // Compile imported permissions from the requesting website even if a different site led a previous start.
     // The local rules (without imported: true) remain available across the organization.
@@ -1973,12 +1978,15 @@ export async function createSimulator(options) {
     });
   // Site settings bound to environment variables take their effective value; Secret ones resolve as the organization's
   // SYSTEM user. portalOverrides.settings still win over both.
-  const environmentBound = (source, state) =>
-    bindPortalEnvironment(source, state, {
+  const environmentBound = (source, state, metadata = solutionData) => {
+    if (!Object.keys(source.settingEnvironmentVariables ?? {}).length) return source;
+    const preview = solutionEnvironmentState(state, metadata, solutionBindings(state).environmentVariables);
+    return bindPortalEnvironment(source, preview, {
       resolver: organizationHost.providers.secrets,
       principalId: uuidV5(dataverseOrganizationId(dataverseConfig), 'systemuser:SYSTEM'),
       diagnostic: (entry) => sourceDiagnostic(entry),
     });
+  };
   portal = applyPortalOverrides(
     await environmentBound(sourcePortal, store.state),
     store.snapshot({ sections: ['simulator'] }).simulator?.portalOverrides,
@@ -3083,6 +3091,7 @@ export async function createSimulator(options) {
         code: 'SERVER_LOGIC_LOG',
         severity: logSeverity(entry.level),
         ...entry,
+        message: auditText(entry.message),
       }),
     diagnostic: (entry) => recordDiagnostic(entry),
   });
@@ -5192,11 +5201,13 @@ export async function createSimulator(options) {
     readBody: jsonObjectBody,
   });
   // A web file's bytes from storage route portalWebFiles (WebFiles/StorageLocation AzureBlobStorage); never the export file.
-  const cloudWebFile = async (id, name, requestPath) => {
+  const cloudWebFile = async (asset, name, requestPath) => {
     const unavailable = (message) => {
       recordDiagnostic({ code: 'WEBFILE_CLOUD_STORAGE_UNAVAILABLE', severity: 'error', path: requestPath, message });
       return error(message, 503, 'WEBFILE_CLOUD_STORAGE_UNAVAILABLE');
     };
+    const key = webFileBlobKey(asset, name);
+    if (!key) throw unavailable('Web file Cloud Blob Address must be a container and blob name.');
     let provider;
     try {
       provider = organizationHost.providers.storage.forRoute('portalWebFiles');
@@ -5209,18 +5220,25 @@ export async function createSimulator(options) {
       throw unavailable(
         'WebFiles/StorageLocation is AzureBlobStorage, but storage route portalWebFiles serves the export; set providers.routes.portalWebFiles to a storage provider.',
       );
-    try {
-      const { body } = await provider.get(
-        `webfiles/${String(id).replace(/[{}]/g, '').toLowerCase()}/${name.toLowerCase()}`,
-      );
-      const chunks = [];
-      for await (const chunk of body) chunks.push(Buffer.from(chunk));
-      return Buffer.concat(chunks);
-    } catch (cause) {
-      throw unavailable(
-        `Web file ${name} is not available from storage route portalWebFiles (${cause.code ?? 'Error'}).`,
-      );
-    }
+    const read = async () => {
+      try {
+        const { body } = await provider.get(key);
+        const chunks = [];
+        for await (const chunk of body) chunks.push(Buffer.from(chunk));
+        return Buffer.concat(chunks);
+      } catch (cause) {
+        throw unavailable(
+          `Web file ${name} is not available from storage route portalWebFiles (${cause.code ?? 'Error'}).`,
+        );
+      }
+    };
+    // Static files normally have no root. Open one for a configured web file request or storage dependency.
+    const types = traces.enabled && appInsightsAttributes(portal).appInsightsTypes;
+    if (!types || !(types.includes('Requests') || types.includes('Dependencies'))) return read();
+    const late = trace.getStore()?.lateRoot?.();
+    const call = () =>
+      traces.wrap({ kind: 'native-service', module: 'storage', operation: 'get', name: 'Get Blob' }, read);
+    return late ? traces.run(late, call) : call();
   };
   // Rehydration reads the raw row and storage, so require the caller's column read before touching the bytes.
   const portalAttachmentReader = (identity, read) => (logical, row, options) => {
@@ -9699,10 +9717,9 @@ export async function createSimulator(options) {
       return res.end(req.method === 'HEAD' || status === 304 ? undefined : body);
     }
     if (asset && !deniedRoute) {
-      const { root, file } = await webFileSourcePaths(asset.root ?? portal.sourceDir, asset.file, url.pathname);
-      const relative = path.relative(root, file);
-      if (relative.startsWith('..') || path.isAbsolute(relative))
-        throw error('Asset escaped the export directory.', 403);
+      const name = String(
+        asset.metadata?.filename ?? asset.metadata?._attachment?.name ?? path.basename(asset.file ?? asset.url),
+      );
       // Web file headers as online (lib/response-headers.mjs): charset on every type, the
       // record's disposition, platform caching, ETag with 304, HTTP/* settings.
       const sendFile = (body, contentType, extra = {}) => {
@@ -9711,7 +9728,7 @@ export async function createSimulator(options) {
           ...webFileHeaders({
             body,
             contentType,
-            fileName: asset.metadata?.filename ?? asset.metadata?._attachment?.name ?? path.basename(file),
+            fileName: name,
             caching:
               webFileAccess.previewOnly || store.state.settings?.webFileCaching === 'revalidate'
                 ? 'revalidate'
@@ -9726,17 +9743,19 @@ export async function createSimulator(options) {
         res.writeHead(notModified(req.headers, headers) ? 304 : 200, headers);
         return res.end(notModified(req.headers, headers) ? undefined : body);
       };
-      // WebFiles/StorageLocation AzureBlobStorage: the bytes are the object webfiles/<webfileid>/<filename> of storage route
-      // portalWebFiles. An unset or export route, a missing provider or object answers WEBFILE_CLOUD_STORAGE_UNAVAILABLE (503);
-      // the export file is never served in its place. The object naming of native Azure web file storage is a guess.
+      // Resolve cloud content before touching disk. An export is neither required nor a fallback for a missing object.
       if (
         String(siteSetting(portal, 'WebFiles/StorageLocation') ?? '')
           .trim()
           .toLowerCase() === 'azureblobstorage'
       ) {
-        const name = String(asset.metadata?.filename ?? asset.metadata?._attachment?.name ?? path.basename(file));
-        return sendFile(await cloudWebFile(asset.id, name, url.pathname), asset.mimeType || mime(name));
+        return sendFile(await cloudWebFile(asset, name, url.pathname), asset.mimeType || mime(name));
       }
+      if (!asset.file) throw error('Web file has no exported attachment.', 404, 'WEB_FILE_SOURCE_MISSING');
+      const { root, file } = await webFileSourcePaths(asset.root ?? portal.sourceDir, asset.file, url.pathname);
+      const relative = path.relative(root, file);
+      if (relative.startsWith('..') || path.isAbsolute(relative))
+        throw error('Asset escaped the export directory.', 403);
       const stylesheet = await resolveObservedStylesheet(portal, asset, config().shellProfile?.observedStylesheets, {
         cache,
         origin: live.origin,
@@ -10554,6 +10573,7 @@ export async function createSimulator(options) {
       const contactId = who?.contactId ?? who?.id ?? null;
       // The model-driven shell, canvas and code app surfaces name their own host and module (D-R3-3).
       const surface = appTraceSurface(url.pathname);
+      const insights = surface ? null : appInsightsAttributes(portal);
       return traces.start({
         kind: 'http',
         name: `${req.method} ${documentedPath(url.pathname)}`,
@@ -10575,6 +10595,7 @@ export async function createSimulator(options) {
         attributes: {
           kindHint: kind,
           provider,
+          ...(insights?.appInsightsTypes && { ...insights, requestPath: ringPath(url.pathname) }),
           ...requestAttributes(req, url),
           ...(browserProbe(req.method, url.pathname) ? { browserProbe: true } : {}),
         },
@@ -10615,7 +10636,7 @@ export async function createSimulator(options) {
         })
       : null;
     // The audit <-> trace link both ways (D-M-4): the entry names the root, the root names the entry.
-    if (span) rootSpan?.set({ auditId: span.id });
+    if (span) rootSpan?.set({ auditId: span.id, correlationId: span.correlationId });
     const context = {
       spanId: span?.id,
       correlationId: span?.correlationId,
@@ -11028,8 +11049,8 @@ export async function createSimulator(options) {
     const imported = await importSource(config().modelDriven?.records);
     if (requirePortalSource) assertPortalSource(imported);
     const replaced = sourcePortal;
-    const configured = async (source) =>
-      applyPortalOverrides(await environmentBound(source, store.state), config().portalOverrides);
+    const configured = async (source, metadata) =>
+      applyPortalOverrides(await environmentBound(source, store.state, metadata), config().portalOverrides);
     // Requests are answered from the previous sources until every check that can refuse the new ones has passed.
     const candidate = await configured(imported);
     const dependencies = withObservedDependencies({
@@ -11038,12 +11059,15 @@ export async function createSimulator(options) {
     });
     const solutions = await readSolutions({ source: candidate });
     organizationHost.checkSources(solutions.data.layers);
+    // Include preliminary checks in the old findings. The final binding below can report a denied or missing
+    // secret before the state transaction starts. Keep those findings and the ones raised during publication.
+    const previousFindings = new Set(diagnostics);
     // The switch queues with configuration changes and takes the overrides in force now. It comes before the publication
     // below, so a request that read the previous settings is not answered with the new table permissions.
     await change(async () => {
       // A deployment profile switch that finished meanwhile keeps its own import.
       const source = sourcePortal === replaced ? imported : sourcePortal;
-      const next = await configured(source);
+      const next = await configured(source, solutions.data);
       const { presets } = initialState(next, { ...bootstrapOptions(), metadata: solutions.data });
       if (source === imported) sourceDependencies = dependencies;
       [sourcePortal, portal, generatedPresets] = [source, next, presets];
@@ -11069,9 +11093,7 @@ export async function createSimulator(options) {
         },
         { isolated: true },
       );
-    // Findings of the previous revision are dropped; those the publication raised (SOURCE_EXTENSIONS_REFRESHED) stay. A full
-    // list drops its oldest entries meanwhile, so the previous findings are known by identity, not by their count.
-    const previousFindings = new Set(diagnostics);
+    // A full list drops its oldest entries meanwhile, so the previous findings are known by identity.
     await change(() => (storageAdapter ? storageAdapter.bootstrap(publish, () => store.state) : publish()));
     for (let index = diagnostics.length - 1; index >= 0; index--)
       if (previousFindings.has(diagnostics[index])) diagnostics.splice(index, 1);

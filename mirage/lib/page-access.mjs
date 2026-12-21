@@ -116,7 +116,8 @@ function resolvePageTarget(portal, target) {
     typeof target === 'string'
       ? portal.pages.find((item) => item.id === target || normalizePortalPath(item.url) === normalizePortalPath(target))
       : target;
-  const asset = target?.file ? target : null;
+  // A blob-backed web file may have only metadata. It still inherits the direct parent's rules and release window.
+  const asset = target?.file || target?.metadata?.kind === 'webfile' ? target : null;
   const pageId = asset ? normalize(field(asset.metadata, 'parentpageid')) : page?.id;
   if (!pageId && !asset)
     return {

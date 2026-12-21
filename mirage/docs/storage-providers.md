@@ -121,11 +121,21 @@ install option, else `api.providers.storage`; both hosts pass one.
 
 - **Notes.** The notes service, `/_entity/annotation/<id>` and the portal Web API (`/_api/annotations`, entity,
   collection or `documentbody`) read routed bodies. A note body under `$expand` of another table is not read back.
-- **Web files.** With `WebFiles/StorageLocation` `AzureBlobStorage`, a web file's bytes are the object
-  `webfiles/<webfileid>/<filename>` (lower case) of route `portalWebFiles`; the export file is never served in its
-  place. Your project puts the objects; the importer still needs the web file record to know the URL.
-- **Cloud attachments.** With `FileStorage/CloudStorageAccount` set, a form attachment is put as
-  `attachments/<uuid>/<file name>` before the record write, and the note is the placeholder `<name>.txt` whose body is
+- **Web files.** Set `WebFiles/StorageLocation` to `AzureBlobStorage` and seed route `portalWebFiles`.
+  The web file's [Cloud Blob Address](https://learn.microsoft.com/power-pages/configure/web-files)
+  (`adx_cloudblobaddress` or `mspp_cloudblobaddress`) names `<container>/<blob name>`. The record supplies the portal
+  URL and access rules even when the export has no attachment. Mirage stores an addressed blob locally as
+  `webfiles/by-address/<container>/<hex>`. Use `Buffer.from(blobName, 'utf8').toString('hex')` for the full name after
+  the first slash, including any folders. This preserves case on lower-case providers. Enter a relative address up
+  to 100 characters. URLs, query strings, fragments, backslashes and empty or dot segments are refused.
+  Records with an attachment and no address keep the lower-case `webfiles/<webfileid>/<filename>` key. Neither an
+  invalid address nor a missing object falls back to the export. These keys are local conventions.
+- **Cloud attachments.** The form or step's attachment storage location selects Azure or Dataverse. With no explicit
+  location, `FileStorage/CloudStorageAccount` selects cloud storage when set. The local provider represents the account.
+  Mirage uses the [form or step container](https://learn.microsoft.com/power-pages/configure/enable-azure-storage)
+  (`adx_containername` or `mspp_containername`), then `FileStorage/CloudStorageContainerName`, then `attachments`.
+  An invalid container fails the save with `FormAttachmentContainerInvalid`. Mirage writes the file to
+  `<container>/<uuid>/<file name>` before the record write, and the note is the placeholder `<name>.txt` whose body is
   `{ Name, Type, Size, Url }` with the provider key as `Url`. A failed save deletes the object again. Portal search
   never indexes such a placeholder body (it names a storage key): a body of exactly that shape, with `Url` a key
   `<container>/<guid>/<name>`, is recognised whatever the note's file name.
@@ -148,12 +158,14 @@ answer locally (`lib/portal-file-api.mjs`); a `live` runtime forwards them with 
 | `GET /_api/file/download/annotation(<id>)/blob/$value`                | 302 to a short-lived read URL; 200 with the bytes when SAS is off |
 | `DELETE /_api/file/delete/annotation(<id>)/blob/$value`               | 204; the note and its file are deleted                            |
 
-Settings (Learn): `Site/FileManagement/EnableWebAPI` must be `true`; otherwise the download route answers 501
-`{"ErrorCode":"FU0009","Message":"Azure webapi is not enabled for use"}` with the page cache headers, the code and body
-a hosted portal sent (Learn lists `FU00009`). Only the download route was observed; Mirage assumes the
-same answer for the initialize, upload-block and delete routes;
-`BlobStorageAccountName` and `BlobStorageContainerName` are required (`FU00022`); `SupportedFileType` (comma separated
-extensions) and `SupportedMimeType` (`;` separated) are required (`FU00015`, `FU00016`) and checked against the file name
+With `Site/FileManagement/EnableWebAPI` off, initialization returns the hosted HTML 500 error page. The block,
+download and delete routes return 501 `FU0009` (Learn lists `FU00009`). With the API enabled but either
+`BlobStorageAccountName` or `BlobStorageContainerName` missing, initialization also returns HTML 500. An unknown
+upload token or note returns 404 `FU0002`. For known tokens and notes Mirage models `FU00022` from the documentation,
+without a hosted recording of that case.
+
+`SupportedFileType` (comma separated extensions) and `SupportedMimeType` (`;` separated) are required
+(`FU00015`, `FU00016`) and checked against the file name
 and the MIME type of its extension (`FU00004`, `FU00005`); `MaxFileSize` is in KB, default 1048576, capped at the
 platform's 10 GB (`FU00006`).
 
@@ -273,6 +285,9 @@ Core implements the contract against Azurite's Blob REST API with native `fetch`
   Block and `commit` Put Block List; `get` is Get Blob with `x-ms-range`; `head` Get Blob Properties; `delete` Delete
   Blob; `list` List Blobs. The container is created on first write, and again once if a write answers
   `ContainerNotFound` (an in-memory Azurite restarted). `sas()` returns a service SAS that addresses Azurite directly.
+- **Conditional and ranged reads.** For `ifNoneMatch: '*'`, Mirage uses Get Blob Properties to return `notModified`
+  for an existing object and `NotFound` otherwise. Azurite 3.38.0 rejects the wildcard on Get Blob. It also returns an
+  empty response for a range starting exactly at the object size. Mirage reports `InvalidRange` in that case.
 - **Errors** map by status with `x-ms-error-code` as the diagnostic: 404 → `NotFound` (`PreconditionFailed` for a
   conditional write), 412 → `PreconditionFailed` (`Conflict` for `If-None-Match: *`), 409 → `Conflict`, 416 →
   `InvalidRange`, 401/403 → `Unauthorized`, 413 → `TooLarge`, 400 `InvalidBlockList` → `NotFound`, other 400 →

@@ -5,6 +5,7 @@ import { scanSolutionSources, buildSolutionSchema, tableFields, tableColumnDefau
 import { pluralizeEntitySetName, standardTable } from './solution-standard.mjs';
 import { resolveScopedRelationship } from './permissions.mjs';
 import { sourceRecordId } from './source-record-id.mjs';
+import { hasInvalidSecretValue } from './secret-reference.mjs';
 import { cloneStateData, copyPlainGraph } from './state-clone.mjs';
 export { sourceRecordId };
 
@@ -244,6 +245,9 @@ export function solutionSeedRows(metadata, { environmentVariables: overrides = {
   const local = new Map(Object.entries(overrides ?? {}).map(([name, value]) => [name.toLowerCase(), value]));
   for (const variable of metadata.environmentVariables ?? []) {
     const definitionId = sourceRecordId(ENV_DEFINITION, variable.schemaName);
+    const localValue = local.get(variable.schemaName.toLowerCase());
+    if (hasInvalidSecretValue(variable.type, variable.defaultValue, variable.value, localValue))
+      throw new Error(`Secret environment variable ${variable.schemaName} requires a Key Vault secret reference.`);
     definitions.push(
       Object.fromEntries(
         Object.entries({
@@ -261,7 +265,6 @@ export function solutionSeedRows(metadata, { environmentVariables: overrides = {
         }).filter(([, value]) => value !== undefined),
       ),
     );
-    const localValue = local.get(variable.schemaName.toLowerCase());
     if (localValue !== undefined || variable.value !== undefined)
       values.push({
         environmentvariablevalueid: variable.valueId ?? sourceRecordId(ENV_VALUE, variable.schemaName),
@@ -497,6 +500,26 @@ function applySolutionSeeds(result, metadata, previous, environmentVariables, co
       idColumn: 'connectionreferenceid',
       inferred: true,
     };
+  return mergeSeedRows(result, previous, seeds);
+}
+
+// Portal settings are bound before full state compilation (they can affect which Web API columns are mapped).
+// Preview the same two environment tables on detached arrays, without publishing state or cloning business rows.
+export function solutionEnvironmentState(state, metadata, environmentVariables) {
+  const previous = state.simulator?.solutionData ?? {};
+  const seeds = solutionSeedRows({ environmentVariables: metadata.environmentVariables }, { environmentVariables });
+  const preview = {
+    mappings: state.mappings ?? {},
+    tables: {
+      [ENV_DEFINITION]: [...(state.tables?.[ENV_DEFINITION] ?? [])],
+      [ENV_VALUE]: [...(state.tables?.[ENV_VALUE] ?? [])],
+    },
+  };
+  mergeSeedRows(preview, previous, seeds);
+  return preview;
+}
+
+function mergeSeedRows(result, previous, seeds) {
   const seeded = {};
   for (const [entity, rows] of Object.entries(seeds)) {
     const key = result.mappings[entity]?.idColumn ?? entity + 'id';
@@ -504,7 +527,7 @@ function applySolutionSeeds(result, metadata, previous, environmentVariables, co
     const before = new Set((previous.seededRows?.[entity] ?? []).map(id));
     const current = new Set(rows.map((row) => id(row[key])));
     removeDepartedSeedRows(table, key, before, current);
-    upsertSeedRows(table, rows, key);
+    upsertSeedRows(table, rows, key, entity);
     seeded[entity] = [...current];
   }
   removeOldSeedRows(result, previous, seeds);
@@ -518,7 +541,20 @@ function removeDepartedSeedRows(table, key, before, current) {
   }
 }
 
-function upsertSeedRows(table, rows, key) {
+// Solution rows replace their optional source fields on every refresh. A removed default must stop resolving,
+// while ownership, version stamps and other Dataverse-managed columns survive.
+const OPTIONAL_SEED_FIELDS = {
+  [ENV_DEFINITION]: ['displayname', 'description', 'type', 'defaultvalue', 'isrequired', 'secretstore', 'valueschema'],
+  connectionreference: ['connectionreferencedisplayname', 'connectorid'],
+};
+
+function refreshedSeedRow(previous, row, entity) {
+  const merged = { ...previous, ...row };
+  for (const field of OPTIONAL_SEED_FIELDS[entity] ?? []) if (!Object.hasOwn(row, field)) delete merged[field];
+  return merged;
+}
+
+function upsertSeedRows(table, rows, key, entity) {
   const positions = new Map();
   table.forEach((row, index) => {
     const value = id(row?.[key]);
@@ -527,7 +563,7 @@ function upsertSeedRows(table, rows, key) {
   for (const row of rows) {
     const rowId = id(row[key]),
       index = positions.get(rowId) ?? -1;
-    if (index >= 0) table[index] = { ...table[index], ...row };
+    if (index >= 0) table[index] = refreshedSeedRow(table[index], row, entity);
     else {
       positions.set(rowId, table.length);
       table.push(row);

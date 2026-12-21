@@ -471,6 +471,35 @@ SERVER, `http-out` and `connector` CLIENT, `webhook` PRODUCER, `job` CONSUMER, t
 relation as `mirage.relation`. Status is OK for `ok`, ERROR (with the message) for `error` and `denied`, UNSET for
 `running` and `cancelled`.
 
+### Power Pages server diagnostics
+
+Use `GET /_sim/api/trace/id/<traceId>?format=appinsights` to inspect the local equivalent of selected
+[Power Pages server diagnostics](https://learn.microsoft.com/en-us/power-pages/go-live/monitor-server-diagnostics-application-insights).
+The response has `localOnly: true` and a `tables` object. Mirage reads retained spans only. It never contacts
+Application Insights or verifies Azure resource access.
+
+1. Set tracing to `summary` or `full`. For a local fixture, use an invented site setting
+   `AppInsights/ConnectionString` such as
+   `InstrumentationKey=11111111-1111-4111-8111-111111111111;IngestionEndpoint=https://ingest.invalid/`.
+2. Set `AppInsights/EnabledTelemetryTypes` on that site to `All` or a comma-separated selection like
+   `Requests,Traces,Exceptions`. Each portal request retains the effective category list. Missing settings and
+   a bare key leave the tables empty. Category selection does not disable ordinary Mirage tracing.
+3. Open a local page or run a portal operation. Use the response's `X-Trace-Id` to read the projection.
+
+| Category     | Table          | Local observations                                                                                                                                                                                          |
+| ------------ | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Requests     | `requests`     | Completed traced portal requests, path only, HTTP status and duration in milliseconds. Responses below 400 count as successful.                                                                             |
+| Traces       | `traces`       | Server logic logger messages and Liquid `log` events, with source and severity.                                                                                                                             |
+| Exceptions   | `exceptions`   | Failed page renders and server logic runs. Messages are single-line, capped at 1,024 characters, with no stack field.                                                                                       |
+| Dependencies | `dependencies` | Instrumented Dataverse and Liquid reads, SharePoint document calls, Blob reads and storage requests, flow runs, connector and server logic HTTP calls. Nested service activity stays in the original trace. |
+| AuthEvents   | `customEvents` | `PortalAuthenticationEvent` for completed portal sign-in and sign-out.                                                                                                                                      |
+
+`customDimensions.CorrelationId` uses the local audit correlation when present. `operation_Id` follows the
+[OTLP mapping](#export). The projection omits request query strings, bodies, headers, user identifiers from auth
+events and connection settings. Paths and free-form log and error text may still contain identifying data.
+Keep sensitive values out of logs. The model covers recorded local operations only. Browser telemetry, Dataverse
+environment exports, Azure ingestion and hosted service-specific dimensions require separate verification.
+
 ### Activity bundle
 
 `GET /_sim/api/activity/export?<filters>&format=bundle[&traces=ndjson|otlp][&limit=N]` takes the export filters and
