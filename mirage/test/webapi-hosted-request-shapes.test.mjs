@@ -346,15 +346,15 @@ test('with the view columns a $filter on an unlisted primary key is refused nami
 
 // dec17-portal serverlogic-get, serverlogic-post-body and serverlogic-unknown-and-unmapped-method (demo runs a and b): the
 // hosted server logic envelope, its quotation marks written as \u0022 and its cache headers.
-test('the hosted server logic envelope wraps the result, an unknown name, a missing method and a refused token', async (t) => {
+async function hostedLogic(t, code, name = 'invented') {
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'webapi-hosted-logic-'));
   ownedFixture(t).remove(() => fs.rm(dir, { recursive: true, force: true }));
   const role = '66666666-6666-4666-8666-666666666650';
   const files = {
     'website.yml': `adx_websiteid: ${SITE}\nadx_name: Hosted logic`,
     'Runner.webrole.yml': `adx_webroleid: ${role}\nadx_name: Runner`,
-    'invented.serverlogic.yml': `adx_serverlogicid: 66666666-6666-4666-8666-666666666651\nadx_name: invented\nadx_serverlogic_adx_webrole:\n- ${role}`,
-    'invented.js': `function get(){return JSON.stringify({ok:true,size:2});}function post(){return JSON.stringify({seen:JSON.parse(Server.Context.Body).value});}`,
+    'invented.serverlogic.yml': `adx_serverlogicid: 66666666-6666-4666-8666-666666666651\nadx_name: ${name}\nadx_serverlogic_adx_webrole:\n- ${role}`,
+    'invented.js': code,
   };
   for (const [name, body] of Object.entries(files)) await fs.writeFile(path.join(dir, name), body);
   const app = ownedClose(
@@ -388,6 +388,14 @@ test('the hosted server logic envelope wraps the result, an unknown name, a miss
       body,
     });
   const token = { __RequestVerificationToken: app.csrf };
+  return { send, token };
+}
+
+test('the hosted server logic envelope wraps the result, an unknown name, a missing method and a refused token', async (t) => {
+  const { send, token } = await hostedLogic(
+    t,
+    'function get(){return JSON.stringify({ok:true,size:2});}function post(){return JSON.stringify({seen:JSON.parse(Server.Context.Body).value});}',
+  );
   const get = await send('GET', 'invented');
   assert.equal(get.status, 200);
   assert.equal(get.headers.get('cache-control'), 'no-cache, no-store, must-revalidate');
@@ -458,4 +466,60 @@ test('a JSON.NET portal writes a whole money amount as a double', async (t) => {
   assert.equal(answer.status, 200, answer.text);
   assert.match(answer.text, /"x_limit": 1000\.0,/);
   assert.match(answer.text, /"x_rank": 3\r\n/);
+});
+
+// @test-kind observation: 2026-12-21 demo Server Logic HTTP captures (webapi-contract-parity sl-dec21, two runs).
+test('hosted Server Logic retains path suffixes, query groups and the requested name in the wire envelope', async (t) => {
+  const { send, token } = await hostedLogic(
+    t,
+    `function get(){return Server.Context.QueryParameters.label || '';}
+ function post(){return Server.Context.Body;}function put(){throw new Error('private detail');}
+ function patch(){return JSON.stringify({ok:false});}function del(){return 'done';}`,
+  );
+  const emoji = '🙂';
+  const marker = '€ & + <>' + String.fromCharCode(96, 34, 39) + emoji;
+  const r = await send('GET', 'INVENTED?label=' + encodeURIComponent(marker) + '&label=&label=last');
+  assert.equal(r.status, 200);
+  const raw = await r.text();
+  assert.equal(JSON.parse(raw).data, marker + ',,last');
+  assert.equal(JSON.parse(raw).serverLogicName, 'INVENTED');
+  assert.ok(raw.includes(String.raw`\u20AC \u0026 \u002B \u003C\u003E\u0060\u0022\u0027\uD83D\uDE42,,last`), raw);
+  const post = await send('POST', 'invented', token, JSON.stringify({ marker }));
+  assert.deepEqual(JSON.parse((await post.json()).data), { marker });
+  for (const path of ['invented/', 'invented/path']) {
+    const missing = await send('GET', path);
+    assert.equal(missing.status, 404);
+    assert.equal((await missing.json()).serverLogicName, path);
+  }
+  const empty = await send('GET', '');
+  assert.equal(empty.status, 400);
+  assert.equal((await empty.json()).serverLogicName, undefined);
+  const thrown = await send('PUT', 'invented', token, '{}');
+  assert.equal(thrown.status, 400);
+  assert.equal((await thrown.json()).error, 'Exception occurred while processing this request');
+  const returned = await send('PATCH', 'invented', token, '{}');
+  assert.equal(returned.status, 200);
+  const answer = await returned.json();
+  assert.equal(answer.success, true);
+  assert.deepEqual(JSON.parse(answer.data), { ok: false });
+  assert.equal((await (await send('DELETE', 'invented', token)).json()).data, 'done');
+});
+
+// @test-kind compatibility: https://olashyn.dev/server-logic-the-good-the-bad-the-ugly/ reports working subpaths despite PAC download limitations.
+test('hosted Server Logic resolves the full nested name when exported', async (t) => {
+  const { send } = await hostedLogic(t, "function get(){return 'nested';}", 'orders/details');
+  assert.equal((await (await send('GET', 'orders/details')).json()).data, 'nested');
+});
+
+// @test-kind observation: demo sl-dec21 syntax and verb probes, 2026-12-21
+test('hosted Server Logic rejects anonymous function expressions but accepts arrows and named helpers', async (t) => {
+  const rejected = await hostedLogic(t, 'function get(){return [2].map(function (x){return x+1;});}');
+  const failure = await rejected.send('GET', 'invented');
+  assert.equal(failure.status, 400);
+  assert.equal((await failure.json()).error, 'Exception occurred while processing this request');
+  const allowed = await hostedLogic(
+    t,
+    'function get(){const plus=function named(x){return x+1;};return JSON.stringify([2].map(x=>plus(x)));}',
+  );
+  assert.equal((await (await allowed.send('GET', 'invented')).json()).data, '[3]');
 });

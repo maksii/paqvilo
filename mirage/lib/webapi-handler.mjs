@@ -1854,7 +1854,7 @@ const usesPortalIdentifiers = (deps) =>
 
 // Apply wire encoding only at the final response sink. Buffered reads retain their
 // structured payload through commit, attachment hydration and response tracing.
-function responseWriter(req, target, deps, mapping) {
+export function jsonNetReadText(payload, deps, mapping) {
   // The JSON.NET gateway writes a whole money amount as a double, 1000.0 (dec17-portal prefer-include-annotations-*, demo
   // runs a and b: creditlimit 1000 answered 1000.0 in all nine reads). Only the read table's own money columns are known.
   const money = new Map();
@@ -1870,10 +1870,14 @@ function responseWriter(req, target, deps, mapping) {
     if (/^-?\d+$/.test(text) && mapping && isMoney(key)) return JSON.rawJSON(text + '.0');
     return exact ? JSON.rawJSON(text) : value;
   };
+  return JSON.stringify(payload, jsonNetValue, 2).replaceAll('\n', '\r\n');
+}
+
+function responseWriter(req, target, deps, mapping) {
   return (out, status, payload, headers = {}) => {
     if (target.segment == null) {
       if (status === 200 && req.method === 'GET' && deps.portal?.observed?.webApiReadResponse === 'jsonnet-indented') {
-        const text = JSON.stringify(payload, jsonNetValue, 2).replaceAll('\n', '\r\n');
+        const text = jsonNetReadText(payload, deps, mapping);
         return deps.json(out, status, payload, headers, { wireText: text });
       }
       if (status === 204 && ['POST', 'PATCH'].includes(req.method) && usesPortalIdentifiers(deps)) {
@@ -1977,7 +1981,7 @@ function expansionContextColumns(t, spec, rel, target) {
   return expandedListedColumns(t, target).filter((name) => name !== '*');
 }
 /** OData context URL: $metadata#set(select,nav(select)) as the platform publishes it. */
-function contextUrl(t, mapping, params, { entity = false } = {}) {
+export function contextUrl(t, mapping, params, { entity = false } = {}) {
   const describe = (select, expand, owner) => {
     const parts = [...(select ?? [])];
     for (const spec of expand ?? []) {
@@ -2142,7 +2146,7 @@ const readRecord = (t, mapping, id, key) => {
 
 // ---- reads
 
-function collectionBody(t, mapping, params, result, value, paging) {
+export function collectionBody(t, mapping, params, result, value, paging) {
   // Collections carry the context and the CRM count annotations
   // (totalrecordcount is -1 without $count), with or without a Prefer header.
   const body = { '@odata.context': contextUrl(t, mapping, params) };
@@ -2592,7 +2596,7 @@ function fetchContext(t, mapping, info, { empty = false } = {}) {
       column.alias == null &&
       !column.aliased &&
       !column.aggregate &&
-      !(ignoredNames && t.policy.virtualName(column.attribute)),
+      !(ignoredNames && t.policy?.virtualName(column.attribute)),
   );
   const parts = [],
     lookups = [];
@@ -2691,6 +2695,12 @@ async function getFetch(t) {
     typeof store.withPortalReadSources === 'function'
       ? await store.withPortalReadSources(deps.identity, { fetchXml: xml }, execute)
       : execute();
+  const body = fetchBody(t, fetched, { xml, authoredXml, nativePolicy, counted, project });
+  return send(t, 200, body);
+}
+
+export function fetchBody(t, fetched, { xml, authoredXml = xml, nativePolicy, counted, project }) {
+  const { store, mapping } = t;
   const info = fetched.columns;
   const body = { '@odata.context': fetchContext(t, mapping, info, { empty: fetched.entities.length === 0 }) };
   if (
@@ -2707,7 +2717,7 @@ async function getFetch(t) {
     const value = project(t.formatter.formatFetchRow(row, info, { authoredPortalFetchXml: true }), info);
     return info.aggregate ? value : t.formatter.orderEntity(value, mapping);
   });
-  return send(t, 200, body);
+  return body;
 }
 
 // A FetchXML read with returntotalrecordcount="true" answers the total as @odata.count, as $count=true does (dec17-portal

@@ -292,6 +292,16 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     if (value != null && stored?.[key] === value && typeof stored[name] === 'string') out[name] = stored[name];
   };
 
+  const lookupSource = (stored, attribute, value) => {
+    if (!stored || !own(stored, attribute)) return value;
+    const saved = stored[attribute];
+    if (!formatting.projectedLookups) return saved;
+    // Selecting _column_value strips the reference type. Only restore it for the same projected ID.
+    if (typeof value !== 'string' || !value || !isLookupObject(saved) || rowKey(value) !== rowKey(saved.id))
+      return value;
+    return { ...saved, id: value };
+  };
+
   const formatEntityProperty = (out, key, value, mapping, stored, expanded) => {
     const spec = expanded.get(key);
     const relationship = spec && (mapping.relationships?.[key] ?? navigationOf?.(mapping, key));
@@ -303,7 +313,7 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     const lookupProperty = /^_(.+)_value$/.exec(key);
     if (lookupProperty) {
       const attribute = lookupProperty[1];
-      const source = stored && own(stored, attribute) ? stored[attribute] : value;
+      const source = lookupSource(stored, attribute, value);
       writeLookup(out, mapping, attribute, source ?? null, key, { row: stored });
       return;
     }

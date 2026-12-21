@@ -166,7 +166,13 @@ import { platformStylesStatus, formStyleDiagnostics } from './lib/platform-style
 import { LiveBridge, normalizeLiveRecord } from './lib/live.mjs';
 import { AssetCache } from './lib/asset-cache.mjs';
 import { capturePortalShell } from './lib/shell-capture.mjs';
-import { serverLogicName, serverLogicUnsupported } from './lib/server-logic.mjs';
+import {
+  hostedLogicName,
+  hostedLogicQuery,
+  hostedLogicText,
+  serverLogicName,
+  serverLogicUnsupported,
+} from './lib/server-logic.mjs';
 import {
   assertOperationRole,
   assertServerLogicEnabled,
@@ -3259,6 +3265,7 @@ export async function createSimulator(options) {
       siteUrl: new URL(localOrigin).origin,
       portalId: observedPortalId(),
       timeout: serverLogicTimeoutMs,
+      hosted: hostedServerLogic(),
       environmentVariables: environmentVariablePayload(store.state),
       services: serverLogicServices(),
     };
@@ -6519,8 +6526,6 @@ export async function createSimulator(options) {
   // has no function for the method or throws, and a refused token sends the Web API's own 401 envelope as that string
   // without a requestId.
   const hostedServerLogic = () => (config().observed ?? portal.observed)?.serverLogicResponse === 'hosted';
-  // The hosted envelope writes a quotation mark inside a string as \\u0022 (the captured data and error strings); the
-  // other characters are written as JSON.stringify writes them (no capture had any other character to escape).
   // A hosted envelope also carries the site's X-Frame-Options and the gateway's request id, the envelope's requestId, and
   // Server-Timing, the response code alone for a write and with the correlation id for a GET (dec17-portal serverlogic-*,
   // demo runs a and b).
@@ -6535,7 +6540,7 @@ export async function createSimulator(options) {
         ...headers,
       },
       {
-        wireText: JSON.stringify(body).replaceAll(/\\(.)/g, (all, next) => (next === '"' ? String.raw`\u0022` : all)),
+        wireText: hostedLogicText(body),
       },
     );
   const hostedServerLogicCall = async (req, res, url, name) => {
@@ -6551,9 +6556,10 @@ export async function createSimulator(options) {
       hostedEnvelope(
         res,
         status,
-        { requestId: randomUUID(), success: false, serverLogicName: record?.name ?? name, error: text, ...extra },
+        { requestId: randomUUID(), success: false, serverLogicName: name || undefined, error: text, ...extra },
         headers,
       );
+    if (!name) return failure(400, 'Exception occurred while processing this request');
     if (!record || config().mode === 'live') return failure(404, 'Server Logic not found in Dataverse');
     if (isWrite(req.method)) {
       try {
@@ -6564,7 +6570,7 @@ export async function createSimulator(options) {
         return hostedEnvelope(
           res,
           answer.status,
-          { success: false, serverLogicName: record.name, error: JSON.stringify(answer.body) },
+          { success: false, serverLogicName: name, error: JSON.stringify(answer.body) },
           headers,
         );
       }
@@ -6575,7 +6581,7 @@ export async function createSimulator(options) {
         name: record.name,
         method: req.method,
         body: isWrite(req.method) ? (await rawBody(req)).toString('utf8') : '',
-        query: Object.fromEntries(url.searchParams),
+        query: hostedLogicQuery(url.searchParams),
         requestUrl: url.href,
         requestHeaders: redactPayload(req.headers).value,
       });
@@ -6594,7 +6600,7 @@ export async function createSimulator(options) {
     return hostedEnvelope(
       res,
       200,
-      { requestId: randomUUID(), success: true, data: raw, serverLogicName: record.name },
+      { requestId: randomUUID(), success: true, data: raw, serverLogicName: name },
       headers,
     );
   };
@@ -8025,8 +8031,9 @@ export async function createSimulator(options) {
         key: pcfWebResourceKey,
         fail: (status, message) => error(message, status),
       });
+    const hostedName = hostedLogicName(url.pathname);
+    if (hostedName !== null && hostedServerLogic()) return await hostedServerLogicCall(req, res, url, hostedName);
     const serverLogic = serverLogicName(url.pathname);
-    if (serverLogic !== null && hostedServerLogic()) return await hostedServerLogicCall(req, res, url, serverLogic);
     if (serverLogic !== null) {
       if (
         operationPortal().serverLogics.some((record) => record.name.toLowerCase() === serverLogic.toLowerCase()) &&

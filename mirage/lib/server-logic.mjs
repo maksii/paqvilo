@@ -58,3 +58,103 @@ export function serverLogicUnsupported(portal, name, method = 'GET') {
     },
   };
 }
+
+// Power Pages treats everything after the slash as the name, including a trailing slash.
+// Keep the original request spelling for the envelope even when lookup ignores case.
+export function hostedLogicName(pathname) {
+  const prefix = '/_api/serverlogics/';
+  if (!pathname.toLowerCase().startsWith(prefix)) return null;
+  const suffix = pathname.slice(prefix.length);
+  try {
+    return decodeURIComponent(suffix);
+  } catch {
+    return suffix;
+  }
+}
+
+// Repeated query parameters are grouped under their first spelling (sl-dec21 demo reads).
+export function hostedLogicQuery(params) {
+  const groups = new Map();
+  for (const [key, value] of params) {
+    const lower = key.toLowerCase();
+    if (!groups.has(lower)) groups.set(lower, { key, values: [] });
+    groups.get(lower).values.push(value);
+  }
+  return Object.fromEntries([...groups.values()].map(({ key, values }) => [key, values.join(',')]));
+}
+
+// System.Text.Json default encoder escapes HTML-sensitive characters and non-ASCII UTF-16
+// units. Consume backslash pairs together so an escaped backslash never eats a closing quote.
+export function hostedLogicText(body) {
+  return JSON.stringify(body).replaceAll(/\\.|[&'<>+\x60\x7f-\uffff]/g, (match) => {
+    if (match === '\\"') return '\\u0022';
+    if (match.length > 1) return match;
+    return '\\u' + match.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0');
+  });
+}
+
+export function hostedDataverseFailure(status, method, target, error) {
+  const reason = JSON.stringify({ error });
+  return {
+    StatusCode: status,
+    Body: null,
+    IsSuccessStatusCode: false,
+    ReasonPhrase: reason,
+    ServerError: true,
+    ServerErrorMessage: `Error executing ${method} request to '${target}': ${reason}`,
+    Headers: {},
+  };
+}
+
+const missingRecord = { code: '9004010D', message: 'Common Data Service error occurred.' };
+const unexpected = { code: '9004010A', message: 'An unexpected error occurred while processing the request' };
+
+export function hostedCustomApiFailure(status, verb, url, table) {
+  if (status === 404) return hostedDataverseFailure(status, verb, url, missingRecord);
+  if (status === 403) {
+    const denial = { code: '90040103', message: `You don’t have permission to create records for ${table} table.` };
+    return hostedDataverseFailure(status, verb, url, {
+      ...denial,
+      innererror: { ...denial, type: 'EntityPermissionCreateIsMissing' },
+    });
+  }
+  if (status === 500) {
+    return {
+      StatusCode: 500,
+      Body: null,
+      IsSuccessStatusCode: false,
+      ReasonPhrase: 'Internal Server Error',
+      ServerError: true,
+      ServerErrorMessage: `Error executing ${verb} request to '${url}': Object reference not set to an instance of an object.`,
+      Headers: {},
+    };
+  }
+  return hostedDataverseFailure(400, verb, url, {
+    ...unexpected,
+    innererror: { ...unexpected, type: 'UnexpectedError' },
+  });
+}
+
+export function hostedMissingRow(message) {
+  return hostedDataverseFailure(404, 'GET', `${message.entitySet}(${message.id})`, missingRecord);
+}
+
+// On both create and update the portal publishes two different links to the same row.
+export function serverLogicWriteHeaders(message, id, siteUrl, hosted) {
+  const headers = {};
+  if (id != null && message.kind !== 'delete') {
+    const resource = `${message.entitySet}(${id})`;
+    const origin = siteUrl ? new URL(siteUrl).origin : '';
+    if (hosted) headers.Location = origin + '/_api/' + resource;
+    headers.entityId = String(id);
+    if (hosted) headers['OData-EntityId'] = origin + '/api/data/v9.1/' + resource;
+  }
+  if (hosted)
+    Object.assign(headers, {
+      'x-ms-cds-service-request-id': randomUUID(),
+      Allow: 'OPTIONS, GET, HEAD, POST',
+      'Content-Type': 'text/html; charset=utf-8',
+      Expires: '-1',
+    });
+  return headers;
+}

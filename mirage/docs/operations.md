@@ -54,6 +54,37 @@ request headers with credential values redacted.
 | `Server.Logger.Log/Warn/Error`                                                   | Lines go to the diagnostics stream (`SERVER_LOGIC_LOG`) with the operation id (`Server.Context.ActivityId`).                                                                                                                                                                                                                                                                                                                                                                        |
 | `Server.EnvironmentVariable.get(name)`                                           | Non-secret effective values; see [environment variables and secrets](deployment-profiles.md#environment-variable-types-effective-values-and-secrets).                                                                                                                                                                                                                                                                                                                               |
 
+### Reproduce a hosted Server Logic call
+
+Set [`observed.serverLogicResponse`](../../docs/configuration.md#observed-platform-behaviour) to `hosted` with
+evidence from your site. The default `local` mode keeps its diagnostic envelope. Both modes run only the operations
+you enable locally.
+
+- Parse the HTTP response first. On success, `data` is the string returned by the handler. Parse it again if it
+  contains JSON and check the application's result. A returned `{ "ok": false }` can arrive with HTTP 200 and
+  `success: true`. An uncaught exception produces a generic 400. Use the request ID to investigate.
+- Use flat names when you plan to download the site with PAC. Hosted routing keeps the full name after
+  `/_api/serverlogics/`, including a trailing slash. Repeated query values are comma-separated. Prefer arrows or named
+  functions. The observed source check rejects `function (` even inside a string literal.
+- Check `IsSuccessStatusCode` before parsing a Dataverse response. Hosted reads return a JSON string in `Body`.
+  Create and update return 204 with an empty body. Read the ID from `Headers.entityId`, which is also available on
+  local creates and updates. Local creates retain their 201 response with a projected row.
+- For a Custom API, start with an unbound action. The demo returned 400 for an unknown API, 403 for a bound POST
+  without a create grant and 404 for an absent target. One collection-bound action returned 500. To reproduce
+  that error, list only affected actions in `observed.serverLogicCollectionActionErrors`. Other registered actions
+  still run. Verify the binding and deployed metadata on your site. Mirage does not reproduce the site's metadata
+  cache lifetime.
+- The plug-in receives the visitor separately from the executing Dataverse user. Use `IsPortalsClientCall` and
+  `PortalsContactId` in the plug-in context or `isPortalsClientCall` and `portalsContactId` in a pack handler.
+  A contact ID passed in a request body cannot establish the caller.
+
+If a child read or expansion fails with `9004010D` and `0x80040216` through a Parent permission on a Contact-scoped
+table, compare the same read using `fetchXml=` plus the encoded XML. Table permissions still apply. Only configure
+`observed.serverLogicParentODataError` for child tables where you have reproduced this particular failure.
+Our demo returned successful reads, so this model is opt-in. See Olashyn's
+[Server Logic examples](https://olashyn.dev/server-logic-the-good-the-bad-the-ugly/) and
+[Custom API findings](https://olashyn.dev/server-logic-custom-apis/) for the site differences.
+
 ### Server logic site settings and principal
 
 - `ServerLogic/Enabled` false refuses every call with 403 `ServerLogicDisabled` (`SERVER_LOGIC_DISABLED`).
@@ -64,7 +95,7 @@ request headers with credential values redacted.
 - Time limit: a local run defaults to 5 seconds. The simulator option `serverLogicTimeoutMs` (milliseconds, a finite
   number above 0, else a `TypeError`) replaces the default. The applied limit is capped at
   `ServerLogic/TimeoutInSeconds` (default 120, at most 240) and never below 100 ms; a site value above the local limit
-  records `SERVER_LOGIC_TIMEOUT_LOCAL` (info). A run stopped at the limit answers 500 `ServerLogicTimeout`
+  records `SERVER_LOGIC_TIMEOUT_LOCAL` (info). In local mode a run stopped at the limit answers 500 `ServerLogicTimeout`
   (`Server logic exceeded its time limit of 5000 ms (serverLogicTimeoutMs, at most ServerLogic/TimeoutInSeconds).`),
   and an exception the exported code does not catch answers 500 `ServerLogicFailed` with the exception's message.
 - `InvokeCustomApi` never runs as SYSTEM. Under enhanced authorization it runs as the visitor's mapped Dataverse user
@@ -159,8 +190,15 @@ Error bodies are `{ "ErrorCode", "Message" }` as `application/json; charset=utf-
 
 The trigger body is `siteId` (the site's `Portal.id`: the
 [observed](../../docs/configuration.md#observed-platform-behaviour) `portalId`, else the website id), `siteUrl` (the
-site origin, no trailing slash) and `userId` (the contact id; `null` for an anonymous caller, which is not captured), then the event data; the injected values win over
-same-named event data. `Server.Connector.CloudFlow.TriggerAsync` sends the same three values.
+site origin, no trailing slash) and `userId` (the contact ID), then the event data. The injected values take precedence.
+For anonymous callers Mirage uses the zero GUID reported in
+[Olashyn's cloud flow tests](https://olashyn.dev/server-logic-cloud-flows/). The signed-in demo checks did not
+verify this anonymous case.
+
+Pass the input object as a JSON string to `Server.Connector.CloudFlow.TriggerAsync`. Browser calls wrap that string in
+`eventData`. Both paths use the same flow roles. Validate inputs in the flow, even when the page calls Server Logic
+first. A flow with no Response action returns 202 while delayed work continues. Hosted Server Logic returns a null
+`Body` and `IncorrectFlowId` in `ReasonPhrase` for an unknown flow.
 
 | Flow outcome                                                                                                                            | Answer                                                                                                                  |
 | --------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |

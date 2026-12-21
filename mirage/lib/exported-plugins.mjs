@@ -1004,6 +1004,10 @@ function typedContext({
     Mode: item.contract?.mode ?? 0,
     Depth: depth,
     InitiatingUserId: initiating,
+    ...(customApi && {
+      IsPortalsClientCall: Boolean(frame.portalCallContactId),
+      PortalsContactId: frame.portalCallContactId ?? '00000000-0000-0000-0000-000000000000',
+    }),
     UserId:
       item.impersonatingUserId ??
       deleteExecutionUser(store, operation, stage) ??
@@ -1332,6 +1336,10 @@ function handlerExecutionContext({
     };
   }
   addHandlerContextIdentity(values, context, frame, item);
+  if (customApi) {
+    values.IsPortalsClientCall = context.IsPortalsClientCall;
+    values.PortalsContactId = { $type: 'Guid', value: context.PortalsContactId };
+  }
   addHandlerParentContext(values, frame, store, context, operation, entity, bridged);
   if (bridged) values.InputParameters = { ...rawInputs, values: bridgeTargetInputs(rawInputs.values, entity) };
   return { $type: 'ExecutionContext', values };

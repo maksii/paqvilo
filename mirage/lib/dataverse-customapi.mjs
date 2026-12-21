@@ -1187,6 +1187,11 @@ function* invokeSteps(api, name, c, options, synchronous = false, span = null) {
     traceIds: () => ({ requestId: frame?.requestId, correlationId: frame?.correlationId }),
   };
   // Typed inputs, the bound target (entity or collection) and the caller. Without a pack handler the outputs are the defaults.
+  const parentContext = store.pluginParentContext ?? pluginInvocationSdkParent(store);
+  const isPortalsClientCall = !parentContext && c.portalContactId != null;
+  const portalsContactId =
+    isPortalsClientCall && GUID_RE.test(c.portalContactId) ? c.portalContactId : INPUT_DEFAULTS.Guid;
+  const portalCall = isPortalsClientCall ? { contactId: portalsContactId, callerUserId: c.user.systemuserid } : null;
   const ctx = {
     name: row.uniquename,
     inputs,
@@ -1194,6 +1199,8 @@ function* invokeSteps(api, name, c, options, synchronous = false, span = null) {
     origin: c.origin,
     version: c.version,
     caller: c.caller,
+    isPortalsClientCall,
+    portalsContactId,
     target: c.target && { logicalName: c.target.mapping?.logicalName, id: c.target.id, row: c.target.row },
     trace: (text) => {
       plugin.traces.push(String(text));
@@ -1238,7 +1245,7 @@ function* invokeSteps(api, name, c, options, synchronous = false, span = null) {
       sharedVariables: {
         $type: 'ParameterCollection',
         values: {
-          ...(store.pluginODataChangeset && !(store.pluginParentContext ?? pluginInvocationSdkParent(store))
+          ...(store.pluginODataChangeset && !parentContext
             ? { IsODataTransaction: true, ODataChangesetRequestCount: store.pluginODataChangeset.requestCount }
             : {}),
           AcceptLang: String(acceptLanguage),
@@ -1249,7 +1256,6 @@ function* invokeSteps(api, name, c, options, synchronous = false, span = null) {
     },
     mainFrame = false;
   plugin.depth = frame.operationDepth;
-  const parentContext = store.pluginParentContext ?? pluginInvocationSdkParent(store);
   const contextOf = (depth) => {
     frame ??= {};
     const executionUser = c.user?.systemuserid ?? identity.systemUserId ?? identity.id;
@@ -1275,6 +1281,8 @@ function* invokeSteps(api, name, c, options, synchronous = false, span = null) {
         IsolationMode: 2,
         UserId: { $type: 'Guid', value: executionUser },
         InitiatingUserId: parentContext?.values?.InitiatingUserId ?? { $type: 'Guid', value: executionUser },
+        IsPortalsClientCall: isPortalsClientCall,
+        PortalsContactId: { $type: 'Guid', value: portalsContactId },
         CorrelationId: { $type: 'Guid', value: frame.correlationId },
         OperationId: { $type: 'Guid', value: frame.operationId },
         RequestId: { $type: 'Guid', value: frame.requestId },
@@ -1313,6 +1321,7 @@ function* invokeSteps(api, name, c, options, synchronous = false, span = null) {
         bypassStepIds: c.bypassStepIds,
         bypassCustomPlugins: c.bypassCustomPlugins === true,
         customApi,
+        inheritedPortalCall: portalCall,
         messageParameters,
         ...((stage === 10 && frame) || (mainFrame && stage === 40) ? { initialFrame: frame } : {}),
         awaitIo: !synchronous,
@@ -1328,6 +1337,11 @@ function* invokeSteps(api, name, c, options, synchronous = false, span = null) {
       const runtime = yield* resolveClrMainRuntime(store, api, options, original, synchronous);
       frame ??= {};
       frame.customApi = customApi;
+      // Stage 30 can be the only registered plug-in. No earlier step need have initialized these fields.
+      if (portalCall) {
+        frame.portalRequest = true;
+        frame.portalContactId = portalsContactId;
+      }
       // The main operation reports its request's caller facts, such as the user agent (native customApi stage 30).
       frame.callerIdentity ??= identity;
       frame.inputParameters = messageParameters.inputParameters;
@@ -2128,7 +2142,8 @@ async function prepareRuntimesPass(api, options, refresh) {
  * Trusted pack handlers: a pack's `customApis` maps a custom API's unique name to `async (ctx) => ({ outputs })`, or to
  * { handler, pluginType } where pluginType is the full name of the provisioned plug-in type (named in plug-in messages;
  * the custom API name stands in when it is absent). ctx has name, inputs (typed by parameter, undefined when absent),
- * target ({ logicalName, id, row } when bound), caller, origin, version, api and trace(text), which records a plug-in
+ * target ({ logicalName, id, row } when bound), caller, isPortalsClientCall, portalsContactId (empty GUID without
+ * a signed-in visitor), origin, version, api and trace(text), which records a plug-in
  * trace line. Throw { pluginFault: 'InvalidPluginExecutionException', message, errorCode? } for a plug-in fault; any
  * other throw is unhandled. Returns Map(lowercase unique name -> { handler, pluginType }).
  */

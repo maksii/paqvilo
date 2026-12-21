@@ -666,6 +666,20 @@ function applyObservedAuthority(value, label, observed) {
   observed.azureAdAuthority = authority;
 }
 
+function applyObservedServerLogicNames(value, label, observed, key) {
+  const list = value[key];
+  if (list == null) return;
+  const names = new Set();
+  const message = `${label}.${key} must list 1 to 1000 unique logical names`;
+  if (!Array.isArray(list) || !list.length || list.length > 1000) throw new Error(message);
+  for (const name of list) {
+    if (typeof name !== 'string' || !/^[a-z][a-z0-9_]{0,199}$/i.test(name) || names.has(name.toLowerCase()))
+      throw new Error(message);
+    names.add(name.toLowerCase());
+  }
+  observed[key] = [...names];
+}
+
 function applyObservedSelfNnErrors(value, label, observed) {
   if (value.webApiSelfNnPermissionErrors == null) return;
   const profiles = value.webApiSelfNnPermissionErrors;
@@ -807,6 +821,8 @@ export function observedConfig(value, label = 'observed') {
         'webApiFetchXmlTransport',
         'webApiReadCache',
         'webApiSelfNnPermissionErrors',
+        'serverLogicParentODataError',
+        'serverLogicCollectionActionErrors',
         'dataverseAttributeErrorContexts',
         'strictTransportSecurity',
         'ipRestrictions',
@@ -844,6 +860,8 @@ export function observedConfig(value, label = 'observed') {
   // An observation names one tenant: a placeholder is never recorded as observed.
   applyObservedAuthority(value, label, observed);
   applyObservedSelfNnErrors(value, label, observed);
+  applyObservedServerLogicNames(value, label, observed, 'serverLogicParentODataError');
+  applyObservedServerLogicNames(value, label, observed, 'serverLogicCollectionActionErrors');
   applyObservedChoices(value, label, observed);
   applyObservedWildcardExpiry(value, label, observed);
   applyObservedCorsPages(value, label, observed);

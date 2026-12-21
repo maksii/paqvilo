@@ -985,3 +985,109 @@ test('an exception thrown by exported server code answers 500 ServerLogicFailed 
     message: 'invented failure',
   });
 });
+
+// @test-kind observation: 2026-12-21 demo Server Logic CRUD through a dedicated synthetic table, sl-dec21 headers and write captures.
+test('hosted Server Logic returns the row reference on create and update and a connector error after delete', async (t) => {
+  const { record } = await source(
+    t,
+    `function post(){
+   const dv=Server.Connector.Dataverse;
+   const create=JSON.parse(dv.CreateRecord('widgets',Server.Context.Body));
+   const id=create.Headers.entityId;
+   if(!id)return JSON.stringify({create});
+   const read=JSON.parse(dv.RetrieveRecord('widgets',id,'$select=title'));
+   const update=JSON.parse(dv.UpdateRecord('widgets',id,JSON.stringify({title:'Updated'})));
+   const list=JSON.parse(dv.RetrieveMultipleRecords('widgets',"$select=title&$filter=widgetid eq "+id));
+   const remove=JSON.parse(dv.DeleteRecord('widgets',id));
+   const missing=JSON.parse(dv.RetrieveRecord('widgets',id,'$select=title'));
+   return JSON.stringify({create,read,update,list,remove,missing});
+ }`,
+  );
+  const data = store();
+  const state = data.snapshot();
+  state.permissions.push({
+    entity: 'widget',
+    scope: 'global',
+    operations: ['create', 'update', 'delete', 'read'],
+    roles: ['Editor'],
+  });
+  await data.replaceState(state);
+  const siteUrl = 'https://portal.example';
+  const context = {
+    hosted: true,
+    record,
+    portal: {},
+    store: data,
+    identity: { id: 'local', roles: ['Editor'] },
+    method: 'POST',
+    siteUrl,
+    body: '{"title":"First"}',
+  };
+  const { create, read, update, list, remove, missing } = JSON.parse(await runExportedServerLogic(context));
+  assert.equal(create.StatusCode, 204);
+  const id = create.Headers.entityId;
+  assert.ok(id);
+  for (const reply of [create, update, remove]) {
+    assert.equal(reply.StatusCode, 204);
+    assert.equal(reply.IsSuccessStatusCode, true);
+    assert.equal(reply.Body, '');
+    assert.equal(reply.ReasonPhrase, 'No Content');
+  }
+  for (const reply of [create, update]) {
+    assert.equal(reply.Headers.entityId, id);
+    assert.equal(reply.Headers.Location, siteUrl + '/_api/widgets(' + id + ')');
+    assert.equal(reply.Headers['OData-EntityId'], siteUrl + '/api/data/v9.1/widgets(' + id + ')');
+  }
+  assert.equal(remove.Headers.entityId, undefined);
+  assert.equal(JSON.parse(read.Body).title, 'First');
+  assert.equal(JSON.parse(read.Body).widgetid, id);
+  assert.equal(JSON.parse(list.Body).value[0].title, 'Updated');
+  assert.equal(JSON.parse(list.Body).value[0].widgetid, id);
+  assert.equal(list.Headers['Content-Length'], String(Buffer.byteLength(list.Body)));
+  assert.equal(data.get('widgets', id, context.identity), null);
+  assert.equal(missing.StatusCode, 404);
+  assert.equal(missing.Body, null);
+  assert.equal(missing.ServerError, true);
+  assert.equal(JSON.parse(missing.ReasonPhrase).error.code, '9004010D');
+  assert.equal(
+    missing.ServerErrorMessage,
+    "Error executing GET request to 'widgets(" + id + ")': " + missing.ReasonPhrase,
+  );
+});
+
+// @test-kind observation: sl-dec21 demo, missing Custom API and TriggerAsync, December 2026.
+test('hosted Server Logic distinguishes successful and unknown cloud flows', async (t) => {
+  const { record } = await source(
+    t,
+    `async function post(){
+   const success=JSON.parse(await Server.Connector.CloudFlow.TriggerAsync('66666666-6666-4666-8666-666666666667','{}'));
+   const flow=JSON.parse(await Server.Connector.CloudFlow.TriggerAsync('66666666-6666-4666-8666-666666666666','{}'));
+   return JSON.stringify({success,flow});
+ }`,
+  );
+  const services = {
+    triggerFlow: async ({ flowId }) =>
+      flowId.endsWith('7')
+        ? { status: 200, body: { Total: 2, Active: true } }
+        : { status: 404, body: JSON.stringify({ ErrorCode: '00000005', Message: 'IncorrectFlowId' }) },
+  };
+  const { success, flow } = JSON.parse(
+    await runExportedServerLogic({ hosted: true, record, portal: {}, store: store(), method: 'POST', services }),
+  );
+  assert.deepEqual(success, {
+    StatusCode: 200,
+    Body: '{"Total":2,"Active":true}',
+    IsSuccessStatusCode: true,
+    ReasonPhrase: 'OK',
+    ServerError: false,
+    ServerErrorMessage: null,
+  });
+  assert.deepEqual(flow, {
+    StatusCode: 404,
+    Body: null,
+    IsSuccessStatusCode: false,
+    ReasonPhrase: 'IncorrectFlowId',
+    ServerError: true,
+    ServerErrorMessage: 'Cloud flow trigger validation failed: IncorrectFlowId',
+  });
+});
