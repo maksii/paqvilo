@@ -65,6 +65,8 @@ export async function createOrganizationBackend({
   pipeline.diagnostic = diagnostic;
   // A custom API main operation on uploaded bytes prepares them where the steps do (dataverse-customapi.mjs).
   pipeline.clrUploads = clrUploads;
+  // CLR plug-ins can explicitly post their own context, independently of registered endpoint steps.
+  pipeline.postServiceBusContext = webhooks.postServiceBusContext;
   store.setPluginPipeline(
     pipeline,
     ({ entity, operation, bypassCustomPlugins = false, bypassStepIds = [] }) =>

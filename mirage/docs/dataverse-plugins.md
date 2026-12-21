@@ -372,7 +372,8 @@ environment id, tenant id, application-user status and user-agent presence.
 ## SDK calls from plug-ins
 
 `IServiceProvider` supplies the execution context, tracing, `IOrganizationServiceFactory`,
-`IServiceEndpointNotificationService` (posts the RemoteExecutionContext to a loopback web hook), `ILogger`
+`IServiceEndpointNotificationService` (posts the RemoteExecutionContext to a loopback web hook or
+[local JSON queue or topic](messaging-and-outbox.md#explicit-posts-from-clr-plug-ins)), `ILogger`
 (`PLUGIN_CLR_TELEMETRY`, not the trace log), `IFeatureControlService` and `IManagedIdentityService` (cannot acquire a
 token locally); any other service type is null.
 

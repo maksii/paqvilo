@@ -2395,10 +2395,17 @@ export function executeFlowDefinition({
   const runtime = connectors ?? createConnectorRuntime({ store }),
     correlationId = context.correlationId ?? randomUUID();
   state.flow = flowIdentity(definition, context, store, correlationId);
-  // Trigger input and parameters count toward the same budget as action results. Check them
-  // before the first action can commit an external effect such as writing a blob.
+  // The portal already bounds its form and JSON envelopes. A single Response can read a
+  // large form and return a short answer without copying the request into working state.
+  // Any flow capable of writes must fit the full budget before the first action runs.
+  const portalReply =
+    context?.boundedPortalInput === true &&
+    trigger.kind === 'powerpages' &&
+    contract.actions.length === 1 &&
+    contract.actions[0].type === 'Response';
   const checkStateSize = () => {
-    if (Buffer.byteLength(JSON.stringify(state)) > 4 * 1024 * 1024)
+    const measured = portalReply ? { ...state, input: undefined } : state;
+    if (Buffer.byteLength(JSON.stringify(measured)) > 4 * 1024 * 1024)
       fail('Local flow state exceeds 4 MiB.', 413, 'LocalFlowLimit');
   };
   checkStateSize();

@@ -197,6 +197,25 @@ How a plug-in step whose handler is a service endpoint delivers:
 - **TriggerServiceEndpointCheck** answers 204 for a mapped queue, topic or compatible event capture without sending
   anything. It probes a contract 8 endpoint only on a loopback URL and returns 400 for unsupported configurations.
 
+### Explicit posts from CLR plug-ins
+
+An [Azure-aware plug-in](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/write-custom-azure-aware-plugin)
+can call [`IServiceEndpointNotificationService.Execute`](https://learn.microsoft.com/en-us/dotnet/api/microsoft.xrm.sdk.iserviceendpointnotificationservice.execute)
+directly. To inspect Service Bus posts locally, register the plug-in and configure a
+[`serviceendpoint` row](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/reference/entities/serviceendpoint)
+with queue (2 or 6) or topic (5) and `messageformat=2` (JSON). Map its ID or name in
+`providers.messaging.endpoints` to `local/<entity>`. For example, map `"Widget updates"` to `"local/updates"`
+and inspect `GET /_sim/api/messages?entity=updates`. No separate service endpoint step is needed.
+
+Each successful call returns `null` and captures a separate SDK execution context including the current shared
+variables. Each call has its own message ID and retains the operation ID in the body. The local queue joins the
+active store transaction for the plug-in or its asynchronous job. A rollback removes the messages with that
+transaction. These are local persistence semantics. A hosted Service Bus post cannot be recalled on rollback.
+
+Explicit Service Bus calls require the built-in local bus and an active store transaction. Unsupported mappings,
+XML formats, two-way listeners and external buses fail the call. Mirage does not use the endpoint credentials,
+deliver to cloud services, or reproduce Azure's transport retries. Loopback web hook calls keep their existing behavior.
+
 ### Local event capture
 
 Map a registered step's service endpoint by name or ID in `providers.messaging.endpoints`. For example, the

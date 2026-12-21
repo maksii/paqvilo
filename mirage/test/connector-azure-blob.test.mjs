@@ -88,10 +88,14 @@ test('oversized initial flow state fails before the first file write and leaves 
       done: { type: 'Response', inputs: { body: {} }, runAfter: { upload: ['Succeeded'] } },
     },
   };
-  const execute = async (input) => executeFlowDefinition({ definition, connectors, store, input });
+  const execute = async (input, context) => executeFlowDefinition({ definition, connectors, store, input, context });
   const limit = { status: 413, code: 'LocalFlowLimit' };
   // Three MiB of bytes already take four MiB in base64 before the JSON wrapper.
   await assert.rejects(execute({ file: { $content: Buffer.alloc(3 * 1024 * 1024).toString('base64') } }), limit);
+  await assert.rejects(
+    execute({ file: 'portal', padding: 'x'.repeat(4 * 1024 * 1024) }, { boundedPortalInput: true }),
+    limit,
+  );
   assert.equal(notes.filter((n) => n.code === 'CONNECTOR_INVOKE').length, 0);
   assert.deepEqual((await call('ListFolder_V4', { id: '/uploads' })).body.value, []);
   assert.equal((await execute({ file: binary })).status, 200);

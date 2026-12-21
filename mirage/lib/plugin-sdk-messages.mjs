@@ -302,7 +302,7 @@ function managedIdentityBinding(store, assemblyId, args) {
 
 /**
  * The plug-in services besides the organization service (IServiceProvider.GetService), as the host's RPC names them
- * ("<interface>.<method>"): IServiceEndpointNotificationService posts to a web hook, IFeatureControlService has no feature
+ * ("<interface>.<method>"): IServiceEndpointNotificationService posts to a web hook or mapped local queue/topic, IFeatureControlService has no feature
  * controls locally (null), and IManagedIdentityService cannot acquire a token: a local process has no Azure managed identity
  * federated to the plug-in package.
  */

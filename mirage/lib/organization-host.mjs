@@ -32,6 +32,7 @@ import {
 } from './dataverse-api.mjs';
 import { createManagedIdentityEndpoints } from './dataverse-managed-identity.mjs';
 import { azureQueueConnectors } from './connector-azure-queues.mjs';
+import { azureTableConnectors } from './connector-azure-tables.mjs';
 import { azureBlobConnectors } from './connector-azure-blob.mjs';
 import { connectorOf, createConnectorRuntime, DATAVERSE_CONNECTOR } from './connector-runtime.mjs';
 import { createHostFlowRuns } from './flow-runs.mjs';
@@ -315,6 +316,7 @@ function buildProviders(
     providers: [
       ...azureBlobConnectors(config.connections, instances, () => store?.counters ?? null),
       ...azureQueueConnectors(config.connections, store),
+      ...azureTableConnectors(config.connections, store),
     ],
     stateDirectory,
     trustedScripts: config.connectorScripts ?? [],

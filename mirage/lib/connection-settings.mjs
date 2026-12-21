@@ -18,7 +18,7 @@ function credentialFree(value, label, depth = 0) {
   }
 }
 const PROVIDER =
-  /^(?:dataverse|http|fixture|memory-queue|azure-blob|azure-queues|approvals|pack:[\w.-]+|custom-connector:[\w.-]+)$/;
+  /^(?:dataverse|http|fixture|memory-queue|azure-blob|azure-queues|azure-tables|approvals|pack:[\w.-]+|custom-connector:[\w.-]+)$/;
 const AUTH_KEYS = ['apiKey', 'username', 'password', 'token', 'clientId', 'clientSecret'];
 function validateConnectionPrincipalAndEvidence(entry, at) {
   const principal = entry.principal;
@@ -114,6 +114,17 @@ function storageParameters(entry, names) {
   return p;
 }
 
+export function validateTableConnection(entry, at) {
+  const p = storageParameters(entry, ['table']);
+  if (
+    entry.connector !== 'shared_azuretables' ||
+    typeof p?.table !== 'string' ||
+    !/^[a-z][a-z0-9]{2,62}$/i.test(p.table) ||
+    p.table.toLowerCase() === 'tables'
+  )
+    throw new Error(at + ' requires shared_azuretables and only account and table parameters for azure-tables.');
+}
+
 export function validateQueueConnection(entry, at) {
   const p = storageParameters(entry, ['queue']);
   if (entry.connector !== 'shared_azurequeues' || !validBlobContainer(p?.queue))
@@ -153,10 +164,11 @@ export function validateBlobConnection(entry, at) {
       throw new Error(`${at}.connector must be a connector id`);
     if (entry.provider !== undefined && (typeof entry.provider !== 'string' || !PROVIDER.test(entry.provider)))
       throw new Error(
-        `${at}.provider must be dataverse, http, fixture, memory-queue, azure-blob, azure-queues, approvals, pack:<id> or custom-connector:<name>`,
+        `${at}.provider must be dataverse, http, fixture, memory-queue, azure-blob, azure-queues, azure-tables, approvals, pack:<id> or custom-connector:<name>`,
       );
     validateConnectionPrincipalAndEvidence(entry, at);
     if (entry.provider === 'azure-queues') validateQueueConnection(entry, at);
+    if (entry.provider === 'azure-tables') validateTableConnection(entry, at);
     if (entry.provider === 'azure-blob') validateBlobConnection(entry, at);
     const settings = validateConnectionSettings(entry, at);
     credentialFree({ principal: entry.principal, evidence: entry.evidence }, at);

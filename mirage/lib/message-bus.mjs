@@ -275,39 +275,48 @@ export function createLocalMessageBus({
       visibleat: at + backoff(row.deliverycount),
     });
   }
+  function enqueue(rows, entity, { value, properties, messageId, scheduled, broker }) {
+    // The send time, held across a small backward step of the wall clock (runtime-clock.mjs stampMs). Visibility is
+    // compared with the clock itself, so a held stamp never delays a message.
+    const at = stampMs(store, clock ?? systemClock),
+      key = messageId ?? uuid();
+    const existing = rows.find(
+      (row) => (row.entity === entity || row.entity === entity + DEAD_LETTER_SUFFIX) && row.messageid === key,
+    );
+    if (existing) return { ...view(existing, at, { lock: false }), duplicate: true };
+    const row = {
+      [ID]: uuid(),
+      entity,
+      messageid: key,
+      broker,
+      body: value,
+      properties,
+      sequencenumber: nextSequenceNumber(rows, entity),
+      enqueuedon: iso(at),
+      scheduledat: scheduled,
+      visibleat: scheduled ?? Math.min(at, now()),
+      deliverycount: 0,
+      locktoken: null,
+      lockeduntil: null,
+    };
+    store.insertRow(QUEUE_MESSAGE_TABLE, rows, row);
+    return { ...view(row, at, { lock: false }), duplicate: false };
+  }
   const bus = {
     id,
     descriptor: localMessageBusDescriptor,
     retry: policy,
     async send(entity, body, { nested = false, ...options } = {}) {
-      const { value, properties, messageId, scheduled, broker } = messageInput(entity, body, options);
-      return write((rows) => {
-        // The send time, held across a small backward step of the wall clock (runtime-clock.mjs stampMs). Visibility is
-        // compared with the clock itself, so a held stamp never delays a message.
-        const at = stampMs(store, clock ?? systemClock),
-          key = messageId ?? uuid();
-        const existing = rows.find(
-          (row) => (row.entity === entity || row.entity === entity + DEAD_LETTER_SUFFIX) && row.messageid === key,
-        );
-        if (existing) return { ...view(existing, at, { lock: false }), duplicate: true };
-        const row = {
-          [ID]: uuid(),
-          entity,
-          messageid: key,
-          broker,
-          body: value,
-          properties,
-          sequencenumber: nextSequenceNumber(rows, entity),
-          enqueuedon: iso(at),
-          scheduledat: scheduled,
-          visibleat: scheduled ?? Math.min(at, now()),
-          deliverycount: 0,
-          locktoken: null,
-          lockeduntil: null,
-        };
-        store.insertRow(QUEUE_MESSAGE_TABLE, rows, row);
-        return { ...view(row, at, { lock: false }), duplicate: false };
-      }, nested);
+      const input = messageInput(entity, body, options);
+      return write((rows) => enqueue(rows, entity, input), nested);
+    },
+    // A synchronous SDK callback must see any failure before it returns to the CLR. Only the enclosing
+    // organization transaction may own this write. The regular async send() owns all other writes.
+    sendInTransaction(entity, body, options = {}) {
+      if (!store.inTransaction())
+        throw new DataError('A local SDK post requires an active store transaction.', 501, 'LocalPluginSdkUnsupported');
+      const input = messageInput(entity, body, options);
+      return enqueue(seed(), entity, input);
     },
     async receive(entity, { mode = 'peekLock', maxMessages = 1, waitMs = 0, nested = false } = {}) {
       receiveInput(entity, mode, maxMessages);

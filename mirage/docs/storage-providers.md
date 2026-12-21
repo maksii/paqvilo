@@ -178,6 +178,26 @@ portal. It models a single cache. It excludes rendered pages, compiled code-site
 assets supplied by observed overrides. No Azure profile is created, changed or purged. Verify production
 edge behavior separately.
 
+### Azure Front Door static routing
+
+For sites using the separate [Azure Front Door example for Power Pages](https://learn.microsoft.com/en-us/power-pages/configure/azure-front-door),
+set `observed.contentDeliveryNetwork` to `azure-front-door-static` with public visibility and evidence.
+This selects the example's static rule set. Keep `enabled` for the built-in Power Pages CDN above.
+
+- Anonymous GET requests for web files at paths ending in `.css`, `.png`, `.jpg`, `.js`, `.svg`, `.woff` or
+  `.ico` use the example's seven-day lifetime. This rule uses the request path as written and ignores
+  `ContentDeliveryNetwork/FileExtensions`.
+- The [Use Query String policy](https://learn.microsoft.com/en-us/azure/frontdoor/front-door-caching)
+  gives `/site.css?v=1&theme=a` and `/site.css?theme=a&v=1` the same entry. Changing a value or adding a
+  parameter creates a separate entry. The key stores a digest, with no raw query text. Reloading the portal
+  clears all variants.
+- Inspect `X-Cache` on two requests to the same file. Expect `TCP_MISS` followed by `TCP_HIT`.
+  Rendered pages return `CONFIG_NOCACHE` and authenticated file reads return `PRIVATE_NOSTORE`.
+  A warm file never skips access checks. The same local memory bounds and preview bypasses apply.
+
+This local model keeps portal sessions on loopback. Custom domains, TLS, DNS, multi-region distribution,
+chunked delivery and rule sets other than the example require a hosted check.
+
 ## Azure file Web API
 
 The routes of [Use Web API to upload files to Azure Blob Storage](https://learn.microsoft.com/power-pages/configure/webapi-azure-blob)

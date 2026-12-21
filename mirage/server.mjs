@@ -3181,7 +3181,7 @@ export async function createSimulator(options) {
       steps: item.configuration?.steps,
       diagnostic: (entry) => recordDiagnostic({ ...entry, correlationId }),
       connectors: organizationHost.connectors,
-      context: { correlationId, secrets: organizationHost.providers.secrets },
+      context: { correlationId, boundedPortalInput: true, secrets: organizationHost.providers.secrets },
     };
     if (item.mode === 'handler' && !flowHandler) operationPlaceholder(item);
     if (item.mode === 'mock')
@@ -9726,6 +9726,7 @@ export async function createSimulator(options) {
       const cdn = webFileCdn(portal, asset, name, {
         req,
         identity: webFileIdentity,
+        pathname: url.pathname,
         search: url.search,
         preview: previewCookie || webFileAccess.previewOnly,
         revalidate: store.state.settings?.webFileCaching === 'revalidate',
@@ -9750,6 +9751,7 @@ export async function createSimulator(options) {
           }),
           ...extra,
           ...(webFileAccess.previewOnly || cdn.private ? { 'cache-control': 'private, no-store' } : {}),
+          ...cdn.headers,
           'content-length': Buffer.byteLength(body),
         };
         res.writeHead(notModified(req.headers, headers) ? 304 : 200, headers);

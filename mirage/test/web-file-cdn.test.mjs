@@ -7,9 +7,9 @@ import { observedConfig } from '../lib/project-config.mjs';
 const observed = { siteVisibility: 'public', contentDeliveryNetwork: 'enabled', evidence: 'invented CDN' };
 const anonymous = { req: { method: 'GET', headers: {} }, local: true, identity: {}, now: 0 };
 
-function fixture(settings = {}) {
+function fixture(settings = {}, site = observed) {
   const cache = createWebFileCdn();
-  const portal = { observed, settings };
+  const portal = { observed: site, settings };
   const asset = {};
   let calls = 0;
   const load = async () => Buffer.from(String(++calls));
@@ -22,6 +22,33 @@ test('the CDN observation is explicit and requires evidence', () => {
   assert.deepEqual(observedConfig(observed), observed);
   assert.throws(() => observedConfig({ ...observed, evidence: '' }), /evidence/);
   assert.throws(() => observedConfig({ ...observed, contentDeliveryNetwork: true }), /disabled or enabled/);
+});
+
+test('the Front Door static profile uses request paths, seven-day expiry and independent GET variants', async () => {
+  const { read } = fixture(
+    { 'ContentDeliveryNetwork/FileExtensions': 'txt' },
+    { ...observed, contentDeliveryNetwork: 'azure-front-door-static' },
+  );
+  const request = { pathname: '/theme/site.css', search: '?v=1&q=a&q=b' };
+  const first = await read(request);
+  assert.equal(first.headers['x-cache'], 'TCP_MISS');
+  const week = 7 * 24 * 3600000;
+  const hit = await read({ ...request, now: week - 1 });
+  assert.equal(hit.headers['x-cache'], 'TCP_HIT');
+  assert.equal(hit.headers.age, '604799');
+  assert.equal((await read({ ...request, now: week })).headers['x-cache'], 'TCP_MISS');
+  assert.equal((await read({ ...request, search: '?v=1&q=a', now: week })).headers['x-cache'], 'TCP_MISS');
+  for (const variant of [
+    { pathname: '/theme/site.txt' },
+    { pathname: '/theme/site.css/' },
+    { req: { method: 'HEAD', headers: {} } },
+    { req: { method: 'GET', headers: { 'cache-control': 'no-cache' } } },
+    { revalidate: true },
+  ]) {
+    const bypassed = await read({ ...request, ...variant, now: week });
+    assert.equal(bypassed.headers, undefined);
+  }
+  assert.equal((await read({ ...request, now: week })).headers['x-cache'], 'TCP_HIT');
 });
 
 test('a hit does not renew the one-hour lifetime and moving the simulator clock backwards drops the entry', async () => {
