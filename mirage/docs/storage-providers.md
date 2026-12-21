@@ -151,12 +151,12 @@ The routes of [Use Web API to upload files to Azure Blob Storage](https://learn.
 answer locally (`lib/portal-file-api.mjs`); a `live` runtime forwards them with the rest of `/_api`. Bytes go to route
 `portalCloudAttachments` as `<container>/<annotationid>/<file name>` (lower case).
 
-| Route                                                                 | Answer                                                            |
-| --------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| `POST /_api/file/InitializeUpload/<table>(<id>)/blob`                 | 200 with the new note's id as a JSON string: the upload token     |
-| `PUT /_api/file/UploadBlock/blob?offset=&fileSize=&chunkSize=&token=` | 204; the chunk is staged, and the file is committed once complete |
-| `GET /_api/file/download/annotation(<id>)/blob/$value`                | 302 to a short-lived read URL; 200 with the bytes when SAS is off |
-| `DELETE /_api/file/delete/annotation(<id>)/blob/$value`               | 204; the note and its file are deleted                            |
+| Route                                                                 | Answer                                                                |
+| --------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| `POST /_api/file/InitializeUpload/<table>(<id>)/blob`                 | 200 with the upload ID as JSON by default or bare text in hosted mode |
+| `PUT /_api/file/UploadBlock/blob?offset=&fileSize=&chunkSize=&token=` | 204; the chunk is staged, and the file is committed once complete     |
+| `GET /_api/file/download/annotation(<id>)/blob/$value`                | 302 to a short-lived read URL; 200 with the bytes when SAS is off     |
+| `DELETE /_api/file/delete/annotation(<id>)/blob/$value`               | 204; the note and its file are deleted                                |
 
 With `Site/FileManagement/EnableWebAPI` off, initialization returns the hosted HTML 500 error page. The block,
 download and delete routes return 501 `FU0009` (Learn lists `FU00009`). With the API enabled but either
@@ -191,7 +191,7 @@ Requests and permissions:
 
 - `InitializeUpload` needs `x-ms-file-name` (`FU00008`) and `x-ms-file-size` (`FU00014`, 0 is `FU00001`), a record of
   the named table by logical name (`FU00002`), and the table permissions of the walk-through: Read and Append to on the
-  record, Create, Append and Write on the note (`FU00003`). It creates the note `<file name>.azure.txt` (`text/plain`)
+  record, Create, Append and Write on the note (`FU00003`). It creates the note `<file name>.azure.txt` (`text/plain` by default)
   linked to the record, whose body is the placeholder `{ Name, Type, Size, Url }` with the provider key as `Url`.
 - `UploadBlock` takes the token, `fileSize` (`FU00014`) and the chunk in the body (`FU00001` when empty). `chunkSize`
   is at most 100 MB (`FU00013`); without it the request carries the whole file, at most 128 MB (`FU00017`). A chunk
@@ -222,7 +222,8 @@ Two single-block text file recordings with SAS disabled returned a bare 36-chara
 `text/html; charset=utf-8`, then 204 on upload and 200 on download. The note, its placeholder and the download
 used `application/octet-stream`. Read the ID with `response.text()`. The default `local` mode keeps the JSON
 string and extension-based download type. Both modes enforce the configured file and MIME allowlists and use
-local provider keys. The recordings did not establish SAS, deletion or out-of-order chunk behavior.
+local provider keys. Hosted mode applies the captured binary type to every admitted extension on the site.
+Other file types, SAS, deletion and out-of-order chunks remain unverified on the hosted service.
 
 ## Configuration keys
 

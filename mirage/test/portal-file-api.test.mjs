@@ -220,7 +220,9 @@ test('the observed Azure file response carries a bare upload id and a binary dow
     observed: { azureFileResponse: 'hosted', evidence: 'Repeated single-block uploads and note readbacks' },
   });
   const owner = browser(sim, OWNER);
-  const response = await owner.initialize();
+  const response = await owner.initialize({
+    extra: { 'x-requested-with': 'XMLHttpRequest', accept: 'application/json' },
+  });
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('content-type'), 'text/html; charset=utf-8');
   const id = await response.text();
