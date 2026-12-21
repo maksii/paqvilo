@@ -103,7 +103,7 @@ function ordinal(a, b) {
 function query(rows, p) {
   const filter = condition(p.$filter),
     project = projection(p.$select);
-  const matches = Object.values(rows).filter(filter);
+  const matches = Object.values(rows).filter((row) => filter(row));
   if (matches.length > 1000)
     throw new DataError('Table pagination is unavailable. Narrow the filter.', 501, 'NotImplemented');
   matches.sort((a, b) => ordinal(a.PartitionKey, b.PartitionKey) || ordinal(a.RowKey, b.RowKey));

@@ -3871,7 +3871,7 @@ export async function stopStarted(
           stopped: [],
           error,
         }));
-        if (stoppedOrGone(report, portal.session.pid, alive)) {
+        if (await stoppedOrGone(report, portal.session, alive)) {
           if (report.stopped?.length)
             console.log(`mirage   stopped ${portal.site} ${portal.session.url} (pid ${portal.session.pid})`);
           else console.log(`mirage   ${portal.site} ${portal.session.url} (pid ${portal.session.pid}) already stopped`);
@@ -4982,9 +4982,17 @@ function validateAllowedOptions(args, action, allowedOptions) {
   return 0;
 }
 
+/** Whether this command was told that the runtime it started has exited. Its PID can name another program by then. */
+const exitReported = (session) =>
+  Boolean(session.exited) &&
+  Promise.race([session.exited.then(() => true), new Promise((resolve) => setImmediate(resolve, false))]);
+
 /** A stop that found nothing to stop because the process had already exited stopped it. */
-const stoppedOrGone = (report, pid, alive = isAlive) =>
-  Boolean(report.stopped?.length) || (!report.error && !report.remaining?.length && !alive(pid));
+async function stoppedOrGone(report, session, alive = isAlive) {
+  if (report.stopped?.length) return true;
+  if (report.error || report.remaining?.length) return false;
+  return (await exitReported(session)) || !alive(session.pid);
+}
 
 export async function stopDevelopmentSession(
   codeAppServers,
@@ -5005,7 +5013,7 @@ export async function stopDevelopmentSession(
         remaining: [{ pid: session.pid }],
         error,
       }));
-      if (stoppedOrGone(outcome, session.pid, alive)) {
+      if (await stoppedOrGone(outcome, session, alive)) {
         if (outcome.stopped.length) console.log(`mirage   stopped ${session.url} (pid ${session.pid})`);
         else console.log(`mirage   ${session.url} (pid ${session.pid}) already stopped`);
       } else {

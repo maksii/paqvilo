@@ -769,6 +769,49 @@ test('a runtime that exits by itself ends its development session and keeps stat
   assert.equal(process.exitCode, undefined);
 });
 
+// @test-kind contract: the exit of a started runtime decides, not a liveness check of a PID the system gave to another program
+test('a started runtime that exited is reported stopped when its PID belongs to another program', async (t) => {
+  const saved = process.exitCode;
+  t.after(() => {
+    process.exitCode = saved;
+  });
+  process.exitCode = undefined;
+  const nothing = async () => ({ stopped: [], remaining: [] });
+  const teardown = async (session, reported) => {
+    const { output, restore } = captureConsoleOutput();
+    try {
+      await stopDevelopmentSession(null, session, {}, 'hint', {
+        stopSessions: nothing,
+        alive: () => true,
+        report: (line) => reported.push(line),
+      });
+      await stopStarted([{ site: 'alpha', session }], {}, nothing, { source: new EventEmitter(), alive: () => true });
+    } finally {
+      restore();
+    }
+    return output;
+  };
+  const { child, session } = startedRuntime();
+  child.emit('exit', 0, null);
+  const reported = [];
+  const output = await teardown(session, reported);
+  assert.deepEqual(reported, []);
+  assert.deepEqual(output.errors, []);
+  assert.deepEqual(output.logs, [
+    'mirage   http://127.0.0.1:4100/ (pid 4321) already stopped',
+    'mirage   alpha http://127.0.0.1:4100/ (pid 4321) already stopped',
+  ]);
+  assert.equal(process.exitCode, undefined);
+  // Without a reported exit, a live process that no stop selected still fails the command.
+  await stopDevelopmentSession(null, startedRuntime().session, {}, 'hint', {
+    stopSessions: nothing,
+    alive: () => true,
+    report: (line) => reported.push(line),
+  });
+  assert.deepEqual(reported, ['mirage   could not stop pid 4321; run: hint']);
+  assert.equal(process.exitCode, 1);
+});
+
 // @test-kind contract: a runtime that exits by itself with a failure reports its log and makes the development session fail
 for (const exit of [
   { code: 3, signal: null },
