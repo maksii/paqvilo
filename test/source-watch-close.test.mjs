@@ -22,6 +22,52 @@ function fakeWatcher(roots) {
 // The repository watcher is the one created for a `.git` directory; the source watcher watches the extract.
 const isGitRoot = (root) => root.split(/[\\/]/).includes('.git');
 
+// @test-kind contract: a coalesced directory notification must recover edits to an existing enhanced component.
+test('a directory-only watch event finds the changed XML and coalesces with exact file events', async (t) => {
+  const fixture = createFixture();
+  ownedFixture(t).remove(() => fixture.cleanup());
+  const form = 'powerpagecomponents/form/powerpagecomponent.xml';
+  const other = 'powerpagecomponents/other/powerpagecomponent.xml';
+  const before = '<content>one</content>';
+  for (const file of [form, other]) fixture.write(file, before);
+  const xmlCache = new Map([form, other].map((file) => [fixture.file(file), { text: before }]));
+  const session = Object.assign(new EventEmitter(), {
+    cfg: { sourceDir: fixture.dir, site: {} },
+    model: { xmlCache },
+    rewriter: { unsupported: [] },
+    refresh(files) {
+      for (const file of files) xmlCache.set(file, { text: fixture.read(path.relative(fixture.dir, file)) });
+    },
+    rel: (file) => path.relative(fixture.dir, file),
+  });
+  t.mock.method(chokidar, 'watch', fakeWatcher);
+  const watcher = watchSources(session, { pages: () => [] }, { reload: false, log: () => {} });
+  ownedFixture(t).add(() => watcher.close());
+  watcher.emit('ready');
+  await watcher.ready;
+  const directory = (file) => watcher.emit('raw', 'rename', path.dirname(file), { watchedPath: fixture.dir });
+  const save = async (value, exact) => {
+    fixture.write(form, value);
+    directory(other);
+    directory(form);
+    assert.equal(watcher.progress(), Infinity, 'a directory event queued a check for a known component');
+    const refreshed = once(session, 'refreshed');
+    if (exact) {
+      watcher.emit('raw', 'change', form, { watchedPath: fixture.dir });
+      watcher.emit('all', 'change', fixture.file(form));
+    }
+    const [event] = await refreshed;
+    assert.deepEqual(event.files, [fixture.file(form)]);
+    assert.equal(xmlCache.get(fixture.file(form)).text, value);
+  };
+  await save('<content>two</content>', false);
+  await save('<malformed', true);
+  await save(before, false);
+  await watcher.close();
+  directory(form);
+  assert.notEqual(watcher.progress(), Infinity);
+});
+
 for (const repositoryFailure of [false, true]) {
   test(`source watcher drains its Git watcher and accepted refresh after close failures (${repositoryFailure ? 'multiple' : 'single'})`, async (t) => {
     const fixture = createFixture();
