@@ -69,6 +69,70 @@ test('environment selection keeps independent portal and ordered Solution worktr
   assert.equal(git('-C', dev, 'branch', '--show-current'), 'feature/dev');
 });
 
+test('checkout-relative plug-in source paths prefer selected builds, then solutions, then the portal', async (t) => {
+  const { configDir, repo, dev, stage, site, save, resolve } = project(t);
+  site.mirage.pluginAssemblySources = ['main/src', { sourceRoot: 'src' }];
+  site.sourceProfiles.all = {
+    portal: { branch: 'stage' },
+    solutions: { branch: 'master' },
+    plugins: { branch: 'feature/dev' },
+  };
+  save();
+  for (const [profile, selected] of [
+    ['default', repo],
+    ['development', dev],
+    ['staging', dev],
+    ['all', dev],
+  ]) {
+    const { mirageConfig } = await resolve({ 'source-profile': profile });
+    assert.deepEqual(mirageConfig.pluginAssemblySources, [
+      path.join(configDir, 'main/src'),
+      path.join(selected, 'src'),
+    ]);
+  }
+  const { mirageConfig } = await resolve({ 'source-profile': 'staging', 'solution-root': [repo] });
+  assert.deepEqual(mirageConfig.pluginAssemblySources, [path.join(repo, 'src'), path.join(stage, 'src')]);
+});
+
+test('checkout aliases preserve the selected Solution worktree even for missing source folders', async (t) => {
+  const { configDir, repo, dev, site, save, resolve } = project(t);
+  const alias = path.join(configDir, 'alias');
+  fs.symlinkSync(repo, alias, 'junction');
+  site.mirage.pluginAssemblySources = { sourceRoot: 'src' };
+  save();
+  const select = (sourceRoot) => resolve({ 'source-profile': 'staging' }, { PAQVILO_SOURCE_ROOT: sourceRoot });
+  assert.equal((await select(alias)).mirageConfig.pluginAssemblySources, path.join(dev, 'src'));
+
+  site.mirage.solutionRoots = ['../alias/base'];
+  site.mirage.pluginAssemblySources = { sourceRoot: '../alias/src' };
+  save();
+  const { mirageConfig } = await select(repo);
+  assert.deepEqual(mirageConfig.solutionRoots, [path.join(dev, 'base')]);
+  assert.equal(mirageConfig.pluginAssemblySources, path.join(dev, 'src'));
+
+  site.mirage.pluginAssemblyBuilds = 'alias/bin';
+  save();
+  const mixed = await resolve({ 'source-profile': 'mixed' });
+  assert.equal(mixed.mirageConfig.pluginAssemblyBuilds, path.join(dev, 'bin'));
+  assert.equal(mixed.mirageConfig.pluginAssemblySources, path.join(dev, 'src'));
+});
+
+test('a checkout-relative sibling Solution and its source folder follow the same selected repository', async (t) => {
+  const { config, repo, dev, site, resolve } = project(t);
+  site.mirage.solutionRoots = ['../main/base'];
+  site.mirage.pluginAssemblySources = [{ sourceRoot: '../main/src' }];
+  site.sourceProfiles.preview = { solutions: { repo, branch: 'feature/dev' } };
+  const save = () => fs.writeFileSync(config, JSON.stringify({ sourceRoot: 'Portals', sites: { demo: site } }));
+  save();
+  const selected = () => resolve({ 'source-profile': 'preview', source: path.join(repo, 'site') });
+  const { mirageConfig } = await selected();
+  assert.deepEqual(mirageConfig.solutionRoots, [path.join(dev, 'base')]);
+  assert.deepEqual(mirageConfig.pluginAssemblySources, [path.join(dev, 'src')]);
+  site.mirage.solutionRoots = ['../outside/base'];
+  save();
+  await assert.rejects(selected(), /inside its selected worktree/);
+});
+
 test('a fresh launch sees edits made since the last multi-environment snapshot', async (t) => {
   const { config, site, save, dev } = project(t);
   site.environments.test.sourceProfile = 'development';

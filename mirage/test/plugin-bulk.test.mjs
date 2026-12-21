@@ -71,6 +71,31 @@ test('standard bulk does not mistake the recommended batch size for a 1000-recor
   assert.equal(store.tableRows('secondary').length, 1002);
 });
 
+// @test-kind contract: both execution modes check table and message eligibility before entering a bulk write.
+test('sync and async SDK bulk calls enforce the same message filters before mutation', async (t) => {
+  const store = storeOf();
+  t.after(() => store.close());
+  const service = localOrganizationService(store, { ...profile, bulkTables: undefined });
+  for (const awaitIo of [false, true])
+    assert.throws(() => service.bulk('createmultiple', [entity({})], { awaitIo }), {
+      code: 'LocalPluginBulkUnsupported',
+    });
+  store.state.tables.sdkmessage = [{ sdkmessageid: id, name: 'UpdateMultiple' }];
+  store.state.tables.sdkmessagefilter = [{ sdkmessageid: id, primaryobjecttypecode: 'secondary' }];
+  for (const awaitIo of [false, true]) {
+    assert.throws(() => service.bulk('createmultiple', [entity({})], { awaitIo }), {
+      code: 'InvalidRequest',
+      status: 400,
+    });
+    const title = awaitIo ? 'Async' : 'Sync';
+    await service.bulk('updatemultiple', [entity({ title }, id)], { awaitIo });
+    assert.deepEqual(
+      store.tableRows('secondary').map((row) => row.title),
+      [title],
+    );
+  }
+});
+
 // @test-kind compatibility+contract: Learn bulk atomicity and single-table rule; source-evidenced bulkTables profile is a Paqvilo design
 test('Standard bulk validates all identities/security before writing and preserves atomic failure', async () => {
   const store = storeOf(),

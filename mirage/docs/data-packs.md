@@ -208,7 +208,7 @@ Bind the child to `127.0.0.1` on the supplied
 successful loopback GET without following redirects. A ready listener already on a fixed port is refused.
 The startup guard defaults to 120 seconds and accepts `timeoutMs` from 1,000 to 300,000.
 
-This example assumes two imported variable definitions, a pack rule named `simulate-replies` and an exported
+This example assumes six imported text variable definitions, a pack rule named `simulate-replies` and an exported
 plug-in step. The worker uses a temporary secret for the synthetic local application declared alongside the profile.
 Never use a production credential.
 
@@ -226,20 +226,30 @@ profiles:
         command: [node, relay.mjs]
         port: 0
         readinessPath: /ready
+        passEnv: [SAMPLE_RELAY_ROOT]
+        captureStderr: true
         rewriteFrom: ['https://relay.example.test/']
         environmentVariables: { sample_Relay: '${origin}/messages' }
       - name: worker
         command: [node, worker.mjs]
         port: 0
         readinessPath: /health
-        env: { RELAY_URL: '${relay.origin}' }
+        env:
+          RELAY_URL: '${relay.origin}'
+          TOKEN_ENDPOINT: '${authorityUrl}/oauth2/v2.0/token'
+          WORKER_CLIENT_SECRET: '${clientSecret}'
         admin: false
         entraAuthority: local
         clientId: 11111111-2222-4333-8444-555555555555
         pluginOutbound:
           rewrites:
             - { from: 'https://worker.example.test/', to: '${origin}/api/' }
-        environmentVariables: { sample_Worker: '${origin}' }
+        environmentVariables:
+          sample_Worker: '${origin}'
+          sample_ClientId: '${clientId}'
+          sample_ClientSecret: '${clientSecret}'
+          sample_Tenant: '${tenantId}'
+          sample_Authority: '${authorityUrl}'
         pluginRules: { simulate-replies: false }
         operations:
           'plugin-step:11111111-1111-4111-8111-111111111111': { mode: disabled }
@@ -251,7 +261,7 @@ profiles:
 - The child gets its declared string `env` and a limited system environment for paths, home, temporary files,
   language and time zone. `MIRAGE_ORIGIN` is the administration origin, `MIRAGE_CSRF` supplies the `x-sim-csrf`
   header, `MIRAGE_PORTAL_ORIGIN` is the portal and `MIRAGE_COMPANION_ORIGIN` is the service itself.
-  `MIRAGE_DATAVERSE_ORIGIN` and `MIRAGE_AUTHORITY_URL` are empty when the API is disabled. Set `admin: false`
+  `MIRAGE_DATAVERSE_ORIGIN`, `MIRAGE_TENANT_ID` and `MIRAGE_AUTHORITY_URL` are empty when the API is disabled. Set `admin: false`
   to omit `MIRAGE_CSRF` from the child environment. The process still runs as trusted local code.
 - `entraAuthority: local` requires the local Dataverse API and redirects CLR Entra requests to it. Only a service
   selecting a seeded confidential application through `clientId` receives `MIRAGE_CLIENT_ID` and `MIRAGE_CLIENT_SECRET`.
@@ -259,7 +269,28 @@ profiles:
   If the registration names a `secretEnvironmentVariable`, supply that local value before starting Mirage.
   Restart the profile after changing it. The registration's grants and roles still apply.
   Use `MIRAGE_AUTHORITY_URL` with `/oauth2/v2.0/token` for local grants. Keep credentials out of configuration,
-  command arguments and logs. Mirage discards companion output.
+  command arguments and logs.
+- In `env` and `environmentVariables`, `${tenantId}` and `${authorityUrl}` use the running Dataverse API.
+  `${clientId}` and `${clientSecret}` use the service's own local application. Startup fails if the requested
+  identity is unavailable. Services can share origins but cannot reference a sibling's credentials.
+  A trusted CLR plug-in with permission to read the variable can retrieve its value through
+  `RetrieveEnvironmentVariableValue` or the `value` column of `environmentvariablevalue` with `Retrieve` or
+  `RetrieveMultiple`. Mirage expands the secret only when sending that SDK response to the plug-in.
+  Administration and ordinary table reads show `[companion secret]` for the whole secret-bearing value.
+  Mirage masks credentials echoed in CLR traces, exceptions and text sent back in SDK writes.
+  Prefer the generated secret. A short configured credential can also match ordinary text.
+  These temporary text bindings leave the Key Vault reference requirement on Secret definitions unchanged.
+- Use `passEnv` to forward selected environment variables to that service. The caller's environment takes
+  precedence over the `.env` file next to the catalogue or project. Missing names are omitted. Use distinct
+  names such as `SAMPLE_RELAY_ROOT` that do not also appear in `env`. Mirage rejects reserved names such as
+  `PORT`, `MIRAGE_*`, `PAQVILO_*` and process loader settings. Names are checked for conflicts ignoring case.
+  If a forwarded value changes, stop and restart Mirage. The launcher compares a digest of those values
+  before reusing a running instance. It leaves them out of the session record.
+- Mirage discards companion output by default. For local troubleshooting, `captureStderr: true` includes up to
+  five final stderr lines (1,000 characters total) from the failing service in the startup error and startup log.
+  Mirage masks declared and forwarded values, runtime credentials and common credential patterns. The service
+  may still print other private data, so enable capture only for a trusted service with safe diagnostics.
+  Standard output stays private. Capture stops once the group is ready.
 - After all services are ready, Mirage applies the service variables, rule flags and [operation modes](operations.md)
   together using the administration validators and one runtime reload. Unknown definitions, rule IDs and
   unavailable operation modes fail startup. Service overrides take precedence for their lifetime. Administration edits

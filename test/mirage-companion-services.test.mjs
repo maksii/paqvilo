@@ -9,11 +9,18 @@ import { createSimulator } from '../mirage/api.mjs';
 import { environmentVariableFixture } from '../mirage/test/fixtures/source-site.mjs';
 import { ownedClose } from '../mirage/testing/owned-fixture.mjs';
 import { readStateFile } from '../mirage/lib/state-storage.mjs';
+import { attachCompanionOverrides } from '../mirage/lib/companion-overrides.mjs';
 import { parseSetting } from '../mirage/lib/config-keys.mjs';
 import { pluginFixture, pluginId } from '../mirage/test/plugin-fixture.mjs';
-import { companionApplications, companionCredentials } from '../mirage/lib/companion-credentials.mjs';
+import {
+  bindCompanionCredentials,
+  companionApplications,
+  companionCredentials,
+  companionReader,
+} from '../mirage/lib/companion-credentials.mjs';
 
 const clientId = '12345678-2222-4333-8444-555555555555';
+const otherId = '12345678-2222-4333-8444-666666666666';
 const secret = 'local-synthetic-fixture-only';
 const child = `
 import http from 'node:http';
@@ -32,6 +39,12 @@ const grant = MIRAGE_CLIENT_ID && await fetch(MIRAGE_AUTHORITY_URL+'/oauth2/v2.0
 const authenticated = Boolean(grant?.ok && (await grant.json()).access_token);
 const isolated = !process.env.SAMPLE_LOCAL_SECRET && !process.env.UNRELATED_PRIVATE_VALUE;
 const started = {origin:MIRAGE_COMPANION_ORIGIN,peer:PEER,authenticated,isolated,csrfMatches,hasSecret:Boolean(MIRAGE_CLIENT_SECRET)};
+if (PEER) started.bound = Boolean(process.env.MIRAGE_TENANT_ID &&
+ process.env.APP_SECRET === 'prefix:' + MIRAGE_CLIENT_SECRET &&
+ process.env.APP_ID === MIRAGE_CLIENT_ID &&
+ process.env.SIGN_IN === MIRAGE_AUTHORITY_URL + '/token' &&
+ process.env.TENANT === process.env.MIRAGE_TENANT_ID &&
+ MIRAGE_AUTHORITY_URL === MIRAGE_DATAVERSE_ORIGIN + '/' + process.env.TENANT);
 http.createServer((request,response) => {
  if(request.url==='/exit') return response.end('bye',()=>process.exit(1));
  response.writeHead(request.url==='/ready'||request.url==='/info'?200:404);
@@ -57,17 +70,33 @@ const relay = {
   rewriteFrom: ['https://relay.example.test/'],
   environmentVariables: { sample_Relay: '${origin}/messages' },
 };
+const bindings = {
+  sample_Client: '${clientId}',
+  sample_Secret: 'prefix:${clientSecret}',
+  sample_Tenant: '${tenantId}',
+  sample_Authority: '${authorityUrl}',
+};
 const worker = {
   ...service,
   name: 'worker',
   entraAuthority: 'local',
   clientId,
-  env: { PEER: '${relay.origin}' },
+  env: {
+    PEER: '${relay.origin}',
+    APP_ID: '${clientId}',
+    APP_SECRET: 'prefix:${clientSecret}',
+    TENANT: '${tenantId}',
+    SIGN_IN: '${authorityUrl}/token',
+  },
   pluginRules: { 'sample-rule': false },
   pluginOutbound: { rewrites: [{ from: 'https://worker.example.test/', to: '${origin}/api/' }] },
-  environmentVariables: { sample_Worker: '${origin}', sample_Alias: '${relay.origin}' },
+  environmentVariables: { ...bindings, sample_Worker: '${origin}', sample_Alias: '${relay.origin}' },
 };
-const environment = { SAMPLE_LOCAL_SECRET: secret, UNRELATED_PRIVATE_VALUE: 'not for children' };
+const environment = {
+  SAMPLE_LOCAL_SECRET: secret,
+  SAMPLE_SHORT_SECRET: 'x+?',
+  UNRELATED_PRIVATE_VALUE: 'not for children',
+};
 const read = async (url, name) => (await fetch(url + '/_sim/api/' + name)).json();
 async function write(url, endpoint, method, body, expected) {
   const { csrf } = await read(url, 'state');
@@ -92,12 +121,14 @@ async function fixture(t) {
       port: 0,
       applications: [
         { appId: clientId, displayName: 'Synthetic local app', secretEnvironmentVariable: 'SAMPLE_LOCAL_SECRET' },
+        { appId: otherId, displayName: 'Short synthetic fixture', secretEnvironmentVariable: 'SAMPLE_SHORT_SECRET' },
       ],
     },
     profiles: {
       team: { companionServices: [relay, worker] },
       broken: { companionServices: [relay, { ...worker, env: { EXIT_EARLY: 'yes' } }] },
       unknown: { companionServices: [{ ...relay, environmentVariables: { sample_Missing: '${origin}' } }] },
+      unbound: { companionServices: [{ ...relay, env: { MISSING: '${clientSecret}' } }] },
     },
   };
   await fs.writeFile(
@@ -108,7 +139,7 @@ async function fixture(t) {
     }),
   );
   await fs.writeFile(path.join(directory, 'service.mjs'), child);
-  for (const name of ['sample_Worker', 'sample_Relay', 'sample_Alias', 'sample_Persistent']) {
+  for (const name of ['sample_Worker', 'sample_Relay', 'sample_Alias', 'sample_Persistent', ...Object.keys(bindings)]) {
     const dir = path.join(defaults, 'solution', 'environmentvariabledefinitions', name);
     await fs.mkdir(dir, { recursive: true });
     await fs.writeFile(
@@ -141,6 +172,9 @@ async function persisted(stateFile, origins) {
   const state = await readStateFile(stateFile);
   const serialized = JSON.stringify(state);
   for (const origin of [...origins, secret]) assert.equal(serialized.includes(origin), false);
+  const registration = state.dataverse.applications.find((app) => app.appId === otherId);
+  assert.equal(registration.secrets.length, 1);
+  assert.equal(registration.secrets[0].hint === environment.SAMPLE_SHORT_SECRET, false);
   assert.deepEqual(state.simulator.environmentVariables, { sample_Worker: 'existing', sample_Persistent: 'kept' });
   assert.equal(
     Object.hasOwn(
@@ -173,6 +207,7 @@ async function checkLaunch(runtime) {
     hasSecret: false,
   });
   assert.deepEqual(two, {
+    bound: true,
     origin: workerOrigin,
     peer: relayOrigin,
     authenticated: true,
@@ -185,6 +220,11 @@ async function checkLaunch(runtime) {
   assert.equal(effective('sample_Relay'), relayOrigin + '/messages');
   assert.equal(effective('sample_Worker'), workerOrigin);
   assert.equal(effective('sample_Alias'), relayOrigin);
+  assert.equal(effective('sample_Client'), clientId);
+  assert.equal(effective('sample_Authority'), state.links.dataverseAuthority);
+  assert.equal(effective('sample_Tenant'), new URL(state.links.dataverseAuthority).pathname.slice(1));
+  assert.equal(JSON.stringify([variables, state, await read(url, 'status')]).includes(secret), false);
+  assert.equal(effective('sample_Secret'), '[companion secret]');
   assert.equal(state.config.plugins.find((rule) => rule.id === 'sample-rule').enabled, false);
   assert.equal(state.config.pluginOutbound.entraAuthority, 'local');
   assert.deepEqual(state.config.pluginOutbound.rewrites, [
@@ -212,6 +252,7 @@ async function checkLaunch(runtime) {
   await write(url, 'scenarios', 'POST', { id: 'clear', name: 'Clear', preset: 'clear-rules' });
   await write(url, 'scenarios/clear/apply', 'POST', {}, 409);
   const exported = await read(url, 'state/export');
+  assert.equal(JSON.stringify(exported).includes(secret), false);
   assert.equal(exported.simulator.environmentVariables.sample_Worker, 'existing');
   for (const origin of origins) assert.equal(JSON.stringify(exported).includes(origin), false);
   await write(url, 'state/import', 'POST', exported, 409);
@@ -273,6 +314,9 @@ test('two parallel CLI starts each own two ephemeral services, authenticate loca
 // @test-kind security: even failed child output is private, and invalid startup settings leave no live service or override.
 test('a failed companion or invalid scope rolls back earlier companions and never relays output', async (t) => {
   const runtime = await fixture(t);
+  const unbound = await runtime.launch('unbound');
+  assert.notEqual(unbound.status, 0);
+  assert.match(unbound.stderr + unbound.stdout, /unavailable companion identity/i);
   for (const profile of ['broken', 'unknown']) {
     const result = await runtime.launch(profile);
     const output = result.stderr + result.stdout;
@@ -369,6 +413,117 @@ test('an automatic credential cannot outlive or cross its owning organization', 
   for (const revoke of revocations) revoke();
   assert.equal(companionApplications(organization, applications)[0].secrets.length, 0);
   assert.equal(applications[0].secrets.length, 0);
+});
+
+// @test-kind security: CLR bindings resolve only the projected column and scrub echoed values without rewriting protocol fields.
+test('a configured companion secret cannot change SDK identifiers or reveal other rows', () => {
+  const scope = {};
+  const valueId = pluginId(1);
+  const marker = '[companion secret]';
+  bindCompanionCredentials(scope, new Map([['sample_Id', { secret: 'id', value: 'prefix:id' }]]), [
+    { schemaName: 'sample_Id', valueId },
+  ]);
+  const reader = companionReader(scope);
+  assert.equal(companionReader({}), undefined);
+  const row = { $type: 'Entity', logicalName: 'environmentvariablevalue', id: valueId, attributes: { value: marker } };
+  const get = { method: 'Retrieve' };
+  assert.equal(reader.sdkValue(get, row).attributes.value, 'prefix:id');
+  assert.equal(row.attributes.value, marker);
+  assert.equal(reader.sdkValue(get, { ...row, id: pluginId(2) }).attributes.value, marker);
+  assert.equal(reader.sdkValue(get, { ...row, attributes: {} }).attributes.value, undefined);
+  assert.equal(reader.sdkValue(get, { ...row, logicalName: 'contact' }).attributes.value, marker);
+  const packet = {
+    kind: 'rpc',
+    method: 'Update',
+    arguments: [
+      {
+        $type: 'Entity',
+        logicalName: 'sample_widget',
+        attributes: {
+          sample_id: { $type: 'Guid', value: valueId },
+          note: 'prefix:id',
+        },
+      },
+    ],
+  };
+  const expected = structuredClone(packet);
+  expected.arguments[0].attributes.note = 'prefix:' + marker;
+  assert.deepEqual(reader.redact(packet), expected);
+  assert.equal(reader.redact({ kind: 'trace', message: 'value=id' }).message, 'value=' + marker);
+});
+
+// @test-kind security: CLR diagnostics must omit even encoded application secrets and dynamically assigned listener URLs.
+test('companion traces and faults mask encoded credentials and temporary origins without any variable bindings', () => {
+  const scope = {};
+  const env = {
+    MIRAGE_CLIENT_SECRET: 'synthetic+/ value',
+    MIRAGE_AUTHORITY_URL: 'http://127.0.0.1:1111/tenant',
+    MIRAGE_COMPANION_ORIGIN: 'http://127.0.0.1:2222',
+  };
+  bindCompanionCredentials(scope, new Map(), [], [{ devServer: { env } }]);
+  const reader = companionReader(scope);
+  const query = [{ $type: 'QueryByAttribute', values: [env.MIRAGE_CLIENT_SECRET] }];
+  const captured = reader.traceInput(query);
+  assert.equal(captured[0].values[0], '[companion secret]');
+  assert.equal(query[0].values[0] === env.MIRAGE_CLIENT_SECRET, true);
+  for (const value of Object.values(env)) {
+    for (const text of [value, encodeURIComponent(value), new URLSearchParams({ v: value }).toString().slice(2)]) {
+      const fault = { kind: 'failure', message: 'failed: ' + text, exceptionDetails: { reason: text } };
+      assert.equal(JSON.stringify(reader.redact(fault)).includes(text), false);
+    }
+  }
+});
+
+// @test-kind security: even failed checkpoint restoration must revoke CLR reads and keep the prior projection guarded.
+test('a failed companion detach revokes previously acquired readers and keeps the checkpoint guarded', async () => {
+  const marker = '[companion secret]';
+  const store = {
+    state: {
+      simulator: {},
+      plugins: [],
+      tables: {
+        environmentvariabledefinition: [{ environmentvariabledefinitionid: pluginId(1), schemaname: 'sample_Secret' }],
+        environmentvariablevalue: [],
+      },
+    },
+    resolveMapping: (logicalName) => ({ logicalName, idColumn: logicalName + 'id' }),
+    snapshot() {
+      return structuredClone(this.state);
+    },
+  };
+  const detach = await attachCompanionOverrides(
+    {
+      values: { sample_Secret: marker },
+      rules: {},
+      operations: {},
+      rewrites: [],
+      secretBindings: new Map([['sample_Secret', { secret, value: secret }]]),
+    },
+    {
+      store,
+      change: (fn) => fn(),
+      error: (message) => new Error(message),
+      saveState: async (state) => {
+        if (!state.simulator.environmentVariables?.sample_Secret) throw new Error('test storage failure');
+        store.state = state;
+      },
+    },
+  );
+  const reader = companionReader(store.companionScope);
+  const row = {
+    $type: 'Entity',
+    logicalName: 'environmentvariablevalue',
+    id: store.state.tables.environmentvariablevalue[0].environmentvariablevalueid,
+    attributes: { value: marker },
+  };
+  const readValue = () => reader.sdkValue({ method: 'Retrieve' }, row).attributes.value;
+  assert.equal(readValue() === secret, true);
+  await assert.rejects(detach(), /test storage failure/);
+  assert.equal(readValue() === marker, true);
+  assert.equal(reader.redact({ kind: 'trace', message: secret }).message === marker, true);
+  const checkpoint = store.companionScope.project(store.state);
+  assert.deepEqual(checkpoint.tables.environmentvariablevalue, []);
+  assert.throws(() => store.companionScope.assertState(checkpoint), /Stop the startup profile/);
 });
 
 test('a companion with automatic local credentials owns only its selected operations until teardown', async (t) => {

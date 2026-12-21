@@ -186,6 +186,58 @@ test('named slices and explicit merge options survive catalogue parsing and chan
   assert.throws(() => profile(['../inbox']), /ID/);
 });
 
+// @test-kind security: selected child environment changes affect reuse without exposing their values.
+test('only allow-listed companion environment changes invalidate a portal or project launch', async (t) => {
+  const { directory } = await workspace(t);
+  const file = path.join(directory, '.env');
+  const service = { name: 'worker', command: ['node', 'worker.mjs'], port: 0, passEnv: ['FIXTURE_CHECKOUT'] };
+  const read = () => {
+    const companionServices = parseSetting('companionServices', [service], { base: directory });
+    const startupProfile = parseSetting(
+      'profiles',
+      { team: { companionServices: [service] } },
+      { base: directory },
+    ).team;
+    return [runtimeIdentity({ companionServices }), runtimeIdentity({ startupProfile })];
+  };
+  await fs.writeFile(file, 'FIXTURE_CHECKOUT=checkout-one\nPRIVATE_NOTE=first\n');
+  const first = read();
+  await fs.writeFile(file, 'FIXTURE_CHECKOUT=checkout-one\nPRIVATE_NOTE=second\n');
+  assert.deepEqual(read(), first);
+  await fs.writeFile(file, 'FIXTURE_CHECKOUT=checkout-two\nPRIVATE_NOTE=second\n');
+  const second = read();
+  assert.doesNotMatch(JSON.stringify([first, second]), /checkout-one|checkout-two|PRIVATE_NOTE/);
+  for (const [index, identity] of first.entries()) assert.notDeepEqual(identity, second[index]);
+});
+
+// @test-kind security: rotated application credentials must invalidate a running companion without recording the value.
+test('only the selected local application affects companion credential reuse', (t) => {
+  const key = 'SYNTHETIC_LAUNCH_' + process.pid;
+  const other = key + '_UNUSED';
+  t.after(() => {
+    delete process.env[key];
+    delete process.env[other];
+  });
+  const clientId = '12345678-4321-4321-8321-000000000001';
+  const applications = [
+    { appId: clientId, secretEnvironmentVariable: key },
+    { appId: '12345678-4321-4321-8321-000000000002', secretEnvironmentVariable: other },
+  ];
+  const companionServices = parseSetting('companionServices', [
+    { name: 'worker', command: ['node', 'worker.mjs'], port: 0, clientId, entraAuthority: 'local' },
+  ]);
+  const read = () => runtimeIdentity({ dataverse: { applications }, companionServices });
+  const absent = read();
+  process.env[key] = 'invented-one';
+  const initial = read();
+  process.env[other] = 'invented-unused';
+  assert.deepEqual(read(), initial);
+  process.env[key] = 'invented-two';
+  assert.doesNotMatch(JSON.stringify([initial, read()]), /invented-/);
+  assert.notDeepEqual(read(), initial);
+  assert.notDeepEqual(absent, initial);
+});
+
 test('a short slice ID must identify one registered pack before any generator runs', async () => {
   const calls = [];
   const generate = async ({ profile, seed, counts }) => {

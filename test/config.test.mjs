@@ -92,6 +92,21 @@ test('source root keeps absolute and named personal source paths independent and
   );
 });
 
+test('PAQVILO_SOURCE_ROOT follows shell and file precedence, with --repo and same-layer PAQVILO_REPO winning', () => {
+  const resolved = (shell = {}, opts = {}) => loadCatalogue({ config, ...opts }, shell);
+  write('.env', 'PAQVILO_SOURCE_ROOT=personal\n');
+  assert.equal(resolved().sourceRoot, path.join(dir, 'personal'));
+  assert.equal(resolved().provenance.sourceRoot, '.env');
+  assert.equal(resolved({ PAQVILO_REPO: 'checkout' }).sourceRoot, path.join(dir, 'checkout'));
+  write('.env', 'PAQVILO_REPO=personal\nPAQVILO_SOURCE_ROOT=other\n');
+  assert.equal(resolved().sourceRoot, path.join(dir, 'personal'));
+  const shell = { PAQVILO_SOURCE_ROOT: 'shell' };
+  assert.equal(resolved(shell).sourceRoot, path.join(dir, 'shell'));
+  assert.equal(resolved(shell).provenance.sourceRoot, 'shell');
+  assert.equal(resolved({ ...shell, PAQVILO_REPO: 'preferred' }).sourceRoot, path.join(dir, 'preferred'));
+  assert.equal(resolved(shell, { repo: 'explicit', cwd: dir }).sourceRoot, path.join(dir, 'explicit'));
+});
+
 test('with nothing chosen the catalogue defaults apply', async () => {
   const cfg = await load();
   assert.equal(cfg.siteName, 'alpha');

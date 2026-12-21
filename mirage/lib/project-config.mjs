@@ -1033,7 +1033,9 @@ function assertUniqueEntries(entries, kind) {
   }
 }
 
-function assertPortalSources(portalEntries, runtime) {
+function assertRuntimeSettings(raw, portalEntries, runtime) {
+  if (raw.companionServices !== undefined && (raw.version !== 2 || runtime.kind === 'power-pages'))
+    throw new Error('companionServices requires a version 2 standalone project (dataverse-api or model-driven).');
   if (!portalEntries.length && runtime.kind === 'power-pages')
     throw new Error('At least one portal source is required');
 }
@@ -1229,7 +1231,7 @@ export async function resolveProjectConfig(raw, configFile, { checkSources = tru
   const inherited = await inheritedProjectSettings(raw, base);
   const portalEntries = list(raw.portals, 'portals').map((entry, index) => normalizePortal(entry, index));
   const runtime = parseSetting('runtime', raw.runtime ?? inherited.runtime);
-  assertPortalSources(portalEntries, runtime);
+  assertRuntimeSettings(raw, portalEntries, runtime);
   const solutionEntries = list(raw.solutions ?? inherited.solutionRoots, 'solutions').map((entry, index) =>
     normalizeSolution(entry, index),
   );

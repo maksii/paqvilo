@@ -17,6 +17,24 @@ Apps and Canvas sources, including standalone Dataverse/model-driven runtimes; `
 the portal source. Configuration selects inputs without importing packs or providers. Run
 `paqvilo analyze --help` for every option.
 
+For a standalone Dataverse or model-driven project, `--project` follows a local `extends` or `catalogue`
+path relative to the project file. For example, the following project selects the `inventory` site.
+
+```yaml
+version: 2
+extends: ../settings/paqvilo.config.yml
+site: inventory
+runtime: { kind: dataverse-api }
+```
+
+The catalogue's normal site selection applies if `site` is omitted. Personal catalogue settings and
+checkout overrides apply as for `--config`. The site's portal `source` and `mirage.solutionRoots` use the
+checkout root. Catalogue `mirage.codeApps[].dir` and `mirage.canvas.sources` use the catalogue folder.
+Analysis also reads declared sources from the site's linked project without following its inheritance
+again. Explicit project `solutions`, `portals`, `codeApps` and `canvas.sources` use the project folder
+and replace the corresponding inherited list, including when empty. The selected site's
+`analysis.limits` include catalogue defaults. Each `--analysis-limit` overrides just the named ceiling.
+
 ## Findings and gates
 
 `--fail-on` is `none`, `error`, `warning` or `hint`; `analyze` defaults to `error` and `doctor` to `none`,

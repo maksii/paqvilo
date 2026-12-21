@@ -250,7 +250,7 @@ function startConfiguredChild(
     child.stderr.resume();
   }
   const getFailure = watchStartupChild(app, child, launch.wrapped, isClosing, onFailure, tail);
-  return { getFailure };
+  return { getFailure, child };
 }
 
 function throwIfStartupFailed(getFailure) {
@@ -307,19 +307,21 @@ function throwIfGuardExpired(watch, app, url) {
 async function startOwnedApp(app, url, state, watch) {
   const cwd = cwdOf(app);
   const command = commandOf(app);
-  const { getFailure } = startConfiguredChild(app, command, cwd, {
+  const { getFailure, child } = startConfiguredChild(app, command, cwd, {
     platform: state.platform,
     mirageUrl: state.mirageUrl,
     output: state.output,
     onFailure: (failure) => {
       watch.abort.abort();
-      state.reportFailure(failure);
+      state.reportFailure(failure, app);
     },
     isClosing: state.isClosing,
     owned: state.owned,
     spawnChild: state.spawnChild,
     inheritedEnv: state.inheritedEnv,
   });
+  const capture = state.captureStderr?.(app, child.stderr);
+  if (capture) state.captures.set(app, capture);
   const probing = probeSignal(state.signal, watch.abort.signal);
   while (!(await ready(url, state.probe, probing))) {
     throwIfStartupFailed(getFailure);
@@ -357,6 +359,7 @@ export async function startCodeAppDevServers(
     mirageUrl,
     reuse = true,
     inheritedEnv = process.env,
+    captureStderr,
     releaseReservation,
     onFailure = () => {},
     output = (text) => process.stdout.write(text),
@@ -371,9 +374,10 @@ export async function startCodeAppDevServers(
   refuseSharedListeners(apps);
   const owned = [];
   let closing = false;
-  let firstFailure = null;
-  const reportFailure = (failure) => {
-    firstFailure ??= failure;
+  let firstFailure = null,
+    starting;
+  const reportFailure = (failure, app) => {
+    firstFailure ??= { failure, app };
     onFailure(failure);
   };
   const close = async () => {
@@ -384,6 +388,8 @@ export async function startCodeAppDevServers(
   };
   const state = {
     reuse,
+    captureStderr,
+    captures: new Map(),
     inheritedEnv,
     releaseReservation,
     signal,
@@ -399,11 +405,22 @@ export async function startCodeAppDevServers(
     isClosing: () => closing,
   };
   try {
-    for (const app of apps) if (app.devServer) await startApp(app, state);
+    for (const app of apps)
+      if (app.devServer) {
+        starting = app;
+        await startApp(app, state);
+      }
     return { close, owned: owned.length };
   } catch (error) {
-    const reason = startupError(error, signal, firstFailure);
+    const reason = startupError(error, signal, firstFailure?.failure);
     await close();
+    // Exit can precede the final stderr chunk. Read the failed child's diagnostic after its pipes close.
+    const detail =
+      reason.code !== CODE_APP_STARTUP_CANCELLED && state.captures.get(firstFailure?.app ?? starting)?.text();
+    if (detail) reason.message += '\nLast stderr:\n' + detail;
     throw reason;
+  } finally {
+    for (const capture of state.captures.values()) capture.detach();
+    state.captures.clear();
   }
 }

@@ -1,0 +1,156 @@
+// @test-kind security: only explicit environment names reach a companion and startup diagnostics stay bounded and redacted.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { PassThrough } from 'node:stream';
+import { parseSetting } from '../mirage/lib/config-keys.mjs';
+import { captureCompanionStderr } from '../mirage/lib/companion-stderr.mjs';
+import { workspace } from './mirage-stop-workspace.mjs';
+
+const worker = { name: 'worker', command: [process.execPath, 'start.mjs'], port: 0 };
+const parse = (options) =>
+  parseSetting('profiles', { team: { companionServices: [{ ...worker, ...options }] } }).team.companionServices[0];
+
+test('passEnv rejects malformed, reserved, repeated and conflicting names before launch', () => {
+  for (const passEnv of [
+    null,
+    '*',
+    {},
+    [false],
+    [''],
+    ['VALUE=override'],
+    ['x\n'],
+    ['X', 'x'],
+    ['mirage_csrf'],
+    ['MIRAGE_CLIENT_SECRET'],
+    ['PAQVILO_CODE_APP'],
+    ['PORT'],
+    ['NODE_OPTIONS'],
+    ['LD_PRELOAD'],
+    ['DYLD_INSERT_LIBRARIES'],
+    ['__proto__'],
+    ['constructor'],
+    ['local'],
+  ])
+    assert.throws(() => parse({ passEnv, env: { LOCAL: 'fixed' } }), /passEnv/);
+  assert.throws(() => parse({ captureStderr: 'yes' }), /captureStderr/);
+  assert.deepEqual(parse({ passEnv: ['CUSTOM_ROOT'] }).passEnv, ['CUSTOM_ROOT']);
+});
+
+test('a credential label cannot mask just the prefix of a declared value and reveal the suffix', () => {
+  for (const delimiter of [' ', '&', ';']) {
+    const stream = new PassThrough();
+    const env = { MIRAGE_CLIENT_SECRET: 'example' + delimiter + '+/synthetic', FLAG: 'B' };
+    const capture = captureCompanionStderr({ captureStderr: true, devServer: { env } }, stream);
+    stream.write('MIRAGE_CLIENT_SECRET=' + env.MIRAGE_CLIENT_SECRET + '\nBearer confidential\nstartup failed');
+    assert.doesNotMatch(capture.text(), /example|synthetic|confidential/);
+    assert.match(capture.text(), /\[redacted\].*\n.*\[redacted\].*\nstartup failed/);
+    capture.detach();
+    stream.end();
+  }
+});
+
+test('capture redacts split, encoded and cross-service credentials before clipping and detaches on readiness', () => {
+  const stream = new PassThrough();
+  const value = 'fuñction /example+ ';
+  const app = { captureStderr: true, devServer: { env: { USER_SETTING: value } } };
+  const peer = { devServer: { env: { MIRAGE_CLIENT_SECRET: 'peer-value' } } };
+  const capture = captureCompanionStderr(app, stream, [app, peer], [{ csrf: 'admin-marker' }]);
+  const message = Buffer.from(
+    'x'.repeat(8500) +
+      'truncated secret\n' +
+      'https://name:hidden@example.invalid\n' +
+      encodeURIComponent(value) +
+      '\n' +
+      new URLSearchParams({ v: value }) +
+      '\n' +
+      'peer-value admin-marker\n' +
+      value,
+  );
+  const boundary = message.lastIndexOf('ñ') + 1;
+  stream.write(message.subarray(0, boundary));
+  stream.write(message.subarray(boundary));
+  assert.equal(
+    capture.text(),
+    'https://[redacted]@example.invalid\n[redacted]\nv=[redacted]\n[redacted] [redacted]\n[redacted]',
+  );
+  stream.write('\n' + 'b'.repeat(1400));
+  assert.equal(capture.text(), 'b'.repeat(1000));
+  capture.detach();
+  stream.write('post-startup output');
+  assert.equal(capture.text(), '');
+  assert.equal(stream.listenerCount('data'), 0);
+  stream.end();
+});
+
+const script = `
+import fs from 'node:fs';
+const { CUSTOM_ROOT, LOCAL_SETTING, MIRAGE_CLIENT_SECRET, MIRAGE_CSRF, MIRAGE_CLIENT_ID, MIRAGE_AUTHORITY_URL } = process.env;
+const received = {
+  shell: CUSTOM_ROOT === 'local-path-overrides-file',
+  file: LOCAL_SETTING === 'file value',
+  excluded: !process.env.UNRELATED_VALUE && !process.env.OTHER_FILE_VALUE && !process.env.ABSENT_SETTING,
+  provisioned: Boolean(MIRAGE_CLIENT_SECRET && MIRAGE_CSRF && MIRAGE_CLIENT_ID && MIRAGE_AUTHORITY_URL),
+};
+fs.writeFileSync('receipt.json', JSON.stringify(received));
+console.log('stdout stays private');
+console.error('older omitted line', 'a'.repeat(32000));
+for(let i = 0; i < 8; i++) console.error('discard this line', i);
+console.error(CUSTOM_ROOT, LOCAL_SETTING, process.env.STATIC_VALUE);
+console.error(MIRAGE_CLIENT_SECRET, MIRAGE_CSRF, MIRAGE_CLIENT_ID, MIRAGE_AUTHORITY_URL);
+console.error('Authorization: Bearer synthetic-login-credential');
+console.error('api_key=local-signature-value');
+fs.writeSync(2,'last useful diagnostic');
+process.exitCode = 17;`;
+
+test('a failed companion only reports its final sanitized stderr lines when explicitly requested', async (t) => {
+  const { directory, defaults, run } = await workspace(t);
+  const companion = {
+    ...worker,
+    entraAuthority: 'local',
+    clientId: '11111111-2222-4333-8444-555555555555',
+    passEnv: ['CUSTOM_ROOT', 'LOCAL_SETTING', 'ABSENT_SETTING'],
+    env: { STATIC_VALUE: 'inline-value' },
+  };
+  const mirage = {
+    port: 0,
+    dataverse: { enabled: true, port: 0, applications: [{ appId: companion.clientId, displayName: 'Fixture' }] },
+    profiles: {
+      visible: { companionServices: [{ ...companion, captureStderr: true }] },
+      quiet: { companionServices: [companion] },
+    },
+  };
+  const catalogue = path.join(directory, 'catalogue.json');
+  await fs.writeFile(
+    catalogue,
+    JSON.stringify({
+      sourceRoot: defaults,
+      sites: { portal: { source: 'portal', environments: { dev: 'https://test.invalid' }, mirage } },
+    }),
+  );
+  await fs.writeFile(path.join(directory, 'start.mjs'), script);
+  await fs.writeFile(
+    path.join(directory, '.env'),
+    'CUSTOM_ROOT=original\nLOCAL_SETTING="file value"\nOTHER_FILE_VALUE=hidden\n',
+  );
+  for (const profile of ['visible', 'quiet']) {
+    const { stdout, stderr, status } = await run(
+      ['mirage', 'start', '--config', catalogue, '--site', 'portal', '--profile', profile, '--json'],
+      { CUSTOM_ROOT: 'local-path-overrides-file', UNRELATED_VALUE: 'private' },
+    );
+    const message = stdout + stderr;
+    assert.notEqual(status, 0);
+    assert.match(message, /Companion service worker exited \(17\)/);
+    const received = JSON.parse(await fs.readFile(path.join(directory, 'receipt.json'), 'utf8'));
+    assert.deepEqual(received, { shell: true, file: true, excluded: true, provisioned: true });
+    assert.doesNotMatch(
+      message,
+      /discard this line|older omitted line|stdout stays private|synthetic-login-credential|local-signature-value|inline-value|file value|local-path-overrides-file/,
+    );
+    if (profile === 'visible') {
+      assert.match(message, /last useful diagnostic/);
+      assert.match(message, /\[redacted\] \[redacted\] \[redacted\] \[redacted\]/);
+    } else assert.doesNotMatch(message, /last useful diagnostic/);
+  }
+});
