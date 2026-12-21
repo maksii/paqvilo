@@ -20,6 +20,7 @@ const DEFAULT_STORAGE_ROUTES = Object.freeze({
 const ID = /^[a-z][a-z0-9-]{0,63}$/;
 const ENV_REFERENCE = /^env:[A-Za-z_]\w*$/;
 const CONTAINER = /^(?=.{3,63}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
+export const validBlobContainer = (name) => typeof name === 'string' && CONTAINER.test(name);
 const PACK_KIND = /^pack:[a-z0-9][a-z0-9._-]*\/[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 const KIND_KEYS = {
   'local-disk': ['kind', 'root'],
@@ -89,7 +90,7 @@ function configureAzurite(entry, value, label, id) {
   storageConnectionString(entry, value, label, id);
   if (family === 'azurite') configureAzurite(entry, value, label, id);
   else if (value.container !== undefined) entry.container = value.container;
-  if (entry.container !== undefined && (typeof entry.container !== 'string' || !CONTAINER.test(entry.container)))
+  if (entry.container !== undefined && !validBlobContainer(entry.container))
     throw new Error(
       `${label}.${id}.container must be a Blob container name (3-63 lower-case letters, digits and single hyphens)`,
     );

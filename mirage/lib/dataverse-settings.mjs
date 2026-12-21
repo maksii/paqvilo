@@ -68,7 +68,7 @@ const APPLICATION_KEYS = [
 ];
 const USER_KEYS = ['domainname', 'fullname', 'objectId', 'roles'];
 const FEDERATED_CREDENTIAL_KEYS = ['issuer', 'subject', 'audiences'];
-const MANAGED_IDENTITY_KEYS = ['clientId', 'principalId', 'displayName', 'roles'];
+const MANAGED_IDENTITY_KEYS = ['clientId', 'principalId', 'resourceId', 'displayName', 'roles'];
 const FEDERATED_ISSUER_KEYS = ['issuer', 'jwks'];
 const SERVICE_PROTECTION_KEYS = [
   'requestsPer300s',
@@ -241,12 +241,39 @@ function federatedIssuer(value, label) {
   };
 }
 
+// A user-assigned identity's ARM path is a local selector, separate from the requested resource.
+export function isManagedIdentityResourceId(value) {
+  if (typeof value !== 'string') return false;
+  const parts = value.split('/');
+  return (
+    parts.length === 9 &&
+    parts[0] === '' &&
+    parts[1].toLowerCase() === 'subscriptions' &&
+    GUID_PATTERN.test(parts[2]) &&
+    parts[3].toLowerCase() === 'resourcegroups' &&
+    /^[\p{L}\p{Nd}_.()-]{1,90}$/u.test(parts[4]) &&
+    !parts[4].endsWith('.') &&
+    parts[5].toLowerCase() === 'providers' &&
+    parts[6].toLowerCase() === 'microsoft.managedidentity' &&
+    parts[7].toLowerCase() === 'userassignedidentities' &&
+    /^[a-z0-9][a-z0-9_-]{2,127}$/i.test(parts[8])
+  );
+}
+
 // A managed identity becomes an application user; its clientId is the token's appid.
-function managedIdentity(value, label) {
+function managedIdentity(value, label, resourceIds) {
   plainObject(value, label);
   knownKeys(value, MANAGED_IDENTITY_KEYS, label);
+  if (value.resourceId != null) {
+    if (!isManagedIdentityResourceId(value.resourceId))
+      throw new Error(`${label}.resourceId must be a user-assigned managed identity ARM resource ID`);
+    const key = value.resourceId.toLowerCase();
+    if (resourceIds.has(key)) throw new Error(`${label}.resourceId must be unique`);
+    resourceIds.add(key);
+  }
   return {
     clientId: guid(required(value.clientId, `${label}.clientId`), `${label}.clientId`),
+    ...(value.resourceId == null ? {} : { resourceId: value.resourceId }),
     principalId: guid(value.principalId, `${label}.principalId`),
     displayName: text(required(value.displayName, `${label}.displayName`), `${label}.displayName`, null),
     roles: textList(value.roles, `${label}.roles`, ['Basic User']),
@@ -326,6 +353,7 @@ export function dataverseSettings(value, label = 'dataverse') {
     if (!['appservice', 'imds', 'arc'].includes(input.managedIdentity.mode ?? 'appservice'))
       throw new Error(`${label}.managedIdentity.mode must be appservice, imds or arc`);
   }
+  const resourceIds = new Set();
   const list = (items, name) => {
     if (items === undefined) return [];
     if (!Array.isArray(items)) throw new Error(`${label}.${name} must be an array`);
@@ -363,7 +391,7 @@ export function dataverseSettings(value, label = 'dataverse') {
       ? { managedIdentity: { mode: input.managedIdentity.mode ?? 'appservice' } }
       : {}),
     managedIdentities: list(input.managedIdentities, 'managedIdentities').map((item, index) =>
-      managedIdentity(item, `${label}.managedIdentities[${index}]`),
+      managedIdentity(item, `${label}.managedIdentities[${index}]`, resourceIds),
     ),
     federatedIssuers: list(input.federatedIssuers, 'federatedIssuers').map((item, index) =>
       federatedIssuer(item, `${label}.federatedIssuers[${index}]`),

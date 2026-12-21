@@ -134,12 +134,11 @@ function inspectString(value, names, locate, emit) {
 }
 
 /** Only delimiter balance and literal references are asserted; unknown functions/types remain outside scope. */
-export function inspectFlowExpressions(definition, names, source, emit, limited, at) {
+export function inspectFlowExpressions(definition, names, source, emit, limited, at, budget) {
   const pending = [{ value: definition, depth: 0, role: 'definition' }];
-  let nodes = 0;
   while (pending.length) {
     const { value, owner, key, depth, role } = pending.pop();
-    if (++nodes > 100000 || depth > 64) {
+    if (--budget.nodes < 0 || depth > 64) {
       emit('FLOW-SOURCE-003', source);
       limited.push({ file: source.file, reason: 'flow-expression-tree-budget' });
       break;

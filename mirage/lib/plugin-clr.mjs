@@ -1370,6 +1370,7 @@ export function dispatchSdkCall(args) {
     const call = () =>
       executePluginServiceCall({
         store: args.store,
+        assemblyId: args.assemblyId,
         method: args.message.method,
         args: args.message.arguments,
         diagnostic: args.diagnostic,
@@ -1454,7 +1455,9 @@ const createdIdOf = (value) => {
   return null;
 };
 function sdkCallSpan(message, store) {
-  const [first, second] = message.arguments ?? [];
+  // Identity arguments can contain caller-selected scopes. Record the operation only.
+  const args = message.method === 'IManagedIdentityService.AcquireToken' ? [] : (message.arguments ?? []);
+  const [first, second] = args;
   const request = first?.$type === 'OrganizationRequest' ? first : null;
   const target = request ? request.parameters?.values?.Target : first;
   const name = request?.requestName ?? String(message.method ?? 'Call');
@@ -1470,7 +1473,7 @@ function sdkCallSpan(message, store) {
       userId: message.userId ?? null,
       parentContext: message.parentContext ? true : undefined,
     },
-    input: () => companionReader(store.companionScope)?.traceInput(message.arguments ?? []) ?? message.arguments ?? [],
+    input: () => companionReader(store.companionScope)?.traceInput(args) ?? args,
   };
 }
 const sdkAnswerSummary = (value) =>
@@ -2724,7 +2727,7 @@ function* executePooledClr(runtime, input, options, verified) {
 /* NOSONAR */ function* executeClrSnapshot(
   runtime,
   input,
-  { store, diagnostic, constructorConfiguration, hostExitGuardMs, awaitIo, independentSdkCalls },
+  { store, diagnostic, constructorConfiguration, hostExitGuardMs, awaitIo, independentSdkCalls, assemblyId },
   snapshot,
   session,
 ) {
@@ -2856,6 +2859,7 @@ function* executePooledClr(runtime, input, options, verified) {
               dispatchSdkCall({
                 store,
                 awaitIo,
+                assemblyId: assemblyId ?? runtime.uploaded?.assemblyId,
                 sdkParentContext,
                 profile: runtime.descriptor.serviceProfile,
                 callerProfiles: runtime.descriptor.sdkCallerProfiles,

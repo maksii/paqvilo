@@ -469,30 +469,32 @@ function cyclic(actions) {
   return queue.length !== degree.size;
 }
 
-// Each nested scope as its owner object and the scope value (`actions`) it holds.
-function nestedScopes(action) {
-  const scopes = [];
-  if (Object.hasOwn(action, 'actions')) scopes.push({ owner: action, actions: action.actions });
-  if (Object.hasOwn(action.else ?? {}, 'actions')) scopes.push({ owner: action.else, actions: action.else.actions });
-  if (Object.hasOwn(action.default ?? {}, 'actions'))
-    scopes.push({ owner: action.default, actions: action.default.actions });
-  if (object(action.cases))
-    for (const branch of Object.values(action.cases))
-      if (Object.hasOwn(branch ?? {}, 'actions')) scopes.push({ owner: branch, actions: branch.actions });
-  return scopes;
+// A deployment expression can supply a single declaration, a control branch or its action collection.
+function deferredStructure(value, { arm, emit, limited }, locate) {
+  if (!arm || !armExpression(value)) return false;
+  const source = locate();
+  emit('FLOW-SOURCE-002', source);
+  limited.push({ file: source.file, reason: 'flow-definition-unrecognized' });
+  return true;
 }
 
-// The location of the first malformed nested scope, or undefined when every nested scope is well formed.
-function nestedShapeFault(action, at) {
-  if (['Scope', 'Foreach', 'Until', 'If'].includes(action.type) && !object(action.actions))
-    return at(action, 'actions');
-  if (action.type === 'If' && Object.hasOwn(action, 'else') && !object(action.else?.actions)) return at(action, 'else');
-  if (action.type !== 'Switch') return undefined;
-  if (!object(action.cases)) return at(action, 'cases');
-  for (const [name, branch] of Object.entries(action.cases))
-    if (!object(branch?.actions)) return at(action.cases, name);
-  if (Object.hasOwn(action, 'default') && !object(action.default?.actions)) return at(action, 'default');
-  return undefined;
+function nestedScopes(action, context) {
+  const { emit, at } = context;
+  const scopes = [];
+  const collect = (owner, required, locate) => {
+    if (deferredStructure(owner, context, locate)) return;
+    if (Object.hasOwn(owner ?? {}, 'actions')) scopes.push({ owner, actions: owner.actions });
+    else if (required) emit('FLOW-DEF-002', locate(), 'actions');
+  };
+  collect(action, ['Scope', 'Foreach', 'Until', 'If'].includes(action.type), () => at(action, 'actions'));
+  if (Object.hasOwn(action, 'else')) collect(action.else, action.type === 'If', () => at(action, 'else'));
+  if (Object.hasOwn(action, 'default')) collect(action.default, action.type === 'Switch', () => at(action, 'default'));
+  if (deferredStructure(action.cases, context, () => at(action, 'cases'))) return scopes;
+  if (object(action.cases)) {
+    for (const [name, branch] of Object.entries(action.cases))
+      collect(branch, action.type === 'Switch', () => at(action.cases, name));
+  } else if (action.type === 'Switch') emit('FLOW-DEF-002', at(action, 'cases'), 'actions');
+  return scopes;
 }
 
 function connectorHost(action, references, emit, at) {
@@ -512,14 +514,18 @@ function connectorHost(action, references, emit, at) {
     emit('FLOW-CONNECTION-004', at(action.inputs, 'parameters'), 'parameters');
 }
 
-function credentialMember(action, key, member, owner, emit, at) {
-  if (
-    !/^(?:authorization|password|clientsecret|client_secret|access_token|apikey|api-key)$/i.test(key) ||
-    !nonempty(member)
-  )
-    return;
+const armExpression = (value) =>
+  typeof value === 'string' && value.startsWith('[') && !value.startsWith('[[') && value.endsWith(']');
+
+function credentialMember(action, key, member, owner, { emit, at, arm }) {
+  const azureHeader =
+    action.type === 'Http' &&
+    owner === action.inputs.headers &&
+    /^(?:x-functions-key|ocp-apim-subscription-key)$/i.test(key);
+  const credential = /^(?:authorization|password|clientsecret|client_secret|access_token|apikey|api-key)$/i.test(key);
+  if ((!azureHeader && !credential) || !nonempty(member)) return;
   // A value with any expression segment, including interpolation inside a larger string, is dynamic.
-  if (!expressionSegments(member).length) {
+  if (!expressionSegments(member).length && !(arm && armExpression(member))) {
     emit('FLOW-SEC-002', at(owner, key), 'inputs');
     return;
   }
@@ -528,7 +534,7 @@ function credentialMember(action, key, member, owner, emit, at) {
     emit('FLOW-SEC-003', at(action, 'runtimeConfiguration'), 'runtimeConfiguration');
 }
 
-function credentialInputs(action, emit, at) {
+function credentialInputs(action, context) {
   const pending = [{ value: action.inputs, depth: 0 }];
   let count = 0;
   while (pending.length && count++ < nodeLimit) {
@@ -536,21 +542,21 @@ function credentialInputs(action, emit, at) {
     if (!object(value) || depth > 64) continue;
     for (const [key, member] of Object.entries(value)) {
       if (object(member)) pending.push({ value: member, depth: depth + 1 });
-      credentialMember(action, key, member, value, emit, at);
+      credentialMember(action, key, member, value, context);
     }
   }
 }
 
 // `here()` is the location of the action itself: its member in the enclosing scope or trigger map.
-function inspectAction(action, references, emit, at, here) {
+function inspectAction(action, context, here) {
+  const { references, emit, at } = context;
+  if (deferredStructure(action, context, here)) return false;
   if (!object(action) || !nonempty(action.type)) {
     emit('FLOW-DEF-002', here(), 'type');
     return false;
   }
-  const shape = nestedShapeFault(action, at);
-  if (shape) emit('FLOW-DEF-002', shape, 'actions');
   connectorHost(action, references, emit, at);
-  credentialInputs(action, emit, at);
+  credentialInputs(action, context);
   if (action.type === 'Http') {
     if (unencryptedTarget(action.inputs?.uri)) emit('FLOW-SEC-001', at(action.inputs, 'uri'), 'uri');
     if (!Object.hasOwn(action.inputs ?? {}, 'retryPolicy'))
@@ -566,9 +572,10 @@ function invokerReference(value) {
   return String(value?.runtimeSource ?? value?.source).toLowerCase() === 'invoker';
 }
 
-function inspectTriggers(definition, references, emit, at) {
+function inspectTriggers(definition, context) {
+  const { references, emit, at } = context;
   for (const [name, trigger] of Object.entries(definition.triggers)) {
-    inspectAction(trigger, references, emit, at, () => at(definition.triggers, name));
+    inspectAction(trigger, context, () => at(definition.triggers, name));
     if (trigger?.type !== 'Request' || trigger.kind !== 'Http') continue;
     emit('FLOW-SEC-004', at(definition.triggers, name), 'triggers');
     const invoker = object(references)
@@ -579,66 +586,89 @@ function inspectTriggers(definition, references, emit, at) {
 }
 
 function inspectActionScope(actions, names, context) {
-  const { references, emit, at } = context,
+  const { emit, at } = context,
     children = [];
   if (cyclic(actions)) emit('FLOW-GRAPH-002', at(actions), 'runAfter');
   for (const [name, action] of Object.entries(actions)) {
     names.add(name);
-    if (!inspectAction(action, references, emit, at, () => at(actions, name))) continue;
+    if (!inspectAction(action, context, () => at(actions, name))) continue;
     if (invalidAfter(action, actions)) emit('FLOW-GRAPH-001', at(action, 'runAfter'), 'runAfter');
-    children.push(...nestedScopes(action));
+    children.push(...nestedScopes(action, context));
   }
   return children;
 }
 
-function collectActions(definition, references, source, emit, limited, at) {
+function collectActions(definition, source, context) {
+  const { emit, limited, at, budget } = context;
   const pending = [{ owner: definition, actions: definition.actions, depth: 0 }],
     names = new Set();
   let count = 0,
     maxDepth = 0;
   while (pending.length) {
     const { owner, actions, depth } = pending.pop();
+    if (deferredStructure(actions, context, () => at(owner, 'actions'))) continue;
     if (!object(actions)) {
       emit('FLOW-DEF-002', at(owner, 'actions'), 'actions');
       continue;
     }
-    if (depth > 64 || count + Object.keys(actions).length > actionLimit) {
+    const size = Object.keys(actions).length;
+    if (depth > 64 || size > budget.actions) {
       emit('FLOW-SOURCE-003', source);
       limited.push({ file: source.file, reason: 'flow-action-budget' });
       break;
     }
     maxDepth = Math.max(maxDepth, depth);
-    count += Object.keys(actions).length;
-    for (const child of inspectActionScope(actions, names, { references, emit, at }))
-      pending.push({ ...child, depth: depth + 1 });
+    count += size;
+    budget.actions -= size;
+    for (const child of inspectActionScope(actions, names, context)) pending.push({ ...child, depth: depth + 1 });
   }
   if (count > 50 || maxDepth > 4) emit('FLOW-PERF-001', at(definition, 'actions'), 'actions');
   return names;
 }
 
-function inspectFlow(document, entry, emit, limited, at) {
+const isLogicApp = (resource) =>
+  typeof resource?.type === 'string' && resource.type.toLowerCase() === 'microsoft.logic/workflows';
+
+// ARM deployment expressions are resolved by Azure. Only inspect the inline workflow, never template parameters.
+function inlineWorkflow(resource, context) {
+  const definition = resource.properties?.definition;
+  if (!object(definition)) return null;
+  const inline = { ...definition };
+  for (const key of ['triggers', 'actions']) {
+    if (deferredStructure(definition[key], context, () => context.at(definition, key))) inline[key] = {};
+  }
+  return {
+    definition: inline,
+    partial: inline.triggers !== definition.triggers || inline.actions !== definition.actions,
+  };
+}
+
+function inspectFlow(document, entry, context) {
+  const { emit, limited, at, budget } = context;
+  const arm = isLogicApp(document);
   let flow;
   try {
-    flow = unwrapFlow(document);
+    flow = arm ? inlineWorkflow(document, { ...context, arm }) : unwrapFlow(document);
   } catch {
     emit('FLOW-SOURCE-001', sourceAt(entry));
     return false;
   }
   if (!flow) {
-    emit('FLOW-SOURCE-002', sourceAt(entry));
+    emit('FLOW-SOURCE-002', arm ? at(document.properties ?? document, 'definition') : sourceAt(entry));
     limited.push({ file: entry.file, reason: 'flow-definition-unrecognized' });
     return false;
   }
   const { definition, references } = flow,
     source = sourceAt(entry);
   if (!object(definition.triggers) || !object(definition.actions)) {
-    emit('FLOW-DEF-001', source);
-    return true;
+    emit('FLOW-DEF-001', arm ? at(document.properties, 'definition') : source);
+    return !flow.partial;
   }
-  inspectTriggers(definition, references, emit, at);
-  const names = collectActions(definition, references, source, emit, limited, at);
-  inspectFlowExpressions(definition, names, source, emit, limited, at);
-  return true;
+  const workflow = { ...context, references, arm };
+  inspectTriggers(definition, workflow);
+  const names = collectActions(definition, source, workflow);
+  inspectFlowExpressions(definition, names, source, emit, limited, at, budget);
+  return !flow.partial;
 }
 
 function sourceKind(entry) {
@@ -668,6 +698,30 @@ function flowDocument(document) {
   return [document.definition, document.properties?.definition, document].some(definitionShape);
 }
 
+function workflowSources(document, kind) {
+  if (isLogicApp(document) || flowDocument(document)) return [document];
+  const resources = document?.resources;
+  if (Array.isArray(resources) || object(resources)) {
+    const workflows = Object.values(resources).filter(isLogicApp);
+    if (workflows.length) return workflows;
+  }
+  return kind === 'flows' ? [document] : [];
+}
+
+function inspectWorkflows(sources, entry, emit, coverage, at) {
+  coverage.sourceKinds.set(entry.file, 'flows');
+  // Definitions have independent action namespaces but share the file's inspection ceilings.
+  const budget = { actions: actionLimit, nodes: nodeLimit };
+  for (const document of sources) {
+    if (isLogicApp(document) && --budget.nodes < 0) {
+      emit('FLOW-SOURCE-003', sourceAt(entry));
+      coverage.limited.push({ file: entry.file, reason: 'flow-resource-budget' });
+      break;
+    }
+    if (inspectFlow(document, entry, { emit, at, limited: coverage.limited, budget })) coverage.flows++;
+  }
+}
+
 function analyzeEntry(entry, emit, coverage) {
   const kind = sourceKind(entry);
   if (!/\.(?:json|ya?ml)$/i.test(entry.file) || (!kind && !jsonFile.test(entry.file))) return;
@@ -689,11 +743,9 @@ function analyzeEntry(entry, emit, coverage) {
     inspectConnectorSource(document, sourceAt(entry), emit, coverage.limited, at);
     return;
   }
-  if (kind === 'flows' || flowDocument(document)) {
-    coverage.sourceKinds.set(entry.file, 'flows');
-    coverage.files++;
-    if (inspectFlow(document, entry, emit, coverage.limited, at)) coverage.flows++;
-  } else if (kind === 'connectors') {
+  const workflows = workflowSources(document, kind);
+  if (workflows.length) inspectWorkflows(workflows, entry, emit, coverage, at);
+  else if (kind === 'connectors') {
     emit('CONN-SOURCE-002', sourceAt(entry));
     coverage.limited.push({ file: entry.file, reason: 'connector-definition-unrecognized' });
   }

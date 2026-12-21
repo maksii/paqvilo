@@ -291,6 +291,9 @@ export function siteHeaders(
   const hsts = portal.observed?.strictTransportSecurity;
   if (hsts && loopback) headers['strict-transport-security'] = hsts;
   appendObservedHeaders(headers, portal, kind);
+  // The static-only Front Door route bypasses pages. Eligible web files override this after access checks.
+  if (portal.observed?.contentDeliveryNetwork === 'azure-front-door-static' && ['page', 'webFile'].includes(kind))
+    headers['x-cache'] = 'CONFIG_NOCACHE';
   return headers;
 }
 

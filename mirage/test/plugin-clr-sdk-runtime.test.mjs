@@ -14,6 +14,9 @@ import { pluginCatalogue, runPluginPhase } from '../lib/exported-plugins.mjs';
 import { ownedFixture, makeTemporaryDirectory, removeFixtureDirectory } from '../testing/owned-fixture.mjs';
 import childProcess from 'node:child_process';
 import { createTraceStore } from '../lib/trace-store.mjs';
+import { createLocalMessageBus, messagingSettings } from '../lib/message-bus.mjs';
+import { createOrganizationBackend } from '../lib/organization-backend.mjs';
+import { stringifyExactJson } from '../lib/exact-numeric.mjs';
 import { once } from 'node:events';
 import { CLR_SKIP, clrSdk, compileClr } from './fixtures/clr-sdk.mjs';
 import { attachClrSteps } from './fixtures/plugin-pipeline.mjs';
@@ -180,6 +183,163 @@ namespace Invented {
     }
   },
 );
+
+// @test-kind compatibility: Learn write-custom-azure-aware-plugin posts a modified context using the official SDK
+test(
+  'an Azure-aware DLL posts to a JSON queue and topic with distinct contexts and rollback',
+  { skip: CLR_SKIP },
+  async (t) => {
+    const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-sdk-bus-'));
+    ownedFixture(t).remove(() => removeFixtureDirectory(root));
+    const endpointId = '76000000-0000-4000-8000-000000000011';
+    const topicId = '76000000-0000-4000-8000-000000000013';
+    const source = `using System;
+using Microsoft.Xrm.Sdk;
+namespace Invented {
+  public sealed class Probe : IPlugin {
+    public void Execute(IServiceProvider provider) {
+      var c = (IPluginExecutionContext)provider.GetService(typeof(IPluginExecutionContext));
+      var notifier = (IServiceEndpointNotificationService)provider.GetService(typeof(IServiceEndpointNotificationService));
+      var endpoint = new EntityReference("serviceendpoint", new Guid(c.Mode == 0 ? "${endpointId}" : "${topicId}"));
+      c.SharedVariables["number"] = 9007199254740993L;
+      foreach (string marker in new [] { "first", "second" }) {
+        c.SharedVariables["marker"] = marker;
+        if (notifier.Execute(endpoint, c) != null)
+          throw new InvalidPluginExecutionException("Unexpected listener response");
+      }
+      if ((string)((Entity)c.InputParameters["Target"])["x_name"] == "reject")
+        throw new InvalidPluginExecutionException("Rejected after posting");
+    }
+  }
+}`;
+    const runtime = await prepareProbe(root, source, {
+      userId: objectId,
+      evidence: 'Invented Service Bus probe',
+      grants: [{ entity: 'x_item', operations: ['read', 'create'] }],
+    });
+    const state = emptyState();
+    state.mappings.x_item = { entitySet: 'x_items', idColumn: 'x_itemid' };
+    state.tables.x_item = [];
+    state.tables.serviceendpoint = [
+      {
+        serviceendpointid: endpointId,
+        name: 'Invented queue',
+        contract: 6,
+        messageformat: 2,
+        authvalue: 'invented-auth-value',
+        url: 'https://unused.example.test/',
+      },
+      { serviceendpointid: topicId, name: 'Invented topic', contract: 5, messageformat: 2 },
+    ];
+    const store = await new DataStore({ state }).init();
+    const bus = createLocalMessageBus({ store });
+    const step = {
+      id: '73000000-0000-4000-8000-000000000012',
+      entity: 'x_item',
+      message: 'Create',
+      stage: 20,
+      rank: 1,
+      mode: 0,
+      typeName: 'Invented.Probe',
+      enabled: true,
+      assemblyId: 'invented',
+      supportedDeployment: 0,
+      filteringAttributes: [],
+      images: [],
+    };
+    const asyncStep = { ...step, id: '73000000-0000-4000-8000-000000000014', stage: 40, mode: 1 };
+    const { backend } = await attachClrSteps(t, {
+      store,
+      steps: [step, asyncStep],
+      runtime,
+      messaging: () => ({
+        bus,
+        settings: messagingSettings({ endpoints: { [endpointId]: 'local/items', 'Invented topic': 'local/updates' } }),
+      }),
+    });
+    const create = (name) => store.create('x_item', { x_name: name }, { admin: true });
+    await assert.rejects(create('reject'), /Rejected after posting/);
+    assert.deepEqual(bus.peek('items'), []);
+    const traces = createTraceStore({ settings: { level: 'full' } });
+    store.traces = traces;
+    const request = traces.start({ kind: 'http', name: 'POST /invented/items' });
+    await traces.run(request, () => create('accept'));
+    request.end();
+    await backend.settle();
+    const posts = bus.peek('items');
+    assert.equal(posts.length, 2);
+    assert.notEqual(posts[0].messageId, posts[1].messageId);
+    assert.equal(posts[0].body.OperationId, posts[1].body.OperationId);
+    assert.deepEqual(
+      posts.map(({ body }) => body.SharedVariables.find((pair) => pair.key === 'marker').value),
+      ['first', 'second'],
+    );
+    assert.equal(posts[0].properties.requestName, 'Create');
+    assert.equal(posts[0].body.Stage, 20);
+    assert.equal(posts[0].contentType, 'application/json');
+    assert.match(stringifyExactJson(posts[0].body.SharedVariables), /9007199254740993/);
+    assert.doesNotMatch(JSON.stringify(posts), /invented-auth-value|unused\.example\.test/);
+    const { spans } = traces.tree(request.traceId);
+    const sends = spans.filter(
+      (span) => span.attributes?.transport === 'servicebus' && span.attributes.queue === 'items',
+    );
+    assert.deepEqual(sends.map((span) => span.attributes.messageId).sort(), posts.map((post) => post.messageId).sort());
+    assert.doesNotMatch(JSON.stringify(spans), /invented-auth-value|unused\.example\.test/);
+    const updates = bus.peek('updates');
+    assert.equal(updates.length, 2);
+    assert.equal(updates[0].body.Mode, 1);
+    assert.equal(updates[0].body.Stage, 40);
+    assert.equal(
+      store.tableRows('asyncoperation').find((job) => job.owningextensionid?.id === asyncStep.id)?.statuscode,
+      30,
+    );
+  },
+);
+
+// @test-kind contract+security: explicit SDK posts require a compatible local mapping and an active store transaction
+test('SDK queue posts reject incompatible endpoints and never dispatch through a network bus', async (t) => {
+  const id = '76000000-0000-4000-8000-000000000015';
+  const state = emptyState();
+  state.tables.serviceendpoint = [{ serviceendpointid: id, contract: 2, messageformat: 2 }];
+  const store = await new DataStore({ state }).init();
+  const bus = createLocalMessageBus({ store });
+  const messaging = { bus, settings: messagingSettings({ endpoints: { [id]: 'local/items' } }) };
+  const backend = await createOrganizationBackend({ store, messaging });
+  ownedFixture(t).add(() => backend.close());
+  const post = () =>
+    dispatchSdkCall({
+      store,
+      message: {
+        method: 'IServiceEndpointNotificationService.Execute',
+        arguments: [
+          { $type: 'EntityReference', logicalName: 'serviceendpoint', id },
+          JSON.stringify({ MessageName: 'Create', PrimaryEntityName: 'x_item' }),
+        ],
+      },
+    });
+  const unsupported = (error) => error.code === 'LocalPluginSdkUnsupported';
+  assert.throws(post, /active store transaction/);
+  await store.transact(() => {
+    const endpoint = store.tableRows('serviceendpoint')[0];
+    for (const messageformat of [1, 3, null]) {
+      endpoint.messageformat = messageformat;
+      assert.throws(post, unsupported);
+    }
+    endpoint.messageformat = 2;
+    messaging.settings.endpoints = {};
+    assert.throws(post, unsupported);
+    const unexpected = () => assert.fail('unexpected external send');
+    messaging.buses = {
+      remote: { descriptor: { kind: 'servicebus-emulator' }, send: unexpected, sendInTransaction: unexpected },
+    };
+    messaging.settings.endpoints[id] = 'remote/items';
+    assert.throws(post, unsupported);
+    assert.deepEqual(bus.peek('items'), []);
+    messaging.settings.endpoints[id] = 'local/items';
+    assert.equal(post(), null);
+  });
+  assert.equal(bus.peek('items').length, 1);
+});
 
 // A loopback web hook receiver in its own process (the synchronous I/O bridge posts while this thread waits).
 const RECEIVER = `import http from 'node:http';

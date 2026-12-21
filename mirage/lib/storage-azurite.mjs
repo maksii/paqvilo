@@ -374,11 +374,17 @@ export function createAzuriteStorage({
     );
   };
 
-  async function head(key) {
-    const response = await send('HEAD', blobUrl(key));
+  async function head(key, signal) {
+    const response = await send('HEAD', blobUrl(key), { signal });
     if (response.status === 404) return null;
     if (response.status !== 200) throw await failure(response, 'Get Blob Properties');
     return meta(key, response.headers);
+  }
+
+  async function notModified(key, signal) {
+    const current = await head(key, signal);
+    if (!current) throw fail('NotFound', 'Storage object does not exist.', 'BlobNotFound');
+    return { ...current, notModified: true, body: null };
   }
 
   const provider = {
@@ -474,6 +480,8 @@ export function createAzuriteStorage({
 
     async get(key, { range, ifNoneMatch, signal } = {}) {
       key = validateKey(key, id);
+      // Azurite rejects If-None-Match: * on GET. Only existence and metadata matter for this condition.
+      if (ifNoneMatch === '*') return notModified(key, signal);
       const headers = ifNoneMatch !== undefined ? { 'if-none-match': ifNoneMatch } : {};
       if (range) {
         const start = range.start ?? 0,
@@ -485,11 +493,14 @@ export function createAzuriteStorage({
       const response = await send('GET', blobUrl(key), { headers, signal });
       if (response.status === 304) {
         await response.body?.cancel().catch(() => {});
-        const current = await head(key);
-        if (!current) throw fail('NotFound', 'Storage object does not exist.', 'BlobNotFound');
-        return { ...current, notModified: true, body: null };
+        return notModified(key, signal);
       }
       if (response.status !== 200 && response.status !== 206) throw await failure(response, 'Get Blob');
+      // A nonempty inclusive byte range cannot produce zero bytes. Azurite 3.38.0 accepts a start at EOF.
+      if (range && response.headers.get('content-length') === '0') {
+        await response.body?.cancel().catch(() => {});
+        throw fail('InvalidRange', 'Requested range is not satisfiable.', 'InvalidRange');
+      }
       const contentLength = Number(response.headers.get('content-length') ?? 0);
       const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('content-range') ?? '');
       const result = meta(key, response.headers, match ? Number(match[3]) : contentLength);

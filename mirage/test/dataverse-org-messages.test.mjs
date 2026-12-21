@@ -316,7 +316,7 @@ test('RetrieveEnvironmentVariableSecretValue refuses a caller that reads the def
     (await upsert({ ...t, admin: t.basic }, { SchemaName: 'new_Kv', Type: 100000005, SecretStore: 0 })).status,
     204,
   );
-  await upsert(t, { SchemaName: 'new_Kv', Type: 100000005, Value: 'kv-reference' });
+  await upsert(t, { SchemaName: 'new_Kv', Type: 100000005, Value: 'https://fx-vault.vault.azure.net/secrets/key' });
   await assert.rejects(
     action(t.api, 'RetrieveEnvironmentVariableSecretValue', {
       user: t.basic,

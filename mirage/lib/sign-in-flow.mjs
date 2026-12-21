@@ -703,6 +703,13 @@ export function createExternalSignIn({
   const callbackPaths = () => new Set(providerList().map((provider) => trimPath(provider.callbackPath)));
   const noStore = { 'cache-control': 'no-cache, no-store' };
   const redirect = (res, location, route, cookies = []) => {
+    // Only these responses clear an active session. Anonymous redirects and IdP callbacks are not new sign-outs.
+    if (route === 'sign-out' || route === 'sign-out-external') {
+      const context = trace?.getStore();
+      context?.traceSpan?.event('signOut', {
+        attributes: { provider: context.auth?.session?.provider ?? (route === 'sign-out' ? 'local' : null) },
+      });
+    }
     res.writeHead(302, {
       location,
       ...noStore,

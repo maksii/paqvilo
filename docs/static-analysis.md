@@ -100,6 +100,32 @@ Some advice needs context: public access may be deliberate, view-based Web API f
 evidence, dynamic query builders cannot be inferred from literals, and project routes or server-managed
 field allowlists are not universal contracts.
 
+### Azure site settings
+
+For each website, `PP-AI-001` checks that an export declaring either
+[Application Insights server setting](https://learn.microsoft.com/en-us/power-pages/go-live/monitor-server-diagnostics-application-insights)
+has both a connection string and a telemetry selection. `PP-AI-002` checks connection string syntax and the
+instrumentation identifier. `PP-AI-003` checks the category list. A website with neither setting needs no change.
+Duplicate and externally supplied settings require separate review. Verify actual ingestion in Azure.
+
+`PP-SEC-005` warns about a literal `AccountKey` in `FileStorage/CloudStorageAccount` or
+`WebFiles/CloudStorageAccount`. Reports omit the value. Application Insights instrumentation identifiers
+are separate from storage credentials.
+
+### Azure Logic Apps and HTTP actions
+
+The flow checks also inspect inline `Microsoft.Logic/workflows` definitions in
+[Azure Resource Manager templates](https://learn.microsoft.com/en-us/azure/logic-apps/logic-apps-azure-resource-manager-templates-overview).
+The top-level `resources` collection can be an array or a map keyed by symbolic name. Each workflow has its own
+action names and shares the file's inspection budgets. A definition, action collection or trigger collection supplied
+by a deployment expression leaves coverage incomplete. The analyzer does not evaluate ARM expressions, expand
+linked templates or verify a deployment.
+
+For HTTP actions, `FLOW-SEC-002` warns about literal
+[Functions](https://learn.microsoft.com/en-us/azure/azure-functions/function-keys-how-to) `x-functions-key` and
+[API Management](https://learn.microsoft.com/en-us/azure/api-management/api-management-subscriptions)
+`Ocp-Apim-Subscription-Key` headers. `FLOW-SEC-003` flags dynamic values when secure input logging is unspecified.
+
 ## Bounded local inventory
 
 Default ceilings, shared by all roots: 128 roots; 10,000 files, directories, records, content units and

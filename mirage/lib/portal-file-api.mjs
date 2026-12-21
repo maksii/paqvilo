@@ -36,6 +36,7 @@ import { portalRecordWrites } from './form-service.mjs';
 import { readRawBody } from './http-body.mjs';
 import { platformErrorDocument } from './page-error-presentation.mjs';
 import { siteSetting } from './redirects.mjs';
+import { validBlobContainer } from './storage-settings.mjs';
 import { contentDisposition, siteHeaders } from './response-headers.mjs';
 import { assertAntiForgeryToken, correlationHeaders, webApiErrorResponse } from './webapi-handler.mjs';
 
@@ -92,7 +93,6 @@ const own = (code, message, status = 400) => new DataError(message, status, code
 
 const AZURE_SUFFIX = '.azure.txt';
 const ACCOUNT = /^[a-z0-9]{3,24}$/;
-const CONTAINER = /^(?=.{3,63}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 const ROUTES = [
   {
@@ -306,7 +306,7 @@ function azureStorage(deps) {
   const account = text(siteSetting(deps.portal, 'Site/FileManagement/BlobStorageAccountName'));
   const container = text(siteSetting(deps.portal, 'Site/FileManagement/BlobStorageContainerName'));
   if (!account || !container) throw fu('FU00022');
-  if (!ACCOUNT.test(account) || !CONTAINER.test(container)) throw fu('FU00007');
+  if (!ACCOUNT.test(account) || !validBlobContainer(container)) throw fu('FU00007');
   let storage = null,
     reason = 'route portalCloudAttachments has no provider';
   try {
@@ -479,7 +479,11 @@ async function initializeUpload(route, req, res, deps) {
   const size = integer(sizeHeader);
   if (size === null) throw fu('FU00014');
   if (size === 0) throw fu('FU00001');
-  const type = admitType(name, deps.portal);
+  // Admission uses the configured extensions and MIME allowlist in both modes. The recorded portal
+  // stored and served the accepted file as a binary attachment independently of that admission check.
+  const admittedType = admitType(name, deps.portal);
+  const hosted = deps.portal?.observed?.azureFileResponse === 'hosted';
+  const type = hosted ? 'application/octet-stream' : admittedType;
   assertMaxSize(size, deps.portal);
   const { mapping, id: recordId } = await regardingRecord(route, deps);
   const identity = deps.identity;
@@ -489,7 +493,7 @@ async function initializeUpload(route, req, res, deps) {
     objectid: { id: recordId, logical_name: mapping.logicalName },
     objecttypecode: mapping.logicalName,
     filename: `${name}${AZURE_SUFFIX}`,
-    mimetype: 'text/plain',
+    mimetype: hosted ? type : 'text/plain',
   };
   // The walk-through's note grants: Create and Append to add it, Write for the updates each chunk makes.
   for (const operation of ['create', 'append', 'update'])
@@ -525,6 +529,11 @@ async function initializeUpload(route, req, res, deps) {
     ),
   );
   uploads.set(annotationId, session);
+  if (hosted) {
+    res.writeHead(200, { ...apiHeaders(deps.portal), 'content-type': 'text/html; charset=utf-8' });
+    res.end(annotationId);
+    return;
+  }
   return deps.json(res, 200, annotationId, apiHeaders(deps.portal));
 }
 

@@ -396,8 +396,8 @@ describe('synchronous web hooks', () => {
     }
   });
 
-  // @test-kind contract: Paqvilo does not simulate contracts other than 8 and reports it
-  it('a contract other than 8 is not simulated and never contacted, and the create succeeds', async () => {
+  // @test-kind contract: Paqvilo reports a skipped queue step when the messaging provider is absent
+  it('a queue without a provider is skipped and never contacted, and the create succeeds', async () => {
     session = await world();
     await session.endpoint({ url: 'http://127.0.0.1:9/queue', contract: 2 });
     await create(session.store);
@@ -475,7 +475,8 @@ describe('asynchronous web hooks', () => {
     );
   });
 
-  it('a contract other than 8 is never contacted and its job is Canceled (32) with the documented-shape message', async () => {
+  // @test-kind contract: an asynchronous queue without a provider reports the configuration it needs
+  it('a queue without a provider is never contacted and its job is Canceled (32)', async () => {
     session = await world({ mode: 1 });
     await session.endpoint({ url: 'http://127.0.0.1:9/queue', contract: 2 });
     const fetchSpy = mock.method(globalThis, 'fetch');
@@ -486,7 +487,7 @@ describe('asynchronous web hooks', () => {
     const [job] = session.store.tableRows('asyncoperation');
     assert.equal(job.statuscode, 32);
     assert.equal(job.statecode, 3);
-    assert.equal(job.message, 'Simulator: endpoint not delivered (loopback webhooks only)');
+    assert.equal(job.message, 'Simulator: endpoint contract 2 requires a messaging provider and an endpoint mapping.');
     assert.ok(
       session.diagnostics.some(
         (entry) => entry.code === 'WEBHOOK_NOT_DELIVERED' && entry.reason === 'contract-not-simulated',

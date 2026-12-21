@@ -1,3 +1,4 @@
+// @test-kind contract+security: the local resolver binds only references, enforces principal and version checks and keeps values out of metadata.
 // Secret resolver: Key Vault reference forms, every status, the fail-closed allow list, versions, expiry with a fixed
 // clock, and that values never reach describe(), diagnostics or JSON.
 import test from 'node:test';
@@ -52,6 +53,29 @@ test('resolve answers the value to an allowed principal through either form', as
   for (const reference of [ARM, URI]) {
     const answer = await secrets.resolve(reference, { principalId: ALLOWED.toUpperCase(), purpose: 'test' });
     assert.deepEqual(answer, { status: 'resolved', value: VALUE, version: null });
+  }
+});
+
+// @test-kind compatibility: Microsoft Learn Azure Key Vault keys, secrets and certificates overview, case-insensitive object identifiers.
+test('Key Vault version comparisons ignore case for both identifier forms', async () => {
+  const version = 'abcd0123456789efabcd0123456789ef';
+  const { secrets } = resolver(entry({ versions: { current: version } }));
+  for (const reference of [ARM, URI]) {
+    const answer = await secrets.resolve(reference + '/' + version.toUpperCase(), { principalId: ALLOWED });
+    assert.equal(answer.status, 'resolved');
+    assert.equal(answer.value, VALUE);
+  }
+});
+
+// @test-kind security: only a Key Vault identifier may enter diagnostics and effective variable metadata.
+test('invalid references are absent from metadata and diagnostics', async () => {
+  const { secrets, diagnostics } = resolver(entry());
+  for (const reference of [VALUE, ARM + '?sample=' + VALUE, URI.replace('fx-vault', VALUE + '@fx-vault')]) {
+    assert.equal(parseSecretReference(reference), null);
+    const effective = effectiveEnvironmentVariables(state(), { overrides: { fx_Key: reference } });
+    assert.equal(effective.fx_key.reference, null);
+    await secrets.resolve(reference, { principalId: ALLOWED });
+    assert.doesNotMatch(JSON.stringify(diagnostics), new RegExp(VALUE));
   }
 });
 

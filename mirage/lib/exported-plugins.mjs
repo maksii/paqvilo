@@ -2493,6 +2493,7 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
           const pending = inSpan(span, () =>
             executeClrPlugin(runtime, context, {
               store,
+              assemblyId: item.assemblyId,
               awaitIo,
               independentSdkCalls: asyncExecution,
               constructorConfiguration: stepConstructorSettings(item),

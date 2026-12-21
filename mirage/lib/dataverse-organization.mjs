@@ -251,7 +251,10 @@ async function composeOrganizationRuntime({
   const registerApplications = () =>
     store.transact(() => {
       seedRegistrations(store, settings, { tenantId, organizationId, environmentId }, clock);
-      seedManagedIdentityRows(store, { tenantId, identities: settings.managedIdentities ?? [] });
+      seedManagedIdentityRows(store, {
+        tenantId,
+        identities: [...(settings.managedIdentities ?? []), ...(store.state.dataverse.managedIdentities ?? [])],
+      });
     });
   // Seeded rows get the creator and owner columns a create records (stampSeededOwnership), once SYSTEM exists.
   const stampSeededRows = () => stampSeededOwnership(store, securitySettings, { schema });

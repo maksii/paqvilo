@@ -1,7 +1,7 @@
 // /_sim/api/environment administration shared by both hosts: environment variable definitions with their local values
 // and secret reference status, local overrides (PATCH in bulk or PUT/DELETE by schema name) and the deployment profile
 // selection (PUT /environment/profiles). A host passes `environment`; a piece it cannot serve answers { supported: false, reason }.
-import { parseSecretReference } from './secret-resolver.mjs';
+import { isSecretDefinition, parseSecretReference, secretReferenceOf } from './secret-resolver.mjs';
 import { sourceRecordId } from './source-record-id.mjs';
 
 const TABLES = { definition: 'environmentvariabledefinition', value: 'environmentvariablevalue' };
@@ -50,9 +50,9 @@ export function environmentVariableTable(store, { secrets = null } = {}) {
     definitions: (tables[definitionMapping.logicalName] ?? []).map((row) => {
       const definitionId = key(row[definitionMapping.idColumn]);
       const current = byDefinition.get(definitionId);
-      const secret = Number(row.secretstore ?? 0) === 1 || Number(row.type) === 100000005;
-      const reference =
-        secret && Number(row.secretstore ?? 0) !== 1 ? (current?.value ?? row.defaultvalue ?? null) : null;
+      const secret = isSecretDefinition(row);
+      const candidate = current ? current.value : row.defaultvalue;
+      const reference = secret ? secretReferenceOf(row, candidate) : null;
       return {
         id: definitionId,
         schemaName: row.schemaname ?? row.schemaName ?? null,
@@ -155,8 +155,8 @@ function decodeSchemaName(name) {
 }
 
 /**
- * environment: { definitions(), profiles(), setOverrides(values), selectProfile?(body) → summary,
- * selectProfileUnsupported?() → the reason a host without selectProfile gives, extra?() → host fields of GET /environment }.
+ * environment: { definitions(), profiles(), setOverrides(values), selectProfile?(body) â†’ summary,
+ * selectProfileUnsupported?() â†’ the reason a host without selectProfile gives, extra?() â†’ host fields of GET /environment }.
  * profiles() may answer { supported: false, reason }; a missing selectProfile answers 501 { supported: false, reason }.
  * Errors are thrown with { status, code } for the host's error handler. Resolves true when it answered.
  */

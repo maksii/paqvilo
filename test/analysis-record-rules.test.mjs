@@ -143,6 +143,96 @@ test('identity secret review excludes environment references and never exposes t
   );
 });
 
+const connection = 'AppInsights/ConnectionString';
+const categories = 'AppInsights/EnabledTelemetryTypes';
+const instrumentationKey = '00000000-0000-0000-0000-000000000001';
+const insights = 'InstrumentationKey=' + instrumentationKey + ';IngestionEndpoint=https://ingest.invalid/';
+
+test('Power Pages server telemetry needs both active settings on the same website in the same root', () => {
+  const configured = setting(connection, insights, { websiteid: { id: 'SITE-A' } });
+  const selected = setting(categories, 'All', { websiteid: 'site-a' });
+  assert.deepEqual(ids([setting('Other/Setting', 'value')]), []);
+  assert.deepEqual(ids([configured, selected, setting(categories, 'invalid', { statecode: 1 })]), []);
+  assert.deepEqual(ids([configured, setting(categories, 'All', { websiteid: 'site-b' })]), ['PP-AI-001', 'PP-AI-001']);
+  assert.deepEqual(ids([configured, { ...selected, rootId: 'other' }]), ['PP-AI-001', 'PP-AI-001']);
+  assert.deepEqual(ids([selected, setting(connection, insights, { websiteid: 'site-a', statecode: '1' })]), [
+    'PP-AI-001',
+  ]);
+  for (const missing of ['', '  ', null, undefined]) {
+    assert.deepEqual(ids([setting(connection, missing), setting(categories, 'All')]), ['PP-AI-001']);
+    assert.deepEqual(ids([setting(connection, insights), setting(categories, missing)]), ['PP-AI-001']);
+  }
+});
+
+test('telemetry checks distinguish unsupported categories and malformed Azure Monitor connection strings', () => {
+  const configured = setting(connection, insights);
+  const selected = setting(categories, 'Requests, Traces, Dependencies, Exceptions, AuthEvents');
+  assert.deepEqual(ids([configured, selected]), []);
+  assert.deepEqual(ids([configured, setting(categories.toLowerCase(), ' requests, traces ')]), []);
+  assert.deepEqual(
+    ids([
+      setting(connection, 'EndpointSuffix=ai.example.test;InstrumentationKey=' + instrumentationKey + ';'),
+      selected,
+    ]),
+    [],
+  );
+  for (const bad of [
+    instrumentationKey,
+    'InstrumentationKey=bad',
+    insights + ';broken',
+    insights + ';' + insights,
+    insights + 'x'.repeat(4096),
+  ]) {
+    assert.deepEqual(ids([setting(connection, bad), selected]), ['PP-AI-002']);
+  }
+  for (const bad of ['PageViews', 'Requests,,Dependencies', 'Traces,Unknown', 'All,Traces']) {
+    assert.deepEqual(ids([configured, setting(categories, bad)]), ['PP-AI-003']);
+  }
+});
+
+test('unresolved, duplicate and externally bound telemetry settings do not establish an invalid pair', () => {
+  const selected = setting(categories, 'AuthEvents');
+  const configured = setting(connection, insights);
+  for (const external of [
+    setting(connection, '${EXAMPLE_CONNECTION}'),
+    setting(connection, 'InstrumentationKey=%EXAMPLE_KEY%'),
+    setting(connection, 'stale', { source: 1 }),
+    setting(connection, { expression: 'external' }),
+  ])
+    assert.deepEqual(ids([external, selected]), ['PP-CONFIG-002']);
+  assert.deepEqual(ids([configured, setting(categories, '', { environmentvariableid: 'sample' })]), ['PP-CONFIG-002']);
+  assert.deepEqual(ids([configured, selected, setting(categories.toUpperCase(), 'Unknown')]), [
+    'PP-CONFIG-001',
+    'PP-CONFIG-001',
+  ]);
+});
+
+// @test-kind security: storage account credentials are reported separately from ingestion identifiers and placeholders.
+test('Power Pages storage connection strings warn only for literal account keys', () => {
+  for (const name of ['WebFiles/CloudStorageAccount', 'FileStorage/CloudStorageAccount']) {
+    assert.deepEqual(ids([setting(name, 'AccountName=test;AccountKey=invented==')]), ['PP-SEC-005']);
+    assert.deepEqual(ids([setting(name.toLowerCase(), ' accountKEY = invented== ;AccountName=test')]), ['PP-SEC-005']);
+    assert.deepEqual(ids([setting(name, 'AccountKey=${SAMPLE_STORAGE_KEY}')]), ['PP-CONFIG-002']);
+    assert.deepEqual(ids([setting(name, 'AccountKey=@Microsoft.KeyVault(Example)')]), ['PP-CONFIG-002']);
+    assert.deepEqual(ids([setting(name, '', { source: '1' })]), ['PP-CONFIG-002']);
+    const mixed = setting(name, 'AccountName=${ACCOUNT};AccountKey=invented==');
+    assert.deepEqual(ids([mixed]), ['PP-SEC-005', 'PP-CONFIG-002']);
+    assert.deepEqual(ids([mixed, setting(name, 'AccountKey=%EXAMPLE_KEY%')]), [
+      'PP-SEC-005',
+      'PP-CONFIG-001',
+      'PP-CONFIG-001',
+    ]);
+    for (const value of [
+      'AccountName=test',
+      'AccountKey= ;AccountName=test',
+      'UseDevelopmentStorage=true',
+      'OtherAccountKey=example',
+    ]) {
+      assert.deepEqual(ids([setting(name, value)]), []);
+    }
+  }
+});
+
 test('default web roles are counted per website and ignore inactive records', () => {
   assert.deepEqual(
     ids([

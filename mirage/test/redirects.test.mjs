@@ -91,9 +91,9 @@ async function exportDir(t, overrides = {}) {
   return dir;
 }
 
-async function simulator(t, overrides = {}) {
+async function simulator(t, overrides = {}, observed) {
   const dir = await exportDir(t, overrides);
-  const app = await createSimulator({ sourceDir: dir, port: 0, watch: false });
+  const app = await createSimulator({ sourceDir: dir, port: 0, watch: false, observed });
   ownedFixture(t).add(() => app.close());
   // Portal routes take their identity from the session cookie only (anonymous without it).
   let session = {};
@@ -111,6 +111,53 @@ async function simulator(t, overrides = {}) {
   };
   return { app, dir, get, signInAs, signOut, settings };
 }
+
+// @test-kind unproven+security: Learn's Azure Front Door static route example, using invented loopback pages.
+test('Front Door varies static files by query and bypasses user-specific pages and protected files', async (t) => {
+  const { get, dir, app, signInAs, signOut } = await simulator(
+    t,
+    {
+      'web-files/private.css.webfile.yml':
+        'adx_webfileid: private\nadx_name: private.css\nadx_partialurl: private.css\nadx_parentpageid: secure',
+      'web-files/private.css': 'protected styles',
+      'web-templates/Main.webtemplate.source.html':
+        '<html><body>Current choice: {{ request.params.choice | escape }}</body></html>',
+    },
+    { contentDeliveryNetwork: 'azure-front-door-static', siteVisibility: 'public', evidence: 'invented static route' },
+  );
+  for (const choice of ['first', 'second']) {
+    const pageResponse = await get('/?choice=' + choice);
+    assert.equal(pageResponse.headers.get('x-cache'), 'CONFIG_NOCACHE');
+    assert.match(pageResponse.headers.get('cache-control'), /no-store/);
+    assert.ok((await pageResponse.text()).includes('Current choice: ' + choice));
+  }
+  const first = await get('/site.css?v=1&theme=a');
+  assert.equal(first.headers.get('x-cache'), 'TCP_MISS');
+  assert.equal(first.headers.get('cache-control'), 'public, max-age=604800');
+  const firstBody = await first.text();
+  await fs.writeFile(path.join(dir, 'web-files/site.css'), 'body { color: navy; }');
+  const reordered = await get('/site.css?theme=a&v=1');
+  assert.equal(reordered.headers.get('x-cache'), 'TCP_HIT');
+  assert.equal(await reordered.text(), firstBody);
+  const changed = await get('/site.css?theme=b&v=1');
+  assert.equal(changed.headers.get('x-cache'), 'TCP_MISS');
+  assert.match(await changed.text(), /navy/);
+  signInAs('person', ['Member']);
+  const signed = await get('/site.css?v=1&theme=a');
+  assert.equal(signed.headers.get('x-cache'), 'PRIVATE_NOSTORE');
+  assert.match(await signed.text(), /navy/);
+  const restricted = await get('/secure/private.css');
+  assert.equal(restricted.headers.get('cache-control'), 'private, no-store');
+  assert.match(await restricted.text(), /protected styles/);
+  signOut();
+  const denied = await get('/secure/private.css');
+  assert.equal(denied.status, 302);
+  assert.equal(denied.headers.get('x-cache'), 'CONFIG_NOCACHE');
+  assert.doesNotMatch(await denied.text(), /protected styles/);
+  assert.equal(await (await get('/site.css?v=1&theme=a')).text(), firstBody);
+  await app.reload();
+  assert.match(await (await get('/site.css?v=1&theme=a')).text(), /navy/);
+});
 
 // @test-kind contract: an evidenced observation (observed.redirect301) changes only the record redirect responses
 test('an evidenced 301 redirect observation changes record responses, preserving source and canonical redirects', async (t) => {

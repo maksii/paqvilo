@@ -1,5 +1,6 @@
 import { asyncMultipleJobParent, asynchronousParentChain } from './plugin-sdk-parent.mjs';
 import { organizationRecord } from './organization-context.mjs';
+import { acceptsLocalEvent, serviceEndpointPayload } from './dataverse-endpoint-events.mjs';
 import { recordHttpError, statusFromHttp } from './trace-store.mjs';
 // Webhooks. A plug-in step whose eventhandler is a service endpoint with contract 8 (Webhook) POSTs the
 // RemoteExecutionContext JSON to the endpoint URL, with the documented headers and authentication.
@@ -10,7 +11,7 @@ import { recordHttpError, statusFromHttp } from './trace-store.mjs';
 // unavailable"), an async step gets a Failed System Job. Redirects are refused: a loopback endpoint that answers 3xx fails the step instead of
 // being re-POSTed to another host (loopbackFetch). Contracts 2 (Queue), 5 (Topic) and 6 (Queue Persistent) are sent to the message
 // bus (message-bus.mjs) when a messaging provider is configured and providers.messaging.endpoints maps the endpoint; without a
-// provider they are skipped. Every other contract (OneWay, Rest, TwoWay, Event Hub, Event Grid, ...) is not simulated.
+// provider they are skipped. Event Hub (7) and Event Grid (9) require explicit local capture mappings. Other contracts are skipped.
 //
 // A synchronous step runs inside the operation and fails it when its post fails. On the asynchronous pipeline (every HTTP-driven write:
 // data.mjs createRecordAsync) the post is awaited in process (send). On the synchronous SDK drive (a plug-in's own SDK call) the
@@ -31,7 +32,7 @@ import { imageAttributes } from './plugin-images.mjs';
 import { PLATFORM_TYPES } from './dataverse-operation-contracts.mjs';
 import { delegatedPluginParent } from './plugin-delegation.mjs';
 import { bridgeTargetInputs, multipleMessage } from './plugin-single-multiple.mjs';
-import { exactNumeric, stringifyExactJson } from './exact-numeric.mjs';
+import { exactNumeric, parseExactJson, stringifyExactJson } from './exact-numeric.mjs';
 import { CONTENT_REQUEST_HEADER, isLoopbackUrl } from './loopback-url.mjs';
 
 const WEBHOOK_CONTRACT = 8;
@@ -908,6 +909,36 @@ export function serviceEndpointTarget(messaging, endpoint) {
 // transaction, so its message is sent when the step runs and a rollback does not withdraw it.
 const externalBus = (target) => target?.bus?.descriptor?.kind === 'servicebus-emulator' || Boolean(target?.bus?.syncIo);
 
+const listenerProperties = (organizationUri, context, entity) => ({
+  organizationUri,
+  callingUser: context.UserId,
+  initiatingUser: context.InitiatingUserId,
+  entity: entity ?? null,
+  requestName: context.MessageName,
+});
+
+// The probe and delivery share one routing decision. Preserve the distinction between an unmapped Service Bus
+// endpoint (a failed send) and an event contract without an explicit compatible local capture (skipped).
+export function serviceEndpointRoute(provider, endpoint) {
+  const contract = Number(endpoint?.contract);
+  if (!BUS_CONTRACTS.has(contract) && contract !== 7 && contract !== 9) return null;
+  const messaging = messagingOf(provider);
+  if (!messaging) return null;
+  const target = serviceEndpointTarget(messaging, endpoint);
+  if (!BUS_CONTRACTS.has(contract) && !acceptsLocalEvent(endpoint, target)) return null;
+  return { target, organizationUri: messaging.organizationUri };
+}
+
+export function skippedEndpointMessage(contract) {
+  if (BUS_CONTRACTS.has(contract))
+    return `Simulator: endpoint contract ${contract} requires a messaging provider and an endpoint mapping.`;
+  const unsupported = `Simulator: endpoint contract ${contract} is not supported`;
+  if (contract === 7) return `${unsupported} without local/event-hub/<name> and JSON (messageformat 2).`;
+  if (contract === 9)
+    return `${unsupported} without local/event-grid/<name>, JSON and Event Grid or CloudEvents (schematype 1 or 2).`;
+  return `${unsupported}. Use a loopback web hook (8), mapped queue or topic (2, 5, 6), or local event capture (7, 9).`;
+}
+
 /**
  * The delivery adapter the plug-in pipeline calls (exported-plugins.mjs runPluginPhase, plugin-async.mjs).
  * - send() (a synchronous step on the asynchronous pipeline) and sync() (the same step on the synchronous SDK drive, through
@@ -925,7 +956,6 @@ const externalBus = (target) => target?.bus?.descriptor?.kind === 'servicebus-em
 export function serviceEndpointDelivery(store, { bus = null, messaging = bus } = {}) {
   const endpointOf = (item) =>
     store.tableRows('serviceendpoint').find((row) => same(row.serviceendpointid, item.serviceEndpointId)) ?? null;
-  const CANCELED = 'Simulator: endpoint not delivered (loopback webhooks only)';
   // A step whose endpoint was not contacted never reports delivery: its System Job is Canceled with this message.
   const NOT_CONTACTED = 'Simulator: endpoint not contacted (loopback webhooks only)';
   // Dashboard counters (runtime-counters.mjs): webhooks.delivered (2xx), webhooks.failed (other status), webhooks.notContacted.
@@ -1027,7 +1057,7 @@ export function serviceEndpointDelivery(store, { bus = null, messaging = bus } =
         'The simulator contacts only loopback webhook endpoints. The endpoint was not called and nothing was delivered; the operation continues.',
     });
   };
-  const notDelivered = (facts, reason) =>
+  const notDelivered = (facts, contract) =>
     facts.diagnostic?.({
       code: 'WEBHOOK_NOT_DELIVERED',
       severity: 'warning',
@@ -1036,8 +1066,8 @@ export function serviceEndpointDelivery(store, { bus = null, messaging = bus } =
       entity: facts.entity,
       operation: facts.operation,
       stage: facts.stage,
-      reason,
-      message: 'Only web hook (contract 8) endpoints are simulated; this endpoint was skipped.',
+      reason: 'contract-not-simulated',
+      message: skippedEndpointMessage(contract),
     });
   // The request to send, or null when nothing is sent: a contract other than 8 is skipped, and a missing or non-loopback endpoint is
   // not contacted (the step succeeds, recorded as not contacted).
@@ -1045,7 +1075,7 @@ export function serviceEndpointDelivery(store, { bus = null, messaging = bus } =
     const endpoint = endpointOf(facts.item);
     if (endpoint && Number(endpoint.contract) !== WEBHOOK_CONTRACT) {
       count(null);
-      notDelivered(facts, 'contract-not-simulated');
+      notDelivered(facts, Number(endpoint.contract));
       return null;
     }
     if (!endpoint) {
@@ -1060,14 +1090,11 @@ export function serviceEndpointDelivery(store, { bus = null, messaging = bus } =
     }
     return requestOf(store, endpoint, facts);
   };
-  // The bus that carries this step's endpoint (contract 2, 5 or 6 with a configured provider), else null.
-  const busOf = (endpoint) =>
-    endpoint && BUS_CONTRACTS.has(Number(endpoint.contract)) ? messagingOf(messaging) : null;
+  const busOf = (endpoint) => serviceEndpointRoute(messaging, endpoint);
   // One message per step run: the RemoteExecutionContext body with the documented listener properties (organization, calling and initiating
   // user, table, request name). An unmapped endpoint is never dropped silently: SERVICE_ENDPOINT_UNMAPPED and a thrown error (a sync
   // step fails the operation, an async step's System Job is Failed). The native property names (claim URIs) are not reproduced.
-  const messageFor = (facts, endpoint, provider) => {
-    const target = serviceEndpointTarget(provider, endpoint);
+  const messageFor = (facts, endpoint, { target, organizationUri }) => {
     if (!target) {
       facts.diagnostic?.({
         code: 'SERVICE_ENDPOINT_UNMAPPED',
@@ -1091,13 +1118,8 @@ export function serviceEndpointDelivery(store, { bus = null, messaging = bus } =
       );
     }
     const context = remoteExecutionContext(store, facts);
-    const properties = {
-      organizationUri: provider.organizationUri,
-      callingUser: context.UserId,
-      initiatingUser: context.InitiatingUserId,
-      entity: facts.entity ?? null,
-      requestName: context.MessageName,
-    };
+    const properties = listenerProperties(organizationUri, context, facts.entity);
+    const { transport, channel, body, contentType, messageId } = serviceEndpointPayload(endpoint, context);
     // A send the bus would refuse fails here, synchronously, so a sync step fails its operation instead of committing without
     // the message. These mirror message-bus.mjs send(): its entity name (entityName/ENTITY), properties and messageId checks.
     const invalidSend =
@@ -1105,7 +1127,8 @@ export function serviceEndpointDelivery(store, { bus = null, messaging = bus } =
       Object.values(properties).some((item) => item !== null && typeof item === 'object') ||
       typeof context.OperationId !== 'string' ||
       !context.OperationId ||
-      context.OperationId.length > 128;
+      !messageId ||
+      messageId.length > 128;
     if (invalidSend) {
       facts.diagnostic?.({
         code: 'SERVICE_ENDPOINT_SEND_FAILED',
@@ -1115,12 +1138,12 @@ export function serviceEndpointDelivery(store, { bus = null, messaging = bus } =
       });
       throw unavailable();
     }
-    return { target, context, properties };
+    const options = { messageId, properties };
+    if (contentType) options.contentType = contentType;
+    return { target, transport, channel, body, options };
   };
-  // Tracing: one `webhook` span per Service Bus send (D-R3-5), attribute transport 'servicebus', with the queue or topic, the
-  // provider and the message id; at level full its input is the message (the RemoteExecutionContext body and the listener
-  // properties). send() is the bus send, synchronous or a promise; its failure fails the span.
-  const busOutbound = (facts, endpoint, { target, context, properties }, send) => {
+  // Trace the actual payload at level full, including the envelope for an Event Grid capture.
+  const busOutbound = (facts, endpoint, { target, transport, channel, body, options }, send) => {
     const traces = store.traces;
     if (!traces?.enabled) return send();
     const contract = Number(endpoint.contract);
@@ -1132,9 +1155,9 @@ export function serviceEndpointDelivery(store, { bus = null, messaging = bus } =
       entity: facts.entity ?? null,
       recordId: recordIdOf(facts),
       attributes: {
-        transport: 'servicebus',
+        transport,
         contract,
-        channel: contract === 5 ? 'topic' : 'queue',
+        channel,
         provider: target.providerId,
         queue: target.entity,
         external: externalBus(target),
@@ -1143,9 +1166,9 @@ export function serviceEndpointDelivery(store, { bus = null, messaging = bus } =
         stepId: facts.item?.id ?? null,
         stepName: facts.item?.name ?? null,
         mode: facts.asyncExecution ? 'async' : 'sync',
-        messageId: context.OperationId,
+        messageId: options.messageId,
       },
-      input: () => ({ entity: target.entity, messageId: context.OperationId, properties, body: context }),
+      input: () => ({ entity: target.entity, ...options, body }),
     });
     let result;
     try {
@@ -1177,10 +1200,8 @@ export function serviceEndpointDelivery(store, { bus = null, messaging = bus } =
   };
   const sendToBus = (facts, endpoint, provider, nested) => {
     const message = messageFor(facts, endpoint, provider);
-    const { target, context, properties } = message;
-    return busOutbound(facts, endpoint, message, () =>
-      target.bus.send(target.entity, context, { messageId: context.OperationId, properties, nested }),
-    );
+    const { target, body, options } = message;
+    return busOutbound(facts, endpoint, message, () => target.bus.send(target.entity, body, { ...options, nested }));
   };
   // A synchronous step's failed bus send fails its operation; the native error code, status and text are guesses.
   const sendFailed = (facts, endpoint, cause) => {
@@ -1244,6 +1265,42 @@ export function serviceEndpointDelivery(store, { bus = null, messaging = bus } =
   };
   return {
     notSimulated,
+    // An explicit Execute call can modify the shared variables and post again in the same operation.
+    // Keep the SDK's serialized snapshot and give each invocation its own message ID.
+    postServiceBusContext(endpoint, json) {
+      const route = busOf(endpoint);
+      const target = route?.target;
+      if (
+        !BUS_CONTRACTS.has(Number(endpoint.contract)) ||
+        Number(endpoint.messageformat) !== 2 ||
+        target?.providerId !== 'local' ||
+        target.bus.descriptor?.name !== 'message-bus:local' ||
+        externalBus(target) ||
+        typeof target.bus.sendInTransaction !== 'function'
+      )
+        throw new DataError(
+          'A plug-in Service Bus post requires a JSON queue or topic (messageformat 2) mapped to local/<entity>.',
+          501,
+          'LocalPluginSdkUnsupported',
+        );
+      const body = parseExactJson(json, { allowFiniteDouble: true });
+      const entity = body.PrimaryEntityName;
+      const facts = { entity, item: { id: body.OwningExtension?.Id }, asyncExecution: body.Mode === 1 };
+      const options = {
+        messageId: (store.ids ?? systemIds).uuid(),
+        contentType: 'application/json',
+        properties: listenerProperties(route.organizationUri, body, entity),
+      };
+      const message = {
+        target,
+        options,
+        body,
+        transport: 'servicebus',
+        channel: Number(endpoint.contract) === 5 ? 'topic' : 'queue',
+      };
+      busOutbound(facts, endpoint, message, () => target.bus.sendInTransaction(target.entity, body, options));
+      return null;
+    },
     /** A synchronous step on the asynchronous pipeline: undefined when nothing leaves the process, else a promise the pipeline
      * awaits before the next step (a rejection fails the operation). */
     send(facts) {
@@ -1256,17 +1313,13 @@ export function serviceEndpointDelivery(store, { bus = null, messaging = bus } =
         } catch (cause) {
           throw sendFailed(facts, endpoint, cause);
         }
-        const { target, context, properties } = message,
+        const { target, body, options } = message,
           external = externalBus(target);
         // A bus in this process joins the running transaction (nested), so a rollback takes the message too.
         return Promise.resolve()
           .then(() =>
             busOutbound(facts, endpoint, message, () =>
-              target.bus.send(target.entity, context, {
-                messageId: context.OperationId,
-                properties,
-                nested: !external,
-              }),
+              target.bus.send(target.entity, body, { ...options, nested: !external }),
             ),
           )
           .then(
@@ -1293,14 +1346,14 @@ export function serviceEndpointDelivery(store, { bus = null, messaging = bus } =
         } catch (cause) {
           throw sendFailed(facts, endpoint, cause);
         }
-        const { target, context, properties } = message,
+        const { target, body, options } = message,
           bridge = bridged(target);
         if (bridge) {
           try {
             busOutbound(facts, endpoint, message, () =>
               syncIo(
                 'amqp-send',
-                { provider: bridge, entity: target.entity, body: context, messageId: context.OperationId, properties },
+                { provider: bridge, entity: target.entity, body, ...options },
                 { timeoutMs: AMQP_TIMEOUT },
               ),
             );
@@ -1317,7 +1370,7 @@ export function serviceEndpointDelivery(store, { bus = null, messaging = bus } =
         // part in synchronous steps by exporting syncIo in the core emulator bus's shape.
         Promise.resolve(
           busOutbound(facts, endpoint, message, () =>
-            target.bus.send(target.entity, context, { messageId: context.OperationId, properties, nested: true }),
+            target.bus.send(target.entity, body, { ...options, nested: true }),
           ),
         ).catch((error) =>
           facts.diagnostic?.({
@@ -1343,7 +1396,7 @@ export function serviceEndpointDelivery(store, { bus = null, messaging = bus } =
       }
       if (notSimulated(facts.item)) {
         requestFor(facts);
-        return { canceled: CANCELED };
+        return { canceled: skippedEndpointMessage(Number(endpoint.contract)) };
       }
       const request = requestFor(facts);
       if (!request) return { canceled: NOT_CONTACTED };
@@ -1368,7 +1421,8 @@ export const webhookDelivery = (store, options) => serviceEndpointDelivery(store
  * (serialized by the CLR host with the official DataContractJsonSerializer) to a web hook endpoint on the synchronous I/O bridge,
  * under the rule of a synchronous step: a contacted endpoint answering outside 2xx fails the call ("Endpoint unavailable"); a
  * non-loopback endpoint is not contacted (WEBHOOK_NOT_CONTACTED). Answers null: the web hook's response body is not returned.
- * Other contracts (Service Bus queues, topics, Event Hub, two-way listeners) are not posted from a plug-in locally (501).
+ * A JSON Service Bus queue or topic mapped to the local bus joins the organization transaction.
+ * Other contracts (Event Hub, two-way listeners) are not posted from a plug-in locally (501).
  */
 export function notifyServiceEndpoint(store, endpointId, body, diagnostic = () => {}) {
   const endpoint = store.tableRows('serviceendpoint').find((row) => same(row.serviceendpointid, endpointId));
@@ -1376,9 +1430,11 @@ export function notifyServiceEndpoint(store, endpointId, body, diagnostic = () =
     throw new DataError(`serviceendpoint With Id = ${endpointId} Does Not Exist`, 404, 'NotFound', {
       innerCode: '0x80040217',
     });
+  if (BUS_CONTRACTS.has(Number(endpoint.contract)) && store.pluginPipeline?.postServiceBusContext)
+    return store.pluginPipeline.postServiceBusContext(endpoint, body);
   if (Number(endpoint.contract) !== WEBHOOK_CONTRACT)
     throw new DataError(
-      `Service endpoint contract ${Number(endpoint.contract)} is not posted from a plug-in locally; only web hooks (contract 8) are.`,
+      `Service endpoint contract ${Number(endpoint.contract)} is unavailable for this plug-in. Use a loopback web hook or a mapped local JSON queue or topic.`,
       501,
       'LocalPluginSdkUnsupported',
     );

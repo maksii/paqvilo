@@ -1,3 +1,4 @@
+// @test-kind contract+security: local secret message statuses and reference-only metadata, including simulator administration.
 // RetrieveEnvironmentVariableSecretValue through api.secrets (secret-resolver.mjs): resolved, denied, missing, unbound,
 // expired, wrong type and the 501 without a secrets configuration; metadata reads and the /_sim environment table carry
 // the reference only.
@@ -190,6 +191,18 @@ test('the /_sim environment table carries no value for secret definitions', asyn
       environmentvariabledefinition: [
         { environmentvariabledefinitionid: 'def-key', schemaname: 'fx_Key', type: 100000005, secretstore: 0 },
         {
+          environmentvariabledefinitionid: 'def-invalid',
+          schemaname: 'fx_Invalid',
+          type: 100000005,
+          defaultvalue: VALUE,
+        },
+        {
+          environmentvariabledefinitionid: 'def-current',
+          schemaname: 'fx_Current',
+          type: 100000005,
+          defaultvalue: REFERENCE,
+        },
+        {
           environmentvariabledefinitionid: 'def-store',
           schemaname: 'fx_Stored',
           type: 100000000,
@@ -205,6 +218,7 @@ test('the /_sim environment table carries no value for secret definitions', asyn
       ],
       environmentvariablevalue: [
         { environmentvariablevalueid: 'val-key', environmentvariabledefinitionid: 'def-key', value: REFERENCE },
+        { environmentvariablevalueid: 'val-current', environmentvariabledefinitionid: 'def-current', value: VALUE },
       ],
     },
     permissions: [],
@@ -229,12 +243,14 @@ test('the /_sim environment table carries no value for secret definitions', asyn
     version: null,
     expiresOn: null,
   });
-  for (const name of ['fx_Key', 'fx_Stored']) {
+  for (const name of ['fx_Key', 'fx_Stored', 'fx_Invalid', 'fx_Current']) {
     assert.equal(byName[name].secret, true);
     assert.equal('value' in byName[name], false);
     assert.equal('effectiveValue' in byName[name], false);
   }
   assert.equal(byName.fx_Stored.reference, null);
+  assert.equal(byName.fx_Invalid.reference, null);
+  assert.equal(byName.fx_Current.reference, null);
   assert.equal(byName.fx_Plain.effectiveValue, 'plain');
   assert.doesNotMatch(text, new RegExp(VALUE));
 });

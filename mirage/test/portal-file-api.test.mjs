@@ -60,12 +60,13 @@ const PERMISSIONS = [
 
 async function fileApiFixture(
   t,
-  { settings = SETTINGS, permissions = PERMISSIONS, route = true, clock, stateDir = null } = {},
+  { settings = SETTINGS, permissions = PERMISSIONS, route = true, clock, stateDir = null, observed } = {},
 ) {
   // With stateDir the cloud provider is local disk under <stateDir>/cloud; without it, in memory.
   const cloud = stateDir ? { kind: 'local-disk', root: 'cloud' } : { kind: 'local-disk' };
   const sim = await simulatorFixture(t, {
     prefix: 'portal-file-api-',
+    observed,
     files: {
       'website.yml': `adx_websiteid: ${SITE}\nadx_name: Invented Files`,
       'webrole.yml': `- adx_webroleid: ${UPLOADER}\n  adx_name: Uploader\n- adx_webroleid: ${READER}\n  adx_name: Reader`,
@@ -211,6 +212,38 @@ async function started(client, options) {
 }
 
 const note = (sim, id) => sim.store.tableRows('annotation').find((row) => row.annotationid === id);
+
+// @test-kind observation: private Azure file API receipts 1797867838151-spare and 1797867853245-spare, 2026-12-21.
+test('the observed Azure file response carries a bare upload id and a binary download', async (t) => {
+  const sim = await fileApiFixture(t, {
+    settings: { ...SETTINGS, 'Site/FileManagement/DownloadViaSASUri': 'false' },
+    observed: { azureFileResponse: 'hosted', evidence: 'Repeated single-block uploads and note readbacks' },
+  });
+  const owner = browser(sim, OWNER);
+  const response = await owner.initialize({
+    extra: { 'x-requested-with': 'XMLHttpRequest', accept: 'application/json' },
+  });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'text/html; charset=utf-8');
+  const id = await response.text();
+  assert.match(id, /^[0-9a-f-]{36}$/i);
+  const bytes = '0123456789';
+  assert.equal((await owner.block(id, 0, bytes, { chunkSize: bytes.length })).status, 204);
+  const saved = note(sim, id);
+  assert.equal(saved.filename, 'report.txt.azure.txt');
+  assert.equal(saved.mimetype, 'application/octet-stream');
+  const stored = await owner.send('GET', '/_entity/annotation/' + id);
+  assert.equal(stored.status, 200);
+  const placeholder = await stored.json();
+  assert.equal(placeholder.Type, 'application/octet-stream');
+  assert.equal(placeholder.Size, bytes.length);
+  const download = await owner.download(id);
+  assert.equal(download.status, 200);
+  assert.equal(download.headers.get('content-type'), 'application/octet-stream');
+  assert.match(download.headers.get('content-disposition'), /^attachment;.*report\.txt/);
+  assert.equal(await download.text(), bytes);
+  await expectError(await owner.initialize({ name: 'unlisted.exe' }), 'FU00004');
+});
 
 test('a file uploads in chunks, downloads byte for byte and deletes with its note', async (t) => {
   const sim = await fileApiFixture(t);

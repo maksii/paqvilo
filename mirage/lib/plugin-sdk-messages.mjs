@@ -285,13 +285,35 @@ function* executeTransactionItem(store, inner, index, dispatch) {
   }
 }
 
+// Resolve only the host's registration. The internal overload's GUID is compared against that binding, never used
+// to inspect arbitrary identities. No row contents, identifiers or scopes go into the diagnostic or back to the CLR.
+function managedIdentityBinding(store, assemblyId, args) {
+  const tables = store.state?.tables;
+  const find = (table, id) => id && tables?.[table]?.find((row) => same(row[table + 'id'], id));
+  const assembly = find('pluginassembly', assemblyId);
+  if (!assembly) return { reason: 'assembly-unavailable' };
+  const pkg = find('pluginpackage', refId(assembly.packageid));
+  const direct = refId(assembly.managedidentityid);
+  const inherited = refId(pkg?.managedidentityid);
+  if (direct && inherited && !same(direct, inherited)) return { reason: 'conflicting-bindings' };
+  const id = direct ?? inherited;
+  if (!id) return { reason: 'unbound' };
+  const binding = direct ? 'assembly' : 'package';
+  if (args.length === 2 && !same(args[0]?.value, id)) return { binding, reason: 'different-identity' };
+  const row = find('managedidentity', id);
+  if (!row) return { binding, reason: 'missing-row' };
+  if (row.statecode !== 0) return { binding, reason: 'inactive' };
+  if (row.credentialsource !== 2) return { binding, reason: 'credential-source' };
+  return { binding, reason: 'bound' };
+}
+
 /**
  * The plug-in services besides the organization service (IServiceProvider.GetService), as the host's RPC names them
- * ("<interface>.<method>"): IServiceEndpointNotificationService posts to a web hook, IFeatureControlService has no feature
+ * ("<interface>.<method>"): IServiceEndpointNotificationService posts to a web hook or mapped local queue/topic, IFeatureControlService has no feature
  * controls locally (null), and IManagedIdentityService cannot acquire a token: a local process has no Azure managed identity
  * federated to the plug-in package.
  */
-export function executePluginServiceCall({ store, method, args = [], diagnostic }) {
+export function executePluginServiceCall({ store, method, args = [], diagnostic, assemblyId }) {
   switch (method) {
     case 'IServiceEndpointNotificationService.Execute': {
       const [endpoint, body] = args;
@@ -302,6 +324,11 @@ export function executePluginServiceCall({ store, method, args = [], diagnostic 
     case 'IFeatureControlService.GetFeatureControl':
       return null;
     case 'IManagedIdentityService.AcquireToken':
+      diagnostic?.({
+        code: 'PLUGIN_CLR_MANAGED_IDENTITY',
+        message: 'Azure token acquisition is unavailable in the local plug-in host.',
+        ...managedIdentityBinding(store, assemblyId, args),
+      });
       fail(
         'IManagedIdentityService.AcquireToken needs the Azure managed identity federated to the plug-in package; a local process has none.',
         'LocalPluginManagedIdentityUnavailable',

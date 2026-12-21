@@ -23,7 +23,7 @@ const WEBFILE = 'b0000000-0000-4000-8000-000000000081';
 const CONTACT = 'c0000000-0000-4000-8000-000000000081';
 const CLIENT = '99999999-9999-4999-8999-999999999981';
 
-async function portalFixture(t, { settings = [], providers } = {}) {
+async function portalFixture(t, { settings = [], providers, extraFiles = {}, observed } = {}) {
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'portal-storage-'));
   ownedFixture(t).remove(() => fs.rm(dir, { recursive: true, force: true }));
   const source = path.join(dir, 'portal'),
@@ -33,6 +33,7 @@ async function portalFixture(t, { settings = [], providers } = {}) {
     'Home.webpage.yml': 'adx_webpageid: home\nadx_name: Home\nadx_partialurl: /\nadx_isroot: true',
     'web-files/logo.webfile.yml': `adx_webfileid: ${WEBFILE}\nadx_name: logo.txt\nadx_partialurl: logo.txt\nadx_parentpageid: home\nfilename: logo.txt`,
     'web-files/logo.txt': 'export bytes',
+    ...extraFiles,
     'sitesetting.yml':
       settings
         .map(
@@ -47,6 +48,7 @@ async function portalFixture(t, { settings = [], providers } = {}) {
   }
   await fs.mkdir(stateDir, { recursive: true });
   const sim = await createSimulator({
+    observed,
     sourceDir: source,
     stateFile: path.join(stateDir, 'state.json'),
     port: 0,
@@ -156,6 +158,86 @@ test('a standalone runtime without a state directory routes note bodies to the i
   assert.equal(Buffer.from(read.documentbody, 'base64').toString(), 'memory bytes');
 });
 
+// @test-kind unproven+security: anonymous CDN model with synthetic data, local access gates and purge.
+test('an opted-in public web file caches only anonymous bytes until the portal reloads', async (t) => {
+  const observed = { contentDeliveryNetwork: 'enabled', siteVisibility: 'public', evidence: 'invented edge fixture' };
+  const { sim, dir } = await portalFixture(t, {
+    observed,
+    settings: [['ContentDeliveryNetwork/FileExtensions', 'svg, .TXT']],
+  });
+  const url = sim.url + '/logo.txt';
+  const first = await fetch(url);
+  assert.equal(first.status, 200);
+  assert.equal(first.headers.get('x-cache'), null);
+  assert.equal(await first.text(), 'export bytes');
+  await fs.writeFile(path.join(dir, 'portal/web-files/logo.txt'), 'updated bytes');
+  const cached = await fetch(url);
+  assert.equal(cached.headers.get('x-cache'), 'TCP_HIT');
+  assert.equal(await cached.text(), 'export bytes');
+  assert.equal(cached.headers.get('etag'), first.headers.get('etag'));
+  for (const headers of [
+    signInHeaders(sim, CONTACT),
+    { cookie: 'adxPreviewUnpublishedEntities=true' },
+    { 'cache-control': 'no-cache' },
+    { pragma: 'no-cache' },
+  ]) {
+    const bypass = await fetch(url, { headers });
+    assert.equal(bypass.headers.get('x-cache'), null);
+    assert.equal(await bypass.text(), 'updated bytes');
+  }
+  assert.equal(await (await fetch(url + '?v=2')).text(), 'updated bytes');
+  assert.equal(await (await fetch(url)).text(), 'export bytes');
+  await sim.reload();
+  const fresh = await fetch(url);
+  assert.equal(fresh.headers.get('x-cache'), null);
+  assert.equal(await fresh.text(), 'updated bytes');
+});
+
+// @test-kind unproven+security: unobserved and private sites have no shared cache, even with a configured extension.
+test('an extension setting alone never activates the web file CDN', async (t) => {
+  for (const observed of [
+    undefined,
+    { siteVisibility: 'private', contentDeliveryNetwork: 'enabled', evidence: 'invented private site' },
+  ]) {
+    const { sim, dir } = await portalFixture(t, {
+      observed,
+      settings: [['ContentDeliveryNetwork/FileExtensions', 'txt']],
+    });
+    const url = sim.url + '/logo.txt';
+    assert.equal(await (await fetch(url)).text(), 'export bytes');
+    await fs.writeFile(path.join(dir, 'portal/web-files/logo.txt'), 'updated bytes');
+    const response = await fetch(url);
+    assert.equal(response.headers.get('x-cache'), null);
+    assert.equal(await response.text(), 'updated bytes');
+  }
+});
+
+// @test-kind unproven: the local CDN reads the selected storage provider only on misses.
+test('the default public CDN policy caches a Blob-backed PNG by web file name', async (t) => {
+  const { sim, stateDir } = await portalFixture(t, {
+    observed: { contentDeliveryNetwork: 'enabled', siteVisibility: 'public', evidence: 'invented cloud fixture' },
+    settings: [['WebFiles/StorageLocation', 'AzureBlobStorage']],
+    providers: { storage: { cloud: { kind: 'local-disk', root: 'cloud' } }, routes: { portalWebFiles: 'cloud' } },
+    extraFiles: {
+      'web-files/logo.webfile.yml': `adx_webfileid: ${WEBFILE}\nadx_name: logo.png\nadx_partialurl: logo.png\nadx_parentpageid: home\nfilename: logo.png`,
+      'web-files/logo.png': 'never the export bytes',
+    },
+  });
+  const url = sim.url + '/logo.png';
+  const cloud = createLocalDiskStorage({ root: path.join(stateDir, 'cloud') });
+  const key = `webfiles/${WEBFILE}/logo.png`;
+  await cloud.put(key, Buffer.from('cloud bytes'));
+  await cloud.close();
+  assert.equal(await (await fetch(url)).text(), 'cloud bytes');
+  const hit = await fetch(url);
+  assert.equal(hit.headers.get('x-cache'), 'TCP_HIT');
+  assert.equal(await hit.text(), 'cloud bytes');
+  const signedIn = await fetch(url, { headers: signInHeaders(sim, CONTACT) });
+  assert.equal(signedIn.headers.get('x-cache'), null);
+  assert.equal(signedIn.headers.get('cache-control'), 'private, no-store');
+  assert.equal(await signedIn.text(), 'cloud bytes');
+});
+
 test('an Azure Blob Storage web file is served from route portalWebFiles and never from the export', async (t) => {
   const providers = { storage: { cloud: { kind: 'local-disk', root: 'cloud' } }, routes: { portalWebFiles: 'cloud' } };
   const { sim, stateDir } = await portalFixture(t, {
@@ -169,6 +251,63 @@ test('an Azure Blob Storage web file is served from route portalWebFiles and nev
   const served = await fetch(`${sim.url}/logo.txt`);
   assert.equal(served.status, 200);
   assert.equal(await served.text(), 'cloud bytes');
+});
+
+// @test-kind compatibility+contract: Learn power-pages/configure/web-files Cloud Blob Address, mapped to a local provider
+test('cloud web files use the supplied container and case-sensitive blob name even without an exported attachment', async (t) => {
+  const providers = { storage: { cloud: { kind: 'local-disk', root: 'cloud' } }, routes: { portalWebFiles: 'cloud' } };
+  const { sim, stateDir } = await portalFixture(t, {
+    settings: [['WebFiles/StorageLocation', 'AzureBlobStorage']],
+    providers,
+    extraFiles: {
+      'web-files/poster.webfile.yml':
+        'adx_webfileid: poster\nadx_name: Poster\nadx_partialurl: poster.txt\nadx_parentpageid: home\nadx_cloudblobaddress: assets/News/Issue 1.txt',
+      'web-files/expired.webfile.yml':
+        'adx_webfileid: expired\nadx_name: Expired\nadx_partialurl: expired.txt\nadx_parentpageid: home\nadx_cloudblobaddress: assets/News/Issue 1.txt\nadx_expirationdate: 2001-01-01',
+      'web-files/logo.webfile.yml': `adx_webfileid: ${WEBFILE}\nadx_name: logo.txt\nadx_partialurl: logo.txt\nadx_parentpageid: home\nmspp_cloudblobaddress: assets/News/issue 1.txt`,
+    },
+  });
+  const cloud = createLocalDiskStorage({ root: path.join(stateDir, 'cloud') });
+  await cloud.put(`webfiles/${WEBFILE}/logo.txt`, Buffer.from('legacy bytes'));
+  for (const name of ['Issue 1.txt', 'issue 1.txt']) {
+    const hex = Buffer.from('News/' + name).toString('hex');
+    await cloud.put(`webfiles/by-address/assets/${hex}`, Buffer.from(name));
+  }
+  await cloud.close();
+  const poster = await fetch(`${sim.url}/poster.txt`);
+  assert.equal(poster.status, 200);
+  assert.equal(await poster.text(), 'Issue 1.txt');
+  assert.match(poster.headers.get('content-disposition'), /poster\.txt$/);
+  const cached = await fetch(`${sim.url}/poster.txt`, { headers: { 'if-none-match': poster.headers.get('etag') } });
+  assert.equal(cached.status, 304);
+  const logo = await fetch(`${sim.url}/logo.txt`);
+  assert.equal(logo.status, 200);
+  assert.equal(await logo.text(), 'issue 1.txt');
+  const expired = await fetch(`${sim.url}/expired.txt`);
+  assert.equal(expired.status, 404, 'release rules apply independently to records pointing to the same blob');
+});
+
+// @test-kind security: an invalid cloud address cannot select an unrelated object or expose a query in diagnostics
+test('cloud web files reject signed URLs without disclosing them or falling back to a local file', async (t) => {
+  const providers = { storage: { cloud: { kind: 'local-disk', root: 'cloud' } }, routes: { portalWebFiles: 'cloud' } };
+  const { sim, stateDir } = await portalFixture(t, {
+    settings: [['WebFiles/StorageLocation', 'AzureBlobStorage']],
+    providers,
+    extraFiles: {
+      'web-files/logo.webfile.yml': `adx_webfileid: ${WEBFILE}\nadx_name: logo.txt\nadx_partialurl: logo.txt\nadx_parentpageid: home\nadx_cloudblobaddress: https://example.invalid/assets/file.txt?sig=invented-secret`,
+    },
+  });
+  const cloud = createLocalDiskStorage({ root: path.join(stateDir, 'cloud') });
+  await cloud.put(`webfiles/${WEBFILE}/logo.txt`, Buffer.from('legacy bytes'));
+  await cloud.close();
+  const response = await fetch(`${sim.url}/logo.txt`);
+  assert.equal(response.status, 503);
+  assert.doesNotMatch(await response.text(), /invented-secret|legacy bytes|export bytes/);
+  const diagnostics = await (
+    await fetch(`${sim.url}/__sim/api/diagnostics`, { headers: { 'x-sim-csrf': sim.csrf } })
+  ).text();
+  assert.match(diagnostics, /WEBFILE_CLOUD_STORAGE_UNAVAILABLE/);
+  assert.doesNotMatch(diagnostics, /invented-secret/);
 });
 
 test('an Azure Blob Storage web file without a portalWebFiles provider is unavailable', async (t) => {
@@ -283,6 +422,36 @@ test('an explicit note location stays in Dataverse and an explicit Azure locatio
   assert.equal(placeholder.filename, upload.name + '.txt');
   const { Url } = JSON.parse(Buffer.from(placeholder.documentbody, 'base64').toString());
   assert.ok(await cloud.get(Url));
+});
+
+// @test-kind compatibility+contract: Learn power-pages/configure/enable-azure-storage, container selection on the local route
+test('cloud notes use the form container ahead of the site container and reject malformed names before writing', async () => {
+  const options = await formFixture();
+  const cloud = guardProvider(createMemoryStorage({ id: 'cloud' }));
+  const save = () =>
+    submitPortalForm(
+      'entityform',
+      'notes',
+      { values: { fullname: 'Invented' }, attachments: [upload] },
+      { ...options, cloudAttachments: () => cloud },
+    );
+  const metadata = options.portal.forms[0].metadata;
+  options.portal.settings['FileStorage/CloudStorageContainerName'] = 'site-notes';
+  await save();
+  metadata.mspp_attachfilestoragelocation = 756150001;
+  metadata.mspp_containername = 'form-notes';
+  await save();
+  const { annotation, contact } = options.store.state.tables;
+  for (const [index, container] of ['site-notes', 'form-notes'].entries()) {
+    const { Url } = JSON.parse(Buffer.from(annotation[index].documentbody, 'base64').toString());
+    assert.equal(Url.split('/')[0], container);
+    assert.ok(await cloud.get(Url));
+  }
+  metadata.mspp_containername = '../wrong';
+  await assert.rejects(save(), { code: 'FormAttachmentContainerInvalid' });
+  assert.equal(annotation.length, 2);
+  assert.equal(contact.length, 2);
+  assert.equal((await cloud.list()).items.length, 2);
 });
 
 test('a partial cloud upload cleans attempted objects and a retry saves only one set of files', async () => {

@@ -399,7 +399,8 @@ environment id, tenant id, application-user status and user-agent presence.
 ## SDK calls from plug-ins
 
 `IServiceProvider` supplies the execution context, tracing, `IOrganizationServiceFactory`,
-`IServiceEndpointNotificationService` (posts the RemoteExecutionContext to a loopback web hook), `ILogger`
+`IServiceEndpointNotificationService` (posts the RemoteExecutionContext to a loopback web hook or
+[local JSON queue or topic](messaging-and-outbox.md#explicit-posts-from-clr-plug-ins)), `ILogger`
 (`PLUGIN_CLR_TELEMETRY`, not the trace log), `IFeatureControlService` and `IManagedIdentityService` (cannot acquire a
 token locally); any other service type is null.
 
@@ -520,12 +521,14 @@ seconds. Message inputs keep their typed shapes; unknown SDK value types fail wi
   recorded. Query failed jobs by `statuscode` 31 and `owningextensionid`.
 - **Queues and topics.** Contracts 2, 5 and 6 go to the local message bus when `providers.messaging.endpoints` maps the
   endpoint, else fail with `SERVICE_ENDPOINT_UNMAPPED` ([messaging](messaging-and-outbox.md#service-endpoint-delivery)).
-  Without a messaging provider, and for other contracts (Event Hub, ...), a synchronous step is skipped with
-  `WEBHOOK_NOT_DELIVERED` and an asynchronous one is Canceled.
+- **Event Hubs and Event Grid.** Contracts 7 and 9 support explicit
+  [local JSON capture](messaging-and-outbox.md#local-event-capture) on the built-in bus.
+  Incompatible event mappings, missing messaging providers and unsupported contracts produce
+  `WEBHOOK_NOT_DELIVERED` and cancel asynchronous jobs.
 - A Solution step is a web hook step when its export names `ServiceEndpointId` or `EventHandlerTypeCode` 4618, or a bare
   `EventHandler` matching no plug-in type. The `serviceendpoint` row comes from organization data, such as a pack.
 - `TriggerServiceEndpointCheck` probes a contract 8 endpoint only on loopback (204 for 2xx, no authentication sent); a
-  mapped queue or topic answers 204 without sending; anything else answers 400.
+  mapped queue, topic or compatible event capture answers 204 without sending. Other configurations answer 400.
 
 ## Uploaded assemblies run by default
 

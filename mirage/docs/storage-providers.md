@@ -121,11 +121,21 @@ install option, else `api.providers.storage`; both hosts pass one.
 
 - **Notes.** The notes service, `/_entity/annotation/<id>` and the portal Web API (`/_api/annotations`, entity,
   collection or `documentbody`) read routed bodies. A note body under `$expand` of another table is not read back.
-- **Web files.** With `WebFiles/StorageLocation` `AzureBlobStorage`, a web file's bytes are the object
-  `webfiles/<webfileid>/<filename>` (lower case) of route `portalWebFiles`; the export file is never served in its
-  place. Your project puts the objects; the importer still needs the web file record to know the URL.
-- **Cloud attachments.** With `FileStorage/CloudStorageAccount` set, a form attachment is put as
-  `attachments/<uuid>/<file name>` before the record write, and the note is the placeholder `<name>.txt` whose body is
+- **Web files.** Set `WebFiles/StorageLocation` to `AzureBlobStorage` and seed route `portalWebFiles`.
+  The web file's [Cloud Blob Address](https://learn.microsoft.com/power-pages/configure/web-files)
+  (`adx_cloudblobaddress` or `mspp_cloudblobaddress`) names `<container>/<blob name>`. The record supplies the portal
+  URL and access rules even when the export has no attachment. Mirage stores an addressed blob locally as
+  `webfiles/by-address/<container>/<hex>`. Use `Buffer.from(blobName, 'utf8').toString('hex')` for the full name after
+  the first slash, including any folders. This preserves case on lower-case providers. Enter a relative address up
+  to 100 characters. URLs, query strings, fragments, backslashes and empty or dot segments are refused.
+  Records with an attachment and no address keep the lower-case `webfiles/<webfileid>/<filename>` key. Neither an
+  invalid address nor a missing object falls back to the export. These keys are local conventions.
+- **Cloud attachments.** The form or step's attachment storage location selects Azure or Dataverse. With no explicit
+  location, `FileStorage/CloudStorageAccount` selects cloud storage when set. The local provider represents the account.
+  Mirage uses the [form or step container](https://learn.microsoft.com/power-pages/configure/enable-azure-storage)
+  (`adx_containername` or `mspp_containername`), then `FileStorage/CloudStorageContainerName`, then `attachments`.
+  An invalid container fails the save with `FormAttachmentContainerInvalid`. Mirage writes the file to
+  `<container>/<uuid>/<file name>` before the record write, and the note is the placeholder `<name>.txt` whose body is
   `{ Name, Type, Size, Url }` with the provider key as `Url`. A failed save deletes the object again. Portal search
   never indexes such a placeholder body (it names a storage key): a body of exactly that shape, with `Url` a key
   `<container>/<guid>/<name>`, is recognised whatever the note's file name.
@@ -135,25 +145,80 @@ install option, else `api.providers.storage`; both hosts pass one.
   the provider's staging area.
 - **Azure file Web API.** See [below](#azure-file-web-api).
 
+## Web file CDN
+
+Mirage can model a warm [Power Pages CDN](https://learn.microsoft.com/en-us/power-pages/configure/configure-cdn)
+on loopback. To reproduce a site's observed configuration, add the following to its portal entry and
+replace the evidence description with your own record.
+
+```yaml
+observed:
+  siteVisibility: public
+  contentDeliveryNetwork: enabled
+  evidence: Production CDN configuration and anonymous response capture
+```
+
+Request an exported image twice as an anonymous visitor. Use two direct HTTP requests without cache
+directives so the browser cache cannot answer first. The second response has `X-Cache: TCP_HIT` and
+`Age` in seconds. A source reload (`await simulator.reload()`) purges the local cache. In watch mode
+this can happen automatically after an edit. Use `watch: false` to check stale file behavior.
+
+The documented default extensions are `css js png svg jpg ico woff2 gif ttf woff eot otf tts jpeg 7z mp3 mp4`.
+The export's `ContentDeliveryNetwork/FileExtensions` setting replaces that list. Mirage accepts extension names
+separated by commas, semicolons or whitespace, with optional leading dots. The setting alone leaves caching off.
+
+The cache stores only the original bytes of web files from the export or the `portalWebFiles` route.
+It checks publication, access and edge rules on every request. Private sites, authenticated sessions,
+preview requests and live mode bypass the cache. So do query strings, ranges, cache bypass directives and
+`settings.webFileCaching: revalidate`. Browser caching remains separate. Generated headers and script
+debugging data belong to the current request.
+
+The local policy uses a one-hour lifetime on the simulator clock, with at most 256 files and 32 MiB per
+portal. It models a single cache. It excludes rendered pages, compiled code-site builds and browser
+assets supplied by observed overrides. No Azure profile is created, changed or purged. Verify production
+edge behavior separately.
+
+### Azure Front Door static routing
+
+For sites using the separate [Azure Front Door example for Power Pages](https://learn.microsoft.com/en-us/power-pages/configure/azure-front-door),
+set `observed.contentDeliveryNetwork` to `azure-front-door-static` with public visibility and evidence.
+This selects the example's static rule set. Keep `enabled` for the built-in Power Pages CDN above.
+
+- Anonymous GET requests for web files at paths ending in `.css`, `.png`, `.jpg`, `.js`, `.svg`, `.woff` or
+  `.ico` use the example's seven-day lifetime. This rule uses the request path as written and ignores
+  `ContentDeliveryNetwork/FileExtensions`.
+- The [Use Query String policy](https://learn.microsoft.com/en-us/azure/frontdoor/front-door-caching)
+  gives `/site.css?v=1&theme=a` and `/site.css?theme=a&v=1` the same entry. Changing a value or adding a
+  parameter creates a separate entry. The key stores a digest, with no raw query text. Reloading the portal
+  clears all variants.
+- Inspect `X-Cache` on two requests to the same file. Expect `TCP_MISS` followed by `TCP_HIT`.
+  Rendered pages return `CONFIG_NOCACHE` and authenticated file reads return `PRIVATE_NOSTORE`.
+  A warm file never skips access checks. The same local memory bounds and preview bypasses apply.
+
+This local model keeps portal sessions on loopback. Custom domains, TLS, DNS, multi-region distribution,
+chunked delivery and rule sets other than the example require a hosted check.
+
 ## Azure file Web API
 
 The routes of [Use Web API to upload files to Azure Blob Storage](https://learn.microsoft.com/power-pages/configure/webapi-azure-blob)
 answer locally (`lib/portal-file-api.mjs`); a `live` runtime forwards them with the rest of `/_api`. Bytes go to route
 `portalCloudAttachments` as `<container>/<annotationid>/<file name>` (lower case).
 
-| Route                                                                 | Answer                                                            |
-| --------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| `POST /_api/file/InitializeUpload/<table>(<id>)/blob`                 | 200 with the new note's id as a JSON string: the upload token     |
-| `PUT /_api/file/UploadBlock/blob?offset=&fileSize=&chunkSize=&token=` | 204; the chunk is staged, and the file is committed once complete |
-| `GET /_api/file/download/annotation(<id>)/blob/$value`                | 302 to a short-lived read URL; 200 with the bytes when SAS is off |
-| `DELETE /_api/file/delete/annotation(<id>)/blob/$value`               | 204; the note and its file are deleted                            |
+| Route                                                                 | Answer                                                                |
+| --------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| `POST /_api/file/InitializeUpload/<table>(<id>)/blob`                 | 200 with the upload ID as JSON by default or bare text in hosted mode |
+| `PUT /_api/file/UploadBlock/blob?offset=&fileSize=&chunkSize=&token=` | 204; the chunk is staged, and the file is committed once complete     |
+| `GET /_api/file/download/annotation(<id>)/blob/$value`                | 302 to a short-lived read URL; 200 with the bytes when SAS is off     |
+| `DELETE /_api/file/delete/annotation(<id>)/blob/$value`               | 204; the note and its file are deleted                                |
 
-Settings (Learn): `Site/FileManagement/EnableWebAPI` must be `true`; otherwise the download route answers 501
-`{"ErrorCode":"FU0009","Message":"Azure webapi is not enabled for use"}` with the page cache headers, the code and body
-a hosted portal sent (Learn lists `FU00009`). Only the download route was observed; Mirage assumes the
-same answer for the initialize, upload-block and delete routes;
-`BlobStorageAccountName` and `BlobStorageContainerName` are required (`FU00022`); `SupportedFileType` (comma separated
-extensions) and `SupportedMimeType` (`;` separated) are required (`FU00015`, `FU00016`) and checked against the file name
+With `Site/FileManagement/EnableWebAPI` off, initialization returns the hosted HTML 500 error page. The block,
+download and delete routes return 501 `FU0009` (Learn lists `FU00009`). With the API enabled but either
+`BlobStorageAccountName` or `BlobStorageContainerName` missing, initialization also returns HTML 500. An unknown
+upload token or note returns 404 `FU0002`. For known tokens and notes Mirage models `FU00022` from the documentation,
+without a hosted recording of that case.
+
+`SupportedFileType` (comma separated extensions) and `SupportedMimeType` (`;` separated) are required
+(`FU00015`, `FU00016`) and checked against the file name
 and the MIME type of its extension (`FU00004`, `FU00005`); `MaxFileSize` is in KB, default 1048576, capped at the
 platform's 10 GB (`FU00006`).
 
@@ -179,7 +244,7 @@ Requests and permissions:
 
 - `InitializeUpload` needs `x-ms-file-name` (`FU00008`) and `x-ms-file-size` (`FU00014`, 0 is `FU00001`), a record of
   the named table by logical name (`FU00002`), and the table permissions of the walk-through: Read and Append to on the
-  record, Create, Append and Write on the note (`FU00003`). It creates the note `<file name>.azure.txt` (`text/plain`)
+  record, Create, Append and Write on the note (`FU00003`). It creates the note `<file name>.azure.txt` (`text/plain` by default)
   linked to the record, whose body is the placeholder `{ Name, Type, Size, Url }` with the provider key as `Url`.
 - `UploadBlock` takes the token, `fileSize` (`FU00014`) and the chunk in the body (`FU00001` when empty). `chunkSize`
   is at most 100 MB (`FU00013`); without it the request carries the whole file, at most 128 MB (`FU00017`). A chunk
@@ -205,8 +270,13 @@ Learn does not document use the same envelope and name their code in `X-Sim-Erro
 conditions that have no local equivalent and are never answered.
 
 Learn documents the routes, settings, error table, permissions, `.azure.txt` name and the note updates per chunk.
-Mirage infers the placeholder body, the response statuses and token encoding, the extension-based MIME type, Delete for
-delete, out-of-order chunks and `FU00010` for a token outside its binding.
+For a site with matching evidence, set `observed.azureFileResponse` to `hosted` and supply `observed.evidence`.
+Two single-block text file recordings with SAS disabled returned a bare 36-character ID with
+`text/html; charset=utf-8`, then 204 on upload and 200 on download. The note, its placeholder and the download
+used `application/octet-stream`. Read the ID with `response.text()`. The default `local` mode keeps the JSON
+string and extension-based download type. Both modes enforce the configured file and MIME allowlists and use
+local provider keys. Hosted mode applies the captured binary type to every admitted extension on the site.
+Other file types, SAS, deletion and out-of-order chunks remain unverified on the hosted service.
 
 ## Configuration keys
 
@@ -273,6 +343,9 @@ Core implements the contract against Azurite's Blob REST API with native `fetch`
   Block and `commit` Put Block List; `get` is Get Blob with `x-ms-range`; `head` Get Blob Properties; `delete` Delete
   Blob; `list` List Blobs. The container is created on first write, and again once if a write answers
   `ContainerNotFound` (an in-memory Azurite restarted). `sas()` returns a service SAS that addresses Azurite directly.
+- **Conditional and ranged reads.** For `ifNoneMatch: '*'`, Mirage uses Get Blob Properties to return `notModified`
+  for an existing object and `NotFound` otherwise. Azurite 3.38.0 rejects the wildcard on Get Blob. It also returns an
+  empty response for a range starting exactly at the object size. Mirage reports `InvalidRange` in that case.
 - **Errors** map by status with `x-ms-error-code` as the diagnostic: 404 → `NotFound` (`PreconditionFailed` for a
   conditional write), 412 → `PreconditionFailed` (`Conflict` for `If-None-Match: *`), 409 → `Conflict`, 416 →
   `InvalidRange`, 401/403 → `Unauthorized`, 413 → `TooLarge`, 400 `InvalidBlockList` → `NotFound`, other 400 →

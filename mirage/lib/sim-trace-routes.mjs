@@ -9,6 +9,7 @@
 // before the generic runtime admin router. createTraceChannel serves the `trace` channel of each host's /_sim/events
 // stream.
 import { createHash } from 'node:crypto';
+import { appInsightsTables } from './app-insights.mjs';
 import { sseClients } from './trace-hosts.mjs';
 import { TRACE_EVENTS, TRACE_EXPORT_MAX as EXPORT_MAX } from './trace-store.mjs';
 
@@ -374,7 +375,7 @@ export function createTraceRoutes({ traces, csrf, json = send }) {
             if (!record) throw failure(404, 'SpanNotFound', 'No retained span has this id.');
             json(res, 200, record);
           } else if (!canonicalId && !shortId) json(res, 200, t.query(filters));
-          else sendTraceTree(t, res, canonicalId, shortId, json);
+          else sendTraceTree(t, res, canonicalId, shortId, json, filters.get('format'));
       }
       return true;
     } catch (error) {
@@ -384,7 +385,7 @@ export function createTraceRoutes({ traces, csrf, json = send }) {
   };
 }
 
-function sendTraceTree(traces, res, canonicalId, shortId, json) {
+function sendTraceTree(traces, res, canonicalId, shortId, json, format) {
   const id = segment(canonicalId ?? shortId);
   // /trace/<id> answers UUID-shaped ids only, so a trace id never competes with a named route.
   const tree = canonicalId || UUID.test(id) ? traces.tree(id) : null;
@@ -394,5 +395,5 @@ function sendTraceTree(traces, res, canonicalId, shortId, json) {
       'TraceNotFound',
       "No retained trace has this id. Traces live in the runtime's memory: a restart or a clear drops them all, and the least recently active are dropped beyond the traces limit. Read a trace at /trace/id/<traceId>.",
     );
-  json(res, 200, tree);
+  json(res, 200, format === 'appinsights' ? appInsightsTables(tree.spans, hex) : tree);
 }

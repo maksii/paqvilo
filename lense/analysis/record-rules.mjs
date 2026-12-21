@@ -1,3 +1,5 @@
+import { insightsCategories, validInsightsConnection } from '../app-insights-settings.mjs';
+
 const webApiReference = 'https://learn.microsoft.com/en-us/power-pages/configure/web-api-overview';
 const roleReference = 'https://learn.microsoft.com/en-us/power-pages/security/create-web-roles';
 const settingsReference = 'https://learn.microsoft.com/en-us/power-pages/configure/configure-site-settings';
@@ -5,6 +7,11 @@ const environmentReference =
   'https://learn.microsoft.com/en-us/power-pages/configure/environment-variables-for-site-settings';
 const cacheReference = 'https://learn.microsoft.com/en-us/power-pages/admin/site-checker-performance';
 const permissionReference = 'https://learn.microsoft.com/en-us/power-pages/security/table-permissions';
+const insightsReference =
+  'https://learn.microsoft.com/en-us/power-pages/go-live/monitor-server-diagnostics-application-insights';
+const connectionSetting = 'appinsights/connectionstring';
+const categoriesSetting = 'appinsights/enabledtelemetrytypes';
+const storageSettings = new Set(['filestorage/cloudstorageaccount', 'webfiles/cloudstorageaccount']);
 
 export const recordRules = [
   {
@@ -98,6 +105,49 @@ export const recordRules = [
     remediation:
       'Disable Webapi/mspp_webrole unless disclosing every site’s web role names and audit columns to the permitted web roles is intended; read the visitor’s own roles through Liquid user.roles instead.',
     references: [webApiReference],
+  },
+  {
+    id: 'PP-SEC-005',
+    title: 'Literal Azure Storage account key',
+    severity: 'warning',
+    category: 'security',
+    confidence: 'high',
+    message: 'An exported storage connection string includes a literal AccountKey.',
+    remediation:
+      'Remove the key from exported sources, use protected deployment configuration and rotate any exposed key.',
+    references: ['https://learn.microsoft.com/en-us/power-pages/configure/enable-azure-storage', environmentReference],
+  },
+  {
+    id: 'PP-AI-001',
+    title: 'Incomplete Application Insights settings',
+    severity: 'warning',
+    category: 'reliability',
+    confidence: 'high',
+    message: 'One or both settings for Power Pages server telemetry are missing or empty in this website export.',
+    remediation:
+      'If server telemetry is intended, set both AppInsights/ConnectionString and AppInsights/EnabledTelemetryTypes for this website.',
+    references: [insightsReference],
+  },
+  {
+    id: 'PP-AI-002',
+    title: 'Invalid Application Insights connection string',
+    severity: 'warning',
+    category: 'reliability',
+    confidence: 'high',
+    message: 'AppInsights/ConnectionString has invalid syntax or lacks a valid InstrumentationKey field.',
+    remediation: 'Copy the complete connection string from the Application Insights resource and verify ingestion.',
+    references: [insightsReference, 'https://learn.microsoft.com/en-us/azure/azure-monitor/app/connection-strings'],
+  },
+  {
+    id: 'PP-AI-003',
+    title: 'Unsupported Application Insights telemetry selection',
+    severity: 'warning',
+    category: 'reliability',
+    confidence: 'high',
+    message: 'AppInsights/EnabledTelemetryTypes does not match the documented server telemetry categories.',
+    remediation:
+      'Use All alone or a comma-separated selection of Requests, Traces, Exceptions, Dependencies and AuthEvents.',
+    references: [insightsReference],
   },
   {
     id: 'PP-PERF-001',
@@ -201,7 +251,10 @@ export function isEnvironmentBacked(record) {
     )
   )
     return true;
-  const value = textValue(fields.value);
+  return externalValue(textValue(fields.value));
+}
+
+function externalValue(value) {
   return /\$\{|\$\(|\{\{|^@Microsoft\.KeyVault\(|^%[^%]+%$/i.test(value);
 }
 
@@ -238,6 +291,9 @@ function booleanSetting(name) {
 function relevantSetting(name) {
   return (
     booleanSetting(name) ||
+    name === connectionSetting ||
+    name === categoriesSetting ||
+    storageSettings.has(name) ||
     /^webapi\/[^/]+\/fields$/.test(name) ||
     /(?:^|\/)(?:clientsecret|appsecret|consumersecret)$/.test(name)
   );
@@ -247,6 +303,10 @@ function unresolvedSetting(name, record) {
   if (isEnvironmentBacked(record)) return true;
   if (booleanSetting(name)) return booleanValue(record.fields.value) === undefined;
   const value = record.fields.value;
+  if (storageSettings.has(name) || name === connectionSetting) {
+    const parts = textValue(value).split(';');
+    if (parts.some((part) => externalValue(part.slice(part.indexOf('=') + 1).trim()))) return true;
+  }
   return value !== null && value !== undefined && typeof value !== 'string';
 }
 
@@ -262,6 +322,21 @@ function analyzeLiteralSetting(name, record, emit) {
   if (name === 'site/enabledefaulthtmlencoding' && flag === false) emit('PP-SEC-002', record, 'value');
   if (/^(header|footer)\/outputcache\/enabled$/.test(name) && flag === false) emit('PP-PERF-001', record, 'value');
   if (/(?:^|\/)(?:clientsecret|appsecret|consumersecret)$/.test(name) && value) emit('PP-SEC-003', record, 'value');
+}
+
+// A literal credential is present in the export even if another field or a duplicate makes the effective setting unknown.
+function analyzeStorageKeys(entries, emit) {
+  for (const record of entries) {
+    const literal = textValue(record.fields.value)
+      .split(';')
+      .some((part) => {
+        const separator = part.indexOf('=');
+        if (separator < 1 || part.slice(0, separator).trim().toLowerCase() !== 'accountkey') return false;
+        const key = part.slice(separator + 1).trim();
+        return key.length > 0 && !externalValue(key);
+      });
+    if (literal) emit('PP-SEC-005', record, 'value');
+  }
 }
 
 function knownSetting(settings, name) {
@@ -282,8 +357,23 @@ function analyzeWebApiConfiguration(settings, name, record, emit) {
   else if (fields.missing || !textValue(fields.record.fields.value)) emit('PP-API-002', record, 'value');
 }
 
+function analyzeInsights(settings, emit) {
+  if (!settings.has(connectionSetting) && !settings.has(categoriesSetting)) return;
+  const connection = knownSetting(settings, connectionSetting);
+  const categories = knownSetting(settings, categoriesSetting);
+  const value = textValue(connection.record?.fields.value);
+  const types = textValue(categories.record?.fields.value);
+  if (value && !validInsightsConnection(value)) emit('PP-AI-002', connection.record, 'value');
+  if (types && !insightsCategories(types).length) emit('PP-AI-003', categories.record, 'value');
+  if (connection.unresolved || categories.unresolved || (value && types)) return;
+  if (connection.missing || categories.missing) emit('PP-AI-001', connection.record ?? categories.record, 'name');
+  else emit('PP-AI-001', value ? categories.record : connection.record, 'value');
+}
+
 function analyzeSiteSettings(settings, emit) {
+  analyzeInsights(settings, emit);
   for (const [name, entries] of settings) {
+    if (storageSettings.has(name)) analyzeStorageKeys(entries, emit);
     if (entries.length > 1) {
       for (const record of entries) emit('PP-CONFIG-001', record, 'name');
       continue;

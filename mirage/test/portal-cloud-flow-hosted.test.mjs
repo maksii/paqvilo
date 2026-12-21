@@ -208,6 +208,10 @@ test('the flow JSON limit counts the entire decoded request, before looking up o
   ])
     assert.deepEqual([answer.status, await answer.text()], [200, 'invented plain hello']);
   assert.equal(runs(flow).length, 3);
+  assert.ok(
+    runs(flow).every((run) => run.status === 'Succeeded'),
+    'a short reply leaves no failed run',
+  );
 });
 
 // F8 request and envelope groups: shell.ajaxSafePost's form body and a JSON eventData string; the flow receives siteId,
