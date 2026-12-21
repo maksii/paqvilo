@@ -1,5 +1,4 @@
 // Startup-profile services are trusted local processes. Keep credentials out of configuration, output and state.
-import net from 'node:net';
 import { isDeepStrictEqual } from 'node:util';
 import { companionEnvironment } from './companion-environment.mjs';
 import { captureCompanionStderr } from './companion-stderr.mjs';
@@ -9,18 +8,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { startCodeAppDevServers } from '../../lense/code-app-dev-servers.mjs';
 import { takeWriterLock, releaseWriterLock } from './transactional-files.mjs';
+import { holdLoopbackPort } from './loopback-port.mjs';
 
 const inherited =
   /^(?:PATH|PATHEXT|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|SystemRoot|ComSpec|TMPDIR|TEMP|TMP|DOTNET_ROOT|LANG|TZ)$/i;
 const closeListener = (listener) => new Promise((resolve) => listener.close(resolve));
 
-// Hold the TCP reservation until spawn. The per-port lock also covers the handoff from close() to the child's
-// listen(), when another simultaneously starting profile could otherwise be assigned that same ephemeral port.
+// Hold the TCP reservation until spawn. The child binds the port only after close(): the port lies outside the range the
+// system assigns to other sockets, and the per-port lock keeps it from another profile that starts at the same time.
 async function reserve(signal) {
   for (;;) {
     signal.throwIfAborted();
-    const listener = net.createServer((socket) => socket.destroy());
-    await new Promise((resolve, reject) => listener.once('error', reject).listen(0, '127.0.0.1', resolve));
+    const listener = await holdLoopbackPort();
     const { port } = listener.address();
     const file = path.join(os.tmpdir(), 'paqvilo-companion-' + port);
     let lock;
