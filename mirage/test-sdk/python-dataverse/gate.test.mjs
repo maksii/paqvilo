@@ -1,4 +1,4 @@
-// SDK verification gate: PowerPlatform-Dataverse-Client 1.1.0 + msal 1.39.0 (Python) against the Mirage Dataverse simulator over TLS.
+// @test-kind compatibility: the pinned Python Dataverse client and MSAL exercise the Dataverse Web API over TLS (https://learn.microsoft.com/power-apps/developer/data-platform/webapi/overview).
 // Uses the prepared venv at .paqvilo/sdk-gates/python-dataverse/.venv. Optional direct runs report missing tooling;
 // PAQ_TEST_REQUIRE_SDK_GATES=1 makes an unavailable client fail verification instead of silently skipping it.
 import { test } from 'node:test';
@@ -75,7 +75,7 @@ test(
         throw new Error(
           'The required Python Dataverse SDK gate is unavailable; prepare its pinned virtual environment.',
         );
-      t.skip(`SDK venv missing at ${VENV}; create it with msal==1.39.0 and PowerPlatform-Dataverse-Client==1.1.0`);
+      t.skip(`SDK venv missing at ${VENV}. Run npm run ci:sdk:prepare.`);
       return;
     }
     const gate = await startGate({ tls: true });
@@ -94,7 +94,7 @@ test(
       assert.ok(found?.ok, `required step ${name} missing or not ok`);
     }
     assert.equal(code, 0, `gate exited ${code}; stderr:\n${stderr}`);
-    // The venv is created by hand, so prove it holds the pinned clients rather than whatever pip resolved.
+    // Verify that the interpreter running the gate loaded the pinned clients.
     const pins = Object.fromEntries(
       readFileSync(path.join(HERE, 'requirements.txt'), 'utf8')
         .split(/\r?\n/)

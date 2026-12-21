@@ -1,5 +1,5 @@
 import { stripTrailingCharacter } from './text-scanning.mjs';
-import { argsOf, readMessageRecords } from './dataverse-message-context.mjs';
+import { argsOf, readMessageRecords, tablePrivilegeCheck, refId, ref } from './dataverse-message-context.mjs';
 import { organizationRecord } from './organization-context.mjs';
 // Simulated Dataverse organization, environment variable, license and deployment messages, through the registered operations.
 // Each answers from the store (organization row, solution, systemuser, workflow, environmentvariabledefinition and
@@ -9,7 +9,7 @@ import { organizationRecord } from './organization-context.mjs';
 import { DataError } from './data-error.mjs';
 import { relationshipsOf, standardTableDef } from './dataverse-standard.mjs';
 import { objectTypeCode } from './dataverse-metadata.mjs';
-import { ACCESS_MODE, isInteractiveUser, ownerColumns, privilegeName, uuidV5 } from './dataverse-security.mjs';
+import { ACCESS_MODE, isInteractiveUser, ownerColumns, uuidV5 } from './dataverse-security.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
 import { webServerPage } from './dataverse-request-path.mjs';
 import { parseEntityReference } from './data.mjs';
@@ -36,8 +36,6 @@ const LIMITS = {
 
 const key = (value) => String(value ?? '').toLowerCase();
 const sameId = (a, b) => key(a) === key(b);
-const refId = (value) => (value !== null && typeof value === 'object' ? value.id : value) ?? undefined;
-const ref = (logical, id) => (id == null ? null : { id, logical_name: logical, name: '' });
 const tableOf = (store, logical) => (store.state.tables[logical] ??= []);
 // Function parameters arrive as c.params and action parameters as the body; a SOAP call carries both.
 // Refusal wording is a guess; 0x80040203 (InvalidArgument) is the default code for a rejected argument.
@@ -306,12 +304,7 @@ function operations(api) {
   // Every write is one isolated store transaction inside the change queue, as the other Dataverse messages write (dataverse-security-messages.mjs).
   const write = (fn) => api.change(() => store.transact(fn, { isolated: true }));
   // The privilege the caller needs on a table (Read or Write), refused as the platform refuses it.
-  const need = (c, logical, right) => {
-    const privilege = privilegeName(right, api.principals.privilegeNoun(logical));
-    // A missing privilege reads undefined: only a positive depth grants it.
-    const granted = api.principals.privileges(c.user).get(privilege) > 0;
-    if (!granted) throw api.principals.deniedError(c.user, privilege, logical);
-  };
+  const need = tablePrivilegeCheck(api);
   const respond = (c, name, payload) => ({
     status: 200,
     body: { '@odata.context': contextUrl(c.origin, c.version, `Microsoft.Dynamics.CRM.${name}Response`), ...payload },

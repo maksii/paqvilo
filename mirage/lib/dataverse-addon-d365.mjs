@@ -10,9 +10,8 @@
 // a rollup query on a missing row does not restrict, and the time window is the goal's own dates (no entityfordateattribute join).
 import { DataError } from './data-error.mjs';
 import { argsOf, idOf, registerAddon, STAMPED_COLUMNS } from './dataverse-addon-common.mjs';
-import { readMessageRecords } from './dataverse-message-context.mjs';
+import { readMessageRecords, tablePrivilegeCheck } from './dataverse-message-context.mjs';
 import { fromBulkDeleteJson, toFetchXml } from './dataverse-soap-query.mjs';
-import { privilegeName } from './dataverse-security.mjs';
 import { stampMs } from './runtime-clock.mjs';
 import { parseXmlDocument } from './fetchxml-engine.mjs';
 import { unsupportedTable } from './dataverse-operation-signatures.mjs';
@@ -84,12 +83,7 @@ function operations(api) {
     return rowsOf(logical).find((row) => sameId(row[mapping.idColumn], id)) ?? null;
   };
   const write = (fn) => api.change(() => store.transact(fn, { isolated: true }));
-  const need = (c, logical, right) => {
-    const privilege = privilegeName(right, api.principals.privilegeNoun(logical));
-    // A missing privilege reads undefined: only a positive depth grants it.
-    const granted = api.principals.privileges(c.user).get(privilege) > 0;
-    if (!granted) throw api.principals.deniedError(c.user, privilege, logical);
-  };
+  const need = tablePrivilegeCheck(api);
   // The handler another module registered (Book, InstantiateTemplate, SendEmail), called with a context of its own.
   const handlerOf = (name, binding = 'unbound', entity) => {
     const op = api.registry.find({ name, kind: 'action', binding, entity });

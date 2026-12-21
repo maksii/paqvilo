@@ -8,7 +8,6 @@ import net from 'node:net';
 import { chromium } from 'playwright-core';
 import {
   openBrowser,
-  openAttachedProfilePage,
   refreshPages,
   keepSessionCookies,
   sessionFileFor,
@@ -17,7 +16,7 @@ import {
   profileLockPresent,
 } from '../lense/browser.mjs';
 import { refreshUrl } from '../lense/navigation.mjs';
-import { defaultEdgeDataDirs, validateBrowserProfile } from '../lense/browser-profile.mjs';
+import { defaultEdgeDataDirs, openAttachedProfilePage, validateBrowserProfile } from '../lense/browser-profile.mjs';
 import { openCookies, sealCookies } from '../lense/session-protection.mjs';
 import { tempDirSync } from './fixture.mjs';
 import { calledFrom } from '../mirage/test/support/timer-origin.mjs';

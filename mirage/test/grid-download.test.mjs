@@ -432,23 +432,34 @@ test('Excel text cells stay inline text, whether they look numeric or formula-li
   assert.deepEqual(namedCell(cells, 'Typed child 3', 'J'), { type: 'inlineStr', value: '@x' });
 });
 
-// @test-kind contract: a column the exported solution declares with a numeric Dataverse type carries that type in the list layout, and its Excel cell is numeric.
-test('solution-declared numeric columns carry their Dataverse attribute types in the layout and write numeric cells', async (t) => {
-  const { app, session, secure, columns } = await downloadFixture(t, { typed: true, solution: true });
-  const attributeTypes = Object.fromEntries(
+function layoutAttributeTypes(columns) {
+  return Object.fromEntries(
     columns.filter((column) => column.Metadata).map((column) => [column.LogicalName, column.Metadata.AttributeType]),
   );
+}
+
+function assertNumericTypes(attributeTypes) {
   assert.deepEqual(
     { rate: attributeTypes.rate, amount: attributeTypes.amount, count: attributeTypes.count },
     { rate: 4, amount: 3, count: 5 },
   );
   assert.deepEqual({ big: attributeTypes.big, cost: attributeTypes.cost }, { big: 18, cost: 8 });
+}
+
+async function assertNumericExcelCells({ app, session, secure, columns }) {
   const cells = await excelCells(app, session, secure, columns);
   assert.deepEqual(namedCell(cells, 'Pending child', 'B'), { type: 'n', value: '12345678901234567.891' });
   assert.deepEqual(namedCell(cells, 'Pending child', 'C'), { type: 'n', value: '7' });
   assert.deepEqual(namedCell(cells, 'Pending child', 'D'), { type: 'n', value: '1.5' });
   assert.deepEqual(namedCell(cells, 'Pending child', 'E'), { type: 'n', value: '99.5' });
   assert.deepEqual(namedCell(cells, 'Pending child', 'K'), { type: 'n', value: '42' });
+}
+
+// @test-kind contract: a column the exported solution declares with a numeric Dataverse type carries that type in the list layout, and its Excel cell is numeric.
+test('solution-declared numeric columns carry their Dataverse attribute types in the layout and write numeric cells', async (t) => {
+  const fixture = await downloadFixture(t, { typed: true, solution: true });
+  assertNumericTypes(layoutAttributeTypes(fixture.columns));
+  await assertNumericExcelCells(fixture);
 });
 
 // @test-kind contract: the metadata of a table only a mapping declares is one object across ordinary record writes, and a mapping type change rebuilds it once.
@@ -622,24 +633,16 @@ test('a table that a solution and a mapping both declare keeps the solution colu
     solution: true,
     mapped: { ...MAPPED_TYPES, cost: 'decimal' },
   });
-  const attributeTypes = Object.fromEntries(
-    columns.filter((column) => column.Metadata).map((column) => [column.LogicalName, column.Metadata.AttributeType]),
-  );
+  const attributeTypes = layoutAttributeTypes(columns);
   assert.equal(attributeTypes.cost, 8);
   assert.equal(attributeTypes.parentlookup, 6);
 });
 
 // @test-kind contract: a table a mapping declares without a solution carries each column's Dataverse attribute type in the list layout, and its Excel cells are numeric where the type is numeric.
 test('mapping-declared columns of a table without a solution carry their Dataverse attribute types in the layout and write numeric cells', async (t) => {
-  const { app, session, secure, columns } = await downloadFixture(t, { typed: true, mapped: MAPPED_TYPES });
-  const attributeTypes = Object.fromEntries(
-    columns.filter((column) => column.Metadata).map((column) => [column.LogicalName, column.Metadata.AttributeType]),
-  );
-  assert.deepEqual(
-    { rate: attributeTypes.rate, amount: attributeTypes.amount, count: attributeTypes.count },
-    { rate: 4, amount: 3, count: 5 },
-  );
-  assert.deepEqual({ big: attributeTypes.big, cost: attributeTypes.cost }, { big: 18, cost: 8 });
+  const fixture = await downloadFixture(t, { typed: true, mapped: MAPPED_TYPES });
+  const attributeTypes = layoutAttributeTypes(fixture.columns);
+  assertNumericTypes(attributeTypes);
   assert.deepEqual(
     {
       when: attributeTypes.when,
@@ -650,10 +653,5 @@ test('mapping-declared columns of a table without a solution carry their Dataver
     },
     { when: 2, flag: 0, status: 11, memo: 7, parentlookup: 6 },
   );
-  const cells = await excelCells(app, session, secure, columns);
-  assert.deepEqual(namedCell(cells, 'Pending child', 'B'), { type: 'n', value: '12345678901234567.891' });
-  assert.deepEqual(namedCell(cells, 'Pending child', 'C'), { type: 'n', value: '7' });
-  assert.deepEqual(namedCell(cells, 'Pending child', 'D'), { type: 'n', value: '1.5' });
-  assert.deepEqual(namedCell(cells, 'Pending child', 'E'), { type: 'n', value: '99.5' });
-  assert.deepEqual(namedCell(cells, 'Pending child', 'K'), { type: 'n', value: '42' });
+  await assertNumericExcelCells(fixture);
 });

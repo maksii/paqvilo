@@ -3060,6 +3060,9 @@ function panelBrowserImpl(data) {
       const disabled = preset && S.tweaksLoading !== null ? ' disabled' : '';
       return `<div class="banner${preset ? ' pp-preset-confirm' : ''}" role="alertdialog" aria-label="Confirm local setup" aria-describedby="pp-confirm-text"><div class="grow"><span id="pp-confirm-text">${esc(text)}</span>${link}</div><button class="btn" data-act="confirm-yes"${disabled}>${stale ? 'Review changes' : esc(pending.label)}</button><button class="btn sec" data-act="confirm-no">Cancel</button></div>`;
     };
+    // The failed response remains visible while the next automatic read is in flight.
+    const tweaksRetry = (style) =>
+      `<button class="${style}" data-act="tweaks-retry"${S.tweaksLoading === null ? '' : ' disabled aria-busy="true"'}>Retry</button>`;
     /* NOSONAR: single-pass routine, splitting it would change shared state */ const tweaksHtml = () => {
       const runtime = S.d.mirage;
       if (S.d.mirageMode && !runtime) return loadingState('Connecting to Mirage…', '');
@@ -3074,11 +3077,7 @@ function panelBrowserImpl(data) {
       // A refresh keeps the current Tweaks (the body is aria-busy meanwhile), so an open
       // confirmation and its keyboard focus survive a newer runtime version.
       if (!t) return loadingState('Loading local setup…', 'Reading personas, permissions and scenarios.');
-      if (!t.ok)
-        return (
-          emptyState('Tweaks unavailable', esc(t.error ?? '')) +
-          '<button class="btn" data-act="tweaks-retry">Retry</button>'
-        );
+      if (!t.ok) return emptyState('Tweaks unavailable', esc(t.error ?? '')) + tweaksRetry('btn');
       let out = (S.confirm ? confirmation(S.confirm) : '') + presetCard(t);
       const choiceLabel = (item) => {
         const name = item.name ?? item.id;
@@ -3293,7 +3292,7 @@ function panelBrowserImpl(data) {
       ];
       const unavailable =
         S.tweaks && !t
-          ? '<div class="banner" role="status"><span class="grow">Some runtime details could not be loaded.</span><button class="btn sec" data-act="tweaks-retry">Retry</button></div>'
+          ? `<div class="banner" role="status"><span class="grow">Some runtime details could not be loaded.</span>${tweaksRetry('btn sec')}</div>`
           : '';
       const records = rgroup('mirage-records', 'Records', t?.tables ?? [], (table) =>
         mirageRow(table, {
@@ -4318,6 +4317,7 @@ function panelBrowserImpl(data) {
           render();
           break;
         case 'tweaks-retry':
+          if (S.tweaksLoading !== null) break;
           S.tweaks = null;
           ensureTweaks();
           render();

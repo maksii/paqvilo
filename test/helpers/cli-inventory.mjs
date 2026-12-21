@@ -6,12 +6,12 @@ import {
   LENSE_OPTIONS,
   DATAVERSE_COMMAND_OPTIONS,
   DATAVERSE_OPTIONS,
+  parseInitOptions,
+  parseSetupOptions,
   parseOptions,
 } from '../../lense/cli-options.mjs';
 import { invocationOptions, lenseActions } from '../../lense/cli-help.mjs';
 import { parseDemoOptions } from '../../lense/commands/demo.mjs';
-import { parseInitOptions } from '../../lense/commands/init.mjs';
-import { parseSetupOptions } from '../../lense/commands/setup.mjs';
 import { checkMirageSyntax, parseMirageOptions, MIRAGE_COMMAND_OPTIONS } from '../../mirage/cli-options.mjs';
 import { MIRAGE_LIFECYCLE, MIRAGE_CORE_COMMANDS, MIRAGE_TOOLS } from '../../mirage/tool-registry.mjs';
 import { TOOL_ACTIONS, parseToolCommand, parseToolHelp } from '../../mirage/tool-options.mjs';

@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { DataError } from './data-error.mjs';
 import { argsOf, callerColumns, registerAddon } from './dataverse-addon-common.mjs';
 import { parseDataverseRoute, parsePrefer } from './dataverse-odata.mjs';
-import { privilegeName } from './dataverse-security.mjs';
+import { tablePrivilegeCheck } from './dataverse-message-context.mjs';
 import { stampMs } from './runtime-clock.mjs';
 import { parseXmlDocument, planFetch } from './fetchxml-engine.mjs';
 
@@ -64,12 +64,7 @@ function operations(api) {
   const rowIn = (logical, pk, id) => tableOf(logical).find((row) => sameId(row[pk], id)) ?? null;
   const itemsOf = (queueId) => tableOf('workqueueitem').filter((row) => sameId(row.workqueueid, queueId));
   const write = (fn) => api.change(() => store.transact(fn, { isolated: true }));
-  const need = (c, logical, right) => {
-    const privilege = privilegeName(right, api.principals.privilegeNoun(logical));
-    // A missing privilege reads undefined: only a positive depth grants it.
-    const granted = api.principals.privileges(c.user).get(privilege) > 0;
-    if (!granted) throw api.principals.deniedError(c.user, privilege, logical);
-  };
+  const need = tablePrivilegeCheck(api);
   // Queued and not delayed or expired at `at`.
   const eligible = (row, at) =>
     row.statecode === STATE_QUEUED &&

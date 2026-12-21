@@ -16,7 +16,7 @@ if (config?.v !== 1 || typeof config.nonce !== 'string' || config.nonce.length !
   throw new Error('Missing audit observer configuration.');
 const require = createRequire(import.meta.url);
 const npmPackage = require(path.resolve(process.argv[1], '../../package.json'));
-if (npmPackage.version !== '12.2.2') throw new Error('Audit observer requires npm 12.2.2.');
+if (npmPackage.version !== '12.2.3') throw new Error('Audit observer requires npm 12.2.3.');
 let sequence = 0;
 const send = (packet) => process.send({ v: 1, nonce: config.nonce, seq: ++sequence, ...packet });
 const hash = (value) => createHash('sha256').update(value).digest('hex');

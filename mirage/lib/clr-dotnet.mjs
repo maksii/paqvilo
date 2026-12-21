@@ -24,7 +24,7 @@ const WCF_VERSION = '10.1.0';
 // modern .NET) and System.Security.Permissions (the code access security types, such as ReflectionPermission, that
 // mscorlib defines on the .NET Framework and its facade forwards to; .NET Framework libraries demand them) are released
 // with them.
-const FRAMEWORK_PACKAGES_VERSION = '10.0.15';
+const FRAMEWORK_PACKAGES_VERSION = '10.0.16';
 // System.Data.SqlClient (SqlConnection, SqlConnectionStringBuilder, SqlException, which the framework's System.Data facade
 // forwards to): the last release of the package, which Microsoft.Data.SqlClient succeeds.
 const SQLCLIENT_VERSION = '4.9.1';

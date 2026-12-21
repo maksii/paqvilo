@@ -37,7 +37,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
           package-manager-cache: false
@@ -68,17 +68,17 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Install the pinned npm version
         working-directory: ${{ runner.temp }}
         run: |
-          npm install --global npm@12.2.2 --ignore-scripts --no-audit --no-fund
-          test "$(npm --version)" = "12.2.2"
+          npm install --global npm@12.2.3 --ignore-scripts --no-audit --no-fund
+          test "$(npm --version)" = "12.2.3"
       - name: Restore npm cache with the pinned npm version
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           cache: npm
           cache-dependency-path: |
@@ -152,17 +152,17 @@ jobs:
             examples-unit examples-browser; do
             test -s "coverage/sonar-coverage-$report/lcov.info"
           done
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Install the pinned npm version
         working-directory: ${{ runner.temp }}
         run: |
-          npm install --global npm@12.2.2 --ignore-scripts --no-audit --no-fund
-          test "$(npm --version)" = "12.2.2"
+          npm install --global npm@12.2.3 --ignore-scripts --no-audit --no-fund
+          test "$(npm --version)" = "12.2.3"
       - name: Restore npm cache with the pinned npm version
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           cache: npm
           cache-dependency-path: paqvilo-lock.json
@@ -197,7 +197,7 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
       - name: Analyze full source branch
         if: github.event_name == 'pull_request'
-        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16
+        uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
@@ -217,7 +217,7 @@ jobs:
           SONAR_FULL_BRANCH: ${{ github.head_ref }}
           SONAR_EXPECTED_REVISION: ${{ github.event.pull_request.head.sha }}
         run: node scripts/verify-sonar-branch.mjs
-      - uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16
+      - uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}

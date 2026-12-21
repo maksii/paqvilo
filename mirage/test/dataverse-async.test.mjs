@@ -792,13 +792,18 @@ test('a Locked bulk delete canceled mid-run ends Canceled (32) and deletes no fu
   assert.deepEqual(widgetNames(t), [waiting.name]);
 });
 
-test('a recurring run paused mid-run stops at its next row, queues no occurrence, and resumes to exactly one follow-up', async () => {
+async function holdFirstDailyDelete() {
   const t = await setup();
   await t.widget('Old A', 2);
   const { JobId } = (await t.submit({ QuerySet: [retire(2)], RecurrencePattern: 'FREQ=DAILY' })).body;
   const held = holdDelete(t, 1);
   const first = t.flush();
   await held.reached;
+  return { t, JobId, held, first };
+}
+
+test('a recurring run paused mid-run stops at its next row, queues no occurrence, and resumes to exactly one follow-up', async () => {
+  const { t, JobId, held, first } = await holdFirstDailyDelete();
   // A pause of a running job is written as Locked/Pausing; the run is still going until it reaches its next row.
   assert.equal((await t.send('PATCH', PATCH_JOB(JobId), { body: { statecode: 1 } })).status, 204);
   assert.equal(job(t, JobId).statecode, 2);
@@ -1000,12 +1005,7 @@ test('a cancel of a running job is written as Locked/Canceling and its run ends 
 });
 
 test('a paused recurring job resumes, or is cancelled while suspended, and a cancelled one queues no occurrence', async () => {
-  const t = await setup();
-  await t.widget('Old A', 2);
-  const { JobId } = (await t.submit({ QuerySet: [retire(2)], RecurrencePattern: 'FREQ=DAILY' })).body;
-  const held = holdDelete(t, 1);
-  const first = t.flush();
-  await held.reached;
+  const { t, JobId, held, first } = await holdFirstDailyDelete();
   assert.equal((await t.send('PATCH', PATCH_JOB(JobId), { body: { statecode: 1 } })).status, 204);
   held.release();
   await first;

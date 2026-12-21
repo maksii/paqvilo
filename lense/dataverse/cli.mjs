@@ -3,15 +3,15 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { parseOptions, DATAVERSE_OPTIONS, DATAVERSE_COMMAND_OPTIONS } from '../cli-options.mjs';
 import { dataverseCommandHelp } from '../cli-help.mjs';
-import fs from 'node:fs/promises';
 
 // Operational modules load only once help is ruled out, so help reads no file and contacts nothing.
-let fileIdentity, sameFile, loadConnection, environmentOrigin, publicConnection, registerApplication;
+let fileIdentity, sameFile, readInputFile, loadConnection, environmentOrigin, publicConnection, registerApplication;
 let connectExistingApplication, privateJson, existingPathError, connectedClient, readManifest, planManifest;
 let applyManifest, publishManifest, checkKeys, exportSolution, completeLookupAuditing, scopeSolutionRoots;
 let readCatalogue, planData, applyData, compareData, runDataQueries;
 async function loadOperations() {
   ({ fileIdentity, sameFile } = await import('../file-identity.mjs'));
+  ({ readInputFile } = await import('./input-file.mjs'));
   ({
     loadConnection,
     environmentOrigin,
@@ -136,7 +136,13 @@ function fileFailureMessage(error, values) {
   const problem = typeof error?.path === 'string' && FILE_PROBLEMS[error.code];
   if (!problem) return null;
   const failed = path.resolve(error.path);
-  const option = Object.keys(DATAVERSE_OPTIONS).find((key) => {
+  const option = Object.hasOwn(error, 'inputOption') ? error.inputOption : selectedFileOption(failed, values);
+  const subject = option ? `--${option} ${values[option]}` : failed;
+  return `${subject} ${problem[0]}; ${problem[1]}.`;
+}
+
+function selectedFileOption(failed, values) {
+  return Object.keys(DATAVERSE_OPTIONS).find((key) => {
     if (typeof values[key] !== 'string' || !values[key]) return false;
     const selected = path.resolve(values[key]);
     return (
@@ -146,8 +152,6 @@ function fileFailureMessage(error, values) {
       selected.startsWith(failed + path.sep) // a parent folder
     );
   });
-  const subject = option ? `--${option} ${values[option]}` : failed;
-  return `${subject} ${problem[0]}; ${problem[1]}.`;
 }
 
 /* NOSONAR */ function validateCommandValues(command, contract, values) {
@@ -193,7 +197,7 @@ function executeEarlyCommand(command, values, output) {
 
 async function inspectDataverseConnection(values, output) {
   if (!values.connection) throw new Error('--connection required');
-  const details = publicConnection(JSON.parse(await fs.readFile(values.connection, 'utf8')));
+  const details = publicConnection(JSON.parse(await readInputFile(values.connection, 'connection')));
   if (details.environmentUrl != null) {
     try {
       const url = new URL(details.environmentUrl);

@@ -7,8 +7,8 @@ five blocks with `node scripts/generate-compat-watchers.mjs` and review the diff
 
 | Analysis   | Tool        | Scopes                                                                                                      |
 | ---------- | ----------- | ----------------------------------------------------------------------------------------------------------- |
-| Dead code  | Knip 6.49.0 | `runtime` (product entries only) and `full` (product and test entries)                                      |
-| Duplicates | jscpd 5.4.3 | `runtime` (`bin/`, `lense/`, `mirage/`), `tests`, `support` (scripts, example components and build support) |
+| Dead code  | Knip 6.57.0 | `runtime` (product entries only) and `full` (product and test entries)                                      |
+| Duplicates | jscpd 5.4.4 | `runtime` (`bin/`, `lense/`, `mirage/`), `tests`, `support` (scripts, example components and build support) |
 
 Findings are written to `.paqvilo/code-review/findings.json` with per-scope reports beside it, and compared with the
 reviewed baseline `scripts/code-review-baseline.json`. New files, exports, unresolved imports and clone occurrences

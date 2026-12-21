@@ -3,6 +3,26 @@
 // [EDM element, attributes, ...children]; descriptions are omitted. Declaring a parameter does not implement its native
 // semantics. The four separately documented unqualified system operations keep their signatures and answer 501 by default.
 
+// Build fresh child tuples for each declaration so contracts can be consumed independently.
+const stageAndUpgradeOptions = () => [
+  ['Parameter', { Name: 'ConvertToManaged', Type: 'Edm.Boolean' }],
+  ['Parameter', { Name: 'SkipProductUpdateDependencies', Type: 'Edm.Boolean' }],
+  ['Parameter', { Name: 'SkipQueueRibbonJob', Type: 'Edm.Boolean' }],
+  ['Parameter', { Name: 'AsyncRibbonProcessing', Type: 'Edm.Boolean' }],
+  ['Parameter', { Name: 'ComponentParameters', Type: 'Collection(mscrm.crmbaseentity)' }],
+  ['Parameter', { Name: 'SolutionParameters', Type: 'mscrm.SolutionParameters' }],
+  ['Parameter', { Name: 'LayerDesiredOrder', Type: 'mscrm.LayerDesiredOrder' }],
+  ['Parameter', { Name: 'SchemaUpdatesOnly', Type: 'Edm.Boolean' }],
+];
+
+const kbArticleSearchSignature = () => [
+  ['Parameter', { Name: 'entityset', Type: 'Collection(mscrm.kbarticle)', Nullable: 'false' }],
+  ['Parameter', { Name: 'SearchText', Type: 'Edm.String', Nullable: 'false', Unicode: 'false' }],
+  ['Parameter', { Name: 'Subject', Type: 'mscrm.subject', Nullable: 'false' }],
+  ['Parameter', { Name: 'UseInflection', Type: 'Edm.Boolean', Nullable: 'false' }],
+  ['ReturnType', { Type: 'Collection(mscrm.kbarticle)', Nullable: 'false' }],
+];
+
 export const PLATFORM_OPERATIONS = [
   [
     'Action',
@@ -2310,14 +2330,7 @@ export const PLATFORM_OPERATIONS = [
     ['Parameter', { Name: 'PublishWorkflows', Type: 'Edm.Boolean', Nullable: 'false' }],
     ['Parameter', { Name: 'CustomizationFile', Type: 'Edm.Binary', Nullable: 'false' }],
     ['Parameter', { Name: 'ImportJobId', Type: 'Edm.Guid', Nullable: 'false' }],
-    ['Parameter', { Name: 'ConvertToManaged', Type: 'Edm.Boolean' }],
-    ['Parameter', { Name: 'SkipProductUpdateDependencies', Type: 'Edm.Boolean' }],
-    ['Parameter', { Name: 'SkipQueueRibbonJob', Type: 'Edm.Boolean' }],
-    ['Parameter', { Name: 'AsyncRibbonProcessing', Type: 'Edm.Boolean' }],
-    ['Parameter', { Name: 'ComponentParameters', Type: 'Collection(mscrm.crmbaseentity)' }],
-    ['Parameter', { Name: 'SolutionParameters', Type: 'mscrm.SolutionParameters' }],
-    ['Parameter', { Name: 'LayerDesiredOrder', Type: 'mscrm.LayerDesiredOrder' }],
-    ['Parameter', { Name: 'SchemaUpdatesOnly', Type: 'Edm.Boolean' }],
+    ...stageAndUpgradeOptions(),
     ['ReturnType', { Type: 'mscrm.StageAndUpgradeResponse', Nullable: 'false' }],
   ],
   [
@@ -2327,14 +2340,7 @@ export const PLATFORM_OPERATIONS = [
     ['Parameter', { Name: 'PublishWorkflows', Type: 'Edm.Boolean', Nullable: 'false' }],
     ['Parameter', { Name: 'CustomizationFile', Type: 'Edm.Binary' }],
     ['Parameter', { Name: 'ImportJobId', Type: 'Edm.Guid' }],
-    ['Parameter', { Name: 'ConvertToManaged', Type: 'Edm.Boolean' }],
-    ['Parameter', { Name: 'SkipProductUpdateDependencies', Type: 'Edm.Boolean' }],
-    ['Parameter', { Name: 'SkipQueueRibbonJob', Type: 'Edm.Boolean' }],
-    ['Parameter', { Name: 'AsyncRibbonProcessing', Type: 'Edm.Boolean' }],
-    ['Parameter', { Name: 'ComponentParameters', Type: 'Collection(mscrm.crmbaseentity)' }],
-    ['Parameter', { Name: 'SolutionParameters', Type: 'mscrm.SolutionParameters' }],
-    ['Parameter', { Name: 'LayerDesiredOrder', Type: 'mscrm.LayerDesiredOrder' }],
-    ['Parameter', { Name: 'SchemaUpdatesOnly', Type: 'Edm.Boolean' }],
+    ...stageAndUpgradeOptions(),
     ['ReturnType', { Type: 'mscrm.StageAndUpgradeAsyncResponse', Nullable: 'false' }],
   ],
   [
@@ -3971,32 +3977,16 @@ export const PLATFORM_OPERATIONS = [
     ],
     ['ReturnType', { Type: 'mscrm.SearchResponse', Nullable: 'false' }],
   ],
-  [
-    'Function',
-    { Name: 'SearchByBodyKbArticle', IsBound: 'true', IsComposable: 'true' },
-    ['Parameter', { Name: 'entityset', Type: 'Collection(mscrm.kbarticle)', Nullable: 'false' }],
-    ['Parameter', { Name: 'SearchText', Type: 'Edm.String', Nullable: 'false', Unicode: 'false' }],
-    ['Parameter', { Name: 'Subject', Type: 'mscrm.subject', Nullable: 'false' }],
-    ['Parameter', { Name: 'UseInflection', Type: 'Edm.Boolean', Nullable: 'false' }],
-    ['ReturnType', { Type: 'Collection(mscrm.kbarticle)', Nullable: 'false' }],
-  ],
+  ['Function', { Name: 'SearchByBodyKbArticle', IsBound: 'true', IsComposable: 'true' }, ...kbArticleSearchSignature()],
   [
     'Function',
     { Name: 'SearchByKeywordsKbArticle', IsBound: 'true', IsComposable: 'true' },
-    ['Parameter', { Name: 'entityset', Type: 'Collection(mscrm.kbarticle)', Nullable: 'false' }],
-    ['Parameter', { Name: 'SearchText', Type: 'Edm.String', Nullable: 'false', Unicode: 'false' }],
-    ['Parameter', { Name: 'Subject', Type: 'mscrm.subject', Nullable: 'false' }],
-    ['Parameter', { Name: 'UseInflection', Type: 'Edm.Boolean', Nullable: 'false' }],
-    ['ReturnType', { Type: 'Collection(mscrm.kbarticle)', Nullable: 'false' }],
+    ...kbArticleSearchSignature(),
   ],
   [
     'Function',
     { Name: 'SearchByTitleKbArticle', IsBound: 'true', IsComposable: 'true' },
-    ['Parameter', { Name: 'entityset', Type: 'Collection(mscrm.kbarticle)', Nullable: 'false' }],
-    ['Parameter', { Name: 'SearchText', Type: 'Edm.String', Nullable: 'false', Unicode: 'false' }],
-    ['Parameter', { Name: 'Subject', Type: 'mscrm.subject', Nullable: 'false' }],
-    ['Parameter', { Name: 'UseInflection', Type: 'Edm.Boolean', Nullable: 'false' }],
-    ['ReturnType', { Type: 'Collection(mscrm.kbarticle)', Nullable: 'false' }],
+    ...kbArticleSearchSignature(),
   ],
   [
     'Function',
@@ -4492,6 +4482,14 @@ export const PLATFORM_OPERATIONS = [
     ['Parameter', { Name: 'PropertyName', Type: 'Edm.String', Nullable: 'false', Unicode: 'false' }],
     ['ReturnType', { Type: 'Edm.Boolean', Nullable: 'false' }],
   ],
+];
+
+const aiResponsePropertiesWithOverrides = () => [
+  ['Property', { Name: 'response', Type: 'Edm.String', Unicode: 'false' }],
+  ['NavigationProperty', { Name: 'responsev2', Type: 'mscrm.crmbaseentity', Nullable: 'false' }],
+  ['Property', { Name: 'overrideHttpStatusCode', Type: 'Edm.String', Unicode: 'false' }],
+  ['Property', { Name: 'overrideLocation', Type: 'Edm.String', Unicode: 'false' }],
+  ['Property', { Name: 'overrideRetryAfter', Type: 'Edm.String', Unicode: 'false' }],
 ];
 
 export const PLATFORM_TYPES = [
@@ -6448,15 +6446,7 @@ export const PLATFORM_TYPES = [
     ['Property', { Name: 'response', Type: 'Edm.String', Unicode: 'false' }],
     ['NavigationProperty', { Name: 'responsev2', Type: 'mscrm.crmbaseentity', Nullable: 'false' }],
   ],
-  [
-    'ComplexType',
-    { Name: 'PredictResponse' },
-    ['Property', { Name: 'response', Type: 'Edm.String', Unicode: 'false' }],
-    ['NavigationProperty', { Name: 'responsev2', Type: 'mscrm.crmbaseentity', Nullable: 'false' }],
-    ['Property', { Name: 'overrideHttpStatusCode', Type: 'Edm.String', Unicode: 'false' }],
-    ['Property', { Name: 'overrideLocation', Type: 'Edm.String', Unicode: 'false' }],
-    ['Property', { Name: 'overrideRetryAfter', Type: 'Edm.String', Unicode: 'false' }],
-  ],
+  ['ComplexType', { Name: 'PredictResponse' }, ...aiResponsePropertiesWithOverrides()],
   [
     'ComplexType',
     { Name: 'PreferredSolutionDetails' },
@@ -6616,15 +6606,7 @@ export const PLATFORM_TYPES = [
     ['Property', { Name: 'moreRecords', Type: 'Edm.Boolean' }],
     ['Property', { Name: 'page', Type: 'Edm.Int32' }],
   ],
-  [
-    'ComplexType',
-    { Name: 'QuickTestResponse' },
-    ['Property', { Name: 'response', Type: 'Edm.String', Unicode: 'false' }],
-    ['NavigationProperty', { Name: 'responsev2', Type: 'mscrm.crmbaseentity', Nullable: 'false' }],
-    ['Property', { Name: 'overrideHttpStatusCode', Type: 'Edm.String', Unicode: 'false' }],
-    ['Property', { Name: 'overrideLocation', Type: 'Edm.String', Unicode: 'false' }],
-    ['Property', { Name: 'overrideRetryAfter', Type: 'Edm.String', Unicode: 'false' }],
-  ],
+  ['ComplexType', { Name: 'QuickTestResponse' }, ...aiResponsePropertiesWithOverrides()],
   [
     'ComplexType',
     { Name: 'RecognizeTextResponse' },

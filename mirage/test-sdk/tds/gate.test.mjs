@@ -1,4 +1,4 @@
-// SDK verification gate: tedious 20.3.8 against the Mirage Dataverse TDS endpoint.
+// @test-kind compatibility: tedious exercises the Microsoft Tabular Data Stream protocol [MS-TDS] against the Mirage Dataverse endpoint.
 // Access-token login (FEDAUTH), then real SQL batches: TOP, JOIN, GROUP BY, UNION, security trimming and the read-only refusal.
 // Included in the full Windows verification gate; also runnable with `npm test` in this folder.
 import { describe, it, before, after } from 'node:test';
@@ -166,6 +166,7 @@ describe('Dataverse TDS endpoint through tedious', () => {
     assert.deepEqual(rows.map(([name]) => name).sort(), ['Admin-A', 'G1']);
   });
 
+  // @test-kind security: the TDS endpoint limits rows according to the caller's Dataverse privileges.
   it('security trimming: the Basic User token sees fewer rows than the admin token', T, async () => {
     const everything = await query(admin, 'SELECT name FROM widget');
     const own = await query(basic, 'SELECT name FROM widget');
@@ -174,6 +175,7 @@ describe('Dataverse TDS endpoint through tedious', () => {
     assert.ok(own.length < everything.length);
   });
 
+  // @test-kind security: the read-only TDS endpoint must refuse writes.
   it('INSERT is refused by the read-only endpoint with error 102', T, async () => {
     await assert.rejects(query(admin, "INSERT INTO widget (name) VALUES ('Refused')"), (err) => {
       assert.equal(err.number, 102);

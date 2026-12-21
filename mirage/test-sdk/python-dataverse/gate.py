@@ -1,4 +1,4 @@
-# SDK verification gate: PowerPlatform-Dataverse-Client 1.1.0 + msal 1.39.0 against the Mirage Dataverse simulator over TLS.
+# @test-kind compatibility: exercise the pinned Python Dataverse client and MSAL against Mirage over TLS.
 # Run by gate.test.mjs as `python -I gate.py`. Env: SIM_TLS_ORIGIN, SIM_TENANT, SIM_CLIENT_ID, SIM_CLIENT_SECRET,
 # REQUESTS_CA_BUNDLE (simulator CA). Prints one JSON object per step; exit 0 when every required step is ok.
 import base64
@@ -110,7 +110,7 @@ def token_step():
 
 
 def whoami():
-    # PowerPlatform-Dataverse-Client 1.1.0 has no WhoAmI operation, so this is a raw requests call.
+    # Check the identity behind the MSAL token directly through the WhoAmI endpoint.
     result = app.acquire_token_for_client(scopes=[f"{TLS}/.default"])
     response = requests.get(
         f"{TLS}/api/data/v9.2/WhoAmI",

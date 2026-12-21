@@ -30,7 +30,7 @@ import { createRecordHandlers, createRecordHooks } from '../lib/dataverse-record
 import { createChangeLog } from '../lib/dataverse-changes.mjs';
 import { createOperationRegistry } from '../lib/dataverse-operations.mjs';
 import { handleSoap } from '../lib/dataverse-soap.mjs';
-import { NS } from '../lib/dataverse-soap-xml.mjs';
+import { pair, str, int, refValue, entityValue, execute } from './support/soap-requests.mjs';
 import { runAtomic } from '../lib/dataverse-api.mjs';
 import { createHash } from 'node:crypto';
 import { assemblyBase64, fakePublicKey, certificateInspectionFixture } from './clr-assembly-fixture.mjs';
@@ -816,23 +816,7 @@ describe('plug-in registration over SOAP', () => {
     version: '9.2.25041.00000',
     users: [{ objectId: ADMIN_OID, upn: 'admin@example.test', displayName: 'Admin', roles: ['System Administrator'] }],
   };
-  const DECL = Object.entries(NS)
-    .map(([p, uri]) => `xmlns:${p}="${uri}"`)
-    .join(' ');
-  const envelope = (body) => `<s:Envelope ${DECL}><s:Body>${body}</s:Body></s:Envelope>`;
-  const valueEl = (type, inner) => `<b:value i:type="${type}">${inner}</b:value>`;
-  const pair = (key, valueXml) =>
-    `<a:KeyValuePairOfstringanyType><b:key>${key}</b:key>${valueXml}</a:KeyValuePairOfstringanyType>`;
-  const str = (value) => valueEl('c:string', value);
-  const int = (value) => valueEl('c:int', value);
-  const refValue = (logical, id) =>
-    valueEl('a:EntityReference', `<a:Id>${id}</a:Id><a:LogicalName>${logical}</a:LogicalName><a:Name i:nil="true"/>`);
-  const entityValue = (logical, attributes) =>
-    valueEl('a:Entity', `<a:Attributes>${attributes.join('')}</a:Attributes><a:LogicalName>${logical}</a:LogicalName>`);
-  const createRequest = (entity) =>
-    envelope(
-      `<Execute xmlns="${NS.svc}"><request i:type="a:CreateRequest"><a:Parameters>${pair('Target', entity)}</a:Parameters><a:RequestName>Create</a:RequestName></request></Execute>`,
-    );
+  const createRequest = (entity) => execute('CreateRequest', 'Create', [pair('Target', entity)]);
   const faultCode = (xml) => Number(/<(?:a:)?ErrorCode>(-?\d+)<\/(?:a:)?ErrorCode>/.exec(xml)?.[1]);
 
   it('a SOAP Create with a stage outside the custom stages faults with the signed decimal of 0x80044184', async () => {

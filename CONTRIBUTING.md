@@ -8,11 +8,15 @@ agents also follow [AGENTS.md](AGENTS.md).
 
 | Tool          | Version                                                          | Pinned in                                                |
 | ------------- | ---------------------------------------------------------------- | -------------------------------------------------------- |
-| Node.js       | 26.13.1                                                          | `.node-version`, `package.json`                          |
-| npm           | 12.2.2                                                           | `packageManager`                                         |
+| Node.js       | 26.15.1                                                          | `.node-version`, `package.json`                          |
+| npm           | 12.2.3                                                           | `packageManager`                                         |
 | .NET SDK      | 11.0.100, or a later 11.0.1xx patch (`rollForward: latestPatch`) | `global.json`                                            |
 | Python        | 3.15 (Mirage TLS tests and the Python SDK gate)                  | `mirage/test-sdk/python-dataverse/requirements.lock.txt` |
 | Also required | Git, OpenSSL (bundled with Git for Windows), Edge on Windows     |                                                          |
+
+Check `node --version` and `npm --version` before cloning. The Node.js installer can bundle an older npm. If so,
+run `npm install --global npm@12.2.3 --ignore-scripts --no-audit --no-fund` outside the checkout, then verify
+`npm --version` again. The repository checks both versions before any npm script runs.
 
 ```sh
 git clone https://github.com/maksii/paqvilo.git
@@ -64,7 +68,7 @@ Firefox binary.
 | `npm run format`                            | Prettier, writing each changed file atomically (temporary files under `.paqvilo/format/`)           |
 | `npm run quality`                           | `format:check`, `lint` (ESLint, no warnings), `check:workflows`, `review:code`                      |
 | `npm run check`                             | `node --check` on every first-party module, then `check:boundary` (`scripts/project-boundary.mjs`)  |
-| `npm run check:workflows`                   | actionlint 1.7.12 and ShellCheck 0.11.0 over the workflows and Git hooks                            |
+| `npm run check:workflows`                   | actionlint 1.7.12 and ShellCheck 0.12.0 over the workflows and Git hooks                            |
 | `npm run review:code`                       | Generated watcher drift, then dead-code and duplication review ([code review](docs/code-review.md)) |
 | `npm run check:sonar-rules -- --base <rev>` | Local approximation of the SonarQube rule profile on changed files                                  |
 | `npm run check:test-tags -- <files>`        | Test-kind tags ([test kinds](docs/test-kinds.md))                                                   |

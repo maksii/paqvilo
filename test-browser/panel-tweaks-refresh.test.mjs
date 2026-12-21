@@ -368,12 +368,32 @@ test('a pending or failed refresh never applies stale presets and Retry reads th
   assert.equal(await linked.isChecked(), false);
   runtime.ok = false;
   runtime.error = 'No preset response';
-  await refresh.click();
-  await panel.getByText('No preset response').waitFor();
+  const finalRead = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let reads = 0;
+  await page.route('**/tweaks', async (route) => {
+    reads++;
+    if (reads === 3) {
+      finalRead.resolve();
+      await release.promise;
+    }
+    return route.fallback();
+  });
+  const retry = panel.getByRole('button', { name: 'Retry' });
+  try {
+    await refresh.click();
+    await finalRead.promise;
+    await panel.getByText('No preset response').waitFor();
+    assert.equal(await retry.isDisabled(), true, 'the last automatic read is still pending');
+  } finally {
+    release.resolve();
+  }
+  await panel.locator('.body[aria-busy=false]').getByText('No preset response').waitFor();
   assert.equal(await dialog.count(), 0);
   runtime.ok = true;
-  await panel.getByRole('button', { name: 'Retry' }).click();
+  await retry.click();
   await preset.waitFor();
+  assert.equal(reads, 4, 'one manual retry follows the three failed reads');
   assert.equal(await preset.inputValue(), '');
   assert.equal(await dialog.count(), 0);
   assert.deepEqual(writes, []);

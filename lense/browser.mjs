@@ -12,7 +12,13 @@ import { interceptOrigin } from './intercept.mjs';
 import { createInspectionProvenanceTransport } from './inspection-provenance-transport.mjs';
 import { refreshUrl } from './navigation.mjs';
 import { pageKey } from './html-rewriter.mjs';
-import { browserProfileInfo, validateBrowserProfile, validateDebuggerMode } from './browser-profile.mjs';
+import {
+  browserProfileInfo,
+  openAttachedProfilePage,
+  validateBrowserProfile,
+  validateDebuggerMode,
+} from './browser-profile.mjs';
+import { bounded, guardDuration, GUARD_TIMEOUT_CODE } from './browser-guard.mjs';
 import { ATTACH_CHANNELS } from './config-schema.mjs';
 import { holdsPlainCookies, openCookies, prepareCookies, sealCookies } from './session-protection.mjs';
 export { browserProfileDir } from './browser-profile.mjs';
@@ -281,17 +287,6 @@ function throwBrowserLaunchError(err, profileDir, profile, b) {
   throw err;
 }
 
-// Largest delay that setTimeout honours; a longer guard would fire at once.
-const MAX_GUARD_MS = 2_147_483_647;
-const GUARD_TIMEOUT_CODE = 'PAQVILO_GUARD_TIMEOUT';
-
-// An override is checked where it is read, so a bad value is reported before any browser starts.
-function guardDuration(value, fallback, name) {
-  const ms = value ?? fallback;
-  if (!Number.isFinite(ms) || ms <= 0) throw new Error(`${name} must be a positive number of milliseconds.`);
-  return Math.min(ms, MAX_GUARD_MS);
-}
-
 // A browser that has disconnected, or has no page left open (its last window was closed, so it is exiting), is gone.
 // The state is decided before or as a shutdown call fails. The error text differs by platform and browser version
 // (Chromium on Linux answers a call made while it exits with "Browser context management is not supported."), so the
@@ -455,64 +450,6 @@ async function connectAttachedBrowser(endpoint, guardMs) {
       `Cannot attach to the --cdp-url browser debugging endpoint (${reason}). Start the browser with a remote debugging port and pass that endpoint to --cdp-url. For a running everyday browser, tick ${REMOTE_DEBUGGING_SWITCH} and pass its channel instead, such as --cdp-url msedge: that endpoint has no HTTP discovery.`,
       { cause: error },
     );
-  }
-}
-
-const profileDirectoryOf = (profilePath) => profilePath.trim().split(/[\\/]/).findLast(Boolean) ?? '';
-const sameProfileDirectory = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
-
-// A new tab of an attached browser opens in the profile whose window was active last. Its profile is read from the
-// browser's own version page, in a tab opened for the session.
-async function openProfileProbe(context, guardMs) {
-  const page = await bounded(context.newPage(), guardMs);
-  try {
-    const cdp = await bounded(context.newCDPSession(page), guardMs);
-    const { targetInfo } = await bounded(cdp.send('Target.getTargetInfo'), guardMs);
-    await bounded(cdp.detach(), guardMs);
-    await page.goto('chrome://version', { timeout: guardMs });
-    const profilePath = await page.locator('#profile_path').innerText({ timeout: guardMs });
-    return { page, browserContextId: targetInfo.browserContextId, directory: profileDirectoryOf(profilePath) };
-  } catch (error) {
-    await bounded(page.close(), guardMs).catch(() => {});
-    throw new Error(
-      `Cannot read which profile the attached browser opens tabs in (${String(error?.message ?? error).split('\n')[0]}). --profile-directory needs a Chromium-based browser that serves chrome://version.`,
-      { cause: error },
-    );
-  }
-}
-
-/**
- * The tab of an attached session in the profile directory the selection names. When a new tab opens in another
- * profile, a tab of each other open profile is activated in turn, which makes that profile the one new tabs open in.
- * Nothing is launched and no profile data is read: a profile without an open window cannot be selected.
- */
-export async function openAttachedProfilePage(browser, context, wanted, guardMs = BROWSER_HANG_GUARD_MS) {
-  const session = await bounded(browser.newBrowserCDPSession(), guardMs);
-  try {
-    const tried = new Set();
-    const open = new Set();
-    const settle = async (probe) => {
-      if (sameProfileDirectory(probe.directory, wanted)) return probe.page;
-      tried.add(probe.browserContextId);
-      open.add(probe.directory);
-      await bounded(probe.page.close(), guardMs);
-      return null;
-    };
-    let page = await settle(await openProfileProbe(context, guardMs));
-    if (page) return page;
-    const { targetInfos } = await bounded(session.send('Target.getTargets'), guardMs);
-    for (const target of targetInfos) {
-      if (target.type !== 'page' || tried.has(target.browserContextId)) continue;
-      tried.add(target.browserContextId);
-      await bounded(session.send('Target.activateTarget', { targetId: target.targetId }), guardMs);
-      page = await settle(await openProfileProbe(context, guardMs));
-      if (page) return page;
-    }
-    throw new Error(
-      `The attached browser has no open window of the profile directory "${wanted}" (open: ${[...open].join(', ')}). Open a window of that profile in the attached browser and start again. edge://version or chrome://version shows the directory as the last part of Profile path.`,
-    );
-  } finally {
-    await bounded(session.detach(), guardMs).catch(() => {});
   }
 }
 
@@ -798,29 +735,6 @@ function reportGivenUpReload(error, signal) {
     console.error(
       `Browser tab was not reloaded: its document did not arrive within ${RELOAD_TIMEOUT / 1000} s. It keeps its previous document.`,
     );
-}
-
-function guardTimeoutError() {
-  return Object.assign(new Error('browser operation timed out'), { code: GUARD_TIMEOUT_CODE });
-}
-
-async function bounded(promise, ms, signal) {
-  let timer;
-  let onAbort;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise((_, reject) => {
-        if (ms != null) timer = setTimeout(() => reject(guardTimeoutError()), ms);
-        onAbort = () => reject(new Error('browser operation stopped'));
-        if (signal?.aborted) onAbort();
-        else signal?.addEventListener('abort', onAbort, { once: true });
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-    if (onAbort) signal?.removeEventListener('abort', onAbort);
-  }
 }
 
 /**

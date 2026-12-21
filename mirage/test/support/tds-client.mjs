@@ -14,7 +14,7 @@ const u32 = (value) => {
 
 // LOGIN7 (MS-TDS 2.2.6.4): the 94-byte fixed header, UTF-16LE variable data, and a FeatureExt with FEDAUTH (SecurityToken,
 // library 1) carrying the access token.
-export function login7({ user = 'tester', database = 'org', token }) {
+export function login7({ user = 'tester', database = 'org', application = 'paqvilo-test', token }) {
   const fixed = Buffer.alloc(94);
   fixed.writeUInt32LE(0x74000004, 4);
   fixed.writeUInt32LE(4096, 8);
@@ -30,9 +30,9 @@ export function login7({ user = 'tester', database = 'org', token }) {
   };
   put(36, 'client-host');
   put(40, user);
-  put(48, 'paqvilo-test');
+  put(48, application);
   put(52, 'mirage');
-  put(60, 'paqvilo-test-lib');
+  put(60, application + '-lib');
   put(68, database);
   const tokenBytes = utf16(token);
   const fedAuthData = Buffer.concat([Buffer.from([0x03]), u32(tokenBytes.length), tokenBytes]); // options (lib 1 << 1 | echo), token
@@ -79,14 +79,14 @@ export async function connectTds(port, ca) {
 }
 
 // PRELOGIN (encryption on, FEDAUTH required), then LOGIN7 with the token: the client and the login reply.
-export async function tdsLogin(port, token, ca) {
+export async function tdsLogin(port, token, ca, application) {
   const client = await connectTds(port, ca);
   client.send(
     TDS.PRELOGIN,
     encodePrelogin({ version: Buffer.from([12, 0, 0, 0, 0, 0]), encryption: 0x01, fedAuthRequired: 0x01 }),
   );
   await client.next();
-  client.send(TDS.LOGIN7, login7({ token }));
+  client.send(TDS.LOGIN7, login7({ token, application }));
   return { client, reply: await client.next() };
 }
 
