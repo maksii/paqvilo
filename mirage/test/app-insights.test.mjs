@@ -285,7 +285,7 @@ test('only completed portal sign-in and sign-out emit authentication events and 
   const cookie = signIn.headers.getSetCookie()[0].split(';')[0];
   const signOut = async (headers) =>
     (await read(sim, await fetch(sim.url + '/Account/Login/LogOff', { headers, redirect: 'manual' }))).tables;
-  assert.equal((await signOut({ cookie })).customEvents[0].customDimensions.Action, 'SignOut');
+  assert.equal((await signOut({ cookie })).customEvents[0].customDimensions.Action, 'logOut');
   assert.deepEqual((await signOut({})).customEvents, []);
 });
 
