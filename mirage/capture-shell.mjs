@@ -3,11 +3,11 @@ import { reportCliError } from './cli-output.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import net from 'node:net';
 import { assertToolPaths, parseToolArgs } from './tool-options.mjs';
 import { toolArguments } from './tool-registry.mjs';
 import { chromium } from 'playwright-core';
 import { captureLaunchOptions } from './lib/browser-launch.mjs';
+import { holdLoopbackPort } from './lib/loopback-port.mjs';
 import { loadCatalogue, loadConfig } from '../lense/config.mjs';
 import { miragePaths, discoveries, samePath } from '../lense/commands/mirage.mjs';
 import { createSimulator } from './server.mjs';
@@ -42,8 +42,7 @@ export async function launchCaptureBrowser(channel) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'paqvilo-shell-'));
   let context;
   try {
-    const probe = net.createServer();
-    await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve));
+    const probe = await holdLoopbackPort();
     const port = probe.address().port;
     await new Promise((resolve) => probe.close(resolve));
     context = await chromium.launchPersistentContext(directory, captureLaunchOptions(channel, port));

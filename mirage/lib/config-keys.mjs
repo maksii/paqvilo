@@ -807,7 +807,7 @@ function companionEnvironmentIdentity(options) {
   if (!selected.length && !applications.length) return {};
   // Changing a checkout path or rotating a local app credential requires a fresh child process.
   const values = {
-    forwarded: selected.map(companionEnvironment),
+    forwarded: selected.map((service) => companionEnvironment(service)),
     credentials: applications.map((app) => [app.appId, process.env[app.secretEnvironmentVariable]]),
   };
   return { companionEnvironment: 'sha256:' + createHash('sha256').update(JSON.stringify(values)).digest('hex') };

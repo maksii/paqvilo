@@ -7,6 +7,7 @@ import test from 'node:test';
 import { Worker } from 'node:worker_threads';
 import { parseSetting, resolveCatalogueSettings, runtimeIdentity, runtimeOptions } from '../lib/config-keys.mjs';
 import { readStateFile } from '../lib/state-storage.mjs';
+import { holdLoopbackPort } from '../lib/loopback-port.mjs';
 import { createSimulator } from '../server.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { CLR_SKIP, clrSdk, compileClr } from './fixtures/clr-sdk.mjs';
@@ -348,10 +349,11 @@ test(
   'a startup profile routes the selected CLR step to a supervised local companion',
   { skip: CLR_SKIP },
   async (t) => {
-    const { freePort } = await import('../../lense/setup/preview.mjs');
     const fixture = await uploadedPlugin(t);
     const configDir = path.dirname(fixture.sourceDir);
-    const port = await freePort(0);
+    const reservation = await holdLoopbackPort();
+    const { port } = reservation.address();
+    await new Promise((resolve) => reservation.close(resolve));
     const origin = 'http://127.0.0.1:' + port;
     const key = 'plugin-step:' + pluginId(3);
     const serviceDir = path.join(configDir, 'companion');
