@@ -24,7 +24,7 @@ function dependency(span) {
     return { type: 'Dataverse', name: operation, EntityLogicalName: span.entity };
   if (kind === 'native-service' && module === 'sharepoint') return { type: 'SharePoint', name: operation };
   if (module === 'storage' && ['native-service', 'http-out'].includes(kind))
-    return { type: 'Azure Blob Storage', name: operation };
+    return { type: 'Azure Blob', name: operation };
   if (kind === 'flow-run') return { type: 'Power Automate', name: span.name };
   if (kind === 'connector') return { type: 'Connector', name: attributes.operationId ?? operation };
   if (kind === 'http-out' && attributes.client === 'HttpClient') return { type: 'HTTP', name: attributes.method };

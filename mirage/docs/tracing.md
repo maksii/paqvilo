@@ -498,7 +498,8 @@ Application Insights or verifies Azure resource access.
 `operation_Name` uses the portal method and path. The local `PortalId` comes from the website record.
 Hosted exports use the provisioned portal ID, which can differ from the Dataverse website ID.
 For server logic endpoints, the local `PowerPagesWebApi` dependency uses the enclosing request's status and
-duration as an approximation. Successful Dataverse dependencies use result code `0`.
+duration as an approximation. Blob dependencies use the hosted type `Azure Blob` and local storage operation names.
+Successful Dataverse dependencies use result code `0`.
 
 `customDimensions.CorrelationId` uses the local audit correlation when present. `operation_Id` follows the
 [OTLP mapping](#export). The projection omits request query strings, bodies, headers, user identifiers from auth

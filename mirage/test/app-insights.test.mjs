@@ -173,13 +173,13 @@ test('cloud web file reads report success and failure without disclosing object 
   const missing = await get('/missing.png');
   assert.deepEqual(
     missing.dependencies.map(({ type, success }) => [type, success]),
-    [['Azure Blob Storage', false]],
+    [['Azure Blob', false]],
   );
   assert.deepEqual(missing.requests, []);
   const served = await get('/poster.png');
   assert.deepEqual(
     served.dependencies.map(({ type, success }) => [type, success]),
-    [['Azure Blob Storage', true]],
+    [['Azure Blob', true]],
   );
   assert.doesNotMatch(JSON.stringify(served), /images|webfiles|poster contents/);
 });
