@@ -1131,6 +1131,7 @@ function resolveProjectSettings(raw, runtime, base, diagnostics, inherited) {
     if (value === undefined) continue;
     settings[key] = parseSetting(key, value, { base, diagnostics });
   }
+  if (settings.observed) settings.observed = observedConfig(settings.observed);
   if (runtime.kind !== 'power-pages') resolveStandaloneSettings(settings, raw, base, inherited);
   return settings;
 }

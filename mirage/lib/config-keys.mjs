@@ -773,6 +773,8 @@ const stable = (value) => {
 export function runtimeIdentity(options = {}) {
   const identity = {};
   if (options.analysisLimits) identity.analysisLimits = stable(options.analysisLimits);
+  // Only the query behavior affects reuse. Keep the project's private evidence out of the session record.
+  if (options.observed?.dataverseExpandLimit === 'joined') identity.dataverseExpandLimit = 'joined';
   for (const [key, row] of Object.entries(MIRAGE_SETTINGS)) {
     if (!row.identity || !row.option) continue;
     const value = stable(options[row.option] ?? null);

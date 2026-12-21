@@ -342,6 +342,26 @@ test('runtimeIdentity is stable, limited to identity rows and redacts secrets', 
   assert.equal(runtimeIdentity({}).secrets, null);
 });
 
+test('changing the standalone expansion limit starts a new service without exposing the evidence', async () => {
+  const identity = async (dataverseExpandLimit) => {
+    const project = await resolveProjectConfig(
+      {
+        version: 2,
+        runtime: { kind: 'dataverse-api' },
+        solutions: ['invented'],
+        observed: { dataverseExpandLimit, evidence: 'Private observation' },
+      },
+      'standalone.yml',
+      { checkSources: false },
+    );
+    return runtimeIdentity(runtimeOptions({ project }));
+  };
+  const joined = await identity('joined');
+  assert.notDeepEqual(joined, await identity('root'));
+  assert.equal(JSON.stringify(joined).includes('Private observation'), false);
+  await assert.rejects(identity('invalid'), /dataverseExpandLimit/);
+});
+
 test('project files: v1 reports unknown keys, v2 rejects them, pending parsers report a diagnostic', async (t) => {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'config-keys-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
