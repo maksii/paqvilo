@@ -111,6 +111,57 @@ test('List rows can find completed automated flows by creation time and expand W
   );
 });
 
+test('run history hides expired flowruns immediately and the elastic sweep releases only their replay state', async (t) => {
+  const { store, runs, clock } = await fixture(t);
+  const org = await createOrganizationRuntime({ store, settings: dataverseSettings({ enabled: false }) });
+  ownedFixture(t).add(() => org.close());
+  const expired = await runs.start({ processId: FLOW });
+  await runs.journal(expired.id, 'Read', { outputs: { body: 'expired' } });
+  await runs.complete(expired.id);
+  const waiting = await runs.start({ processId: FLOW });
+  await runs.suspend(waiting.id, { actionPath: 'Approval', wait: { kind: 'approval', id: 'open' } });
+  clock.advance(86400000);
+  const fresh = await runs.start({ processId: FLOW });
+  await runs.journal(fresh.id, 'Read', { outputs: { body: 'retained' } });
+  await runs.complete(fresh.id);
+  clock.advance(27 * 86400000 - 1);
+  assert.equal(runs.get(expired.id).status, 'Succeeded');
+  assert.deepEqual(
+    runs.list().map((run) => run.id),
+    [fresh.id, waiting.id, expired.id],
+  );
+  clock.advance(1);
+  assert.deepEqual(
+    store.tableRows('flowrun').map((row) => row.flowrunid),
+    [waiting.id, fresh.id],
+  );
+  // A live row in another partition cannot stand in for the expired local run.
+  store.state.tables.flowrun.push({ flowrunid: expired.id, partitionid: 'external' });
+  assert.equal(runs.get(expired.id), null);
+  assert.deepEqual(
+    runs.list().map((run) => run.id),
+    [fresh.id, waiting.id],
+  );
+  assert.deepEqual(
+    runs.list({ status: 'Succeeded' }).map((run) => run.id),
+    [fresh.id],
+  );
+  assert.ok(store.state.simulator.flowRuns[expired.id].journal);
+  assert.equal(await sweepExpired({ store, clock: () => +clock.now() }), 1);
+  assert.equal(Object.hasOwn(store.state.simulator.flowRuns, expired.id), false);
+  assert.equal(runs.get(fresh.id).journal.Read.outputs.body, 'retained');
+  assert.equal(runs.get(waiting.id).status, 'Waiting');
+  // An unrelated partition can use the same row ID as a local run.
+  store.state.tables.flowrun.push({
+    flowrunid: fresh.id,
+    partitionid: 'external',
+    createdon: expired.starttime,
+    ttlinseconds: 1,
+  });
+  assert.equal(await sweepExpired({ store, clock: () => +clock.now() }), 1);
+  assert.equal(runs.get(fresh.id).journal.Read.outputs.body, 'retained');
+});
+
 test('flowrun retention applies to completed history, leaving pending work and unrelated organizations alone', async (t) => {
   const { store, clock, runs } = await fixture(t);
   store.state.mappings.flowrun = {

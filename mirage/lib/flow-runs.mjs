@@ -98,7 +98,9 @@ export function createFlowRunStore({
     return store.state.simulator.flowRuns;
   };
   const table = () => (store.state.tables.flowrun ??= []);
-  const indexOf = (id) => table().findIndex((row) => same(row.flowrunid, id));
+  // Locally tracked runs use the default partition. Other partitions may repeat their IDs.
+  const localRun = (row) => row.partitionid == null;
+  const indexOf = (id) => table().findIndex((row) => localRun(row) && same(row.flowrunid, id));
   // start() appends each run, so table order is start order: newest first is that order reversed. starttime is for display
   // only, so a wall clock stepped back (an NTP or WSL time resync) cannot reorder runs or make pruning drop the newest one.
   const newestFirst = (rows) => rows.toReversed();
@@ -119,10 +121,14 @@ export function createFlowRunStore({
     return first?.traceId ? { traceId: first.traceId, traceSpanId: first.spanId ?? null } : {};
   };
 
-  function view(id, { journal = true } = {}) {
-    const row = table()[indexOf(id)],
-      entry = runs()[id];
-    if (!row || !entry) return null;
+  // Reads use the same elastic expiry filter as Dataverse. Mutations still address the backing table by index.
+  const visibleRows = () => store.tableRows(FLOW_RUN_TABLE).filter(localRun);
+  const view = (id) => viewRow(visibleRows().find((row) => same(row.flowrunid, id)));
+  function viewRow(row, { journal = true } = {}) {
+    if (!row) return null;
+    const id = row.flowrunid;
+    const entry = runs()[id];
+    if (!entry) return null;
     return {
       id: row.flowrunid,
       processId: row.workflowid,
@@ -191,10 +197,7 @@ export function createFlowRunStore({
   function pruneIn() {
     const all = runs(),
       rows = table();
-    const tracked = newestFirst(rows.filter((row) => all[row.flowrunid]));
-    // The elastic-table expiry job may already have removed completed rows since the last pruning pass.
-    const retained = new Set(tracked.map((row) => row.flowrunid));
-    for (const id of Object.keys(all)) if (!retained.has(id)) delete all[id];
+    const tracked = newestFirst(rows.filter((row) => localRun(row) && all[row.flowrunid]));
     const remove = new Set(
       tracked
         .slice(keepRuns)
@@ -202,7 +205,7 @@ export function createFlowRunStore({
         .map((row) => row.flowrunid),
     );
     for (let i = rows.length - 1; i >= 0; i--)
-      if (remove.has(rows[i].flowrunid)) {
+      if (localRun(rows[i]) && remove.has(rows[i].flowrunid)) {
         delete all[rows[i].flowrunid];
         store.removeRow('flowrun', rows, i);
       }
@@ -491,6 +494,7 @@ export function createFlowRunStore({
         if (ttl === 0) {
           unretained = view(runId);
           store.removeRow('flowrun', table(), index);
+          delete runs()[runId];
         }
         pruneIn();
       });
@@ -517,18 +521,18 @@ export function createFlowRunStore({
     get: (runId) => view(runId),
     list({ processId, status } = {}) {
       return newestFirst(
-        table().filter(
+        visibleRows().filter(
           (row) =>
             runs()[row.flowrunid] &&
             (!processId || same(row.workflowid, processId)) &&
             (!status || row.status === status),
         ),
-      ).map((row) => view(row.flowrunid, { journal: false }));
+      ).map((row) => viewRow(row, { journal: false }));
     },
     /** Waiting runs and their waits; state 'overdue' or 'pending' filters by timeoutAt against the clock. */
     waits({ state } = {}) {
       const at = now();
-      return table()
+      return visibleRows()
         .filter((row) => row.status === 'Waiting' && runs()[row.flowrunid]?.wait)
         .map((row) => {
           const wait = runs()[row.flowrunid].wait;

@@ -20,6 +20,8 @@ import { isLoopbackUrl, loopbackFetch } from './dataverse-webhooks.mjs';
 import { DEAD_LETTER_SUFFIX } from './message-bus.mjs';
 import { localOrganizationService, validateServiceProfile } from './local-organization-service.mjs';
 import { parseExpand, parseSelect } from './odata-query.mjs';
+import { isElastic, samePartition } from './dataverse-elastic.mjs';
+import { scalar } from './dataverse-values.mjs';
 import { createWebApiFormatter } from './webapi-format.mjs';
 import { httpRow, linkNavigations } from './dataverse-json-response.mjs';
 import { shapeOwnerAnnotations } from './dataverse-records.mjs';
@@ -220,29 +222,41 @@ function expandRows(store, service, entity, rows, specs, select) {
         ['$orderby', spec.orderby],
       ].filter(([, v]) => v != null),
     );
-    const targets = service.query(rel.entity, query).value,
-      keys = targets.map((target) => target[rel.to]);
+    const targets = service.query(rel.entity, query).value;
+    // Retain the join keys before the nested projection drops lookup columns or their companion partition IDs.
+    const targetMapping = store.resolveMapping(rel.entity);
+    const keys = targets.map((target) => joinKey(target, rel.to, targetMapping, mapping, rel.many !== false));
     expandRows(store, service, rel.entity, targets, spec.expand, spec.select);
     for (const row of rows) {
-      let linked = row[rel.from] == null ? [] : targets.filter((_, i) => same(keys[i], row[rel.from]));
+      const from = joinKey(row, rel.from, mapping, targetMapping, rel.many === false);
+      let linked =
+        from.id == null
+          ? []
+          : targets.filter((_, i) => same(keys[i].id, from.id) && samePartition(keys[i].partition, from.partition));
       if (spec.top != null) linked = linked.slice(0, Number(spec.top));
       row[spec.navigation] = rel.many === false ? (linked[0] ?? null) : linked;
     }
   }
-  if (select)
+  if (select && select !== '*')
     rows.splice(
       0,
       rows.length,
       ...rows.map((row) =>
         selected(
-          store,
-          entity,
+          mapping,
           row,
           select,
           specs.map((s) => s.navigation),
         ),
       ),
     );
+}
+function joinKey(row, name, mapping, other, lookup) {
+  const value = row[name];
+  let partition;
+  if (lookup && isElastic(other)) partition = row[`${name}pid`] ?? value?.partitionid;
+  if (!lookup && isElastic(mapping)) partition = row.partitionid;
+  return { id: scalar(value), partition };
 }
 function expandable(relationships, navigation, mapping) {
   const rel = Object.hasOwn(relationships, navigation) ? relationships[navigation] : null;
@@ -257,10 +271,17 @@ function expandable(relationships, navigation, mapping) {
 }
 // A selected lookup property (_<name>_value) names the stored lookup column <name>.
 const lookupColumn = (name) => /^_(.+)_value$/.exec(name)?.[1] ?? name;
-const selected = (store, logical, row, select, navigations) => {
+const identityColumns = (mapping) => (isElastic(mapping) ? [mapping.idColumn, 'partitionid'] : [mapping.idColumn]);
+function includeRowIdentity(mapping, select) {
+  const columns = typeof select === 'string' ? parseSelect(select) : null;
+  if (!columns) return select;
+  for (const key of identityColumns(mapping)) if (!columns.includes(key)) columns.push(key);
+  return columns.join(',');
+}
+const selected = (mapping, row, select, navigations) => {
   const keep = new Set([
     ...parseSelect(select).flatMap((name) => [name, lookupColumn(name)]),
-    store.resolveMapping(logical).idColumn,
+    ...identityColumns(mapping),
     ...navigations,
   ]);
   return Object.fromEntries(Object.entries(row).filter(([key]) => keep.has(key.split('@')[0])));
@@ -287,27 +308,33 @@ function dataverseConnectorRows(store, full = false) {
   };
   const readDefinition = (mapping, key) =>
     store.fieldDefinition(mapping.logicalName, key, store.recordPipeline?.readFields);
-  const annotate = (row, mapping, expand) => {
+  const annotate = (row, mapping) => {
     // Keep the connector's values. The Web API also converts numbers to HTTP serialization tokens.
     const annotated = httpRow(fullRowContext, mapping, { ...row }, readDefinition);
     for (const key of Object.keys(annotated)) if (key.includes('@odata.')) row[key] = annotated[key];
     const relationships = mapping.relationships ?? {};
     if (row['@odata.id']) linkNavigations(row, row['@odata.id'], Object.keys(relationships));
+  };
+  const present = (row, mapping, expand, select) => {
+    if (full) annotate(row, mapping);
+    // The partition participates in the ETag and row address even when the caller omitted it from $select.
+    if (isElastic(mapping) && parseSelect(select)?.includes('partitionid') === false) delete row.partitionid;
+    const relationships = mapping.relationships ?? {};
     for (const spec of expand) {
       const value = row[spec.navigation];
       const relationship = relationships[spec.navigation];
       if (!value || !relationship) continue;
       const target = formatter.mappingFor(relationship.entity);
-      for (const item of Array.isArray(value) ? value : [value]) annotate(item, target, spec.expand ?? []);
+      for (const item of Array.isArray(value) ? value : [value]) present(item, target, spec.expand ?? [], spec.select);
     }
     return row;
   };
   return {
-    row(entity, value, expand = []) {
+    row(entity, value, expand = [], select) {
       if (value == null || typeof value !== 'object') return value;
       const mapping = formatter.mappingFor(entity);
       const row = owned(formatter.formatEntity(value, mapping, { etag: true, expand }));
-      return full ? annotate(row, mapping, expand) : row;
+      return present(row, mapping, expand, select);
     },
     fetched: (answer) =>
       answer.columns
@@ -423,6 +450,8 @@ function getDataverseItem(service, entity, p, rows) {
         selected ? { allColumns: false, columns: selected } : undefined,
         p.partitionId != null ? { partitionId: p.partitionId } : {},
       ),
+      [],
+      p.$select,
     ),
   };
 }
@@ -470,15 +499,13 @@ function listDataverseRecords(store, service, entity, p, shape) {
   const q = {};
   for (const key of ['$filter', '$orderby', '$top', ...(p.$expand ? [] : ['$select'])])
     if (p[key] !== undefined) q[key] = p[key];
-  // A selected row keeps its id column, as a Web API row does.
-  const idColumn = store.resolveMapping(entity).idColumn;
-  if (typeof q.$select === 'string' && !parseSelect(q.$select).includes(idColumn)) q.$select += `,${idColumn}`;
+  if (q.$select != null) q.$select = includeRowIdentity(store.resolveMapping(entity), q.$select);
   const { value: all, ...rest } = service.query(entity, q);
   const rows = all.slice((page - 1) * LIST_PAGE, page * LIST_PAGE);
   const expand = p.$expand ? parseExpand(p.$expand) : [];
   if (p.$expand) expandRows(store, service, entity, rows, expand, p.$select);
   return answer(
-    rows.map((row) => shape.row(entity, row, expand)),
+    rows.map((row) => shape.row(entity, row, expand, p.$select)),
     all.length > page * LIST_PAGE,
     rest,
   );

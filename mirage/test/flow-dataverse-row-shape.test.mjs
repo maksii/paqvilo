@@ -69,6 +69,74 @@ const withoutEtag = ({ '@odata.etag': etag, ...row }) => {
   return row;
 };
 
+// @test-kind contract: generated row links and ETags identify the addressed local elastic partition.
+test('elastic connector links and row versions retain case-sensitive partitions through select and expand', async () => {
+  const items = ['East', 'east', 'East #1'].map((partitionid) => ({
+    x_childid: CHILD,
+    partitionid,
+    x_name: 'Row ' + partitionid,
+    x_parentid: PARENT,
+  }));
+  const data = store(items);
+  const child = data.state.mappings.x_child;
+  child.tableType = 'Elastic';
+  child.fields.partitionid = { type: 'string' };
+  child.relationships.fans = { entity: 'x_parent', from: 'x_childid', to: 'x_favorite', many: true };
+  data.state.mappings.x_parent.relationships = {
+    children: { entity: 'x_child', from: 'x_parentid', to: 'x_parentid', many: true },
+    favorite: { entity: 'x_child', from: 'x_favorite', to: 'x_childid', many: false },
+  };
+  Object.assign(data.state.tables.x_parent[0], {
+    x_favorite: { id: CHILD, logical_name: 'x_child', partitionid: 'east' },
+    x_favoritepid: 'east',
+  });
+  const connectors = createConnectorRuntime({ store: data });
+  const invoke = async (operationId, parameters) =>
+    (
+      await connectors.invoke({
+        connectorId: 'shared_commondataserviceforapps',
+        operationId,
+        parameters,
+        context: { principal: profile },
+      })
+    ).body;
+  const check = (row, item, { etag = true, selected = true } = {}) => {
+    const partition = item.partitionid === 'East #1' ? 'East%20%231' : item.partitionid;
+    const edit = `x_children(x_childid=${CHILD},partitionid='${partition}')`;
+    assert.equal(row.x_name, item.x_name);
+    assert.equal(row['@odata.editLink'], edit);
+    assert.equal(row['@odata.id'], '/api/data/v9.2/' + edit);
+    assert.equal(row['x_parentid@odata.navigationLink'], '/api/data/v9.2/' + edit + '/x_parentid');
+    if (etag) assert.equal(row['@odata.etag'], data.etag(item));
+    assert.equal(Object.hasOwn(row, 'partitionid'), !selected);
+  };
+  const query = { entityName: 'x_children', $select: 'x_name' };
+  const listed = await invoke('ListRecords', query);
+  const linked = await invoke('ListRecords', { ...query, $expand: 'fans($select=x_name)' });
+  assert.deepEqual(
+    linked.value.map((row) => row.fans.length),
+    [0, 1, 0],
+  );
+  const full = await invoke('ListRecords', { entityName: 'x_children' });
+  const minimal = await invoke('ListRecords', { ...query, 'x-ms-odata-metadata-full': false });
+  const {
+    value: [parent],
+  } = await invoke('ListRecords', {
+    entityName: 'x_parents',
+    $select: 'x_name',
+    $expand: 'children($select=x_name),favorite($select=x_name)',
+  });
+  for (const [i, item] of items.entries()) {
+    check(await invoke('GetItem', { ...query, recordId: CHILD, partitionId: item.partitionid }), item);
+    check(listed.value[i], item);
+    check(linked.value[i], item);
+    check(full.value[i], item, { selected: false });
+    check(parent.children[i], item);
+    assert.deepEqual(minimal.value[i], { x_childid: CHILD, x_name: item.x_name, '@odata.etag': data.etag(item) });
+  }
+  check(parent.favorite, items[1], { etag: false });
+});
+
 test('ListRecords indexes merged site relationships once per answer and refreshes them for the next action', async () => {
   const data = store([1, 2, 3].map((n) => ({ x_childid: CHILD.slice(0, -1) + n, x_siteid: PARENT })));
   let navigation = 'related';

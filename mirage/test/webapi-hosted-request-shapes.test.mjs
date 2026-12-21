@@ -157,6 +157,36 @@ test('a site can serve an earlier keyed read after an external update, until the
   assert.equal((await read()).json.x_name, 'Inside');
 });
 
+// @test-kind contract: concurrent permission rechecks see the same cache candidate until it expires
+test('overlapping keyed reads keep the original projection after an external update', async (t) => {
+  const observed = { ...HOSTED, webApiReadCache: { seconds: 300, externalUpdates: 'stale' } };
+  const { app, call } = await portal(t, { observed });
+  const read = () => call('GET', `/_api/x_items(${ITEM})?$select=x_name`);
+  const cached = await read();
+  await app.store.update('x_item', ITEM, { x_name: 'Outside' }, { admin: true });
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const original = app.store.readOperation;
+  app.store.readOperation = async (...args) => {
+    app.store.readOperation = original;
+    entered.resolve(true);
+    await resume.promise;
+    return original.apply(app.store, args);
+  };
+  const pending = read();
+  let overlapping;
+  try {
+    assert.equal(await Promise.race([entered.promise, pending.then(() => false)]), true, 'permission recheck');
+    overlapping = await read();
+  } finally {
+    resume.resolve();
+  }
+  const delayed = await pending;
+  assert.equal(overlapping.text, cached.text);
+  assert.equal(delayed.text, cached.text);
+  assert.equal((await read()).text, cached.text);
+});
+
 // @test-kind contract: a stale-read observation never overrides the current visitor's permissions
 test('stale keyed reads do not survive loss of access', async (t) => {
   const observed = { ...HOSTED, webApiReadCache: { seconds: 300, externalUpdates: 'stale' } };

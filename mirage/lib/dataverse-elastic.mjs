@@ -170,6 +170,20 @@ const elasticTables = (store) =>
 const hasExpired = (store, now) =>
   elasticTables(store).some((logical) => (store.state.tables[logical] ?? []).some((row) => isExpired(row, now)));
 
+function removeExpiredRow(store, logical, rows, index, idColumn) {
+  const row = rows[index];
+  store.removeRow(logical, rows, index);
+  // The run store owns only unpartitioned flowruns. Release their replay state in the same transaction.
+  if (logical === 'flowrun' && samePartition(row.partitionid, null)) {
+    delete store.state.simulator?.flowRuns?.[row.flowrunid];
+  }
+  store.recordCommittedEvent(logical, 'delete', row, [idColumn], {
+    target: { [idColumn]: row[idColumn] },
+    previous: row,
+    identity: null,
+  });
+}
+
 /**
  * Purges every expired elastic row in one store transaction: a system delete, with no plug-in pipeline of its own.
  * Each delete is a committed delete event, so change tracking reports it. Returns the number of rows purged.
@@ -184,14 +198,8 @@ export function sweepExpired(api) {
       const mapping = store.state.mappings[logical];
       const rows = store.state.tables[logical] ?? [];
       for (let index = rows.length - 1; index >= 0; index -= 1) {
-        const row = rows[index];
-        if (!isExpired(row, now)) continue;
-        store.removeRow(logical, rows, index);
-        store.recordCommittedEvent(logical, 'delete', row, [mapping.idColumn], {
-          target: { [mapping.idColumn]: row[mapping.idColumn] },
-          previous: row,
-          identity: null,
-        });
+        if (!isExpired(rows[index], now)) continue;
+        removeExpiredRow(store, logical, rows, index, mapping.idColumn);
         purged += 1;
       }
     }

@@ -842,6 +842,7 @@ export async function handleWebApi(req, res, url, deps) {
   try {
     await route(req, res, url, cache ? { ...deps, json: cache.capture(deps.json) } : deps);
   } catch (cause) {
+    cache?.discard();
     if (res.headersSent) throw cause;
     const response = webApiErrorResponse(cause, webApiErrorOptions(req, url, deps));
     deps.onError?.(cause, response);
@@ -960,21 +961,28 @@ function readCache(req, url, deps) {
     readCaches.set(store, entries);
   }
   const found = entries.get(key);
-  const current = found && found.expires > now ? found : null;
+  const current = found && found.expires > now ? found : undefined;
   if (current?.revision === revision) return { hit: current };
-  entries.delete(key);
+  // Leave a live candidate in place while rechecking access. An overlapping
+  // read must not see a miss, or resurrect an invalidated entry when it finishes.
+  if (!current) entries.delete(key);
+  const unchanged = () => entries.get(key) === current;
+  const discard = () => {
+    if (unchanged()) entries.delete(key);
+  };
   return {
+    discard,
     capture:
       (json) =>
       (out, status, body, headers = {}, options) => {
         // An answer written as its own text (an indented JSON.NET portal) is kept with that text; other options are not.
         const wireText =
           options && Object.keys(options).every((name) => name === 'wireText') ? options.wireText : undefined;
-        if (status === 200 && body && typeof body === 'object' && (!options || typeof wireText === 'string')) {
-          if (current && sameProjection(current.body, body)) {
-            entries.set(key, current);
-            return sendCachedRead(json, out, current);
-          }
+        if (status !== 200 || !body || typeof body !== 'object' || (options && typeof wireText !== 'string')) {
+          discard();
+        } else if (unchanged()) {
+          if (current && sameProjection(current.body, body)) return sendCachedRead(json, out, current);
+          discard();
           const kept = Object.fromEntries(
             Object.entries(headers).filter(
               ([name]) => !['x-ms-request-id', 'server-timing'].includes(name.toLowerCase()),

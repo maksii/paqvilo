@@ -101,7 +101,7 @@ Our demo returned successful reads, so this model is opt-in. See Olashyn's
 - In hosted response mode the timeout answer is HTTP 400 with `Script execution timed out after N seconds`.
   The message uses the site's limit. The worker still stops at its shorter local limit. If a recording shows
   a shorter platform deadline, set `observed.serverLogicTimeout: { seconds: 120 }` to cap the site setting.
-  Optionally include `flowPayloadBytes` in that object to reproduce a successful `TriggerAsync` call whose
+  Optionally include `flowPayloadBytes` in that object to reproduce a `TriggerAsync` flow with an HTTP 200 response whose
   caller times out. Use the first failing UTF-8 payload size you measured, before adding portal fields.
   The simulation keeps the successful flow run and ends the caller immediately, without a two-minute wait.
   No payload threshold is assumed by default.

@@ -1,4 +1,5 @@
 import { fieldKind, isDateOnlyField } from './dataverse-values.mjs';
+import { isElastic, recordKey } from './dataverse-elastic.mjs';
 import { roundTripDouble } from './dataverse-json-reader.mjs';
 import {
   decimalParts,
@@ -202,6 +203,12 @@ const imageOf = (mapping, readDefinition) => (name) => {
 
 const LOOKUP_KINDS = new Set(['lookup', 'customer', 'owner']);
 const isExpanded = (value) => value !== null && typeof value === 'object' && !isExactNumeric(value);
+// Encode the partition as a path value, leaving the key predicate's OData punctuation intact.
+function addressKey(mapping, id, partition) {
+  if (!isElastic(mapping) || partition == null) return id;
+  return recordKey(mapping, { [mapping.idColumn]: id, partitionid: encodeURIComponent(partition) });
+}
+
 /** The numbers of a row as the Web API writes them and, under full metadata, the types of its values and its own address. */
 export function httpRow(c, mapping, row, readDefinition) {
   const full = fullMetadata(c);
@@ -220,7 +227,7 @@ export function httpRow(c, mapping, row, readDefinition) {
   }
   const id = row[mapping.idColumn];
   if (!full || !id) return row;
-  const edit = mapping.entitySet + '(' + id + ')';
+  const edit = mapping.entitySet + '(' + addressKey(mapping, id, row.partitionid) + ')';
   const url = c.origin + '/api/data/' + c.version + '/' + edit;
   row['@odata.type'] = '#Microsoft.Dynamics.CRM.' + mapping.logicalName;
   row['@odata.id'] = url;
