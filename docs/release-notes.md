@@ -34,9 +34,12 @@ pinned to the old version. For a prerelease build, follow [branch packages](bran
   response replace your current selection. [Switch several rules](../mirage/docs/sim-administration.md#switch-declarative-rules-together)
   in one request. Persisted runtimes can undo the latest batch after a restart. In dry-run mode, undo before stopping.
   Use `PATCH /_sim/api/environment/variables` to set and clear multiple overrides in one reload.
-- **Local services.** [Startup profiles](../mirage/docs/data-packs.md#startup-profiles) can allocate a free
+- **Shared organizations.** [Startup profiles](../mirage/docs/data-packs.md#startup-profiles) apply each dataset
+  once across portals. Each slice can register plug-in rules, record its provenance, patch existing records,
+  refine persona groups and grant permissions to its own website alongside exported rules.
+- **Local services.** A portal can allocate a free
   loopback port per companion. A service can use Mirage's local Dataverse and Entra endpoints. Its URL rewrites,
-  environment overrides and rule switches last only while the services are attached.
+  operation modes, environment overrides and rule switches last only while the services are attached.
 - **Forms, lists and queries.** Check lookup views, many-to-many subgrids and responsive forms against your
   export. Literal FetchXML `ne` and `neq` now match stored nulls in numeric, money, Boolean and choice columns.
   Distinct queries can page by cookie when the projected row keys are unambiguous. Recheck tests that assumed

@@ -370,10 +370,11 @@ test(
           disabled: { operations: { [key]: { mode: 'disabled' } } },
           dynamic: {
             dataverse: { enabled: true, port: 0 },
-            operations: { [key]: { mode: 'clr' } },
+            operations: { [key]: { mode: 'disabled' } },
             companionServices: [
               {
                 name: 'dynamic-companion',
+                operations: { [key]: { mode: 'clr' } },
                 cwd: 'companion',
                 command: [process.execPath, 'server.mjs'],
                 port: 0,

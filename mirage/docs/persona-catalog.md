@@ -71,7 +71,7 @@ export default {
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Top level          | `version: 1`, required `groups`, `personas` arrays; optional `contexts`, `scenarios`. Empty arrays are valid. Unknown fields fail.                                                                                  |
 | IDs and keys       | Lowercase letters, digits, dots, underscores, hyphens; start with a letter/digit. Unique within each collection; subgroup IDs unique within a group.                                                                |
-| Groups             | Required `id`, `label` (1–60 characters); optional integer `order`, `subgroups`. Subgroups accept `id`, `label`, `order` only. Two levels maximum.                                                                  |
+| Groups             | Groups and subgroups require `id` and `label` (1–60 characters). Both accept an optional `hint` (1–160 characters) and integer `order`. Only groups can contain `subgroups`.                                        |
 | Personas           | Required `key`, GUID `contactId`, declared `group`; optional `label` (1–80), declared `subgroup`, `tags`, `description`, `order`, `startPath`, declared `context`, `extensions`. GUID matching ignores case/braces. |
 | Tags / description | Up to 20 lowercase alphanumeric/hyphen tags, each 1–40 characters. Plain-text description up to 500; card shows its first line. HTML is escaped.                                                                    |
 | Ordering           | Integer `order`, default 1000; then label and stable ID/key. Other contacts follow catalogue groups.                                                                                                                |
@@ -91,8 +91,10 @@ change browser locale or viewport.
 
 ## Storage and precedence
 
-- A preset supplying a catalogue replaces state metadata; one without it preserves the existing catalogue. Dataset
-  fragments add entries by key/ID; existing state wins. Group subgroups merge by ID.
+- A preset supplying a catalogue replaces state metadata. One without it preserves the existing catalogue. Dataset
+  fragments add entries by key/ID and existing state wins by default. Group subgroups merge by ID. An
+  [additive dataset fragment](data-packs.md#additive-dataset-fragments) can set `groupMetadata: 'slice'` to update
+  the labels and supplied hints of matching groups and subgroups.
 - Matching pack catalogues apply to every state. State entries win; among packs, the first registered definition wins.
   Conflicting contact IDs for a pack key produce `PERSONA_CATALOG_KEY_CONFLICT`.
 - Missing pack contacts increment `skipped` silently. Each missing/inactive state contact produces
@@ -101,7 +103,8 @@ change browser locale or viewport.
   configurations/scenarios.
 
 Each authored catalogue declares its referenced groups/personas/contexts. `mergePersonaCatalogs(primary, fallback)`
-merges without mutating inputs. State catalogues survive restart and state export.
+merges without mutating inputs. Pass `{ groupMetadata: 'slice' }` as a third argument to prefer display text from
+the second catalogue. State catalogues survive restart and state export.
 
 ## Picking and management
 
@@ -115,7 +118,7 @@ draft. Note your intended changes, select **Use saved roles**, then reapply your
 deleted, choose another contact before editing roles.
 
 Search ignores accents/case and AND-matches terms across label, contact name, key, email, account, roles, group/subgroup
-labels, tags and full description. Facet values combine with OR within a facet and AND between facets. Counts exclude
+labels and hints, tags and full description. Facet values combine with OR within a facet and AND between facets. Counts exclude
 duplicated Default/Pinned/Recent cards. **Has web roles** hides entries without effective roles. Share filters as
 `#access?q=reviewer&tag=own&role=Reviewer`.
 

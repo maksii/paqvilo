@@ -31,7 +31,10 @@ import { docsLinks } from './lib/docs-links.mjs';
 import { simulationSettings, simulationReport } from './lib/simulation-settings.mjs';
 import { createSimulationPersistence } from './lib/simulation-persistence.mjs';
 import { dataverseOrganizationId } from './lib/dataverse-organization.mjs';
-import { focusPersonas, profileOperations } from './lib/startup-profiles.mjs';
+import { isDatasetPermission } from './lib/dataset-permissions.mjs';
+import { forgetDatasetPlugin, resetDatasetSlices } from './lib/dataset-slices.mjs';
+import { datasetApplied } from './lib/startup-dataset.mjs';
+import { focusPersonas, profileDatasets, profileOperations } from './lib/startup-profiles.mjs';
 import { startCompanions } from './lib/companion-services.mjs';
 import { attachCompanionOverrides } from './lib/companion-overrides.mjs';
 import { preserveDataOwnedTables, preserveOrganizationPresetSections } from './lib/organization-presets.mjs';
@@ -251,6 +254,8 @@ import {
   sharedManagementTables,
   sharedOrganizationHost,
   sharedPortalOptions,
+  sharedStartupPreset,
+  sharedStartupSettings,
   sharedOverlay,
   recordsOfWebsite,
 } from './lib/shared-organization.mjs';
@@ -443,6 +448,7 @@ import { assertPortalSource, portalSourceDir } from './lib/source-dialect.mjs';
 import { collectWebApiErrorTemplates } from './lib/webapi-error-templates.mjs';
 import { collectDataverseErrorTemplates } from './lib/dataverse-error-templates.mjs';
 import { collectDataverseMetadataDocument } from './lib/dataverse-metadata-document.mjs';
+import { recheckSeededKeys } from './lib/dataverse-metadata-tables.mjs';
 import {
   injectRuntime,
   listViewConfiguration,
@@ -802,6 +808,8 @@ function editKeyedConfiguration(target, request, generatedPresets) {
   }
 }
 function assertPermissionEditable(target, item, key, portal) {
+  if (isDatasetPermission(item))
+    throw error('Edit a dataset permission in its source slice.', 409, 'SOURCE_PERMISSION_READ_ONLY');
   if ((target.simulator.permissionSource ?? 'configured') === 'configured') return;
   const imported =
     item?.imported || portal.records.some((record) => record.kind === 'tablepermission' && record.id === key);
@@ -867,6 +875,7 @@ function editListedConfiguration(target, { kind, key, method, body }, portal) {
   if (kind === 'permissions') assertPermissionEditable(target, owner[kind][index], key, portal);
   assertConfigurationTarget(method, index >= 0);
   if (method === 'DELETE') {
+    if (kind === 'plugins') forgetDatasetPlugin(target, key);
     owner[kind].splice(index, 1);
     return;
   }
@@ -1112,7 +1121,13 @@ async function createPortalGroup(options, runtime) {
     throw new Error('additionalPortals requires a Power Pages runtime and an array of portal options.');
   const { additionalPortals, ...primary } = options;
   if (!additionalPortals.length) return createSimulator(primary);
+  primary.preset = sharedStartupPreset(primary, additionalPortals);
+  if (primary.startupProfile) primary.presetMode ??= 'bootstrap';
   const group = sharedOrganizationHost();
+  const { operations, ...settings } = sharedStartupSettings(primary, additionalPortals);
+  group.startupOperations = operations;
+  Object.assign(primary, settings);
+  const members = [];
   const owner = await createSimulator({ ...primary, [PORTAL_GROUP]: group });
   try {
     for (const portal of additionalPortals) {
@@ -1124,9 +1139,15 @@ async function createPortalGroup(options, runtime) {
           [PORTAL_GROUP]: group,
         }),
       );
-      group.members.push(member);
+      // A public close on any listener drains the organization, including services belonging to siblings.
+      // Keep the bound listener closer private so the owner can drain each listener without recursing.
+      group.closeMembers.push(member.close);
+      member.close = owner.close;
+      members.push(member);
     }
-    return Object.assign(owner, { additionalPortals: [...group.members] });
+    // All listeners and scoped datasets must be ready before starting any service.
+    await group.launchCompanions(group.companionPortals);
+    return Object.assign(owner, { additionalPortals: members });
   } catch (error_) {
     await owner.close();
     throw error_;
@@ -1676,7 +1697,7 @@ export async function createSimulator(options) {
     // The local rules (without imported: true) remain available across the organization.
     const model = buildPermissionModel(portal, portalGroup ? websitePermissionState(portal, state) : state, {
       relationships: solutionData.relationships,
-      ...(portalGroup ? { source: state.simulator?.permissionSource ?? 'combined' } : {}),
+      ...(portalGroup ? { source: state.simulator?.permissionSource ?? 'combined', shared: true } : {}),
     });
     return {
       model,
@@ -1686,6 +1707,25 @@ export async function createSimulator(options) {
         settings: { ...state.settings, ...model.settings },
       },
     };
+  };
+  // A sibling can add a slice or replace the shared preset. Prepare each website's new grant list before
+  // committing, keeping the owner's compiled permissions in the shared checkpoint regardless of the caller.
+  const permissionView = {
+    compile: compilePermissions,
+    publish(model) {
+      appliedPermissionModel = model;
+    },
+  };
+  portalGroup?.permissionViews.push(permissionView);
+  const preparePermissionViews = (candidate) => {
+    const views = portalGroup?.permissionViews;
+    if (!views || (!store.state.datasetPermissions && !candidate.state.datasetPermissions))
+      return () => permissionView.publish(candidate.model);
+    const models = views.map((view) =>
+      view === permissionView ? candidate.model : view.compile(candidate.state).model,
+    );
+    candidate.state.permissions = models[0].permissions;
+    return () => views.forEach((view, index) => view.publish(models[index]));
   };
   // Every replacement keeps solution-derived mappings, column metadata and seeded rows current.
   const replaceCompiledState = async (
@@ -1697,8 +1737,10 @@ export async function createSimulator(options) {
         owned: store.isInitializing() || store.snapshotRevision(state) !== undefined,
       }),
     );
+    const publishModel = preparePermissionViews(candidate);
     sourceComponentStorage?.materialize(candidate.state);
     managementStorage?.materialize(candidate.state);
+    const keyDiagnostics = sharedOrganization || organization ? recheckSeededKeys(candidate.state, store.state) : [];
     // Source composition produced this private detached candidate; normalization
     // can adopt it without cloning the entire business graph again.
     await store.replaceState(candidate.state, {
@@ -1709,11 +1751,12 @@ export async function createSimulator(options) {
       nested,
     });
     // The reported model changes with the permissions it describes: when the caller's transaction commits.
-    const publishModel = () => {
-      appliedPermissionModel = candidate.model;
+    const publish = () => {
+      publishModel();
+      keyDiagnostics.forEach(sourceDiagnostic);
     };
-    if (store.inTransaction()) store.onCommit(publishModel);
-    else publishModel();
+    if (store.inTransaction()) store.onCommit(publish);
+    else publish();
   };
   if (!['data-only', 'apply'].includes(presetConfiguration))
     throw new Error('presetConfiguration must be data-only or apply');
@@ -1727,13 +1770,14 @@ export async function createSimulator(options) {
         },
       )
     : false;
+  const datasets = profileDatasets(startupProfile?.datasets);
   const startupPreset = {
     ...(startupProfile
       ? {
           profile: startupProfile.name,
           startPath: startupProfile.startPath ?? '/',
           defaultPersona: startupProfile.defaultPersona ?? null,
-          datasets: startupProfile.datasets.map((item) => item.id),
+          datasets: [],
         }
       : {}),
     name: preset ?? null,
@@ -1809,7 +1853,7 @@ export async function createSimulator(options) {
   // The shared organization composition (lib/organization-host.mjs): handler maps, memoised catalogues, providers,
   // backend, Dataverse API, operation-mode selection and the one close order.
   const NO_OVERRIDES = Object.freeze({});
-  const effectiveOperations = profileOperations(startupProfile?.operations);
+  const effectiveOperations = profileOperations(portalGroup?.startupOperations ?? startupProfile?.operations);
   const organizationHost =
     sharedOrganization?.organizationHost ??
     (await composeOrganizationHost({
@@ -2322,7 +2366,7 @@ export async function createSimulator(options) {
       // A held flow response is itself an active request. Leave committed work and durable runs to the normal drain.
       if (!sharedOrganization) {
         await attempt(() => organization?.api?.flowRuns?.closeResponses());
-        for (const member of portalGroup?.members ?? []) await attempt(() => member.close());
+        for (const closeMember of portalGroup?.closeMembers ?? []) await attempt(closeMember);
       }
       await attempt(() => personaRuntimes.close());
       await attempt(() => watcher?.close());
@@ -2333,8 +2377,11 @@ export async function createSimulator(options) {
       await attempt(() => closeModelDriven?.());
       // One close order (lib/organization-host.mjs): backend (settles committed work, closes CLR hosts), organization, API, managed identity.
       if (!sharedOrganization) {
+        if (companions) {
+          await attempt(() => organizationHost.settle());
+          await attempt(() => companions.close());
+        }
         await attempt(() => organizationHost.close());
-        await attempt(() => companions?.close());
         await attempt(() => store.closeRecordStorage());
       }
       events.end();
@@ -4248,7 +4295,7 @@ export async function createSimulator(options) {
     // must not publish the preset's rows over it. An explicit /_sim/ apply replaces them and writes them to the file.
     if (via === 'startup' && storageAdapter)
       preserveDataOwnedTables(organizationSections, state, storageAdapter.dataOwned);
-    if (preset.tables && state.provenance?.datasetSlices) delete state.provenance.datasetSlices;
+    resetDatasetSlices(state, preset);
     applyPresetSections(state, preset, name);
     // Scenarios adjust persona/permissions in the same state replacement as their preset.
     if (adjust) await adjust(state);
@@ -5918,8 +5965,10 @@ export async function createSimulator(options) {
     const operationRoute = /^\/operations\/([^/]+)$/.exec(relative);
     if (operationRoute && ['PATCH', 'DELETE'].includes(method))
       return change(async () => {
+        const key = decodeAdminIdentifier(operationRoute[1]);
+        store.companionScope?.assertWritable('operations', [key]);
         const items = await changeOperationOverride({
-          key: decodeAdminIdentifier(operationRoute[1]),
+          key,
           method,
           readBody: () => jsonObjectBody(req),
           operations,
@@ -10838,9 +10887,14 @@ export async function createSimulator(options) {
   recordOwners?.add({ closeHost: closeAppsListener });
   bootstrapStageAt = performance.now();
   startupPhase('preset');
-  const datasets = sharedOrganization ? [] : (startupProfile?.datasets ?? []);
+  // Siblings apply against the same store, but role and grant lookups must use their own website.
+  const previousSlices = (state) =>
+    new Set(datasets.filter((dataset) => datasetApplied(state, dataset, portal)).map(({ id }) => id));
+  let priorSlices = startupPreset.applied ? new Set() : previousSlices(store.state);
   const addDatasets = async (state) => {
     const { applyStartupDatasets } = await import('./lib/data-generation.mjs');
+    // A data preset may replace prior slices. Inspect the adjusted snapshot before generation.
+    if (startupPreset.applied) priorSlices = previousSlices(state);
     await applyStartupDatasets(state, datasets, {
       packs: projectPacks ?? [],
       library: generatedPresets,
@@ -10859,11 +10913,18 @@ export async function createSimulator(options) {
         }),
       { publishFirstCheckpoint: true },
     );
-  else if (datasets.some(({ id }) => !store.state.provenance?.datasetSlices?.includes(id))) {
+  else if (datasets.some(({ id }) => !priorSlices.has(id))) {
     const state = store.snapshot(undefined, { forkTables: true });
     await addDatasets(state);
     const commit = () => saveState(state);
     await (storageAdapter ? storageAdapter.presetApplication(commit) : commit());
+  }
+  if (startupProfile) {
+    const installed = new Set(store.state.provenance?.datasetSlices);
+    for (const { id } of datasets)
+      if (!installed.has(id)) throw new Error('Missing receipt for startup dataset ' + id + '.');
+    startupPreset.datasets = datasets.map(({ id }) => id);
+    startupPreset.appliedDatasets = startupPreset.datasets.filter((id) => !priorSlices.has(id));
   }
   if (startupProfile?.defaultPersona) findPersona(startupProfile.defaultPersona);
   bootstrapTimings.presetMs = Math.round(performance.now() - bootstrapStageAt);
@@ -10977,7 +11038,7 @@ export async function createSimulator(options) {
         dataverse,
         dataverseCertificate,
         storageAdapter,
-        members: [],
+        closeMembers: [],
       });
     // Starts one listener. A start-up error rejects; once listening, the first error is recorded as one diagnostic per
     // listener, because Node ends the process on a listener error that has no handler.
@@ -11004,12 +11065,19 @@ export async function createSimulator(options) {
     // The local identity provider: its own loopback port on the runtime's host, started with
     // the runtime and closed by close() (Ctrl+C, mirage stop, POST /_sim/api/shutdown).
     await externalSignIn.start({ host });
-    if (!sharedOrganization && startupProfile?.companionServices.length) {
+    const companionPortal = {
+      services: startupProfile?.companionServices ?? [],
+      portal: localOrigin,
+      admin: adminOrigin,
+      csrf: adminToken,
+      startupPreset,
+    };
+    const launchCompanions = async (portals) => {
+      const services = portals.flatMap((entry) => entry.services);
+      if (!services.length) return;
       startupPhase('companion-services');
-      companions = await startCompanions(startupProfile.companionServices, {
-        portal: localOrigin,
-        admin: adminOrigin,
-        csrf: adminToken,
+      companions = await startCompanions(services, {
+        portals,
         dataverse,
         applications: dataverseConfig.applications,
         attach: (plan) =>
@@ -11023,15 +11091,25 @@ export async function createSimulator(options) {
           }),
         handleSignals: Boolean(onShutdown),
         onFailure: () => {
-          startupPreset.companionServices = 'stopped';
+          for (const entry of portals) {
+            if (portalGroup) entry.startupPreset.organizationCompanions = 'stopped';
+            if (entry.services.length) entry.startupPreset.companionServices = 'stopped';
+          }
           recordDiagnostic({
             code: 'COMPANION_SERVICE_EXITED',
             message: 'A startup profile companion service stopped unexpectedly.',
           });
         },
       });
-      startupPreset.companionServices ??= 'ready';
-    }
+      for (const entry of portals) {
+        if (portalGroup) entry.startupPreset.organizationCompanions ??= 'ready';
+        if (entry.services.length) entry.startupPreset.companionServices ??= 'ready';
+      }
+    };
+    if (portalGroup) {
+      portalGroup.companionPortals.push(companionPortal);
+      if (!sharedOrganization) portalGroup.launchCompanions = portalGroup.bind(launchCompanions);
+    } else await launchCompanions([companionPortal]);
     bootstrapTimings.listenerMs = Math.round(performance.now() - startedAt);
     bootstrapTimings.memory = { rss: process.memoryUsage().rss, heapUsed: process.memoryUsage().heapUsed };
   } catch (error_) {

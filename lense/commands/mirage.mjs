@@ -14,6 +14,7 @@ import YAML from 'yaml';
 import { catalogueNotFound, loadCatalogue, loadConfig, loadDevTargets, mirageOnlySite } from '../config.mjs';
 import { sourceSelectionText } from '../source-reports.mjs';
 import { catalogueStateFile, sourceBinding } from '../../mirage/lib/source-state.mjs';
+import { additionalPortalOptions, sharedStartupSettings } from '../../mirage/lib/shared-organization.mjs';
 import { runtimePort } from '../../mirage/lib/runtime-port.mjs';
 import { RUNTIME_KINDS } from '../../mirage/lib/runtime-config.mjs';
 import { RUNTIME_ALIVE, RUNTIME_READY, runtimeStartupEvent } from '../startup-progress.mjs';
@@ -855,10 +856,15 @@ const PROBE_ANSWERED = 'answered',
   PROBE_NO_ANSWER = 'no-answer',
   PROBE_NOT_PROBED = 'not-probed';
 
+function companionStopped(runtime) {
+  const receipt = runtime?.startupPreset;
+  return receipt?.companionServices === 'stopped' || receipt?.organizationCompanions === 'stopped';
+}
+
 // timeout null leaves the wait to the caller's signal: for a caller that has observed the runtime ready.
 async function readRuntime(url, fallbackSite = null, options = {}) {
   const { runtime } = await probeRuntime(url, fallbackSite, options);
-  if (runtime?.startupPreset?.companionServices === 'stopped')
+  if (companionStopped(runtime))
     throw new Error('A companion service stopped unexpectedly. Stop Mirage before restarting the profile.');
   return runtime;
 }
@@ -1006,7 +1012,7 @@ export async function discoveries(
         ...entry,
         discovery: file,
         processAlive,
-        ready: Boolean(asked.runtime) && asked.runtime.startupPreset?.companionServices !== 'stopped',
+        ready: Boolean(asked.runtime) && !companionStopped(asked.runtime),
         probe: asked.probe,
         runtime: asked.runtime,
       });
@@ -2131,6 +2137,37 @@ function launchSourceIdentity(cfg, projectInfo, solutionRoots) {
   };
 }
 
+async function launchSettings(cfg, args, options, runtimeIdentity) {
+  const identity = runtimeIdentity(options);
+  if (!options.startupProfile || !cfg.site?.organization) return identity;
+  // A sibling's changed service command or slice invalidates the process too. Hash the whole group in
+  // catalogue order so starting through another member can reuse its listener under the same settings.
+  const members = await additionalPortalOptions(cfg, args);
+  const profiles = new Map(
+    members.map((member) => [
+      member.setup.site,
+      {
+        sourceDir: member.sourceDir,
+        port: member.port,
+        origin: member.origin,
+        settings: runtimeIdentity({ ...member, runtime: options.runtime }),
+      },
+    ]),
+  );
+  profiles.set(cfg.siteName, {
+    sourceDir: cfg.sourceDir,
+    port: Number(args.port ?? DEFAULT_PORT),
+    origin: /^https:\/\//i.test(cfg.origin) ? cfg.origin : null,
+    settings: identity,
+  });
+  const group = cfg.site.organization.portals.map((name) => [name, profiles.get(name)]);
+  const { operations, ...settings } = sharedStartupSettings(options, members);
+  const shared = runtimeIdentity({ ...options, ...settings, startupProfile: { group, operations } });
+  shared.groupStartupProfile = shared.startupProfile;
+  delete shared.startupProfile;
+  return shared;
+}
+
 async function launchIdentity(cfg, args, projectInfo = null) {
   const runtime = args.runtime
     ? { kind: args.runtime }
@@ -2161,6 +2198,7 @@ async function launchIdentity(cfg, args, projectInfo = null) {
   const startup = startupPresetChoice(args, { project: projectInfo, catalogue: cfg.mirageConfig });
   if (args.simulation) options.simulation = { level: args.simulation };
   const scope = projectOnlyLaunch(cfg, args, projectInfo) ? null : catalogueIdentity(cfg);
+  const settings = await launchSettings(cfg, args, options, runtimeIdentity);
   return {
     identity: {
       sourceDir: resolved(sourceDir),
@@ -2170,9 +2208,9 @@ async function launchIdentity(cfg, args, projectInfo = null) {
       runtime,
       simulation: args.simulation ? { level: args.simulation } : (projectInfo?.simulation ?? null),
       modelDriven: projectInfo?.modelDriven ?? cfg.mirageConfig?.modelDriven ?? { trustedExtensions: false },
-      dataverse: options.dataverse ?? null,
+      dataverse: settings.dataverse ?? null,
       // Compared by identityMatches: every identity row of the settings table (secrets hashed).
-      settings: runtimeIdentity(options),
+      settings,
       scope: scope
         ? {
             version: 1,
@@ -2225,17 +2263,34 @@ function settingsMatch(left, right) {
   );
 }
 
+function sameLaunchSite(left, right) {
+  // The group hash covers every source, profile, port and origin. Keep the catalogue and all the
+  // organization-wide comparisons, including the selected site's base preset and source binding.
+  if (left.settings?.groupStartupProfile && right.settings?.groupStartupProfile)
+    return Boolean(
+      left.scope?.configFile &&
+      left.scope.configFile === right.scope?.configFile &&
+      left.scope.version === right.scope.version &&
+      left.organization?.portals.includes(right.scope.siteName) &&
+      right.organization?.portals.includes(left.scope.siteName) &&
+      left.settings.groupStartupProfile === right.settings.groupStartupProfile,
+    );
+  return (
+    (left.sourceDir || right.sourceDir ? samePath(left.sourceDir, right.sourceDir) : true) &&
+    JSON.stringify(left.scope ?? null) === JSON.stringify(right.scope ?? null)
+  );
+}
+
 function identityMatches(left, right) {
   return Boolean(
     left &&
     right &&
-    (left.sourceDir || right.sourceDir ? samePath(left.sourceDir, right.sourceDir) : true) &&
+    sameLaunchSite(left, right) &&
     (left.sourceBinding ?? null) === (right.sourceBinding ?? null) &&
     JSON.stringify(left.organization) === JSON.stringify(right.organization) &&
     samePath(left.stateFile, right.stateFile) &&
     (left.project ?? null) === (right.project ?? null) &&
     (left.portal ?? null) === (right.portal ?? null) &&
-    JSON.stringify(left.scope ?? null) === JSON.stringify(right.scope ?? null) &&
     settingsMatch(left, right) &&
     (left.preset ?? null) === (right.preset ?? null) &&
     (left.presetConfiguration ?? 'data-only') === (right.presetConfiguration ?? 'data-only') &&
@@ -2823,6 +2878,7 @@ function validateProjectLaunchArguments(projectInfo, args) {
 
 function isReusableRuntimeCandidate(session, owned, identity) {
   if (!session.processAlive) return false;
+  if (identity.organization && session.id !== identity.scope?.siteName) return false;
   if (identity.sourceDir ? !samePath(session.sourceDir, identity.sourceDir) : Boolean(session.sourceDir)) return false;
   return owned.some(
     (item) =>
@@ -3887,6 +3943,9 @@ function portalStartSummary(portal) {
       stateFile: portal.session.stateFile ?? portal.session.launch?.stateFile ?? null,
       sourceDir: portal.session.sourceDir,
       ...startedProfile(portal.session),
+      ...(portal.session.runtime?.startupPreset?.profile
+        ? { startupPreset: portal.session.runtime.startupPreset }
+        : {}),
       pid: portal.session.pid,
       started: portal.session.started,
       writesFiles: portal.session.writesFiles ?? [],
@@ -4493,7 +4552,7 @@ function printSessions(sessions) {
 /* NOSONAR: single-pass routine, splitting it would change shared state */ function printSession(session) {
   let state;
   if (session.ready) state = 'ready';
-  else if (session.runtime?.startupPreset?.companionServices === 'stopped') state = 'companion stopped';
+  else if (companionStopped(session.runtime)) state = 'companion stopped';
   // A runtime that was not known to be ready and gave no answer in time may be busy: that is not "starting".
   else if (session.processAlive) state = session.probe === PROBE_NO_ANSWER ? 'no answer yet' : 'starting';
   else state = 'stopped';

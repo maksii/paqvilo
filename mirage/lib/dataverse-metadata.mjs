@@ -2371,22 +2371,27 @@ export function createMetadataService({
 
   function keysOf(src) {
     // The Solution schema keeps a table's keys keyed by name (solution-schema.mjs); mapping alternateKeys are an array.
-    const list = src.s ? Object.values(src.s.keys ?? {}) : (src.m?.alternateKeys ?? []);
-    return list.map((k) => ({
-      '@odata.type': '#Microsoft.Dynamics.CRM.EntityKeyMetadata',
-      MetadataId: metadataIdOf('key', src.logical, k.name),
-      LogicalName: k.name,
-      SchemaName: k.schemaName ?? k.name,
-      EntityLogicalName: src.logical,
-      KeyAttributes: [...k.attributes],
-      // indexStatus and asyncJob are written by DeactivateEntityKey and ReactivateEntityKey (dataverse-metadata-messages.mjs).
-      EntityKeyIndexStatus: k.indexStatus ?? 'Active',
-      AsyncJob: k.asyncJob ?? '00000000-0000-0000-0000-000000000000',
-      IsCustomizable: { Value: true, CanBeChanged: true, ManagedPropertyLogicalName: 'iscustomizable' },
-      IsManaged: k.managedLayer === true,
-      DisplayName: labelBlock(k.labels, k.name, lcid),
-      HasChanged: null,
-    }));
+    // Schema definitions supply exported labels. Index activation and job IDs belong to the live mapping.
+    const mapped = src.m?.alternateKeys ?? [];
+    const list = src.s ? Object.values(src.s.keys ?? {}) : mapped;
+    return list.map((k) => {
+      const current = src.s ? mapped.find((entry) => entry.name === k.name) : k;
+      return {
+        '@odata.type': '#Microsoft.Dynamics.CRM.EntityKeyMetadata',
+        MetadataId: metadataIdOf('key', src.logical, k.name),
+        LogicalName: k.name,
+        SchemaName: k.schemaName ?? k.name,
+        EntityLogicalName: src.logical,
+        KeyAttributes: [...k.attributes],
+        // indexStatus and asyncJob are written by DeactivateEntityKey and ReactivateEntityKey (dataverse-metadata-messages.mjs).
+        EntityKeyIndexStatus: current?.indexStatus ?? k.indexStatus ?? 'Active',
+        AsyncJob: current?.asyncJob ?? k.asyncJob ?? '00000000-0000-0000-0000-000000000000',
+        IsCustomizable: { Value: true, CanBeChanged: true, ManagedPropertyLogicalName: 'iscustomizable' },
+        IsManaged: k.managedLayer === true,
+        DisplayName: labelBlock(k.labels, k.name, lcid),
+        HasChanged: null,
+      };
+    });
   }
 
   // Relationship records are normalized once: 1:N (referenced side owns the collection nav) and N:N.

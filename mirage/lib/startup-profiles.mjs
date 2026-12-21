@@ -17,15 +17,28 @@ function list(value, at) {
 }
 
 function dataset(item, at) {
-  map(item, at, ['id', 'pack', 'profile', 'seed', 'counts']);
-  if (!id(item.id) || !id(item.pack) || (item.profile !== undefined && !id(item.profile)))
-    throw new Error(at + ' requires id, pack and optionally a dataset profile.');
+  if (typeof item === 'string') item = { id: item };
+  map(item, at, ['id', 'pack', 'profile', 'seed', 'counts', 'patchRows', 'groupMetadata', 'additivePermissions']);
+  if (!id(item.id) || (item.pack !== undefined && !id(item.pack)) || (item.profile !== undefined && !id(item.profile)))
+    throw new Error(at + ' requires a slice ID and valid pack and profile IDs when specified.');
+  for (const key of ['patchRows', 'additivePermissions'])
+    if (item[key] !== undefined && typeof item[key] !== 'boolean')
+      throw new Error(at + '.' + key + ' must be boolean.');
+  if (item.groupMetadata !== undefined && !['existing', 'slice'].includes(item.groupMetadata))
+    throw new Error(at + '.groupMetadata must be existing or slice.');
   if (item.seed !== undefined && !Number.isSafeInteger(item.seed) && typeof item.seed !== 'string')
     throw new Error(at + '.seed must be an integer or string.');
   map(item.counts ?? {}, at + '.counts');
   if (Object.values(item.counts ?? {}).some((n) => !Number.isSafeInteger(n) || n < 0))
     throw new Error(at + '.counts must contain non-negative integers.');
   return { profile: item.id, counts: {}, ...item };
+}
+
+export function profileDatasets(items = [], label = 'startupProfile.datasets') {
+  const datasets = list(items, label).map((item, index) => dataset(item, label + '[' + index + ']'));
+  if (new Set(datasets.map((item) => item.id)).size !== datasets.length)
+    throw new Error(label + ' requires distinct slice IDs.');
+  return datasets;
 }
 
 function readiness(entry, field) {
@@ -42,7 +55,9 @@ function readiness(entry, field) {
   )
     throw new Error(field + '.readinessPath must be an absolute path in place of readinessUrl.');
   const origin = 'http://127.0.0.1:0';
-  const url = URL.parse(readinessUrl ?? readinessPath ?? '/', origin);
+  if (readinessUrl !== undefined && typeof readinessUrl !== 'string')
+    throw new Error(field + '.readinessUrl must be a loopback URL.');
+  const url = URL.parse(readinessUrl?.replace('${origin}', origin) ?? readinessPath ?? '/', origin);
   if (url?.origin !== origin || url.username || url.password || url.hash)
     throw new Error(field + ' requires a loopback readiness path on ' + origin);
   return url.href;
@@ -51,6 +66,8 @@ function readiness(entry, field) {
 function serviceOverrides(entry, field, outbound) {
   const {
     pluginRules = {},
+    admin = true,
+    operations = {},
     environmentVariables = {},
     entraAuthority,
     clientId,
@@ -61,6 +78,8 @@ function serviceOverrides(entry, field, outbound) {
     throw new Error(field + '.entraAuthority must be local.');
   if (clientId !== undefined && (entraAuthority !== 'local' || !id(clientId)))
     throw new Error(field + '.clientId requires a seeded app ID and entraAuthority: local.');
+  if (typeof admin !== 'boolean') throw new Error(field + '.admin must be boolean.');
+  map(operations, field + '.operations');
   map(pluginRules, field + '.pluginRules');
   if (Object.values(pluginRules).some((flag) => typeof flag !== 'boolean'))
     throw new Error(field + '.pluginRules must map rule IDs to booleans.');
@@ -85,6 +104,8 @@ function serviceOverrides(entry, field, outbound) {
   return {
     entraAuthority,
     clientId,
+    admin,
+    operations,
     pluginRules,
     rewrites,
     environmentVariables: launchEnvironment(environmentVariables, field + '.environmentVariables'),
@@ -108,6 +129,8 @@ function companions(services, at, base, outbound) {
       'pluginOutbound',
       'entraAuthority',
       'clientId',
+      'admin',
+      'operations',
       'pluginRules',
       'environmentVariables',
     ]);
@@ -165,11 +188,7 @@ export function startupProfiles(value, label, base, outbound) {
         if (!groups.every(id) || new Set(groups).size !== groups.length)
           throw new Error(at + '.personaGroups requires distinct group IDs.');
       }
-      const datasets = list(profile.datasets ?? [], at + '.datasets').map((item, index) =>
-        dataset(item, at + '.datasets[' + index + ']'),
-      );
-      if (new Set(datasets.map((item) => item.id)).size !== datasets.length)
-        throw new Error(at + '.datasets requires distinct slice IDs.');
+      const datasets = profileDatasets(profile.datasets ?? [], at + '.datasets');
       if (profile.dataverse !== undefined) validateDataverse(profile.dataverse, at + '.dataverse');
       if (profile.operations !== undefined) map(profile.operations, at + '.operations');
       const environmentVariables =

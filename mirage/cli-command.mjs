@@ -9,6 +9,7 @@ import { pipeline } from 'node:stream/promises';
 import { assertPortalSource } from './lib/source-dialect.mjs';
 import { shareSolutionParses } from './lib/solution-cache.mjs';
 import { catalogueStateFile, sourceBinding, selectedPluginSettings } from './lib/source-state.mjs';
+import { additionalPortalOptions } from './lib/shared-organization.mjs';
 import { runtimePort } from './lib/runtime-port.mjs';
 import { RUNTIME_KINDS, choiceMessage, runtimeSettings } from './lib/runtime-config.mjs';
 import { SIMULATION_LEVELS, simulationSettings } from './lib/simulation-settings.mjs';
@@ -276,29 +277,6 @@ const sourceOptionsFor = (args, cwd) => ({
   'solution-root': args['solution-root'],
   'source-profile': args['source-profile'],
 });
-
-async function additionalPortalOptions(cfg, args, cwd) {
-  const members = cfg?.site?.organization?.portals;
-  if (!members) return [];
-  const { loadConfig } = await import('../lense/config.mjs');
-  return Promise.all(
-    members
-      .filter((site) => site !== cfg.siteName)
-      .map(async (site) => {
-        const member = await loadConfig({ cwd, site, config: cfg.configFile, repo: args.repo, portals: 'selected' });
-        const catalogue = member.mirageConfig;
-        return {
-          ...runtimeOptions({ catalogue }),
-          setup: { config: cfg.configFile, site },
-          configuredSettings: configuredSettingKeys({ catalogue }),
-          sourceDir: member.sourceDir,
-          origin: /^https:\/\//i.test(member.origin) ? member.origin : null,
-          dataModel: catalogue.dataModel,
-          port: catalogue.port ?? 0,
-        };
-      }),
-  );
-}
 
 function groupReport(simulator, cfg, members, stateFile) {
   if (!members.length) return {};

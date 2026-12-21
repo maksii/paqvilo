@@ -1539,6 +1539,14 @@ function validateStateTables(result) {
 
 function validateStatePermissions(result) {
   for (const rule of result.permissions) validatePermissionRule(rule);
+  for (const slice of Object.values(result.datasetPermissions ?? {})) {
+    if (typeof slice?.websiteId !== 'string' || !Array.isArray(slice.permissions))
+      throw new DataError('Dataset permissions require a website scope and a permission list.');
+    for (const rule of slice.permissions) {
+      if (!rule?.id || rule.imported) throw new DataError('A dataset permission requires a local permission ID.');
+      validatePermissionRule(rule);
+    }
+  }
 }
 
 function validatePermissionRule(rule) {
@@ -1640,7 +1648,7 @@ function validateStatePlugins(result) {
   for (const plugin of result.plugins) validatePlugin(plugin, pluginIds);
 }
 
-/* NOSONAR */ function validatePlugin(plugin, pluginIds) {
+/* NOSONAR */ export function validatePlugin(plugin, pluginIds = new Set()) {
   if (!plugin.entity) throw new DataError('Plugin requires entity');
   if (plugin.id) {
     if (pluginIds.has(plugin.id)) throw new DataError(`Duplicate plugin id ${plugin.id}`);
@@ -2216,9 +2224,11 @@ export class DataStore {
   exportState(consume, { adjust, project } = {}) {
     let writing;
     return this.readLease(async (lease) => {
-      const { tables = {}, ...rest } = this.state,
+      // An export is a portable checkpoint. Keep launch-only service settings out of it too.
+      const state = this.companionScope?.project?.(this.state) ?? this.state;
+      const { tables = {}, ...rest } = state,
         sections = cloneStateData(rest, { forkTables: true }),
-        order = Object.keys(this.state),
+        order = Object.keys(state),
         sources = Object.entries(tables).map(([name, rows]) => ({
           name,
           rows: pagedRecordsOf(rows) ? pagedRecordsOf(rows).fork() : rows,
@@ -3170,6 +3180,7 @@ export class DataStore {
             if (boundary.transactionFailure) throw boundary.transactionFailure;
             // Derived state of whole-table replacements, written in this transaction (dataverse-rollup.mjs).
             this.beforeTransactionCommit?.({ isolated });
+            this.companionScope?.assertState?.(this.state);
             this.restorePluginTraceLogs(boundary);
             const staged = this.stageOnCommit(this.committedEventCandidates);
             // The callback and the commit stagers have written everything: the containers are plain data for the save.

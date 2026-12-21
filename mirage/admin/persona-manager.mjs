@@ -99,6 +99,7 @@ const fields = {
   groups: [
     ['id', 'ID', 'text', true],
     ['label', 'Label', 'text', true],
+    ['hint', 'Hint'],
     ['order', 'Order', 'number'],
     ['subgroups', 'Subgroups', 'subgroups'],
   ],
@@ -182,6 +183,9 @@ function readSubgroups(form, row) {
   row.subgroups = [...form.querySelectorAll('[data-subgroups] .persona-map-row')].map((node) => ({
     id: node.querySelector('[data-subgroup-id]').value,
     label: node.querySelector('[data-subgroup-label]').value,
+    ...(node.querySelector('[data-subgroup-hint]').value.trim()
+      ? { hint: node.querySelector('[data-subgroup-hint]').value.trim() }
+      : {}),
     ...(node.querySelector('[data-subgroup-order]').value
       ? { order: Number(node.querySelector('[data-subgroup-order]').value) }
       : {}),
@@ -287,6 +291,7 @@ const fieldHints = {
   locale: 'Use a language tag such as en-GB.',
   timezoneId: 'Use an IANA time zone such as Europe/London.',
   order: 'Lower numbers appear first. The default is 1000.',
+  hint: 'Use up to 160 characters to describe this group in the picker.',
   width: 'Enter width and height in pixels (1–16384 each).',
 };
 const identifierPattern = String.raw` pattern="[a-z0-9][a-z0-9._\-]*"`;
@@ -674,7 +679,7 @@ export function mountPersonaAdministration(
       return inputControlMarkup(name, label, kind, required, value, original);
     };
     const subgroup = (s) =>
-      `<div class="persona-map-row"><label>Subgroup ID<input data-subgroup-id value="${h(s.id ?? '')}"${identifierPattern} required></label><label>Subgroup label<input data-subgroup-label value="${h(s.label ?? '')}" maxlength="60" required></label><label>Order<input type="number" data-subgroup-order value="${h(s.order ?? '')}"></label><button type="button" class="button" data-remove-row aria-label="Remove subgroup">Remove</button></div>`;
+      `<div class="persona-map-row"><label>Subgroup ID<input data-subgroup-id value="${h(s.id ?? '')}"${identifierPattern} required></label><label>Subgroup label<input data-subgroup-label value="${h(s.label ?? '')}" maxlength="60" required></label><label>Order<input type="number" data-subgroup-order value="${h(s.order ?? '')}"></label><label class="persona-subgroup-hint">Subgroup hint<input data-subgroup-hint value="${h(s.hint ?? '')}" maxlength="160"></label><button type="button" class="button" data-remove-row aria-label="Remove subgroup">Remove</button></div>`;
     const contactOptions =
       type === 'personas'
         ? `<datalist id="persona-contact-options">${report.contacts.map((c) => '<option value="' + h(c.contactId) + '">' + h(c.name) + '</option>').join('')}</datalist>`

@@ -1,5 +1,8 @@
 // Startup-profile services are trusted local processes. Keep credentials out of configuration, output and state.
 import net from 'node:net';
+import { isDeepStrictEqual } from 'node:util';
+import { pluginOutboundSettings } from './config-keys.mjs';
+import { companionCredentials } from './companion-credentials.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { startCodeAppDevServers } from '../../lense/code-app-dev-servers.mjs';
@@ -39,17 +42,6 @@ async function reserve(signal) {
   }
 }
 
-function credentials(service, { dataverse, applications }) {
-  if (service.entraAuthority && !dataverse)
-    throw new Error('Companion entraAuthority requires the local Dataverse API listener.');
-  if (!service.clientId) return {};
-  const app = applications.find((candidate) => candidate.appId === service.clientId.toLowerCase());
-  const secret = app?.secretEnvironmentVariable && process.env[app.secretEnvironmentVariable];
-  if (!secret)
-    throw new Error('Companion clientId requires a seeded local application with secretEnvironmentVariable set.');
-  return { MIRAGE_CLIENT_ID: app.appId, MIRAGE_CLIENT_SECRET: secret };
-}
-
 function interpolate(value, urls, name) {
   return value.replace(/\$\{(?:([\w-]+)\.)?origin\}/g, (_, key) => {
     const url = urls.get(key ?? name);
@@ -59,57 +51,85 @@ function interpolate(value, urls, name) {
 }
 function merge(target, entries) {
   for (const [key, value] of Object.entries(entries)) {
-    if (Object.hasOwn(target, key) && target[key] !== value)
+    if (Object.hasOwn(target, key) && !isDeepStrictEqual(target[key], value))
       throw new Error('Conflicting companion overrides for ' + key + '.');
     target[key] = value;
   }
 }
 
-function launchPlan(services, urls, context) {
-  const values = Object.create(null),
-    rules = Object.create(null),
-    rewrites = [];
-  const apps = services.map((service) => {
-    const { devServer, name } = service;
-    const url = urls.get(name);
-    const expand = (text) => interpolate(text, urls, name);
-    const resolve = (entries) =>
-      Object.fromEntries(Object.entries(entries ?? {}).map(([key, value]) => [key, expand(value)]));
-    merge(values, resolve(service.environmentVariables));
-    merge(rules, service.pluginRules);
-    for (const { from, to } of service.rewrites) rewrites.push({ from, to: expand(to) });
-    const env = {
-      ...resolve(devServer.env),
-      ...(service.dynamic && { PORT: url.port }),
-      MIRAGE_COMPANION_ORIGIN: url.origin,
-      MIRAGE_ORIGIN: context.admin,
-      MIRAGE_CSRF: context.csrf,
-      MIRAGE_PORTAL_ORIGIN: context.portal,
-      MIRAGE_DATAVERSE_ORIGIN: context.dataverse?.origin ?? '',
-      MIRAGE_AUTHORITY_URL: context.dataverse?.authority ?? '',
-      ...credentials(service, context),
-    };
-    return { ...service, localAppUrl: url.href, devServer: { ...devServer, env } };
-  });
-  return { apps, values, rules, rewrites, local: services.some((service) => service.entraAuthority) };
+function resolveOrigins(value, urls, name) {
+  if (typeof value === 'string') return interpolate(value, urls, name);
+  if (!value || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map((entry) => resolveOrigins(entry, urls, name));
+  return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, resolveOrigins(entry, urls, name)]));
 }
 
-async function prepare(services, reservations, context, signal) {
-  const urls = new Map();
-  for (const service of services) {
-    const url = new URL(service.localAppUrl);
-    if (service.dynamic) {
-      const reservation = await reserve(signal);
-      reservations.set(service.name, reservation);
-      url.port = reservation.port;
-    }
-    urls.set(service.name, url);
+function serviceApp(service, urls, owner, context, revocations, plan) {
+  const { devServer, name } = service;
+  const url = urls.get(name);
+  const resolve = (value) => resolveOrigins(value, urls, name);
+  merge(plan.values, resolve(service.environmentVariables));
+  merge(plan.rules, service.pluginRules);
+  merge(plan.operations, resolve(service.operations));
+  for (const { from, to } of service.rewrites) plan.rewrites.push({ from, to: resolve(to) });
+  const env = {
+    ...resolve(devServer.env),
+    ...(service.dynamic && { PORT: url.port }),
+    MIRAGE_COMPANION_ORIGIN: url.origin,
+    MIRAGE_ORIGIN: owner.admin,
+    ...(service.admin && { MIRAGE_CSRF: owner.csrf }),
+    MIRAGE_PORTAL_ORIGIN: owner.portal,
+    MIRAGE_DATAVERSE_ORIGIN: context.dataverse?.origin ?? '',
+    MIRAGE_AUTHORITY_URL: context.dataverse?.authority ?? '',
+    ...companionCredentials(service, context, revocations),
+  };
+  return { ...service, localAppUrl: url.href, devServer: { ...devServer, env } };
+}
+
+// The organization has one ordered outbound policy. Resolve canonical URL prefixes before launching
+// a child so neither an alias of the same URL nor a second portal can silently shadow another service.
+function companionRewrites(rewrites) {
+  const destinations = new Map();
+  for (const { from, to } of pluginOutboundSettings({ rewrites }).rewrites) {
+    if (destinations.has(from) && destinations.get(from) !== to)
+      throw new Error('Conflicting companion rewrites for the same URL prefix.');
+    destinations.set(from, to);
   }
-  return launchPlan(services, urls, context);
+  return Array.from(destinations, ([from, to]) => ({ from, to }));
+}
+
+async function prepare(services, reservations, context, signal, revocations) {
+  const plan = {
+    apps: [],
+    values: Object.create(null),
+    rules: Object.create(null),
+    operations: Object.create(null),
+    rewrites: [],
+    local: services.some((service) => service.entraAuthority),
+  };
+  // Each portal owns its service names and credentials. All portals share the organization overrides.
+  for (const owner of context.portals ?? [{ ...context, services }]) {
+    const urls = new Map(),
+      scoped = [];
+    for (const service of owner.services) {
+      const url = new URL(service.localAppUrl);
+      const reservation = service.dynamic ? await reserve(signal) : null;
+      if (reservation) {
+        reservations.add(reservation);
+        url.port = reservation.port;
+      }
+      urls.set(service.name, url);
+      scoped.push({ ...service, reservation });
+    }
+    for (const service of scoped) plan.apps.push(serviceApp(service, urls, owner, context, revocations, plan));
+  }
+  plan.rewrites = companionRewrites(plan.rewrites);
+  return plan;
 }
 
 export async function startCompanions(services, context) {
-  const reservations = new Map();
+  const reservations = new Set(),
+    revocations = [];
   const controller = new AbortController();
   const cancel = () => controller.abort();
   let supervisor, detach, closing;
@@ -118,6 +138,7 @@ export async function startCompanions(services, context) {
       try {
         await supervisor?.close();
       } finally {
+        for (const revoke of revocations) revoke();
         await detach?.();
       }
     })());
@@ -134,12 +155,12 @@ export async function startCompanions(services, context) {
   try {
     let plan;
     try {
-      plan = await prepare(services, reservations, context, controller.signal);
+      plan = await prepare(services, reservations, context, controller.signal, revocations);
       supervisor = await startCodeAppDevServers(plan.apps, {
         reuse: false,
         signal: controller.signal,
         inheritedEnv: Object.fromEntries(Object.entries(process.env).filter(([key]) => inherited.test(key))),
-        releaseReservation: (app) => reservations.get(app.name)?.launch(),
+        releaseReservation: (app) => app.reservation?.launch(),
         output: null,
         onFailure: unexpectedExit,
       });

@@ -6,6 +6,7 @@ export const personaHtml = (value) =>
     (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character],
   );
 const html = personaHtml;
+const groupHint = (group) => (group.hint ? `<small class="persona-group-hint">${html(group.hint)}</small>` : '');
 
 // A persona whose launch needs a context opens in the administration, so the sign-in page links there instead of submitting.
 function personaActionHtml(persona, { mode, selected, key, adminUrl, returnUrl }) {
@@ -82,10 +83,10 @@ export function renderPersonaPicker(
       const subgroups = (group.subgroups ?? [])
         .map(
           (subgroup) =>
-            `<details class="persona-subgroup" data-persona-subgroup="${html(group.id)}:${html(subgroup.id)}"${collapsed ? '' : ' open'}${subgroup.count ? '' : ' hidden'}><summary><span>${html(subgroup.label)}</span><span class="persona-group-count" data-persona-subgroup-count="${html(group.id)}:${html(subgroup.id)}">${subgroup.count}</span></summary>${cards(buckets.get(bucketKey(group.id, subgroup.id)) ?? [])}</details>`,
+            `<details class="persona-subgroup" data-persona-subgroup="${html(group.id)}:${html(subgroup.id)}"${collapsed ? '' : ' open'}${subgroup.count ? '' : ' hidden'}><summary><span>${html(subgroup.label)}</span><span class="persona-group-count" data-persona-subgroup-count="${html(group.id)}:${html(subgroup.id)}">${subgroup.count}</span>${groupHint(subgroup)}</summary>${cards(buckets.get(bucketKey(group.id, subgroup.id)) ?? [])}</details>`,
         )
         .join('');
-      return `<details class="persona-group" data-persona-group="${html(group.id)}"${collapsed ? '' : ' open'}${group.count ? '' : ' hidden'}><summary><span>${html(group.label)}</span><span class="persona-group-count" data-persona-group-count="${html(group.id)}">${group.count}</span></summary><div class="persona-group-body">${cards(buckets.get(bucketKey(group.id, '')) ?? [])}${subgroups}</div></details>`;
+      return `<details class="persona-group" data-persona-group="${html(group.id)}"${collapsed ? '' : ' open'}${group.count ? '' : ' hidden'}><summary><span>${html(group.label)}</span><span class="persona-group-count" data-persona-group-count="${html(group.id)}">${group.count}</span>${groupHint(group)}</summary><div class="persona-group-body">${cards(buckets.get(bucketKey(group.id, '')) ?? [])}${subgroups}</div></details>`;
     })
     .join('');
   const facets = [

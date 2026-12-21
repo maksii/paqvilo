@@ -10,6 +10,8 @@ import { environmentVariableFixture } from '../mirage/test/fixtures/source-site.
 import { ownedClose } from '../mirage/testing/owned-fixture.mjs';
 import { readStateFile } from '../mirage/lib/state-storage.mjs';
 import { parseSetting } from '../mirage/lib/config-keys.mjs';
+import { pluginFixture, pluginId } from '../mirage/test/plugin-fixture.mjs';
+import { companionApplications, companionCredentials } from '../mirage/lib/companion-credentials.mjs';
 
 const clientId = '12345678-2222-4333-8444-555555555555';
 const secret = 'local-synthetic-fixture-only';
@@ -62,8 +64,9 @@ async function write(url, endpoint, method, body, expected) {
     headers: { 'Content-Type': 'application/json', 'x-sim-csrf': csrf },
     body: JSON.stringify(body),
   });
-  if (expected) assert.equal(result.status, expected, await result.text());
-  else assert.ok(result.ok, await result.text());
+  await result.arrayBuffer();
+  if (expected) assert.equal(result.status, expected, endpoint);
+  else assert.ok(result.ok, endpoint + ' returned HTTP ' + result.status);
 }
 async function fixture(t) {
   const { directory, defaults, start, run } = await workspace(t);
@@ -186,7 +189,28 @@ async function checkLaunch(runtime) {
   await write(url, 'plugins', 'PATCH', { rules: { 'sample-rule': true } }, 409);
   await write(url, 'plugins/sample-rule', 'DELETE', undefined, 409);
   await write(url, 'config', 'PATCH', { pluginOutbound: null }, 409);
+  await write(url, 'presets', 'POST', {
+    id: 'keep-rules',
+    name: 'Keep rules',
+    settings: { permissionMode: 'permissive' },
+  });
+  await write(url, 'presets/keep-rules/apply', 'POST', {});
+  await write(url, 'presets', 'POST', { id: 'clear-rules', name: 'Clear rules', plugins: [] });
+  await write(url, 'presets/clear-rules/apply', 'POST', {}, 409);
+  await write(url, 'scenarios', 'POST', { id: 'clear', name: 'Clear', preset: 'clear-rules' });
+  await write(url, 'scenarios/clear/apply', 'POST', {}, 409);
+  const exported = await read(url, 'state/export');
+  assert.equal(exported.simulator.environmentVariables.sample_Worker, 'existing');
+  for (const origin of origins) assert.equal(JSON.stringify(exported).includes(origin), false);
+  await write(url, 'state/import', 'POST', exported, 409);
+  await write(url, 'reset', 'POST', {}, 409);
   const untouched = (await read(url, 'environment')).environmentVariables.definitions;
+  assert.equal(
+    untouched.find((entry) => entry.schemaName === 'sample_Relay').effectiveValue,
+    relayOrigin + '/messages',
+  );
+  assert.equal((await read(url, 'state')).config.plugins.find((rule) => rule.id === 'sample-rule').enabled, false);
+  assert.equal((await fetch(relayOrigin + '/info')).status, 200);
   assert.equal(untouched.find((entry) => entry.schemaName === 'sample_Persistent').effectiveValue, 'fallback');
   await write(url, 'environment/variables', 'PATCH', { values: { sample_Persistent: 'kept' } });
   await persisted(runtime.stateFile, origins);
@@ -263,6 +287,8 @@ test('dynamic service settings reject unsafe destinations and embedded credentia
   assert.throws(() => parse({ clientSecret: 'plain' }), /Unknown setting/);
   assert.throws(() => parse({ entraAuthority: 'https://remote.invalid/' }), /must be local/);
   assert.throws(() => parse({ pluginRules: { rule: 1 } }), /booleans/);
+  assert.throws(() => parse({ admin: 'yes' }), /boolean/);
+  assert.throws(() => parse({ operations: [] }), /mapping/);
 });
 
 test('a journaled row commit retains the business row without persisting the temporary service URL', async (t) => {
@@ -290,6 +316,24 @@ test('a journaled row commit retains the business row without persisting the tem
   );
   const origin = await fs.readFile(path.join(dir, 'relay.txt'), 'utf8');
   assert.equal(app.store.state.simulator.environmentVariables.sample_Relay, origin + '/messages');
+  await write(app.url, 'reset', 'POST', {}, 409);
+  assert.equal(app.store.state.simulator.environmentVariables.sample_Relay, origin + '/messages');
+  const valueId = app.store.state.tables.environmentvariablevalue.find(
+    (row) => row.schemaname === 'sample_Relay',
+  ).environmentvariablevalueid;
+  await assert.rejects(
+    app.store.update('environmentvariablevalue', valueId, { description: 'blocked' }, { admin: true }),
+    {
+      code: 'COMPANION_SETTING_IN_USE',
+    },
+  );
+  await assert.rejects(app.store.update('environmentvariablevalue', valueId, { value: 'blocked' }, { admin: true }), {
+    code: 'COMPANION_SETTING_IN_USE',
+  });
+  assert.equal(
+    app.store.state.tables.environmentvariablevalue.find((row) => row.schemaname === 'sample_Relay').value,
+    origin + '/messages',
+  );
   const contactid = 'aaaaaaaa-2222-4333-8444-555555555555';
   await app.store.create('contact', { contactid, fullname: 'Saved' }, { admin: true });
   assert.equal(app.store.lastSave.mode, 'journal');
@@ -297,4 +341,77 @@ test('a journaled row commit retains the business row without persisting the tem
   assert.ok((await readStateFile(stateFile)).tables.contact.some((row) => row.contactid === contactid));
   await app.close();
   assert.equal((await fs.readFile(stateFile)).includes(origin), false);
+});
+
+// @test-kind security: ephemeral app grants exist only in the owning local authority and are revoked on detach.
+test('an automatic credential cannot outlive or cross its owning organization', () => {
+  const organization = {},
+    revocations = [],
+    applications = [{ appId: clientId, secrets: [] }];
+  const context = { dataverse: { organization }, applications };
+  const credentials = companionCredentials(worker, context, revocations);
+  assert.ok(credentials.MIRAGE_CLIENT_SECRET);
+  assert.equal(companionApplications(organization, applications)[0].secrets.length, 1);
+  assert.equal(companionApplications({}, applications)[0].secrets.length, 0);
+  assert.throws(() => companionCredentials({ ...worker, clientId: pluginId(7) }, context, revocations), /seeded local/);
+  for (const revoke of revocations) revoke();
+  assert.equal(companionApplications(organization, applications)[0].secrets.length, 0);
+  assert.equal(applications[0].secrets.length, 0);
+});
+
+test('a companion with automatic local credentials owns only its selected operations until teardown', async (t) => {
+  const { app: initial, dir, portal, solution } = await pluginFixture(t);
+  const stateFile = path.join(dir, 'state.json');
+  const key = 'plugin-step:' + pluginId(3),
+    other = 'plugin-step:' + pluginId(4);
+  const endpoint = (name) => 'operations/' + encodeURIComponent(name);
+  await write(initial.url, endpoint(key), 'PATCH', { mode: 'disabled' });
+  await initial.close();
+  await fs.writeFile(path.join(dir, 'service.mjs'), child);
+  const companion = {
+    ...service,
+    name: 'temporary',
+    readinessPath: undefined,
+    readinessUrl: '${origin}/ready',
+    admin: false,
+    entraAuthority: 'local',
+    clientId,
+    operations: { [key]: { mode: 'mock', body: { error: { message: '${origin}/message' } } } },
+  };
+  const startupProfile = parseSetting('profiles', { team: { companionServices: [companion] } }, { base: dir }).team;
+  const app = ownedClose(
+    t,
+    await createSimulator({
+      sourceDir: portal,
+      solutionRoots: [solution],
+      stateFile,
+      port: 0,
+      watch: false,
+      startupProfile,
+      dataverse: { enabled: true, port: 0, applications: [{ appId: clientId, displayName: 'Automatic client' }] },
+    }),
+  );
+  const origin = await fs.readFile(path.join(dir, 'temporary.txt'), 'utf8');
+  const info = await (await fetch(origin + '/info')).json();
+  assert.equal(info.csrfMatches, false);
+  assert.equal(info.authenticated, true);
+  assert.equal(info.isolated, true);
+  const mode = async () => (await read(app.url, 'operations')).items.find((item) => item.key === key).mode;
+  assert.equal(await mode(), 'mock');
+  assert.equal(app.store.state.simulator.operations[key].body.error.message, origin + '/message');
+  await write(app.url, 'reset', 'POST', {}, 409);
+  assert.equal(await mode(), 'mock');
+  await write(app.url, endpoint(key), 'DELETE', undefined, 409);
+  await write(app.url, 'config', 'PATCH', { operations: {} }, 409);
+  await write(app.url, endpoint(other), 'PATCH', { mode: 'disabled' });
+  const check = async () => {
+    const saved = await readStateFile(stateFile);
+    assert.deepEqual(saved.simulator.operations, { [key]: { mode: 'disabled' }, [other]: { mode: 'disabled' } });
+    assert.equal(saved.dataverse.applications.find((app) => app.appId === clientId).secrets.length, 0);
+    assert.equal((await fs.readFile(stateFile)).includes(origin), false);
+  };
+  await check();
+  await app.close();
+  assert.equal(app.store.state.simulator.operations[key].mode, 'disabled');
+  await check();
 });

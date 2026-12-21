@@ -90,13 +90,32 @@ the reported apps origins and the single Organization Web API at `/api/data/v9.2
 one event pipeline and one [checkpoint and journal](state-storage.md). Writes are visible on every surface as soon
 as they commit, subject to that surface's permissions. Stopping any member stops the organization.
 
+With `--profile billing`, each sibling that declares [the same startup profile](data-packs.md#startup-profiles)
+uses its own datasets, companions, persona and start path. Other siblings keep their defaults. The selected site
+loads first, then the remaining sites in catalogue order. The selected launch supplies **one base preset** for
+the organization. Profiles that specify a base must agree on it. An explicit `--preset` overrides that common base.
+Profiles can supply environment variables, operation defaults and Dataverse listener settings for the whole
+organization. Conflicting requests fail before startup. Explicit Dataverse CLI flags take precedence.
+
+Each site commits its dataset batch together. A failed generator leaves that site's batch unapplied and
+preserves earlier sites' successful batches. Fix the generator and restart to resume. Shared slices run once per ID in `provenance.datasetSlices`. Give website-specific
+permissions and memberships distinct IDs. In `mirage status --json`, each listener's `runtime.startupPreset.datasets`
+lists the requested slices present at startup. Its `appliedDatasets` lists those this listener added on this launch.
+
+All companions start after the last listener is ready. Services receive their owning portal and administration
+origins, and share the organization's Dataverse and authority origins. Companion names are local to each site.
+Use distinct URL prefixes when routing to different services. A conflicting rewrite rejects startup before
+launching children. A failed service stops the whole service group. Check `startupPreset.companionServices`
+on each service owner and `startupPreset.organizationCompanions` on any member. Starting again through another
+member reuses its running listener when the profile, sources and organization settings match.
+
 The optional `stateFile` resolves relative to the catalogue. By default the checkpoint is under
 `.paqvilo/simulator/organizations/<id>/`. Leave unrelated sites ungrouped for independent copies of the data.
 A separate `--runtime` process cannot attach to a running group. Use the group's apps and API directly.
 
 For the in-process API, pass `additionalPortals: [{ sourceDir: readerSource, port: 0 }]` to `createSimulator`.
 Set common options such as `solutionRoots`, `stateFile`, `dataPacks` and `dataverse` on the parent. Inspect
-`simulator.additionalPortals` for the other listeners and call `simulator.close()` to close the whole group.
+`simulator.additionalPortals` for the other listeners and call `close()` on any handle to close the whole group.
 
 ## Which runtimes status and stop select
 

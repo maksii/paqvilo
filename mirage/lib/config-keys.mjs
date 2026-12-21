@@ -705,13 +705,17 @@ function applyStartupOptions(options, args, profile) {
   const port = args['dataverse-port'];
   if (port !== undefined && (!/^\d+$/.test(port) || Number(port) > 65535))
     throw new Error('--dataverse-port must be an integer from 0 to 65535.');
-  if (profile?.dataverse || args['dataverse-enabled'] || port !== undefined)
-    options.dataverse = {
-      ...options.dataverse,
+  const explicit = args['dataverse-enabled'] || port !== undefined;
+  if (profile?.dataverse || explicit) {
+    const dataverse = {
       ...profile?.dataverse,
-      ...(args['dataverse-enabled'] || port !== undefined ? { enabled: true } : {}),
+      ...(explicit ? { enabled: true } : {}),
       ...(port !== undefined ? { port: Number(port) } : {}),
     };
+    options.dataverse = { ...options.dataverse, ...dataverse };
+    // Shared profiles compare only the fields they request, after explicit command-line overrides.
+    if (profile && explicit) options.startupProfile = { ...profile, dataverse };
+  }
   return options;
 }
 
