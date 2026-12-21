@@ -53,7 +53,7 @@ function addAuthEvents(tables, root, row) {
   for (const event of root.events) {
     if (!['signIn', 'signOut'].includes(event.type)) continue;
     tables.customEvents.push({
-      ...row({ Action: event.type === 'signIn' ? 'SignIn' : 'logOut', Provider: event.attributes?.provider }, event),
+      ...row({ Action: event.type === 'signIn' ? 'logIn' : 'logOut', Provider: event.attributes?.provider }, event),
       name: 'PortalAuthenticationEvent',
     });
   }

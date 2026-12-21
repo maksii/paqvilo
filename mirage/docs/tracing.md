@@ -501,8 +501,10 @@ For server logic endpoints, the local `PowerPagesWebApi` dependency uses the enc
 When the only direct Dataverse operation is a store `RetrieveMultiple` read, the dependency uses that read's
 start time and duration. Otherwise the request's timing remains an approximation. Internal read
 and plug-in spans remain in the trace. Blob dependencies use the hosted type `Azure Blob` and local storage operation names.
-Successful Dataverse dependencies use result code `0`. On sign-out, `customDimensions.Action` uses the observed
-Power Pages value `logOut`. The local sign-in action `SignIn` has not been confirmed in a hosted export.
+Successful Dataverse dependencies use result code `0`. The local authentication events use the observed
+Power Pages action names `logIn` and `logOut`. A private site can emit `logIn` when it grants access to the site.
+The subsequent contact sign-in may have no separate native event. Mirage records completed local session changes.
+Join hosted requests by portal and correlation ID. Several requests can share one `operation_Id`.
 
 `customDimensions.CorrelationId` uses the local audit correlation when present. `operation_Id` follows the
 [OTLP mapping](#export). The projection omits request query strings, bodies, headers, user identifiers from auth
