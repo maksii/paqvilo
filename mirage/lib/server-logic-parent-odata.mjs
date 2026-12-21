@@ -3,6 +3,16 @@ import { parseExpand } from './odata-query.mjs';
 import { odataPermissionPathFeatures } from './odata-permission-query.mjs';
 import { hostedDataverseFailure } from './server-logic.mjs';
 
+function directContactParent(path) {
+  return (
+    !path.unresolved &&
+    path.parentHops === 1 &&
+    path.crossTableLookupHops === 1 &&
+    path.terminalScope === 'contact' &&
+    !path.identityRelationship
+  );
+}
+
 // https://olashyn.dev/server-logic-the-good-the-bad-the-ugly/ reports one Parent lookup into a Contact-scoped
 // table. The graph alone does not predict a failure. Require a site observation for the specific child table.
 function affectedTable(store, identity, mapping, tables, expansions) {
@@ -17,18 +27,7 @@ function affectedTable(store, identity, mapping, tables, expansions) {
       permissions: store.state.permissions,
       rules: (entity) => (entity === table ? candidates : store.rules(entity, 'read', identity)),
     });
-    if (
-      !globalGrant &&
-      paths.some(
-        (path) =>
-          !path.unresolved &&
-          path.parentHops === 1 &&
-          path.crossTableLookupHops === 1 &&
-          path.terminalScope === 'contact' &&
-          !path.identityRelationship,
-      )
-    )
-      return true;
+    if (!globalGrant && paths.some(directContactParent)) return true;
   }
   return expansions.some(({ navigation, expand }) => {
     const target = mapping.relationships[navigation]?.entity;

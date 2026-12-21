@@ -141,7 +141,7 @@ async function fixture(t, clr) {
   const file = path.join(root, 'logic.js');
   await fs.writeFile(
     file,
-    `function post(){return Server.Connector.Dataverse.InvokeCustomApi('post','${name}','${JSON.stringify(payload)}');}
+    `function post(){return Server.Connector.Dataverse.InvokeCustomApi('post','invented_ReportCaller',Server.Context.Body);}
 function summary(){return post();}`,
   );
   async function invoke(operation, identity) {
@@ -150,6 +150,7 @@ function summary(){return post();}`,
         record: { name: 'invented', file: await fs.realpath(file) },
         portal: { settings: {}, website: { name: 'Invented', id: id(8) } },
         store: f.store,
+        body: JSON.stringify(payload),
         identity,
         method: operation === 'post' ? 'POST' : 'GET',
         operation,

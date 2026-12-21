@@ -178,7 +178,8 @@ const envelope = (status, body = '', headers = {}, serverError = null) => ({
   Headers: headers ?? {},
 });
 function hostedFlowEnvelope({ status = 200, body }) {
-  const { Headers: _headers, ...result } = envelope(status, status === 202 ? '' : body);
+  const result = envelope(status, status === 202 ? '' : body);
+  delete result.Headers;
   if (status >= 400) {
     const detail = parseBody(body);
     const reason = detail?.Message;

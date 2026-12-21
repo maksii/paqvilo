@@ -1159,6 +1159,15 @@ function finalizeCustomApiResponse({
   return response;
 }
 
+function portalCaller(store, c) {
+  const parentContext = store.pluginParentContext ?? pluginInvocationSdkParent(store);
+  const isPortalsClientCall = !parentContext && c.portalContactId != null;
+  const portalsContactId =
+    isPortalsClientCall && GUID_RE.test(c.portalContactId) ? c.portalContactId : INPUT_DEFAULTS.Guid;
+  const portalCall = isPortalsClientCall ? { contactId: portalsContactId, callerUserId: c.user.systemuserid } : null;
+  return { parentContext, isPortalsClientCall, portalsContactId, portalCall };
+}
+
 function* invokeSteps(api, name, c, options, synchronous = false, span = null) {
   const { handlers, pluginTypes = new Map(), timeoutMs: limit } = options;
   const { store } = api;
@@ -1187,11 +1196,7 @@ function* invokeSteps(api, name, c, options, synchronous = false, span = null) {
     traceIds: () => ({ requestId: frame?.requestId, correlationId: frame?.correlationId }),
   };
   // Typed inputs, the bound target (entity or collection) and the caller. Without a pack handler the outputs are the defaults.
-  const parentContext = store.pluginParentContext ?? pluginInvocationSdkParent(store);
-  const isPortalsClientCall = !parentContext && c.portalContactId != null;
-  const portalsContactId =
-    isPortalsClientCall && GUID_RE.test(c.portalContactId) ? c.portalContactId : INPUT_DEFAULTS.Guid;
-  const portalCall = isPortalsClientCall ? { contactId: portalsContactId, callerUserId: c.user.systemuserid } : null;
+  const { parentContext, isPortalsClientCall, portalsContactId, portalCall } = portalCaller(store, c);
   const ctx = {
     name: row.uniquename,
     inputs,

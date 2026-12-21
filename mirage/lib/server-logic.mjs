@@ -87,9 +87,9 @@ export function hostedLogicQuery(params) {
 // units. Consume backslash pairs together so an escaped backslash never eats a closing quote.
 export function hostedLogicText(body) {
   return JSON.stringify(body).replaceAll(/\\.|[&'<>+\x60\x7f-\uffff]/g, (match) => {
-    if (match === '\\"') return '\\u0022';
+    if (match === String.raw`\"`) return String.raw`\u0022`;
     if (match.length > 1) return match;
-    return '\\u' + match.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0');
+    return String.raw`\u` + match.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0');
   });
 }
 
