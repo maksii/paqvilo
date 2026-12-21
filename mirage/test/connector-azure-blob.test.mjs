@@ -73,6 +73,55 @@ test('an imported flow resolves its deployment reference and returns the created
   assert.deepEqual(answer, { status: 200, body: binary });
 });
 
+test('oversized initial flow state fails before the first file write and leaves any existing blob intact', async (t) => {
+  const { connectors, store, call, notes } = await organization(t);
+  const definition = {
+    triggers: { request: { type: 'Request', kind: 'powerpages' } },
+    actions: {
+      upload: {
+        type: 'OpenApiConnection',
+        inputs: {
+          host: { apiId: '/apis/' + connectorId, operationId: 'CreateFile_V2' },
+          parameters: { dataset, ...parameters, body: "@triggerBody()?['file']" },
+        },
+      },
+      done: { type: 'Response', inputs: { body: {} }, runAfter: { upload: ['Succeeded'] } },
+    },
+  };
+  const execute = async (input) => executeFlowDefinition({ definition, connectors, store, input });
+  const limit = { status: 413, code: 'LocalFlowLimit' };
+  // Three MiB of bytes already take four MiB in base64 before the JSON wrapper.
+  await assert.rejects(execute({ file: { $content: Buffer.alloc(3 * 1024 * 1024).toString('base64') } }), limit);
+  assert.equal(notes.filter((n) => n.code === 'CONNECTOR_INVOKE').length, 0);
+  assert.deepEqual((await call('ListFolder_V4', { id: '/uploads' })).body.value, []);
+  assert.equal((await execute({ file: binary })).status, 200);
+  await assert.rejects(execute({ file: 'replacement', label: 'Δ'.repeat(2 * 1024 * 1024) }), limit);
+  const path = parameters.folderPath + '/' + parameters.name;
+  assert.deepEqual((await call('GetFileContentByPath_V2', { path })).body, binary);
+});
+
+test('the same flow state limit still applies to action results when the initial state fits', async (t) => {
+  const { connectors, store, call } = await organization(t);
+  const { body } = await call('CreateFile_V2', { ...parameters, body: Buffer.alloc(4 * 1024 * 1024) });
+  const definition = {
+    triggers: { request: { type: 'Request', kind: 'powerpages' } },
+    actions: {
+      read: {
+        type: 'OpenApiConnection',
+        inputs: {
+          host: { apiId: '/apis/' + connectorId, operationId: 'GetFileContent_V2' },
+          parameters: { dataset, id: body.Id },
+        },
+      },
+      done: { type: 'Response', inputs: { body: {} }, runAfter: { read: ['Succeeded'] } },
+    },
+  };
+  await assert.rejects(async () => executeFlowDefinition({ definition, store, connectors, input: {} }), {
+    status: 413,
+    code: 'LocalFlowLimit',
+  });
+});
+
 test('metadata, copy, conditional overwrite, update, content inference, case and folder listing', async (t) => {
   const { call } = await organization(t);
   const { body: entry } = await call('CreateFile_V2', parameters);

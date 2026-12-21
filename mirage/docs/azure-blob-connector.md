@@ -66,7 +66,9 @@ These actions model the documented inputs with local response conventions. They 
 IDs and file locators are local paths, such as `/uploads/photos/Example.txt`. File names preserve case.
 Paths reject empty interior segments, dot segments, control characters, backslashes, colons, queries and fragments.
 The encoded storage key must fit 1,024 characters. Uploads accept UTF-8 strings, bytes or a canonical base64
-`$content` envelope. Upload, copy and download each allow 4 MiB. A listing covers one provider page of up to
+`$content` envelope. Upload, copy and download each allow 4 MiB of file bytes. A flow also has
+a 4 MiB serialized state limit. Base64 expands a 3 MiB file to 4 MiB before JSON overhead. Mirage rejects
+oversized initial state before executing any actions. Results can still exceed the limit later in the run. A listing covers one provider page of up to
 1,000 stored files. The list infers media types from file names. Use a metadata action for the stored type. A continuation or a request for sensitivity labels returns 501. Hosted opaque IDs, triggers,
 cross-account transfers, SAS generation and storage tier changes require separate fixtures. Storage writes persist
 independently of later flow actions.
