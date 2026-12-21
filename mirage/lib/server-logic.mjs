@@ -89,7 +89,7 @@ export function hostedLogicText(body) {
   return JSON.stringify(body).replaceAll(/\\.|[&'<>+\x60\x7f-\uffff]/g, (match) => {
     if (match === String.raw`\"`) return String.raw`\u0022`;
     if (match.length > 1) return match;
-    return String.raw`\u` + match.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0');
+    return String.raw`\u` + match.codePointAt(0).toString(16).toUpperCase().padStart(4, '0');
   });
 }
 

@@ -37,6 +37,7 @@ const UNICORN_RULES = [
   'prefer-global-this',
   'prefer-includes',
   'prefer-array-some', // S7754
+  'prefer-code-point', // S7758
   'no-object-as-default-parameter', // S7737
 ];
 
