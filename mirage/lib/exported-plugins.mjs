@@ -1666,6 +1666,7 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
   bypassCustomAsync = false,
   continuePhase = false,
   awaitIo = false,
+  stageTrace = (write) => write(),
   diagnostic = () => {},
   onStepExecuted,
   targetKeyAttributes,
@@ -2405,19 +2406,21 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
               Number(store?.pluginParentContext?.values?.Depth ?? 0),
             ) + 1;
       const journal = (error) =>
-        writeTraceLog(store, {
-          item,
-          entity,
-          operation,
-          depth: stepDepth(),
-          asyncExecution,
-          traces,
-          started,
-          startedAt,
-          error,
-          requestId: executionFrames.get(record)?.requestId,
-          correlationId: executionFrames.get(record)?.correlationId,
-        });
+        stageTrace(() =>
+          writeTraceLog(store, {
+            item,
+            entity,
+            operation,
+            depth: stepDepth(),
+            asyncExecution,
+            traces,
+            started,
+            startedAt,
+            error,
+            requestId: executionFrames.get(record)?.requestId,
+            correlationId: executionFrames.get(record)?.correlationId,
+          }),
+        );
       try {
         if (item.mode === 'clr') {
           let runtime = runtimes.get(item.id);
@@ -2492,6 +2495,7 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
               store,
               assemblyId: item.assemblyId,
               awaitIo,
+              independentSdkCalls: asyncExecution,
               constructorConfiguration: stepConstructorSettings(item),
               diagnostic: (entry) => {
                 if (entry.code === 'PLUGIN_CLR_TRACE') traces.push(String(entry.message));

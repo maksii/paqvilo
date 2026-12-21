@@ -321,7 +321,7 @@ test('timeago updates time elements, retains dates across title changes, and hon
   });
 });
 
-async function schedulePage(t, transport = 'postback') {
+async function schedulePage(t, transport = 'postback', compat = {}) {
   return fixture(
     t,
     '<script src="/scripts/a.js"></script>{% entityform name: "Schedule" %}',
@@ -333,6 +333,7 @@ async function schedulePage(t, transport = 'postback') {
       'Schedule.basicform.custom_javascript.js': `window.markersAtLoad=[];$(window).on('load', () => window.markersAtLoad.push($('#late-marker').length));`,
     },
     {
+      compat,
       initial: {
         tables: { widget: [] },
         mappings: { widget: { entitySet: 'widgets', idColumn: 'widgetid' } },
@@ -361,8 +362,8 @@ async function schedulePage(t, transport = 'postback') {
 }
 
 // @test-kind contract: a Basic Form load handler can read DOM built by a web file's jQuery ready callback.
-test('a portal web file finishes ready work before the Basic Form load handler runs once', async (t) => {
-  const { app, page } = await schedulePage(t);
+test('with jqueryReadyBeforeLoad a portal web file finishes ready work before the Basic Form load handler runs once', async (t) => {
+  const { app, page } = await schedulePage(t, 'postback', { jqueryReadyBeforeLoad: true });
   await page.goto(app.url);
   assert.deepEqual(
     await page.evaluate(() => [window.markersAtLoad, document.readyState, window.__portalSimulation.frameLoadOrdering]),
@@ -377,6 +378,8 @@ test('ordinary jQuery pages without a closing body tag keep the ready gate', asy
     `<!doctype html><html><head><script src="/resource/powerappsportal/dist/preform.moment_2_29_4.bundle-abc.js"></script></head><body>
       <form></form><script>$(document).ready(() => $('form').append('<div id="late-marker"></div>'));
       $(window).on('load', () => { window.markersAtLoad=$('#late-marker').length; });</script>`,
+    {},
+    { compat: { jqueryReadyBeforeLoad: true } },
   );
   await page.goto(app.url);
   assert.deepEqual(
@@ -385,11 +388,54 @@ test('ordinary jQuery pages without a closing body tag keep the ready gate', asy
   );
 });
 
+// @test-kind contract: ordinary pages opt in to holding load. A held jQuery queue isolates this from network timing.
+for (const mode of ['default', 'disabled', 'enabled'])
+  test(`a jQuery 3 ready queue and native window load with jqueryReadyBeforeLoad ${mode}`, async (t) => {
+    const enabled = mode === 'enabled';
+    const { app, page } = await fixture(
+      t,
+      `<!doctype html><html><head><script src="/resource/powerappsportal/dist/preform.moment_2_29_4.bundle-abc.js"></script></head><body>
+        <script>window.order = []; $.holdReady(true);
+          $(document).ready(() => window.order.push('ready'));
+          $(window).on('load', () => window.order.push('load'));
+        </script></body></html>`,
+      {},
+      mode === 'default' ? {} : { compat: { jqueryReadyBeforeLoad: enabled } },
+    );
+    const requests = [];
+    page.on('request', (request) => {
+      if (request.url().includes('/__sim/frame-ready/')) requests.push(request.url());
+    });
+    const response = await page.goto(app.url, { waitUntil: 'domcontentloaded' });
+    assert.match(await page.evaluate(() => window.jQuery.fn.jquery), /^3\./);
+    assert.equal((await response.text()).includes('data-paqvilo-frame-ready'), enabled);
+    if (enabled) {
+      assert.deepEqual(await page.evaluate(() => window.order), []);
+    } else {
+      await page.waitForLoadState('load');
+      assert.deepEqual(await page.evaluate(() => window.order), ['load']);
+    }
+    await page.evaluate(() => window.jQuery.holdReady(false));
+    await page.waitForLoadState('load');
+    await page.waitForFunction(() => window.order.includes('ready'));
+    assert.deepEqual(await page.evaluate(() => window.order), enabled ? ['ready', 'load'] : ['load', 'ready']);
+    assert.equal(requests.length, enabled ? 2 : 0);
+    assert.equal(await page.evaluate(() => document.readyState), 'complete');
+  });
+
 // @test-kind contract+security: confinement maps only recognized platform assets and refuses unrelated scripts.
 test('a bare navigation maps the platform script without adding a hold or altering a fragment read', async (t) => {
   const asset = '/resource/powerappsportal/dist/pcf.bundle-123abc.js';
   const body = `<script src="https://content.powerapps.com${asset}"></script>`;
-  const { app, page } = await fixture(t, body, {}, { contentPolicyDefaults: { confinePortalPages: true } });
+  const { app, page } = await fixture(
+    t,
+    body,
+    {},
+    {
+      contentPolicyDefaults: { confinePortalPages: true },
+      compat: { jqueryReadyBeforeLoad: true },
+    },
+  );
   const requests = [];
   page.on('request', (request) => requests.push(request.url()));
   await page.goto(app.url);

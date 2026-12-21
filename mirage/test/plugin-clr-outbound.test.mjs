@@ -368,6 +368,21 @@ test(
       {
         profiles: {
           disabled: { operations: { [key]: { mode: 'disabled' } } },
+          dynamic: {
+            dataverse: { enabled: true, port: 0 },
+            operations: { [key]: { mode: 'disabled' } },
+            companionServices: [
+              {
+                name: 'dynamic-companion',
+                operations: { [key]: { mode: 'clr' } },
+                cwd: 'companion',
+                command: [process.execPath, 'server.mjs'],
+                port: 0,
+                readinessPath: '/ready',
+                pluginOutbound: { rewrites: [{ from, to: '${origin}/api/' }] },
+              },
+            ],
+          },
           enabled: {
             dataverse: { enabled: true, port: 0 },
             operations: { [key]: { mode: 'clr' } },
@@ -386,12 +401,12 @@ test(
       },
       { configDir },
     );
-    for (const profile of ['disabled', 'enabled']) {
+    for (const profile of ['disabled', 'enabled', 'dynamic']) {
       const app = await createSimulator({ ...fixture, ...runtimeOptions({ catalogue, args: { profile } }) });
       ownedFixture(t).add(() => app.close());
       const operations = (await (await fetch(app.url + '/_sim/api/operations')).json()).items;
-      assert.equal(operations.find((item) => item.key === key).mode, profile === 'enabled' ? 'clr' : 'disabled');
-      if (profile === 'enabled') {
+      assert.equal(operations.find((item) => item.key === key).mode, profile === 'disabled' ? 'disabled' : 'clr');
+      if (profile !== 'disabled') {
         const response = await fetch(app.url + '/_api/fx_widgets', {
           method: 'POST',
           headers: { 'content-type': 'application/json', __RequestVerificationToken: app.csrf },
@@ -402,7 +417,7 @@ test(
           app.dataverse.origin,
           app.dataverse.authority,
           app.url,
-          '/work',
+          profile === 'dynamic' ? '/api/work' : '/work',
         ]);
       }
       await app.close();

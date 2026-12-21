@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createSimulator } from '../server.mjs';
+import { loadProjectConfig } from '../lib/project-config.mjs';
 import { importSolutionMetadata } from '../lib/solution-metadata.mjs';
 import { inspectAssembly } from '../lib/clr-assembly-reader.mjs';
 import { parseSetting, resolveCatalogueSettings, runtimeOptions } from '../lib/config-keys.mjs';
@@ -430,4 +431,119 @@ test('pluginAssemblySources warns about newer C# files without loading or compil
   assert.equal(parseSetting('pluginAssemblySources', 'src', { base: fixture.dir }), root);
   const catalogue = resolveCatalogueSettings({ pluginAssemblySources: 'src' }, { configDir: fixture.dir });
   assert.equal(runtimeOptions({ catalogue }).pluginAssemblySources, root);
+});
+
+test('pluginAssemblySources validates every source path and resolves each against its declaring file', () => {
+  const base = path.resolve('project/config');
+  const relative = ['../RepoA/Plugins', '../RepoB/Plugins', '../RepoC/Plugins'];
+  const expected = relative.map((name) => path.resolve(base, name));
+  assert.deepEqual(parseSetting('pluginAssemblySources', relative, { base }), expected);
+  const catalogue = resolveCatalogueSettings({ pluginAssemblySources: relative }, { configDir: base });
+  assert.deepEqual(runtimeOptions({ catalogue }).pluginAssemblySources, expected);
+  for (const invalid of [[], ['src', ''], [null], ['src', 1], ['src', 'bad\npath'], [['nested']]])
+    assert.throws(() => parseSetting('pluginAssemblySources', invalid), /pluginAssemblySources/);
+});
+
+test('portal, CLI and standalone report the latest source across repositories, including on reload', async (t) => {
+  withoutToolkitEnvironment(t);
+  const { fixture, buildFolder } = await sources(t, { builds: { [NAME + '.dll']: current() } });
+  await fs.mkdir(path.join(fixture.portal, 'web-pages'));
+  const config = path.join(fixture.dir, 'paqvilo.config.yml');
+  const relative = ['RepoA/Plugins', 'RepoB/Plugins', 'RepoC/Plugins'];
+  const roots = relative.map((dir) => path.join(fixture.dir, dir));
+  const files = roots.map((dir) => path.join(dir, 'Rules.cs'));
+  const build = path.join(buildFolder, NAME + '.dll');
+  const setDay = (file, day) => fs.utimes(file, new Date(2020, 0, day), new Date(2020, 0, day));
+  await setDay(build, 3);
+  for (const file of files) {
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, '// Invented rule');
+    await setDay(file, 1);
+  }
+  await fs.writeFile(
+    config,
+    JSON.stringify({
+      sites: {
+        widget: {
+          source: 'portal',
+          environments: { dev: 'https://widget.example.invalid' },
+          mirage: { solutionRoots: ['solution'], pluginAssemblyBuilds: 'builds', pluginAssemblySources: relative },
+        },
+      },
+    }),
+  );
+  const inputs = await resolveReportInputs({ config, site: 'widget' });
+  assert.deepEqual(inputs.pluginAssemblySources, roots);
+  const staleSources = (report) => report.diagnostics.filter(({ code }) => code === 'PLUGIN_ASSEMBLY_BUILD_STALE');
+  assert.deepEqual(staleSources(await bootstrapReport(inputs, { noCache: true })), []);
+  const projectFile = path.join(fixture.dir, 'config/standalone.yml');
+  await fs.mkdir(path.dirname(projectFile));
+  await fs.writeFile(projectFile, 'version: 2\nextends: ../paqvilo.config.yml\nruntime: {kind: model-driven}\n');
+  const project = await loadProjectConfig(projectFile);
+  assert.deepEqual(project.pluginAssemblySources, roots);
+  const simulator = await createSimulator({
+    ...runtimeOptions({ project }),
+    runtime: project.runtime,
+    solutionRoots: project.solutionRoots,
+    watch: false,
+  });
+  let portal;
+  try {
+    portal = await createSimulator({
+      sourceDir: inputs.sourceDir,
+      solutionRoots: inputs.solutionRoots,
+      pluginAssemblyBuilds: inputs.pluginAssemblyBuilds,
+      pluginAssemblySources: inputs.pluginAssemblySources,
+      watch: false,
+    });
+    const portalDiagnostics = async () => (await fetch(portal.url + '/_sim/api/diagnostics')).json();
+    assert.deepEqual(staleSources(simulator.state()), []);
+    assert.deepEqual(staleSources(await portalDiagnostics()), []);
+    for (const index of [1, 2]) {
+      await fs.appendFile(files[index], '\n// Edited rule');
+      await setDay(files[index], index + 3);
+      await Promise.all([simulator.reload(), portal.reload()]);
+      const report = await bootstrapReport(inputs, { noCache: true });
+      for (const result of [report, simulator.state(), await portalDiagnostics()]) {
+        const warnings = staleSources(result);
+        assert.equal(warnings.length, 1);
+        assert.equal(warnings[0].sourceRoot, roots[index]);
+        assert.equal(warnings[0].sourceFile, files[index]);
+        assert.equal(warnings[0].file, build);
+        assert.ok(warnings[0].message.includes(files[index]));
+      }
+    }
+    const result = await boundedCommand(t, process.execPath, [
+      path.join(import.meta.dirname, '../bootstrap-report.mjs'),
+      '--config',
+      config,
+      '--site',
+      'widget',
+      '--no-cache',
+    ]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(result.stdout.includes(files[2]));
+    assert.ok(result.stdout.includes(build));
+    await setDay(build, 6);
+    await Promise.all([simulator.reload(), portal.reload()]);
+    assert.deepEqual(staleSources(simulator.state()), []);
+    assert.deepEqual(staleSources(await portalDiagnostics()), []);
+  } finally {
+    await Promise.all([simulator.close(), portal?.close()]);
+  }
+});
+
+test('a missing source root does not hide a stale build in another repository', async (t) => {
+  const { fixture, buildFolder } = await sources(t, { builds: { [NAME + '.dll']: current() } });
+  const missing = path.join(fixture.dir, 'missing');
+  const source = path.join(fixture.dir, 'Rules.cs');
+  await fs.writeFile(source, '// Invented rule');
+  await fs.utimes(path.join(buildFolder, NAME + '.dll'), 1, 1);
+  const result = await importSolutionMetadata([fixture.solution], {
+    pluginAssemblyBuilds: buildFolder,
+    pluginAssemblySources: [missing, fixture.dir],
+  });
+  const warning = (code) => result.plugins.diagnostics.find((entry) => entry.code === code);
+  assert.equal(warning('PLUGIN_ASSEMBLY_SOURCES_UNAVAILABLE')?.sourceRoot, missing);
+  assert.equal(warning('PLUGIN_ASSEMBLY_BUILD_STALE')?.sourceFile, source);
 });

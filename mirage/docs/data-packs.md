@@ -49,6 +49,7 @@ export default {
 | `webApiErrorTemplates`, `dataverseErrorTemplates` | Optional data properties; see [captured error templates](#captured-error-templates).                                                                                              |
 | `dataverseMetadataDocument`                       | Optional data property: a captured `$metadata` document; see [captured organization metadata](#captured-organization-metadata).                                                   |
 | `dataset`, `profiles`, `parity`                   | Optional: `dataset({ profile, seed, counts })` returns the fragment `data generate` merges; `profiles` (an object) limits accepted `--profile` names; project parity fixtures.    |
+| `datasets`                                        | Optional map of [startup slices](#startup-profiles) to fragments or functions that return fragments.                                                                              |
 
 Every other key is a [recognized export](#recognized-exports) or produces a `PACK_EXPORT_UNKNOWN` diagnostic. A preset
 owns no file: where writes persist depends on the [simulation level](simulation-levels.md) and the pack's `dataFiles`.
@@ -165,25 +166,182 @@ paqvilo mirage stop --site portal
   enables the API, preserving other settings such as applications. Port 0 chooses a free port. Explicit CLI values
   win. For `dev` on sites without startup profiles, `--profile` keeps selecting a browser profile. With startup
   profiles, configure the browser separately through `browser.profile` or `PAQVILO_PROFILE`.
-- Startup profiles default to `presetMode: bootstrap`. The preset seeds a new state once. Each dataset calls the
-  named pack's `dataset({profile, seed, counts})` in order, with the slice ID as its default generator profile.
-  Rows merge by primary key, existing edits survive, and explicit dataset `personaRoles` add memberships.
+- Startup profiles default to `presetMode: bootstrap`. The preset seeds a new state once. Mirage applies datasets
+  in order, with the slice ID as the default generator profile. A pack's `datasets[profile]` supplies a fragment or
+  a function that returns one. When absent, Mirage uses the pack's `dataset` function. Both functions receive
+  `{ profile, seed, counts }`.
+  Rows merge by primary key, existing edits survive by default, and explicit dataset `personaRoles` add memberships.
+  See [additive dataset fragments](#additive-dataset-fragments) for opt-in patches and group label changes.
   `provenance.datasetSlices` tracks successful IDs across team switches, so give each slice a stable, state-wide
-  unique ID. Use a fresh ID to add a new slice. A failed generator publishes no partial batch. An explicit
+  unique ID. A saved slice from a different explicit pack requires a fresh ID. A failed generator publishes
+  none of that [portal's batch](toolkit-integration.md#shared-organizations). An explicit
   `--preset-mode always` reapplies the base and can replace data, including earlier slices.
 - `dev` opens `startPath` unless `--path` overrides it. `defaultPersona` highlights a catalogue key in the picker.
   `personaGroups` lists groups in display order and hides other groups and uncatalogued contacts. These are display
   choices only. Each browser still signs in locally and retains its own cookies. `runtime.startupPreset` in
-  `mirage start --json` reports the selected profile, path, persona and requested slice IDs.
+  `mirage start --json` reports the selected profile, path, persona and installed slice IDs for that profile.
+  `appliedDatasets` identifies the ones this listener added during startup.
 - The selected deployment profile, environment values and [operation modes](operations.md) are launch defaults.
   Existing explicit administration overrides and pins still win. The launch defaults do not overwrite those settings.
-- A companion runs **trusted local code** with the inherited environment and the declared string `env` entries.
-  Use an argument array and a working directory under the catalogue folder. The child receives
-  `MIRAGE_PORTAL_ORIGIN`, `MIRAGE_DATAVERSE_ORIGIN` and `MIRAGE_AUTHORITY_URL` after the listeners bind.
-  The last two are empty when the API is disabled. Start waits for a successful loopback GET to `readinessUrl`
-  without following redirects. A ready listener already there is refused. The startup guard defaults to 120 seconds
-  and accepts `timeoutMs` from 1,000 to 300,000. Each `rewriteFrom` prefix routes CLR HTTP to the readiness URL's
-  loopback origin, preserving the remaining path and query. Stopping Mirage or failing startup stops owned children.
+
+For a profile with `datasets: [common]`, Mirage looks for a registered pack declaring `datasets.common` or
+a generator declaring `profiles.common`. If none declares the name, a single generator without a profile list
+can supply it. Multiple matches require an explicit pack. For example, to enrich existing records with
+the [fragment below](#additive-dataset-fragments), export `datasets: { review: fragment }` from the `sample` pack.
+
+```yaml
+profiles:
+  review:
+    preset: core
+    datasets:
+      - common
+      - { id: review, pack: sample, patchRows: true, groupMetadata: slice }
+```
+
+### Companion services
+
+A companion runs **trusted local code with Mirage administration access**. Use an argument array and a working
+directory under the catalogue folder. For fixed ports use `readinessUrl` as above. For an ephemeral port use
+`port: 0` with an optional `readinessPath` (default `/`) or `readinessUrl: '${origin}/ready'`.
+Bind the child to `127.0.0.1` on the supplied
+`PORT`. Mirage reserves all ports before starting the first service. It starts services in order, waiting for a
+successful loopback GET without following redirects. A ready listener already on a fixed port is refused.
+The startup guard defaults to 120 seconds and accepts `timeoutMs` from 1,000 to 300,000.
+
+This example assumes two imported variable definitions, a pack rule named `simulate-replies` and an exported
+plug-in step. The worker uses a temporary secret for the synthetic local application declared alongside the profile.
+Never use a production credential.
+
+```yaml
+dataverse:
+  enabled: true
+  port: 0
+  applications:
+    - appId: 11111111-2222-4333-8444-555555555555
+      displayName: Local worker
+profiles:
+  integration:
+    companionServices:
+      - name: relay
+        command: [node, relay.mjs]
+        port: 0
+        readinessPath: /ready
+        rewriteFrom: ['https://relay.example.test/']
+        environmentVariables: { sample_Relay: '${origin}/messages' }
+      - name: worker
+        command: [node, worker.mjs]
+        port: 0
+        readinessPath: /health
+        env: { RELAY_URL: '${relay.origin}' }
+        admin: false
+        entraAuthority: local
+        clientId: 11111111-2222-4333-8444-555555555555
+        pluginOutbound:
+          rewrites:
+            - { from: 'https://worker.example.test/', to: '${origin}/api/' }
+        environmentVariables: { sample_Worker: '${origin}' }
+        pluginRules: { simulate-replies: false }
+        operations:
+          'plugin-step:11111111-1111-4111-8111-111111111111': { mode: disabled }
+```
+
+- In a service's `env`, `environmentVariables`, operation responses and rewrite destinations, `${origin}` names its origin.
+  `${relay.origin}` names the service called `relay`. Each `rewriteFrom` prefix routes CLR HTTP to the service's
+  loopback origin, preserving the remaining path and query. Use `pluginOutbound.rewrites` for a different base path.
+- The child gets its declared string `env` and a limited system environment for paths, home, temporary files,
+  language and time zone. `MIRAGE_ORIGIN` is the administration origin, `MIRAGE_CSRF` supplies the `x-sim-csrf`
+  header, `MIRAGE_PORTAL_ORIGIN` is the portal and `MIRAGE_COMPANION_ORIGIN` is the service itself.
+  `MIRAGE_DATAVERSE_ORIGIN` and `MIRAGE_AUTHORITY_URL` are empty when the API is disabled. Set `admin: false`
+  to omit `MIRAGE_CSRF` from the child environment. The process still runs as trusted local code.
+- `entraAuthority: local` requires the local Dataverse API and redirects CLR Entra requests to it. Only a service
+  selecting a seeded confidential application through `clientId` receives `MIRAGE_CLIENT_ID` and `MIRAGE_CLIENT_SECRET`.
+  Mirage generates a secret per service, keeps its verifier in memory and removes it when the group stops.
+  If the registration names a `secretEnvironmentVariable`, supply that local value before starting Mirage.
+  Restart the profile after changing it. The registration's grants and roles still apply.
+  Use `MIRAGE_AUTHORITY_URL` with `/oauth2/v2.0/token` for local grants. Keep credentials out of configuration,
+  command arguments and logs. Mirage discards companion output.
+- After all services are ready, Mirage applies the service variables, rule flags and [operation modes](operations.md)
+  together using the administration validators and one runtime reload. Unknown definitions, rule IDs and
+  unavailable operation modes fail startup. Service overrides take precedence for their lifetime. Administration edits
+  to controlled values or replacement of a controlled operations map or outbound policy return HTTP 409.
+  Reset, import, presets and scenario switches also return HTTP 409 if they would change a controlled setting.
+  Checkpoints and state exports retain the earlier values and unrelated edits. Shutdown or startup failure stops owned children.
+  If a child exits unexpectedly, Mirage stops its peers, restores the previous values and outbound policy, and
+  reports `startupPreset.companionServices: stopped`. Stop Mirage before restarting the profile.
+
+## Additive dataset fragments
+
+Each startup slice can supply `tables`, `mappings`, `plugins`, `provenance`, `personaCatalog`, `personaRoles` and
+`permissions`. A fragment can also name a `base` preset whose missing rows are added first. For example, a pack
+can return this fragment to enrich a record and enable a rule on subsequent creates.
+
+```js
+const fragment = {
+  tables: { sample_item: [{ sample_itemid: '11111111-1111-4111-8111-111111111111', sample_review: true }] },
+  plugins: [{ id: 'mark-review', entity: 'sample_item', operations: ['create'], set: { sample_review: true } }],
+  provenance: { seed: 42, version: 1 },
+  personaCatalog: {
+    version: 1,
+    groups: [{ id: 'review', label: 'Review queue', hint: 'Check the assigned items.' }],
+    personas: [],
+  },
+};
+```
+
+Select the merge behaviour in a startup profile or pass the same options to `mergeDataset` from
+`paqvilo/mirage/fixtures`. In a profile, use `id` and `pack` for `sliceId` and `packId` respectively.
+
+```js
+const { state: next, report } = mergeDataset(state, fragment, {
+  packId: 'sample',
+  sliceId: 'review-v1',
+  patchRows: true,
+  groupMetadata: 'slice',
+});
+```
+
+- `patchRows` defaults to `false`. With `true`, existing rows receive only the fields supplied in the fragment.
+  The stored primary key stays intact, an explicit `null` clears a field and missing rows are inserted.
+  `report.generated[table].patched` counts patches. Base preset rows still use the additive default.
+- `groupMetadata` defaults to `existing`. Select `slice` to update matching group and subgroup labels and supplied
+  hints in the [persona picker](persona-catalog.md). Existing ordering, persona identities, contexts and scenarios
+  keep precedence. Both merge options can be defaults in the fragment. Explicit startup or API options win.
+- Each [declarative plug-in rule](dataverse-plugins.md#model-a-write) needs a non-empty string `id` and `entity`.
+  Mirage validates every rule, including duplicates. An existing rule with the same ID wins. Among new rules the
+  first declaration wins in slice order. `report.addedPlugins` counts rules added. Reapplying a base data preset
+  discards the rules installed by the removed slices. Local rules survive unless the preset replaces `plugins`.
+- `provenance.datasetSlices` records successful slice IDs in order. `provenance.datasetSliceDetails[sliceId]`
+  stores `{ packId, provenance }` and any `pluginIds` contributed by the slice. The first slice also fills
+  `provenance.dataPacks[packId]` if absent. Later slices
+  retain that entry. A repeated ID skips the merge, preserving later local edits. Without a slice ID,
+  `mergeDataset` updates the pack entry directly.
+- To grant selected slice permissions alongside exported rules, see [dataset permissions](#dataset-permissions).
+
+## Dataset permissions
+
+A preset with `permissionSource: exported` normally uses only the portal's exported grants. To add the local
+rules declared by a particular fragment, set `additivePermissions: true` on its startup profile entry.
+
+```yaml
+profiles:
+  review:
+    preset: core
+    datasets:
+      - { id: common, pack: sample }
+      - { id: reviewers, pack: sample, additivePermissions: true }
+```
+
+In this example, only the `reviewers` fragment's `permissions` join the exported rules. Configured rules from
+`core`, the fragment's base preset and `common` stay inactive. The normal permission mode, role and row scope
+checks apply. Each grant needs a unique local string `id` and an `entity`. Mirage rejects imported grants and
+conflicting IDs. Edit these grants in the pack.
+
+For a direct merge, use `mergeDataset(state, fragment, { sliceId: 'reviewers', portal, additivePermissions: true })`.
+Pass the imported `portal` to bind the rules to its website. A shared organization ignores unbound grants and
+keeps each website's rules separate, even when the order of the listeners changes. Use distinct slice IDs across
+websites. To opt in after a slice was already applied without grants, give it a new ID. Grants persist across
+reloads, restarts and profile changes. Applying a preset that replaces the tables
+or permissions clears the grants and slice receipts so the selected datasets can be applied again.
 
 ## Generate data offline
 
@@ -219,7 +377,8 @@ descriptors are not materialized.
 
 Fragments and base presets are objects with object `mappings`, arrays of row objects per table and an optional array of
 permission objects; malformed shapes and extra positional arguments fail before state changes. Primary-key overlap and
-lookups use the Dataverse GUID comparison (case and braces ignored); existing rows keep their local values. Membership
+lookups use the Dataverse GUID comparison (case and braces ignored). Existing rows keep their local values unless
+the fragment opts into [field patches](#additive-dataset-fragments). Membership
 resolution uses the configured contact ID column (default `contactid`).
 
 ## Endpoints, operators and shell conventions
@@ -664,6 +823,11 @@ fail with table and column context.
   the state's keys (base preset rows included). Null or empty key members and inactive keys do not enforce uniqueness.
   Text compares `CI_AI` by default; pass `collation: 'CI_AS'` when the receiving `settings.collation` is
   accent-sensitive. Equivalent datetime and numeric values collide consistently with runtime writes.
+- At profile startup, a Solution key awaiting activation can already have duplicate values in the base preset.
+  If the same rows still share those values after the slices run, Dataverse marks that key `Failed` and reports
+  `ALTERNATE_KEY_DUPLICATES`, just as it does when starting the preset alone. A slice that inserts or patches
+  another row into a duplicate group still fails with `412 DuplicateRecord`. Active keys and offline merges
+  retain their usual uniqueness checks.
 - Matching primary keys keep existing rows, so repeating a fragment is idempotent.
 - Rules reject unknown, primary, derived and non-creatable columns, and candidate values are checked against metadata
   even when not selected. Multiselect choices accept integer arrays or comma-separated integers.

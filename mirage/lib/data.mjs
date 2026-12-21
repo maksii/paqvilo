@@ -122,6 +122,7 @@ import {
   permissionGrantColumn,
 } from './odata-permission-query.mjs';
 import { assertPortalFetchXmlTransport } from './portal-fetch-transport.mjs';
+import { awaitPluginIo, drivePluginIo } from './plugin-io.mjs';
 import { recordToSdkEntity, recordToSdkReadEntity, sdkQueryParameters, executeSdkFetch } from './plugin-clr.mjs';
 import { isSecuredField } from './dataverse-fls.mjs';
 import { queryExpressionToFetch, fetchResultToSdkCollection } from './plugin-sdk-query.mjs';
@@ -365,7 +366,11 @@ const portalZoneOffset = (zone) => {
 const transactionFrameOf = (store, { closed = false } = {}) => {
   for (let frame = transactionFrames.getStore(); frame; frame = frame.parent)
     if (frame.store === store && (closed || !frame.closed)) return frame;
-  return null;
+  // A read step can open its lane in a CLR RPC after the enclosing operation has already suspended.
+  // AsyncLocalStorage.enterWith affects the RPC's descendants only. Its awaiting caller still owns the
+  // same operation context and must keep reading the SDK write from that lane until the read finishes.
+  const lane = store.isolatedCount && storeOperationValue(store, 'pluginReadLane');
+  return lane && !lane.closed ? lane.frame : null;
 };
 // The row changes a read lane's SDK writes left (DataStore#openReadLane): per table, rows created, columns changed or
 // removed, and rows deleted, keyed by the table's primary key.
@@ -1534,6 +1539,14 @@ function validateStateTables(result) {
 
 function validateStatePermissions(result) {
   for (const rule of result.permissions) validatePermissionRule(rule);
+  for (const slice of Object.values(result.datasetPermissions ?? {})) {
+    if (typeof slice?.websiteId !== 'string' || !Array.isArray(slice.permissions))
+      throw new DataError('Dataset permissions require a website scope and a permission list.');
+    for (const rule of slice.permissions) {
+      if (!rule?.id || rule.imported) throw new DataError('A dataset permission requires a local permission ID.');
+      validatePermissionRule(rule);
+    }
+  }
 }
 
 function validatePermissionRule(rule) {
@@ -1635,7 +1648,7 @@ function validateStatePlugins(result) {
   for (const plugin of result.plugins) validatePlugin(plugin, pluginIds);
 }
 
-/* NOSONAR */ function validatePlugin(plugin, pluginIds) {
+/* NOSONAR */ export function validatePlugin(plugin, pluginIds = new Set()) {
   if (!plugin.entity) throw new DataError('Plugin requires entity');
   if (plugin.id) {
     if (pluginIds.has(plugin.id)) throw new DataError(`Duplicate plugin id ${plugin.id}`);
@@ -2211,9 +2224,11 @@ export class DataStore {
   exportState(consume, { adjust, project } = {}) {
     let writing;
     return this.readLease(async (lease) => {
-      const { tables = {}, ...rest } = this.state,
+      // An export is a portable checkpoint. Keep launch-only service settings out of it too.
+      const state = this.companionScope?.project?.(this.state) ?? this.state;
+      const { tables = {}, ...rest } = state,
         sections = cloneStateData(rest, { forkTables: true }),
-        order = Object.keys(this.state),
+        order = Object.keys(state),
         sources = Object.entries(tables).map(([name, rows]) => ({
           name,
           rows: pagedRecordsOf(rows) ? pagedRecordsOf(rows).fork() : rows,
@@ -2377,7 +2392,14 @@ export class DataStore {
       throw Object.assign(new Error(error?.message ?? String(error), { cause: error }), { persistenceFailure: true });
     }
   }
+  // Row journals carry changed sections directly from the live store. Apply the same launch-only projection
+  // as a full checkpoint, and use a checkpoint if the projected variable table itself was edited.
+  async *#projectedRowChanges(state) {
+    for await (const entry of this.rowTransaction.changes())
+      yield entry.op === 'section' ? { ...entry, value: state[entry.key] } : entry;
+  }
   /* NOSONAR */ async #saveState(selectedState = this.state) {
+    if (this.companionScope?.project) selectedState = this.companionScope.project(selectedState);
     if (this.storageAdapter) {
       const started = performance.now();
       // An unpromoted row transaction names the tables it wrote, so the adapter rehashes only those.
@@ -2463,8 +2485,16 @@ export class DataStore {
           this.recordSave(performance.now() - saveStarted, 'journal');
           return;
         }
-        if (this.storage.journal && this.storage.canAppend(selectedState) && this.rowTransaction) {
-          await this.storage.appendChanges(this.rowTransaction.changes(), { state: selectedState });
+        if (
+          this.storage.journal &&
+          this.storage.canAppend(selectedState) &&
+          this.rowTransaction &&
+          !(this.companionScope?.project && this.rowTransaction.touchedTables().has('environmentvariablevalue'))
+        ) {
+          const changes = this.companionScope?.project
+            ? this.#projectedRowChanges(selectedState)
+            : this.rowTransaction.changes();
+          await this.storage.appendChanges(changes, { state: selectedState });
           this.persistedDigest = this.storage.digest;
           this.recordSave(performance.now() - saveStarted, 'journal');
           return;
@@ -2553,7 +2583,13 @@ export class DataStore {
   /** Serialize reads that may invoke backend plugin writes. Pure reads do not
    * change the persisted state or its revision. Invoke this only at a request
    * boundary; nested SDK reads already use their caller's synchronous frame. */
-  readOperation(fn) {
+  readOperation(fn, { allowPluginCallback = false } = {}) {
+    // A companion can query the portal before its caller returns. The request keeps a read boundary
+    // of its own for observer writes and sees the committed snapshot, as the organization Web API does.
+    if (allowPluginCallback) {
+      const callback = this.tryPluginCallback(fn, { read: true });
+      if (callback) return callback;
+    }
     return this.transact(fn, { skipSaveIfUnchanged: true, cloneResult: false, lazyReadSnapshot: true });
   }
   /**
@@ -2742,6 +2778,9 @@ export class DataStore {
    * links and drops its filters, orders, paging and attribute list.
    */
   providerAnsweredFetch(xml, identity, options, answered) {
+    return drivePluginIo(this.providerAnsweredFetchSteps(xml, identity, options, answered));
+  }
+  *providerAnsweredFetchSteps(xml, identity, options, answered) {
     const fetch = parseFetchXml(xml);
     for (const name of ['top', 'count', 'page', 'paging-cookie', 'returntotalrecordcount', 'distinct'])
       delete fetch.attrs[name];
@@ -2750,10 +2789,12 @@ export class DataStore {
       { name: 'all-attributes', attrs: {}, children: [], text: '' },
       ...root.children.filter((node) => node.name === 'link-entity'),
     ];
-    const result = this.fetchXmlRecords(serializePermissionFetchXml(fetch), identity, {
-      ...options,
-      providerAnswered: true,
-    });
+    const result = yield* awaitPluginIo(
+      this.fetchXmlRecords(serializePermissionFetchXml(fetch), identity, {
+        ...options,
+        providerAnswered: true,
+      }),
+    );
     const mapping = this.resolveMapping(root.attrs.name);
     return Object.assign(result, {
       entities: this.providerOrder(result.entities ?? [], answered, mapping.idColumn),
@@ -2766,8 +2807,13 @@ export class DataStore {
   }
   /** A portal OData read of a provider-answered virtual table (see providerAnsweredFetch); $expand still applies. */
   providerAnsweredQuery(entity, p, identity, paging, options, answered) {
+    return drivePluginIo(this.providerAnsweredQuerySteps(entity, p, identity, paging, options, answered));
+  }
+  *providerAnsweredQuerySteps(entity, p, identity, paging, options, answered) {
     const neutral = p.$expand == null ? {} : { $expand: p.$expand };
-    const result = this.queryRecords(entity, neutral, identity, paging, { ...options, providerAnswered: true });
+    const result = yield* awaitPluginIo(
+      this.queryRecords(entity, neutral, identity, paging, { ...options, providerAnswered: true }),
+    );
     const mapping = this.resolveMapping(entity);
     result.value = this.providerOrder(result.value ?? [], answered, mapping.idColumn);
     if (String(p.$count).toLowerCase() === 'true') result['@odata.count'] = 0;
@@ -2945,10 +2991,11 @@ export class DataStore {
   }
   // Only external record requests can use this queue. Each gets the normal transaction, with a private
   // working copy and its own commit. The waiting transaction owns the main queue until its callbacks drain.
-  tryPluginCallback(fn) {
+  tryPluginCallback(fn, { read = false } = {}) {
     const writes = this.#callbackWrites;
     if (!writes || writes.closed || this.inTransaction()) return;
-    return this.transact(fn, { isolated: true, incremental: true, pluginVisible: false, [callbackQueue]: writes });
+    const options = read ? { skipSaveIfUnchanged: true, cloneResult: false } : { incremental: true };
+    return this.transact(fn, { isolated: true, ...options, pluginVisible: false, [callbackQueue]: writes });
   }
   async #finishPluginCallbacks(writes, boundary, frame, succeeded) {
     writes.closed = true;
@@ -3003,6 +3050,7 @@ export class DataStore {
       isolated = false,
       privateInitialization = false,
       pluginVisible = true,
+      sdkRequest = false,
       tracked = false,
       [callbackQueue]: owner = this,
     } = {},
@@ -3084,6 +3132,7 @@ export class DataStore {
           else if (!privateInitialization && !lazyReadSnapshot && !rowTransaction) backup = this.backupState();
           const boundary = {
             backup,
+            sdkRequest,
             independentCommit: false,
             eventCount: 0,
           };
@@ -3131,6 +3180,7 @@ export class DataStore {
             if (boundary.transactionFailure) throw boundary.transactionFailure;
             // Derived state of whole-table replacements, written in this transaction (dataverse-rollup.mjs).
             this.beforeTransactionCommit?.({ isolated });
+            this.companionScope?.assertState?.(this.state);
             this.restorePluginTraceLogs(boundary);
             const staged = this.stageOnCommit(this.committedEventCandidates);
             // The callback and the commit stagers have written everything: the containers are plain data for the save.
@@ -3759,7 +3809,9 @@ export class DataStore {
       commit: () => {
         this.assertPluginTransactionActive();
         this.rowTransaction = previousRows;
-        if (!joined && previousBoundary) {
+        // A transaction dedicated to one SDK request commits the whole request. An
+        // intermediate write (e.g. the parent of a deep insert) cannot move its rollback point.
+        if (!joined && previousBoundary && !previousBoundary.sdkRequest) {
           advance();
           previousBoundary.independentCommit = true;
           previousBoundary.eventCount = this.committedEventCandidates?.length ?? 0;
@@ -4074,7 +4126,8 @@ export class DataStore {
   }
   /**
    * The record-write drivers. createSteps/updateSteps/removeSteps/upsertSteps (and the cascade and commit steps they delegate
-   * to) yield the argument list of each exportedPluginPhase call. runRecordSteps runs a phase synchronously: a synchronous
+   * to) yield each exportedPluginPhase argument list, or a function for an embedded platform message that accepts
+   * the driver's awaitIo flag. runRecordSteps runs a phase synchronously: a synchronous
    * service endpoint step posts through the synchronous I/O bridge (createRecord, the SDK drive inside a plug-in).
    * awaitRecordSteps passes awaitIo, so such a step answers a promise that is awaited before the write continues (createRecordAsync,
    * every HTTP-driven write and the async create/update/upsert/remove). A failed phase is thrown into the generator at its yield,
@@ -4087,7 +4140,7 @@ export class DataStore {
       let answer,
         failed = false;
       try {
-        answer = this.exportedPluginPhase(...next.value);
+        answer = typeof next.value === 'function' ? next.value(false) : this.exportedPluginPhase(...next.value);
       } catch (error) {
         answer = error;
         failed = true;
@@ -4103,7 +4156,7 @@ export class DataStore {
       let answer,
         failed = false;
       try {
-        answer = this.exportedPluginPhase(...next.value, true);
+        answer = typeof next.value === 'function' ? next.value(true) : this.exportedPluginPhase(...next.value, true);
         if (typeof answer?.then === 'function') answer = await answer;
       } catch (error) {
         answer = error;
@@ -4940,7 +4993,14 @@ export class DataStore {
       },
     );
   }
-  /* NOSONAR */ readRecord(entity, id, identity = {}, options = {}) {
+  readRecord(entity, id, identity = {}, options = {}) {
+    return drivePluginIo(this.readRecordSteps(entity, id, identity, options));
+  }
+  *readPluginPhase(options, context) {
+    if (options.awaitIo) context.awaitIo = true;
+    return yield* awaitPluginIo(this.pluginPipeline(context));
+  }
+  /* NOSONAR */ *readRecordSteps(entity, id, identity, options) {
     const m = this.resolveMapping(entity);
     const sourceRows = () =>
       options.portalRequest ? this.portalReadRows(m.logicalName) : this.tableRows(m.logicalName);
@@ -4995,7 +5055,7 @@ export class DataStore {
         previousLane = this.pluginReadLane;
       this.pluginReadOnly = !this.pluginRollbackBoundary;
       try {
-        this.pluginPipeline({
+        yield* this.readPluginPhase(options, {
           entity: m.logicalName,
           operation: 'retrieve',
           stage: 10,
@@ -5010,7 +5070,7 @@ export class DataStore {
           portalRequest: options.portalRequest === true,
           sdkFromSandbox: options.sdkFromSandbox === true,
         });
-        this.pluginPipeline({
+        yield* this.readPluginPhase(options, {
           entity: m.logicalName,
           operation: 'retrieve',
           stage: 20,
@@ -5050,7 +5110,7 @@ export class DataStore {
           }));
         let responseFrame;
         try {
-          responseFrame = this.pluginPipeline({
+          responseFrame = yield* this.readPluginPhase(options, {
             entity: m.logicalName,
             operation: 'retrieve',
             stage: 40,
@@ -5849,7 +5909,10 @@ export class DataStore {
     }
     return navigates;
   }
-  /* NOSONAR */ queryRecords(entity, params = {}, identity = {}, paging, options = {}) {
+  queryRecords(entity, params = {}, identity = {}, paging, options = {}) {
+    return drivePluginIo(this.queryRecordsSteps(entity, params, identity, paging, options));
+  }
+  /* NOSONAR */ *queryRecordsSteps(entity, params, identity, paging, options) {
     const p = params instanceof URLSearchParams ? Object.fromEntries(params) : params;
     if (p.fetchXml || p.fetchxml) return this.queryCore(entity, params, identity, paging, options);
     // Column security of the reading principal on every returned row (portal-authorization.mjs maskRow), as get() and fetchXml().
@@ -5860,7 +5923,9 @@ export class DataStore {
         portalRequest: options.portalRequest === true,
         params,
       });
-      const result = this.query(entity, params, identity, paging, { ...options, portalMasked: true });
+      const result = yield* awaitPluginIo(
+        this.query(entity, params, identity, paging, { ...options, portalMasked: true }),
+      );
       const masking = { portalRequest: options.portalRequest === true, resolved: new Map() };
       if (Array.isArray(result?.value))
         result.value = result.value.map((row) => this.portalAuthorization.maskRow(identity, logical, row, masking));
@@ -5916,11 +5981,13 @@ export class DataStore {
           columnType: (table, attribute) => fieldKind(this.fieldDefinition(table, attribute, options.metadata)),
         },
       );
-      const answer = this.executePermissionFetchXml(
-        permissionQuery.xml,
-        identity,
-        { ...options, profile: 'webapi' },
-        permissionQuery,
+      const answer = yield* awaitPluginIo(
+        this.executePermissionFetchXml(
+          permissionQuery.xml,
+          identity,
+          { ...options, profile: 'webapi' },
+          permissionQuery,
+        ),
       );
       const result = { value: answer.entities };
       if (p.$count === 'true') result['@odata.count'] = answer.total_record_count;
@@ -5959,11 +6026,13 @@ export class DataStore {
       const scalarParams = { ...p };
       delete scalarParams.$count;
       const sdkQuery = odataToSdkQuery(mapping.logicalName, scalarParams, this);
-      const answer = this.fetchXml(queryExpressionToFetch(sdkQuery, this), identity, {
-        ...options,
-        profile: 'webapi',
-        returnTotal: p.$count === 'true',
-      });
+      const answer = yield* awaitPluginIo(
+        this.fetchXml(queryExpressionToFetch(sdkQuery, this), identity, {
+          ...options,
+          profile: 'webapi',
+          returnTotal: p.$count === 'true',
+        }),
+      );
       const result = { value: answer.entities };
       if (p.$count === 'true') result['@odata.count'] = answer.total_record_count;
       Object.defineProperty(result, 'permissionQuery', {
@@ -6060,11 +6129,14 @@ export class DataStore {
   withPluginQueryColumns(answer, shown, original, query) {
     return shown === original ? answer : Object.defineProperty(answer, 'sdkColumnSet', { value: query.columnSet });
   }
-  /* NOSONAR */ retrieveMultipleOperation(entity, original, identity, execute, key, responseToken, options = {}) {
+  retrieveMultipleOperation(entity, original, identity, execute, key, responseToken, options = {}) {
     if (!this.hasOperationContext())
       return this.withOperationContext(() =>
         this.retrieveMultipleOperation(entity, original, identity, execute, key, responseToken, options),
       );
+    return drivePluginIo(this.retrieveMultipleSteps(entity, original, identity, execute, key, responseToken, options));
+  }
+  /* NOSONAR */ *retrieveMultipleSteps(entity, original, identity, execute, key, responseToken, options) {
     const mapping = this.resolveMapping(entity),
       query = clone(original),
       record = { [mapping.idColumn]: '00000000-0000-0000-0000-000000000000' },
@@ -6079,7 +6151,7 @@ export class DataStore {
     this.ensureReadSnapshot();
     this.pluginReadOnly = !this.pluginRollbackBoundary;
     try {
-      this.pluginPipeline({
+      yield* this.readPluginPhase(options, {
         entity,
         operation: 'retrievemultiple',
         stage: 10,
@@ -6099,7 +6171,7 @@ export class DataStore {
         this.observed?.fetchPreOperationSerialization?.[entity] === 'compact'
       )
         query.query = serializePermissionFetchXml(parseFetchXml(query.query), 0, false);
-      this.pluginPipeline({
+      yield* this.readPluginPhase(options, {
         entity,
         operation: 'retrievemultiple',
         stage: 20,
@@ -6112,7 +6184,7 @@ export class DataStore {
         portalRequest: options.portalRequest === true,
       });
       options.beforeMainRead?.();
-      const answer = execute(query),
+      const answer = yield* awaitPluginIo(execute(query)),
         collection =
           key === 'entities'
             ? fetchResultToSdkCollection(this, entity, answer, recordToSdkEntity, {
@@ -6151,7 +6223,7 @@ export class DataStore {
                   ),
                 totalRecordCount: answer['@odata.count'] ?? answer.total_record_count ?? -1,
               };
-      const responseFrame = this.pluginPipeline({
+      const responseFrame = yield* this.readPluginPhase(options, {
         entity,
         operation: 'retrievemultiple',
         stage: 40,
@@ -6266,8 +6338,9 @@ export class DataStore {
     const m = this.resolveMapping(entity);
     const p = params instanceof URLSearchParams ? Object.fromEntries(params) : { ...params };
     if (p.fetchXml || p.fetchxml) {
-      const r = this.fetchXml(p.fetchXml ?? p.fetchxml, identity, options);
-      return { value: r.entities, '@odata.count': r.total_record_count };
+      const result = this.fetchXml(p.fetchXml ?? p.fetchxml, identity, options);
+      const page = (r) => ({ value: r.entities, '@odata.count': r.total_record_count });
+      return result?.then ? result.then(page) : page(result);
     }
     const dialect = options.dialect ?? 'extended';
     const aliases = Object.fromEntries(Object.entries(p).filter(([key]) => key.startsWith('@')));
@@ -8128,7 +8201,15 @@ export class DataStore {
     // Natively an Update that sets statecode runs the SetStateDynamicEntity pipeline inside its main operation, one
     // level deeper (recorded Web API PATCH statecode); the SetState message's own Update does not.
     if (options.stateMessage !== false && own(rawInput, 'statecode') && this.pluginPipeline)
-      runStateMessage(this, mapping, row, identity, { ...options, previousRow: previous }, { target, previous });
+      yield (awaitIo) =>
+        runStateMessage(
+          this,
+          mapping,
+          row,
+          identity,
+          { ...options, previousRow: previous, awaitIo },
+          { target, previous },
+        );
     // The asynchronous copy adds platform modification stamps without changing
     // the synchronous partial Target or its qualified core-parent projection.
     const asyncTargetBaseline = Object.fromEntries(
@@ -8824,7 +8905,10 @@ export class DataStore {
       () => this.fetchXmlRecords(xml, identity, options),
     );
   }
-  /* NOSONAR */ fetchXmlRecords(xml, identity = {}, options = {}) {
+  fetchXmlRecords(xml, identity = {}, options = {}) {
+    return drivePluginIo(this.fetchXmlRecordsSteps(xml, identity, options));
+  }
+  /* NOSONAR */ *fetchXmlRecordsSteps(xml, identity, options) {
     // Column security of the reading principal on every returned row, link-entity and aliased column included
     // (portal-authorization.mjs maskRow), as get() and query().
     // A condition, order, aggregate or distinct over a column it reads masked is refused first (assertOperands, 0x80041155).
@@ -8835,7 +8919,7 @@ export class DataStore {
           portalRequest: options.portalRequest === true,
           fetchXml: xml,
         });
-      const result = this.fetchXml(xml, identity, { ...options, portalMasked: true }),
+      const result = yield* awaitPluginIo(this.fetchXml(xml, identity, { ...options, portalMasked: true })),
         info = result?.columns;
       const logical = info?.root ?? root;
       const masking = { portalRequest: options.portalRequest === true, fetch: info ?? null, resolved: new Map() };
@@ -8936,7 +9020,7 @@ export class DataStore {
     permissionQuery.authoredXml = authoredXml;
     let result;
     try {
-      result = this.executePermissionFetchXml(xml, identity, options, permissionQuery);
+      result = yield* awaitPluginIo(this.executePermissionFetchXml(xml, identity, options, permissionQuery));
     } catch (error) {
       if (
         options.portalRequest &&

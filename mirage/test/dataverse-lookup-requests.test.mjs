@@ -27,10 +27,45 @@ function inBatch(send, changeSet = true) {
     const result = await send('POST', '$batch', part, { 'content-type': 'multipart/mixed; boundary=batch' });
     const status = Number(/HTTP\/1\.1 (\d+)/.exec(result.text)?.[1]);
     assert.equal(result.status, status >= 400 ? status : 200, result.text);
+    if (status === 204) {
+      const body = result.text.indexOf('\r\n\r\n', result.text.indexOf('HTTP/1.1 204'));
+      assert.ok(body > 0);
+      assert.ok(result.text.startsWith('\r\n--', body + 4), 'no payload before the next MIME boundary');
+    }
     const json = result.text.split('\r\n').find((line) => line.startsWith('{'));
-    return { status, json: json && JSON.parse(json) };
+    const entityId = /^OData-EntityId: (.+)$/im.exec(result.text)?.[1];
+    return { status, json: json && JSON.parse(json), entityId };
   };
 }
+
+test('a generated-key POST ignores an empty parent link without discarding its sibling fields', async (t) => {
+  const { send } = await start(t);
+  const payload = { x_name: 'Demo', 'x_parent@odata.bind': '' };
+  const direct = await send('POST', 'x_items', payload);
+  assert.equal(direct.status, 204);
+  assert.equal(direct.text, '');
+  const grouped = await inBatch(send)('POST', 'x_items', payload);
+  assert.equal(grouped.status, 204);
+  const urls = [direct.headers.get('odata-entityid'), grouped.entityId];
+  assert.notEqual(urls[0], urls[1]);
+  for (const url of urls) {
+    const key = new URL(url).pathname.split('/').at(-1);
+    assert.match(key, /^x_items\([0-9a-f-]{36}\)$/);
+    const result = await send('GET', key + '?$select=x_name,_x_parentid_value');
+    assert.equal(result.status, 200);
+    assert.equal(result.json.x_name, payload.x_name);
+    assert.equal(result.json._x_parentid_value, null);
+  }
+});
+
+test('an empty bind still requires a declared navigation property', async (t) => {
+  const { send } = await start(t);
+  for (const request of [send, inBatch(send)]) {
+    const result = await request('POST', 'x_items', { x_name: 'Demo', 'x_unknown@odata.bind': '' });
+    assert.equal(result.status, 400);
+    assert.equal(result.json.error.code, '0x80048d19');
+  }
+});
 
 // @test-kind observation: Dataverse v9.2 PP developer captures, 2026-12-21, consumer-100 binds and verify. Readbacks checked independently.
 test('empty lookup binds in a create and a subsequent update, with a malformed nonempty control', async (t) => {

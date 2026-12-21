@@ -97,7 +97,13 @@ test('native client runtime: WebForms validators, jQuery grid events, paging and
       },
     },
   };
-  const app = await createSimulator({ sourceDir: dir, stateFile: path.join(dir, 'state.json'), initial, watch: false });
+  const app = await createSimulator({
+    sourceDir: dir,
+    stateFile: path.join(dir, 'state.json'),
+    initial,
+    watch: false,
+    compat: { jqueryReadyBeforeLoad: true },
+  });
   ownedFixture(t).add(() => app.close());
   const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
   ownedFixture(t).add(() => browser.close());

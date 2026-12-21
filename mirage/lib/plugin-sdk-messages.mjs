@@ -4,6 +4,7 @@
 // wire value the CLR host decodes into the message's own response class (Microsoft.Xrm.Sdk.Messages or the Proxy's
 // Microsoft.Crm.Sdk.Messages); metadata answers travel as the SOAP Execute XML the official DataContractSerializer reads.
 // Also: the OrganizationServiceFault an SDK caller receives for an organization failure (sdkFault).
+import { awaitPluginIo, drivePluginIo } from './plugin-io.mjs';
 import { DataError } from './data-error.mjs';
 import { organizationRecord } from './organization-context.mjs';
 import { encodeValue, envelope } from './dataverse-soap-xml.mjs';
@@ -128,13 +129,13 @@ function metadataResponse(api, name, parameters) {
 // Each request of an ExecuteMultiple a plug-in issues is a new root operation two levels below the caller, with its own
 // correlation and without the request tag or FromSandbox (native and native-r2 bulkRequests). The parent context
 // and the request tag are restored when run() returns; the transaction and its savepoints are not changed here.
-function asRootOperation(store, run) {
+function* asRootOperation(store, run) {
   const previous = store.pluginParentContext,
     previousTag = store.pluginSdkTag;
   store.pluginParentContext = sdkRootOperationParent(previous, (store.ids ?? systemIds).uuid()) ?? previous;
   store.pluginSdkTag = undefined;
   try {
-    return run();
+    return yield* awaitPluginIo(run());
   } finally {
     store.pluginParentContext = previous;
     store.pluginSdkTag = previousTag;
@@ -144,12 +145,12 @@ function asRootOperation(store, run) {
 // transaction and correlation, with the request tag only in its shared variables (native and native-r2 bulkRequests:
 // Create/10/d1 < Update/40/d1 < Update/30/d1, InputParameters [Target]). exported-plugins.mjs runPluginPhase reads the
 // wrapper; a nested SDK call clears it (plugin-clr.mjs dispatchSdkCall).
-function inCallerOperation(store, run) {
+function* inCallerOperation(store, run) {
   const previous = store.pluginSdkWrapper,
     depth = store.pluginParentContext?.values?.Depth;
   store.pluginSdkWrapper = { depth: depth === undefined ? undefined : Number(depth) };
   try {
-    return run();
+    return yield* awaitPluginIo(run());
   } finally {
     store.pluginSdkWrapper = previous;
   }
@@ -160,7 +161,7 @@ function inCallerOperation(store, run) {
  * organization has no synchronous answer for it. userId is the service's user; dispatch(request) executes one nested
  * request wire value exactly as the plug-in's own Execute would and returns its response wire value.
  */
-export function executeSdkOrganizationMessage({ store, userId, request, parameters, dispatch }) {
+export function executeSdkOrganizationMessage({ store, userId, request, parameters, dispatch, awaitIo }) {
   const name = request.requestName;
   switch (name) {
     case 'WhoAmI':
@@ -168,9 +169,9 @@ export function executeSdkOrganizationMessage({ store, userId, request, paramete
     case 'RetrieveVersion':
       return retrieveVersionResponse(name, store, parameters);
     case 'ExecuteMultiple':
-      return executeMultipleResponse(name, store, parameters, dispatch);
+      return drivePluginIo(executeMultipleResponse(name, store, parameters, dispatch));
     case 'ExecuteTransaction':
-      return executeTransactionResponse(name, store, parameters, dispatch);
+      return drivePluginIo(executeTransactionResponse(name, store, parameters, dispatch, awaitIo));
     default: {
       const api = organizationApiOf(store);
       return api ? (metadataResponse(api, name, parameters) ?? undefined) : undefined;
@@ -197,7 +198,7 @@ function retrieveVersionResponse(name, store, parameters) {
   return response(name, { Version: String(api.settings?.version ?? '') });
 }
 
-function executeMultipleResponse(name, store, parameters, dispatch) {
+function* executeMultipleResponse(name, store, parameters, dispatch) {
   onlyParameters(name, parameters, ['Requests', 'Settings']);
   const requests = requestsOf(parameters.Requests, name);
   if (requests.length > MAX_BATCH)
@@ -216,7 +217,7 @@ function executeMultipleResponse(name, store, parameters, dispatch) {
   const items = [];
   let faulted = false;
   for (const [index, inner] of requests.entries()) {
-    const { answer, fault } = executeMultipleItem(store, inner, dispatch);
+    const { answer, fault } = yield* executeMultipleItem(store, inner, dispatch);
     if (fault) faulted = true;
     if (fault || returnResponses)
       items.push(
@@ -234,12 +235,12 @@ function executeMultipleResponse(name, store, parameters, dispatch) {
   });
 }
 
-function executeMultipleItem(store, inner, dispatch) {
+function* executeMultipleItem(store, inner, dispatch) {
   let answer, fault;
   try {
     if (inner.requestName === 'ExecuteMultiple')
       invalid('An ExecuteMultiple request cannot contain another ExecuteMultiple request.');
-    answer = asRootOperation(store, () => dispatch(inner, { sdkFromSandbox: false }));
+    answer = yield* asRootOperation(store, () => dispatch(inner, { sdkFromSandbox: false }));
   } catch (error) {
     fault = sdkFault(error);
     if (!fault) throw error;
@@ -247,31 +248,37 @@ function executeMultipleItem(store, inner, dispatch) {
   return { answer, fault };
 }
 
-function executeTransactionResponse(name, store, parameters, dispatch) {
+function* executeTransactionResponse(name, store, parameters, dispatch, awaitIo) {
   onlyParameters(name, parameters, ['Requests', 'ReturnResponses']);
   const requests = requestsOf(parameters.Requests, name);
   const returnResponses = flag(parameters.ReturnResponses, 'ReturnResponses');
   // One savepoint: a failed request rolls back the requests before it and faults with its index. Its requests run
   // inside that transaction (they join it instead of committing on their own, and their steps see IsInTransaction).
-  const responses = store.sdkMutation(() => {
-    const previous = store.pluginInTransaction;
-    store.pluginInTransaction = true;
-    try {
-      return requests.map((inner, index) => executeTransactionItem(store, inner, index, dispatch));
-    } finally {
-      store.pluginInTransaction = previous;
-    }
-  });
+  const run = () => drivePluginIo(transactionItems(store, requests, dispatch));
+  const responses = awaitIo ? yield store.sdkMutationAsync(run) : store.sdkMutation(run);
   return response(name, {
     Responses: sdkCollection('Microsoft.Xrm.Sdk.OrganizationResponseCollection', returnResponses ? responses : []),
   });
 }
 
-function executeTransactionItem(store, inner, index, dispatch) {
+function* transactionItems(store, requests, dispatch) {
+  const previous = store.pluginInTransaction;
+  store.pluginInTransaction = true;
+  try {
+    const answers = [];
+    for (const [index, inner] of requests.entries())
+      answers.push(yield* executeTransactionItem(store, inner, index, dispatch));
+    return answers;
+  } finally {
+    store.pluginInTransaction = previous;
+  }
+}
+
+function* executeTransactionItem(store, inner, index, dispatch) {
   if (['ExecuteMultiple', 'ExecuteTransaction'].includes(inner.requestName))
     invalid('An ExecuteTransaction cannot contain another ExecuteMultiple or ExecuteTransaction.');
   try {
-    return inCallerOperation(store, () => dispatch(inner, { sdkFromSandbox: false }));
+    return yield* inCallerOperation(store, () => dispatch(inner, { sdkFromSandbox: false }));
   } catch (error) {
     if (error && typeof error === 'object') error.faultedRequestIndex = index;
     throw error;

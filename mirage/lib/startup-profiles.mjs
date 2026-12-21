@@ -17,9 +17,15 @@ function list(value, at) {
 }
 
 function dataset(item, at) {
-  map(item, at, ['id', 'pack', 'profile', 'seed', 'counts']);
-  if (!id(item.id) || !id(item.pack) || (item.profile !== undefined && !id(item.profile)))
-    throw new Error(at + ' requires id, pack and optionally a dataset profile.');
+  if (typeof item === 'string') item = { id: item };
+  map(item, at, ['id', 'pack', 'profile', 'seed', 'counts', 'patchRows', 'groupMetadata', 'additivePermissions']);
+  if (!id(item.id) || (item.pack !== undefined && !id(item.pack)) || (item.profile !== undefined && !id(item.profile)))
+    throw new Error(at + ' requires a slice ID and valid pack and profile IDs when specified.');
+  for (const key of ['patchRows', 'additivePermissions'])
+    if (item[key] !== undefined && typeof item[key] !== 'boolean')
+      throw new Error(at + '.' + key + ' must be boolean.');
+  if (item.groupMetadata !== undefined && !['existing', 'slice'].includes(item.groupMetadata))
+    throw new Error(at + '.groupMetadata must be existing or slice.');
   if (item.seed !== undefined && !Number.isSafeInteger(item.seed) && typeof item.seed !== 'string')
     throw new Error(at + '.seed must be an integer or string.');
   map(item.counts ?? {}, at + '.counts');
@@ -28,23 +34,115 @@ function dataset(item, at) {
   return { profile: item.id, counts: {}, ...item };
 }
 
+export function profileDatasets(items = [], label = 'startupProfile.datasets') {
+  const datasets = list(items, label).map((item, index) => dataset(item, label + '[' + index + ']'));
+  if (new Set(datasets.map((item) => item.id)).size !== datasets.length)
+    throw new Error(label + ' requires distinct slice IDs.');
+  return datasets;
+}
+
+function readiness(entry, field) {
+  const { port, readinessPath, readinessUrl } = entry;
+  if (port === undefined) {
+    if (readinessPath !== undefined || typeof readinessUrl !== 'string' || !URL.canParse(readinessUrl))
+      throw new Error(field + '.readinessUrl must be a loopback URL, or set port: 0 with readinessPath.');
+    return readinessUrl;
+  }
+  if (port !== 0) throw new Error(field + '.port must be 0 for dynamic allocation.');
+  if (
+    readinessPath !== undefined &&
+    (readinessUrl !== undefined || typeof readinessPath !== 'string' || !readinessPath.startsWith('/'))
+  )
+    throw new Error(field + '.readinessPath must be an absolute path in place of readinessUrl.');
+  const origin = 'http://127.0.0.1:0';
+  if (readinessUrl !== undefined && typeof readinessUrl !== 'string')
+    throw new Error(field + '.readinessUrl must be a loopback URL.');
+  const url = URL.parse(readinessUrl?.replace('${origin}', origin) ?? readinessPath ?? '/', origin);
+  if (url?.origin !== origin || url.username || url.password || url.hash)
+    throw new Error(field + ' requires a loopback readiness path on ' + origin);
+  return url.href;
+}
+
+function serviceOverrides(entry, field, outbound) {
+  const {
+    pluginRules = {},
+    admin = true,
+    operations = {},
+    environmentVariables = {},
+    entraAuthority,
+    clientId,
+    rewriteFrom = [],
+    pluginOutbound = {},
+  } = entry;
+  if (entraAuthority !== undefined && entraAuthority !== 'local')
+    throw new Error(field + '.entraAuthority must be local.');
+  if (clientId !== undefined && (entraAuthority !== 'local' || !id(clientId)))
+    throw new Error(field + '.clientId requires a seeded app ID and entraAuthority: local.');
+  if (typeof admin !== 'boolean') throw new Error(field + '.admin must be boolean.');
+  map(operations, field + '.operations');
+  map(pluginRules, field + '.pluginRules');
+  if (Object.values(pluginRules).some((flag) => typeof flag !== 'boolean'))
+    throw new Error(field + '.pluginRules must map rule IDs to booleans.');
+  map(pluginOutbound, field + '.pluginOutbound', ['rewrites']);
+  const rewrites = [
+    ...list(rewriteFrom, field + '.rewriteFrom').map((from) => ({ from, to: '${origin}/' })),
+    ...list(pluginOutbound.rewrites ?? [], field + '.pluginOutbound.rewrites'),
+  ];
+  // Validate prefixes before launching any command. The concrete targets are checked again after binding.
+  outbound(
+    {
+      rewrites: rewrites.map((rule) => ({
+        ...rule,
+        to:
+          typeof rule?.to === 'string'
+            ? rule.to.replace(/\$\{(?:[\w-]+\.)?origin\}/g, 'http://127.0.0.1:0')
+            : undefined,
+      })),
+    },
+    field,
+  );
+  return {
+    entraAuthority,
+    clientId,
+    admin,
+    operations,
+    pluginRules,
+    rewrites,
+    environmentVariables: launchEnvironment(environmentVariables, field + '.environmentVariables'),
+  };
+}
+
 // Share the command, cwd and environment validation and pinned loopback probes with Code App dev servers.
 function companions(services, at, base, outbound) {
-  const rewrites = [];
   const apps = list(services, at).map((entry, index) => {
     const field = at + '[' + index + ']';
-    map(entry, field, ['name', 'command', 'cwd', 'env', 'timeoutMs', 'readinessUrl', 'rewriteFrom']);
-    const { name, readinessUrl, rewriteFrom = [], ...devServer } = entry;
-    if (typeof readinessUrl !== 'string' || !URL.canParse(readinessUrl))
-      throw new Error(field + '.readinessUrl must be a loopback URL.');
-    for (const from of list(rewriteFrom, field + '.rewriteFrom'))
-      rewrites.push({ from, to: new URL(readinessUrl).origin + '/' });
-    return { name, dir: '.', localAppUrl: readinessUrl, devServer };
+    map(entry, field, [
+      'name',
+      'command',
+      'cwd',
+      'env',
+      'timeoutMs',
+      'readinessUrl',
+      'readinessPath',
+      'port',
+      'rewriteFrom',
+      'pluginOutbound',
+      'entraAuthority',
+      'clientId',
+      'admin',
+      'operations',
+      'pluginRules',
+      'environmentVariables',
+    ]);
+    const { name, command, cwd, env, timeoutMs } = entry;
+    return { name, dir: '.', localAppUrl: readiness(entry, field), devServer: { command, cwd, env, timeoutMs } };
   });
-  return {
-    companionServices: codeAppSettings(apps, at).map((app) => ({ ...app, dir: path.resolve(base ?? '.') })),
-    rewrites: outbound({ rewrites }, at).rewrites,
-  };
+  return codeAppSettings(apps, at).map((app, index) => ({
+    ...app,
+    dir: path.resolve(base ?? '.'),
+    dynamic: services[index].port === 0,
+    ...serviceOverrides(services[index], at + '[' + index + ']', outbound),
+  }));
 }
 
 export function launchEnvironment(value, label) {
@@ -90,11 +188,7 @@ export function startupProfiles(value, label, base, outbound) {
         if (!groups.every(id) || new Set(groups).size !== groups.length)
           throw new Error(at + '.personaGroups requires distinct group IDs.');
       }
-      const datasets = list(profile.datasets ?? [], at + '.datasets').map((item, index) =>
-        dataset(item, at + '.datasets[' + index + ']'),
-      );
-      if (new Set(datasets.map((item) => item.id)).size !== datasets.length)
-        throw new Error(at + '.datasets requires distinct slice IDs.');
+      const datasets = profileDatasets(profile.datasets ?? [], at + '.datasets');
       if (profile.dataverse !== undefined) validateDataverse(profile.dataverse, at + '.dataverse');
       if (profile.operations !== undefined) map(profile.operations, at + '.operations');
       const environmentVariables =
@@ -102,7 +196,7 @@ export function startupProfiles(value, label, base, outbound) {
           ? undefined
           : launchEnvironment(profile.environmentVariables, at + '.environmentVariables');
       const services = companions(profile.companionServices ?? [], at + '.companionServices', base, outbound);
-      return [name, { ...profile, name, datasets, environmentVariables, ...services }];
+      return [name, { ...profile, name, datasets, environmentVariables, companionServices: services }];
     }),
   );
 }
@@ -135,41 +229,4 @@ export function profileOperations(defaults) {
     }
     return merged;
   };
-}
-
-export async function startCompanions(services, { portal, dataverse, onFailure, handleSignals }) {
-  const { startCodeAppDevServers } = await import('../../lense/code-app-dev-servers.mjs');
-  const controller = new AbortController();
-  const cancel = () => controller.abort();
-  // The CLI's ordinary shutdown handlers are installed after the listeners and companions become ready.
-  if (handleSignals) {
-    process.once('SIGINT', cancel);
-    process.once('SIGTERM', cancel);
-  }
-  try {
-    const apps = services.map(({ devServer, ...app }) => ({
-      ...app,
-      devServer: {
-        ...devServer,
-        env: {
-          ...devServer.env,
-          MIRAGE_DATAVERSE_ORIGIN: dataverse?.origin ?? '',
-          MIRAGE_AUTHORITY_URL: dataverse?.authority ?? '',
-          MIRAGE_PORTAL_ORIGIN: portal,
-        },
-      },
-    }));
-    return await startCodeAppDevServers(apps, {
-      reuse: false,
-      signal: controller.signal,
-      output: () => {},
-      onFailure: () => {
-        controller.abort();
-        onFailure();
-      },
-    });
-  } finally {
-    process.off('SIGINT', cancel);
-    process.off('SIGTERM', cancel);
-  }
 }

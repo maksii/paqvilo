@@ -77,7 +77,7 @@ export function createFrameReadiness({ diagnostic = () => {}, timeoutMs = 5000, 
       // throwing ready handler does not prevent the global ready promise settling. Once the
       // frame has loaded, the marker leaves the document (the platform frame has no such image).
       // If CSP permits the blocking image but refuses fetch (connect-src), release through another image request.
-      // Ordinary portal pages ask for an image only if jQuery's async ready handlers are present. Check at
+      // Portal pages with compat.jqueryReadyBeforeLoad ask only if jQuery's async ready queue is present. Check at
       // DOMContentLoaded to include deferred scripts and avoid any network request on pages without jQuery.
       const imageTag = bodyEnd < 0 ? '' : '<img hidden alt="" aria-hidden="true" data-paqvilo-frame-ready>';
       const markup = `${imageTag}<script${scriptMarker(injectedScripts)} data-paqvilo-frame-ready>(function () {

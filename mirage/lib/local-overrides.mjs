@@ -7,6 +7,7 @@ const COMPAT_ADAPTERS = Object.freeze({
   footerSpacing: 'footer-spacing-compat.js',
   dateFormat: 'date-format-compat.js',
   dateTimePicker: 'datetimepicker-compat.js',
+  jqueryReadyBeforeLoad: null, // An opt-in inline marker, independent of bundled adapter files.
   bootstrapPlugins: 'bootstrap-plugins-compat.js',
   jqueryUiDialog: 'jqueryui-dialog-compat.js',
   jqueryUiWidgets: 'jqueryui-widgets-compat.js',

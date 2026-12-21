@@ -1,5 +1,6 @@
 // One set of transaction, persistence and organization services. Each portal owns its request-facing
 // providers. A request may suspend during an SDK call and resume after another site served a request.
+import { isDeepStrictEqual } from 'node:util';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 export function sharedOrganizationHost() {
@@ -36,7 +37,9 @@ export function sharedOrganizationHost() {
     bindStore,
     current,
     projections,
+    companionPortals: [],
     apiTables: [],
+    permissionViews: [],
     profiles: [],
     refreshers: [],
     attach: (fn) => scopes.run({}, fn),
@@ -70,6 +73,73 @@ export function sharedManagementTables(providers) {
     }
   }
   return tables;
+}
+
+export async function additionalPortalOptions(cfg, args, cwd) {
+  const members = cfg?.site?.organization?.portals;
+  if (!members) return [];
+  const { loadConfig } = await import('../../lense/config.mjs');
+  const { runtimeOptions, configuredSettingKeys } = await import('./config-keys.mjs');
+  return Promise.all(
+    members
+      .filter((site) => site !== cfg.siteName)
+      .map(async (site) => {
+        const member = await loadConfig({ cwd, site, config: cfg.configFile, repo: args.repo, portals: 'selected' });
+        const catalogue = member.mirageConfig;
+        // A named profile can span sites. A sibling without that profile retains its own defaults.
+        const selection = Object.hasOwn(catalogue.profiles ?? {}, args.profile)
+          ? {
+              profile: args.profile,
+              'dataverse-enabled': args['dataverse-enabled'],
+              'dataverse-port': args['dataverse-port'],
+            }
+          : {};
+        return {
+          ...runtimeOptions({ catalogue, args: selection }),
+          setup: { config: cfg.configFile, site },
+          configuredSettings: configuredSettingKeys({ catalogue }),
+          sourceDir: member.sourceDir,
+          origin: /^https:\/\//i.test(member.origin) ? member.origin : null,
+          dataModel: catalogue.dataModel,
+          port: catalogue.port ?? 0,
+        };
+      }),
+  );
+}
+
+function sharedProfileValues(portals, field) {
+  const values = new Map();
+  for (const { startupProfile } of portals) {
+    for (const [name, value] of Object.entries(startupProfile?.[field] ?? {})) {
+      const key = field === 'environmentVariables' ? name.toLowerCase() : name;
+      if (values.has(key) && !isDeepStrictEqual(values.get(key)[1], value))
+        throw new Error('Conflicting shared startup profile setting ' + field + '.' + name + '.');
+      values.set(key, [name, value]);
+    }
+  }
+  return values.size ? Object.fromEntries(values.values()) : undefined;
+}
+
+// One Dataverse listener, operation catalogue and set of environment values serve all sites.
+export function sharedStartupSettings(primary, siblings) {
+  const portals = [primary, ...siblings];
+  const dataverse = sharedProfileValues(portals, 'dataverse');
+  const environmentVariables = sharedProfileValues(portals, 'environmentVariables');
+  return {
+    ...(dataverse && { dataverse: { ...primary.dataverse, ...dataverse } }),
+    ...(environmentVariables && { environmentVariables: { ...primary.environmentVariables, ...environmentVariables } }),
+    operations: sharedProfileValues(portals, 'operations'),
+  };
+}
+
+// One base is applied by the owner. Compare profile declarations before considering the explicit
+// launch override, so --preset can replace a common base without creating an apparent conflict.
+export function sharedStartupPreset(primary, siblings) {
+  const base = primary.startupProfile?.preset ?? primary.preset;
+  for (const { startupProfile } of siblings)
+    if (startupProfile?.preset && startupProfile.preset !== base)
+      throw new Error('Shared organization startup profiles require the same base preset.');
+  return primary.preset ?? base;
 }
 
 // A sibling may choose its own site settings. The parent supplies the organization, packs and launch controls.

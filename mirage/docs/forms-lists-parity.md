@@ -362,10 +362,13 @@ takes its marks from the locale data (uncaptured).
   scripts carry) is not held; after 60 s `FRAME_READY_TIMEOUT` with ordering
   `never-requested` reports it. Set
   `observed.modalLoadOrdering: immediate` (with evidence) to opt out. This stabilizes local timing only.
-- Ordinary portal pages check for jQuery's asynchronous ready queue at `DOMContentLoaded`, including when the page
-  template omits the optional `</body>`. Without that queue the browser makes no blocker request. A Basic Form
-  `window.load` handler can read DOM nodes synchronously appended by queued web-file ready callbacks. Asynchronous
-  work they start, such as a Web API read, can still be in progress when `load` fires.
+- Ordinary portal pages use the browser's own load timing by default. Over loopback, `load` may fire before jQuery 3
+  runs ready callbacks. Set [`mirage.compat.jqueryReadyBeforeLoad: true`](../../docs/configuration.md#local-assets-and-compatibility)
+  to hold the browser's single `load` event until queued ready callbacks have run. This lets a Basic Form load handler
+  read DOM nodes synchronously appended by a web file's ready callback. Mirage checks for jQuery's asynchronous ready
+  queue at `DOMContentLoaded`, including when the template omits `</body>`. Without that queue there is no blocker
+  request. The same image and timeout limits apply as for frames. A Web API read started in a callback can still be in
+  progress at `load`. This option leaves modal and quick-view ordering unchanged.
 - A form subgrid on Document Locations renders the local document control
   ([SharePoint](sharepoint.md#adapter-a-dataverse-document-integration)).
 

@@ -2075,6 +2075,7 @@ export function createRecordHandlers({
   });
   const secured = (c, extra = {}) =>
     queryOptions({
+      awaitIo: true,
       dataverseExpand: !c.portal,
       readLookup: c.readLookup,
       bypassCustomPlugins: c.bypassCustomPlugins === true,
@@ -4099,6 +4100,10 @@ export function createRecordHandlers({
           },
         })
       : store.queryCore(mapping.logicalName, params, c.identity, undefined, options).value[0];
+    const format = (row) => projectPage(() => formatEntityBody(c, mapping, id, params, allColumns, parts, row));
+    return typeof projected?.then === 'function' ? projected.then(format) : format(projected);
+  }
+  function formatEntityBody(c, mapping, id, params, allColumns, parts, projected) {
     if (!projected) throw notFoundRecord(mapping.logicalName, id);
     const formatted = formatRow(c, mapping, projected, {
       etag: true,
@@ -4160,7 +4165,9 @@ export function createRecordHandlers({
     const params = collectionParams(c, mapping);
     if (!params.has('$orderby')) params.set('$orderby', 'versionnumber asc');
     const options = secured(c, { ids: changed });
-    const rows = changed.length ? store.query(mapping.logicalName, params, c.identity, undefined, options).value : [];
+    const rows = changed.length
+      ? (await store.query(mapping.logicalName, params, c.identity, undefined, options)).value
+      : [];
     const entries = [
       ...rows.map((row) => ({ row })),
       ...deleted.map((id) => ({
@@ -4471,7 +4478,7 @@ export function createRecordHandlers({
     }
     return null;
   }
-  function dropUnlabelledChildren(c, mapping, value, { expand, params, options, offset, pageSize }) {
+  async function dropUnlabelledChildren(c, mapping, value, { expand, params, options, offset, pageSize }) {
     const orders = parseOrderBy(params.get('$orderby'), { nativeSyntax: true, aliases: aliasesOf(params) });
     const definitions = orders.map(({ path }) => (path.length === 1 ? readDefinition(mapping, path[0]) : null));
     const collections = expand.filter(
@@ -4484,7 +4491,8 @@ export function createRecordHandlers({
       '$select',
       [mapping.idColumn, ...orders.filter(({ path }) => path.length === 1).map(({ path }) => path[0])].join(','),
     );
-    const rows = projectPage(() => store.query(mapping.logicalName, query, c.identity, undefined, options)).value;
+    const rows = (await projectPage(() => store.query(mapping.logicalName, query, c.identity, undefined, options)))
+      .value;
     const label = (row, index) => {
       const held = row[orders[index].path[0]];
       return held == null ? '' : String(formattedValue(held, definitions[index], store.state.settings) ?? held);
@@ -4526,7 +4534,7 @@ export function createRecordHandlers({
   }
   // Without an $orderby the query of ordered peers, or of children ordered by their parent, takes the first rows of the
   // index that answers the $filter, the page the first by key: a row only the page holds shows none (live open9).
-  function pickedParents(c, mapping, { expand, params, options, pageSize }) {
+  async function pickedParents(c, mapping, { expand, params, options, pageSize }) {
     if (params.get('$orderby')?.trim()) return undefined;
     const collections = expand.filter((item) => {
       const rel = readNavigation(c, mapping, item.navigation);
@@ -4539,7 +4547,8 @@ export function createRecordHandlers({
     for (const name of ['$expand', '$count', '$top', '$skiptoken']) query.delete(name);
     query.set('$select', mapping.idColumn);
     query.set('$orderby', index.join(','));
-    const rows = projectPage(() => store.query(mapping.logicalName, query, c.identity, undefined, options)).value;
+    const rows = (await projectPage(() => store.query(mapping.logicalName, query, c.identity, undefined, options)))
+      .value;
     const picked = new Set(rows.slice(0, pageSize).map((row) => row[mapping.idColumn]));
     return new Map(collections.map(({ navigation }) => [navigation, picked]));
   }
@@ -4594,7 +4603,11 @@ export function createRecordHandlers({
     const rel = readNavigation(c, mapping, c.navigation.name);
     return parentOf(mapping, id, rel);
   }
-  /* NOSONAR */ function collectionPage(c, mapping, { ids = null, nextBase = null, tracked = false, start = false }) {
+  /* NOSONAR */ async function collectionPage(
+    c,
+    mapping,
+    { ids = null, nextBase = null, tracked = false, start = false },
+  ) {
     assertCollectionOptions(c);
     // A direct read knows its options before it reads the paging token.
     const read = readsNatively(c) ? collectionParams(c, mapping) : null;
@@ -4657,7 +4670,7 @@ export function createRecordHandlers({
     });
     const limit = params.has('$top') ? Number(params.get('$top')) : null;
     if (direct && !offset && !ids)
-      options.pickedParents = pickedParents(c, mapping, {
+      options.pickedParents = await pickedParents(c, mapping, {
         expand,
         params,
         options,
@@ -4667,7 +4680,7 @@ export function createRecordHandlers({
     const result =
       ids?.length === 0
         ? emptyPage()
-        : projectPage(() => store.query(mapping.logicalName, params, c.identity, paging, options));
+        : await projectPage(() => store.query(mapping.logicalName, params, c.identity, paging, options));
     let rows = result.value;
     const total = result.paging?.totalCount ?? rows.length;
     const counted = url.searchParams.get('$count') === 'true';
@@ -4714,7 +4727,7 @@ export function createRecordHandlers({
     }
     if (dataverseWebApi && (result.paging?.moreRecords || (limit && limit < total))) {
       for (const item of expand) if (item.expand?.length) linkJoinedChildren(c, mapping, body.value, item);
-      dropUnlabelledChildren(c, mapping, body.value, {
+      await dropUnlabelledChildren(c, mapping, body.value, {
         expand,
         params,
         options,
@@ -4828,7 +4841,7 @@ export function createRecordHandlers({
   }
   // A direct $apply response: the platform's aggregate query, paged without a paging cookie. `ids` are the related rows
   // it is asked of, below a row; `lookup` says that a lookup leads to them.
-  function nativeApplyPage(c, mapping, params, grouped, projected, { ids = null, lookup = false } = {}) {
+  async function nativeApplyPage(c, mapping, params, grouped, projected, { ids = null, lookup = false } = {}) {
     const outputs = applyOutputs(c, mapping, grouped);
     // Root group columns are written in the table's property order, before the aliases.
     const groups = new Set((grouped?.properties ?? []).filter((path) => path.length === 1).map(([name]) => name));
@@ -4869,7 +4882,8 @@ export function createRecordHandlers({
         fieldKind(output.definition) === 'double' && !isExactNumeric(item) ? jsonNumber(item, output.definition) : item;
     };
     const query = nativeApplyQuery(params, projected);
-    let rows = store.query(mapping.logicalName, query, c.identity, undefined, secured(c, ids ? { ids } : {})).value;
+    let rows = (await store.query(mapping.logicalName, query, c.identity, undefined, secured(c, ids ? { ids } : {})))
+      .value;
     const top = params.get('$top');
     const total = rows.length;
     if (top != null) rows = rows.slice(0, Number(top));
@@ -4931,13 +4945,13 @@ export function createRecordHandlers({
     return nativeApplyPage(c, mapping, params, grouped, projected, related);
   }
 
-  function applyPage(c, mapping) {
+  async function applyPage(c, mapping) {
     if (readsNatively(c)) return nativeApply(c, mapping);
     const params = new URLSearchParams(c.url.searchParams);
     assertQueryMembers(c, mapping, params);
     assertApply(c, mapping, params);
     params.delete('tag');
-    const result = store.query(mapping.logicalName, params, c.identity, undefined, secured(c));
+    const result = await store.query(mapping.logicalName, params, c.identity, undefined, secured(c));
     const value = result.value.map((row) =>
       keepAnnotations(aggregateValues(mapping, row, formatRow(c, mapping, row, { etag: false })), c.include),
     );
@@ -4953,7 +4967,7 @@ export function createRecordHandlers({
   }
 
   // The sql option: its SELECT runs as the FetchXML it translates to, and the request's other options are not read.
-  function sqlPage(c, mapping) {
+  async function sqlPage(c, mapping) {
     const { searchParams } = c.url;
     const borrowed = new Set();
     const fetchXml = sqlToFetchXml(searchParams.get('sql'), {
@@ -4984,7 +4998,7 @@ export function createRecordHandlers({
       : c.prefer;
     let answer;
     try {
-      answer = fetchXmlPage({ ...c, url, prefer }, mapping, fetchXml);
+      answer = await fetchXmlPage({ ...c, url, prefer }, mapping, fetchXml);
     } catch (error) {
       // A condition on a linked table's column runs on the root table, so a column the root lacks fails in the query.
       const ran = error.details?.innerCode === '0x80041103' && borrowed.has(error.details.attribute);
@@ -5206,6 +5220,7 @@ export function createRecordHandlers({
     const filter = webApi ? c.url.searchParams.get('$filter') : null;
     return {
       metadata: readFieldsOf,
+      awaitIo: true,
       dataverseWebApi: webApi,
       preferredPage: webApi && c.prefer?.maxPageSize != null,
       ...(filter?.trim() ? { rootODataFilter: filter } : {}),
@@ -5233,6 +5248,11 @@ export function createRecordHandlers({
     if (besideFetch) xml = withFetchOptions(c, mapping, xml);
     if (webApi) xml = withODataOptions(c, xml);
     const fetched = store.fetchXml(xml, c.identity, fetchXmlOptions(c, mapping, webApi));
+    const format = (page) =>
+      projectPage(() => formatFetchPage(c, mapping, page, { xml, authored, order, paged, besideFetch, webApi }));
+    return typeof fetched?.then === 'function' ? fetched.then(format) : format(fetched);
+  }
+  function formatFetchPage(c, mapping, fetched, { xml, authored, order, paged, besideFetch, webApi }) {
     const info = fetched.columns;
     // The sql option states its own columns, so an empty first row is written.
     if (!c.url.searchParams.has('sql')) assertFetchProjection(c, info, fetched.entities);
@@ -5541,8 +5561,8 @@ export function createRecordHandlers({
   }
   // A stored view paged by Prefer odata.maxpagesize: its FetchXML carries the page, and the next one is linked as a
   // collection's is (live cov-odata-query views.savedQuery.paged).
-  function viewPage(c, mapping, answer) {
-    const read = fetchXmlPage({ ...c, prefer: { ...c.prefer, maxPageSize: null } }, mapping, answer.fetchXml, {
+  async function viewPage(c, mapping, answer) {
+    const read = await fetchXmlPage({ ...c, prefer: { ...c.prefer, maxPageSize: null } }, mapping, answer.fetchXml, {
       order: answer.columnOrder,
     });
     const { [`@${PAGING_COOKIE}`]: cookie, ...body } = read.body;
@@ -5603,7 +5623,7 @@ export function createRecordHandlers({
     if (url.searchParams.has('$filter')) params.set('$filter', url.searchParams.get('$filter'));
     params.set('$select', mapping.idColumn);
     assertQueryMembers(c, mapping, params);
-    const result = store.query(mapping.logicalName, params, c.identity, undefined, secured(c));
+    const result = await store.query(mapping.logicalName, params, c.identity, undefined, secured(c));
     return countAnswer(c, Math.min(result.value.length, isElastic(mapping) ? 500 : PAGE_CAP));
   }
 
@@ -5614,7 +5634,7 @@ export function createRecordHandlers({
     return projectPage(() => getEntityResult(c));
   }
 
-  function getEntityResult(c) {
+  async function getEntityResult(c) {
     const { mapping } = c;
     const key = lookupKey(c, mapping, c.route.key);
     // A direct read checks its options before it looks for the row.
@@ -5632,7 +5652,7 @@ export function createRecordHandlers({
     )
       throw notFoundRecord(mapping.logicalName, key.text);
     deferReadRefusal(c, mapping, 'retrieve', key.row);
-    const body = entityBody(c, mapping, key.row?.[mapping.idColumn] ?? key.id, read ?? entityParams(c, mapping), {
+    const body = await entityBody(c, mapping, key.row?.[mapping.idColumn] ?? key.id, read ?? entityParams(c, mapping), {
       allColumns: true,
     });
     if (groupsRelated(c)) {
@@ -6189,7 +6209,8 @@ export function createRecordHandlers({
     });
     target.id = key.alternate ? empty : key.id;
     if (key.alternate) target.keyAttributes = { ...key.alternate };
-    store.query(mapping.logicalName, params, c.identity, null, {
+    return store.query(mapping.logicalName, params, c.identity, null, {
+      awaitIo: true,
       sdkQuery,
       bypassCustomPlugins: c.bypassCustomPlugins === true,
       bypassStepIds: c.bypassStepIds,
@@ -6261,7 +6282,10 @@ export function createRecordHandlers({
     // An Update the caller has no privilege for is refused before any step, also the existence read (recorded native
     // privilegeSecond: PATCH answers 403 with no step).
     if (key.row) authorize(c, logical, 'update', mapping, key.row);
-    if (ifMatch == null) upsertExistenceCheck(c, mapping, key, body);
+    if (ifMatch == null) {
+      const read = upsertExistenceCheck(c, mapping, key, body);
+      if (typeof read?.then === 'function') await read;
+    }
     if (key.row) {
       // A value of the key that names the row is written as any other, with and without If-Match (live open36 patch.*).
       const data = await updateData(c, mapping, body, key.row);
@@ -6559,19 +6583,26 @@ export function createRecordHandlers({
   }
 
   // The filter of a read through a lookup is asked of the row it leads to (live open24 single.007).
-  function matchesFilter(c, mapping, row) {
+  async function matchesFilter(c, mapping, row) {
     const params = new URLSearchParams(
       [...c.url.searchParams].filter(([name]) => name === '$filter' || name.startsWith('@')),
     );
     params.set('$select', mapping.idColumn);
     return (
-      store.query(mapping.logicalName, params, c.identity, undefined, secured(c, { ids: [row[mapping.idColumn]] }))
-        .value.length > 0
+      (
+        await store.query(
+          mapping.logicalName,
+          params,
+          c.identity,
+          undefined,
+          secured(c, { ids: [row[mapping.idColumn]] }),
+        )
+      ).value.length > 0
     );
   }
 
   // The row a lookup navigation leads to, read as a keyed read of its table.
-  function getLookupNavigation(c, rel, target, rows) {
+  async function getLookupNavigation(c, rel, target, rows) {
     const [row] = rows;
     const related = { ...c, partitionId: row?.partitionid ?? null, throughLookup: true };
     const native = readsNatively(c);
@@ -6590,11 +6621,12 @@ export function createRecordHandlers({
       );
     if (groupsRelated(c))
       return nativeApply(related, target, { ids: rows.map((item) => item[target.idColumn]), lookup: true });
-    if (!row || (read && c.url.searchParams.get('$filter') && !matchesFilter(related, target, row))) return empty;
+    if (!row || (read && c.url.searchParams.get('$filter') && !(await matchesFilter(related, target, row))))
+      return empty;
     return lookupRowAnswer(c, related, target, row, read);
   }
-  function lookupRowAnswer(c, related, target, row, read) {
-    const whole = entityBody(related, target, row[target.idColumn], read ?? entityParams(related, target), {
+  async function lookupRowAnswer(c, related, target, row, read) {
+    const whole = await entityBody(related, target, row[target.idColumn], read ?? entityParams(related, target), {
       allColumns: Boolean(read),
     });
     const body = related.rowColumns
@@ -6688,17 +6720,22 @@ export function createRecordHandlers({
 
   const propertyNavigation = (c, mapping, segment) =>
     readsNatively(c) && isValueColumn(mapping, segment) ? null : readNavigation(c, mapping, segment);
-  function readProperty(c, mapping, id, segment) {
+  async function readProperty(c, mapping, id, segment) {
     assertPropertySegment(mapping, segment, c.route.kind === 'property');
     if (readsNatively(c)) {
       // The value the row answers for that column.
       const url = new URL(c.url);
       url.search = '';
-      const row = entityBody({ ...c, url, include: null }, mapping, id, new URLSearchParams({ $select: segment }));
+      const row = await entityBody(
+        { ...c, url, include: null },
+        mapping,
+        id,
+        new URLSearchParams({ $select: segment }),
+      );
       return row[segment] ?? row[`_${segment}_value`] ?? null;
     }
     const params = new URLSearchParams({ $select: segment });
-    const projected = store.get(mapping.logicalName, id, c.identity, {
+    const projected = await store.get(mapping.logicalName, id, c.identity, {
       ...secured(c, { id }),
       sdkColumns: { allColumns: false, columns: [segment] },
       project: (_row, key, columns) => {
@@ -6751,7 +6788,7 @@ export function createRecordHandlers({
     if (readsNatively(c)) assertUnversionedWrite(c);
     const key = parentRow(c, mapping, 'read');
     const id = key.row[mapping.idColumn];
-    const value = readProperty(c, mapping, id, route.segment);
+    const value = await readProperty(c, mapping, id, route.segment);
     if (value != null && managedRead(c, mapping, route.segment))
       return {
         status: 200,
@@ -6787,7 +6824,7 @@ export function createRecordHandlers({
     await sourceKey(c, c.mapping);
     const key = parentRow(c, c.mapping, 'read');
     assertValueSegment(c.mapping, c.route.segment);
-    const value = readProperty(c, c.mapping, key.row[c.mapping.idColumn], c.route.segment);
+    const value = await readProperty(c, c.mapping, key.row[c.mapping.idColumn], c.route.segment);
     // The service reads the answer of a stored query as JSON, and a raw value is none.
     if (value != null && readsNatively(c) && (c.url.searchParams.has('fetchXml') || c.url.searchParams.has('fetchxml')))
       throw new DataError(
@@ -7057,7 +7094,7 @@ export function createRecordHandlers({
     );
   }
 
-  function navigationCount(c) {
+  async function navigationCount(c) {
     const rel = requiredNavigation(c, '$count');
     if (rel.many === false)
       throw new DataError(
@@ -7071,7 +7108,10 @@ export function createRecordHandlers({
     const { target, rows } = relatedRows(c, c.mapping, key.row, rel);
     // The rows of the aggregate are counted, not those it is of (live q17w p.single.189).
     if (groupsRelated(c))
-      return countAnswer(c, nativeApply(c, target, { ids: rows.map((row) => row[target.idColumn]) }).body.value.length);
+      return countAnswer(
+        c,
+        (await nativeApply(c, target, { ids: rows.map((row) => row[target.idColumn]) })).body.value.length,
+      );
     return countAnswer(c, Math.min(rows.length, PAGE_CAP));
   }
 
@@ -7085,8 +7125,8 @@ export function createRecordHandlers({
       for (const name of STORED_QUERIES) linked.url.searchParams.delete(name);
     }
   }
-  function singleRefAnswer(c, { native, linked, target, rows, link }) {
-    return rows[0] && (!linked?.url.searchParams.get('$filter') || matchesFilter(linked, target, rows[0]))
+  async function singleRefAnswer(c, { native, linked, target, rows, link }) {
+    return rows[0] && (!linked?.url.searchParams.get('$filter') || (await matchesFilter(linked, target, rows[0])))
       ? {
           status: 200,
           ...(native ? { headers: echoedPage(c) } : {}),
@@ -7095,7 +7135,7 @@ export function createRecordHandlers({
       : { status: 204 };
   }
   // The links honour the query options and the page size of the related collection.
-  function pagedRefAnswer(c, { key, linked, target, rows, link, unlinked }) {
+  async function pagedRefAnswer(c, { key, linked, target, rows, link, unlinked }) {
     const { mapping } = c;
     const parent = { mapping, id: key.row[mapping.idColumn] };
     const navigation = {
@@ -7103,7 +7143,7 @@ export function createRecordHandlers({
       mapping: target,
       navigation: { parent, name: c.route.segment, links: true },
     };
-    const page = collectionPage(navigation, target, {
+    const page = await collectionPage(navigation, target, {
       ids: rows.map((row) => row[target.idColumn]),
       nextBase: `${c.origin}/api/data/${c.version}/${mapping.entitySet}(${c.route.key})/${c.route.segment}/$ref`,
     });
@@ -7622,7 +7662,7 @@ export function createRecordHandlers({
       return key.row;
     });
     await runWrite(async () =>
-      refuseDeleteMultiple(store, { mapping, rows, identity: c.identity, options: updateOptions(c) }),
+      refuseDeleteMultiple(store, { mapping, rows, identity: c.identity, awaitIo: true, options: updateOptions(c) }),
     );
   }
 
@@ -8371,28 +8411,32 @@ export function createRecordHandlers({
             `<condition attribute="${rel.intersect.to}" operator="eq" value="${braced(relatedId)}" />` +
             '</filter></entity></fetch>';
           // The platform's own check: the caller's read permission on the intersect table does not apply.
-          store.retrieveMultipleOperation(
-            rel.intersect.entity,
-            { $type: 'FetchExpression', query: xml },
-            { ...c.identity, admin: true },
-            () => ({
-              value: store
-                .tableRows(rel.intersect.entity)
-                .filter(
-                  (row) =>
-                    guidKey(row[rel.intersect.from]) === guidKey(rowId) &&
-                    guidKey(row[rel.intersect.to]) === guidKey(relatedId),
-                ),
-            }),
-            'value',
-            undefined,
-            {
-              bypassStepIds: c.bypassStepIds,
-              bypassCustomPlugins: c.bypassCustomPlugins === true,
-              // The platform's own read: no IncludeAnnotations input (recorded native associate).
-              readInitialFrame: { internalRead: true },
-            },
-          );
+          yield {
+            name: 'store',
+            value: store.retrieveMultipleOperation(
+              rel.intersect.entity,
+              { $type: 'FetchExpression', query: xml },
+              { ...c.identity, admin: true },
+              () => ({
+                value: store
+                  .tableRows(rel.intersect.entity)
+                  .filter(
+                    (row) =>
+                      guidKey(row[rel.intersect.from]) === guidKey(rowId) &&
+                      guidKey(row[rel.intersect.to]) === guidKey(relatedId),
+                  ),
+              }),
+              'value',
+              undefined,
+              {
+                bypassStepIds: c.bypassStepIds,
+                bypassCustomPlugins: c.bypassCustomPlugins === true,
+                // The platform's own read: no IncludeAnnotations input (recorded native associate).
+                readInitialFrame: { internalRead: true },
+                awaitIo: !sync,
+              },
+            ),
+          };
         }
       const phase = function* (stage) {
         if (
@@ -8578,7 +8622,7 @@ export function createRecordHandlers({
   /**
    * Reads one stored row for a non-Web API reader (SDK Retrieve) through the shared read projection: the computed
    * (calculated and formula) columns, then every project hook (column security, masking unless options.unmask, image
-   * columns), applied to the row before the store's Retrieve plug-in steps see it. Synchronous. Returns the store's answer
+   * columns), applied to the row before the store's Retrieve plug-in steps see it. Returns the store's answer
    * (null when absent); getOptions (sdkColumns, sdkResponseToken, skipPluginRead) pass to store.get. Authorization is the
    * caller's: the SDK service checks its explicit grants first.
    */
@@ -8586,7 +8630,7 @@ export function createRecordHandlers({
   // dataverse-virtual-providers.mjs) answers the provider's synchronous retrieveSync or refuses with 501.
   function readInternal(c, logical, id, options = {}) {
     const context = internalContext(c);
-    return traced(context, 'retrieve', logical, id, { sync: true }, undefined, () =>
+    return traced(context, 'retrieve', logical, id, { sync: !options.awaitIo }, undefined, () =>
       readRecord(context, logical, id, options),
     );
   }

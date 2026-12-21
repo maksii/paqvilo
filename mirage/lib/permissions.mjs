@@ -1,4 +1,5 @@
 import { requiredArgument } from './required-argument.mjs';
+import { addDatasetPermissions, isDatasetPermission } from './dataset-permissions.mjs';
 import { portalField } from './importer.mjs';
 import { accountWebRoleIds } from './platform-changes.mjs';
 import { guidKey } from './dataverse-values.mjs';
@@ -330,12 +331,13 @@ export function buildPermissionModel(
   {
     relationships = {},
     source = state.simulator?.permissionSource ?? 'configured',
+    shared = false,
     observed = portal.observed ?? {},
   } = {},
 ) {
   if (!['configured', 'exported', 'combined'].includes(source)) throw new Error('Unknown permissionSource.');
   const identityModel = membershipModel(portal, state),
-    configured = clone(state.permissions ?? []),
+    configured = clone((state.permissions ?? []).filter((rule) => !isDatasetPermission(rule))),
     exported = exportedPermissions(portal);
   const existing = new Map(configured.filter((rule) => rule.imported).map((rule) => [id(rule.id), rule]));
   const permissions =
@@ -364,6 +366,8 @@ export function buildPermissionModel(
           provenance: rule.provenance ?? { type: 'local-configuration' },
         })),
     );
+  // Compile only the opted-in slice grants for this website. The ordinary local rules still obey permissionSource.
+  addDatasetPermissions(permissions, portal, state, shared);
   const byId = new Map(permissions.map((rule) => [id(rule.id), rule])),
     sourceDefinitions = new Map(exportedPermissions(portal, { includeInactive: true }).map((rule) => [rule.id, rule])),
     inactiveSourceParents = new Map(

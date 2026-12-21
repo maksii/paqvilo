@@ -160,8 +160,12 @@ are `bin`, `obj`, `dist`, `build`, `out`, `coverage`, `artifacts`, `logs`, `metr
 except under exported portal content folders. Links/junctions, unreadable or unsupported
 sources, parse failures, unknown source-only inputs and exhausted budgets are explicit gaps. Ribbon
 definitions, formula definitions, web resource content, Custom API request parameters and response
-properties, and table chart definitions are recognized without rules: they are listed as limitations
-and do not make inspection incomplete. Deployment-profile syntax is checked separately by
+properties, and table chart definitions are recognized without rules. The same applies to
+`PluginAssemblies/ServiceEndpoints.xml` when its `ServiceEndpoints` collection is empty or contains
+only `ServiceEndpoint` elements. The analyzer checks the XML structure without validating endpoint
+bindings or contacting endpoints. These files appear under limitations and do not make inspection
+incomplete. Malformed files and unsupported collection shapes still leave a gap in coverage.
+Deployment-profile syntax is checked separately by
 `lense doctor --lint-profiles`.
 
 `complete` means bounded supported-source inspection finished, not that every compiler, security,

@@ -7,7 +7,9 @@ import { dataAction } from '../tool-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { DataStore } from './data.mjs';
+import { DataStore, validatePlugin } from './data.mjs';
+import { mergeDatasetPermissions } from './dataset-permissions.mjs';
+import { datasetApplied, startupDataset } from './startup-dataset.mjs';
 import { assertOfflineState } from './offline-state.mjs';
 import { discoverPacks, presetLibrary } from './preset-registry.mjs';
 import { resolvePreset } from './presets.mjs';
@@ -15,7 +17,7 @@ import { fieldIndexFromMappings, formatViolations, schemaViolations } from './sc
 import { validatePersonaCatalog, mergePersonaCatalogs } from './persona-catalog.mjs';
 import { membershipsForRoles } from './permissions.mjs';
 import { grantContactRoles } from './site-tables.mjs';
-import { assertDatasetAlternateKeys } from './alternate-key-values.mjs';
+import { assertDatasetAlternateKeys, snapshotSolutionKeys } from './alternate-key-values.mjs';
 import { guidKey } from './dataverse-values.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { pagedRecordsOf, readRecordValues } from './record-tables.mjs';
@@ -73,6 +75,34 @@ function validateDatasetBody(value, label) {
   validateDatasetPermissions(value.permissions, label);
 }
 
+function validateDatasetPlugins(plugins = []) {
+  if (!Array.isArray(plugins)) throw new Error('Dataset.plugins must be an array of declarative rules.');
+  for (const plugin of plugins) {
+    if (!object(plugin) || typeof plugin.id !== 'string' || !plugin.id.trim())
+      throw new Error('Dataset.plugins requires a non-empty string id on each rule.');
+    if (typeof plugin.entity !== 'string' || !plugin.entity.trim())
+      throw new Error('Dataset.plugins requires an entity.');
+    if (plugin.enabled !== undefined && typeof plugin.enabled !== 'boolean')
+      throw new Error('Dataset.plugins enabled must be a boolean.');
+    // Validate even a shadowed declaration, before the first rule with that ID wins.
+    validatePlugin(plugin);
+  }
+}
+
+function mergeDatasetPlugins(result, plugins = []) {
+  const added = [];
+  if (!plugins.length) return added;
+  result.plugins ??= [];
+  const ids = new Set(result.plugins.map((rule) => rule.id));
+  for (const rule of plugins) {
+    if (ids.has(rule.id)) continue;
+    result.plugins.push(clone(rule));
+    added.push(rule.id);
+    ids.add(rule.id);
+  }
+  return added;
+}
+
 /** Merge mappings: generated definitions under existing (explicit edits win). */
 function mergeMappings(target, mappings = {}) {
   for (const [table, mapping] of Object.entries(mappings)) {
@@ -90,45 +120,80 @@ function mergeMappings(target, mappings = {}) {
 // Membership of an id in a target table: the primary key index of a paged table, otherwise a set of its keys.
 // The index stores keys without braces and in their stored case, so a miss is conclusive only while every
 // stored key is canonical (`looseBraceKeys` false); other tables fall back to the set.
+function primaryPosition(target, idColumn, key) {
+  const paged = pagedRecordsOf(target);
+  if (!paged?.keyTree || paged.keyColumn !== idColumn) return undefined;
+  const position = paged.primaryPositions(idColumn, key)?.[0];
+  return position ?? (paged.looseBraceKeys ? undefined : -1);
+}
+
 function existingKeys(target, idColumn, missing) {
-  let keys = null;
+  let keys;
   return {
     has(id) {
       const key = rowKey(id),
-        paged = pagedRecordsOf(target);
-      if (paged?.keyTree && paged.keyColumn === idColumn) {
-        if (paged.primaryPositions(idColumn, key)?.length) return true;
-        if (!paged.looseBraceKeys) return false;
-      }
+        position = primaryPosition(target, idColumn, key);
+      if (position !== undefined) return position >= 0;
       keys ??= new Set(rowKeys(target, idColumn, missing));
       return keys.has(key);
     },
   };
 }
 
-/** Additive row merge by primary key; existing rows (and local edits) are kept. */
-function mergeRows(state, tables = {}, report) {
+function rowAdder(target, idColumn) {
+  const existing = existingKeys(target, idColumn);
+  const added = new Set();
+  return (id, row) => {
+    const key = rowKey(id);
+    if (added.has(key) || existing.has(id)) return 'alreadyPresent';
+    target.push(clone(row));
+    added.add(key);
+    return 'added';
+  };
+}
+
+// Index positions only for opt-in patches. Never keep a mutable facade for every row of a paged table.
+function rowPatcher(target, idColumn) {
+  let positions;
+  return (id, row) => {
+    const key = rowKey(id);
+    let position = primaryPosition(target, idColumn, key);
+    if (position === undefined) {
+      if (!positions) {
+        positions = new Map();
+        let index = 0;
+        for (const stored of rowKeys(target, idColumn)) positions.set(stored, index++);
+      }
+      position = positions.get(key);
+    }
+    if (position === undefined || position < 0) {
+      positions?.set(key, target.length);
+      target.push(clone(row));
+      return 'added';
+    }
+    const current = target[position];
+    target[position] = { ...current, ...clone(row), [idColumn]: current[idColumn] };
+    return 'patched';
+  };
+}
+
+/** Existing rows win unless a fragment explicitly patches the supplied fields. */
+function mergeRows(state, tables = {}, report, patchRows = false) {
   for (const [table, rows] of Object.entries(tables)) {
     const idColumn = idColumnOf(state, table);
     const target = own(state.tables, table) ?? (state.tables[table] = []);
-    const existing = existingKeys(target, idColumn);
-    const added = new Set();
+    const write = patchRows ? rowPatcher(target, idColumn) : rowAdder(target, idColumn);
     const entry = own(report, table) ?? (report[table] = { added: 0, alreadyPresent: 0 });
+    if (patchRows) entry.patched = 0;
     for (const row of readRecordValues(rows)) {
       const id = own(row, idColumn);
       if (id == null) throw new Error(`Cannot merge ${table} row without ${idColumn}`);
-      if (added.has(rowKey(id)) || existing.has(id)) {
-        entry.alreadyPresent++;
-        continue;
-      }
-      target.push(clone(row));
-      added.add(rowKey(id));
-      entry.added++;
+      entry[write(id, row)]++;
     }
   }
 }
 
-function mergeDatasetCatalogAndPermissions(result, fragment, basePreset, packId) {
+function mergeDatasetCatalog(result, fragment, basePreset, packId, groupMetadata) {
   let catalog = result.personaCatalog;
   if (basePreset?.personaCatalog !== undefined)
     catalog = mergePersonaCatalogs(
@@ -139,17 +204,9 @@ function mergeDatasetCatalogAndPermissions(result, fragment, basePreset, packId)
     catalog = mergePersonaCatalogs(
       catalog,
       validatePersonaCatalog(fragment.personaCatalog, `Dataset ${packId ?? 'pack'}`),
+      { groupMetadata },
     );
   if (catalog !== undefined) result.personaCatalog = validatePersonaCatalog(catalog, 'Merged state');
-  const permissionIds = new Set(result.permissions.map((permission) => permission.id));
-  let addedPermissions = 0;
-  for (const permission of [...(basePreset?.permissions ?? []), ...(fragment.permissions ?? [])])
-    if (permission.id && !permissionIds.has(permission.id)) {
-      result.permissions.push(clone(permission));
-      permissionIds.add(permission.id);
-      addedPermissions++;
-    }
-  return addedPermissions;
 }
 
 function validatePersonaRoleDescriptor(descriptor) {
@@ -240,15 +297,16 @@ export function findDanglingLookups(
   return dangling;
 }
 
-/**
- * Merge a pack dataset fragment (and its base preset, when named) into a copy
- * of `state`. Returns { state, report }.
- */
-function mergeDatasetState(
+function validateMerge(
   state,
   fragment,
-  { basePreset, packId, materializePersonaMemberships = false, portal } = {},
-  copy = clone,
+  {
+    basePreset,
+    sliceId,
+    materializePersonaMemberships = false,
+    patchRows = fragment?.patchRows,
+    groupMetadata = fragment?.groupMetadata,
+  },
 ) {
   if (!state || typeof state !== 'object' || Array.isArray(state))
     throw new Error('state must be a Mirage state object');
@@ -258,34 +316,85 @@ function mergeDatasetState(
     );
   validateDatasetBody(state, 'State');
   validateDatasetBody(fragment, 'Dataset');
+  validateDatasetPlugins(fragment.plugins);
   if (basePreset !== undefined && basePreset !== null) validateDatasetBody(basePreset, 'Base preset');
   if (typeof materializePersonaMemberships !== 'boolean')
     throw new Error('materializePersonaMemberships must be a boolean');
+  if (sliceId !== undefined && (typeof sliceId !== 'string' || !/^[a-z0-9][a-z0-9._-]*$/i.test(sliceId)))
+    throw new Error('sliceId must be a dataset identifier.');
+  if (patchRows !== undefined && typeof patchRows !== 'boolean') throw new Error('patchRows must be a boolean.');
+  if (groupMetadata !== undefined && !['existing', 'slice'].includes(groupMetadata))
+    throw new Error('groupMetadata must be existing or slice.');
+}
+
+function recordDataset(result, fragment, { packId = 'pack', sliceId }, pluginIds) {
+  const provenance = clone(fragment.provenance ?? {});
+  const source = (result.provenance ??= {});
+  if (sliceId === undefined) {
+    source.dataPacks = { ...source.dataPacks, [packId]: provenance };
+    return;
+  }
+  // Keep the first slice visible to older consumers without replacing pack or earlier slice metadata.
+  if (!Object.hasOwn(source.dataPacks ?? {}, packId))
+    source.dataPacks = { ...source.dataPacks, [packId]: clone(provenance) };
+  source.datasetSlices = [...(source.datasetSlices ?? []), sliceId];
+  source.datasetSliceDetails = {
+    ...source.datasetSliceDetails,
+    [sliceId]: { packId, provenance, ...(pluginIds.length ? { pluginIds } : {}) },
+  };
+}
+
+/**
+ * Merge a pack dataset fragment (and its base preset, when named) into a copy
+ * of `state`. Returns { state, report }.
+ */
+function mergeDatasetState(state, fragment, options = {}, copy = clone, captureSeeds) {
+  validateMerge(state, fragment, options);
+  const {
+    basePreset,
+    packId,
+    sliceId,
+    materializePersonaMemberships,
+    portal,
+    additivePermissions,
+    patchRows = fragment.patchRows,
+    groupMetadata = fragment.groupMetadata,
+  } = options;
   const result = copy(state);
+  const report = {
+    base: {},
+    generated: {},
+    addedPlugins: 0,
+    addedPermissions: 0,
+    addedMemberships: 0,
+    schemaViolations: 0,
+  };
+  if (sliceId && datasetApplied(result, { id: sliceId, pack: packId, additivePermissions }, portal))
+    return { state: result, report };
   result.tables ??= {};
-  const report = { base: {}, generated: {} };
+  const selected = new Set([
+    ...Object.keys(basePreset?.tables ?? {}),
+    ...Object.keys(fragment.tables ?? {}),
+    ...Object.keys(basePreset?.mappings ?? {}),
+    ...Object.keys(fragment.mappings ?? {}),
+  ]);
   if (basePreset) {
     mergeMappings(result.mappings, basePreset.mappings);
     mergeRows(result, basePreset.tables, report.base);
   }
+  // A fragment's named base seeds the same way as the profile's startup preset.
+  const seeds = captureSeeds?.(result, selected);
   mergeMappings(result.mappings, fragment.mappings);
-  mergeRows(result, fragment.tables, report.generated);
-  assertDatasetAlternateKeys(
-    result.mappings,
-    result.tables,
-    new Set([
-      ...Object.keys(basePreset?.tables ?? {}),
-      ...Object.keys(fragment.tables ?? {}),
-      ...Object.keys(basePreset?.mappings ?? {}),
-      ...Object.keys(fragment.mappings ?? {}),
-    ]),
-    result.settings?.collation,
-  );
-  const addedPermissions = mergeDatasetCatalogAndPermissions(result, fragment, basePreset, packId);
-  result.provenance = {
-    ...result.provenance,
-    dataPacks: { ...result.provenance?.dataPacks, [packId ?? 'pack']: clone(fragment.provenance ?? {}) },
-  };
+  mergeRows(result, fragment.tables, report.generated, patchRows);
+  assertDatasetAlternateKeys(result.mappings, result.tables, selected, result.settings?.collation, seeds);
+  mergeDatasetCatalog(result, fragment, basePreset, packId, groupMetadata);
+  const pluginIds = mergeDatasetPlugins(result, fragment.plugins);
+  report.addedPlugins = pluginIds.length;
+  report.addedPermissions = mergeDatasetPermissions(result, fragment.permissions, basePreset?.permissions, {
+    sliceId,
+    additivePermissions,
+    portal,
+  });
   const dangling = findDanglingLookups(result, Object.keys(fragment.tables ?? {}));
   if (dangling.length)
     throw new Error(
@@ -300,24 +409,19 @@ function mergeDatasetState(
     throw new Error(
       `Generated data does not match the bootstrapped schema:\n${formatViolations(violations).join('\n')}`,
     );
-  let addedMemberships = 0;
   if (materializePersonaMemberships)
-    addedMemberships = materializeDatasetMemberships(result, fragment, basePreset, portal);
-  return { state: result, report: { ...report, addedPermissions, addedMemberships, schemaViolations: 0 } };
+    report.addedMemberships = materializeDatasetMemberships(result, fragment, basePreset, portal);
+  recordDataset(result, fragment, options, pluginIds);
+  return { state: result, report };
 }
 
 // The caller owns a private startup snapshot (paged tables fork their immutable pages).
 // All slices publish with that snapshot, so a failed later generator leaves no earlier receipt.
 export async function applyStartupDatasets(state, datasets, { packs, library, records, portal }) {
-  const applied = new Set(state.provenance?.datasetSlices ?? []);
-  for (const { id, pack: packId, profile, counts, seed } of datasets) {
-    if (applied.has(id)) continue;
-    const pack = packs.find((entry) => entry.id === packId);
-    if (typeof pack?.dataset !== 'function')
-      throw new Error("Missing dataset generator for data pack '" + packId + "'.");
-    if (pack.profiles && !Object.hasOwn(pack.profiles, profile))
-      throw new Error("Data pack '" + packId + "' has no profile '" + profile + "'.");
-    const fragment = await pack.dataset({ profile, counts: structuredClone(counts), seed });
+  for (const item of datasets) {
+    const { id, patchRows, groupMetadata, additivePermissions } = item;
+    if (datasetApplied(state, item, portal)) continue;
+    const { packId, fragment } = await startupDataset(packs, item);
     validateDatasetBody(fragment, 'Dataset ' + id);
     const basePreset = fragment.base ? resolvePreset(state, fragment.base, library, records) : null;
     if (fragment.base && !basePreset) throw new Error("Base preset '" + fragment.base + "' is unavailable.");
@@ -328,12 +432,15 @@ export async function applyStartupDatasets(state, datasets, { packs, library, re
         packId,
         basePreset,
         portal,
+        sliceId: id,
+        patchRows,
+        groupMetadata,
+        additivePermissions,
         materializePersonaMemberships: fragment.personaRoles !== undefined,
       },
       (value) => value,
+      snapshotSolutionKeys,
     );
-    applied.add(id);
-    state.provenance.datasetSlices = [...applied];
   }
 }
 
@@ -529,10 +636,11 @@ async function generateDataCommand({
       seed: fragment.provenance?.seed ?? seed ?? null,
       base: fragment.base ?? null,
       rows: Object.fromEntries(
-        Object.entries(report.generated).filter(([, entry]) => entry.added || entry.alreadyPresent),
+        Object.entries(report.generated).filter(([, entry]) => entry.added || entry.alreadyPresent || entry.patched),
       ),
       baseRowsAdded: Object.values(report.base).reduce((sum, entry) => sum + entry.added, 0),
       addedPermissions: report.addedPermissions,
+      addedPlugins: report.addedPlugins,
       addedMemberships: report.addedMemberships,
       measures: fragment.provenance?.measures ?? null,
       elapsedMs: Math.round(performance.now() - started),

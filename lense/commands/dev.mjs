@@ -5,6 +5,7 @@ import { DEV_READY } from '../dev-messages.mjs';
 import { redactText, redactUrl } from '../agent-server.mjs';
 import chokidar from 'chokidar';
 import { watchOptions } from '../watch-options.mjs';
+import { readLocalFileSync } from '../local-file.mjs';
 import { openBrowser, refreshPages } from '../browser.mjs';
 import { loadDevTargets } from '../config.mjs';
 import { paqviloCommand } from '../command-hint.mjs';
@@ -368,6 +369,19 @@ export function printSummary(session, log = console.log) {
 // A source refresh is waited for until it has gone this long without progress (a hang guard, not a deadline).
 export const SOURCE_REFRESH_SILENCE_MS = 60_000;
 
+// A recursive native event may name only the directory. Re-enumerating it cannot detect an in-place
+// edit when the child names are unchanged. Check only the component the portal already opened.
+function componentChanged(session, file) {
+  const cached = session.model?.xmlCache?.get(file);
+  if (!cached) return false;
+  try {
+    return readLocalFileSync(file, { root: session.cfg.sourceDir, encoding: 'utf8' }) !== cached.text;
+  } catch {
+    // Let the regular model loader handle a removed, replaced or unreadable component.
+    return true;
+  }
+}
+
 /**
  * Watches the sources and keeps session + open tabs up to date. Returns the watcher.
  * `baselinePollMs`: fallback interval for Git ref checks (default 15 s with the repository
@@ -404,7 +418,7 @@ export function watchSources(
       awaitWriteFinish: { stabilityThreshold: 60, pollInterval: 20 },
     }),
   );
-  let pending = new Set();
+  const pending = new Map();
   let timer = null;
   let busy = false;
   let closed = false;
@@ -456,10 +470,14 @@ export function watchSources(
     // document and showing it leaves the tab dead, and saves come in bursts (save + format on save,
     // save all). What arrives meanwhile stays in `pending` and goes out as one reload afterwards.
     if (closed || busy || (!pending.size && !baselineChanged)) return;
+    const files = [];
+    for (const [file, exact] of pending) {
+      if (exact || componentChanged(session, file)) files.push(file);
+    }
+    pending.clear();
+    if (!files.length && !baselineChanged) return;
     busy = true;
     lastActivity = Date.now();
-    const files = [...pending];
-    pending = new Set();
     const force = baselineChanged;
     baselineChanged = false;
     flight = run(files, force);
@@ -490,12 +508,27 @@ export function watchSources(
       isClosed: () => closed,
       finish: finishRefresh,
     });
-  watcher.on('all', (_event, file) => {
+  const queueSave = (file, exact) => {
     if (closed) return;
     lastActivity = Date.now();
-    pending.add(path.resolve(file));
+    if (exact || !pending.has(file)) pending.set(file, exact);
     clearTimeout(timer);
     timer = setTimeout(flush, 120);
+  };
+  watcher.on('all', (_event, file) => queueSave(path.resolve(file), true));
+  watcher.on('raw', (_event, name, details) => {
+    if (
+      closed ||
+      !session.model?.xmlCache?.size ||
+      typeof name !== 'string' ||
+      typeof details?.watchedPath !== 'string'
+    )
+      return;
+    const changed = path.resolve(details.watchedPath, name);
+    // Keep an outstanding directory check behind a subsequent write while Chokidar waits for it to settle.
+    if (pending.get(changed) === false) return queueSave(changed, false);
+    const file = path.join(changed, 'powerpagecomponent.xml');
+    if (session.model.xmlCache.has(file)) queueSave(file, false);
   });
   // Initial watch enumeration ignores existing files; reconcile once it has established the
   // watch so edits during async startup/browser launch cannot disappear into that gap.

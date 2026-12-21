@@ -495,8 +495,15 @@ export const MIRAGE_SETTINGS = Object.freeze({
     scopes: ['catalogue', 'project'],
     option: 'pluginAssemblySources',
     identity: true,
-    doc: 'Optional C# source folder for timestamp warnings about stale local plug-in builds.',
-    ...pluginFolder,
+    doc: 'Optional C# source folder or non-empty list of folders for timestamp warnings about stale local plug-in builds.',
+    parse(value, label, base) {
+      if (!Array.isArray(value)) return pluginFolder.parse(value, label, base);
+      if (!value.length) throw new Error(label + ' must contain at least one source folder');
+      return Array.from(value, (folder, index) => {
+        text(folder, label + '[' + index + ']');
+        return base ? path.resolve(base, folder) : folder;
+      });
+    },
   },
   // Trusted project content, as dataPacks are: every top-level *.dll joins each uploaded-assembly CLR runtime as an
   // assembly the platform sandbox supplies (plugin-uploaded.mjs readSandboxAssemblies), read once per host start.
@@ -694,25 +701,21 @@ function applyStartupOptions(options, args, profile) {
       options.environmentVariables = { ...options.environmentVariables, ...profile.environmentVariables };
     if (profile.deploymentProfile)
       options.deploymentProfiles = { ...options.deploymentProfiles, default: profile.deploymentProfile };
-    if (profile.rewrites.length) {
-      const prefixes = new Set(profile.rewrites.map(({ from }) => from));
-      const retained = (options.pluginOutbound?.rewrites ?? []).filter(({ from }) => !prefixes.has(from));
-      options.pluginOutbound = pluginOutboundSettings({
-        ...options.pluginOutbound,
-        rewrites: [...profile.rewrites, ...retained],
-      });
-    }
   }
   const port = args['dataverse-port'];
   if (port !== undefined && (!/^\d+$/.test(port) || Number(port) > 65535))
     throw new Error('--dataverse-port must be an integer from 0 to 65535.');
-  if (profile?.dataverse || args['dataverse-enabled'] || port !== undefined)
-    options.dataverse = {
-      ...options.dataverse,
+  const explicit = args['dataverse-enabled'] || port !== undefined;
+  if (profile?.dataverse || explicit) {
+    const dataverse = {
       ...profile?.dataverse,
-      ...(args['dataverse-enabled'] || port !== undefined ? { enabled: true } : {}),
+      ...(explicit ? { enabled: true } : {}),
       ...(port !== undefined ? { port: Number(port) } : {}),
     };
+    options.dataverse = { ...options.dataverse, ...dataverse };
+    // Shared profiles compare only the fields they request, after explicit command-line overrides.
+    if (profile && explicit) options.startupProfile = { ...profile, dataverse };
+  }
   return options;
 }
 
@@ -773,6 +776,9 @@ const stable = (value) => {
 export function runtimeIdentity(options = {}) {
   const identity = {};
   if (options.analysisLimits) identity.analysisLimits = stable(options.analysisLimits);
+  // Record false too. Earlier portal runtimes always held load and recorded no setting.
+  if ((options.runtime?.kind ?? 'power-pages') === 'power-pages')
+    identity.jqueryReadyBeforeLoad = options.localOverrides?.compat?.jqueryReadyBeforeLoad === true;
   // Only the query behavior affects reuse. Keep the project's private evidence out of the session record.
   if (options.observed?.dataverseExpandLimit === 'joined') identity.dataverseExpandLimit = 'joined';
   for (const [key, row] of Object.entries(MIRAGE_SETTINGS)) {

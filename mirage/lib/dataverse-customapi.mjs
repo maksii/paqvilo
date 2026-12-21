@@ -2079,7 +2079,7 @@ async function executeMessageInternal(api, request) {
   return { statusCode: result.status ?? 200, body };
 }
 
-function executeMessageSyncInternal(api, request, options) {
+function executeSdkMessageInternal(api, request, options, synchronous) {
   const parameters =
     request.parameters?.$type === 'ParameterCollection'
       ? pluginMessageValues(request.parameters, api.store)
@@ -2092,12 +2092,14 @@ function executeMessageSyncInternal(api, request, options) {
   context.sdkFromSandbox = request.sdkFromSandbox === true;
   if (!apiNamed(api.store, op.name))
     throw new DataError('This message has no synchronous SDK execution adapter.', 501, 'LocalPluginSdkUnsupported');
+  const drive = synchronous ? driveMessageSync : driveMessageAsync;
   const result = tracedMessage(api, span, () =>
     tracedInvocation(api, op.name, context, (invocation) =>
-      driveMessageSync(invokeSteps(api, op.name, context, options, true, invocation)),
+      drive(invokeSteps(api, op.name, context, options, synchronous, invocation)),
     ),
   );
-  return { statusCode: result.status, body: result.body ?? {}, outputs: result.sdkOutputs };
+  const answer = (value) => ({ statusCode: value.status, body: value.body ?? {}, outputs: value.sdkOutputs });
+  return synchronous ? answer(result) : result.then(answer);
 }
 
 export function prepareCustomApiRuntimes(api, { refresh = false } = {}) {
@@ -2308,7 +2310,8 @@ export function install(api, options = {}) {
     });
   if (api.records) {
     api.records.executeMessageInternal = (request) => executeMessageInternal(api, request);
-    api.records.executeMessageSyncInternal = (request) => executeMessageSyncInternal(api, request, resolved);
+    api.records.executeMessageSyncInternal = (request) => executeSdkMessageInternal(api, request, resolved, true);
+    api.records.executeSdkMessageAsyncInternal = (request) => executeSdkMessageInternal(api, request, resolved, false);
   }
   // Automated low-code plug-ins: one beforeWrite hook per hook list (install runs again on reset).
   if (api.recordHooks && !automatedHooks.has(api.recordHooks)) {

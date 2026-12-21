@@ -5,6 +5,7 @@
 // and the delegated Create or Update run instead. UpsertMultiple runs no pipeline of its own either: its creates go through
 // CreateMultiple, then its updates through UpdateMultiple. DeleteMultiple on a standard table runs PreValidation and refuses
 // (405 0x8004023b); on an elastic table it deletes each target. Merge runs the Web API Merge main operation on a table with a Merge message filter and refuses others.
+import { awaitPluginIo, drivePluginIo } from './plugin-io.mjs';
 import { DataError } from './data-error.mjs';
 import { scalar } from './dataverse-values.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
@@ -164,11 +165,10 @@ function recordMessageEvent(store, mapping, operation, record, event) {
       });
 }
 
-function finishMessagePipeline(context, outputs = {}) {
+function* finishMessagePipeline(context, outputs = {}) {
   const {
     store,
     preValidationOnly,
-    previousMain,
     messageParameters,
     previous,
     record,
@@ -185,12 +185,11 @@ function finishMessagePipeline(context, outputs = {}) {
     bypassStepIds,
     frame,
   } = context;
-  store.pluginMainOperation = previousMain;
   if (preValidationOnly) return outputs;
   messageParameters.outputParameters.values = { ...outputs };
   if (previous) Object.assign(record, storedRow() ?? {});
   for (const [property, rows] of Object.entries(imageRows ?? {})) rows.record = rowOf(imageRecords[property]);
-  phase(40);
+  yield* phase(40);
   store.pluginFrames ??= new WeakMap();
   store.pluginFrames.set(record, frame.value);
   const event = {
@@ -208,29 +207,32 @@ function finishMessagePipeline(context, outputs = {}) {
   return messageParameters.outputParameters.values;
 }
 
-function advanceMessagePhase(context, stage) {
+function* advanceMessagePhase(context, stage) {
   const { store, inherited, autoTransact, active, first, frame } = context;
   if (stage !== 10) store.pluginInTransaction = inherited === true || autoTransact;
   if (!active) return { frame, first };
   const initial = first;
   const next =
-    store.pluginPipeline({
-      store,
-      entity: context.entity,
-      operation: context.operation,
-      stage,
-      record: context.record,
-      previous: context.previous,
-      identity: context.identity,
-      changedAttributes: [],
-      bypassStepIds: context.bypassStepIds,
-      bypassCustomPlugins: context.bypassCustomPlugins,
-      bypassCustomAsync: context.bypassCustomAsync,
-      customApi: context.customApi,
-      messageParameters: context.messageParameters,
-      ...(context.imageRows ? { imageRows: context.imageRows } : {}),
-      ...(initial ? { initialFrame: frame } : {}),
-    }) ?? frame;
+    (yield* awaitPluginIo(
+      store.pluginPipeline({
+        store,
+        ...(context.awaitIo ? { awaitIo: true } : {}),
+        entity: context.entity,
+        operation: context.operation,
+        stage,
+        record: context.record,
+        previous: context.previous,
+        identity: context.identity,
+        changedAttributes: [],
+        bypassStepIds: context.bypassStepIds,
+        bypassCustomPlugins: context.bypassCustomPlugins,
+        bypassCustomAsync: context.bypassCustomAsync,
+        customApi: context.customApi,
+        messageParameters: context.messageParameters,
+        ...(context.imageRows ? { imageRows: context.imageRows } : {}),
+        ...(initial ? { initialFrame: frame } : {}),
+      }),
+    )) ?? frame;
   return { frame: next, first: false };
 }
 
@@ -282,9 +284,14 @@ function messageFrameFacts(store, frameFacts, platformParent, requestTag, depth,
  * context as parent, as natively), PostOperation (40) with main's outputs, then the committed event that queues the
  * asynchronous steps. inputs are SDK wire values; the request tag is appended as natively. Answers the outputs.
  */
-function runMessagePipeline(
+function runMessagePipeline(store, options) {
+  return drivePluginIo(messagePipelineSteps(store, options));
+}
+
+function* messagePipelineSteps(
   store,
   {
+    awaitIo = false,
     message,
     entity,
     id,
@@ -349,19 +356,12 @@ function runMessagePipeline(
   const parentContext = platformParent ?? store.pluginParentContext ?? pluginInvocationSdkParent(store);
   let frame = messageFrameFacts(store, frameFacts, platformParent, requestTag, depth, acceptLanguage, autoTransact);
   const inherited = store.pluginInTransaction;
-  const restore = () => {
-      store.pluginInTransaction = inherited;
-    },
-    failed = (error) => {
-      store.markPluginTransactionFailure?.(error);
-      throw error;
-    };
-  let settled = true,
-    first = true;
-  const phase = (stage) => {
-    const next = advanceMessagePhase(
+  let first = true;
+  const phase = function* (stage) {
+    const next = yield* advanceMessagePhase(
       {
         store,
+        awaitIo,
         inherited,
         autoTransact,
         active,
@@ -385,8 +385,8 @@ function runMessagePipeline(
     first = next.first;
   };
   try {
-    if (preValidation) phase(10);
-    if (!preValidationOnly) phase(20);
+    if (preValidation) yield* phase(10);
+    if (!preValidationOnly) yield* phase(20);
     initializePluginOperation(frame, store, parentContext);
     const executionUser = store.pluginExecutionUserId ?? identity?.systemUserId ?? identity?.id ?? null;
     const mainContext = {
@@ -435,7 +435,6 @@ function runMessagePipeline(
         {
           store,
           preValidationOnly,
-          previousMain,
           messageParameters,
           previous,
           record,
@@ -454,30 +453,18 @@ function runMessagePipeline(
         },
         outputs,
       );
-    let pending;
+    let outputs;
     try {
-      pending = main();
-    } catch (error) {
+      outputs = yield* awaitPluginIo(main());
+    } finally {
       store.pluginMainOperation = previousMain;
-      throw error;
     }
-    // A main operation that answers a promise (a Web API or SOAP message's own adapter) finishes once it settles.
-    if (typeof pending?.then !== 'function') return finish(pending ?? undefined);
-    settled = false;
-    return pending
-      .then(
-        (outputs) => finish(outputs ?? undefined),
-        (error) => {
-          store.pluginMainOperation = previousMain;
-          throw error;
-        },
-      )
-      .catch(failed)
-      .finally(restore);
+    return yield* finish(outputs ?? undefined);
   } catch (error) {
-    failed(error);
+    store.markPluginTransactionFailure?.(error);
+    throw error;
   } finally {
-    if (settled) restore();
+    store.pluginInTransaction = inherited;
   }
 }
 
@@ -502,15 +489,11 @@ function callerDelegation(store) {
  * (authorizeGrant): Assign checks Write (update) and Assign on the target row, SetState checks Write, the sharing changes
  * check Share, the access queries check Read.
  */
-/* NOSONAR */ export function executePlatformSdkMessage({
-  store,
-  profile,
-  service,
-  request,
-  parameters,
-  options = {},
-  invoke,
-}) {
+export function executePlatformSdkMessage(args) {
+  return drivePluginIo(platformMessageSteps(args));
+}
+
+/* NOSONAR */ function* platformMessageSteps({ store, profile, service, request, parameters, options = {}, invoke }) {
   const name = request.requestName,
     shape = SHAPES[name];
   const allowed = new Set([
@@ -526,6 +509,7 @@ function callerDelegation(store) {
   const identity = { id: profile.userId, systemUserId: profile.userId, admin: true };
   const fromSandbox = options.sdkFromSandbox === true ? { FromSandbox: true } : {};
   const pipelineOptions = {
+    awaitIo: options.awaitIo,
     identity,
     bypassStepIds: options.bypassStepIds,
     bypassCustomPlugins: options.bypassCustomPlugins === true,
@@ -548,7 +532,7 @@ function callerDelegation(store) {
       sdkFromSandbox: false,
       ...writeOptions,
     });
-  const named = (inputs, target, main, imageRecords) => {
+  const named = function* (inputs, target, main, imageRecords) {
     const autoTransact = !['RetrievePrincipalAccess', 'RetrieveSharedPrincipalsAndAccess'].includes(name);
     const run = () =>
       runMessagePipeline(store, {
@@ -563,28 +547,32 @@ function callerDelegation(store) {
       });
     // Enter before stage 20 marks the message transactional. Only a completed SDK request may advance
     // an independent PreValidation caller's rollback point, never the message's internal Update.
-    return autoTransact ? store.sdkMutation(run) : run();
+    if (!autoTransact) return yield* awaitPluginIo(run());
+    return options.awaitIo ? yield store.sdkMutationAsync(run) : store.sdkMutation(run);
   };
   switch (name) {
     case 'Assign': {
       const target = reference(parameters.Target, 'Target'),
         assignee = principalOf(store, parameters.Assignee, 'Assignee');
       authorizeGrant(store, profile, target.logicalName, 'assign', existing(target, 'update'));
-      named({ Target: parameters.Target, Assignee: parameters.Assignee }, target, () => {
+      const assign = function* () {
         // Natively the Assign main operation updates the owner as the organization's system user.
         const system = store.tableRows('systemuser').find((row) => row.fullname === 'SYSTEM');
         const previous = store.pluginPlatformUserId;
         if (system) store.pluginPlatformUserId = system.systemuserid;
         try {
-          innerUpdate(
-            target,
-            { ownerid: { id: assignee.id, logical_name: assignee.logicalName } },
-            { assignOwner: true },
+          yield* awaitPluginIo(
+            innerUpdate(
+              target,
+              { ownerid: { id: assignee.id, logical_name: assignee.logicalName } },
+              { assignOwner: true },
+            ),
           );
         } finally {
           store.pluginPlatformUserId = previous;
         }
-      });
+      };
+      yield* named({ Target: parameters.Target, Assignee: parameters.Assignee }, target, () => drivePluginIo(assign()));
       return respond();
     }
     case 'SetState':
@@ -593,12 +581,13 @@ function callerDelegation(store) {
         state = option(parameters.State, 'State'),
         status = option(parameters.Status, 'Status');
       existing(target, 'update');
-      const outputs = named(
+      const outputs = yield* named(
         { EntityMoniker: parameters.EntityMoniker, State: parameters.State, Status: parameters.Status },
         target,
         () => {
-          innerUpdate(target, { statecode: state, ...(status === -1 ? {} : { statuscode: status }) });
-          return { IsValid: true };
+          const update = innerUpdate(target, { statecode: state, ...(status === -1 ? {} : { statuscode: status }) });
+          const done = () => ({ IsValid: true });
+          return typeof update?.then === 'function' ? update.then(done) : done();
         },
       );
       return respond(name === 'SetState' ? {} : outputs);
@@ -620,7 +609,7 @@ function callerDelegation(store) {
         name === 'RevokeAccess'
           ? { Target: parameters.Target, Revokee: parameters.Revokee }
           : { Target: parameters.Target, PrincipalAccess: parameters.PrincipalAccess };
-      named(inputs, target, () => {
+      yield* named(inputs, target, () => {
         // The request's root collection records the sharing change (native sdkMessages root after each message,
         // webApiNamed: principalobjectaccess, then the shared table).
         recordSharingChange(store, target.logicalName);
@@ -643,7 +632,7 @@ function callerDelegation(store) {
         principal = principalOf(store, parameters.Principal, 'Principal'),
         row = existing(target, 'read');
       return respond(
-        named({ Target: parameters.Target, Principal: parameters.Principal }, target, () => {
+        yield* named({ Target: parameters.Target, Principal: parameters.Principal }, target, () => {
           const principals = createPrincipals(store),
             subject = store.get(principal.logicalName, principal.id, { admin: true }, { skipPluginRead: true });
           const granted =
@@ -666,7 +655,9 @@ function callerDelegation(store) {
       const target = reference(parameters.Target, 'Target');
       existing(target, 'read');
       return respond(
-        named({ Target: parameters.Target }, target, () => ({ PrincipalAccesses: principalAccessesOf(store, target) })),
+        yield* named({ Target: parameters.Target }, target, () => ({
+          PrincipalAccesses: principalAccessesOf(store, target),
+        })),
       );
     }
     case 'Upsert': {
@@ -696,22 +687,24 @@ function callerDelegation(store) {
       let created,
         id = target.id;
       try {
-        const found = invoke('RetrieveMultiple', [
-          {
-            $type: 'QueryExpression',
-            entityName: mapping.logicalName,
-            columnSet: { allColumns: false, columns: [] },
-            criteria: { operatorName: 'And', conditions, filters: [] },
-            orders: [],
-            linkEntities: [],
-            topCount: 2,
-            distinct: false,
-            noLock: false,
-          },
-        ]);
+        const found = yield* awaitPluginIo(
+          invoke('RetrieveMultiple', [
+            {
+              $type: 'QueryExpression',
+              entityName: mapping.logicalName,
+              columnSet: { allColumns: false, columns: [] },
+              criteria: { operatorName: 'And', conditions, filters: [] },
+              orders: [],
+              linkEntities: [],
+              topCount: 2,
+              distinct: false,
+              noLock: false,
+            },
+          ]),
+        );
         created = !found?.entities?.length;
         if (delegated) store.pluginMainOperation = delegated;
-        if (!keys) invoke(created ? 'Create' : 'Update', [target]);
+        if (!keys) yield* awaitPluginIo(invoke(created ? 'Create' : 'Update', [target]));
         else {
           // By key, as the Web API upsert: a create keeps the Target's values and adds the key values it lacks (native
           // Create Target: the attributes, then the key column, no KeyAttributes); an update addresses the found row and
@@ -719,9 +712,11 @@ function callerDelegation(store) {
           const attributes = { ...target.attributes };
           for (const [name, value] of Object.entries(keys))
             if (created && !Object.hasOwn(attributes, name)) attributes[name] = value;
-          const written = invoke(created ? 'Create' : 'Update', [
-            { ...target, id: created ? (target.id ?? EMPTY) : found.entities[0].id, keyAttributes: {}, attributes },
-          ]);
+          const written = yield* awaitPluginIo(
+            invoke(created ? 'Create' : 'Update', [
+              { ...target, id: created ? (target.id ?? EMPTY) : found.entities[0].id, keyAttributes: {}, attributes },
+            ]),
+          );
           id = created ? (written?.value ?? written) : found.entities[0].id;
         }
       } finally {
@@ -771,11 +766,14 @@ function callerDelegation(store) {
       try {
         const creates = plan.filter(({ row }) => !row).map(({ write }) => write),
           updates = plan.filter(({ row }) => row).map(({ write }) => write);
-        if (creates.length)
-          createdIds = invoke('CreateMultiple', [{ $type: 'EntityCollection', entities: creates }]).values.map(
-            (item) => item.value,
+        if (creates.length) {
+          const created = yield* awaitPluginIo(
+            invoke('CreateMultiple', [{ $type: 'EntityCollection', entities: creates }]),
           );
-        if (updates.length) invoke('UpdateMultiple', [{ $type: 'EntityCollection', entities: updates }]);
+          createdIds = created.values.map((item) => item.value);
+        }
+        if (updates.length)
+          yield* awaitPluginIo(invoke('UpdateMultiple', [{ $type: 'EntityCollection', entities: updates }]));
       } finally {
         store.pluginMainOperation = previousMain;
       }
@@ -814,18 +812,21 @@ function callerDelegation(store) {
         rows = refs.map((ref) => existing(ref, 'delete'));
       // A standard table runs DeleteMultiple's PreValidation and each target's Delete PreValidation, then refuses.
       if (!isElastic(mapping))
-        refuseDeleteMultiple(store, {
-          mapping,
-          rows,
-          identity,
-          options: { bypassStepIds: options.bypassStepIds, bypassCustomPlugins: options.bypassCustomPlugins },
-        });
+        yield* awaitPluginIo(
+          refuseDeleteMultiple(store, {
+            awaitIo: options.awaitIo,
+            mapping,
+            rows,
+            identity,
+            options: { bypassStepIds: options.bypassStepIds, bypassCustomPlugins: options.bypassCustomPlugins },
+          }),
+        );
       // An elastic table deletes each target and continues after a refusal, then throws the first (Web API elasticBulk).
       let firstError;
       for (const ref of refs)
         try {
           // Invoked as the plug-in's Delete: the logical name, then the reference.
-          invoke('Delete', [ref.logicalName, ref]);
+          yield* awaitPluginIo(invoke('Delete', [ref.logicalName, ref]));
         } catch (error) {
           if (!(error instanceof DataError)) throw error;
           firstError ??= error;
@@ -868,7 +869,7 @@ function callerDelegation(store) {
         ),
       );
       // The main operation is the Web API Merge's (dataverse-record-messages.mjs): the same changes, as Updates.
-      named(
+      yield* named(
         {
           Target: parameters.Target,
           SubordinateId: parameters.SubordinateId,
@@ -881,9 +882,9 @@ function callerDelegation(store) {
             content: values,
             performParentingChecks: parameters.PerformParentingChecks,
           });
-          writeMerge(
+          return writeMerge(
             store,
-            { mapping, changes, identity },
+            { mapping, changes, identity, awaitIo: options.awaitIo },
             {
               update: (id, data) => innerUpdate({ logicalName: target.logicalName, id }, data),
               moveChild: ({ childMapping, row, rel }) =>
@@ -1141,6 +1142,7 @@ export function executeOperationSdkMessage({ store, profile, request, parameters
       return fn();
     });
   const results = runMessagePipeline(store, {
+    awaitIo: options.awaitIo,
     // The request's sdkmessage (AddMembersTeam runs AddMembers: dataverse-sdk-message-catalogue.mjs).
     message: requestMessage(name),
     entity: target?.logicalName ?? 'none',
@@ -1168,7 +1170,8 @@ export function executeOperationSdkMessage({ store, profile, request, parameters
       );
     },
   });
-  return { $type: 'OrganizationResponse', responseName: name, results: results ?? {} };
+  const response = (values) => ({ $type: 'OrganizationResponse', responseName: name, results: values ?? {} });
+  return typeof results?.then === 'function' ? results.then(response) : response(results);
 }
 
 /** The typed InputParameters of an entry point's request values (system parameters and annotations left out). */
@@ -1193,6 +1196,7 @@ export const entryMessageActive = (store, message, entity, context = {}) =>
 export async function runEntryMessage(store, { message, entity, id, inputs, context = {}, main, imageRecords }) {
   const header = (name) => context.headers?.get?.(name) ?? context.headers?.[name];
   return runMessagePipeline(store, {
+    awaitIo: true,
     message,
     entity: entity ?? 'none',
     id,
@@ -1394,7 +1398,7 @@ export function mergeChanges(
  * the merged mark, then each child move. update(id, values) writes a row of the merged table and moveChild(child) a child
  * row; both are synchronous (SDK) or answer promises (Web API), and so does this.
  */
-export function writeMerge(store, { mapping, changes, identity }, { update, moveChild }) {
+export function writeMerge(store, { mapping, changes, identity, awaitIo }, { update, moveChild }) {
   const targetId = changes.targetId,
     subordinateId = changes.subordinateId;
   const steps = [];
@@ -1403,16 +1407,19 @@ export function writeMerge(store, { mapping, changes, identity }, { update, move
   if (store.pluginPipeline)
     steps.push(() => {
       const after = store.tableRows(mapping.logicalName).find((row) => same(row[mapping.idColumn], subordinateId));
-      runMergeDeactivationReads(store, {
-        mapping,
-        row: after,
-        target: Object.fromEntries(
-          [...Object.keys(changes.deactivation), 'modifiedon', 'modifiedby', 'modifiedonbehalfby']
-            .filter((name) => Object.hasOwn(after, name))
-            .map((name) => [name, after[name]]),
-        ),
-        identity,
-      });
+      return drivePluginIo(
+        runMergeDeactivationReads(store, {
+          awaitIo,
+          mapping,
+          row: after,
+          target: Object.fromEntries(
+            [...Object.keys(changes.deactivation), 'modifiedon', 'modifiedby', 'modifiedonbehalfby']
+              .filter((name) => Object.hasOwn(after, name))
+              .map((name) => [name, after[name]]),
+          ),
+          identity,
+        }),
+      );
     });
   if (Object.keys(changes.mergedMark).length) steps.push(() => update(subordinateId, changes.mergedMark));
   for (const child of changes.children) steps.push(() => moveChild(child));
@@ -1617,7 +1624,7 @@ export function runRetrieveExchangeRate(
  * ponytail: the Update/50 frame carries no Context4 image collections; native lists the Update's PreBusinessEntity and
  * AsynchronousStepPrimaryName there.
  */
-function runMergeDeactivationReads(store, { mapping, row, target, identity }) {
+function* runMergeDeactivationReads(store, { mapping, row, target, identity, awaitIo }) {
   const id = row[mapping.idColumn],
     guid = (value) => ({ $type: 'Guid', value });
   const system = store.tableRows('systemuser').find((user) => user.fullname === 'SYSTEM')?.systemuserid;
@@ -1672,29 +1679,34 @@ function runMergeDeactivationReads(store, { mapping, row, target, identity }) {
     ? { context: delegated, depth, exactDepth: true, internalRead: true, keepsRequestTag: true }
     : previousMain;
   try {
-    store.query('actioncard', {}, reader, undefined, {
-      sdkQuery: {
-        $type: 'QueryExpression',
-        entityName: 'actioncard',
-        columnSet: {
-          allColumns: false,
-          columns: ['startdate', 'expirydate', 'state', 'cardtypeid', 'data', 'referencetokens', 'cardtype'],
+    yield* awaitPluginIo(
+      store.query('actioncard', {}, reader, undefined, {
+        awaitIo,
+        sdkQuery: {
+          $type: 'QueryExpression',
+          entityName: 'actioncard',
+          columnSet: {
+            allColumns: false,
+            columns: ['startdate', 'expirydate', 'state', 'cardtypeid', 'data', 'referencetokens', 'cardtype'],
+          },
+          criteria: {
+            operatorName: 'And',
+            conditions: [
+              { attributeName: 'regardingobjectid', operatorName: 'Equal', values: [id] },
+              { attributeName: 'state', operatorName: 'NotEqual', values: [2] },
+            ],
+            filters: [],
+          },
+          orders: [],
+          linkEntities: [],
+          distinct: false,
+          noLock: false,
         },
-        criteria: {
-          operatorName: 'And',
-          conditions: [
-            { attributeName: 'regardingobjectid', operatorName: 'Equal', values: [id] },
-            { attributeName: 'state', operatorName: 'NotEqual', values: [2] },
-          ],
-          filters: [],
-        },
-        orders: [],
-        linkEntities: [],
-        distinct: false,
-        noLock: false,
-      },
-    });
-    store.get(mapping.logicalName, id, reader, { sdkColumns: { allColumns: true, columns: [] } });
+      }),
+    );
+    yield* awaitPluginIo(
+      store.get(mapping.logicalName, id, reader, { awaitIo, sdkColumns: { allColumns: true, columns: [] } }),
+    );
   } finally {
     store.pluginMainOperation = previousMain;
   }
@@ -1741,7 +1753,8 @@ export function runStateMessage(store, mapping, row, identity, options = {}, { t
     );
   else if (update?.requestId && !update.delegatedParentContext)
     parentContext = updateOperationFrames(store, mapping, row, identity, { update, request, depth, target, previous });
-  runMessagePipeline(store, {
+  return runMessagePipeline(store, {
+    awaitIo: options.awaitIo,
     message: 'SetStateDynamicEntity',
     entity: mapping.logicalName,
     id,
@@ -1887,8 +1900,9 @@ function updateOperationFrames(store, mapping, row, identity, { update, request,
  * DeleteMultiple on a standard (non-elastic) table: the platform runs the PreValidation stage of DeleteMultiple and of
  * each target's Delete, then refuses with 405 0x8004023b (recorded native corpus). Nothing is deleted.
  */
-export function refuseDeleteMultiple(store, { mapping, rows, identity, options = {} }) {
-  runMessagePipeline(store, {
+export function refuseDeleteMultiple(store, { mapping, rows, identity, options = {}, awaitIo = false }) {
+  const request = runMessagePipeline(store, {
+    awaitIo,
     message: 'DeleteMultiple',
     entity: mapping.logicalName,
     id: EMPTY,
@@ -1909,28 +1923,32 @@ export function refuseDeleteMultiple(store, { mapping, rows, identity, options =
     bypassCustomPlugins: options.bypassCustomPlugins === true,
     preValidationOnly: true,
     main: () => {
-      for (const row of rows) {
-        const target = { [mapping.idColumn]: row[mapping.idColumn] };
-        store.runRecordSteps(
-          (function* () {
-            yield [
-              mapping,
-              'delete',
-              10,
-              target,
-              cloneStateData(row),
-              cloneStateData(row),
-              identity,
-              Object.keys(target),
-              // Native: the per-record Delete has only its Target as input (no ConcurrencyBehavior).
-              { ...options, bulkOrigin: true, omitConcurrencyBehavior: true },
-            ];
-          })(),
-        );
-      }
+      const steps = deletePreValidationSteps(mapping, rows, identity, options);
+      return awaitIo ? store.awaitRecordSteps(steps) : store.runRecordSteps(steps);
     },
   });
-  throw new DataError('DeleteMultiple has not yet been implemented', 405, 'NotImplemented', {
-    innerCode: '0x8004023b',
-  });
+  const refuse = () => {
+    throw new DataError('DeleteMultiple has not yet been implemented', 405, 'NotImplemented', {
+      innerCode: '0x8004023b',
+    });
+  };
+  return awaitIo ? Promise.resolve(request).then(refuse) : refuse();
+}
+
+function* deletePreValidationSteps(mapping, rows, identity, options) {
+  for (const row of rows) {
+    const target = { [mapping.idColumn]: row[mapping.idColumn] };
+    yield [
+      mapping,
+      'delete',
+      10,
+      target,
+      cloneStateData(row),
+      cloneStateData(row),
+      identity,
+      Object.keys(target),
+      // Native: the per-record Delete has only its Target as input (no ConcurrencyBehavior).
+      { ...options, bulkOrigin: true, omitConcurrencyBehavior: true },
+    ];
+  }
 }

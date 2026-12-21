@@ -1,4 +1,5 @@
 import { requiredArgument } from './required-argument.mjs';
+import { resetDatasetSlices } from './dataset-slices.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { seedPresetBody } from './solution-schema.mjs';
 import { validatePersonaCatalog } from './persona-catalog.mjs';
@@ -141,6 +142,7 @@ export function applyPresetSections(state, preset, { owned = false } = {}) {
       preset.personaCatalog,
       `Preset ${preset.id ?? preset.name ?? 'unnamed'}`,
     );
+  resetDatasetSlices(state, preset);
   if (preset.tables) applyPresetTables(state, preset.tables, copy);
   if (preset.mappings) Object.assign(state.mappings, copy(preset.mappings));
   applyPresetSectionsByKey(state, preset, copy);

@@ -7,6 +7,7 @@ import {
   solutionSideFileHashes,
 } from './solution-content-fingerprint.mjs';
 import { InvalidAssembly, inspectAssembly } from './clr-assembly-reader.mjs';
+import { parseSetting } from './config-keys.mjs';
 import { readLocalFileSync, realLocalPath } from '../../lense/local-file.mjs';
 import { portalField as field } from './importer.mjs';
 import { formMetadataApplies } from './portal-field.mjs';
@@ -1351,7 +1352,7 @@ export async function validateSelectedPluginBuilds(
   }
 }
 
-// Only timestamps are inspected. The explicit source folder is the build unit, so a change to shared code
+// Only timestamps are inspected. The configured source folders form one build unit, so a change to shared code
 // warns for every older local DLL. Ignore generated output and links even when the checkout is the source folder.
 function* pluginSourceFiles(folder) {
   const pending = [folder];
@@ -1367,35 +1368,43 @@ function* pluginSourceFiles(folder) {
   }
 }
 
-function latestPluginSource(folder, diagnostics) {
-  let newest = null;
+function scanPluginSource(folder, diagnostics, newest) {
   try {
     for (const file of pluginSourceFiles(folder)) {
       const { mtimeMs } = fs.lstatSync(file);
-      if (!newest || mtimeMs > newest.mtimeMs) newest = { file, mtimeMs };
+      if (!newest || mtimeMs > newest.mtimeMs) newest = { file, mtimeMs, sourceRoot: folder };
     }
   } catch (error) {
     diagnostics.push({
       code: 'PLUGIN_ASSEMBLY_SOURCES_UNAVAILABLE',
       severity: 'warning',
+      sourceRoot: folder,
       message: `Cannot check plug-in source timestamps in ${folder}: ${error.message}`,
     });
-    return null;
   }
   return newest;
 }
 
-function attachSolutionAssemblyContent(plugins, layers, buildsFolder, selectedPluginRoot, sourcesFolder) {
+function latestPluginSource(sources, diagnostics) {
+  const folders = parseSetting('pluginAssemblySources', sources);
+  const roots = new Set(Array.isArray(folders) ? folders : [folders]);
+  let newest = null;
+  for (const root of roots) newest = scanPluginSource(root, diagnostics, newest);
+  return newest;
+}
+
+function attachSolutionAssemblyContent(plugins, layers, buildsFolder, selectedPluginRoot, sources) {
   const digest = createHash('sha256').update(plugins.fingerprint ?? '');
   if (selectedPluginRoot != null) plugins.selectedBuilds = [];
   const context = { plugins, layers, layerFiles: exportedAssemblyFiles(), digest };
-  const latest = buildsFolder && sourcesFolder && latestPluginSource(sourcesFolder, plugins.diagnostics);
+  const latest = buildsFolder && sources != null && latestPluginSource(sources, plugins.diagnostics);
   for (const { assembly, build } of assemblyBuilds(plugins, buildsFolder, selectedPluginRoot)) {
     if (latest && build?.bytes && latest.mtimeMs > fs.statSync(build.file, { throwIfNoEntry: false })?.mtimeMs)
       plugins.diagnostics.push({
         code: 'PLUGIN_ASSEMBLY_BUILD_STALE',
         severity: 'warning',
         assemblyId: assembly.id,
+        sourceRoot: latest.sourceRoot,
         sourceFile: latest.file,
         file: build.file,
         message: `Plug-in source ${latest.file} is newer than ${build.file}. Rebuild the assembly and reload Mirage.`,

@@ -1,7 +1,7 @@
 import { cloneStateData } from './state-clone.mjs';
 import { parseXmlDocument } from './fetchxml-engine.mjs';
 import { DataError } from './data-error.mjs';
-import { executeBulkRecords } from './plugin-bulk.mjs';
+import { executeBulkRecords, executeBulkRecordsAsync } from './plugin-bulk.mjs';
 import { associationBinding, executeAssociation, executeAssociationAsync } from './plugin-association.mjs';
 import { isExactNumeric, exactNumeric } from './exact-numeric.mjs';
 import { isElastic, recordKey } from './dataverse-elastic.mjs';
@@ -110,6 +110,7 @@ function beyondRootFields(options) {
 }
 
 function queryVirtualRecords({
+  awaitIo,
   entity,
   logical,
   params,
@@ -162,6 +163,7 @@ function queryVirtualRecords({
     'value',
     responseToken,
     {
+      awaitIo,
       bypassCustomPlugins: requestOptions.bypassCustomPlugins === true,
       bypassStepIds: requestOptions.bypassStepIds,
     },
@@ -356,8 +358,8 @@ export function authorizeGrant(store, profile, entity, operation, row) {
  * internal entries (records, default store.recordPipeline: dataverse-records.mjs createInternal/updateInternal/removeInternal/
  * readInternal) after the explicit-grant checks, so an SDK write runs the Web API rules (state defaults, record hooks, audit
  * and version columns, alternate-key answers) and an SDK read the shared read projection. createAsync, updateAsync and
- * removeAsync run the same writes on the asynchronous pipeline for a caller outside any plug-in (a flow Dataverse action). The other calls are synchronous (the CLR
- * bridge runs inside the store's synchronous plug-in pipeline): a pre-operation (beforeWrite) record hook that answers a
+ * removeAsync run the same writes on the asynchronous pipeline for a flow or an awaited CLR SDK call.
+ * On the synchronous pipeline, a pre-operation (beforeWrite) record hook that answers a
  * promise refuses the write with 501 SdkAsyncPreOperationUnsupported before anything is stored; an afterWrite hook's
  * asynchronous remainder finishes after the call returns and its failure is reported to the diagnostic option as
  * SDK_DEFERRED_EFFECT. Reads take an unmask option (the request's UnMaskedData: Retrieve, RetrieveMultiple and FetchXML),
@@ -465,9 +467,10 @@ export function localOrganizationService(store, profile, records, { diagnostic =
     authorize(entity, 'read', row);
     return row;
   };
-  const get = (entity, id, columns, { responseToken, partitionId, unmask = false } = {}) => {
+  const get = (entity, id, columns, { responseToken, partitionId, unmask = false, awaitIo = false } = {}) => {
     const key = storeKeyOf(store, entity, id, partitionId);
     const options = {
+      awaitIo,
       sdkColumns: columns,
       sdkResponseToken: responseToken,
       bypassStepIds: requestOptions.bypassStepIds,
@@ -484,8 +487,11 @@ export function localOrganizationService(store, profile, records, { diagnostic =
     const row = records
       ? records.readInternal(context(), entity, key, { ...options, unmask })
       : store.get(entity, key, localIdentity, options);
-    if (!row) notFound(store, entity, id);
-    return cloneStateData(row);
+    const copy = (value) => {
+      if (!value) notFound(store, entity, id);
+      return cloneStateData(value);
+    };
+    return typeof row?.then === 'function' ? row.then(copy) : copy(row);
   };
   const isChoiceList = (entity, key) => {
     const definition = store.fieldDefinition(entity, key);
@@ -601,9 +607,41 @@ export function localOrganizationService(store, profile, records, { diagnostic =
     const c = context();
     for (const row of answer.value) records.projectInternal(c, logical, row, { unmask, single: false });
   };
+  const executeMessage = (name, target, parameters, awaitIo) => {
+    // A Dataverse run-as user executes any message its privileges allow: the message's own execute privilege is checked
+    // by the operation as that user, as on the Web API.
+    const principal = profile.dataverseSecurity
+      ? { ...profile, grants: [{ message: name, operations: ['execute'] }] }
+      : profile;
+    if (
+      !principal.grants.some(
+        (grant) =>
+          typeof grant.message === 'string' &&
+          grant.message.toLowerCase() === name.toLowerCase() &&
+          grant.operations.includes('execute'),
+      )
+    )
+      fail('Local backend profile denied execute on ' + name, 'LocalBackendPermissionDenied', 403);
+    const execute = awaitIo ? records?.executeSdkMessageAsyncInternal : records?.executeMessageSyncInternal;
+    if (!execute)
+      fail('Custom SDK messages require an organization message adapter.', 'LocalPluginSdkUnsupported', 501);
+    const invoke = () =>
+      execute({
+        principal,
+        name,
+        target,
+        parameters,
+        systemParameters: requestOptions.systemParameters,
+        sdkFromSandbox: requestOptions.sdkFromSandbox === true,
+        bypassCustomPlugins: requestOptions.bypassCustomPlugins === true,
+        bypassCustomAsync: requestOptions.bypassCustomAsync === true,
+        bypassStepIds: requestOptions.bypassStepIds,
+      });
+    return awaitIo ? store.sdkMutationAsync(invoke) : store.sdkMutation(invoke);
+  };
   const service = {
     get,
-    query(entity, params = {}, { responseToken, sdkQuery, unmask = false } = {}) {
+    query(entity, params = {}, { responseToken, sdkQuery, unmask = false, awaitIo = false } = {}) {
       if (requestsExpansion(params)) fail('Backend query expansion requires an explicit security adapter.');
       const p = queryParameters(params);
       const logical = store.resolveMapping(entity).logicalName;
@@ -611,6 +649,7 @@ export function localOrganizationService(store, profile, records, { diagnostic =
       const virtualStatus = records?.virtualProviders?.status?.(logical);
       if (virtualStatus?.virtual && !virtualStatus.fallback)
         return queryVirtualRecords({
+          awaitIo,
           entity,
           logical,
           params: p,
@@ -629,6 +668,7 @@ export function localOrganizationService(store, profile, records, { diagnostic =
       const secured = records?.secureInternal?.(context(), logical, { params, unmask }) ?? {};
       const answer = store.query(entity, params, localIdentity, undefined, {
         dialect: 'dataverse',
+        awaitIo,
         sdkResponseToken: responseToken,
         sdkQuery,
         bypassStepIds: requestOptions.bypassStepIds,
@@ -637,8 +677,11 @@ export function localOrganizationService(store, profile, records, { diagnostic =
         ...(records?.readFields ? { columnMetadata: records.readFields } : {}),
         ...secured,
       });
-      projectAnswerRows(answer, logical, unmask);
-      return answer;
+      const project = (result) => {
+        projectAnswerRows(result, logical, unmask);
+        return result;
+      };
+      return typeof answer?.then === 'function' ? answer.then(project) : project(answer);
     },
     fetch(xml, { unmask = false, ...options } = {}) {
       if (typeof xml !== 'string') fail('FetchXML must be a string.');
@@ -666,9 +709,11 @@ export function localOrganizationService(store, profile, records, { diagnostic =
           ...secured,
         },
       );
-      return records && !answer.sdkCollection
-        ? records.projectFetchedInternal({ ...context(), unmasked: unmask === true }, tables[0], answer)
-        : answer;
+      const project = (result) =>
+        records && !result.sdkCollection
+          ? records.projectFetchedInternal({ ...context(), unmasked: unmask === true }, tables[0], result)
+          : result;
+      return typeof answer?.then === 'function' ? answer.then(project) : project(answer);
     },
     create(entity, values, { responseToken, sdkCreateId } = {}) {
       prepareCreate(entity, values, sdkCreateId);
@@ -730,6 +775,16 @@ export function localOrganizationService(store, profile, records, { diagnostic =
       const previous = store.get(entity, key, localIdentity, { skipPluginRead: true });
       if (!previous) notFound(store, entity, id);
       authorize(entity, 'update', previous);
+      if (requestOptions.awaitIo)
+        return store.sdkMutationAsync(() =>
+          records
+            ? records.updateInternal(context(), entity, key, values, { authorized: true, writeOptions })
+            : store.updateRecordAsync(entity, key, values, localIdentity, {
+                ...requestOptions,
+                coerce: true,
+                ...writeOptions,
+              }),
+        );
       return store.sdkMutation(() =>
         records
           ? internal('update', entity, (options) =>
@@ -768,8 +823,7 @@ export function localOrganizationService(store, profile, records, { diagnostic =
         ),
       );
     },
-    // The same writes on the asynchronous pipeline, for a caller that is not nested inside a plug-in (a flow Dataverse
-    // action): the internal entries without sync, inside one awaited SDK savepoint (store.sdkMutationAsync), so a
+    // The same writes on the asynchronous pipeline (a flow Dataverse action or an awaited CLR SDK call): the internal entries without sync, inside one awaited SDK savepoint (store.sdkMutationAsync), so a
     // synchronous service endpoint step's post is awaited in process (never on the synchronous I/O bridge) and the
     // afterWrite hooks finish before the call returns. Each answers a promise of the stored row.
     createAsync(entity, values, { responseToken, sdkCreateId } = {}) {
@@ -796,7 +850,7 @@ export function localOrganizationService(store, profile, records, { diagnostic =
         ),
       );
     },
-    updateAsync(entity, id, values, { responseToken } = {}) {
+    updateAsync(entity, id, values, { responseToken, ifMatch, concurrencyBehavior } = {}) {
       const key = prepareUpdate(entity, id, values);
       return effectiveWrite(entity, 'update', (authorizeEffectiveWrite) =>
         store.sdkMutationAsync(() =>
@@ -807,6 +861,8 @@ export function localOrganizationService(store, profile, records, { diagnostic =
                   sdkResponseToken: responseToken,
                   sdkFromSandbox: requestOptions.sdkFromSandbox === true,
                   authorizeEffectiveWrite,
+                  ...(ifMatch == null ? {} : { ifMatch }),
+                  ...(concurrencyBehavior == null ? {} : { pluginConcurrencyBehavior: concurrencyBehavior }),
                 },
               })
             : store.updateRecordAsync(entity, key, values, localIdentity, {
@@ -814,11 +870,12 @@ export function localOrganizationService(store, profile, records, { diagnostic =
                 coerce: true,
                 sdkResponseToken: responseToken,
                 authorizeEffectiveWrite,
+                ...(ifMatch == null ? {} : { ifMatch }),
               }),
         ),
       );
     },
-    removeAsync(entity, id, { responseToken, partitionId } = {}) {
+    removeAsync(entity, id, { responseToken, partitionId, ifMatch, concurrencyBehavior } = {}) {
       const key = prepareRemove(entity, id, partitionId);
       return effectiveWrite(entity, 'delete', (authorizeEffectiveWrite) =>
         store.sdkMutationAsync(() =>
@@ -829,12 +886,15 @@ export function localOrganizationService(store, profile, records, { diagnostic =
                   sdkResponseToken: responseToken,
                   sdkFromSandbox: requestOptions.sdkFromSandbox === true,
                   authorizeEffectiveWrite,
+                  ...(ifMatch == null ? {} : { ifMatch }),
+                  ...(concurrencyBehavior == null ? {} : { pluginConcurrencyBehavior: concurrencyBehavior }),
                 },
               })
             : store.removeRecordAsync(entity, key, localIdentity, {
                 ...requestOptions,
                 sdkResponseToken: responseToken,
                 authorizeEffectiveWrite,
+                ...(ifMatch == null ? {} : { ifMatch }),
               }),
         ),
       );
@@ -855,7 +915,7 @@ export function localOrganizationService(store, profile, records, { diagnostic =
       return association(entity, id, relationship, related, false, responseToken, true);
     },
 
-    bulk(operation, targets, { responseToken } = {}) {
+    bulk(operation, targets, { responseToken, awaitIo = false } = {}) {
       const entity = targets?.[0]?.logicalName;
       const message = operation === 'createmultiple' ? 'CreateMultiple' : 'UpdateMultiple';
       // Natively the table's sdkmessagefilter for the message makes it available (recorded native sdkSurface: a
@@ -882,9 +942,10 @@ export function localOrganizationService(store, profile, records, { diagnostic =
       // The elastic bulk semantics (per-target commits) are not implemented for SDK callers.
       if (tableName(entity) && isElastic(store.resolveMapping(entity)))
         fail('SDK bulk on an elastic table is not supported locally.', 'LocalPluginBulkUnsupported');
+      const entry = awaitIo ? (_operation, _entity, run) => run({ authorized: true }) : internal;
       const write = records
         ? (update, id, values, { postWriteEffects, ...writeOptions } = {}) =>
-            internal(update ? 'update' : 'create', entity, (options) =>
+            entry(update ? 'update' : 'create', entity, (options) =>
               update
                 ? records.updateInternal(context(), entity, id, values, { ...options, writeOptions, postWriteEffects })
                 : records.createInternal(context(), entity, values, { ...options, writeOptions, postWriteEffects }),
@@ -895,8 +956,10 @@ export function localOrganizationService(store, profile, records, { diagnostic =
         authorize(entity, op, row);
         writeGraph(row, entity);
       };
-      return store.sdkMutation(() =>
-        executeBulkRecords({
+      const execute = awaitIo ? executeBulkRecordsAsync : executeBulkRecords;
+      const savepoint = awaitIo ? (run) => store.sdkMutationAsync(run) : (run) => store.sdkMutation(run);
+      return savepoint(() =>
+        execute({
           store,
           entity,
           operation,
@@ -914,42 +977,15 @@ export function localOrganizationService(store, profile, records, { diagnostic =
           sdkFromSandbox: requestOptions.sdkFromSandbox === true,
           ...(operation === 'updatemultiple' ? { concurrencyBehavior: 0 } : {}),
           write,
-          runPostEffect: (effect) => internal(operation === 'updatemultiple' ? 'update' : 'create', entity, effect),
+          runPostEffect: awaitIo
+            ? undefined
+            : (effect) => internal(operation === 'updatemultiple' ? 'update' : 'create', entity, effect),
           authorize: authorizeRow,
         }),
       );
     },
-    executeMessageSync(name, target, parameters) {
-      // A Dataverse run-as user executes any message its privileges allow: the message's own execute privilege is checked
-      // by the operation as that user, as on the Web API.
-      const principal = profile.dataverseSecurity
-        ? { ...profile, grants: [{ message: name, operations: ['execute'] }] }
-        : profile;
-      if (
-        !principal.grants.some(
-          (grant) =>
-            typeof grant.message === 'string' &&
-            grant.message.toLowerCase() === name.toLowerCase() &&
-            grant.operations.includes('execute'),
-        )
-      )
-        fail('Local backend profile denied execute on ' + name, 'LocalBackendPermissionDenied', 403);
-      if (!records?.executeMessageSyncInternal)
-        fail('Custom SDK messages require an organization message adapter.', 'LocalPluginSdkUnsupported', 501);
-      return store.sdkMutation(() =>
-        records.executeMessageSyncInternal({
-          principal,
-          name,
-          target,
-          parameters,
-          systemParameters: requestOptions.systemParameters,
-          sdkFromSandbox: requestOptions.sdkFromSandbox === true,
-          bypassCustomPlugins: requestOptions.bypassCustomPlugins === true,
-          bypassCustomAsync: requestOptions.bypassCustomAsync === true,
-          bypassStepIds: requestOptions.bypassStepIds,
-        }),
-      );
-    },
+    executeMessageSync: (name, target, parameters) => executeMessage(name, target, parameters, false),
+    executeMessageAsync: (name, target, parameters) => executeMessage(name, target, parameters, true),
     mapping: (entity) => store.resolveMapping(entity),
     profile: {
       userId: profile.userId,
@@ -982,6 +1018,7 @@ export function localOrganizationService(store, profile, records, { diagnostic =
       'disassociateAsync',
       'bulk',
       'executeMessageSync',
+      'executeMessageAsync',
       'messageUpdate',
     ].includes(name);
     service[name] = (...args) => {
