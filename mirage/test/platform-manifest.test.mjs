@@ -31,6 +31,7 @@ test('the CDN mapping ignores lookalike origins, unknown bundles, unrelated attr
   const cdn = 'https://content.powerapps.com';
   const path = '/resource/powerappsportal/dist/pcf.bundle-123abc.js';
   const unchanged = `<script src="${cdn}.invalid${path}"></script>
+    <script src="https://other.invalid/?url=${cdn}${path}"></script>
     <script src="${cdn}${path.replace('pcf.', 'custom.')}"></script>
     <script src="${cdn}/other/pcf.bundle-123abc.js"></script>
     <script data-src="${cdn}${path}">const url = '${cdn}${path}'</script>
@@ -39,6 +40,7 @@ test('the CDN mapping ignores lookalike origins, unknown bundles, unrelated attr
   const markup = (origin) => `<script SRC = '${origin}${path}?a=1&amp;b=2#tag'></script>
     <link rel="preload" as="script" href=${origin}${path}>`;
   assert.equal(localizePlatformBundles(unchanged + markup(cdn)), unchanged + markup(''));
+  assert.equal(localizePlatformBundles(markup(cdn.toUpperCase())), markup(''));
 });
 
 // @test-kind contract: Paqvilo's runtime injection keeps authored markup and saved form state

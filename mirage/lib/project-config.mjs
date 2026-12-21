@@ -1118,16 +1118,14 @@ async function resolveDataPack(pack, base, checkSources) {
 
 function resolveProjectSettings(raw, runtime, base, diagnostics, inherited) {
   const settings = {};
+  const dataverse = raw.dataverse ?? (runtime.kind === 'dataverse-api' ? { enabled: true } : undefined);
   for (const key of projectKeys()) {
     if (RESOLVED_SEPARATELY.has(key)) continue;
     if (raw[key] === undefined && inherited[key] !== undefined) {
       settings[key] = inherited[key];
       continue;
     }
-    let value;
-    if (key === 'dataverse')
-      value = raw.dataverse ?? (runtime.kind === 'dataverse-api' ? { enabled: true } : undefined);
-    else value = raw[key];
+    const value = key === 'dataverse' ? dataverse : raw[key];
     if (value === undefined) continue;
     settings[key] = parseSetting(key, value, { base, diagnostics });
   }

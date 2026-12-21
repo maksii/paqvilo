@@ -915,7 +915,7 @@ function platformAssetOffset(node, html) {
 /** Route only asset tags for recognized platform builds through the local bundle dispatcher.
  * Remove just the origin in the original source so query escaping, script text and CSP hashes survive. */
 export function localizePlatformBundles(html) {
-  if (!/https:\/\/content\.powerapps\.com\/resource\/powerappsportal\/dist\//i.test(html)) return html;
+  if (!html.toLowerCase().includes(CDN_BUNDLE_PREFIX)) return html;
   const pending = [parse(html, { sourceCodeLocationInfo: true })],
     offsets = [];
   while (pending.length) {

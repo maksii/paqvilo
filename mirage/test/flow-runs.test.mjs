@@ -419,6 +419,22 @@ test('cancel ends open runs, stops their timers and leaves finished runs alone',
   );
 });
 
+// @test-kind security: only owned run entries participate in retention and replay.
+test('a row without its own run entry cannot displace a tracked journal', async (t) => {
+  const { store, runs } = await fixture(t, { limits: { keepJournals: 1 } });
+  const run = await runs.start({ processId: FLOW });
+  await runs.complete(run.id);
+  const rows = store.state.tables.flowrun;
+  rows.push({ ...rows[0], flowrunid: 'toString' });
+  assert.equal((await runs.prune()).journals, 0);
+  assert.equal(runs.get(run.id).journalPruned, false);
+  assert.equal(runs.get('toString'), null);
+  assert.deepEqual(
+    runs.list().map((entry) => entry.id),
+    [run.id],
+  );
+});
+
 test('prune keeps the newest runs and journals within the limits and reports what it dropped', async (t) => {
   const { store, clock, runs, notes } = await fixture(t, { limits: { keepRuns: 3, keepJournals: 1 } });
   const ids = [];

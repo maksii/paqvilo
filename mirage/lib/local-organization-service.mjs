@@ -1,4 +1,5 @@
 import { cloneStateData } from './state-clone.mjs';
+import { parseXmlDocument } from './fetchxml-engine.mjs';
 import { DataError } from './data-error.mjs';
 import { executeBulkRecords } from './plugin-bulk.mjs';
 import { associationBinding, executeAssociation, executeAssociationAsync } from './plugin-association.mjs';
@@ -11,6 +12,22 @@ import { pluginStoreScope } from './plugin-execution-lifetime.mjs';
 const fail = (message, code = 'LocalOrganizationServiceUnsupported', status = 501) => {
   throw new DataError(message, status, code);
 };
+// Use the same XML grammar for service grants, SDK dispatch and the query engine.
+export function sdkFetchTables(xml) {
+  const fetch = parseXmlDocument(xml, { root: 'fetch' });
+  const root = fetch.children.find((node) => node.name === 'entity');
+  if (!root?.attrs.name) fail('FetchXML entity is missing.');
+  const tables = [root.attrs.name];
+  function collectLinks(node) {
+    for (const child of node.children) {
+      if (child.name === 'link-entity') tables.push(child.attrs.name);
+      collectLinks(child);
+    }
+  }
+  collectLinks(root);
+  return tables;
+}
+
 // A missing row, in the words and code an SDK caller receives (recorded native sdkSurface: Update of a missing row).
 // A refusal raised before the write starts (plugin transaction semantics: data.mjs markPluginTransactionFailure).
 const beforeWrite = (check) => {
@@ -625,8 +642,7 @@ export function localOrganizationService(store, profile, records, { diagnostic =
     },
     fetch(xml, { unmask = false, ...options } = {}) {
       if (typeof xml !== 'string') fail('FetchXML must be a string.');
-      const tables = [...xml.matchAll(/<(?:entity|link-entity)\s[^>]*name=["'](\w+)["']/gi)].map((m) => m[1]);
-      if (!tables.length) fail('FetchXML entity is missing.');
+      const tables = sdkFetchTables(xml);
       const grants = new Map();
       for (const name of tables) {
         const logical = store.resolveMapping(name).logicalName;

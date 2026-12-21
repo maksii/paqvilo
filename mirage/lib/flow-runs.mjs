@@ -97,6 +97,7 @@ export function createFlowRunStore({
     store.state.simulator.flowRuns ??= {};
     return store.state.simulator.flowRuns;
   };
+  const runEntry = (id) => Object.getOwnPropertyDescriptor(runs(), id)?.value;
   const table = () => (store.state.tables.flowrun ??= []);
   // Locally tracked runs use the default partition. Other partitions may repeat their IDs.
   const localRun = (row) => row.partitionid == null;
@@ -109,7 +110,7 @@ export function createFlowRunStore({
   const notFound = () => new DataError('The flow run does not exist.', 404, 'FlowRunNotFound');
   const entryOf = (id) => {
     const index = indexOf(id),
-      entry = runs()[id];
+      entry = runEntry(id);
     if (index < 0 || !entry) throw notFound();
     return { index, row: table()[index], entry };
   };
@@ -127,7 +128,7 @@ export function createFlowRunStore({
   function viewRow(row, { journal = true } = {}) {
     if (!row) return null;
     const id = row.flowrunid;
-    const entry = runs()[id];
+    const entry = runEntry(id);
     if (!entry) return null;
     return {
       id: row.flowrunid,
@@ -174,7 +175,7 @@ export function createFlowRunStore({
   // A due wait: a delay ends Succeeded, a timeout ends TimedOut (runAfter ['TimedOut'] branches run on resume).
   async function fire(id, waitId, reason) {
     timers.delete(id);
-    const entry = runs()[id],
+    const entry = runEntry(id),
       row = table()[indexOf(id)];
     if (!entry?.wait || entry.wait.id !== waitId || row?.status !== 'Waiting') return;
     if (reason === 'timeout' && entry.wait.kind === 'approval') await approvals?.close?.(waitId, 'TimedOut');
@@ -197,7 +198,7 @@ export function createFlowRunStore({
   function pruneIn() {
     const all = runs(),
       rows = table();
-    const tracked = newestFirst(rows.filter((row) => localRun(row) && all[row.flowrunid]));
+    const tracked = newestFirst(rows.filter((row) => localRun(row) && runEntry(row.flowrunid)));
     const remove = new Set(
       tracked
         .slice(keepRuns)
@@ -211,7 +212,7 @@ export function createFlowRunStore({
       }
     let pruned = 0;
     for (const row of tracked.filter((r) => !remove.has(r.flowrunid) && TERMINAL.has(r.status)).slice(keepJournals)) {
-      const entry = all[row.flowrunid];
+      const entry = runEntry(row.flowrunid);
       if (entry.journalPruned) continue;
       Object.assign(entry, {
         journal: null,
@@ -312,14 +313,14 @@ export function createFlowRunStore({
      * run, so the run's Response action fails also on a resume after a restart (flow-runtime.mjs context.responseClosed). */
     closeResponse(runId) {
       return write(() => {
-        const entry = runs()[runId],
+        const entry = runEntry(runId),
           row = table()[indexOf(runId)];
         if (entry && row && !TERMINAL.has(row.status)) entry.responseClosed = true;
       });
     },
     /** Whether closeResponse recorded the run. */
     responseClosed(runId) {
-      return runs()[runId]?.responseClosed === true;
+      return runEntry(runId)?.responseClosed === true;
     },
 
     /** The AbortSignal of an open run (created on first use); cancel() aborts it. */
@@ -482,7 +483,7 @@ export function createFlowRunStore({
         });
         Object.assign(entry, { wait: null, input: null, parameters: null });
         // Only a parent still Waiting on this child run is resumed (a cancelled parent is left alone).
-        const owner = entry.parent ? runs()[entry.parent.runId] : null,
+        const owner = entry.parent ? runEntry(entry.parent.runId) : null,
           ownerRow = entry.parent ? table()[indexOf(entry.parent.runId)] : null;
         if (ownerRow?.status === 'Waiting' && owner?.wait?.kind === 'child' && same(owner.wait.id, runId))
           parent = entry.parent;
@@ -523,7 +524,7 @@ export function createFlowRunStore({
       return newestFirst(
         visibleRows().filter(
           (row) =>
-            runs()[row.flowrunid] &&
+            runEntry(row.flowrunid) &&
             (!processId || same(row.workflowid, processId)) &&
             (!status || row.status === status),
         ),
@@ -533,9 +534,9 @@ export function createFlowRunStore({
     waits({ state } = {}) {
       const at = now();
       return visibleRows()
-        .filter((row) => row.status === 'Waiting' && runs()[row.flowrunid]?.wait)
+        .filter((row) => row.status === 'Waiting' && runEntry(row.flowrunid)?.wait)
         .map((row) => {
-          const wait = runs()[row.flowrunid].wait;
+          const wait = runEntry(row.flowrunid).wait;
           return {
             runId: row.flowrunid,
             processId: row.workflowid,

@@ -38,7 +38,12 @@ import {
 import { buildClrCompatAssemblies, CLR_COMPAT_ASSEMBLIES } from './clr-compat.mjs';
 import { systemLink } from './system-link.mjs';
 import { compileCached, compileCacheKey, compilerIdentity } from './compile-cache.mjs';
-import { localOrganizationService, validateServiceProfile, sdkValueToRecord } from './local-organization-service.mjs';
+import {
+  localOrganizationService,
+  validateServiceProfile,
+  sdkValueToRecord,
+  sdkFetchTables,
+} from './local-organization-service.mjs';
 import {
   queryExpressionToFetch,
   prepareFetchForSdk,
@@ -1596,11 +1601,8 @@ export function pluginHandlerServices({ store, invokingUserId, initiatingUserId,
       remove: (entity, id) => void call('Delete', entity, id, (service) => service.remove(entity, id)),
       retrieve: (entity, id) => call('Retrieve', entity, id, (service) => service.get(entity, id)),
       fetch: (xml) =>
-        call(
-          'RetrieveMultiple',
-          String(/<entity\s[^>]*name=["'](\w+)["']/i.exec(xml)?.[1] ?? ''),
-          undefined,
-          (service) => cloneStateData(service.fetch(xml).entities ?? []),
+        call('RetrieveMultiple', sdkFetchTables(xml)[0], undefined, (service) =>
+          cloneStateData(service.fetch(xml).entities ?? []),
         ),
     };
   };
@@ -1967,7 +1969,7 @@ function sdkMethodTable(message, args) {
   if (['Create', 'Update'].includes(method)) return args[0]?.logicalName;
   if (['CreateMultiple', 'UpdateMultiple'].includes(method)) return args[0]?.entities?.[0]?.logicalName;
   if (method === 'RetrieveMultiple')
-    return args[0]?.entityName ?? /<entity\s[^>]*name=["'](\w+)["']/i.exec(args[0]?.query ?? '')?.[1];
+    return args[0]?.entityName ?? (args[0]?.query ? sdkFetchTables(args[0].query)[0] : undefined);
   return args[0];
 }
 
@@ -2198,8 +2200,8 @@ const hasCollectionCriteria = (filter) =>
     }
     case 'RetrieveMultiple': {
       const query = args[0];
-      let rows,
-        entity = query.entityName;
+      let rows;
+      const entity = query.entityName;
       const structured = ['QueryExpression', 'QueryByAttribute'].includes(query.$type);
       const mapping = structured ? service.mapping(entity) : null;
       const provider = structured ? store.recordPipeline?.virtualProviders?.status?.(entity) : null;
@@ -2247,7 +2249,6 @@ const hasCollectionCriteria = (filter) =>
         if (query.$type === 'QueryByAttribute' && query.attributes?.length !== query.values?.length)
           fail('SDK attribute query length mismatch.', 'LocalPluginSdkUnsupported', 501);
         const xml = query.$type === 'FetchExpression' ? query.query : queryExpressionToFetch(expression, store);
-        entity = /<entity\s[^>]*name=["'](\w+)["']/i.exec(xml)?.[1];
         const answer = service.fetch(xml, {
           sdkResult: true,
           sdkQuery: query,
@@ -2256,7 +2257,7 @@ const hasCollectionCriteria = (filter) =>
         });
         return (
           answer.sdkCollection ??
-          fetchResultToSdkCollection(store, entity, answer, recordToSdkEntity, {
+          fetchResultToSdkCollection(store, answer.entity_name ?? entity, answer, recordToSdkEntity, {
             hiddenId: answer.sdkHiddenId,
             rootColumns: query.columnSet,
           })
