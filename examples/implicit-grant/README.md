@@ -63,7 +63,10 @@ privilege if Dataverse reports it missing for your application user.
 
 Connect the Function app to workspace-based Application Insights with `APPLICATIONINSIGHTS_CONNECTION_STRING`.
 For the system-assigned identity, grant **Monitoring Metrics Publisher** on that Application Insights resource and
-set `APPLICATIONINSIGHTS_AUTHENTICATION_STRING=Authorization=AAD`. Disable local authentication on Application Insights.
+set `APPLICATIONINSIGHTS_AUTHENTICATION_STRING=Authorization=AAD`. Disable local authentication on the Function's
+dedicated Application Insights resource. If you also enable
+[Power Pages server diagnostics](https://learn.microsoft.com/en-us/power-pages/go-live/monitor-server-diagnostics-application-insights),
+use a separate Application Insights resource for the portal. Its preview integration requires local authentication.
 Use a dedicated workspace and set its retention and daily ingestion cap to fit your demo. The sample disables automated
 dependency collection because Dataverse record URLs can identify contacts. [Configure Azure Functions monitoring](https://learn.microsoft.com/en-us/azure/azure-functions/configure-monitoring)
 

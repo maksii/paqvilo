@@ -22,6 +22,7 @@ const APP_PRINCIPAL = '4d5e6f70-8b9c-4d0e-9f1a-2b3c4d5e6f70';
 const OTHER_CLIENT = '5e6f7081-9c0d-4e1f-8a2b-3c4d5e6f7081';
 const OTHER_PRINCIPAL = '6f708192-0d1e-4f2a-9b3c-4d5e6f708192';
 const ORG = '0c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5';
+const RESOURCE_ID = `/subscriptions/${TENANT}/resourceGroups/Fixture-RG/providers/Microsoft.ManagedIdentity/userAssignedIdentities/Fixture_02`;
 const SETTINGS = {
   managedIdentities: [
     { clientId: APP_CLIENT, principalId: APP_PRINCIPAL, displayName: 'first', roles: ['Basic User'] },
@@ -75,7 +76,51 @@ test('App Service: client_id, principal_id, object_id (alias) select; several se
   assert.equal(
     appService(endpoints, { resource: ORIGIN, mi_res_id: '/subscriptions/x' }).body.error,
     'unauthorized_client',
-  ); // settings carry no ARM resource ids
+  );
+});
+
+// @test-kind compatibility: Microsoft Learn managed identities in App Service (mi_res_id) and VM IMDS (msi_res_id).
+test('an ARM resource ID selects the configured user-assigned identity in App Service and IMDS', () => {
+  const [first, second] = SETTINGS.managedIdentities;
+  const settings = dataverseSettings({ managedIdentities: [first, { ...second, resourceId: RESOURCE_ID }] });
+  const selected = [];
+  const endpoints = createManagedIdentityEndpoints({
+    settings: dataverseSettings(settings),
+    origin: ORIGIN,
+    authority: {
+      issueManagedIdentityToken: ({ clientId }) => {
+        selected.push(clientId);
+        return { client_id: clientId };
+      },
+    },
+  });
+  assert.equal(appService(endpoints, { resource: ORIGIN, mi_res_id: RESOURCE_ID.toUpperCase() }).status, 200);
+  assert.equal(imds(endpoints, { resource: ORIGIN, msi_res_id: RESOURCE_ID }).status, 200);
+  assert.equal(appService(endpoints, { resource: ORIGIN, mi_res_id: RESOURCE_ID, client_id: APP_CLIENT }).status, 400);
+  assert.equal(imds(endpoints, { resource: ORIGIN, msi_res_id: RESOURCE_ID + '-other' }).status, 401);
+  assert.deepEqual(selected, [OTHER_CLIENT, OTHER_CLIENT]);
+});
+
+test('managed identity ARM selectors require a distinct user-assigned identity resource ID', () => {
+  const [first, second] = SETTINGS.managedIdentities;
+  for (const resourceId of [
+    42,
+    '',
+    '/subscriptions/x',
+    RESOURCE_ID + '?query=1',
+    RESOURCE_ID.replace('userAssignedIdentities', 'vaults'),
+  ])
+    assert.throws(() => dataverseSettings({ managedIdentities: [{ ...first, resourceId }] }), /resourceId/);
+  assert.throws(
+    () =>
+      dataverseSettings({
+        managedIdentities: [
+          { ...first, resourceId: RESOURCE_ID },
+          { ...second, resourceId: RESOURCE_ID.toLowerCase() },
+        ],
+      }),
+    /resourceId/,
+  );
 });
 
 // @test-kind security: the identity endpoint issues no token without the correct identity header
@@ -308,11 +353,16 @@ test('seedManagedIdentityRows upserts by clientId and drops rows of identities n
   );
 });
 
-test('an identity added through the runtime route gets a managedidentity row and its token passes WhoAmI', async (t) => {
+test('a runtime identity selected by client ID or ARM resource ID reaches the same WhoAmI and managedidentity row', async (t) => {
   const directory = makeTemporaryDirectorySync(join(tmpdir(), 'pp-runtime-mi-'));
   ownedFixture(t).remove(() => rmSync(directory, { recursive: true, force: true }));
   writeFileSync(join(directory, 'website.yml'), 'adx_websiteid: site\nadx_name: Runtime identity\n');
-  const app = await createSimulator({ sourceDir: directory, watch: false, dataverse: { enabled: true } });
+  // An ignored selector would resolve this default identity instead of the runtime registration.
+  const app = await createSimulator({
+    sourceDir: directory,
+    watch: false,
+    dataverse: { enabled: true, managedIdentities: [{ clientId: APP_CLIENT, displayName: 'Default identity' }] },
+  });
   ownedFixture(t).add(() => app.close());
   const origin = app.dataverse.origin;
   const admin = simulatorAdmin(app);
@@ -321,33 +371,38 @@ test('an identity added through the runtime route gets a managedidentity row and
   const clientId = '77777777-7777-4777-8777-777777777777';
   const created = await admin('/dataverse/managed-identities', {
     method: 'POST',
-    body: { clientId, displayName: 'Runtime app', roles: ['System Administrator'] },
+    body: { clientId, displayName: 'Runtime app', roles: ['System Administrator'], resourceId: RESOURCE_ID },
   });
   assert.equal(created.status, 201);
-  const token = (
-    await (
-      await fetch(
-        `${origin}/msi/token?resource=${encodeURIComponent(origin)}&client_id=${clientId}&api-version=2019-08-01`,
-        {
-          headers: { 'x-identity-header': header },
-        },
-      )
-    ).json()
-  ).access_token;
-  const who = await fetch(`${origin}/api/data/v9.2/WhoAmI`, {
-    headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
-  });
-  assert.equal(who.status, 200);
-  assert.equal((await who.json()).UserId, created.body.systemuserid);
-  // The runtime identity has its managedidentity row, as the configured ones do.
-  const rows = await fetch(`${origin}/api/data/v9.2/managedidentities`, {
-    headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
-  });
-  assert.equal(rows.status, 200);
-  const row = (await rows.json()).value.find((item) => item.applicationid === clientId);
-  assert.ok(row, 'the runtime identity has a managedidentity row');
-  assert.equal(row.name, 'Runtime app');
-  assert.equal(row.statecode, 0);
+  const listed = (await admin('/dataverse')).body.managedIdentities;
+  assert.equal(listed.find((item) => item.clientId === clientId).resourceId, RESOURCE_ID);
+  for (const [resourceId, expected] of [
+    [RESOURCE_ID.toUpperCase(), 409],
+    ['/subscriptions/incomplete', 400],
+  ]) {
+    const rejected = await admin('/dataverse/managed-identities', {
+      method: 'POST',
+      body: { clientId: OTHER_CLIENT, displayName: 'Rejected', resourceId },
+    });
+    assert.equal(rejected.status, expected);
+  }
+  for (const selector of [{ client_id: clientId }, { mi_res_id: RESOURCE_ID }]) {
+    const params = query({ resource: origin, 'api-version': '2019-08-01', ...selector });
+    const response = await fetch(`${origin}/msi/token?${params}`, { headers: { 'x-identity-header': header } });
+    assert.equal(response.status, 200);
+    const token = await response.json();
+    assert.equal(token.client_id, clientId);
+    const headers = { authorization: `Bearer ${token.access_token}`, accept: 'application/json' };
+    const who = await fetch(`${origin}/api/data/v9.2/WhoAmI`, { headers });
+    assert.equal(who.status, 200);
+    assert.equal((await who.json()).UserId, created.body.systemuserid);
+    const rows = await fetch(`${origin}/api/data/v9.2/managedidentities`, { headers });
+    assert.equal(rows.status, 200);
+    const row = (await rows.json()).value.find((item) => item.applicationid === clientId);
+    assert.ok(row, 'the runtime identity has a managedidentity row');
+    assert.equal(row.name, 'Runtime app');
+    assert.equal(row.statecode, 0);
+  }
 });
 
 // @test-kind security: the configured mode is the only token endpoint that answers, so the App Service secret cannot be bypassed through IMDS

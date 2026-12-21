@@ -1,6 +1,6 @@
 // Shared local administration for every Mirage organization host. The caller enforces CSRF/origin.
 import { randomUUID, X509Certificate, createPublicKey } from 'node:crypto';
-import { dataverseSettings, GRANT_TYPES, spaRedirectUris } from './dataverse-settings.mjs';
+import { dataverseSettings, GRANT_TYPES, isManagedIdentityResourceId, spaRedirectUris } from './dataverse-settings.mjs';
 import { createApplicationUser, assignRoles, uuidV5 } from './dataverse-security.mjs';
 import { hashSecret, newClientSecret, certificateThumbprints } from './dataverse-auth.mjs';
 import { seedManagedIdentityRows } from './dataverse-managed-identity.mjs';
@@ -432,6 +432,16 @@ export function createDataverseAdmin({
         if (!DATAVERSE_GUID.test(clientId)) throw error('clientId must be a GUID.');
         const principalId = lower(body.principalId ?? randomUUID());
         if (!DATAVERSE_GUID.test(principalId)) throw error('principalId must be a GUID.');
+        if (body.resourceId != null) {
+          if (!isManagedIdentityResourceId(body.resourceId))
+            throw error('resourceId must be a user-assigned managed identity ARM resource ID.');
+          if (managedIdentityList().some((item) => lower(item.resourceId) === lower(body.resourceId)))
+            throw error(
+              'A managed identity with this resourceId already exists.',
+              409,
+              'DATAVERSE_MANAGED_IDENTITY_EXISTS',
+            );
+        }
         if (typeof body.displayName !== 'string' || !body.displayName.trim()) throw error('displayName is required.');
         const roleNamesIn = body.roles ?? ['Basic User'];
         const roleIds = roleIdsFor(roleNamesIn);
@@ -460,6 +470,7 @@ export function createDataverseAdmin({
           identities.push({
             clientId,
             principalId,
+            ...(body.resourceId == null ? {} : { resourceId: body.resourceId }),
             displayName: body.displayName,
             roles: roleNamesIn,
           });

@@ -41,6 +41,19 @@ transaction, so the message rolls back with it.
 - Not modelled: a topic is one entity with one implicit subscription; no rules, filters, sessions, auto-forwarding or
   time-to-live. The descriptor is `message-bus:local` at `behaviour`.
 
+## Queue message fields
+
+Both built-in buses accept optional string fields `contentType`, `label`, `correlationId`, `to` and `replyTo` in the
+third argument to `send`. The [Service Bus connector](https://learn.microsoft.com/connectors/servicebus/) maps
+`ContentType`, `Label`, `CorrelationId`, `To` and `ReplyTo` on single and batch sends and on peek-lock receives.
+Application `Properties` can reuse the same names. The queue name determines delivery. Addresses are metadata and
+Mirage does not send replies automatically. The connector has no topic actions, sessions or per-message expiry.
+
+The local bus retains the fields across retries and dead-lettering. The administration preview masks credential text
+in these fields. The emulator uses the corresponding [AMQP properties](https://learn.microsoft.com/azure/service-bus-messaging/service-bus-messages-payloads),
+including the subject for `label`. Supply printable ASCII for `contentType`. The connector passes `ContentData` through
+as supplied, without base64 conversion.
+
 ## Service Bus emulator
 
 A `servicebus-emulator` provider is a bus over the
@@ -48,7 +61,8 @@ A `servicebus-emulator` provider is a bus over the
 through a dependency-free AMQP 1.0 client: plain TCP to a loopback host, SASL PLAIN with the shared access key name and
 key, one session, link credit. It has `send`, `receive`, `complete`, `abandon` and `deadLetter`:
 
-- `send` writes a JSON data section (`application/json`); `properties` become application properties and
+- `send` writes a JSON data section for `application/json` (the default) and media types ending in `+json`.
+  Other media types use an AMQP value section. `properties` become application properties and
   `scheduledEnqueueTime` the `x-opt-scheduled-enqueue-time` annotation. A message over 256 KB fails `TooLarge` before
   sending. `duplicate` is `null`: the broker drops duplicates silently.
 - `receive` reads a queue, `<topic>/subscriptions/<name>` or a `/$deadletterqueue` sub-queue, returning what arrives
@@ -164,6 +178,8 @@ How a plug-in step whose handler is a service endpoint delivers:
 | 2 (Queue), 5 (Topic), 6 (Queue Persistent) | `bus.send(entity, RemoteExecutionContext, { messageId: OperationId, properties })` | skipped with `WEBHOOK_NOT_DELIVERED`; an async job ends Canceled (32) |
 | 1, 3, 4, 7, 9 and others                   | skipped; an async job ends Canceled (32)                                           | the same                                                              |
 
+- A skipped step's `WEBHOOK_NOT_DELIVERED` diagnostic and canceled job identify the contract number. They distinguish
+  a missing messaging provider from a contract Mirage does not support.
 - **Target.** `providers.messaging.endpoints` keyed by the endpoint's `serviceendpointid` (any case) or `name`;
   `<provider>/<entity>` picks `buses[provider]`, or the default bus when the provider is its id.
 - **Properties.** `{ organizationUri, callingUser, initiatingUser, entity, requestName }`; these names may differ from

@@ -209,9 +209,22 @@ test('without a messaging provider a contract 2 job is Canceled', async (t) => {
   await create(store);
   await runner.drain();
   assert.equal(job().statuscode, 32);
+  assert.match(job().message, /messaging provider/);
   assert.ok(
     diagnostics.some((entry) => entry.code === 'WEBHOOK_NOT_DELIVERED' && entry.reason === 'contract-not-simulated'),
   );
+});
+
+// @test-kind contract: an unsupported service endpoint is distinct from a queue without a messaging provider
+test('an Event Hub step reports its unsupported contract even with a mapped messaging provider', async (t) => {
+  const { store, runner, diagnostics, job } = await world(t, { contract: 7 });
+  await create(store);
+  await runner.drain();
+  assert.equal(job().statuscode, 32);
+  const skipped = diagnostics.find((entry) => entry.code === 'WEBHOOK_NOT_DELIVERED');
+  assert.match(skipped.message, /contract 7 is not supported/);
+  assert.equal(job().message, skipped.message);
+  assert.ok(!JSON.stringify(diagnostics).includes('invented-sas-key'));
 });
 
 test('TriggerServiceEndpointCheck accepts mapped contracts 2, 5 and 6 when a bus is configured', async () => {

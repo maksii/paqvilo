@@ -114,8 +114,22 @@ function json(value, label, { exact = true } = {}) {
     throw new DataError(`${label} must be JSON`, 400, 'InvalidRequest');
   }
 }
-/** The send checks every bus applies: entity name, JSON body, plain-value properties, messageId, scheduled time. */
-function messageInput(entity, body, { messageId, properties = {}, scheduledEnqueueTime } = {}) {
+// Service Bus broker properties are independent of application properties with the same names. In AMQP the
+// content type is a symbol (ASCII), unlike the four string properties.
+function brokerFields(options) {
+  const fields = {};
+  for (const key of ['contentType', 'label', 'correlationId', 'to', 'replyTo']) {
+    const value = options[key];
+    if (value == null) continue;
+    if (typeof value !== 'string' || (key === 'contentType' && !/^[\x20-\x7e]+$/.test(value)))
+      throw new DataError(`Invalid message ${key}`, 400, 'InvalidRequest');
+    fields[key] = value;
+  }
+  return fields;
+}
+/** The send checks every bus applies: entity name, JSON body, broker fields, plain-value properties, messageId, scheduled time. */
+function messageInput(entity, body, options) {
+  const { messageId, properties = {}, scheduledEnqueueTime } = options;
   entityName(entity);
   const value = json(body, 'Message body');
   if (
@@ -129,6 +143,7 @@ function messageInput(entity, body, { messageId, properties = {}, scheduledEnque
     throw new DataError('messageId must be 1-128 characters', 400, 'InvalidRequest');
   return {
     value,
+    broker: brokerFields(options),
     properties: json(properties, 'Message properties', { exact: false }),
     messageId,
     scheduled: time(scheduledEnqueueTime),
@@ -160,6 +175,7 @@ function view(row, now, { lock = true } = {}) {
   return {
     entity: row.entity,
     messageId: row.messageid,
+    ...row.broker,
     body: row.body,
     properties: row.properties,
     sequenceNumber: row.sequencenumber,
@@ -264,7 +280,7 @@ export function createLocalMessageBus({
     descriptor: localMessageBusDescriptor,
     retry: policy,
     async send(entity, body, { nested = false, ...options } = {}) {
-      const { value, properties, messageId, scheduled } = messageInput(entity, body, options);
+      const { value, properties, messageId, scheduled, broker } = messageInput(entity, body, options);
       return write((rows) => {
         // The send time, held across a small backward step of the wall clock (runtime-clock.mjs stampMs). Visibility is
         // compared with the clock itself, so a held stamp never delays a message.
@@ -278,6 +294,7 @@ export function createLocalMessageBus({
           [ID]: uuid(),
           entity,
           messageid: key,
+          broker,
           body: value,
           properties,
           sequencenumber: nextSequenceNumber(rows, entity),
@@ -520,6 +537,13 @@ export const serviceBusEmulatorDescriptor = Object.freeze({
   preflight: serviceBusEmulatorPreflight,
 });
 
+const jsonContentType = (value) => {
+  const media = String(value ?? '')
+    .split(';', 1)[0]
+    .trim()
+    .toLowerCase();
+  return media === 'application/json' || media.endsWith('+json');
+};
 const stamp = (value) => (value instanceof Date && Number.isFinite(value.getTime()) ? value.toISOString() : null);
 // Assumed: Service Bus SDKs read the 16-byte delivery-tag as the lock token in .NET Guid byte order (first three groups little-endian).
 function lockTokenOf(tag) {
@@ -640,9 +664,10 @@ export function createServiceBusEmulatorBus({
     const lockedUntil = annotations['x-opt-locked-until'] instanceof Date ? annotations['x-opt-locked-until'] : null;
     const lockToken = mode === 'peekLock' && !delivery.settled ? lockTokenOf(delivery.tag) : null;
     if (lockToken) locks.set(lockToken, { connection, link, deliveryId: delivery.deliveryId, lockedUntil, entity });
-    const contentType = message.properties[6] ?? null;
+    // AMQP 1.0 properties, in order: message-id, user-id, to, subject, reply-to, correlation-id, content-type.
+    const [messageId, , to, label, replyTo, correlationId, contentType] = message.properties;
     let body = message.body;
-    if (Buffer.isBuffer(body) && contentType === 'application/json') {
+    if (Buffer.isBuffer(body) && jsonContentType(contentType)) {
       try {
         body = parseExactJson(body.toString('utf8'), { allowFiniteDouble: true });
       } catch {
@@ -651,7 +676,12 @@ export function createServiceBusEmulatorBus({
     }
     return {
       entity,
-      messageId: message.properties[0] == null ? null : String(message.properties[0]),
+      messageId: messageId == null ? null : String(messageId),
+      to,
+      label,
+      replyTo,
+      correlationId: correlationId == null ? null : String(correlationId),
+      contentType,
       body,
       properties,
       sequenceNumber: annotations['x-opt-sequence-number'] ?? null,
@@ -727,15 +757,17 @@ export function createServiceBusEmulatorBus({
     /** Send to a queue or topic. scheduledEnqueueTime becomes the x-opt-scheduled-enqueue-time message annotation.
      * duplicate is null: Service Bus duplicate detection drops a duplicate silently, so the sender cannot tell. */
     async send(entity, body, options = {}) {
-      const { value, properties, messageId = randomUUID(), scheduled } = messageInput(entity, body, options);
+      const { value, properties, messageId = randomUUID(), scheduled, broker } = messageInput(entity, body, options);
+      const { to, label, replyTo, correlationId, contentType = 'application/json' } = broker;
       const annotations = new Map(
         scheduled == null ? [] : [[sym('x-opt-scheduled-enqueue-time'), new Date(scheduled)]],
       );
       const payload = encodeMessage({
         annotations,
-        properties: [messageId, null, null, null, null, null, sym('application/json')],
+        properties: [messageId, null, to, label, replyTo, correlationId, sym(contentType)],
         applicationProperties: properties,
-        body: Buffer.from(stringifyExactJson(value), 'utf8'),
+        // An opaque connector ContentData string stays a string in an AMQP value section for non-JSON types.
+        body: jsonContentType(contentType) ? Buffer.from(stringifyExactJson(value), 'utf8') : value,
       });
       if (payload.length > EMULATOR_MAX_MESSAGE)
         throw new ProviderError(
@@ -748,6 +780,8 @@ export function createServiceBusEmulatorBus({
       return {
         entity,
         messageId,
+        ...broker,
+        contentType,
         body: value,
         properties,
         sequenceNumber: null,

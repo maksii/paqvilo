@@ -51,6 +51,130 @@ test('well-formed exported flow wrappers and non-flow data do not become finding
   assert.equal(result.coverage.flows, 2);
 });
 
+const logicApp = (workflow) => ({
+  type: 'Microsoft.Logic/workflows',
+  apiVersion: '2019-05-01',
+  properties: { definition: workflow },
+});
+
+test('ARM arrays and symbolic resources inspect each Logic App at its original position with isolated action names', () => {
+  const first = logicApp(definition({ First: compose('one') }));
+  const second = logicApp(definition({ Second: compose("@outputs('First')") }));
+  const unrelated = { type: 'Microsoft.Web/sites', properties: second.properties };
+  for (const resources of [[first, unrelated, second], { first, unrelated, second }]) {
+    const source = entry('deployment.json', JSON.stringify({ resources }, null, 2));
+    const result = review([source]);
+    assert.equal(result.coverage.flows, 2);
+    assert.equal(result.coverage.files, 1);
+    assert.equal(result.coverage.complete, true);
+    assert.deepEqual(result.ids, ['FLOW-EXPR-002']);
+    const line = source.text.split('\n').findLastIndex((row) => row.includes('@outputs')) + 1;
+    assert.equal(located([source])[0].line, line);
+  }
+  assert.equal(review([entry('deployment.json', { resources: [unrelated] })]).coverage.files, 0);
+});
+
+test('unresolved template expressions leave inspection incomplete without masking a sibling workflow', () => {
+  const external = logicApp("[parameters('externalDefinition')]");
+  const partial = logicApp(definition("[variables('actions')]"));
+  const known = logicApp(definition({ Broken: {} }));
+  const source = entry('deployment.json', { resources: [external, partial, known] });
+  const result = review([source]);
+  assert.equal(result.coverage.flows, 1);
+  assert.equal(result.coverage.complete, false);
+  assert.deepEqual(result.ids, ['FLOW-SOURCE-002', 'FLOW-SOURCE-002', 'FLOW-DEF-002']);
+  assert.equal(review([entry('resource.json', external)]).coverage.complete, false);
+  assert.ok(!JSON.stringify(result).includes('externalDefinition'));
+});
+
+// @test-kind security: unavailable ARM collections cannot conceal the other collection's HTTP findings.
+test('a deferred trigger or action collection leaves the other collection open for review', () => {
+  const deferred = "[variables('spec')]";
+  const call = { type: 'Http', inputs: { uri: 'http://example.invalid', headers: { 'x-functions-key': 'invented' } } };
+  for (const workflow of [
+    { triggers: deferred, actions: { Call: call } },
+    { triggers: { Call: call }, actions: deferred },
+  ]) {
+    const result = review([entry('resource.json', logicApp(workflow))]);
+    assert.equal(result.coverage.complete, false);
+    assert.deepEqual(result.ids, ['FLOW-SOURCE-002', 'FLOW-SEC-002', 'FLOW-SEC-001', 'FLOW-PERF-002']);
+  }
+});
+
+test('ARM-provided declarations and nested collections are unresolved while sibling actions remain inspectable', () => {
+  const deferred = "[variables('external-actions')]";
+  const workflow = definition({
+    External: deferred,
+    Group: scope(deferred),
+    Conditional: { type: 'If', actions: { Broken: {} }, else: { actions: deferred } },
+    Choice: { type: 'Switch', cases: { one: deferred, two: { actions: deferred } }, default: deferred },
+    Other: { type: 'Switch', cases: deferred },
+    Last: compose("@outputs('Missing')"),
+  });
+  workflow.triggers.external = deferred;
+  const source = entry('deployment.json', { resources: [logicApp(workflow)] });
+  const result = review([source]);
+  assert.equal(result.coverage.complete, false);
+  assert.equal(result.ids.filter((id) => id === 'FLOW-SOURCE-002').length, 8);
+  assert.equal(result.ids.filter((id) => id === 'FLOW-DEF-002').length, 1);
+  assert.ok(result.ids.includes('FLOW-EXPR-002'));
+  assert.ok(!JSON.stringify(result).includes('external-actions'));
+  const escaped = review([entry('resource.json', logicApp(definition({ Literal: '[' + deferred })))]);
+  assert.deepEqual(escaped.ids, ['FLOW-DEF-002']);
+  const plain = review([entry('workflow.json', definition({ Literal: deferred }))]);
+  assert.deepEqual(plain.ids, ['FLOW-DEF-002']);
+});
+
+test('Logic Apps in one template share the action budget', () => {
+  const actions = Object.fromEntries(Array.from({ length: 5001 }, (_, i) => ['S' + i, compose(i)]));
+  const workflow = logicApp(definition(actions));
+  const result = review([entry('deployment.json', { resources: [workflow, workflow] })]);
+  assert.ok(result.ids.includes('FLOW-SOURCE-003'));
+  assert.equal(result.coverage.complete, false);
+  assert.equal(result.coverage.limited[0].reason, 'flow-action-budget');
+});
+
+test('ARM workflows share the expression budget and stop before subsequent resources', () => {
+  const large = logicApp(definition({ One: compose(Array.from({ length: 50000 }, () => 1)) }));
+  const remaining = logicApp(definition({ Broken: {} }));
+  const result = review([entry('deployment.json', { resources: [large, large, remaining] })]);
+  assert.equal(result.coverage.complete, false);
+  assert.equal(result.coverage.flows, 2);
+  assert.ok(result.coverage.limited.some((item) => item.reason === 'flow-expression-tree-budget'));
+  assert.equal(result.ids.includes('FLOW-DEF-002'), false);
+});
+
+// @test-kind security: HTTP header findings omit exported Functions and API Management credentials and respect dynamic inputs.
+test('Azure HTTP key headers are reviewed in flow exports and template resources', (t) => {
+  const sample = 'invented-header-value';
+  const request = (headers, secure = false) => ({
+    type: 'Http',
+    inputs: { headers, uri: 'https://example.invalid', retryPolicy: { type: 'none' } },
+    ...(secure ? { runtimeConfiguration: { secureData: { properties: ['inputs'] } } } : {}),
+  });
+  const workflow = definition({
+    One: request({ 'X-Functions-Key': sample, 'Ocp-Apim-Subscription-Key': sample }),
+    Two: request({ 'x-functions-key': "@parameters('example')" }),
+    Three: request({ 'OCP-APIM-SUBSCRIPTION-KEY': "@parameters('example')" }, true),
+    Ignore: compose({ 'x-functions-key': 'unrelated body property' }),
+  });
+  for (const document of [workflow, { resources: [logicApp(workflow)] }]) {
+    const result = review([entry('sample.json', document)]);
+    assert.deepEqual(result.ids, ['FLOW-SEC-002', 'FLOW-SEC-002', 'FLOW-SEC-003']);
+    assert.ok(!JSON.stringify(result).includes(sample));
+  }
+  const arm = logicApp(definition({ One: request({ 'X-Functions-Key': "[parameters('key')]" }) }));
+  assert.deepEqual(review([entry('resource.json', arm)]).ids, ['FLOW-SEC-003']);
+  const root = tempDirSync('paq-arm-flow-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, 'deployment.json'), JSON.stringify({ resources: [logicApp(workflow), arm] }));
+  const report = analyzeProject(root, { failOn: 'warning' });
+  assert.equal(report.complete, true);
+  assert.equal(report.ready, false);
+  assert.equal(report.findings.filter((item) => item.ruleId === 'FLOW-SEC-002').length, 2);
+  assert.equal(JSON.stringify(report).includes(sample), false);
+});
+
 test('malformed recognized sources are errors while missing definition metadata is incomplete', () => {
   const result = review([
     entry('Workflows/broken.json', '{'),

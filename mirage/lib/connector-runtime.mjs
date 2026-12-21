@@ -1641,8 +1641,7 @@ function approvalsProvider(store, { now, uuid }) {
 // Service Bus (shared_servicebus) queue actions over the local message bus (api.providers.messaging). Topic actions are
 // not mapped.
 // Assumed: the action status codes and that SendMessage/settlement answer an empty body.
-// ponytail: ContentType, Label, CorrelationId, SessionId, To/ReplyTo and TimeToLive are not kept (the bus has body,
-// properties, messageId and schedule only); extend the bus row when a scenario reads them back.
+// Broker metadata is separate from application Properties. Sessions and message expiry are not simulated.
 const QUEUE_OPERATIONS = [
   'SendMessage',
   'SendMessages',
@@ -1653,7 +1652,11 @@ const QUEUE_OPERATIONS = [
 ];
 const serviceBusMessage = (m) => ({
   ContentData: m.body,
-  ContentType: null,
+  ContentType: m.contentType ?? null,
+  Label: m.label ?? null,
+  CorrelationId: m.correlationId ?? null,
+  To: m.to ?? null,
+  ReplyTo: m.replyTo ?? null,
   Properties: m.properties ?? {},
   MessageId: m.messageId,
   SequenceNumber: m.sequenceNumber,
@@ -1671,6 +1674,11 @@ function queueProvider(messaging) {
   const send = (bus, name, m) =>
     bus.send(entity(name), m.ContentData ?? null, {
       messageId: m.MessageId,
+      contentType: m.ContentType,
+      label: m.Label,
+      correlationId: m.CorrelationId,
+      to: m.To,
+      replyTo: m.ReplyTo,
       properties: m.Properties ?? {},
       scheduledEnqueueTime: m.ScheduledEnqueueTimeUtc,
       nested: true,

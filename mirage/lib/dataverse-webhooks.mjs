@@ -925,7 +925,10 @@ const externalBus = (target) => target?.bus?.descriptor?.kind === 'servicebus-em
 export function serviceEndpointDelivery(store, { bus = null, messaging = bus } = {}) {
   const endpointOf = (item) =>
     store.tableRows('serviceendpoint').find((row) => same(row.serviceendpointid, item.serviceEndpointId)) ?? null;
-  const CANCELED = 'Simulator: endpoint not delivered (loopback webhooks only)';
+  const skippedMessage = (contract) =>
+    BUS_CONTRACTS.has(contract)
+      ? `Simulator: endpoint contract ${contract} requires a messaging provider and an endpoint mapping.`
+      : `Simulator: endpoint contract ${contract} is not supported. Use a loopback web hook (8) or a mapped queue or topic (2, 5, 6).`;
   // A step whose endpoint was not contacted never reports delivery: its System Job is Canceled with this message.
   const NOT_CONTACTED = 'Simulator: endpoint not contacted (loopback webhooks only)';
   // Dashboard counters (runtime-counters.mjs): webhooks.delivered (2xx), webhooks.failed (other status), webhooks.notContacted.
@@ -1027,7 +1030,7 @@ export function serviceEndpointDelivery(store, { bus = null, messaging = bus } =
         'The simulator contacts only loopback webhook endpoints. The endpoint was not called and nothing was delivered; the operation continues.',
     });
   };
-  const notDelivered = (facts, reason) =>
+  const notDelivered = (facts, contract) =>
     facts.diagnostic?.({
       code: 'WEBHOOK_NOT_DELIVERED',
       severity: 'warning',
@@ -1036,8 +1039,8 @@ export function serviceEndpointDelivery(store, { bus = null, messaging = bus } =
       entity: facts.entity,
       operation: facts.operation,
       stage: facts.stage,
-      reason,
-      message: 'Only web hook (contract 8) endpoints are simulated; this endpoint was skipped.',
+      reason: 'contract-not-simulated',
+      message: skippedMessage(contract),
     });
   // The request to send, or null when nothing is sent: a contract other than 8 is skipped, and a missing or non-loopback endpoint is
   // not contacted (the step succeeds, recorded as not contacted).
@@ -1045,7 +1048,7 @@ export function serviceEndpointDelivery(store, { bus = null, messaging = bus } =
     const endpoint = endpointOf(facts.item);
     if (endpoint && Number(endpoint.contract) !== WEBHOOK_CONTRACT) {
       count(null);
-      notDelivered(facts, 'contract-not-simulated');
+      notDelivered(facts, Number(endpoint.contract));
       return null;
     }
     if (!endpoint) {
@@ -1343,7 +1346,7 @@ export function serviceEndpointDelivery(store, { bus = null, messaging = bus } =
       }
       if (notSimulated(facts.item)) {
         requestFor(facts);
-        return { canceled: CANCELED };
+        return { canceled: skippedMessage(Number(endpoint.contract)) };
       }
       const request = requestFor(facts);
       if (!request) return { canceled: NOT_CONTACTED };

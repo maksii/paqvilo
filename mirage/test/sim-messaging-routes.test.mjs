@@ -77,6 +77,26 @@ test('GET /_sim/api/messages lists entities with stats and peeks one entity with
   assert.equal((await call('GET', '/_sim/api/messages?entity=x-queue')).body.messages.length, 1);
 });
 
+// @test-kind security: queue inspection redacts credential text in broker fields while preserving routing metadata in storage
+test('message peeks redact credentials in broker metadata without altering delivery', async (t) => {
+  const { api, call } = await serve(t, withBus);
+  const { bus } = api.providers.messaging;
+  const broker = {
+    label: 'Order SharedAccessKey=invented-label',
+    correlationId: 'secret=invented-id',
+    contentType: 'text/plain;token=invented-type',
+    to: 'queue?sig=invented-to',
+    replyTo: 'response?sig=invented-reply',
+  };
+  await bus.send('x-orders', 'content', broker);
+  const peek = await call('GET', '/_sim/api/messages?entity=x-orders');
+  assert.equal(peek.status, 200);
+  assert.match(peek.body.messages[0].label, /Order SharedAccessKey=\[redacted\]/);
+  assert.doesNotMatch(JSON.stringify(peek.body.messages), /invented-/);
+  const [delivered] = await bus.receive('x-orders');
+  for (const [key, value] of Object.entries(broker)) assert.equal(delivered[key], value);
+});
+
 // @test-kind contract+security: purging requires the CSRF header
 test('DELETE /_sim/api/messages/<entity> needs the CSRF header and purges only that entity', async (t) => {
   const { api, call } = await serve(t, withBus);

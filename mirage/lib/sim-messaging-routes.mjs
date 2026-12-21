@@ -26,6 +26,11 @@ const REDACTED = '[redacted]';
 // is not free text.
 const FREE_TEXT_NAMES = new Set([
   'body',
+  'label',
+  'correlationid',
+  'contenttype',
+  'to',
+  'replyto',
   'subject',
   'message',
   'text',
