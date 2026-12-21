@@ -1624,7 +1624,9 @@ test('workflow tools pin every supported platform and an unsupported platform na
     const [os, arch] = platform.split('-');
     assert.equal(workflowTools(os, arch), assets[platform], platform);
     for (const tool of ['actionlint', 'shellcheck']) {
-      const [version, url, digest, , archiveName] = assets[platform][tool];
+      const [version, url, digest, executable, archiveName] = assets[platform][tool];
+      const unixPath = tool === 'actionlint' ? 'actionlint' : 'shellcheck-v0.12.0/shellcheck';
+      assert.equal(executable, os === 'win32' ? tool + '.exe' : unixPath, `${tool} ${platform} executable`);
       assert.equal(version, versions[tool], `${tool} ${platform} version`);
       // Only the API asset form receives the token, so every platform downloads through it.
       assert.match(

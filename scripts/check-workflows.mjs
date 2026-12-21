@@ -7,88 +7,61 @@ import { fileURLToPath } from 'node:url';
 import { ensureVerifiedArchive, extractZipOnWindows } from './verified-download.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-export const assets = {
+const ACTIONLINT_VERSION = '1.7.12';
+const SHELLCHECK_VERSION = '0.12.0';
+const versions = `actionlint ${ACTIONLINT_VERSION}, ShellCheck ${SHELLCHECK_VERSION}`;
+
+// Each platform pins the GitHub asset id and SHA-256 for both upstream archives.
+const pins = {
   'win32-x64': {
-    actionlint: [
-      '1.7.12',
-      'https://api.github.com/repos/rhysd/actionlint/releases/assets/384924919',
-      '6e7241b51e6817ea6a047693d8e6fed13b31819c9a0dd6c5a726e1592d22f6e9',
-      'actionlint.exe',
-      'actionlint_1.7.12_windows_amd64.zip',
-    ],
-    shellcheck: [
-      '0.12.0',
-      'https://api.github.com/repos/koalaman/shellcheck/releases/assets/825569174',
-      '42c9b96f4fe8a066c2895af28eb6ddfc95cc90ec17d0b7ddb8ced40237418507',
-      'shellcheck.exe',
-      'shellcheck-v0.12.0.zip',
-    ],
+    actionlint: [384924919, '6e7241b51e6817ea6a047693d8e6fed13b31819c9a0dd6c5a726e1592d22f6e9'],
+    shellcheck: [825569174, '42c9b96f4fe8a066c2895af28eb6ddfc95cc90ec17d0b7ddb8ced40237418507'],
   },
   'linux-x64': {
-    actionlint: [
-      '1.7.12',
-      'https://api.github.com/repos/rhysd/actionlint/releases/assets/384924896',
-      '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8',
-      'actionlint',
-      'actionlint_1.7.12_linux_amd64.tar.gz',
-    ],
-    shellcheck: [
-      '0.12.0',
-      'https://api.github.com/repos/koalaman/shellcheck/releases/assets/825569143',
-      '11b3672390576d2dc9d7172d52d51a90f917100b07e0f840a1a96bcc6bc9294e',
-      'shellcheck-v0.12.0/shellcheck',
-      'shellcheck-v0.12.0.linux.x86_64.tar.gz',
-    ],
+    actionlint: [384924896, '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8'],
+    shellcheck: [825569143, '11b3672390576d2dc9d7172d52d51a90f917100b07e0f840a1a96bcc6bc9294e'],
   },
   'linux-arm64': {
-    actionlint: [
-      '1.7.12',
-      'https://api.github.com/repos/rhysd/actionlint/releases/assets/384924897',
-      '325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6',
-      'actionlint',
-      'actionlint_1.7.12_linux_arm64.tar.gz',
-    ],
-    shellcheck: [
-      '0.12.0',
-      'https://api.github.com/repos/koalaman/shellcheck/releases/assets/825569008',
-      '67c620344c90f87fe229844d537bc45499c9e6bb93efeb136d0ccf05b6f51aed',
-      'shellcheck-v0.12.0/shellcheck',
-      'shellcheck-v0.12.0.linux.aarch64.tar.gz',
-    ],
+    actionlint: [384924897, '325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6'],
+    shellcheck: [825569008, '67c620344c90f87fe229844d537bc45499c9e6bb93efeb136d0ccf05b6f51aed'],
   },
   'darwin-x64': {
-    actionlint: [
-      '1.7.12',
-      'https://api.github.com/repos/rhysd/actionlint/releases/assets/384924880',
-      '5b44c3bc2255115c9b69e30efc0fecdf498fdb63c5d58e17084fd5f16324c644',
-      'actionlint',
-      'actionlint_1.7.12_darwin_amd64.tar.gz',
-    ],
-    shellcheck: [
-      '0.12.0',
-      'https://api.github.com/repos/koalaman/shellcheck/releases/assets/825569007',
-      '5d7d970bb3b1f4bbc085bb832931732628969873df9e13678cd0204ab540fc65',
-      'shellcheck-v0.12.0/shellcheck',
-      'shellcheck-v0.12.0.darwin.x86_64.tar.gz',
-    ],
+    actionlint: [384924880, '5b44c3bc2255115c9b69e30efc0fecdf498fdb63c5d58e17084fd5f16324c644'],
+    shellcheck: [825569007, '5d7d970bb3b1f4bbc085bb832931732628969873df9e13678cd0204ab540fc65'],
   },
   'darwin-arm64': {
-    actionlint: [
-      '1.7.12',
-      'https://api.github.com/repos/rhysd/actionlint/releases/assets/384924893',
-      'aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f',
-      'actionlint',
-      'actionlint_1.7.12_darwin_arm64.tar.gz',
-    ],
-    shellcheck: [
-      '0.12.0',
-      'https://api.github.com/repos/koalaman/shellcheck/releases/assets/825569013',
-      'c014f7e5f766d68c9ce6f2cd322f8c2b7e531dc7ad7f008b30ec76b6d606a307',
-      'shellcheck-v0.12.0/shellcheck',
-      'shellcheck-v0.12.0.darwin.aarch64.tar.gz',
-    ],
+    actionlint: [384924893, 'aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f'],
+    shellcheck: [825569013, 'c014f7e5f766d68c9ce6f2cd322f8c2b7e531dc7ad7f008b30ec76b6d606a307'],
   },
 };
+
+function platformAssets(platform, { actionlint, shellcheck }) {
+  const [os, arch] = platform.split('-');
+  const windows = os === 'win32';
+  const actionOS = windows ? 'windows' : os;
+  const actionArch = arch === 'x64' ? 'amd64' : arch;
+  const shellArch = arch === 'x64' ? 'x86_64' : 'aarch64';
+  const shellDir = `shellcheck-v${SHELLCHECK_VERSION}`;
+  return {
+    actionlint: [
+      ACTIONLINT_VERSION,
+      `https://api.github.com/repos/rhysd/actionlint/releases/assets/${actionlint[0]}`,
+      actionlint[1],
+      windows ? 'actionlint.exe' : 'actionlint',
+      `actionlint_${ACTIONLINT_VERSION}_${actionOS}_${actionArch}.${windows ? 'zip' : 'tar.gz'}`,
+    ],
+    shellcheck: [
+      SHELLCHECK_VERSION,
+      `https://api.github.com/repos/koalaman/shellcheck/releases/assets/${shellcheck[0]}`,
+      shellcheck[1],
+      windows ? 'shellcheck.exe' : `${shellDir}/shellcheck`,
+      windows ? `${shellDir}.zip` : `${shellDir}.${os}.${shellArch}.tar.gz`,
+    ],
+  };
+}
+
+export const assets = Object.fromEntries(Object.entries(pins).map(([key, pair]) => [key, platformAssets(key, pair)]));
+
 function execute(command, args, env = process.env) {
   const result = spawnSync(command, args, { cwd: root, env, stdio: 'inherit', windowsHide: true });
   if (result.status !== 0)
@@ -168,12 +141,12 @@ export async function checkWorkflows({
   const actionlint = await provisionTool('actionlint', supported.actionlint, { token });
   const shellcheck = await provisionTool('shellcheck', supported.shellcheck, { token });
   if (argv.includes('--provision')) {
-    console.log('Workflow tools provisioned and verified (actionlint 1.7.12, ShellCheck 0.12.0).');
+    console.log(`Workflow tools provisioned and verified (${versions}).`);
     return;
   }
   run(actionlint, ['-color', '-shellcheck', shellcheck, '-pyflakes=', '-oneline']);
   run(shellcheck, ['--shell=sh', '.githooks/pre-commit', '.githooks/commit-msg', '.githooks/pre-push']);
-  console.log('Workflow and hook checks passed (actionlint 1.7.12, ShellCheck 0.12.0).');
+  console.log(`Workflow and hook checks passed (${versions}).`);
 }
 if (isEntryPoint(import.meta.url)) {
   try {
