@@ -8,7 +8,7 @@ import { sharedStartupSettings } from '../mirage/lib/shared-organization.mjs';
 import { ownedClose } from '../mirage/testing/owned-fixture.mjs';
 import { createSimulator } from '../mirage/api.mjs';
 import { parseSetting } from '../mirage/lib/config-keys.mjs';
-import { workspace } from './mirage-stop-workspace.mjs';
+import { companionOrigin, workspace } from './mirage-stop-workspace.mjs';
 import { readStateFile } from '../mirage/lib/state-storage.mjs';
 
 const pack = `
@@ -30,9 +30,9 @@ const {PORT, MIRAGE_COMPANION_ORIGIN, MIRAGE_PORTAL_ORIGIN, MIRAGE_ORIGIN, MIRAG
   MIRAGE_DATAVERSE_ORIGIN, MIRAGE_CSRF, SITE, SELF} = process.env;
 const admin = await (await fetch(MIRAGE_ORIGIN+'/_sim/api/state')).json();
 const info = {portal:MIRAGE_PORTAL_ORIGIN, admin:MIRAGE_ORIGIN, csrfMatches:Boolean(MIRAGE_CSRF && admin.csrf===MIRAGE_CSRF),
-  self:SELF, authority:MIRAGE_AUTHORITY_URL, dataverse:MIRAGE_DATAVERSE_ORIGIN};
+  self:SELF, origin:MIRAGE_COMPANION_ORIGIN, authority:MIRAGE_AUTHORITY_URL, dataverse:MIRAGE_DATAVERSE_ORIGIN};
 http.createServer((request,response) => response.end(JSON.stringify(info)))
-  .listen(Number(PORT),'127.0.0.1',()=>fs.writeFileSync(SITE+'.txt',MIRAGE_COMPANION_ORIGIN));`;
+  .listen(Number(PORT),'127.0.0.1',()=>fs.writeFileSync(SITE+'.txt',PORT));`;
 
 function site(name, source) {
   const billing = {
@@ -121,9 +121,10 @@ test('the same startup profile selects sibling slices and services, including a 
       assert.equal(receipt.startPath, '/' + entry.site + '/');
       assert.equal(receipt.companionServices, 'ready');
       assert.equal(receipt.organizationCompanions, 'ready');
-      const origin = await fs.readFile(path.join(directory, entry.site + '.txt'), 'utf8');
+      const origin = await companionOrigin(directory, entry.site);
       const info = await (await fetch(origin)).json();
       assert.equal(info.self, origin);
+      assert.equal(info.origin, origin);
       assert.equal(info.portal, entry.url);
       assert.equal(info.admin, new URL(entry.adminUrl).origin);
       assert.equal(info.csrfMatches, true);
@@ -206,7 +207,7 @@ test('a sibling override failure stops the entire service group and releases the
   assert.notEqual(failed.status, 0);
   assert.match(failed.stdout + failed.stderr, /Environment variable definition not found/);
   for (const name of ['one', 'two']) {
-    const url = await fs.readFile(path.join(directory, name + '.txt'), 'utf8');
+    const url = await companionOrigin(directory, name);
     await assert.rejects(fetch(url), /fetch failed/);
   }
   await fs.writeFile(config, JSON.stringify(catalogue));
@@ -245,7 +246,7 @@ test('closing a sibling handle closes the group and its sibling-only companion',
     }),
   );
   const [member] = owner.additionalPortals;
-  const url = await fs.readFile(path.join(directory, 'two.txt'), 'utf8');
+  const url = await companionOrigin(directory, 'two');
   assert.equal((await (await fetch(url)).json()).portal, member.url);
   const status = async (site) => (await (await fetch(site.url + '/_sim/api/status')).json()).startupPreset;
   assert.equal((await status(owner)).companionServices, undefined);

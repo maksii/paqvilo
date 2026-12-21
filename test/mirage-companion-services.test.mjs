@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { workspace } from './mirage-stop-workspace.mjs';
+import { companionOrigin, workspace } from './mirage-stop-workspace.mjs';
 import { runMirage } from './helpers/mirage-in-process.mjs';
 import { createSimulator } from '../mirage/api.mjs';
 import { environmentVariableFixture } from '../mirage/test/fixtures/source-site.mjs';
@@ -36,7 +36,19 @@ http.createServer((request,response) => {
  if(request.url==='/exit') return response.end('bye',()=>process.exit(1));
  response.writeHead(request.url==='/ready'||request.url==='/info'?200:404);
  response.end(JSON.stringify(started));
-}).listen(Number(PORT),'127.0.0.1',()=>fs.writeFileSync(process.env.PAQVILO_CODE_APP+'.txt',MIRAGE_COMPANION_ORIGIN));`;
+}).listen(Number(PORT),'127.0.0.1',()=>fs.writeFileSync(process.env.PAQVILO_CODE_APP+'.txt',PORT));`;
+
+// @test-kind security: a service readiness file can select only a numeric port on the fixed loopback host.
+test('companion fixtures reject URLs and malformed port files', async (t) => {
+  const { directory } = await workspace(t);
+  const file = path.join(directory, 'sample.txt');
+  for (const invalid of ['https://other.invalid/', 'http://127.0.0.1:1234', '0', '65536', '1e3', '1234/path']) {
+    await fs.writeFile(file, invalid);
+    await assert.rejects(companionOrigin(directory, 'sample'), /decimal companion port/);
+  }
+  await fs.writeFile(file, '43210');
+  assert.equal(await companionOrigin(directory, 'sample'), 'http://127.0.0.1:43210');
+});
 
 const service = { command: [process.execPath, 'service.mjs'], port: 0, readinessPath: '/ready' };
 const relay = {
@@ -120,7 +132,7 @@ async function fixture(t) {
   await write(url, 'environment/variables', 'PATCH', { values: { sample_Worker: 'existing' } });
   await stop();
   const launch = (profile) => run(['mirage', 'start', ...target, '--profile', profile, '--json'], environment);
-  const origin = (service) => fs.readFile(path.join(directory, service + '.txt'), 'utf8');
+  const origin = (service) => companionOrigin(directory, service);
   const status = () => runMirage(['mirage', 'status', ...target], { cwd: directory, host: { probeTimeout: null } });
   return { stateFile, launch, stop, origin, status };
 }
@@ -314,7 +326,7 @@ test('a journaled row commit retains the business row without persisting the tem
       startupProfile,
     }),
   );
-  const origin = await fs.readFile(path.join(dir, 'relay.txt'), 'utf8');
+  const origin = await companionOrigin(dir, 'relay');
   assert.equal(app.store.state.simulator.environmentVariables.sample_Relay, origin + '/messages');
   await write(app.url, 'reset', 'POST', {}, 409);
   assert.equal(app.store.state.simulator.environmentVariables.sample_Relay, origin + '/messages');
@@ -391,7 +403,7 @@ test('a companion with automatic local credentials owns only its selected operat
       dataverse: { enabled: true, port: 0, applications: [{ appId: clientId, displayName: 'Automatic client' }] },
     }),
   );
-  const origin = await fs.readFile(path.join(dir, 'temporary.txt'), 'utf8');
+  const origin = await companionOrigin(dir, 'temporary');
   const info = await (await fetch(origin + '/info')).json();
   assert.equal(info.csrfMatches, false);
   assert.equal(info.authenticated, true);

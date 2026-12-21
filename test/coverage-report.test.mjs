@@ -37,21 +37,20 @@ test('the hosted LCOV command overrides a constrained heap for the reporter and 
   const heap = 64;
   const count = Math.ceil((heap * 2 * 1024 * 1024) / (await fs.stat(original)).size);
   for (let index = 1; index < count; index++) await fs.link(original, path.join(raw, 'coverage-' + index + '.json'));
-  const [node, ...args] = step.run.trim().split(/\s+/);
-  assert.equal(node, 'node');
-  const script = args.indexOf('node_modules/c8/bin/c8.js');
-  assert.ok(script >= 0);
-  args[script] = c8;
-  const input = args.indexOf('--temp-directory');
-  assert.ok(input >= 0);
-  args[input + 1] = raw;
+  const limit = /^node --max-old-space-size=(\d+) node_modules\/c8\/bin\/c8\.js report /.exec(step.run);
+  const flags = limit ? ['--max-old-space-size=' + Number(limit[1])] : [];
   // Model a smaller runner default. Without the workflow's Node flag c8 exhausts this heap.
-  const report = spawnSync(process.execPath, args, {
-    env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=' + heap },
-    cwd: dir,
-    encoding: 'utf8',
-  });
+  const report = spawnSync(
+    process.execPath,
+    [...flags, c8, 'report', '--temp-directory', raw, '--report-dir', 'coverage', '--reporter', 'lcov'],
+    {
+      env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=' + heap },
+      cwd: dir,
+      encoding: 'utf8',
+    },
+  );
   assert.equal(report.status, 0, report.stderr);
+  assert.ok(Number(limit[1]) > 4096, 'the hosted reports exhausted the default 4 GiB heap');
   const lines = (await fs.readFile(path.join(dir, 'coverage', 'lcov.info'), 'utf8')).split(/\r?\n/);
   assert.ok(lines.includes('SF:sample.mjs'));
   assert.ok(lines.includes('FNDA:' + count + ',hit'));
