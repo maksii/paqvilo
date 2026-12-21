@@ -479,7 +479,11 @@ async function initializeUpload(route, req, res, deps) {
   const size = integer(sizeHeader);
   if (size === null) throw fu('FU00014');
   if (size === 0) throw fu('FU00001');
-  const type = admitType(name, deps.portal);
+  // Admission uses the configured extensions and MIME allowlist in both modes. The recorded portal
+  // stored and served the accepted file as a binary attachment independently of that admission check.
+  const admittedType = admitType(name, deps.portal);
+  const hosted = deps.portal?.observed?.azureFileResponse === 'hosted';
+  const type = hosted ? 'application/octet-stream' : admittedType;
   assertMaxSize(size, deps.portal);
   const { mapping, id: recordId } = await regardingRecord(route, deps);
   const identity = deps.identity;
@@ -489,7 +493,7 @@ async function initializeUpload(route, req, res, deps) {
     objectid: { id: recordId, logical_name: mapping.logicalName },
     objecttypecode: mapping.logicalName,
     filename: `${name}${AZURE_SUFFIX}`,
-    mimetype: 'text/plain',
+    mimetype: hosted ? type : 'text/plain',
   };
   // The walk-through's note grants: Create and Append to add it, Write for the updates each chunk makes.
   for (const operation of ['create', 'append', 'update'])
@@ -525,6 +529,11 @@ async function initializeUpload(route, req, res, deps) {
     ),
   );
   uploads.set(annotationId, session);
+  if (hosted) {
+    res.writeHead(200, { ...apiHeaders(deps.portal), 'content-type': 'text/html; charset=utf-8' });
+    res.end(annotationId);
+    return;
+  }
   return deps.json(res, 200, annotationId, apiHeaders(deps.portal));
 }
 

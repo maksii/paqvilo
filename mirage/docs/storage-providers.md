@@ -217,8 +217,12 @@ Learn does not document use the same envelope and name their code in `X-Sim-Erro
 conditions that have no local equivalent and are never answered.
 
 Learn documents the routes, settings, error table, permissions, `.azure.txt` name and the note updates per chunk.
-Mirage infers the placeholder body, the response statuses and token encoding, the extension-based MIME type, Delete for
-delete, out-of-order chunks and `FU00010` for a token outside its binding.
+For a site with matching evidence, set `observed.azureFileResponse` to `hosted` and supply `observed.evidence`.
+Two single-block text file recordings with SAS disabled returned a bare 36-character ID with
+`text/html; charset=utf-8`, then 204 on upload and 200 on download. The note, its placeholder and the download
+used `application/octet-stream`. Read the ID with `response.text()`. The default `local` mode keeps the JSON
+string and extension-based download type. Both modes enforce the configured file and MIME allowlists and use
+local provider keys. The recordings did not establish SAS, deletion or out-of-order chunk behavior.
 
 ## Configuration keys
 
