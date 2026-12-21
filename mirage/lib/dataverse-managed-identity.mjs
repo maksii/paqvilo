@@ -5,6 +5,7 @@ import { randomBytes as nodeRandomBytes } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { uuidV5 } from './dataverse-security.mjs';
+import { GUID_PATTERN } from './dataverse-values.mjs';
 
 const APP_SERVICE_PATH = '/msi/token';
 const IMDS_PATH = '/metadata/identity/oauth2/token';
@@ -174,7 +175,7 @@ const MANAGED_IDENTITY_FIELDS = {
     dataverseType: 'picklist',
     options: [
       { value: 0, label: 'GlobalScope' },
-      { value: 1, label: 'EnvironmentScope' },
+      { value: 1, label: 'EnviornmentScope' },
       { value: 2, label: 'DevOnlyScope' },
     ],
   },
@@ -198,9 +199,20 @@ const MANAGED_IDENTITY_FIELDS = {
 
 const lowerGuid = (value) => String(value ?? '').toLowerCase();
 
-// Keeps the managedidentity rows equal to the configured identities: each is upserted and rows of identities no longer
-// configured are dropped. Runs inside the caller's store.transact, from the same registration that seeds the applications.
-// Also called by the runtime POST /_sim/api/dataverse/managed-identities route with the configured plus runtime list.
+const seededId = (tenantId, applicationId) => uuidV5(tenantId, `managedidentity:${lowerGuid(applicationId)}`);
+
+// Older stores have no ownership list. Infer it once, before the next PATCH can change applicationid or tenantid.
+function legacySeedIds(rows, pending) {
+  return rows
+    .filter((row) => {
+      const id = lowerGuid(row.managedidentityid);
+      return pending.has(id) || (GUID_PATTERN.test(row.tenantid) && id === seededId(row.tenantid, row.applicationid));
+    })
+    .map((row) => lowerGuid(row.managedidentityid));
+}
+
+// Synchronize only simulator-owned ids. Dataverse plug-ins bind to independently created rows by managedidentityid,
+// and more than one such record can use the same application. Runs inside the caller's store.transact.
 export function seedManagedIdentityRows(store, { tenantId, identities = [] }) {
   const mapping = (store.state.mappings.managedidentity ??= {
     logicalName: 'managedidentity',
@@ -212,32 +224,51 @@ export function seedManagedIdentityRows(store, { tenantId, identities = [] }) {
     fields: {},
     relationships: {},
   });
-  for (const [name, type] of Object.entries(MANAGED_IDENTITY_FIELDS)) mapping.fields[name] ??= type;
-  const rows = (store.state.tables.managedidentity ??= []);
-  const wanted = new Map(
-    identities.map((identity) => {
-      const applicationid = lowerGuid(identity.clientId);
-      return [
-        applicationid,
-        {
-          managedidentityid: uuidV5(tenantId, `managedidentity:${applicationid}`),
-          name: identity.displayName,
-          applicationid,
-          tenantid: tenantId,
-          credentialsource: 2,
-          subjectscope: 1,
-          version: 0,
-          statecode: 0,
-          statuscode: 1,
-        },
-      ];
-    }),
-  );
-  for (let i = rows.length - 1; i >= 0; i--) if (!wanted.has(lowerGuid(rows[i].applicationid))) rows.splice(i, 1);
-  for (const [applicationid, row] of wanted) {
-    const existing = rows.find((item) => lowerGuid(item.applicationid) === applicationid);
-    if (existing) Object.assign(existing, row);
-    else rows.push(row);
+  for (const [name, type] of Object.entries(MANAGED_IDENTITY_FIELDS)) mapping.fields[name] ??= structuredClone(type);
+  // Upgrade the previous local default in persisted simulator tables without rewriting solution metadata.
+  const options = mapping.fields.subjectscope.options;
+  if (mapping.dataverseOnly && !mapping.dataverseMetadata && Array.isArray(options)) {
+    const scope = options.find((option) => option.value === 1);
+    if (scope?.label === 'EnvironmentScope') scope.label = 'EnviornmentScope';
   }
+  const rows = (store.state.tables.managedidentity ??= []);
+  const pending = new Map(identities.map((identity) => [seededId(tenantId, identity.clientId), identity]));
+  const dataverse = (store.state.dataverse ??= {});
+  const previous = new Set(dataverse.seededManagedIdentityIds ?? legacySeedIds(rows, pending));
+  const owned = new Set(pending.keys());
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    const id = lowerGuid(row.managedidentityid);
+    if (!previous.has(id)) {
+      // A caller can reuse a retired id. Do not overwrite or claim that record on re-registration.
+      pending.delete(id);
+      owned.delete(id);
+      continue;
+    }
+    const identity = pending.get(id);
+    if (identity) {
+      // Keep state, federation version, scope and ownership set through Dataverse.
+      Object.assign(row, {
+        name: identity.displayName,
+        applicationid: lowerGuid(identity.clientId),
+        tenantid: tenantId,
+      });
+      pending.delete(id);
+    } else rows.splice(i, 1);
+  }
+  for (const [managedidentityid, identity] of pending) {
+    rows.push({
+      managedidentityid,
+      name: identity.displayName,
+      applicationid: lowerGuid(identity.clientId),
+      tenantid: tenantId,
+      credentialsource: 2,
+      subjectscope: 1,
+      version: 0,
+      statecode: 0,
+      statuscode: 1,
+    });
+  }
+  dataverse.seededManagedIdentityIds = [...owned];
   return rows;
 }

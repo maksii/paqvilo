@@ -12,7 +12,7 @@ export const routes = Object.freeze(['/messages', '/outbox']);
 // Credential names match by suffix after lower-casing and dropping separators, so client-secret and x-functions-key match
 // too. The bare pair field `key` and `sharedaccesskeyname` never match.
 const SECRET_NAME =
-  /(?:authvalue|connectionstring|password|secret|client(?:secret|password)|(?:sas|sharedaccess|account|primary|secondary|function|subscription)key|(?:access|sas)?token|sharedaccesssignature|apikey|authorization|signature|cookie|pwd)$|functionskey/; // NOSONAR: regex kept: a rewrite would change matches or captures
+  /(?:authvalue|connectionstring|password|secret|client(?:secret|password)|(?:sas|sharedaccess|account|primary|secondary|function|subscription)key|(?:access|sas)?token|sharedaccesssignature|apikey|authorization|signature|cookie|popreceipt|pwd)$|functionskey/; // NOSONAR: regex kept: a rewrite would change matches or captures
 const isSecretName = (name) =>
   SECRET_NAME.test(
     String(name)

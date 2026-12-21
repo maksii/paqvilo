@@ -16,7 +16,7 @@ import {
   requestMessage,
 } from './dataverse-sdk-message-catalogue.mjs';
 import { InvalidAssembly, inspectAssembly, inspectPackage, inspectSigningCertificate } from './clr-assembly-reader.mjs';
-import { isLoopbackUrl, loopbackFetch, messagingOf, serviceEndpointTarget } from './dataverse-webhooks.mjs';
+import { isLoopbackUrl, loopbackFetch, serviceEndpointRoute, skippedEndpointMessage } from './dataverse-webhooks.mjs';
 import { tracedFetch } from './trace-hosts.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
 import { stepConstructorSettings, copyStepConstructorSettings } from './plugin-constructor-configuration.mjs';
@@ -1672,11 +1672,9 @@ export function install(api) {
 
 // TriggerServiceEndpointCheck: probes a web hook endpoint. Only a contract 8 (webhook) endpoint on a loopback URL is contacted
 // (the guard is shared with the webhook delivery in dataverse-webhooks.mjs); the probe is a POST answered with any 2xx.
-// Queue (2), Topic (5) and Queue Persistent (6) endpoints pass when a messaging provider (api.providers.messaging) maps them to
-// a bus entity; nothing is sent. The probe body, headers and error texts are guesses; the 2/5/6 answer reuses
-// the web hook's success shape (204).
+// Queue (2, 6), Topic (5) and local Event Hub (7) and Event Grid (9) captures pass when routing succeeds.
+// Nothing is sent for those checks. The probe body, headers and error texts are guesses.
 const WEBHOOK_CONTRACT = 8;
-const BUS_CONTRACTS = new Set([2, 5, 6]);
 const triggerServiceEndpointCheck = (api) => ({
   name: 'TriggerServiceEndpointCheck',
   kind: 'action',
@@ -1685,14 +1683,14 @@ const triggerServiceEndpointCheck = (api) => ({
   async handle(ctx) {
     const row = ctx.target?.row;
     if (!row) throw fail('The web service endpoint was not found.', '0x80040217');
-    const messaging = BUS_CONTRACTS.has(Number(row.contract)) ? messagingOf(api.providers?.messaging ?? null) : null;
-    if (messaging) {
-      if (!serviceEndpointTarget(messaging, row))
+    const route = serviceEndpointRoute(api.providers?.messaging, row);
+    if (route) {
+      if (!route.target)
         throw fail('The service endpoint has no providers.messaging.endpoints mapping in the simulator.', '0x80040203');
       return { status: 204 };
     }
     if (Number(row.contract) !== WEBHOOK_CONTRACT)
-      throw fail('The endpoint check supports only web hook (contract 8) endpoints.', '0x80040203');
+      throw fail(skippedEndpointMessage(Number(row.contract)), '0x80040203');
     if (!isLoopbackUrl(row.url))
       throw fail('The endpoint check reaches only loopback URLs in the simulator.', '0x80040203');
     const url = new URL(String(row.url));

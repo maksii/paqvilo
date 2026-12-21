@@ -1,9 +1,4 @@
 import { app } from '@azure/functions';
-import { createContactAction } from './contact-action.mjs';
+import { registerPortalFunctions } from './contact-action.mjs';
 
-app.http('contactAction', {
-  route: 'contact-action',
-  methods: ['POST', 'OPTIONS'],
-  authLevel: 'anonymous',
-  handler: createContactAction(),
-});
+registerPortalFunctions(app);

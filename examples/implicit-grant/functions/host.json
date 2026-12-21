@@ -4,6 +4,7 @@
     "logLevel": {
       "default": "Warning",
       "Host.Results": "Information",
+      "Function.verifyToken.User": "Information",
       "Function.contactAction.User": "Information"
     },
     "applicationInsights": {

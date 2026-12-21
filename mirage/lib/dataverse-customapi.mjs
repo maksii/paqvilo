@@ -1029,6 +1029,7 @@ function* executeClrMainOperation({
       clrContext({ runtime, store, step, entity, operation, stage: 30, target: {}, record, frame, depth }),
       {
         store,
+        assemblyId: plugin.assemblyId,
         awaitIo: !synchronous,
         diagnostic: (entry) => {
           if (entry.code === 'PLUGIN_CLR_TRACE') plugin.traces.push(String(entry.message));

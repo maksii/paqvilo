@@ -1,4 +1,5 @@
 import { DataError } from './data-error.mjs';
+import { logicAppsCall, logicAppsInputs, logicAppsParameters } from './flow-logic-apps.mjs';
 import { randomUUID, createHash } from 'node:crypto';
 import { STATUS_CODES } from 'node:http';
 import { validateServiceProfile } from './local-organization-service.mjs';
@@ -85,6 +86,7 @@ const UNIT_MS = { Second: 1000, Minute: 60000, Hour: 3600000, Day: 86400000, Wee
 const legacyRuntime = createConnectorRuntime();
 // The connector call an action or trigger makes, or null for built-in actions.
 const connectorCall = (action) => {
+  if (action?.type === 'ApiConnection') return logicAppsCall(action.inputs);
   if (action?.type === 'Http') return { connectorId: 'http', operationId: 'Http', connectionName: null };
   if (action?.type === 'Workflow')
     return { connectorId: CHILD_FLOW_CONNECTOR, operationId: 'RunChildFlow', connectionName: null };
@@ -864,7 +866,9 @@ export function inspectFlowDefinition(
     return binding;
   };
   const inspectActionRoute = (name, action, key, mode) => {
-    const call = ['OpenApiConnection', 'OpenApiConnectionWebhook', 'Http', 'Workflow'].includes(action.type)
+    const call = ['OpenApiConnection', 'OpenApiConnectionWebhook', 'ApiConnection', 'Http', 'Workflow'].includes(
+        action.type,
+      )
         ? connectorCall(action)
         : null,
       dataverse = call?.connectorId === DATAVERSE_CONNECTOR && action.type === 'OpenApiConnection';
@@ -872,6 +876,7 @@ export function inspectFlowDefinition(
       connection = routed ? bind(call, key) : null;
     const connector =
       routed &&
+      (action.type !== 'ApiConnection' || (connection.bound && connection.provider?.startsWith('pack:'))) &&
       runtime.supports(call.connectorId, call.operationId, connection.provider ?? undefined) &&
       (connection.bound || !call.connectionName);
     const packAction = !call && own(packActions, action.type),
@@ -880,7 +885,8 @@ export function inspectFlowDefinition(
       key,
       name,
       type: action.type,
-      operationId: action.inputs?.host?.operationId ?? null,
+      operationId:
+        action.type === 'ApiConnection' ? (call?.operationId ?? null) : (action.inputs?.host?.operationId ?? null),
       supported,
       mode,
       external:
@@ -1874,8 +1880,12 @@ function evaluate(node, state) {
       return a;
     case 'base64tostring':
     case 'decodebase64':
+    case 'uricomponenttostring':
     case 'decodeuricomponent':
       return evaluateDecode(n, a[0], node.name);
+    case 'encodeuricomponent':
+    case 'uricomponent':
+      return encodeFlowComponent(a[0], node.name);
     case 'union':
       return evaluateUnion(a);
     case 'workflow':
@@ -1892,13 +1902,19 @@ function evaluate(node, state) {
 const BASE64 = /^(?:[A-Za-z\d+/]{4})*(?:[A-Za-z\d+/]{2}==|[A-Za-z\d+/]{3}=)?$/;
 function evaluateDecode(n, text, name) {
   if (typeof text !== 'string') fail(name + '() requires a string.', 400, 'LocalFlowExpression');
-  if (n === 'decodeuricomponent')
+  if (n === 'decodeuricomponent' || n === 'uricomponenttostring')
     return text
       .replaceAll('+', ' ')
       .replace(/(?:%[\da-f]{2})+/gi, (run) => Buffer.from(run.replaceAll('%', ''), 'hex').toString('utf8'));
   const compact = text.replace(/\s+/g, '');
   if (!BASE64.test(compact)) fail(name + '() requires a valid base64 string.', 400, 'LocalFlowExpression');
   return Buffer.from(compact, 'base64').toString('utf8');
+}
+// Local URI component contract uses RFC 3986 unreserved characters and UTF-8 escapes.
+function encodeFlowComponent(text, name) {
+  if (typeof text !== 'string' || !text.isWellFormed())
+    fail(name + '() requires a well-formed string.', 400, 'LocalFlowExpression');
+  return encodeURIComponent(text).replace(/[!'()*]/g, (char) => '%' + char.codePointAt(0).toString(16).toUpperCase());
 }
 // Equality of two JSON values for union(): same type and the same members, exact numbers compared by value.
 function sameJsonValue(a, b) {
@@ -2687,7 +2703,8 @@ export function executeFlowDefinition({
     const inputsOf = () => {
       // A connector action's `authentication` names the connection's key (`@parameters('$authentication')`, or a child
       // flow's `X-MS-APIM-Tokens` trigger header); the local connection supplies identity, so it is not evaluated.
-      resolvedInputs ??= [resolve(connectorAction(action) ? withoutAuthentication(action.inputs) : action.inputs)];
+      const inputs = action.type === 'ApiConnection' ? logicAppsInputs(action.inputs) : action.inputs;
+      resolvedInputs ??= [resolve(connectorAction(action) ? withoutAuthentication(inputs) : inputs)];
       return resolvedInputs[0];
     };
     const span =
@@ -2879,6 +2896,7 @@ export function executeFlowDefinition({
             }
             break;
           }
+          case 'ApiConnection':
           case 'OpenApiConnection':
           case 'OpenApiConnectionWebhook':
           case 'Http':
@@ -3036,7 +3054,8 @@ export function executeFlowDefinition({
     const { retryPolicy, ...rest } = inputs ?? {},
       retry = retryPolicy === undefined ? null : parseRetryPolicy(retryPolicy);
     let parameters;
-    if (action.type === 'Http') parameters = rest;
+    if (action.type === 'ApiConnection') parameters = logicAppsParameters(rest, connection);
+    else if (action.type === 'Http') parameters = rest;
     else if (action.type === 'Workflow')
       parameters = { workflowReferenceName: rest.host?.workflowReferenceName ?? null, body: rest.body ?? {} };
     else parameters = rest.parameters ?? {};

@@ -72,6 +72,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readLocalFile } from '../lense/local-file.mjs';
 import { readWebFileSource, webFileBlobKey, webFileSourcePaths } from './lib/web-file-source.mjs';
+import { createWebFileCdn } from './lib/web-file-cdn.mjs';
 import { onProjectCodeFault } from './lib/project-code-watch.mjs';
 import { packHandlerAnswer } from './lib/pack-handler-answer.mjs';
 import { collectPackExport } from './lib/pack-exports.mjs';
@@ -1373,6 +1374,7 @@ export async function createSimulator(options) {
   const frameReadiness = createFrameReadiness({ diagnostic: (entry) => recordDiagnostic(entry) });
   // The hosted edge in front of the site (observed IP restriction and WAF custom rules; lib/edge-access.mjs).
   const edgeAccess = createEdgeAccess({ observed: () => portal?.observed ?? null, now: () => store.clock.now() });
+  const webFileCdn = createWebFileCdn();
   const setupHandler = await createSetupHandler({
     directory: projectRoot,
     ...(setup ?? (project?.configFile ? { project: project.configFile } : {})),
@@ -9660,7 +9662,8 @@ export async function createSimulator(options) {
     // answers only when no page has that URL.
     const pageFirst = url.pathname.endsWith('/') && knownPage;
     const webFile = pageFirst ? null : portal.webFiles.find((f) => normalizePortalPath(f.url) === key);
-    const webFileAccess = webFile ? pageAccess(portal, webFile, currentIdentity(), pageAccessOptions) : null;
+    const webFileIdentity = webFile ? currentIdentity() : null;
+    const webFileAccess = webFile ? pageAccess(portal, webFile, webFileIdentity, pageAccessOptions) : null;
     // A web file outside its release or expiration dates is not visible (Learn, web files): it is absent, as an unknown path is.
     const asset = webFileAccess?.code === 'WEB_FILE_NOT_RELEASED' ? null : webFile;
     // Routing : a denied web file follows the denied-page outcome below.
@@ -9720,6 +9723,15 @@ export async function createSimulator(options) {
       const name = String(
         asset.metadata?.filename ?? asset.metadata?._attachment?.name ?? path.basename(asset.file ?? asset.url),
       );
+      const cdn = webFileCdn(portal, asset, name, {
+        req,
+        identity: webFileIdentity,
+        search: url.search,
+        preview: previewCookie || webFileAccess.previewOnly,
+        revalidate: store.state.settings?.webFileCaching === 'revalidate',
+        local: localApplicationSessions(),
+        now: pageAccessOptions.now,
+      });
       // Web file headers as online (lib/response-headers.mjs): charset on every type, the
       // record's disposition, platform caching, ETag with 304, HTTP/* settings.
       const sendFile = (body, contentType, extra = {}) => {
@@ -9737,7 +9749,7 @@ export async function createSimulator(options) {
             mimeCharset: portal.observed?.webFileMimeCharset,
           }),
           ...extra,
-          ...(webFileAccess.previewOnly ? { 'cache-control': 'private, no-store' } : {}),
+          ...(webFileAccess.previewOnly || cdn.private ? { 'cache-control': 'private, no-store' } : {}),
           'content-length': Buffer.byteLength(body),
         };
         res.writeHead(notModified(req.headers, headers) ? 304 : 200, headers);
@@ -9749,7 +9761,8 @@ export async function createSimulator(options) {
           .trim()
           .toLowerCase() === 'azureblobstorage'
       ) {
-        return sendFile(await cloudWebFile(asset, name, url.pathname), asset.mimeType || mime(name));
+        const source = await cdn.read(() => cloudWebFile(asset, name, url.pathname));
+        return sendFile(source.body, asset.mimeType || mime(name), source.headers);
       }
       if (!asset.file) throw error('Web file has no exported attachment.', 404, 'WEB_FILE_SOURCE_MISSING');
       const { root, file } = await webFileSourcePaths(asset.root ?? portal.sourceDir, asset.file, url.pathname);
@@ -9781,8 +9794,9 @@ export async function createSimulator(options) {
           'x-sim-source-sha256': observed.baseline.sourceSha256,
           'x-sim-observed-sha256': observed.baseline.sha256,
         });
-      let body = await readWebFileSource(file, root, url.pathname);
-      const originalBody = body;
+      const sourceBytes = await cdn.read(() => readWebFileSource(file, root, url.pathname));
+      const originalBody = sourceBytes.body;
+      let body = originalBody;
       let generatedDebugUrl = null;
       const contentType = asset.mimeType || mime(file),
         kind = assetKind(contentType, file);
@@ -9811,6 +9825,7 @@ export async function createSimulator(options) {
         ]);
       }
       const responseHeaders = scriptDebugging ? { vary: 'Accept-Encoding, Service-Worker' } : {};
+      Object.assign(responseHeaders, sourceBytes.headers);
       if (req.method === 'GET' && kind === 'script' && !jsonPayload) {
         const index = renderer.sourceIndex();
         const recordId = String(asset.id).replace(/[{}]/g, '').toLowerCase();

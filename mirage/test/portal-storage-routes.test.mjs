@@ -23,7 +23,7 @@ const WEBFILE = 'b0000000-0000-4000-8000-000000000081';
 const CONTACT = 'c0000000-0000-4000-8000-000000000081';
 const CLIENT = '99999999-9999-4999-8999-999999999981';
 
-async function portalFixture(t, { settings = [], providers, extraFiles = {} } = {}) {
+async function portalFixture(t, { settings = [], providers, extraFiles = {}, observed } = {}) {
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'portal-storage-'));
   ownedFixture(t).remove(() => fs.rm(dir, { recursive: true, force: true }));
   const source = path.join(dir, 'portal'),
@@ -48,6 +48,7 @@ async function portalFixture(t, { settings = [], providers, extraFiles = {} } = 
   }
   await fs.mkdir(stateDir, { recursive: true });
   const sim = await createSimulator({
+    observed,
     sourceDir: source,
     stateFile: path.join(stateDir, 'state.json'),
     port: 0,
@@ -155,6 +156,86 @@ test('a standalone runtime without a state directory routes note bodies to the i
   );
   const read = await (await api('GET', `/annotations(${created.annotationid})?$select=documentbody`)).json();
   assert.equal(Buffer.from(read.documentbody, 'base64').toString(), 'memory bytes');
+});
+
+// @test-kind unproven+security: anonymous CDN model with synthetic data, local access gates and purge.
+test('an opted-in public web file caches only anonymous bytes until the portal reloads', async (t) => {
+  const observed = { contentDeliveryNetwork: 'enabled', siteVisibility: 'public', evidence: 'invented edge fixture' };
+  const { sim, dir } = await portalFixture(t, {
+    observed,
+    settings: [['ContentDeliveryNetwork/FileExtensions', 'svg, .TXT']],
+  });
+  const url = sim.url + '/logo.txt';
+  const first = await fetch(url);
+  assert.equal(first.status, 200);
+  assert.equal(first.headers.get('x-cache'), null);
+  assert.equal(await first.text(), 'export bytes');
+  await fs.writeFile(path.join(dir, 'portal/web-files/logo.txt'), 'updated bytes');
+  const cached = await fetch(url);
+  assert.equal(cached.headers.get('x-cache'), 'TCP_HIT');
+  assert.equal(await cached.text(), 'export bytes');
+  assert.equal(cached.headers.get('etag'), first.headers.get('etag'));
+  for (const headers of [
+    signInHeaders(sim, CONTACT),
+    { cookie: 'adxPreviewUnpublishedEntities=true' },
+    { 'cache-control': 'no-cache' },
+    { pragma: 'no-cache' },
+  ]) {
+    const bypass = await fetch(url, { headers });
+    assert.equal(bypass.headers.get('x-cache'), null);
+    assert.equal(await bypass.text(), 'updated bytes');
+  }
+  assert.equal(await (await fetch(url + '?v=2')).text(), 'updated bytes');
+  assert.equal(await (await fetch(url)).text(), 'export bytes');
+  await sim.reload();
+  const fresh = await fetch(url);
+  assert.equal(fresh.headers.get('x-cache'), null);
+  assert.equal(await fresh.text(), 'updated bytes');
+});
+
+// @test-kind unproven+security: unobserved and private sites have no shared cache, even with a configured extension.
+test('an extension setting alone never activates the web file CDN', async (t) => {
+  for (const observed of [
+    undefined,
+    { siteVisibility: 'private', contentDeliveryNetwork: 'enabled', evidence: 'invented private site' },
+  ]) {
+    const { sim, dir } = await portalFixture(t, {
+      observed,
+      settings: [['ContentDeliveryNetwork/FileExtensions', 'txt']],
+    });
+    const url = sim.url + '/logo.txt';
+    assert.equal(await (await fetch(url)).text(), 'export bytes');
+    await fs.writeFile(path.join(dir, 'portal/web-files/logo.txt'), 'updated bytes');
+    const response = await fetch(url);
+    assert.equal(response.headers.get('x-cache'), null);
+    assert.equal(await response.text(), 'updated bytes');
+  }
+});
+
+// @test-kind unproven: the local CDN reads the selected storage provider only on misses.
+test('the default public CDN policy caches a Blob-backed PNG by web file name', async (t) => {
+  const { sim, stateDir } = await portalFixture(t, {
+    observed: { contentDeliveryNetwork: 'enabled', siteVisibility: 'public', evidence: 'invented cloud fixture' },
+    settings: [['WebFiles/StorageLocation', 'AzureBlobStorage']],
+    providers: { storage: { cloud: { kind: 'local-disk', root: 'cloud' } }, routes: { portalWebFiles: 'cloud' } },
+    extraFiles: {
+      'web-files/logo.webfile.yml': `adx_webfileid: ${WEBFILE}\nadx_name: logo.png\nadx_partialurl: logo.png\nadx_parentpageid: home\nfilename: logo.png`,
+      'web-files/logo.png': 'never the export bytes',
+    },
+  });
+  const url = sim.url + '/logo.png';
+  const cloud = createLocalDiskStorage({ root: path.join(stateDir, 'cloud') });
+  const key = `webfiles/${WEBFILE}/logo.png`;
+  await cloud.put(key, Buffer.from('cloud bytes'));
+  await cloud.close();
+  assert.equal(await (await fetch(url)).text(), 'cloud bytes');
+  const hit = await fetch(url);
+  assert.equal(hit.headers.get('x-cache'), 'TCP_HIT');
+  assert.equal(await hit.text(), 'cloud bytes');
+  const signedIn = await fetch(url, { headers: signInHeaders(sim, CONTACT) });
+  assert.equal(signedIn.headers.get('x-cache'), null);
+  assert.equal(signedIn.headers.get('cache-control'), 'private, no-store');
+  assert.equal(await signedIn.text(), 'cloud bytes');
 });
 
 test('an Azure Blob Storage web file is served from route portalWebFiles and never from the export', async (t) => {

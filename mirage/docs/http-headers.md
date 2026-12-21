@@ -167,15 +167,58 @@ Hosted enforcement of a custom rule was not observed (on the hosted site observe
 value of a condition matches; `Allow` admits the request without the later rules, `Block` answers 403 before the site,
 `Log` writes a `request` log line with `kind: edge` and goes on, and a rate-limit rule acts once one client address sent
 more than its threshold in its window. In `Detection` mode a `Block` rule is logged, not enforced. `RemoteAddr` and
-`SocketAddr` are the connection's address (`Equals` matches an address or a range that holds it), `RequestUri` is the
+`SocketAddr` default to the connection's address (`Equals` matches an address or a range that holds it), `RequestUri` is the
 path and query string, and `QueryString`, `RequestHeader` and `Cookies` (by `selector`) and `RequestMethod` are read
 from the request.
 
 Where the local runtime cannot know the answer, the rule fails closed: a `Block` rule acts and an `Allow` rule does not,
-and the log line names the reason. That is the case for a `GeoMatch` condition (no geolocation of a local address),
+and the log line names the reason. That includes a `GeoMatch` condition without a matching country observation,
 values the read withheld (`values: null`: Lense reports only the count for headers, cookies, query strings and bodies),
 `PostArgs` and `RequestBody` of a request that has a body (the local gate does not read it before the site), and a
 comparison whose result depends on letter case. `PORTAL_EDGE_FIREWALL_RULE_UNDECIDED` lists the rules with conditions
 that can never be decided, and `PORTAL_EDGE_FIREWALL_MODE_UNRECORDED` warns that a rule set without `mode` is enforced.
 The hosted block response was not observed; Mirage answers 403 with a short "The request is blocked." page. The managed
 rule set stays out: exact parity would need its tuned rule content and anomaly thresholds, which are not published.
+
+#### Replay a country or proxy decision
+
+For a local [Power Pages custom rule](https://learn.microsoft.com/en-us/power-pages/security/web-application-firewall-custom-rule-sets)
+test, supply an exact socket address in `observed.firewall.addressFacts`. This optional Mirage setting represents one
+original client per socket address. Use synthetic addresses or redacted equivalents and keep site evidence in your
+private project. The following fixture models a US client connecting through a GB proxy. The first rule admits that
+client and the second blocks other requests, following the [Power Pages example](https://learn.microsoft.com/en-us/power-pages/security/waf-faq).
+
+```yaml
+observed:
+  evidence: invented proxy and client fixture
+  firewall:
+    mode: Prevention
+    addressFacts:
+      - socketAddr: 127.0.0.1
+        socketCountry: GB
+        remoteAddr: 192.0.2.4
+        remoteCountry: US
+    customRules:
+      - name: USVisitors
+        priority: 10
+        action: Allow
+        matchConditions:
+          - { matchVariable: RemoteAddr, operator: GeoMatch, values: [US] }
+      - name: OtherRequests
+        priority: 20
+        action: Block
+        matchConditions:
+          - { matchVariable: RequestUri, operator: StartsWith, values: [/] }
+```
+
+Mirage uses the connection's IP for `SocketAddr` and the separate IP allow list. Only these configured facts can
+supply an original client address or country. Forwarding headers cannot supply either. For a direct connection,
+omit `remoteAddr` and set `socketCountry`. For distinct addresses, each needs its own country observation. As in
+[Front Door geo-filtering](https://learn.microsoft.com/en-us/azure/web-application-firewall/afds/waf-front-door-geo-filtering),
+`ZZ` explicitly represents an unmapped IP. Missing observations remain undecided.
+
+The request log reports matching rules, including successful `Allow` decisions. The local model applies rate-rule
+actions only above the threshold. These events add `rateLimit.count`, `threshold` and `durationInMinutes` in the
+same object. Counts use the socket address in one local window. Distributed
+[Front Door counters](https://learn.microsoft.com/en-us/azure/web-application-firewall/afds/waf-front-door-rate-limit)
+and hosted enforcement remain unverified.

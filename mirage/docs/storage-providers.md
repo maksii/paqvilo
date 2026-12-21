@@ -145,6 +145,39 @@ install option, else `api.providers.storage`; both hosts pass one.
   the provider's staging area.
 - **Azure file Web API.** See [below](#azure-file-web-api).
 
+## Web file CDN
+
+Mirage can model a warm [Power Pages CDN](https://learn.microsoft.com/en-us/power-pages/configure/configure-cdn)
+on loopback. To reproduce a site's observed configuration, add the following to its portal entry and
+replace the evidence description with your own record.
+
+```yaml
+observed:
+  siteVisibility: public
+  contentDeliveryNetwork: enabled
+  evidence: Production CDN configuration and anonymous response capture
+```
+
+Request an exported image twice as an anonymous visitor. Use two direct HTTP requests without cache
+directives so the browser cache cannot answer first. The second response has `X-Cache: TCP_HIT` and
+`Age` in seconds. A source reload (`await simulator.reload()`) purges the local cache. In watch mode
+this can happen automatically after an edit. Use `watch: false` to check stale file behavior.
+
+The documented default extensions are `css js png svg jpg ico woff2 gif ttf woff eot otf tts jpeg 7z mp3 mp4`.
+The export's `ContentDeliveryNetwork/FileExtensions` setting replaces that list. Mirage accepts extension names
+separated by commas, semicolons or whitespace, with optional leading dots. The setting alone leaves caching off.
+
+The cache stores only the original bytes of web files from the export or the `portalWebFiles` route.
+It checks publication, access and edge rules on every request. Private sites, authenticated sessions,
+preview requests and live mode bypass the cache. So do query strings, ranges, cache bypass directives and
+`settings.webFileCaching: revalidate`. Browser caching remains separate. Generated headers and script
+debugging data belong to the current request.
+
+The local policy uses a one-hour lifetime on the simulator clock, with at most 256 files and 32 MiB per
+portal. It models a single cache. It excludes rendered pages, compiled code-site builds and browser
+assets supplied by observed overrides. No Azure profile is created, changed or purged. Verify production
+edge behavior separately.
+
 ## Azure file Web API
 
 The routes of [Use Web API to upload files to Azure Blob Storage](https://learn.microsoft.com/power-pages/configure/webapi-azure-blob)

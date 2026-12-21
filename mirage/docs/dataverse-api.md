@@ -913,6 +913,20 @@ endpoints send no CORS headers, so a page on another origin cannot read a token.
 users, listed in the `managedidentities` table. Federated credentials come from `applications[].federatedCredentials`
 with `federatedIssuers`, or from the [administration endpoint](#endpoints).
 
+You can exercise [Dataverse plug-in identity registration](https://learn.microsoft.com/en-us/power-platform/admin/set-up-managed-identity)
+locally with invented identifiers. Create a version 2 `managedidentities` record and bind its id to a plug-in assembly
+or package using `managedidentityid@odata.bind`. These records survive simulator registration changes, even when a
+local endpoint identity uses the same application id. A separately created row grants no roles or endpoint access.
+The [SubjectScope choice](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/reference/entities/managedidentity#subjectscope)
+for value 1 uses the published label `EnviornmentScope`.
+
+The CLR host refuses `IManagedIdentityService.AcquireToken` with `LocalPluginManagedIdentityUnavailable` on every call.
+Check the local `PLUGIN_CLR_MANAGED_IDENTITY` diagnostic for the binding. A `bound` reason means the assembly or
+package references a managed identity record with credential source 2 and the record is active. Other reasons flag
+missing or conflicting bindings, an inactive record, an unexpected credential source or a mismatched explicit id.
+This check omits scopes and requested ids from SDK trace inputs. It performs no certificate validation, Azure
+federation or token issuance.
+
 ### SQL (TDS) endpoint
 
 The read-only SQL endpoint ("Enable TDS endpoint") listens on loopback, on an ephemeral port unless `tds.port` is set,

@@ -243,6 +243,7 @@ const OBSERVED_CHOICES = {
   // Site visibility (Power Platform admin, not exported): "private" renders the platform's
   // private-site banner first in the layout body (lib/liquid.mjs).
   siteVisibility: ['public', 'private'],
+  contentDeliveryNetwork: ['disabled', 'enabled'],
   // "platform": the site sends the default policy Learn documents for sites created after November 10, 2025 while it
   // sets no HTTP/Content-Security-Policy (lib/response-headers.mjs sitePolicy). The export does not show it.
   defaultContentSecurityPolicy: ['none', 'platform'],

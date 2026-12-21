@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import test from 'node:test';
 import { SignJWT } from 'jose';
-import { createContactAction } from '../src/contact-action.mjs';
+import { createContactAction, registerPortalFunctions } from '../src/contact-action.mjs';
 
 const PORTAL_ORIGIN = 'https://portal.test';
 const DATAVERSE_ORIGIN = 'http://127.0.0.1:8789';
@@ -34,6 +34,100 @@ function token(overrides = {}, key = keys.privateKey, alg = 'RS256', protectedHe
     .setProtectedHeader({ typ: 'JWT', alg, ...protectedHeader })
     .sign(key);
 }
+
+function registered(env, fetcher) {
+  const routes = new Map();
+  registerPortalFunctions({ http: (name, options) => routes.set(options.route, { name, ...options }) }, env, fetcher);
+  return routes;
+}
+
+const portalSettings = { PORTAL_ORIGIN, PORTAL_CLIENT_ID: CLIENT };
+
+test('the portal-only deployment registers verification without the Dataverse guide endpoint', () => {
+  assert.equal(registered({}).size, 0);
+  for (const env of [portalSettings, { ...portalSettings, DATAVERSE_ORIGIN }]) {
+    const routes = registered(env);
+    assert.deepEqual([...routes.keys()], ['verify-token']);
+    const route = routes.get('verify-token');
+    assert.deepEqual(route.methods, ['POST', 'OPTIONS']);
+    assert.equal(route.name, 'verifyToken');
+    assert.equal(route.authLevel, 'anonymous');
+  }
+  for (const credentials of [
+    { DATAVERSE_MANAGED_IDENTITY: 'system' },
+    { DATAVERSE_TENANT_ID: TENANT, DATAVERSE_CLIENT_ID: APP, DATAVERSE_CLIENT_SECRET: SECRET },
+  ]) {
+    const routes = registered({ ...portalSettings, DATAVERSE_ORIGIN, ...credentials });
+    assert.equal(routes.get('contact-action').name, 'contactAction');
+    assert.equal(routes.has('verify-token'), true);
+  }
+});
+
+function verification(env = {}) {
+  const calls = [];
+  const logs = [];
+  const routes = registered({ ...portalSettings, ...env }, async (url) => {
+    calls.push(url.href);
+    return new Response(keys.publicKey.export({ type: 'spki', format: 'pem' }));
+  });
+  const verify = (jwt, body = { nonce: NONCE }, origin = PORTAL_ORIGIN) => {
+    const req = new Request('https://functions.example.test/api/verify-token', {
+      method: 'POST',
+      headers: {
+        Origin: origin,
+        ...(jwt && { Authorization: 'Bearer ' + jwt }),
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    });
+    return routes.get('verify-token').handler(req, { log: (line) => logs.push(JSON.parse(line)) });
+  };
+  return { verify, calls, logs };
+}
+
+test('verification checks the signed portal nonce and returns only a decision and a request reference', async () => {
+  const jwt = await token({ nonce: undefined }, keys.privateKey, 'RS256', { nonce: NONCE });
+  const { verify, calls, logs } = verification();
+  const response = await verify(jwt);
+  const correlationId = response.headers['X-Correlation-Id'];
+  assert.equal(response.status, 200);
+  assert.equal(response.headers['Cache-Control'], 'no-store');
+  assert.equal(response.headers['Access-Control-Allow-Origin'], PORTAL_ORIGIN);
+  assert.deepEqual(response.jsonBody, { verified: true, correlationId });
+  assert.deepEqual(calls, [PORTAL_ORIGIN + '/_services/auth/publickey']);
+  assert.deepEqual(logs, [
+    { event: 'token_verification', status: 200, code: 'verified', correlationId, durationMs: logs[0].durationMs },
+  ]);
+  const pinned = verification({ PORTAL_PUBLIC_KEY_PEM: keys.publicKey.export({ type: 'spki', format: 'pem' }) });
+  assert.equal((await pinned.verify(await token())).status, 200);
+  assert.deepEqual(pinned.calls, []);
+});
+
+test('verification rejects invalid requests and claims without returning or logging their contents', async () => {
+  const { verify, calls, logs } = verification();
+  const jwt = await token();
+  assert.equal((await verify()).status, 401);
+  assert.equal((await verify(jwt, { nonce: 'short' })).status, 400);
+  assert.equal((await verify(jwt, { nonce: NONCE, action: 'open-guide' })).status, 400);
+  assert.equal((await verify(jwt, undefined, 'https://other.test')).status, 403);
+  assert.deepEqual(calls, []);
+  for (const invalid of [
+    await token({ iss: 'different.test' }),
+    await token({ aud: 'different' }),
+    await token({ appid: 'different' }),
+    await token({ exp: Math.floor(Date.now() / 1000) - 10 }),
+    await token({ nonce: undefined }),
+    await token({ nonce: 'other-nonce' }),
+    await token({}, attacker.privateKey),
+  ]) {
+    const response = await verify(invalid);
+    assert.equal(response.status, 401);
+    assert.equal(response.jsonBody.code, 'invalid_token');
+    const diagnostic = JSON.stringify({ response, logs });
+    for (const omitted of [invalid, jwt, NONCE, CONTACT]) assert.ok(!diagnostic.includes(omitted));
+  }
+  assert.ok(calls.every((url) => url === PORTAL_ORIGIN + '/_services/auth/publickey'));
+});
 
 function fixture({ pemType = 'spki', env = {}, publicKey, grant, contact } = {}) {
   const calls = [];

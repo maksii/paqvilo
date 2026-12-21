@@ -81,7 +81,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Credential-named keys, compared without separators (api_key, x-functions-key, client-secret); `sas` and `sig` only as
 // whole keys.
 const SECRET_KEY =
-  /password|passwd|secret|token|auth(?:orization|entication)|cookie|credential|apikey|signature|sharedaccesssignature|authvalue|connectionstring|saskey|sharedaccesskey|accountkey|instrumentationkey|function(?:s)?key|subscriptionkey|privatekey|^sas$|^sig$/i; // NOSONAR: regex kept: a rewrite would change matches or captures
+  /password|passwd|secret|token|auth(?:orization|entication)|cookie|credential|apikey|signature|sharedaccesssignature|authvalue|connectionstring|saskey|sharedaccesskey|accountkey|instrumentationkey|popreceipt|function(?:s)?key|subscriptionkey|privatekey|^sas$|^sig$/i; // NOSONAR: regex kept: a rewrite would change matches or captures
 // `invitation` matches as a whole key and `invitationcode` anywhere in the key, through isSecretKey.
 const SECRET_KEY_EXACT = new Set(['invitation']);
 const SECRET_KEY_PART = ['invitationcode'];

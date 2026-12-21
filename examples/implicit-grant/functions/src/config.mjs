@@ -79,13 +79,19 @@ function managedIdentity(env, dataverse) {
   };
 }
 
-export function configuration(env, portal) {
-  const dataverse = origin(env, 'DATAVERSE_ORIGIN');
+export function verificationConfiguration(env, portal) {
   return {
     portalIssuer: portal.host,
     portalClient: required(env, 'PORTAL_CLIENT_ID', /^[A-Za-z0-9-]{1,36}$/),
     portalPublicKey: env.PORTAL_PUBLIC_KEY_PEM,
     keyUrl: new URL('/_services/auth/publickey', portal),
+  };
+}
+
+export function configuration(env, portal) {
+  const dataverse = origin(env, 'DATAVERSE_ORIGIN');
+  return {
+    ...verificationConfiguration(env, portal),
     dataverseOrigin: dataverse.origin,
     dataverseGrant: env.DATAVERSE_MANAGED_IDENTITY
       ? managedIdentity(env, dataverse)

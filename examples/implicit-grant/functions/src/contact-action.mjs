@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { ConfigurationError, configuration, portalOrigin } from './config.mjs';
+import { ConfigurationError, configuration, portalOrigin, verificationConfiguration } from './config.mjs';
 import { DependencyError, dataversePermissions, portalVerifier, readText } from './services.mjs';
 
 const ACTION = 'open-guide';
@@ -15,11 +15,11 @@ const GUIDES = {
   },
 };
 
-async function actionRequest(request) {
+async function actionRequest(request, expectedAction) {
   if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') return null;
   try {
     const body = JSON.parse(await readText(request.body, 4096));
-    if (body?.action === ACTION && typeof body.nonce === 'string' && /^[\w-]{20}$/.test(body.nonce)) {
+    if (body?.action === expectedAction && typeof body?.nonce === 'string' && /^[\w-]{20}$/.test(body.nonce)) {
       const locale = typeof body.locale === 'string' && Object.hasOwn(GUIDES, body.locale) ? body.locale : 'en-US';
       return { nonce: body.nonce, locale };
     }
@@ -58,7 +58,9 @@ function failureResponse(error, headers, reply) {
   return reply(500, 'internal_error');
 }
 
-export function createContactAction(env = process.env, fetcher = fetch) {
+function createPortalHandler(env, fetcher, expectedAction) {
+  const verifyOnly = expectedAction === undefined;
+  const event = verifyOnly ? 'token_verification' : 'contact_action';
   let services;
   return async (request, context) => {
     const startedAt = performance.now();
@@ -69,7 +71,7 @@ export function createContactAction(env = process.env, fetcher = fetch) {
       if (headers['Access-Control-Allow-Origin'])
         headers['Access-Control-Expose-Headers'] = 'X-Correlation-Id, Retry-After';
       const durationMs = Math.round(performance.now() - startedAt);
-      context.log(JSON.stringify({ event: 'contact_action', status, code, correlationId, durationMs, ...detail }));
+      context.log(JSON.stringify({ event, status, code, correlationId, durationMs, ...detail }));
       return { status, headers, jsonBody: { ...(body === undefined ? { code } : body), correlationId } };
     };
     try {
@@ -86,17 +88,21 @@ export function createContactAction(env = process.env, fetcher = fetch) {
         headers['WWW-Authenticate'] = 'Bearer';
         return reply(401, 'invalid_token');
       }
-      const action = await actionRequest(request);
+      const action = await actionRequest(request, expectedAction);
       if (!action) return reply(400, 'invalid_request');
       if (!services) {
-        const config = configuration(env, portal);
-        services = { verify: portalVerifier(config, fetcher), canOpen: dataversePermissions(config, fetcher) };
+        const config = verifyOnly ? verificationConfiguration(env, portal) : configuration(env, portal);
+        services = {
+          verify: portalVerifier(config, fetcher),
+          canOpen: verifyOnly ? null : dataversePermissions(config, fetcher),
+        };
       }
       const contact = await services.verify(bearer[1], action.nonce);
       if (!contact) {
         headers['WWW-Authenticate'] = 'Bearer error="invalid_token"';
         return reply(401, 'invalid_token');
       }
+      if (verifyOnly) return reply(200, 'verified', { verified: true });
       if (!(await services.canOpen(contact, startedAt + ACTION_BUDGET_MS))) {
         return reply(403, 'denied', { action: ACTION, decision: 'denied' });
       }
@@ -106,4 +112,26 @@ export function createContactAction(env = process.env, fetcher = fetch) {
       return failureResponse(error, headers, reply);
     }
   };
+}
+
+export function createContactAction(env = process.env, fetcher = fetch) {
+  return createPortalHandler(env, fetcher, ACTION);
+}
+
+// Choose the contract at host startup. The request cannot switch a guide decision into a verification-only response.
+export function registerPortalFunctions(app, env = process.env, fetcher = fetch) {
+  if (!env.PORTAL_ORIGIN?.trim() || !env.PORTAL_CLIENT_ID?.trim()) return;
+  const register = (name, route, handler) =>
+    app.http(name, {
+      route,
+      methods: ['POST', 'OPTIONS'],
+      authLevel: 'anonymous',
+      handler,
+    });
+  register('verifyToken', 'verify-token', createPortalHandler(env, fetcher));
+  const client =
+    env.DATAVERSE_TENANT_ID?.trim() && env.DATAVERSE_CLIENT_ID?.trim() && env.DATAVERSE_CLIENT_SECRET?.trim();
+  if (env.DATAVERSE_ORIGIN?.trim() && (env.DATAVERSE_MANAGED_IDENTITY?.trim() || client)) {
+    register('contactAction', 'contact-action', createContactAction(env, fetcher));
+  }
 }

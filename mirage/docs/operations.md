@@ -291,7 +291,8 @@ The interpreter implements these functions, and refuses an argument count outsid
 `startsWith`, `endsWith`, `split`, `join`, `substring`, `skip`, `take`, `first`, `last`, `toLower`, `toUpper`, `trim`,
 `replace`, `ticks`, `utcNow`, `formatDateTime`, `addDays`, `addHours`, `addMinutes`, `addSeconds`, `addToTime`,
 `subtractFromTime`, `startOfDay`, `startOfHour`, `startOfMonth`, `dayOfWeek`, `dayOfMonth`, `dayOfYear`, `guid`,
-`base64ToString`, `decodeBase64`, `decodeUriComponent`, `union`, `workflow` and `result`
+`base64ToString`, `decodeBase64`, `uriComponent`, `encodeUriComponent`, `uriComponentToString`,
+`decodeUriComponent`, `union`, `workflow` and `result`
 ([function reference](https://learn.microsoft.com/en-us/azure/logic-apps/expression-functions-reference)).
 
 - **Dates and ids** read the run's `store.clock` and `store.ids`, so a fixed store repeats results. `utcNow([format])`
@@ -308,6 +309,9 @@ The interpreter implements these functions, and refuses an argument count outsid
   non-negative safe integers and reject overflow; `skip` and `take` keep collection types. `startsWith` and `endsWith`
   are case-insensitive and need two strings (null fails: use `coalesce(item()?['x_name'], '')`); `contains` is
   case-sensitive.
+- **URI components.** `uriComponent` and `encodeUriComponent` encode one string using UTF-8 and keep RFC 3986
+  unreserved characters. `uriComponentToString` shares the local `decodeUriComponent` implementation. When
+  composing a managed action path with `concat`, encode individual segments so slashes stay within their segment.
 - **Decoding and union.** `base64ToString` and `decodeBase64` decode base64 (whitespace ignored, padding required) to
   UTF-8 text; `decodeUriComponent` decodes `%` escapes as UTF-8 and a `+` as a space; an invalid UTF-8 sequence becomes
   U+FFFD and a `%` that starts no escape stays (`'100%'`, the `%A` of `'%E0%A4%A'`), as measured on a hosted flow.
@@ -359,6 +363,41 @@ const matches = evaluateFlowTriggerConditions(definition, { input, parameters })
 `inspectFlowExpression` reports syntax, known-function and arity diagnostics with the execution signatures; it never
 evaluates dynamic fields or infers types from an absent schema or sample.
 
+### Azure Logic Apps managed actions
+
+For an imported workflow with an [`ApiConnection` action](https://learn.microsoft.com/en-us/azure/logic-apps/logic-apps-workflow-actions-triggers#apiconnection-action),
+bind the [managed connection alias](https://learn.microsoft.com/en-us/troubleshoot/azure/logic-apps/troubleshoot-connector-configuration-permission-failures)
+to a connector in a trusted local pack. For example, both of the following select `logicapps.orders`.
+
+- Consumption uses `inputs.host.connection.name` equal to `@parameters('$connections')['orders']['connectionId']`.
+- Standard uses `inputs.host.connection.referenceName` equal to `orders`.
+
+The pack's operation name is the uppercase method. A local handler can check the resolved path and payload and
+supply a status and body for subsequent actions. For example, add this property to your pack:
+
+```js
+connectors: {
+  'logicapps.orders': {
+    operations: {
+      POST({ parameters }) {
+        if (parameters.path !== '/records') return { statusCode: 404, body: {} };
+        return { statusCode: 201, body: { count: parameters.body.count } };
+      },
+    },
+  },
+},
+```
+
+Use the existing Solution workflow import with `properties.definition`. For an HTTP Request trigger, set the
+operation mode to `exported` and call `POST /_sim/api/flow-triggers/<flowId>` with local simulator CSRF protection.
+Use synthetic values in the workflow. The interpreter resolves `path`, optional `queries` and optional `body`
+and handles the retry policy and `runAfter` locally. A path starts with a single slash. Pass query values in
+the separate object. The supported methods are GET, POST, PUT, PATCH, DELETE and HEAD.
+
+The binding uses the static alias only. No Azure deployment or connection-ID lookup occurs. Missing pack
+operations, dynamic aliases, explicit authentication, headers and managed webhook actions require a mock
+or a disabled action. Managed triggers and ARM deployment expressions remain outside this local contract.
+
 ## Connections and connectors
 
 An `OpenApiConnection` action, the built-in `Http` action and a Dataverse trigger resolve along this chain, and every
@@ -407,6 +446,8 @@ and binds Dataverse actions on its own. Portal role access and flow connection i
 | `http`                    | behaviour                                             | The `Http` action: `settings.rewrites` (longest prefix first), then only loopback URLs, no redirects, the remaining flow time as timeout.                                                                                                                                                                                                                                                                                                            |
 | `fixture`                 | behaviour                                             | The `Http` action answered by pack `httpFixtures` (method and URL pattern); no network.                                                                                                                                                                                                                                                                                                                                                              |
 | `pack:<id>`               | behaviour                                             | Pack `connectors[<connectorId>].operations[<operationId>]` called with `(request, context)`. Pack connector ids cannot be `flow`.                                                                                                                                                                                                                                                                                                                    |
+| `azure-blob`              | behaviour (native envelope: contract)                 | [Azure Blob actions](azure-blob-connector.md) over a named local storage provider. Bind one account and container per connection.                                                                                                                                                                                                                                                                                                                    |
+| `azure-queues`            | behaviour (native envelope: contract)                 | [Azure Queue Storage actions](azure-queues.md) on a configured local queue.                                                                                                                                                                                                                                                                                                                                                                          |
 | `memory-queue`            | behaviour (native envelope: contract)                 | Service Bus queue actions `SendMessage`, `SendMessages`, `GetMessagesFromQueueWithPeekLock`, `CompleteMessageInQueue`, `AbandonMessageInQueue`, `DeadLetterMessageInQueue` over the [local bus](messaging-and-outbox.md#local-message-bus); `queueType: DeadLetter` reads the dead-letter queue. Inside a run they join its transaction (a nested receive cannot wait: 400). Without a bus: 503 `ProviderUnavailable`. Topic actions are not mapped. |
 | `approvals`               | behaviour (native envelope: contract)                 | `CreateAnApproval`, `StartAndWaitForAnApproval`, `WaitForAnApproval`; see [flow runs](#flow-runs-waits-and-approvals).                                                                                                                                                                                                                                                                                                                               |
 | `custom-connector:<name>` | contract                                              | A Solution custom connector compiled from its OpenAPI 2.0 definition ([below](#custom-connectors)).                                                                                                                                                                                                                                                                                                                                                  |

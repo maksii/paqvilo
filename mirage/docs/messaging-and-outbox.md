@@ -176,7 +176,8 @@ How a plug-in step whose handler is a service endpoint delivers:
 | ------------------------------------------ | ---------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
 | 8 (Webhook)                                | POST to a loopback URL                                                             | the same                                                              |
 | 2 (Queue), 5 (Topic), 6 (Queue Persistent) | `bus.send(entity, RemoteExecutionContext, { messageId: OperationId, properties })` | skipped with `WEBHOOK_NOT_DELIVERED`; an async job ends Canceled (32) |
-| 1, 3, 4, 7, 9 and others                   | skipped; an async job ends Canceled (32)                                           | the same                                                              |
+| 7 (Event Hub), 9 (Event Grid)              | [Opt-in local JSON capture](#local-event-capture)                                  | skipped with `WEBHOOK_NOT_DELIVERED`, async job Canceled (32)         |
+| Other contracts                            | skipped, async job Canceled (32)                                                   | the same                                                              |
 
 - A skipped step's `WEBHOOK_NOT_DELIVERED` diagnostic and canceled job identify the contract number. They distinguish
   a missing messaging provider from a contract Mirage does not support.
@@ -191,10 +192,52 @@ How a plug-in step whose handler is a service endpoint delivers:
   (400, `0x80040265`) and `SERVICE_ENDPOINT_SEND_FAILED`.
 - **Asynchronous steps.** Sent after commit by the durable job: one message per committed event, none for a rolled-back
   write. The job ends Succeeded (30), or Failed when the send fails.
-- **Unmapped endpoints** raise `SERVICE_ENDPOINT_UNMAPPED` (id and name, never `authvalue`): a synchronous step fails
+- **Unmapped queue and topic endpoints** raise `SERVICE_ENDPOINT_UNMAPPED` (id and name, never `authvalue`): a synchronous step fails
   the operation, an asynchronous job ends Failed (31).
-- **TriggerServiceEndpointCheck** answers 204 for a mapped contract 2, 5 or 6 endpoint (sending nothing) and 400 for an
-  unmapped one; it probes a contract 8 endpoint only on a loopback URL, and refuses every other endpoint.
+- **TriggerServiceEndpointCheck** answers 204 for a mapped queue, topic or compatible event capture without sending
+  anything. It probes a contract 8 endpoint only on a loopback URL and returns 400 for unsupported configurations.
+
+### Local event capture
+
+Map a registered step's service endpoint by name or ID in `providers.messaging.endpoints`. For example, the
+following mappings capture two separate registrations on the built-in local bus.
+
+```json
+{
+  "providers": {
+    "messaging": {
+      "endpoints": {
+        "Widget changes": "local/event-grid/widgets",
+        "Widget stream": "local/event-hub/widgets"
+      }
+    }
+  }
+}
+```
+
+Use a single name segment starting with a letter or digit after the prefix. Select the
+[Dataverse service endpoint fields](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/reference/entities/serviceendpoint)
+on the corresponding row.
+
+| Contract | Fields            | Local message body                                                                                                                                                             |
+| -------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 7        | `messageformat=2` | [Event Hubs](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/work-event-data-azure-event-hub-solution) JSON execution context                             |
+| 9        | `schematype=1`    | One-element [Event Grid publisher array](https://learn.microsoft.com/en-us/azure/event-grid/event-schema) with the context in `data`                                           |
+| 9        | `schematype=2`    | One [CloudEvents 1.0](https://learn.microsoft.com/en-us/azure/event-grid/cloud-event-schema) object with the context in `data` and content type `application/cloudevents+json` |
+
+For contract 9, omit `messageformat` or set it to 2. Unsupported formats, missing schemas, mismatched prefixes and
+other providers skip the step with `WEBHOOK_NOT_DELIVERED` and cancel asynchronous jobs. Endpoint URLs and
+authentication fields are unused. Inspect the example captures at `GET /_sim/api/messages?entity=event-grid/widgets`
+and `GET /_sim/api/messages?entity=event-hub/widgets`.
+
+For contracts 7 and 9, the capture ID is `<OperationId>:<OwningExtension.Id>`. This keeps two registered steps on
+the same operation distinct while deduplicating retries of each step. Event Grid uses that ID in the envelope.
+The execution context retains its original operation ID.
+
+Mirage uses the operation creation time, type `Dataverse.<MessageName>`, subject `/tables/<table>/<row-id>`
+and CloudEvents source `/dataverse/<organization-id>` with unavailable identifiers omitted. This mapping is local
+and has no verified native Dataverse capture. The local queue models publisher output only. It does not connect
+to Azure, deliver subscriptions, generate Blob events, or implement partitions, consumer groups or checkpoints.
 
 ## `/_sim/` routes
 

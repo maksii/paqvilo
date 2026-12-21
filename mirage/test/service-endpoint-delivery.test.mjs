@@ -1,5 +1,5 @@
 // @test-kind unproven: local model of service endpoint (web hook) delivery; no native capture cited
-// Service endpoint contracts 2 (Queue), 5 (Topic) and 6 (Queue Persistent) delivered to the local message bus.
+// Service endpoint contracts 2, 5, 6 and opt-in event captures (7, 9) delivered to the local message bus.
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,6 +10,7 @@ import { EXTENSIONS } from '../lib/dataverse-extensions.mjs';
 import { install as installRegistration } from '../lib/dataverse-plugin-registration.mjs';
 import { serviceEndpointDelivery, webhookDelivery } from '../lib/dataverse-webhooks.mjs';
 import { createLocalMessageBus, messagingSettings } from '../lib/message-bus.mjs';
+import { createTraceStore } from '../lib/trace-store.mjs';
 import { wireRegisteredSteps } from './support/service-endpoint-pipeline.mjs';
 
 const WIDGET = '77777777-7777-4777-8777-777777777701';
@@ -68,7 +69,7 @@ function fixtureState() {
 // endpoints: providers.messaging.endpoints; bus false: no messaging provider.
 async function world(
   t,
-  { mode = 1, contract = 2, endpoints = { [ENDPOINT]: 'local/x-queue' }, bus: withBus = true } = {},
+  { mode = 1, contract = 2, endpoints = { [ENDPOINT]: 'local/x-queue' }, bus: withBus = true, fields = {} } = {},
 ) {
   const store = await new DataStore({ state: fixtureState() }).init();
   const diagnostics = [];
@@ -92,25 +93,28 @@ async function world(
       connectionmode: 1,
       authtype: 2,
       authvalue: 'invented-sas-key',
+      ...fields,
     },
     { admin: true },
   );
-  await store.create(
-    'sdkmessageprocessingstep',
-    {
-      sdkmessageprocessingstepid: STEP,
-      name: 'Invented queue step',
-      sdkmessageid: messageId,
-      sdkmessagefilterid: filterId,
-      eventhandler: { id: ENDPOINT, logical_name: 'serviceendpoint' },
-      stage: 40,
-      mode,
-      rank: 1,
-      statecode: 0,
-      supporteddeployment: 0,
-    },
-    { admin: true },
-  );
+  const register = (id, stage) =>
+    store.create(
+      'sdkmessageprocessingstep',
+      {
+        sdkmessageprocessingstepid: id,
+        name: `Invented queue step ${stage}`,
+        sdkmessageid: messageId,
+        sdkmessagefilterid: filterId,
+        eventhandler: { id: ENDPOINT, logical_name: 'serviceendpoint' },
+        stage,
+        mode,
+        rank: 1,
+        statecode: 0,
+        supporteddeployment: 0,
+      },
+      { admin: true },
+    );
+  await register(STEP, 40);
   const bus = createLocalMessageBus({ store });
   const messaging = {
     bus,
@@ -124,7 +128,7 @@ async function world(
     await api.close();
   });
   const job = () => store.tableRows('asyncoperation').find((row) => row.owningextensionid?.id === STEP);
-  return { store, bus, runner, diagnostics, job };
+  return { store, bus, runner, diagnostics, job, register };
 }
 
 const create = (store, id = WIDGET) => store.create('x_widget', { x_widgetid: id, x_name: 'alpha' }, { admin: true });
@@ -215,8 +219,8 @@ test('without a messaging provider a contract 2 job is Canceled', async (t) => {
   );
 });
 
-// @test-kind contract: an unsupported service endpoint is distinct from a queue without a messaging provider
-test('an Event Hub step reports its unsupported contract even with a mapped messaging provider', async (t) => {
+// @test-kind contract: Event Hubs capture requires an explicit local mapping and a JSON endpoint
+test('an ordinary queue mapping does not enable Event Hubs capture', async (t) => {
   const { store, runner, diagnostics, job } = await world(t, { contract: 7 });
   await create(store);
   await runner.drain();
@@ -227,7 +231,163 @@ test('an Event Hub step reports its unsupported contract even with a mapped mess
   assert.ok(!JSON.stringify(diagnostics).includes('invented-sas-key'));
 });
 
-test('TriggerServiceEndpointCheck accepts mapped contracts 2, 5 and 6 when a bus is configured', async () => {
+const gridMapping = { [ENDPOINT]: 'local/event-grid/widgets' };
+const hubMapping = { [ENDPOINT]: 'local/event-hub/widgets' };
+
+// @test-kind contract: the local bus must keep distinct steps that share an operation and destination
+test('local event captures retain both stages of the same operation', async (t) => {
+  const before = '77777777-7777-4777-8777-777777777704';
+  for (const [contract, endpoints, fields] of [
+    [9, gridMapping, { schematype: 2 }],
+    [7, hubMapping, { messageformat: 2 }],
+  ]) {
+    const { store, bus, register } = await world(t, { mode: 0, contract, fields, endpoints });
+    await register(before, 20);
+    await create(store);
+    const messages = bus.peek(endpoints[ENDPOINT].slice('local/'.length));
+    const contexts = messages.map(({ body }) => (contract === 9 ? body.data : body));
+    assert.deepEqual(
+      contexts.map((data) => data.Stage),
+      [20, 40],
+    );
+    assert.equal(contexts[0].OperationId, contexts[1].OperationId);
+    const ids = [before, STEP].map((step) => `${contexts[0].OperationId}:${step}`);
+    assert.deepEqual(
+      messages.map((message) => message.messageId),
+      ids,
+    );
+    if (contract === 9)
+      assert.deepEqual(
+        messages.map((message) => message.body.id),
+        ids,
+      );
+  }
+});
+
+// @test-kind unproven: local mapping of Dataverse activity to a publisher-side Event Grid envelope
+test('a committed step publishes one Event Grid event with operation time, identity and execution context', async (t) => {
+  const { store, runner, bus, job } = await world(t, {
+    contract: 9,
+    fields: { schematype: 1, messageformat: 2 },
+    endpoints: gridMapping,
+  });
+  await create(store);
+  await runner.drain();
+  assert.equal(job().statuscode, 30);
+  const messages = bus.peek('event-grid/widgets');
+  assert.equal(messages.length, 1);
+  const [{ messageId, contentType, body }] = messages;
+  assert.equal(contentType, 'application/json');
+  const [{ data }] = body;
+  assert.deepEqual(Object.keys(data), PROPERTIES);
+  assert.equal(messageId, `${data.OperationId}:${STEP}`);
+  assert.deepEqual(body, [
+    {
+      id: messageId,
+      eventType: 'Dataverse.Create',
+      subject: `/tables/x_widget/${WIDGET}`,
+      eventTime: new Date(job().createdon).toISOString(),
+      dataVersion: '1.0',
+      data,
+    },
+  ]);
+  assert.ok(!JSON.stringify(messages).includes('invented-sas-key'));
+});
+
+// @test-kind unproven: the local CloudEvents envelope wraps the synchronous context and joins a store transaction
+test('CloudEvents capture honors rollback and the synchronous SDK drive', async (t) => {
+  const { store, bus } = await world(t, {
+    mode: 0,
+    contract: 9,
+    fields: { schematype: 2 },
+    endpoints: gridMapping,
+  });
+  const write = () => store.createRecord('x_widget', { x_widgetid: WIDGET, x_name: 'alpha' }, { admin: true });
+  await assert.rejects(
+    store.transact(() => {
+      write();
+      throw new Error('rollback probe');
+    }),
+    /rollback probe/,
+  );
+  assert.deepEqual(bus.peek('event-grid/widgets'), []);
+  await store.transact(write);
+  const [message] = bus.peek('event-grid/widgets');
+  assert.equal(message.contentType, 'application/cloudevents+json');
+  const { data, time } = message.body;
+  assert.equal(data.IsInTransaction, true);
+  assert.equal(data.OperationCreatedOn, `/Date(${Date.parse(time)})/`);
+  assert.deepEqual(message.body, {
+    specversion: '1.0',
+    id: `${data.OperationId}:${STEP}`,
+    subject: `/tables/x_widget/${WIDGET}`,
+    source: data.OrganizationId ? `/dataverse/${data.OrganizationId}` : '/dataverse',
+    time,
+    type: 'Dataverse.Create',
+    datacontenttype: 'application/json',
+    data,
+  });
+});
+
+// @test-kind contract: JSON Event Hubs captures preserve the execution context without an Event Grid envelope
+test('an Event Hubs mapping captures a JSON execution context', async (t) => {
+  const { store, runner, bus, job } = await world(t, {
+    contract: 7,
+    fields: { messageformat: 2 },
+    endpoints: hubMapping,
+  });
+  await create(store);
+  await runner.drain();
+  assert.equal(job().statuscode, 30);
+  const [message] = bus.peek('event-hub/widgets');
+  assert.equal(message.contentType, 'application/json');
+  assert.equal(message.messageId, `${message.body.OperationId}:${STEP}`);
+  assert.deepEqual(Object.keys(message.body), PROPERTIES);
+  assert.equal(message.body.PrimaryEntityId, WIDGET);
+});
+
+// @test-kind contract+security: full traces distinguish local event captures and omit endpoint authentication
+test('an awaited synchronous step traces the event envelope and no endpoint credentials', async (t) => {
+  const { store, bus } = await world(t, {
+    mode: 0,
+    contract: 9,
+    fields: { schematype: 1, url: 'https://events.example.test/unused?key=invented-query-value' },
+    endpoints: gridMapping,
+  });
+  const traces = createTraceStore({ settings: { level: 'full' } });
+  store.traces = traces;
+  const request = traces.start({ kind: 'http', name: 'POST /invented/widgets' });
+  await traces.run(request, () => create(store));
+  request.end();
+  const { spans } = traces.tree(request.traceId);
+  const send = spans.find((span) => span.kind === 'webhook');
+  assert.equal(send.attributes.transport, 'eventgrid');
+  assert.equal(send.attributes.external, false);
+  assert.equal(send.input.contentType, 'application/json');
+  assert.deepEqual(send.input.body, bus.peek('event-grid/widgets')[0].body);
+  assert.equal(
+    spans.some((span) => span.kind === 'http-out'),
+    false,
+  );
+  assert.doesNotMatch(JSON.stringify(spans), /invented-sas-key|invented-query-value/);
+});
+
+// @test-kind contract: an incompatible Event Grid endpoint is canceled and does not fall back to a plain queue
+test('an XML event registration cannot publish to a JSON capture', async (t) => {
+  const { store, runner, bus, job } = await world(t, {
+    contract: 9,
+    fields: { messageformat: 3, schematype: 1 },
+    endpoints: gridMapping,
+  });
+  await create(store);
+  await runner.drain();
+  assert.equal(job().statuscode, 32);
+  assert.match(job().message, /contract 9 is not supported.*JSON/);
+  assert.deepEqual(bus.peek('event-grid/widgets'), []);
+});
+
+// @test-kind contract: the simulator checks routing without making a delivery
+test('TriggerServiceEndpointCheck accepts mapped queues and compatible local event captures', async () => {
   const store = await new DataStore({ state: emptyState() }).init();
   const bus = createLocalMessageBus({ store });
   const action = (providers) => {
@@ -258,4 +418,22 @@ test('TriggerServiceEndpointCheck accepts mapped contracts 2, 5 and 6 when a bus
     (error) => error.status === 400,
   );
   assert.equal(bus.peek('x-queue').length, 0, 'the check sends nothing');
+  const grid = { serviceendpointid: ENDPOINT, contract: 9, schematype: 2 };
+  const hub = { serviceendpointid: ENDPOINT, contract: 7, messageformat: 2 };
+  const gridProbe = action({ messaging: { bus, settings: messagingSettings({ endpoints: gridMapping }) } });
+  const hubProbe = action({ messaging: { bus, settings: messagingSettings({ endpoints: hubMapping }) } });
+  assert.deepEqual(await gridProbe(grid), { status: 204 });
+  assert.deepEqual(await hubProbe(hub), { status: 204 });
+  await assert.rejects(gridProbe(hub), /contract 7 is not supported/);
+  await assert.rejects(gridProbe({ ...grid, schematype: null }), /contract 9 is not supported/);
+  await assert.rejects(hubProbe({ ...hub, messageformat: 1 }), /contract 7 is not supported/);
+  const external = {
+    id: 'local',
+    send: () => assert.fail('no external send'),
+    descriptor: { kind: 'servicebus-emulator' },
+  };
+  const refused = action({ messaging: { bus: external, settings: messagingSettings({ endpoints: gridMapping }) } });
+  await assert.rejects(refused(grid), /contract 9 is not supported/);
+  assert.deepEqual(bus.peek('event-grid/widgets'), []);
+  assert.deepEqual(bus.peek('event-hub/widgets'), []);
 });

@@ -15,6 +15,7 @@ const SECRET_NAMES = [
   'pwd',
   'accountkey',
   'instrumentation[_-]?key',
+  'pop[_-]?receipt',
   'sharedaccesskey(?!name)',
   'primarykey',
   'secondarykey',
@@ -51,7 +52,7 @@ const limitText = (value, limit = 12000, detach = false) => {
 // complete key/value match. This keeps malformed long identifiers linear. A quoted value without its closing quote
 // runs to the end of the text. A key or value quoted as an HTML entity (&quot; or &#34;) is matched like a quoted one.
 const secretAssignment =
-  /((password|passwd|secret|token|authorization|cookie|credential|api[_-]?key|signature|pwd|accountkey|instrumentation[_-]?key|sharedaccesskey|primarykey|secondarykey|subscription[_-]?key|functions?[_-]?key)(?:["']|&quot;|&#34;)?\s*(?:=|:|\beq\b)\s*)(?:"[^"]*"|'[^']*'|"[^"]*|'[^']*|&quot;[\s\S]*?(?:&quot;|$)|&#34;[\s\S]*?(?:&#34;|$)|[^\s&<>;,]+)/gi; // NOSONAR: preserve the exact grammar and captured values
+  /((password|passwd|secret|token|authorization|cookie|credential|api[_-]?key|signature|pwd|accountkey|instrumentation[_-]?key|pop[_-]?receipt|sharedaccesskey|primarykey|secondarykey|subscription[_-]?key|functions?[_-]?key)(?:["']|&quot;|&#34;)?\s*(?:=|:|\beq\b)\s*)(?:"[^"]*"|'[^']*'|"[^"]*|'[^']*|&quot;[\s\S]*?(?:&quot;|$)|&#34;[\s\S]*?(?:&#34;|$)|[^\s&<>;,]+)/gi; // NOSONAR: preserve the exact grammar and captured values
 
 function redactSecretAssignments(text) {
   let cursor = 0;

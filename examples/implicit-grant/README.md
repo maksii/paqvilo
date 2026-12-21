@@ -41,6 +41,56 @@ node bin/paqvilo.mjs mirage dev --config examples/implicit-grant/paqvilo.config.
 
 In the Function terminal, use [the local settings template](functions/local.settings.example.json) as a reference and supply the same value as `DATAVERSE_CLIENT_SECRET`. Set these values in that terminal or copy the template to the ignored `functions/local.settings.json`. Run `func start` from [the Function directory](functions/). Use the exact host names in the settings. `localhost` and `127.0.0.1` represent different browser origins.
 
+### Verify a portal token without Dataverse
+
+Use `POST /api/verify-token` to check the Power Pages signing certificate and token claims independently of contact
+permissions. Follow the signing, HTTPS, CORS and CSP steps below. Before deploying, set `PORTAL_ORIGIN` to the exact
+HTTPS site origin and `PORTAL_CLIENT_ID` to one registered client ID. Leave all `DATAVERSE_*` settings unset.
+The Functions host registers only `verifyToken` at startup. The guide endpoint requires a Dataverse origin and
+either a managed identity setting or all three client credentials. Keep the demo page pointed at the guide endpoint.
+
+Use this example in a signed-in page's JavaScript. Replace the client ID and Function hostname with your own
+trusted settings. Call `verifyPortalToken()` from a button handler. Each request uses independent random state and
+nonce values of exactly 20 URL-safe characters. The HTTP triggers use anonymous Functions authentication so the
+browser never needs a Function key. The application verifies the portal bearer on every POST.
+
+```js
+async function verifyPortalToken() {
+  const challenge = () =>
+    btoa(String.fromCodePoint(...crypto.getRandomValues(new Uint8Array(15))))
+      .replaceAll('+', '-')
+      .replaceAll('/', '_');
+  const state = challenge();
+  const nonce = challenge();
+  const query = new URLSearchParams({ client_id: 'paqvilo-guide', response_type: 'token', state, nonce });
+  const portal = await fetch('/_services/auth/token?' + query, {
+    method: 'POST',
+    headers: { 'X-Requested-With': 'XMLHttpRequest' },
+    credentials: 'same-origin',
+    cache: 'no-store',
+    redirect: 'error',
+  });
+  if (!portal.ok || portal.headers.get('state') !== state) throw new Error('Portal token request failed.');
+  const token = (await portal.text()).trim();
+  if (token.length >= 16384 || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(token)) throw new Error('Invalid token format.');
+  const response = await fetch('https://function-app.example/api/verify-token', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nonce }),
+    credentials: 'omit',
+    cache: 'no-store',
+    redirect: 'error',
+  });
+  const { verified, correlationId } = await response.json();
+  return { verified: response.status === 200 && verified === true, correlationId };
+}
+```
+
+A successful check returns HTTP 200 with `{"verified":true,"correlationId":"<request reference>"}`. It grants no
+contact permissions. A missing or invalid bearer or a mismatched nonce returns 401. A malformed body or an
+`action` field returns 400 with a valid bearer. Check the allowed origin for 403, public-key retrieval for 502
+and Function settings for 503. Record only the result and request reference. Keep tokens and nonces out of logs.
+
 ### Use an Azure-hosted Function
 
 1. In Power Platform admin center, upload a dedicated signing certificate under **Security → Custom Certificates**. The management API certificate type for this section is `MANAGED`. In Portal Management, set `CustomCertificates/ImplicitGrantflow` to its thumbprint and register the client ID on that website. Keep the ID token lifetime short. [Power Pages flow and site settings](https://learn.microsoft.com/en-us/power-pages/security/oauth-implicit-grant-flow) · [Certificate upload requirements](https://learn.microsoft.com/en-us/power-pages/admin/manage-custom-certificates)
@@ -72,7 +122,8 @@ dependency collection because Dataverse record URLs can identify contacts. [Conf
 
 Copy the request reference from the demo. In the linked Log Analytics workspace, open **Logs** and run this query
 with that reference to find the Function decision and elapsed time. For a dependency failure, read the service,
-upstream status and upstream request ID alongside the reference.
+upstream status and upstream request ID alongside the reference. For `/api/verify-token`, replace `contact_action`
+with `token_verification` in the filter.
 
 ```kusto
 let requestReference = "<request reference>";
