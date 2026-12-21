@@ -70,6 +70,7 @@ import {
   appTraceSurface,
   staffActor,
 } from './organization-host.mjs';
+import { observedConfig } from './project-config.mjs';
 import { deploymentProfilesSummary, withDefinedVariables } from './deployment-profiles.mjs';
 import { createCanvasHandler } from './canvas-http.mjs';
 import { createCanvasRuntime } from './canvas-runtime.mjs';
@@ -294,6 +295,7 @@ function profileDefaultLocation({ setup, project }) {
     loadOrganizationSources({
       solutionRoots,
       solutionOrder: options.solutionOrder,
+      analysisLimits: options.analysisLimits,
       modelDriven,
       lcid,
       cacheFile: sourceCacheFile,
@@ -301,6 +303,7 @@ function profileDefaultLocation({ setup, project }) {
       diagnostic: (entry) => sourceDiagnostic(entry),
       uninstalled,
       pluginAssemblyBuilds: options.pluginAssemblyBuilds,
+      pluginAssemblySources: options.pluginAssemblySources,
       selectedPluginRoot: options.selectedPluginRoot,
     });
   let sources = await readSources();
@@ -481,6 +484,7 @@ function profileDefaultLocation({ setup, project }) {
     });
   const config = () => ({
     ...store.state.simulator,
+    pluginOutbound: organizationHost.pluginOutbound(),
     runtime,
     simulation,
     dataverse: dvSummary(),
@@ -603,7 +607,12 @@ function profileDefaultLocation({ setup, project }) {
         workflows: sources.workflows,
         clientResources: sources.clientResources,
         mappings: store.snapshot({ sections: ['mappings'] }).mappings,
-        bindings: graphBindings({ environmentVariables: options.environmentVariables, profile }),
+        bindings: graphBindings({
+          environmentVariables: options.environmentVariables,
+          profile,
+          connectors: organizationHost.connectors,
+          references: sources.solutionData?.connectionReferences,
+        }),
       }),
     });
   /** @type {Array<[string, (url: URL) => any]>} */
@@ -916,8 +925,13 @@ function profileDefaultLocation({ setup, project }) {
       staffSession: sessionHandler,
       dataverseAdmin,
       configure: async (patch) => {
-        if (Object.keys(patch).some((key) => key !== 'operations'))
+        if (Object.keys(patch).some((key) => key !== 'operations' && key !== 'pluginOutbound'))
           throw fail('Change runtime configuration in Setup and restart this instance.', 409, 'RuntimeRestartRequired');
+        const applyOutbound = organizationHost.stagePluginOutbound(patch, fail);
+        if (applyOutbound && !Object.hasOwn(patch, 'operations')) {
+          applyOutbound();
+          return exposed();
+        }
         // Each entry is refused as PATCH /_sim/api/operations/<key> refuses it; the checked map is the patch itself.
         checkOperationOverrides(patch.operations, operations, fail);
         const overrides = patch.operations ?? {};
@@ -927,6 +941,7 @@ function profileDefaultLocation({ setup, project }) {
             store.state.simulator.operations = overrides;
           }),
         );
+        applyOutbound?.();
         return exposed();
       },
       shutdown: () => {
@@ -1266,6 +1281,7 @@ function profileDefaultLocation({ setup, project }) {
       }
       dataverse = await organizationHost.startApi({
         host,
+        observed: observedConfig(options.observed),
         tls: dataverseCertificate && { key: dataverseCertificate.key, cert: dataverseCertificate.cert },
         managedIdentities: managedIdentityList,
         managedIdentityMode: settings.managedIdentity?.mode ?? 'appservice',

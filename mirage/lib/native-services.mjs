@@ -189,7 +189,7 @@ const rootEntity = (fetch) => {
 };
 const linkAliases = (node, out = new Map()) => {
   for (const link of childNodes(node, 'link-entity')) {
-    if (link.attrs.alias) out.set(link.attrs.alias, link);
+    if (link.attrs.alias) out.set(link.attrs.alias, { link, source: node.attrs.name });
     linkAliases(link, out);
   }
   return out;
@@ -314,9 +314,22 @@ function viewOrders(fetch) {
 function columnMetadata(metadata, entity, fetch, name) {
   const [alias, attribute] = name.includes('.') ? name.split('.') : [null, name];
   const linked = alias ? linkAliases(rootEntity(fetch)).get(alias) : null;
-  const table = linked?.attrs.name ?? entity;
+  const table = linked?.link.attrs.name ?? entity;
   const field = entityFields(metadata, table)[canonical(attribute)];
-  return { table, attribute, field };
+  return { table, attribute, field, linked };
+}
+
+// A linked view cell describes the target attribute, but its header also identifies the lookup
+// on the immediate parent of the link. A reverse or arbitrary join need not have a lookup there.
+function columnHeading(cell, field, attribute, linked, metadata) {
+  const label = field?.label ?? cell.label ?? attribute;
+  if (!linked) return label;
+  if (cell.label) return cell.label;
+  const to = canonical(linked.link.attrs.to);
+  if (!to) return label;
+  const lookup = entityFields(metadata, linked.source)[to] ?? standardFields(linked.source)[to];
+  if (!lookup?.label || !/^(?:lookup|owner|customer)$/i.test(lookup.dataverseType ?? lookup.type)) return label;
+  return `${label} (${lookup.label})`;
 }
 
 function compactAttributeMetadata(entity, attribute, field, primaryName) {
@@ -342,7 +355,7 @@ function overrideFor(settings, name) {
 // The ViewLayout column of one view cell.
 function layoutColumn(cell, { entity, primaryName, metadata, settings, masked, disableSorting, fetch }) {
   const override = overrideFor(settings, cell.name);
-  const { table, attribute, field: known } = columnMetadata(metadata, entity, fetch, cell.name);
+  const { table, attribute, field: known, linked } = columnMetadata(metadata, entity, fetch, cell.name);
   // A platform lookup view names system columns the export does not describe.
   // Otherwise a standard column the export leaves out (not customized) keeps its standard table definition and
   // label, unless the cell names its own label.
@@ -354,7 +367,7 @@ function layoutColumn(cell, { entity, primaryName, metadata, settings, masked, d
   const width = Number(override?.Width) || (cell.widthless ? 0 : Number(cell.width) || 100);
   return {
     LogicalName: cell.name,
-    Name: localizedText(override?.DisplayName, field?.label ?? cell.label ?? attribute),
+    Name: localizedText(override?.DisplayName, columnHeading(cell, field, attribute, linked, metadata)),
     Metadata: compactAttributeMetadata(table, attribute, field, primaryName),
     Width: width,
     // Multi-select choice columns cannot sort; memo columns can.
@@ -1139,7 +1152,7 @@ function applySort(fetch, sort) {
   const aliases = linkAliases(entity);
   for (const part of sort) {
     const [alias, attribute] = part.attribute.includes('.') ? part.attribute.split('.') : [null, part.attribute];
-    const target = alias ? aliases.get(alias) : entity;
+    const target = alias ? aliases.get(alias)?.link : entity;
     if (!target) continue;
     target.children.push({
       name: 'order',

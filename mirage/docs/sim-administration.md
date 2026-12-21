@@ -415,7 +415,7 @@ form posts, pack endpoints and any request whose `Accept` names JSON but not HTM
 | ------------------------------------------------------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------- |
 | `/status`                                                                       | both        | [Status payload](#status-payload)                                                                                    |
 | `/state`, `/simulation`, `/diagnostics`                                         | both        | Runtime state; [simulation level](simulation-levels.md#inspect-and-change-a-level) report; findings                  |
-| `/config`                                                                       | both        | Power Pages: `PATCH` only. Standalone: `GET`, and `PATCH` of `operations` (else 409 `RuntimeRestartRequired`)        |
+| `/config`                                                                       | both        | Power Pages `PATCH`. Standalone `GET` and `PATCH` for `operations` and `pluginOutbound` (else 409).                  |
 | `/platform-settings`                                                            | both        | Platform rules: `GET`, `PATCH`, `DELETE /platform-settings/<key>` ([experiments](configuration-experiments.md))      |
 | `/dataverse`                                                                    | both        | Organization identity and API, one shape on both hosts ([Dataverse API](dataverse-api.md#administration))            |
 | `/records/<table>[/<id>]`                                                       | both        | Local record administration                                                                                          |
@@ -439,6 +439,10 @@ form posts, pack endpoints and any request whose `Accept` names JSON but not HTM
 | `/reference`, `/assets`, `/live`                                                | Power Pages | Reference enrichment, asset capture, live connection (`/live/connect`, `/live/disconnect`)                           |
 | `/reset`, `/reload`                                                             | Power Pages | `POST`: reset state, reload sources                                                                                  |
 | `/shutdown`                                                                     | both        | `POST`: stop the runtime (202)                                                                                       |
+
+Both hosts accept [live CLR HTTP policy updates](dataverse-plugins.md#clr-plug-in-http) through
+`PATCH /config`. Only the running organization retains the policy. Standalone returns `RuntimeRestartRequired`
+for settings that require restarting the runtime.
 
 Configuration changes and background writes: `PATCH /config` and `PATCH`/`DELETE /operations/<key>` apply their
 change to the state as it is when they commit, in the queue that asynchronous plug-in jobs and SDK writes commit

@@ -22,6 +22,8 @@ test('pluginOutbound validates the catalogue and project, and changes runtime id
   assert.deepEqual(runtimeOptions({ catalogue, project }).pluginOutbound, project.pluginOutbound);
   for (const value of [
     { allow: 'all' },
+    { mode: 'all' },
+    { entraAuthority: 'remote' },
     { rewrites: [{ from: 'http://localhost/', to: 'http://127.0.0.1/' }] },
     { rewrites: {} },
     { rewrite: [] },
@@ -97,10 +99,11 @@ namespace Invented.WidgetRules {
      var result = client.PostAsync(url, new StringContent(context.PrimaryEntityId.ToString())).GetAwaiter().GetResult();
      if(result.StatusCode!=HttpStatusCode.Accepted) throw new Exception("Expected a queued callback");
     }
-   } else if (kind == "client") {
+   } else if (kind == "client" || kind == "pid") {
     using (var client = new HttpClient()) {
      var response = post ? client.PostAsync(url, new StringContent(body, System.Text.Encoding.UTF8, "application/x-www-form-urlencoded")) : client.GetAsync(url);
      target["fx_note"] = response.GetAwaiter().GetResult().Content.ReadAsStringAsync().GetAwaiter().GetResult();
+     if (kind == "pid") target["fx_note"] += " " + System.Diagnostics.Process.GetCurrentProcess().Id;
     }
    } else {
     var request = (HttpWebRequest)WebRequest.Create(url);
@@ -234,5 +237,176 @@ test(
       );
       await app.close();
     }
+  },
+);
+
+async function configureOutbound(app, pluginOutbound, status = 200) {
+  const response = await fetch(app.url + '/_sim/api/config', {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json', 'x-sim-csrf': app.csrf },
+    body: JSON.stringify({ pluginOutbound }),
+  });
+  const result = await response.json();
+  assert.equal(response.status, status, JSON.stringify(result.error));
+  return result.config?.pluginOutbound;
+}
+
+test(
+  'live rewrites switch loopback ports in a warmed CLR host and reset without opening external HTTP',
+  { skip: CLR_SKIP },
+  async (t) => {
+    const fixture = await uploadedPlugin(t);
+    const app = await createSimulator({ ...fixture, dataverse: { enabled: true, port: 0, tls: false } });
+    ownedFixture(t).add(() => app.close());
+    const post = (url) =>
+      fetch(app.url + '/_api/fx_widgets', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', __RequestVerificationToken: app.csrf },
+        body: JSON.stringify({ fx_title: 'pid ' + url }),
+      });
+    const login = 'https://login.microsoftonline.com/';
+    const path = '00000000-0000-0000-0000-000000000000/oauth2/v2.0/token';
+    const warm = await service(t);
+    const send = async (url, target) => {
+      const received = once(target.worker, 'message', { signal: t.signal });
+      const response = await post(url);
+      assert.equal(response.status, 204, await response.text());
+      assert.equal((await received)[0].url, '/' + path);
+      return app.store.snapshot().tables.fx_widget.at(-1).fx_note;
+    };
+    const expected = await send(warm.origin + path, warm);
+    assert.match(expected, /^Form received \d+$/);
+    for (const target of [warm, await service(t)]) {
+      const rewrites = [{ from: login, to: target.origin }];
+      assert.deepEqual(await configureOutbound(app, { mode: 'loopback', rewrites }), { allow: 'loopback', rewrites });
+      await configureOutbound(app, policy('https://outside.invalid/'), 400);
+      await configureOutbound(app, { mode: 'all' }, 400);
+      assert.equal(await send(login + path, target), expected);
+    }
+    // The local authority answers the unregistered fixture client itself while Execute waits.
+    await configureOutbound(app, { entraAuthority: 'local' });
+    const answer = await post(login + app.dataverse.tenantId + '/oauth2/v2.0/token');
+    assert.equal(answer.status, 204, await answer.text());
+    const detail = app.store.snapshot().tables.fx_widget.at(-1).fx_note;
+    assert.match(detail, /AADSTS700016/);
+    assert.ok(detail.includes(app.dataverse.tenantId));
+    assert.deepEqual(await configureOutbound(app, { rewrites: [] }), { allow: 'loopback', rewrites: [] });
+    const blocked = await post(login + path);
+    assert.equal(blocked.status, 400, await blocked.text());
+    assert.ok(app.state().diagnostics.some(({ code }) => code === 'PLUGIN_CLR_OUTBOUND_DENIED'));
+  },
+);
+
+test('the local Entra rewrite requires a listening authority', async (t) => {
+  const fixture = await pluginFixture(t);
+  await configureOutbound(fixture.app, { entraAuthority: 'local' }, 400);
+  const initial = fixture.app.store.snapshot();
+  await fixture.app.close();
+  await assert.rejects(
+    createSimulator({
+      sourceDir: fixture.portal,
+      solutionRoots: [fixture.solution],
+      initial,
+      watch: false,
+      pluginOutbound: { entraAuthority: 'local' },
+    }),
+    /requires the local Dataverse API listener/,
+  );
+});
+
+test('standalone config exposes and restores the local Entra rewrite with the listener port assigned at startup', async (t) => {
+  const fixture = await pluginFixture(t, { simulator: false });
+  const app = await createSimulator({
+    solutionRoots: [fixture.solution],
+    runtime: { kind: 'dataverse-api' },
+    watch: false,
+    dataverse: { port: 0, tls: false, tds: { enabled: false } },
+    pluginOutbound: { entraAuthority: 'local' },
+  });
+  ownedFixture(t).add(() => app.close());
+  const current = async () => (await (await fetch(app.url + '/_sim/api/config')).json()).pluginOutbound;
+  const before = await current();
+  assert.equal(before.entraAuthority, 'local');
+  assert.deepEqual(app.store.pluginOutbound.rewrites, [
+    { from: 'https://login.microsoftonline.com/', to: app.dataverse.origin + '/' },
+  ]);
+  await configureOutbound(app, { rewrites: [] });
+  assert.deepEqual(app.store.pluginOutbound.rewrites, []);
+  await configureOutbound(app, policy('https://outside.invalid/'), 400);
+  assert.deepEqual((await current()).rewrites, []);
+  assert.deepEqual(await configureOutbound(app, null), before);
+  await configureOutbound(app, { rewrites: [] });
+  assert.deepEqual(await configureOutbound(app, before), before);
+  assert.equal(app.store.pluginOutbound.rewrites[0].to, app.dataverse.origin + '/');
+});
+
+// @test-kind contract: a selected startup profile owns its companion, which answers real CLR HTTP through the rewrite.
+test(
+  'a startup profile routes the selected CLR step to a supervised local companion',
+  { skip: CLR_SKIP },
+  async (t) => {
+    const { freePort } = await import('../../lense/setup/preview.mjs');
+    const fixture = await uploadedPlugin(t);
+    const configDir = path.dirname(fixture.sourceDir);
+    const port = await freePort(0);
+    const origin = 'http://127.0.0.1:' + port;
+    const key = 'plugin-step:' + pluginId(3);
+    const serviceDir = path.join(configDir, 'companion');
+    await fs.mkdir(serviceDir);
+    await fs.writeFile(
+      path.join(serviceDir, 'server.mjs'),
+      `
+    import http from 'node:http';
+    const { MIRAGE_DATAVERSE_ORIGIN, MIRAGE_AUTHORITY_URL, MIRAGE_PORTAL_ORIGIN, PORT } = process.env;
+    http.createServer((request,response) => {
+      if (request.url === '/ready') return response.end();
+      response.end(JSON.stringify([MIRAGE_DATAVERSE_ORIGIN, MIRAGE_AUTHORITY_URL, MIRAGE_PORTAL_ORIGIN, request.url]));
+    }).listen(Number(PORT), '127.0.0.1');
+  `,
+    );
+    const catalogue = resolveCatalogueSettings(
+      {
+        profiles: {
+          disabled: { operations: { [key]: { mode: 'disabled' } } },
+          enabled: {
+            dataverse: { enabled: true, port: 0 },
+            operations: { [key]: { mode: 'clr' } },
+            companionServices: [
+              {
+                name: 'test-companion',
+                cwd: 'companion',
+                command: [process.execPath, 'server.mjs'],
+                readinessUrl: origin + '/ready',
+                rewriteFrom: [from],
+                env: { PORT: String(port) },
+              },
+            ],
+          },
+        },
+      },
+      { configDir },
+    );
+    for (const profile of ['disabled', 'enabled']) {
+      const app = await createSimulator({ ...fixture, ...runtimeOptions({ catalogue, args: { profile } }) });
+      ownedFixture(t).add(() => app.close());
+      const operations = (await (await fetch(app.url + '/_sim/api/operations')).json()).items;
+      assert.equal(operations.find((item) => item.key === key).mode, profile === 'enabled' ? 'clr' : 'disabled');
+      if (profile === 'enabled') {
+        const response = await fetch(app.url + '/_api/fx_widgets', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', __RequestVerificationToken: app.csrf },
+          body: JSON.stringify({ fx_title: 'client ' + from + 'work' }),
+        });
+        assert.equal(response.status, 204, await response.text());
+        assert.deepEqual(JSON.parse(app.store.snapshot().tables.fx_widget.at(-1).fx_note), [
+          app.dataverse.origin,
+          app.dataverse.authority,
+          app.url,
+          '/work',
+        ]);
+      }
+      await app.close();
+    }
+    await assert.rejects(fetch(origin + '/ready'), /fetch failed/);
   },
 );

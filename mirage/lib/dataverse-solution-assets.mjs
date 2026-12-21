@@ -310,6 +310,7 @@ function walkDirectory(bytes, { end, start, count }, limits, options) {
       { name, strict } = directoryEntryName(bytes, cursor, info, names, strictNames),
       refusal = directoryEntryRefusal(info);
     if (refusal && strict) fail(refusal, 'UnsupportedArchive');
+    options.validateEntrySize?.(name, info.unpacked);
     if (!refusal) total = directoryEntryTotal(info, limits, total);
     const local =
       refusal && info.local === 0xffffffff ? null : localRange(bytes, info, name, start, deferred || refusal !== null);
@@ -326,7 +327,8 @@ function walkDirectory(bytes, { end, start, count }, limits, options) {
 /**
  * Validates a stored/deflated single-disk ZIP directory without inflating a payload. Symlinks, encryption, ZIP64,
  * duplicate or overlapping local headers, offsets outside the archive and declared sizes above the budget fail first.
- * `deferLocalHeaders` keeps a local-header content mismatch on its member (`member.error`). `onEntry(name)` sees each
+ * `deferLocalHeaders` keeps a local-header content mismatch on its member (`member.error`). `validateEntrySize(name, unpackedBytes)` may impose stricter per-member bounds.
+ * `onEntry(name)` sees each
  * validated member, including directories and payloads the caller excludes. `strictNames(name)` says which entries get the
  * cosmetic name rules and the case-folded duplicate check; by default every entry gets them.
  */

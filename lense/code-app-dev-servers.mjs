@@ -332,6 +332,8 @@ async function startApp(app, state) {
     const reused = await ready(url, state.probe, probeSignal(state.signal, watch.abort.signal));
     throwIfStartupAborted(state.signal);
     throwIfGuardExpired(watch, app, url);
+    if (reused && !state.reuse)
+      throw new Error('Companion service ' + app.name + ' already has a listener at ' + url.origin + '.');
     if (reused) state.output(`[code app ${app.name}] using existing ${url.origin}\n`);
     else await startOwnedApp(app, url, state, watch);
   } finally {
@@ -345,6 +347,7 @@ export async function startCodeAppDevServers(
   {
     signal,
     mirageUrl,
+    reuse = true,
     onFailure = () => {},
     output = (text) => process.stdout.write(text),
     lookup,
@@ -370,6 +373,7 @@ export async function startCodeAppDevServers(
     if (errors.length) throw new AggregateError(errors, 'Could not stop Code App dev servers.');
   };
   const state = {
+    reuse,
     signal,
     platform,
     mirageUrl,

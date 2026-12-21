@@ -11,6 +11,7 @@ import {
   PLATFORM_RESOURCES,
   bootstrapVariant,
   nativePageRegions,
+  localizePlatformBundles,
   platformBundleFor,
   platformShell,
   pageKind,
@@ -24,6 +25,21 @@ const SITE = '5a1d9b2a-7c3e-4a5b-9d6e-1a2b3c4d5e6f';
 const CONTACT = 'c0000000-0000-4000-8000-000000000011';
 const VALIDATED =
   'var Page_Validators = (window.Page_Validators || []).concat([document.getElementById("RequiredFieldValidatorname")].filter(Boolean));';
+
+// @test-kind security: only identified platform assets become same-origin script or stylesheet resources under confinement.
+test('the CDN mapping ignores lookalike origins, unknown bundles, unrelated attributes and tag-shaped data', () => {
+  const cdn = 'https://content.powerapps.com';
+  const path = '/resource/powerappsportal/dist/pcf.bundle-123abc.js';
+  const unchanged = `<script src="${cdn}.invalid${path}"></script>
+    <script src="${cdn}${path.replace('pcf.', 'custom.')}"></script>
+    <script src="${cdn}/other/pcf.bundle-123abc.js"></script>
+    <script data-src="${cdn}${path}">const url = '${cdn}${path}'</script>
+    <link rel="canonical" href="${cdn}${path}">
+    <a href="${cdn}${path}" title='<script src="${cdn}${path}"></script>'>Example</a>`;
+  const markup = (origin) => `<script SRC = '${origin}${path}?a=1&amp;b=2#tag'></script>
+    <link rel="preload" as="script" href=${origin}${path}>`;
+  assert.equal(localizePlatformBundles(unchanged + markup(cdn)), unchanged + markup(''));
+});
 
 // @test-kind contract: Paqvilo's runtime injection keeps authored markup and saved form state
 test('runtime ViewState keys preserve authored markup and entity-like text inside the saved form state', () => {

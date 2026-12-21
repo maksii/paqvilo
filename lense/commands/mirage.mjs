@@ -990,7 +990,9 @@ export async function discoveries(
     }
     // The machine name stays in the record: the sessions a status or start reports do not publish it.
     const { portals, host: ignoredHost, ...base } = record; // NOSONAR: binding is excluded from the rest object
-    const entries = Array.isArray(portals) ? portals.map((portal) => ({ ...base, ...portal, id: portal.id })) : [base];
+    const entries = Array.isArray(portals)
+      ? portals.map((portal) => ({ ...base, ...portal, id: portal.id, ...(base.organization ? { portals } : {}) }))
+      : [base];
     for (const entry of entries) {
       signal?.throwIfAborted();
       const asked =
@@ -1405,7 +1407,7 @@ export async function mirageCommandConfiguration(
   const bare = await bareFolderConfiguration(values, action);
   if (bare) return bare;
   // stop selects the runtimes recorded for the selection, so the selected sources need not exist (as for status).
-  const cfg = await loadConfig(values, env, {
+  const cfg = await loadConfig({ ...values, mirageLaunch: ['dev', 'start'].includes(action) }, env, {
     checkSource: checkSource && !values.project && action !== 'stop',
     resolveSources: action !== 'stop',
   });
@@ -1687,11 +1689,18 @@ export function catalogueArgs(cfg, args = {}, { requireProject = true } = {}) {
   if (!effective.project && !effective['solution-root']?.length && configured.solutionRoots?.length)
     effective['solution-root'] = [...configured.solutionRoots];
   if (effective.port === undefined && Number.isInteger(configured.port)) effective.port = String(configured.port);
-  if (effective.preset === undefined && configured.preset) effective.preset = configured.preset;
+  applyConfiguredPreset(effective, configured);
+  return effective;
+}
+
+function applyConfiguredPreset(effective, configured) {
   if (effective['apply-configuration'] === undefined && configured.presetConfiguration === 'apply')
     effective['apply-configuration'] = true;
+  if (effective.profile && Object.hasOwn(configured.profiles ?? {}, effective.profile)) return;
+  // Browser profiles belong to the launcher. Only a selected startup profile is forwarded.
+  delete effective.profile;
+  if (effective.preset === undefined && configured.preset) effective.preset = configured.preset;
   if (effective['preset-mode'] === undefined && configured.presetMode) effective['preset-mode'] = configured.presetMode;
-  return effective;
 }
 
 function applyConfiguredProject(effective, configured, cfg, args, requireProject) {
@@ -1725,20 +1734,25 @@ function profileCliArguments(cfg, args) {
 function commonCliArguments(cfg, action, args) {
   return [
     ...profileCliArguments(cfg, args),
-    ...(action === 'inspect'
-      ? []
-      : [
-          '--state-dir',
-          path.dirname(miragePaths(cfg, args).discoveryRoot),
-          ...(args.port !== undefined ? ['--port', String(runtimePort(args.port, DEFAULT_PORT))] : []),
-          ...(args.state ? ['--state', path.resolve(args.state)] : []),
-          ...(args.preset ? ['--preset', args.preset] : []),
-          ...(args['apply-configuration'] === true ? ['--apply-configuration'] : []),
-          ...(args['preset-mode'] ? ['--preset-mode', args['preset-mode']] : []),
-          ...(args['allow-live-writes'] === true ? ['--allow-live-writes'] : []),
-        ]),
+    ...(action === 'inspect' ? [] : serveArguments(cfg, args)),
     ...(args.runtime ? ['--runtime', args.runtime] : []),
     ...(args.simulation ? ['--simulation', args.simulation] : []),
+  ];
+}
+
+function serveArguments(cfg, args) {
+  return [
+    '--state-dir',
+    path.dirname(miragePaths(cfg, args).discoveryRoot),
+    ...(args.port !== undefined ? ['--port', String(runtimePort(args.port, DEFAULT_PORT))] : []),
+    ...(args.state ? ['--state', path.resolve(args.state)] : []),
+    ...(args.profile ? ['--profile', args.profile] : []),
+    ...(args['dataverse-enabled'] ? ['--dataverse-enabled'] : []),
+    ...(args['dataverse-port'] !== undefined ? ['--dataverse-port', String(args['dataverse-port'])] : []),
+    ...(args.preset ? ['--preset', args.preset] : []),
+    ...(args['apply-configuration'] === true ? ['--apply-configuration'] : []),
+    ...(args['preset-mode'] ? ['--preset-mode', args['preset-mode']] : []),
+    ...(args['allow-live-writes'] === true ? ['--allow-live-writes'] : []),
   ];
 }
 
@@ -1922,9 +1936,17 @@ async function selectedSessionPids(paths, cfg, kind, selectedProject = null, sel
   const recorded = await ownedSessionsIn(await recordFolders(paths, selectedProject?.configFile));
   // As status lists them: another host's runtime is never part of a selection here.
   const isForeign = await foreignJudge(recorded, { hostName: lockHost() });
-  const candidates = recorded.filter(
-    (entry) => !isForeign(entry) && matchesSessionCandidate(entry, { kind, selection, sourceDir, selectedProject }),
-  );
+  const candidates = recorded.filter((entry) => {
+    if (isForeign(entry)) return false;
+    const member =
+      entry.identity?.organization && entry.portals?.find((portal) => portal.id === selectedCatalogue?.siteName);
+    return matchesSessionCandidate(member ? { ...entry, ...member } : entry, {
+      kind,
+      selection,
+      sourceDir,
+      selectedProject,
+    });
+  });
   const siteName = selectedCatalogue?.siteName;
   const exactLegacyTarget =
     selection.state &&
@@ -1995,8 +2017,9 @@ function matchesCatalogueScope(entry, context) {
   const scope = entry.identity?.scope;
   if (!scope && !selectedProject) return kind === 'power-pages' && Boolean(sourceDir);
   if (scope && !samePath(scope.configFile, selectedCatalogue.configFile)) return false;
-  if (scope && (scope.version !== undefined || scope.catalogueSite !== undefined))
-    return scope.version === 1 && scope.catalogueSite === siteName;
+  if (scope?.version === 1)
+    return scope.catalogueSite === siteName || entry.identity?.organization?.portals.includes(siteName);
+  if (scope && (scope.version !== undefined || scope.catalogueSite !== undefined)) return false;
   if (scope && (!selectedProject || scope.siteName !== entry.portal)) return scope.siteName === siteName;
   if (exactLegacyTarget) return true;
   context.catalogue ??= loadCatalogue({ config: selectedCatalogue.configFile, repo: cfg.sourceRoot });
@@ -2095,6 +2118,16 @@ function projectOnlyLaunch(cfg, args, projectInfo) {
   );
 }
 
+function launchSourceIdentity(cfg, projectInfo, solutionRoots) {
+  return {
+    ...(cfg.site?.organization && !projectInfo ? { organization: cfg.site.organization } : {}),
+    ...(cfg.site?.sourceProfiles ? { env: cfg.envName, sourceRoot: cfg.sourceRoot } : {}),
+    ...(cfg.sourceSelection
+      ? { sourceSelection: cfg.sourceSelection, sourceBinding: sourceBinding(cfg, solutionRoots) }
+      : {}),
+  };
+}
+
 async function launchIdentity(cfg, args, projectInfo = null) {
   const runtime = args.runtime
     ? { kind: args.runtime }
@@ -2115,6 +2148,7 @@ async function launchIdentity(cfg, args, projectInfo = null) {
   // The registered settings (mirage/lib/config-keys.mjs) as the Mirage CLI resolves them, then the command-line choices.
   const { runtimeOptions, runtimeIdentity, startupPresetChoice } = await import('../../mirage/lib/config-keys.mjs');
   const options = runtimeOptions({
+    args,
     project: projectInfo,
     portal: projectInfo?.portals.find((item) => item.id === portalId) ?? null,
     catalogue: cfg.mirageConfig,
@@ -2127,16 +2161,13 @@ async function launchIdentity(cfg, args, projectInfo = null) {
   return {
     identity: {
       sourceDir: resolved(sourceDir),
-      ...(cfg.site?.sourceProfiles ? { env: cfg.envName, sourceRoot: cfg.sourceRoot } : {}),
-      ...(cfg.sourceSelection
-        ? { sourceSelection: cfg.sourceSelection, sourceBinding: sourceBinding(cfg, solutionRoots) }
-        : {}),
+      ...launchSourceIdentity(cfg, projectInfo, solutionRoots),
       project: resolved(projectInfo?.configFile),
       portal: portalId,
       runtime,
       simulation: args.simulation ? { level: args.simulation } : (projectInfo?.simulation ?? null),
       modelDriven: projectInfo?.modelDriven ?? cfg.mirageConfig?.modelDriven ?? { trustedExtensions: false },
-      dataverse: projectInfo?.dataverse ?? cfg.mirageConfig?.dataverse ?? null,
+      dataverse: options.dataverse ?? null,
       // Compared by identityMatches: every identity row of the settings table (secrets hashed).
       settings: runtimeIdentity(options),
       scope: scope
@@ -2197,6 +2228,7 @@ function identityMatches(left, right) {
     right &&
     (left.sourceDir || right.sourceDir ? samePath(left.sourceDir, right.sourceDir) : true) &&
     (left.sourceBinding ?? null) === (right.sourceBinding ?? null) &&
+    JSON.stringify(left.organization) === JSON.stringify(right.organization) &&
     samePath(left.stateFile, right.stateFile) &&
     (left.project ?? null) === (right.project ?? null) &&
     (left.portal ?? null) === (right.portal ?? null) &&
@@ -2582,6 +2614,7 @@ export async function start(
     // The machine name stays in the records: a start report does not publish it.
     const { portals: ignoredPortals, host: ignoredHost, ...base } = record; // NOSONAR: binding is excluded from the rest object or is a placeholder
     const session = { ...base, ...portal, id: portal?.id, discovery, processAlive: true, ready: false, runtime: null };
+    if (base.organization) session.portals = record.portals;
     session.runtime = await readRuntime(session.url, session.id ?? cfg.siteName, {
       signal: startup.signal,
       timeout: limit,
@@ -2598,6 +2631,7 @@ export async function start(
           processIdentity: childIdentity,
           host: startup.hostName,
           sourceDir: session.sourceDir,
+          ...(base.organization ? { portals: record.portals } : {}),
           project: identity.project,
           portal: session.id ?? identity.portal,
           discovery,
@@ -3517,6 +3551,9 @@ const PER_PORTAL_OPTIONS = [
   'state',
   'preset',
   'preset-mode',
+  'profile',
+  'dataverse-enabled',
+  'dataverse-port',
   'solution-root',
   'source-profile',
   'source',
@@ -3524,7 +3561,17 @@ const PER_PORTAL_OPTIONS = [
   'out',
 ];
 /** With several portals, dev and start apply these options to the selected site's runtime only. */
-const SELECTED_SITE_OPTIONS = ['port', 'state', 'preset', 'preset-mode', 'solution-root', 'source-profile'];
+const SELECTED_SITE_OPTIONS = [
+  'profile',
+  'dataverse-enabled',
+  'dataverse-port',
+  'port',
+  'state',
+  'preset',
+  'preset-mode',
+  'solution-root',
+  'source-profile',
+];
 const given = (args, option) => args[option] !== undefined && !(Array.isArray(args[option]) && !args[option].length);
 const pick = (args, options) =>
   Object.fromEntries(options.filter((option) => given(args, option)).map((option) => [option, args[option]]));
@@ -3630,6 +3677,9 @@ export function catalogueStartPlans(entries, args, selected = null) {
         site: entry.site,
         cfg: entry.cfg,
         args: catalogueArgs(entry.cfg, entry.site === selected ? { ...shared, ...own } : shared),
+        ...(entry.cfg.site?.organization
+          ? { organization: entry.cfg.site.organization.id, selected: entry.site === selected }
+          : {}),
       };
     } catch (error) {
       return { site: entry.site, cfg: entry.cfg, error };
@@ -3658,14 +3708,31 @@ function projectStartPlans(cfg, effective, portals) {
 
 /** Starts (or reuses) every planned Mirage at once; a portal that fails does not stop the others. */
 async function startPlans(plans, paths, host = SYSTEM_HOST) {
+  const owners = new Map(),
+    started = new Map();
+  for (const plan of plans) {
+    if (!plan.organization) continue;
+    if (!owners.has(plan.organization) || plan.selected) owners.set(plan.organization, plan);
+    plan.args.port ??= '0';
+  }
+  const startPlan = async (plan) => {
+    if (plan.error) throw plan.error;
+    const owner = owners.get(plan.organization) ?? plan;
+    if (!started.has(owner)) started.set(owner, host.start(owner.cfg, owner.args, { paths }));
+    const session = await started.get(owner);
+    if (owner === plan) return session;
+    const member = session.portals.find((item) => item.id === plan.site);
+    if (!member) throw new Error('The shared organization did not start ' + plan.site);
+    const runtime = await readRuntime(member.url, plan.site);
+    if (!runtime) throw new Error('The shared portal ' + plan.site + ' did not answer.');
+    return { ...session, ...member, runtime };
+  };
   const clashes = portClashes(plans.filter((plan) => !plan.error));
   if (clashes.length)
     throw new Error(
       `Each Mirage needs its own port (${clashes.join('; ')}). Set sites.<id>.mirage.port to distinct ports, or 0 for any free port.`,
     );
-  const results = await Promise.allSettled(
-    plans.map((plan) => (plan.error ? Promise.reject(plan.error) : host.start(plan.cfg, plan.args, { paths }))),
-  );
+  const results = await Promise.allSettled(plans.map(startPlan));
   return plans.map((plan, index) => ({
     ...plan,
     session: results[index].status === 'fulfilled' ? results[index].value : null,
@@ -3722,6 +3789,16 @@ export async function portalSelection(cfg, args, running) {
   return { selection: { mode: 'all', initial, targets: [...targets, ...live] }, live: live.length, note };
 }
 
+// An organization has a listener per portal but one process to stop.
+function portalProcesses(portals) {
+  const processes = new Map();
+  for (const portal of portals) {
+    const pid = portal.session.pid;
+    if (!processes.has(pid) || portal.selected) processes.set(pid, portal);
+  }
+  return [...processes.values()];
+}
+
 export async function stopStarted(
   portals,
   paths,
@@ -3730,7 +3807,7 @@ export async function stopStarted(
 ) {
   await guardShutdownSignals(
     async (interrupt) => {
-      for (const portal of portals.filter((item) => item.session?.started)) {
+      for (const portal of portalProcesses(portals.filter((item) => item.session?.started))) {
         const report = await stop({ paths, pids: [portal.session.pid], interrupt }).catch((error) => ({
           stopped: [],
           error,
@@ -4145,6 +4222,7 @@ function sessionStopArguments(cfg, args, session) {
   paths,
   { cleanupOnError = true, host = SYSTEM_HOST, selection } = {},
 ) {
+  portals = portalProcesses(portals);
   const own = stopCommands(portals);
   if (!own.length) return null;
   const options = { ...stopHintOptions(portals, own), lines: true };
@@ -4333,7 +4411,20 @@ export function print(value, json) {
     return;
   }
   if (value.action === 'start' && value.portals) {
-    printStartedPortals(value);
+    printStartedPortals(
+      value.organization
+        ? {
+            ...value,
+            portals: value.portals.map((entry) => ({
+              ...entry,
+              site: entry.id,
+              pid: value.pid,
+              started: value.started,
+              liveWrites: value.runtime?.liveWrites,
+            })),
+          }
+        : value,
+    );
     return;
   }
   if (value.action === 'init' && value.skipped) {
@@ -4574,6 +4665,11 @@ const VALUE_CHOICES = {
 /** The values of every action's options, checked before an action reads or writes anything. */
 function validateOptionValues(args) {
   if (args.port !== undefined) runtimePort(args.port, DEFAULT_PORT);
+  if (
+    args['dataverse-port'] !== undefined &&
+    (!/^\d+$/.test(args['dataverse-port']) || Number(args['dataverse-port']) > 65535)
+  )
+    throw new Error('--dataverse-port must be an integer from 0 to 65535.');
   for (const [option, choices] of Object.entries(VALUE_CHOICES))
     if (args[option] !== undefined && !choices.includes(args[option]))
       throw new Error(`--${option} must be ${choices.slice(0, -1).join(', ')} or ${choices.at(-1)}`);
@@ -4619,6 +4715,12 @@ function validateAllowedOptions(args, action, allowedOptions) {
     return 0;
   }
   if (action === 'stop' && !cfg) return stopRemovedCatalogue(args, paths, host);
+  if (
+    args.profile &&
+    (action === 'start' || cfg.mirageConfig?.profiles) &&
+    !Object.hasOwn(cfg.mirageConfig?.profiles ?? {}, args.profile)
+  )
+    throw new Error('Unknown Mirage startup profile ' + JSON.stringify(args.profile) + '.');
   if (severalPortals(cfg, args, action)) return miragePortals(cfg, args, action, paths, host);
   if (action === 'init') {
     print(await initProject(cfg, args), args.json);
@@ -4776,7 +4878,7 @@ function validateAllowedOptions(args, action, allowedOptions) {
     console.log(
       `stop        ${session.started ? 'Ctrl+C here or close the browser: the browser and this Mirage stop' : 'Ctrl+C here or close the browser ends the browser session; the Mirage keeps running'}. Stop it any time with: ${stop}`,
     );
-    const codeAppStart = codeApps.length > 0 && !effective.path;
+    const codeAppStart = codeApps.length > 0 && !effective.path && !effective.profile;
     const localCfg = {
       ...cfg,
       ...(codeAppStart ? { site: { ...cfg.site, startPath: '/_apps/code/' } } : {}),
@@ -4866,7 +4968,9 @@ async function listedSessions(folders, host) {
       if (index === 0) throw error;
       return [];
     });
-    for (const session of listed) if (!found.some((item) => item.pid === session.pid)) found.push(session);
+    for (const session of listed)
+      if (!found.some((item) => item.pid === session.pid && (!session.organization || item.url === session.url)))
+        found.push(session);
   }
   return found.sort((a, b) => a.pid - b.pid);
 }
@@ -4945,6 +5049,7 @@ function assignCatalogueSites(sessions, sites, owned = []) {
   for (const session of sessions) {
     const scope = session.owned ? owned.find((entry) => entry.pid === session.pid)?.identity?.scope : null;
     session.site =
+      (session.organization ? session.id : null) ??
       (scope?.version === 1 ? scope.catalogueSite : null) ??
       (session.sourceSelection ? session.site : null) ??
       sites.find((item) => session.sourceDir && samePath(item.sourceDir, session.sourceDir))?.site ??

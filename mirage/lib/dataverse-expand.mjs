@@ -1,11 +1,12 @@
 // $expand rules for the simulated Dataverse Web API: option count, nested expansion limits,
 // $ref and N:N checks, and the @odata.nextLink of an expanded collection.
-// Pure functions over parseExpand() items. Errors are 400 0x80060888 DataErrors.
+// Pure functions over parseExpand() items.
 import { DataError } from './data-error.mjs';
 import { parseDataverseTop } from './dataverse-top.mjs';
 import { encodeSkipToken, skipTokenQueryValue } from './dataverse-odata.mjs';
 
-const MAX_EXPAND_OPTIONS = 15; // documented "up to 15 $expand options in a query"; counting across nesting levels is a guess
+const MAX_LOOKUP_LINKS = 15;
+const MAX_COLLECTIONS = 10;
 export const EXPAND_PAGING_MESSAGE =
   'Only $select and $filter clause can be provided while doing $expand on many-to-one relationship or nested one-to-many relationship.';
 const UNSUPPORTED_OPTION = /[;(]\s*\$skip\s*=/;
@@ -26,8 +27,38 @@ export function assertExpandText(text) {
   if (match) throw invalid('Skip Clause is not supported in CRM');
 }
 
-function countOptions(items) {
-  return items.reduce((total, item) => total + 1 + countOptions(item.expand ?? []), 0);
+// An organization that translates nested lookups to joined link-entities counts those links as well
+// (2026-12-21 collection reads). A separately fetched collection does not join its children to this query.
+function joinedLinks(items) {
+  let total = 0;
+  for (const item of items) {
+    if (item.many && !item.ref) continue;
+    total += 1 + joinedLinks(item.expand ?? []);
+    if (total > MAX_LOOKUP_LINKS) break;
+  }
+  return total;
+}
+
+export function assertExpandSize(items, starred, limit = 'root') {
+  const collections = items.filter((item) => item.many && !item.ref);
+  const named = new Set(items.map((item) => item.navigation));
+  const names = [
+    ...collections.map((item) => item.navigation),
+    ...(starred ?? []).filter((navigation) => !named.has(navigation)),
+  ];
+  if (names.length > MAX_COLLECTIONS)
+    throw invalid(
+      `Limit of number of '${MAX_COLLECTIONS}' properties allowed for $expand on one-to-many/many-to-many relationship exceeded at property ${names[MAX_COLLECTIONS]}.`,
+    );
+  if (limit === 'joined') {
+    if (joinedLinks(items) > MAX_LOOKUP_LINKS)
+      throw new DataError('Number of link entity: 16 exceed limit 15. isReport=False.', 400, 'InvalidRequest', {
+        innerCode: '0x8004430d',
+      });
+  } else if (items.length - collections.length > MAX_LOOKUP_LINKS)
+    throw new DataError('The number of root lookup expansions exceeded the limit of 15.', 400, 'InvalidRequest', {
+      innerCode: '0x80040203',
+    });
 }
 
 /**
@@ -42,8 +73,14 @@ export function assertExpand(
   single = false,
   { limited = false, counted = true } = {},
 ) {
-  if (counted && countOptions(items) > MAX_EXPAND_OPTIONS)
-    throw invalid(`The number of $expand options exceeded the limit of ${MAX_EXPAND_OPTIONS}.`); // native message text not known
+  if (counted && !single && items.length > MAX_COLLECTIONS)
+    assertExpandSize(
+      items.map(({ navigation, ref }) => ({
+        navigation,
+        ref,
+        many: resolveRelationship(mapping, navigation)?.many,
+      })),
+    );
   const firstNested = items.find((item) => item.expand?.length)?.expand[0]?.navigation;
   const nested = firstNested !== undefined;
   if (limited && nested && !single && joinsCollection(items, mapping, resolveRelationship))

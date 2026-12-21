@@ -6,6 +6,8 @@
 // activity or form outside the subset. Nothing is evaluated as VB: only the literal patterns below are recognised.
 // Supported subset (element local names; prefixes are not resolved):
 //   Sequence (with Sequence.Variables), Persist (no effect)
+//   AssignEntity to an owner variable, SendEmail of a draft, and registered CodeActivity references with
+//   keyed InArgument/OutArgument bindings (the host checks every registration before executing any step).
 //   ActivityReference of Microsoft.Crm.Workflow.Activities:
 //     ConditionSequence (Wait False): its ConditionBranch children are an if / else-if / default chain, the first branch
 //       whose condition holds runs and the later ones are skipped
@@ -375,7 +377,7 @@ function referenceParts(node, label, allowedArguments, allowedProperties) {
     [props, allowedProperties],
   ])
     for (const key of map.keys())
-      if (!allowed.includes(key))
+      if (allowed && !allowed.includes(key))
         unsupported(`${label} has the argument ${key}, which is outside the supported subset.`);
   return { args, props };
 }
@@ -627,12 +629,44 @@ function compileExpression(node, label) {
 
 // ---- Activities
 
+// Only named arguments. Never load a type from the XAML, run expressions or deserialize its objects.
+function compileCodeActivity(node, typeName) {
+  const [, assemblyName, ...identity] = attrOf(node, 'AssemblyQualifiedName')
+    .split(',')
+    .map((part) => part.trim());
+  if (!assemblyName || !typeName || typeName.length > 512 || assemblyName.length > 256)
+    unsupported(`CodeActivity ${typeName} must name a registered assembly.`);
+  const { args } = referenceParts(node, typeName, null, []);
+  if (args.size > XAML_LIMITS.parameters) unsupported(`Too many ${typeName} arguments.`);
+  const inputs = [];
+  const outputs = [];
+  for (const [name, arg] of args) {
+    if (!IDENTIFIER.test(name)) unsupported(`Unsupported argument name on ${typeName}.`);
+    const where = `${typeName}.${name}`;
+    checkAttributes(arg, ['Key', 'TypeArguments']);
+    checkChildren(arg, []);
+    const expression = argumentText(arg);
+    const kind = localName(arg.name);
+    if (kind === 'OutArgument') outputs.push({ name, variable: variableName(expression, where) });
+    else if (kind === 'InArgument') {
+      const cast = /^\[(?:DirectCast|CType)\(([A-Za-z_]\w{0,127}), [A-Za-z.]+\)\]$/.exec(expression);
+      const value = cast ? `[${cast[1]}]` : expression;
+      inputs.push({
+        name,
+        value: value.startsWith('[') || value === '{x:Null}' ? operandOf(value, where) : { literal: value },
+      });
+    } else unsupported(`${where} requires an InArgument or OutArgument.`);
+  }
+  return { kind: 'activity', typeName, assemblyName, identity, inputs, outputs };
+}
+
 function compileActivityReference(node, depth) {
   const qualified = String(attrOf(node, 'AssemblyQualifiedName') ?? '')
     .split(',')[0]
     .trim();
   const short = qualified.startsWith(ACTIVITY_NAMESPACE) ? qualified.slice(ACTIVITY_NAMESPACE.length) : null;
-  const compile = short === null ? null : REFERENCES.get(short);
+  if (short === null && qualified) return compileCodeActivity(node, qualified);
+  const compile = REFERENCES.get(short);
   if (!compile)
     unsupported(
       `The classic workflow uses activity ${qualified || '(unnamed)'}, which is outside the supported subset.`,
@@ -726,6 +760,30 @@ function optionSetOf(node, where) {
   return integerOf(String(attrOf(option, 'Value') ?? ''), where);
 }
 
+function compileAssignEntity(node) {
+  checkAttributes(node, ['Entity', 'EntityName', 'EntityId', 'Owner']);
+  checkChildren(node, []);
+  const output = attrOf(node, 'Entity');
+  return {
+    kind: 'owner',
+    table: tableOf(node, 'AssignEntity'),
+    entity: entityRefOf(attrOf(node, 'EntityId'), 'AssignEntity EntityId', { id: true }),
+    output: output && output !== '{x:Null}' ? entityRefOf(output, 'AssignEntity Entity') : null,
+    owner: operandOf(attrOf(node, 'Owner'), 'AssignEntity Owner'),
+  };
+}
+
+function compileSendEmail(node) {
+  checkAttributes(node, ['Entity', 'EntityId']);
+  checkChildren(node, []);
+  const result = attrOf(node, 'EntityId');
+  return {
+    kind: 'email',
+    entity: entityRefOf(attrOf(node, 'Entity'), 'SendEmail Entity'),
+    result: result && result !== '{x:Null}' ? variableName(result, 'SendEmail EntityId') : null,
+  };
+}
+
 function compileSetState(node) {
   checkAttributes(node, ['Entity', 'EntityId', 'EntityName']);
   checkChildren(node, ['SetState.State', 'SetState.Status']);
@@ -811,6 +869,8 @@ const ACTIVITIES = new Map([
   ['Assign', compileAssign],
   ['UpdateEntity', compileWrite('update')],
   ['CreateEntity', compileWrite('create')],
+  ['AssignEntity', compileAssignEntity],
+  ['SendEmail', compileSendEmail],
   ['SetState', compileSetState],
   ['TerminateWorkflow', compileTerminate],
   ['Persist', () => null],
@@ -903,6 +963,7 @@ export function parseClassicWorkflow(xaml) {
     const program = {
       steps,
       variables,
+      activities: collect(steps, (step) => (step.kind === 'activity' ? [step] : [])),
       waits: hasWait(steps),
       waitColumns,
       references: context.references,
@@ -1117,6 +1178,37 @@ async function runWrite(state, step) {
   );
 }
 
+async function runOwner(state, step) {
+  const entity = await resolveEntity(state, step.entity);
+  if (!entity?.id) fail('AssignEntity needs an existing row.');
+  checkTable(entity, step.table, 'AssignEntity');
+  const owner = valueOf(state, step.owner);
+  if (!owner?.id || !['systemuser', 'team'].includes(owner.logical_name))
+    fail('AssignEntity needs a user or team owner.');
+  const row = await state.host.assign(step.table, entity.id, owner);
+  refresh(state, step.table, entity.id, row);
+  if (step.output) scopeOf(state, step.output).set(step.output.key, copyEntity(entity));
+}
+
+async function runEmail(state, step) {
+  const draft = await resolveEntity(state, step.entity);
+  if (!draft) fail('SendEmail needs a draft.');
+  checkTable(draft, 'email', 'SendEmail');
+  const sent = await state.host.sendEmail(draft.id, changedData(draft));
+  draft.id = sent[state.host.idColumn('email')];
+  refresh(state, 'email', draft.id, sent);
+  if (step.result) state.vars.set(step.result, draft.id);
+}
+
+async function runActivity(state, step) {
+  const values = Object.fromEntries(step.inputs.map(({ name, value }) => [name, valueOf(state, value)]));
+  const result = await state.host.activity(step, values);
+  for (const { name, variable } of step.outputs) {
+    if (!Object.hasOwn(result, name)) fail(`${step.typeName} has no output ${name}.`);
+    state.vars.set(variable, clone(result[name]));
+  }
+}
+
 async function runState(state, step) {
   const entity = await resolveEntity(state, step.entity);
   if (!entity?.id) fail(`SetState has no ${step.table} row id.`);
@@ -1321,6 +1413,9 @@ const STEPS = new Map([
   ['copy', runAssign],
   ['update', runWrite],
   ['create', runWrite],
+  ['owner', runOwner],
+  ['email', runEmail],
+  ['activity', runActivity],
   ['state', runState],
   ['child', runChild],
   [

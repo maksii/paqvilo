@@ -44,7 +44,8 @@ pinned to the old version. For a prerelease build, follow [branch packages](bran
   keeps the original note ID.
 - **CLR plug-ins.** The default HTTP clients now refuse external destinations. Use
   [`pluginOutbound`](../mirage/docs/dataverse-plugins.md#clr-plug-in-http) to route requests to a local service.
-  If that service needs to call Mirage, it must acknowledge the request before making the callback.
+  The service can [call back into Mirage](../mirage/docs/dataverse-plugins.md#service-callbacks-during-clr-execution)
+  to obtain a token and read or update committed records before it replies.
 - **Portal sign-in and Azure Functions.** The [contact access example](../examples/implicit-grant/README.md)
   shows how to verify a portal ID token and check a contact's current Dataverse permission. Try both the allowed
   request and the denied one locally.

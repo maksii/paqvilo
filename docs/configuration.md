@@ -214,7 +214,8 @@ paqvilo mirage dev --site api --source-profile staging
   Pack modules and other trusted configuration paths stay anchored. See [plug-ins](../mirage/docs/dataverse-plugins.md).
 - A [standalone project](#standalone-mirage-projects) owns its portal, Solution and build paths. Switch with
   `paqvilo mirage start --project ./release.yml --portal web` or another project file. Explicit `--project`
-  bypasses catalogue defaults and rejects an explicit named profile. For a site linked via `mirage.project`,
+  bypasses catalogue defaults unless the project opts into inheritance below. It rejects an explicit named source
+  profile. For a site linked via `mirage.project`,
   choose `--source-profile default` to use the linked file. To use named profiles instead, define a catalogue
   site with its own paths as above and no project link. Project files are never rewritten by profile selection.
 
@@ -228,6 +229,7 @@ Top level:
 | `defaultSite`    | first site          | Site used when none is selected                                                                                   |
 | `portals`        | `selected`          | `all` makes every configured target available in one browser                                                      |
 | `includeCaution` | `false`             | Let `portals: all` include `caution` environments                                                                 |
+| `organizations`  |                     | Groups of sites with a [shared Mirage store](../mirage/docs/toolkit-integration.md#shared-organizations)          |
 | `sites`          |                     | Sites by identifier                                                                                               |
 | `defaults`       |                     | Site keys applied to every site, except `source`, `sourceProfiles`, `sourceProfile`, `defaultEnv`, `environments` |
 | `browser`        | see below           | Dev browser                                                                                                       |
@@ -258,7 +260,7 @@ Site keys (also accepted under `defaults` where noted above):
 | `markup.enabled`, `markup.kinds`       | `true`, all       | Literal HTML baseline patches of kinds `web-template`, `content-snippet`, `page-copy`, `page-summary`, `metadata-markup`                                                                                                                                                                                                                                                           |
 | `markup.baseline`                      | `HEAD`            | Git ref the markup patches compare against (`--baseline`, `PAQVILO_BASELINE` and an environment `baseline` override it)                                                                                                                                                                                                                                                            |
 | `routes`                               | `[]`              | `{ url, file \| dir \| passthrough: true }`: URL glob (`*` one segment, `**` any depth) to a local file, a folder, or the online site                                                                                                                                                                                                                                              |
-| `analysis.limits`                      | built-in ceilings | Static analysis budget of this site: `{ files, directories, entries, fileBytes, totalBytes, roots }`, each raised or lowered up to its maximum; `--analysis-limit` overrides; [bounded local inventory](static-analysis.md#bounded-local-inventory)                                                                                                                                |
+| `analysis.limits`                      | built-in ceilings | Static analysis budget of this site: `{ files, directories, entries, fileBytes, archiveBytes, totalBytes, roots }`, each raised or lowered up to its maximum; `--analysis-limit` overrides; [bounded local inventory](static-analysis.md#bounded-local-inventory)                                                                                                                  |
 | `mirage`                               |                   | [Local runtime options](#local-runtime-options)                                                                                                                                                                                                                                                                                                                                    |
 
 A route that matches but finds no local file falls through to the automatic mapping. Markup patches do not execute
@@ -299,6 +301,7 @@ report as a `PROJECT_CONFIG_KEY_UNKNOWN` warning; a version 2 file is refused.
 | `dataPacks`               | catalogue, project         | Trusted pack modules (`{ id, module }` or a path); [data packs](../mirage/docs/data-packs.md).                                                                                                                                                |
 | `connectorScripts`        | catalogue, project         | Trusted custom connector C# scripts (`{ connector, sha256 }`); any other `script.csx` is refused.                                                                                                                                             |
 | `port`                    | catalogue                  | Local port (default 8787; 0 chooses a free port).                                                                                                                                                                                             |
+| `profiles`                | catalogue                  | [Startup profiles](../mirage/docs/data-packs.md#startup-profiles) for teams sharing a portal state.                                                                                                                                           |
 | `preset`                  | catalogue, project         | Startup data preset ID.                                                                                                                                                                                                                       |
 | `presetMode`              | catalogue, project         | `always` (default) or `bootstrap`. `always` reapplies the preset at startup, resetting local edits; `bootstrap` applies it only when no state file exists.                                                                                    |
 | `presetConfiguration`     | catalogue, project         | `data-only` (default) or `apply` (also apply the preset's linked configuration when it is seeded).                                                                                                                                            |
@@ -320,6 +323,7 @@ report as a `PROJECT_CONFIG_KEY_UNKNOWN` warning; a version 2 file is refused.
 | `pluginOutbound`          | catalogue, project         | Loopback HTTP policy and optional URL prefix rewrites for CLR plug-ins. See [CLR plug-in HTTP](../mirage/docs/dataverse-plugins.md#clr-plug-in-http).                                                                                         |
 | `uploadedAssemblies`      | catalogue, project         | `clr` (default) or `placeholder`: the default mode of a registered plug-in step whose type is in an assembly with uploaded content; [uploaded assemblies](../mirage/docs/dataverse-plugins.md#uploaded-assemblies-run-by-default).            |
 | `pluginAssemblyBuilds`    | catalogue, project         | Folder of locally built plug-in assemblies, `<assembly name>.dll`, used instead of the exported Solution file when name, version and public key token match; [Solution steps](../mirage/docs/dataverse-plugins.md#registration).              |
+| `pluginAssemblySources`   | catalogue, project         | Optional C# source directory. At import Mirage warns when a local DLL is older than a source file in this directory.                                                                                                                          |
 | `pluginSandboxAssemblies` | catalogue, project         | Folder of assemblies the platform sandbox supplies (top-level `*.dll`), added to every uploaded or exported plug-in assembly's CLR runtime unless its package has the same file; [plug-in dependencies](../mirage/docs/dataverse-plugins.md). |
 | `dataverse`               | catalogue, project         | Simulated Dataverse Web API on its own loopback origin; [Dataverse API](../mirage/docs/dataverse-api.md).                                                                                                                                     |
 | `runtime`                 | catalogue, project         | `power-pages`, `model-driven` or `dataverse-api`.                                                                                                                                                                                             |
@@ -439,6 +443,24 @@ project-scope settings above. Portals are
 references `{ id, origin, default? }`. Paths are project-relative and each portal has its own state. References select
 context; they authorize no network reads or writes. Solutions layer in dependency order unless
 `solutionOrder: explicit`.
+
+An API or model-driven project can inherit a catalogue site's Mirage settings. For example, save this as
+`mirage.dataverse.project.yml` and run `paqvilo mirage start --project mirage.dataverse.project.yml`.
+
+```yaml
+version: 2
+extends: ./paqvilo.config.yml
+site: sample
+runtime: { kind: dataverse-api }
+```
+
+`catalogue` is an alias for `extends`. Use one key and point it at a trusted catalogue relative to the project file.
+Omitting `site` follows `PAQVILO_SITE`, then `defaultSite`, then the first site. Mirage reads the catalogue's
+`paqvilo.config.local.yml` and environment settings. Its `solutionRoots` supply `solutions` under the selected checkout
+(`PAQVILO_REPO` overrides `sourceRoot`). Inherited settings such as `dataPacks`, `pluginAssemblyBuilds`,
+`pluginSandboxAssemblies` and `deploymentProfiles` keep their catalogue path bases. Inherited `platform` and
+`uploadedAssemblies` apply too. Project keys replace entire inherited settings, so `dataPacks: []` clears the
+inherited list. Paths written in the project remain project-relative. The site's own `mirage.project` link is ignored.
 
 The startup preset comes from `--preset`, else the project, else the catalogue site, and applies when the runtime is
 served (`mirage serve`, `mirage dev`); other commands apply a preset only when `--preset` is passed. `mirage dev` and

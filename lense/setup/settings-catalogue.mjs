@@ -18,6 +18,7 @@ const MIRAGE = {
       'connectorScripts:\n  - connector: x_5finventedapi\n    sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"\n',
   },
   port: { kind: 'number', stage: 2, example: 'port: 0\n' },
+  profiles: { kind: 'object', stage: 5, example: 'profiles:\n  team-a:\n    preset: invented-starter\n' },
   preset: { kind: 'string', stage: 5, example: 'preset: invented-starter\n' },
   presetMode: { kind: 'choice', choices: ['bootstrap', 'always'], stage: 5, example: 'presetMode: bootstrap\n' },
   presetConfiguration: {
@@ -66,6 +67,7 @@ const MIRAGE = {
     example: 'uploadedAssemblies: placeholder\n',
   },
   pluginAssemblyBuilds: { kind: 'string', stage: 9, example: 'pluginAssemblyBuilds: ./build/plugins\n' },
+  pluginAssemblySources: { kind: 'string', stage: 9, example: 'pluginAssemblySources: ./src/plugins\n' },
   pluginOutbound: { kind: 'object', stage: 9, example: 'pluginOutbound:\n  allow: loopback\n' },
   pluginSandboxAssemblies: { kind: 'string', stage: 9, example: 'pluginSandboxAssemblies: ./sandbox-assemblies\n' },
   dataverse: {

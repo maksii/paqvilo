@@ -105,8 +105,14 @@ The scan also merges each layer's records:
   with `sourceMissing: true`.
 - `MissingDependencies` add `{ missing: true }` dependencies to the dependent record.
 
-Canvas `.msapp` payloads up to 32 MiB (the Dataverse canvas app `document` limit) are parsed by `canvas-source.mjs`. The
-parse records screens, components, data sources and formula text in `record.canvas`; the scan evaluates nothing, the
+Mirage reads Canvas `.msapp` payloads up to 32 MiB and JSON/YAML inventory data up to 16 MiB by default.
+Set [analysis.limits](../../docs/static-analysis.md#bounded-local-inventory) on the catalogue site or defaults
+to change the local `archiveBytes` and `fileBytes` ceilings respectively. Raising `fileBytes` above 32 MiB
+also raises the Canvas ceiling when `archiveBytes` is omitted. Programmatic callers pass `analysisLimits`
+to `createSimulator` or `scanSolutionSources`. Runtime XML metadata and Solution ZIP safety limits remain in
+force. These inspection settings have no effect on a hosted site's upload limits.
+
+The Canvas parse records screens, components, data sources and formula text in `record.canvas`; the scan evaluates nothing, the
 canvas runtime does ([Canvas apps](canvas-apps.md)). A ZIP layer keeps an `.msapp` entry as name and size, and inflates
 it only within that limit.
 

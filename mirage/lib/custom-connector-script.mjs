@@ -23,6 +23,7 @@ import { stripCsprojSuffix } from './strip-csproj-suffix.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import { buildEnvironment } from './clr-dotnet.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { DataError } from './data-error.mjs';
@@ -68,7 +69,12 @@ function probeVersion(
 ) {
   let answer;
   try {
-    answer = spawnSyncImpl(command, ['--version'], { encoding: 'utf8', timeout: probeGuardMs, windowsHide: true }); // NOSONAR: fixed tool name resolved through PATH by developer tooling
+    answer = spawnSyncImpl(command, ['--version'], {
+      env: buildEnvironment(),
+      encoding: 'utf8',
+      timeout: probeGuardMs,
+      windowsHide: true,
+    }); // NOSONAR: fixed tool name resolved through PATH by developer tooling
   } catch (error) {
     return { version: null, code: spawnFailureCode(error, command, searchPath), reason: error.message };
   }
@@ -129,7 +135,9 @@ const ENV_ALLOWED = /^(?:PATH|SYSTEMROOT|TEMP|TMP|HOME|USERPROFILE|DOTNET_\w*|NU
 const BUILD_ALLOWED = /^(?:APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES|PROGRAMFILES\(X86\))$/i;
 const hostEnvironment = (source = process.env, { build = false } = {}) => ({
   ...Object.fromEntries(
-    Object.entries(source).filter(([name]) => ENV_ALLOWED.test(name) || (build && BUILD_ALLOWED.test(name))),
+    Object.entries(buildEnvironment(source)).filter(
+      ([name]) => ENV_ALLOWED.test(name) || (build && BUILD_ALLOWED.test(name)),
+    ),
   ),
   DOTNET_CLI_TELEMETRY_OPTOUT: '1',
   DOTNET_NOLOGO: '1',

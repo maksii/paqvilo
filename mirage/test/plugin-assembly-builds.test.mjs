@@ -403,3 +403,31 @@ test('in clr mode a step whose type only the local build defines runs the build'
     await app.close();
   }
 });
+
+test('pluginAssemblySources warns about newer C# files without loading or compiling them', async (t) => {
+  const { fixture, buildFolder } = await sources(t, { builds: { [NAME + '.dll']: current() } });
+  const root = path.join(fixture.dir, 'src');
+  const nested = path.join(root, 'rules');
+  await fs.mkdir(nested, { recursive: true });
+  await fs.mkdir(path.join(root, 'obj'));
+  await fs.writeFile(path.join(root, 'obj', 'generated.cs'), 'ignored');
+  const file = path.join(nested, 'Rule.cs');
+  await fs.writeFile(file, 'not a real program');
+  const settings = { pluginAssemblyBuilds: buildFolder, pluginAssemblySources: root };
+  const scan = () => importSolutionMetadata([fixture.solution], settings);
+  const then = new Date(2020, 0, 1);
+  const later = new Date(2020, 0, 2);
+  await fs.utimes(path.join(buildFolder, NAME + '.dll'), then, then);
+  await fs.utimes(file, later, later);
+  const result = await scan();
+  const stale = result.plugins.diagnostics.find(({ code }) => code === 'PLUGIN_ASSEMBLY_BUILD_STALE');
+  assert.equal(stale?.severity, 'warning');
+  assert.equal(stale.sourceFile, file);
+  assert.equal(stale.file, path.join(buildFolder, NAME + '.dll'));
+  assert.ok(codes(result).includes('PLUGIN_ASSEMBLY_CONTENT_LOCAL_BUILD'));
+  await fs.utimes(file, then, then);
+  assert.ok(!codes(await scan()).includes('PLUGIN_ASSEMBLY_BUILD_STALE'));
+  assert.equal(parseSetting('pluginAssemblySources', 'src', { base: fixture.dir }), root);
+  const catalogue = resolveCatalogueSettings({ pluginAssemblySources: 'src' }, { configDir: fixture.dir });
+  assert.equal(runtimeOptions({ catalogue }).pluginAssemblySources, root);
+});

@@ -306,6 +306,37 @@ function mergeDatasetState(
   return { state: result, report: { ...report, addedPermissions, addedMemberships, schemaViolations: 0 } };
 }
 
+// The caller owns a private startup snapshot (paged tables fork their immutable pages).
+// All slices publish with that snapshot, so a failed later generator leaves no earlier receipt.
+export async function applyStartupDatasets(state, datasets, { packs, library, records, portal }) {
+  const applied = new Set(state.provenance?.datasetSlices ?? []);
+  for (const { id, pack: packId, profile, counts, seed } of datasets) {
+    if (applied.has(id)) continue;
+    const pack = packs.find((entry) => entry.id === packId);
+    if (typeof pack?.dataset !== 'function')
+      throw new Error("Missing dataset generator for data pack '" + packId + "'.");
+    if (pack.profiles && !Object.hasOwn(pack.profiles, profile))
+      throw new Error("Data pack '" + packId + "' has no profile '" + profile + "'.");
+    const fragment = await pack.dataset({ profile, counts: structuredClone(counts), seed });
+    validateDatasetBody(fragment, 'Dataset ' + id);
+    const basePreset = fragment.base ? resolvePreset(state, fragment.base, library, records) : null;
+    if (fragment.base && !basePreset) throw new Error("Base preset '" + fragment.base + "' is unavailable.");
+    mergeDatasetState(
+      state,
+      fragment,
+      {
+        packId,
+        basePreset,
+        portal,
+        materializePersonaMemberships: fragment.personaRoles !== undefined,
+      },
+      (value) => value,
+    );
+    applied.add(id);
+    state.provenance.datasetSlices = [...applied];
+  }
+}
+
 export function mergeDataset(
   state = requiredArgument('mergeDataset(state, fragment, options)', 'a Mirage state object'),
   fragment = requiredArgument('mergeDataset(state, fragment, options)', 'a dataset fragment'),

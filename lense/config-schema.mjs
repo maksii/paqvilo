@@ -289,6 +289,65 @@ function validateSites(sites) {
   }
 }
 
+function validateOrganizationSite(root, site, label, assigned) {
+  identifier(site, label + '.portals');
+  if (!Object.hasOwn(root.sites ?? {}, site)) throw new Error(label + ' names unknown site ' + site);
+  if (assigned.has(site)) throw new Error('Site ' + site + ' already belongs to a shared organization');
+  assigned.add(site);
+  const local = root.sites[site].mirage ?? {};
+  if (
+    (local.project ?? root.defaults?.mirage?.project) ||
+    (local.runtime?.kind ?? root.defaults?.mirage?.runtime?.kind ?? 'power-pages') !== 'power-pages'
+  )
+    throw new Error(label + ' requires a catalogue Power Pages source for ' + site);
+  for (const key of [
+    'solutionRoots',
+    'solutionOrder',
+    'dataPacks',
+    'platform',
+    'uploadedAssemblies',
+    'pluginAssemblyBuilds',
+    'pluginAssemblySources',
+    'pluginSandboxAssemblies',
+    'pluginOutbound',
+    'dataverse',
+    'modelDriven',
+    'connections',
+    'providers',
+    'simulation',
+    'secrets',
+    'localServices',
+    'connectorScripts',
+    'environmentVariables',
+  ])
+    if (Object.hasOwn(local, key))
+      throw new Error('Move sites.' + site + '.mirage.' + key + ' to ' + label + ' or defaults.mirage');
+}
+
+// An organization owns the Dataverse settings. Site-specific settings still describe each portal export.
+function validateOrganizations(root) {
+  if (root.organizations === undefined) return;
+  object(root.organizations, 'organizations');
+  const assigned = new Set();
+  for (const [name, definition] of Object.entries(root.organizations)) {
+    identifier(name, 'organization name');
+    const label = 'organizations.' + name;
+    object(definition, label);
+    const { portals, stateFile, ...settings } = definition;
+    array(portals, label + '.portals');
+    if (!portals.length) throw new Error(label + '.portals requires at least one site');
+    if (stateFile !== undefined) string(stateFile, label + '.stateFile');
+    mirageSettings(settings, label);
+    if (
+      settings.project ||
+      settings.port != null ||
+      (settings.runtime?.kind && settings.runtime.kind !== 'power-pages')
+    )
+      throw new Error(label + ' uses Power Pages sites with their own ports and sources');
+    for (const site of portals) validateOrganizationSite(root, site, label, assigned);
+  }
+}
+
 export function validateCatalogue(root) {
   keys(
     root,
@@ -298,6 +357,7 @@ export function validateCatalogue(root) {
       'portals',
       'includeCaution',
       'sites',
+      'organizations',
       'defaults',
       'browser',
       'agent',
@@ -326,6 +386,7 @@ export function validateCatalogue(root) {
     siteSettings(root.defaults, 'defaults');
   }
   validateSites(root.sites);
+  validateOrganizations(root);
 }
 
 // Normalize shorthand before merging, so a personal baseline override retains the shared URL.

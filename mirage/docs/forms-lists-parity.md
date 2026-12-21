@@ -36,6 +36,13 @@ actions and saved results against an explicitly registered dataset.
   ignores defaults; stored values and prepopulation win, and the stored row is unchanged. DateOnly controls filled from
   the clock keep the observed UTC suffix in their hidden postback value; the submitter accepts it and the zone-free
   edited value.
+- **Changing a date format.** The local picker accepts `picker.format('DD/MM/YYYY')`,
+  `picker.options({ format: 'DD/MM/YYYY' })` and repeated `$(group).datetimepicker({ format: 'DD/MM/YYYY' })` calls.
+  For a bound field named `effectiveon`, get the instance with
+  `$('#effectiveon').next('.datetimepicker').data('DateTimePicker')`. Changing the Moment pattern redisplays the existing date
+  and updates parsing for typed edits. A typed DateOnly value appears in the bound box as `YYYY-MM-DD`. Both form
+  transports send it as midnight with seven fractional digits for the server validator. The native chooser and
+  programmatic writes retain the full timestamp. UserLocal values still use UTC.
 - **Global choices.** A native choice or choices (multi-select) field whose column is bound to a global choice lists
   the published options in the page language; an explicit authored options array keeps its own. A posted choice value
   outside the list fails event validation; a posted choices value outside it is refused as Dataverse refuses it
@@ -321,6 +328,11 @@ takes its marks from the locale data (uncaptured).
   query. Selecting a row updates the control; the record changes only after a successful save.
   **New** is available when the selected view has an enabled insert action for a configured insert form on its table
   and the visitor has Create permission. Switching views updates the action.
+- List and subgrid headers for linked columns use the target field and the lookup that leads to it, for example
+  `Serial Number (Parent Widget)`. Mirage resolves the FetchXML link's `to` field on its immediate parent table.
+  The suffix appears in the layout column's `Name` and the rendered header. The target attribute's metadata keeps
+  its own label. A column override's `DisplayName` replaces the entire heading, followed in precedence by an explicit
+  cell label. Joins without a known lookup label keep the target label alone.
 - A view cell with `disableSorting="1"` cannot sort: its grid header is not a sort link and the grid services ignore an
   order on it, as a live Contact form ActionCards subgrid showed. A site observed sorting such columns (two hosted
   basic-form subgrids did) sets `observed.gridDisableSorting: ignored` with evidence; those headers then sort through
@@ -350,9 +362,10 @@ takes its marks from the locale data (uncaptured).
   scripts carry) is not held; after 60 s `FRAME_READY_TIMEOUT` with ordering
   `never-requested` reports it. Set
   `observed.modalLoadOrdering: immediate` (with evidence) to opt out. This stabilizes local timing only.
-- Ordinary portal pages use the same blocker when jQuery has asynchronous ready handlers. The browser requests no
-  blocker on pages without them. The hold covers synchronous ready handlers. Asynchronous work they start, such as a
-  Web API read, can still be in progress when `load` fires.
+- Ordinary portal pages check for jQuery's asynchronous ready queue at `DOMContentLoaded`, including when the page
+  template omits the optional `</body>`. Without that queue the browser makes no blocker request. A Basic Form
+  `window.load` handler can read DOM nodes synchronously appended by queued web-file ready callbacks. Asynchronous
+  work they start, such as a Web API read, can still be in progress when `load` fires.
 - A form subgrid on Document Locations renders the local document control
   ([SharePoint](sharepoint.md#adapter-a-dataverse-document-integration)).
 

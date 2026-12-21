@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { flowRunsOf } from '../lib/flow-runs.mjs';
 import { modelDrivenFixture } from './model-driven-fixture.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 
@@ -449,4 +450,218 @@ test('an API sparse overlay preserves untouched sibling source changes after res
     ),
     412,
   );
+});
+
+test('two portals have separate permissions and sessions but one journal, API and plug-in pipeline', async (t) => {
+  const { root, solutionDir, sourceDir, start, stateFile } = await modelDrivenFixture(t, { defer: true });
+  const reader = path.join(root, 'reader');
+  await fs.mkdir(reader);
+  const write = async (directory, file, value) => {
+    const target = path.join(directory, file);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.writeFile(target, typeof value === 'string' ? value : JSON.stringify(value));
+  };
+  const id = (n) => 'be000000-0000-4000-8000-' + String(n).padStart(12, '0');
+  await write(reader, 'website.yml', { adx_websiteid: id(1), adx_name: 'Reader site' });
+  await write(reader, 'Home.webpage.yml', {
+    adx_webpageid: id(2),
+    adx_name: 'Home',
+    adx_partialurl: '/',
+    adx_isroot: true,
+    adx_pagetemplateid: id(3),
+  });
+  await write(reader, 'Page.pagetemplate.yml', { adx_pagetemplateid: id(3), adx_webtemplateid: id(4) });
+  await write(reader, 'Page.webtemplate.yml', { adx_webtemplateid: id(4), adx_name: 'Page' });
+  await write(reader, 'Page.webtemplate.source.html', '<p>Reader site only</p>');
+  for (const [dir, role, n] of [
+    [sourceDir, 'Writer', 10],
+    [reader, 'Reader', 20],
+  ]) {
+    await write(dir, 'webrole.yml', [{ adx_webroleid: id(n), adx_name: role }]);
+    await write(dir, 'tablepermission.yml', [
+      {
+        adx_entitypermissionid: id(n + 1),
+        adx_entityname: 'Items',
+        adx_entitylogicalname: 'x_item',
+        adx_scope: 756150000,
+        adx_entitypermission_webrole: [id(n)],
+        adx_read: true,
+        adx_create: role === 'Writer',
+      },
+    ]);
+    await write(dir, 'sitesetting.yml', [
+      { adx_sitesettingid: id(n + 2), adx_name: 'Webapi/x_item/enabled', adx_value: 'true' },
+      { adx_sitesettingid: id(n + 3), adx_name: 'Webapi/x_item/fields', adx_value: 'x_itemid,x_name,x_quantity' },
+    ]);
+  }
+  const { assemblyXml, pluginId, stepXml } = await import('./plugin-fixture.mjs');
+  await write(solutionDir, 'PluginAssemblies/Invented.WidgetRules/Invented.WidgetRules.xml', assemblyXml);
+  await write(
+    solutionDir,
+    'SdkMessageProcessingSteps/' + pluginId(3) + '.xml',
+    stepXml(3, { entity: 'x_item', stage: 20 }),
+  );
+  await write(
+    solutionDir,
+    'Workflows/Count.xaml.data.xml',
+    `<Workflow WorkflowId="{${id(30)}}" Name="Count"><Type>1</Type><Category>0</Category><Mode>1</Mode><Scope>4</Scope><TriggerOnCreate>1</TriggerOnCreate><PrimaryEntity>x_item</PrimaryEntity><StateCode>1</StateCode></Workflow>`,
+  );
+  await write(
+    solutionDir,
+    'Workflows/Observe.json.data.xml',
+    `<Workflow WorkflowId="${id(31)}" Name="Observe"><StateCode>1</StateCode></Workflow>`,
+  );
+  await write(solutionDir, 'Workflows/Observe.json', {
+    properties: {
+      definition: {
+        triggers: {
+          row: {
+            type: 'OpenApiConnectionWebhook',
+            inputs: {
+              host: { apiId: '/apis/shared_commondataserviceforapps', operationId: 'SubscribeWebhookTrigger' },
+              parameters: { message: 1, entityname: 'x_item', scope: 4, filteringattributes: '' },
+            },
+          },
+        },
+        actions: { observe: { type: 'Compose', inputs: "@triggerBody()?['x_name']" } },
+      },
+    },
+  });
+  const pack = path.join(root, 'pack.mjs');
+  await fs.writeFile(
+    pack,
+    `import { appendFile } from 'node:fs/promises';
+    export default {
+    id: 'item-counter', name: 'Item counter', description: 'One increment per create',
+    matches: () => true, presets: () => ({}),
+    workflows: { '${id(30)}': async ({ target }) => {
+      await appendFile(new URL('./counts.log', import.meta.url), target.row.x_name + '\\n');
+      return { message: 'Counted' };
+    } },
+    flowIdentities: { '${id(31)}': { userId: '${id(32)}', evidence: 'Invented flow owner', grants: [{ entity: 'x_item', operations: ['read'] }] } },
+    pluginSteps: { '${pluginId(3)}': ({ target }) => ({ target: { x_quantity: target.x_quantity + 1 } }) },
+  };`,
+  );
+  await write(root, 'writer.yml', {
+    adx_contentsnippet: [{ adx_contentsnippetid: SNIPPET, adx_value: 'Pinned writer' }],
+  });
+  await write(root, 'writer.json', {
+    ConnectionReferences: [
+      { LogicalName: 'x_itemservice', ConnectionId: 'item-service', ConnectorId: 'test-connector' },
+    ],
+  });
+  const deploymentProfiles = {
+    profiles: {
+      writer: {
+        pages: path.join(root, 'writer.yml'),
+        connectionReferences: path.join(root, 'writer.json'),
+      },
+    },
+  };
+  const options = {
+    deploymentProfiles,
+    dataverse: { enabled: true, port: 0 },
+    initial: undefined,
+    dataPacks: [{ module: pack }],
+    additionalPortals: [{ sourceDir: reader }],
+    persistence: { journalThresholdBytes: 0 },
+  };
+  const a = await start(options);
+  const [b] = a.additionalPortals;
+  assert.equal(a.store, b.store);
+  assert.equal(a.store.storage.journal, true);
+  assert.equal(a.dataverse.origin, b.dataverse.origin);
+  assert.notEqual(a.url, b.url);
+  assert.match(await (await fetch(a.url)).text(), /Hello from the export/);
+  assert.match(await (await fetch(b.url)).text(), /Reader site only/);
+  const websites = a.store.tableRows('adx_website');
+  assert.deepEqual(websites.map((row) => row.adx_websiteid).sort(), [WEBSITE, id(1)].sort());
+  await a.store.transact(() => {
+    a.store.state.tables.contact = [{ contactid: id(5), fullname: 'Shared contact' }];
+  });
+  const signIn = (sim, role) => sim.signIn(id(5), { roles: [role] }).cookieHeader;
+  const writer = signIn(a, 'Writer'),
+    viewer = signIn(b, 'Reader');
+  const items = (sim, cookie, values) =>
+    fetch(sim.url + '/_api/x_items?$select=x_name,x_quantity', {
+      method: values ? 'POST' : 'GET',
+      headers: { cookie, __RequestVerificationToken: sim.csrf, 'content-type': 'application/json' },
+      body: JSON.stringify(values),
+    });
+  const [created, denied] = await Promise.all([
+    items(a, writer, { x_name: 'Portal', x_quantity: 1 }),
+    items(b, viewer, { x_name: 'Disallowed', x_quantity: 0 }),
+  ]);
+  assert.equal(created.status, 204, await created.text());
+  assert.equal(denied.status, 403, await denied.text());
+  assert.equal((await items(b, writer)).status, 403);
+  const read = async (sim, cookie) =>
+    (await json(await items(sim, cookie))).value.map((row) => [row.x_name, row.x_quantity]).sort();
+  assert.deepEqual(await read(b, viewer), [['Portal', 2]]);
+  const { org, ui } = await connect(a, t);
+  await json(await org('POST', '/x_items', { x_name: 'API', x_quantity: 2 }), 204);
+  await json(await ui('POST', 'x_item', null, { x_name: 'Shell', x_quantity: 3 }), 201);
+  const all = [
+    ['API', 3],
+    ['Portal', 2],
+    ['Shell', 4],
+  ];
+  assert.deepEqual(await read(b, viewer), all);
+  const verifyTriggers = async (sim) => {
+    await sim.settle();
+    const counts = await fs.readFile(path.join(root, 'counts.log'), 'utf8');
+    assert.deepEqual(counts.trim().split('\n').sort(), ['API', 'Portal', 'Shell']);
+    assert.deepEqual(
+      flowRunsOf(sim.store)
+        .list({ processId: id(31) })
+        .map((run) => run.status),
+      ['Succeeded', 'Succeeded', 'Succeeded'],
+    );
+  };
+  await verifyTriggers(b);
+  const source = await json(await ui('GET', 'adx_webtemplate', id(4)));
+  await json(await ui('PATCH', 'adx_webtemplate', id(4), { adx_source: '<p>Updated reader</p>' }, source.etag));
+  assert.match(await (await fetch(b.url)).text(), /Updated reader/);
+  assert.match(await (await fetch(a.url)).text(), /Hello from the export/);
+  assert.equal(
+    a.portal.records.some((record) => record.id === id(4)),
+    false,
+  );
+  await json(
+    await fetch(a.url + '/_sim/api/environment/profiles', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', 'x-sim-csrf': a.csrf },
+      body: JSON.stringify({ profile: 'writer' }),
+    }),
+  );
+  assert.match(await (await fetch(a.url)).text(), /Pinned writer/);
+  await b.reload();
+  assert.equal(b.store.tableRows('connectionreference')[0].connectionid, 'item-service');
+  await a.close();
+  assert.equal(b.server.listening, false);
+  // A different first tab does not transfer local profile pins or duplicate the shared checkpoint.
+  const again = await start({
+    ...options,
+    sourceDir: reader,
+    deploymentProfiles: undefined,
+    additionalPortals: [{ sourceDir, deploymentProfiles }],
+  });
+  const [restarted] = again.additionalPortals;
+  assert.match(await (await fetch(restarted.url)).text(), /Pinned writer/);
+  assert.match(await (await fetch(again.url)).text(), /Updated reader/);
+  assert.equal(again.store.file, stateFile);
+  assert.equal(again.store.storage.journal, true);
+  assert.deepEqual(await read(again, signIn(again, 'Reader')), all);
+  await verifyTriggers(again);
+});
+
+test('a duplicate exported website rejects the group and releases its checkpoint', async (t) => {
+  const { start, sourceDir, stateFile } = await modelDrivenFixture(t, { defer: true });
+  await assert.rejects(
+    start({ additionalPortals: [{ sourceDir }] }),
+    /shared organization has duplicate adx_website id/,
+  );
+  const retry = await start();
+  assert.equal(retry.store.file, stateFile);
+  assert.match(await (await fetch(retry.url)).text(), /Hello from the export/);
 });

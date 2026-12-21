@@ -85,6 +85,7 @@ const valueOptions = new Set([
   'state-dir',
   'origin',
   'cdp',
+  'dataverse-port',
   'preset',
   'preset-mode',
   'path',
@@ -158,7 +159,12 @@ const OPTION_HELP = Object.freeze({
   scenario: ['FILE', 'Scenario JSON { id, requires: [...] } that scopes blocking.'],
   strict: ['', 'Block on every unsatisfied requirement.'],
   pack: ['PACK_ID', 'Data pack whose rows generate merges into the state (generate only).'],
-  profile: ['NAME', 'Generation profile (generate: default deep; scaffold: smoke or dev, default smoke).'],
+  'dataverse-enabled': ['', 'Enable the local Dataverse API.'],
+  'dataverse-port': ['PORT', 'Enable the local Dataverse API on this port (0 chooses a free port).'],
+  profile: [
+    'NAME',
+    'Catalogue startup profile for serve. Generation profile (generate: default deep; scaffold: smoke or dev, default smoke).',
+  ],
   seed: ['S', 'Random seed: generate passes it to the pack, scaffold uses it for its rows.'],
   rows: ['N', 'Rows scaffold generates per table (scaffold only).'],
   out: [
@@ -270,6 +276,49 @@ const sourceOptionsFor = (args, cwd) => ({
   'solution-root': args['solution-root'],
   'source-profile': args['source-profile'],
 });
+
+async function additionalPortalOptions(cfg, args, cwd) {
+  const members = cfg?.site?.organization?.portals;
+  if (!members) return [];
+  const { loadConfig } = await import('../lense/config.mjs');
+  return Promise.all(
+    members
+      .filter((site) => site !== cfg.siteName)
+      .map(async (site) => {
+        const member = await loadConfig({ cwd, site, config: cfg.configFile, repo: args.repo, portals: 'selected' });
+        const catalogue = member.mirageConfig;
+        return {
+          ...runtimeOptions({ catalogue }),
+          setup: { config: cfg.configFile, site },
+          configuredSettings: configuredSettingKeys({ catalogue }),
+          sourceDir: member.sourceDir,
+          origin: /^https:\/\//i.test(member.origin) ? member.origin : null,
+          dataModel: catalogue.dataModel,
+          port: catalogue.port ?? 0,
+        };
+      }),
+  );
+}
+
+function groupReport(simulator, cfg, members, stateFile) {
+  if (!members.length) return {};
+  const describe = (sim, id, sourceDir) => ({
+    id,
+    sourceDir,
+    stateFile,
+    url: sim.url,
+    adminUrl: adminEntryOf(sim),
+    appsUrl: sim.appsUrl,
+    identityProvider: { origin: sim.identityProvider.origin, port: sim.identityProvider.port },
+  });
+  return {
+    organization: cfg.site.organization.id,
+    portals: [
+      describe(simulator, cfg.siteName, cfg.sourceDir),
+      ...members.map((entry, index) => describe(simulator.additionalPortals[index], entry.setup.site, entry.sourceDir)),
+    ],
+  };
+}
 
 function standaloneStateFile(stateDir, project, cfg, roots, runtime) {
   const simulator = path.join(stateDir, 'simulator');
@@ -681,6 +730,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
       if (command === 'preflight')
         exitCode = await runPreflight(args, { cwd, givenScenario, project, profileMirage, runtime, simulation, out });
       else if (runtime.kind !== 'power-pages') {
+        if (args.profile) throw new Error('Startup profiles require a Power Pages site.');
         if (!['serve', 'inspect'].includes(command)) throw new Error(`${command} requires a Power Pages runtime.`);
         if (args.source || args.portal || args.cdp)
           throw new Error(
@@ -695,12 +745,14 @@ Live access uses the selected connected browser identity. Exact parity requires 
           standaloneDataverseSettings(runtime.kind, runtimeOptions({ project, catalogue: profileMirage }).dataverse);
           const choice = startupPresetChoice(args, { project, catalogue: profileMirage });
           const source = await loadOrganizationSources({
+            analysisLimits: project?.analysisLimits ?? profileMirage?.analysisLimits,
             solutionRoots: roots,
             solutionOrder: order,
             ...selectedPluginSettings(profileMirage),
             modelDriven: project?.modelDriven ?? profileMirage?.modelDriven,
             lcid: project?.lcid,
             pluginAssemblyBuilds: runtimeOptions({ project, catalogue: profileMirage }).pluginAssemblyBuilds,
+            pluginAssemblySources: runtimeOptions({ project, catalogue: profileMirage }).pluginAssemblySources,
           });
           out(
             JSON.stringify(
@@ -760,7 +812,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
               ? startupPresetChoice(args, { project, catalogue: profileMirage })
               : commandLinePreset(args);
           const simulator = await createSimulator({
-            ...runtimeOptions({ project, catalogue: profileMirage }),
+            ...runtimeOptions({ project, catalogue: profileMirage, args }),
             ...selectedPluginSettings(profileMirage),
             configuredSettings: configuredSettingKeys({ project, catalogue: profileMirage }),
             onStartup: reportStartup,
@@ -921,7 +973,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
             const startup = startupPresetChoice(args, { project, catalogue: profileMirage });
             const simulator = await createSimulator({
               // The catalogue site that --config --site names (lense start --project passes them) applies under the project.
-              ...runtimeOptions({ project, portal, catalogue: profileMirage }),
+              ...runtimeOptions({ project, portal, catalogue: profileMirage, args }),
               configuredSettings: configuredSettingKeys({ project, portal, catalogue: profileMirage }),
               onStartup: reportStartup,
               setup: args.config
@@ -1161,7 +1213,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
               });
           const solutionRoots = resolvedRoots.roots;
           if (processEntry && command === 'serve') verifyChildBinding(args, selectedConfig, solutionRoots);
-          if (!args.state && selectedConfig?.sourceSelection)
+          if (!args.state && (selectedConfig?.sourceSelection || selectedConfig?.site?.organization))
             stateFile = catalogueStateFile(path.join(stateDir, 'simulator'), selectedConfig, solutionRoots);
           if (command === 'render' && args.output) {
             const { assertReportOutput } = await import('./lib/report-output.mjs');
@@ -1196,9 +1248,11 @@ Live access uses the selected connected browser identity. Exact parity requires 
             command === 'serve'
               ? startupPresetChoice(args, { project, catalogue: siteMirage })
               : commandLinePreset(args);
+          const members = command === 'serve' ? await additionalPortalOptions(selectedConfig, args, cwd) : [];
           const simulator = await createSimulator({
+            additionalPortals: members,
             // Settings of every registered key (config-keys.mjs: project portal, project, catalogue site).
-            ...runtimeOptions({ project, portal: configuredPortal, catalogue: siteMirage }),
+            ...runtimeOptions({ project, portal: configuredPortal, catalogue: siteMirage, args }),
             ...selectedPluginSettings(siteMirage),
             configuredSettings: configuredSettingKeys({ project, portal: configuredPortal, catalogue: siteMirage }),
             onStartup: reportStartup,
@@ -1307,6 +1361,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
               exitCode = response.ok ? 0 : 1;
               await simulator.close();
             } else {
+              const organizationReport = groupReport(simulator, selectedConfig, members, stateFile);
               const discovery = path.join(stateDir, 'simulator', `session-${process.pid}.json`);
               await fs.mkdir(path.dirname(discovery), { recursive: true });
               await fs.writeFile(
@@ -1325,6 +1380,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
                     },
                     sourceDir,
                     ...startedSources(selectedConfig, solutionRoots, simulator),
+                    ...organizationReport,
                     stateFile,
                   },
                   null,
@@ -1344,6 +1400,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
                     appsUrl: simulator.appsUrl,
                     sourceDir,
                     ...startedSources(selectedConfig, solutionRoots, simulator),
+                    ...organizationReport,
                     stateFile,
                     discovery,
                     // Portal pages carry only site-setting headers unless confinement is opted in.
@@ -1411,6 +1468,7 @@ async function catalogueSiteMirage(args, cwd, project) {
   }
   return {
     mirageConfig: resolveMirageConfig(selected.mirage, {
+      analysis: selected.analysis,
       configDir: catalogue.configDir,
       sourceRoot: catalogue.sourceRoot,
       ...(selected.sourceDir ? { sourceDir: selected.sourceDir } : {}),

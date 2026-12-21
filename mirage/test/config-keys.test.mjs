@@ -52,6 +52,7 @@ const NEW_KEYS = [
   'logs',
   'uploadedAssemblies',
   'pluginAssemblyBuilds',
+  'pluginAssemblySources',
   'pluginOutbound',
   'pluginSandboxAssemblies',
   'implicitGrant',
@@ -112,9 +113,13 @@ const outcome = (fn) => {
 test('the key lists derive from the table and keep every pre-migration key', () => {
   assert.deepEqual(
     [...catalogueKeys()].sort(),
-    [...PRE_MIGRATION_CATALOGUE, ...NEW_KEYS.filter((key) => MIRAGE_SETTINGS[key].scopes.includes('catalogue'))].sort(),
+    [
+      'profiles',
+      ...PRE_MIGRATION_CATALOGUE,
+      ...NEW_KEYS.filter((key) => MIRAGE_SETTINGS[key].scopes.includes('catalogue')),
+    ].sort(),
   );
-  assert.deepEqual([...projectKeys()].sort(), [...PRE_MIGRATION_PROJECT_SETTINGS, ...NEW_KEYS].sort());
+  assert.deepEqual([...projectKeys()].sort(), [...PRE_MIGRATION_PROJECT_SETTINGS, ...NEW_KEYS, 'observed'].sort());
   for (const [key, row] of Object.entries(MIRAGE_SETTINGS))
     assert.ok(
       row.scopes.every((scope) => ['catalogue', 'project', 'portal'].includes(scope)),

@@ -54,10 +54,7 @@ export function resolveDeploymentProfiles(
         Object.fromEntries(
           Object.entries(sources).map(([section, input]) => {
             const files = Array.isArray(input) ? input : [input];
-            if (!files.length || (section === 'pages' && files.length !== 1))
-              fail(
-                `Profile '${id}' ${section} requires ${section === 'pages' ? 'one file' : 'a nonempty list of files'}.`,
-              );
+            if (!files.length) fail(`Profile '${id}' ${section} requires a nonempty list of files.`);
             const resolvedFiles = files.map((file) => {
               let directory = base;
               if (object(file)) {
@@ -76,7 +73,7 @@ export function resolveDeploymentProfiles(
                 fail(`Profile '${id}' ${section} requires a JSON or YAML file path.`);
               return path.resolve(directory, file);
             });
-            return [section, Array.isArray(input) && section !== 'pages' ? resolvedFiles : resolvedFiles[0]];
+            return [section, Array.isArray(input) ? resolvedFiles : resolvedFiles[0]];
           }),
         ),
       ];

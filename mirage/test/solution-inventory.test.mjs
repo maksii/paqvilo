@@ -603,3 +603,27 @@ test('a connector with only an OAuth token-only warning reaches contract level a
     false,
   );
 });
+
+test('Solution ZIP inventory follows the text and Canvas budgets after a cache hit', async (t) => {
+  const root = await tempDir(t);
+  const archive = path.join(root, 'limited.zip');
+  const app = msapp();
+  await fs.writeFile(
+    archive,
+    writeSolutionAssetEntries([
+      { name: 'Other/Solution.xml', data: Buffer.from(SOLUTION_XML) },
+      { name: 'Connectors/x_InventedConnector_openapidefinition.json', data: Buffer.from(OPENAPI) },
+      { name: 'CanvasApps/x_app_DocumentUri.msapp', data: app },
+    ]),
+  );
+  const small = { fileBytes: OPENAPI.length - 1, archiveBytes: app.length - 1 };
+  const full = { fileBytes: OPENAPI.length, archiveBytes: app.length };
+  let previous;
+  for (const analysisLimits of [small, full, small]) {
+    const scan = await scanSolutionSources([archive], { analysisLimits, previous, cache: previous?.cache });
+    const records = byKey(scan.inventory);
+    assert.equal(Boolean(records['connector:x_InventedConnector'].openapi?.operations.length), analysisLimits === full);
+    assert.equal(Boolean(records['canvasapp:x_app'].canvas?.screens.length), analysisLimits === full);
+    previous = scan;
+  }
+});

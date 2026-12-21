@@ -344,7 +344,10 @@ When you create a parent with nested rows, assign explicit IDs to rows you want 
 request. A child can bind to its parent, a stored ancestor or a preceding sibling. Put referenced siblings
 first. For a single-valued navigation, use a distinct lookup for the return link. A cycle through the same
 lookup, a bind to a later sibling or a missing row returns 404 and rolls back the insert. On create, an empty
-string in a single-valued `@odata.bind` leaves the lookup unset. A malformed nonempty reference still fails.
+string in a single-valued `@odata.bind` leaves the lookup unset. A standalone PATCH rejects the same empty
+string with 400 `0x80060888`. A PATCH inside a multipart batch, including a change set, ignores that empty
+link and saves the other fields. Both preserve the existing lookup. Omit an unchanged lookup to work
+with either transport. A malformed nonempty reference such as `/widgets(not-a-guid)` fails in both.
 
 For custom many-to-many relationships, look up the intersect table's `EntitySetName` in `EntityDefinitions`.
 Mirage derives it from the intersect logical name plus `set` when the export omits it. Use the navigation
@@ -402,6 +405,16 @@ The [portal Web API](dataverse-parity.md#portal-web-api-paging) has separate pag
   Direct HTTP choice ordering uses numeric option values. For sites where a captured continuation compares
   choice labels, set `observed.dataverseChoiceCursor` to `label` with evidence. This can skip or repeat rows
   when label order differs from numeric order. The default `value` compares numeric values throughout.
+- By default a collection query can expand up to 15 root lookups. Nine lookups each expanding one parent
+  use nine root links in this compatibility mode (`root`). You can request all nine projections in a single
+  GET or batch part. A sixteenth root lookup returns 400 `0x80040203`. The separate ten-collection limit and
+  restrictions on nesting many-to-many relationships still apply.
+- Check the target organization before relying on wide queries. A developer organization tested with v9.2
+  counted **all joined lookup links** on collection reads. Seven lookups with a nested parent each plus
+  one more root lookup succeeded. Eight with a parent each returned 400 `0x8004430d`, even in a batch.
+  A keyed row read accepted sixteen. To reproduce that behavior, set `observed.dataverseExpandLimit`
+  to `joined` and supply `observed.evidence` describing the capture in the site's Mirage configuration
+  or standalone project.
 - `fetchXml` queries, and `savedQuery=<id>` / `userQuery=<id>` from stored FetchXML (a many-to-many navigation in a
   predefined query answers 501).
 - Collation: grouping and distinct compare under the organization collation (`settings.collation`, default `CI_AI`, as
@@ -738,6 +751,25 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
   the exception. VB expressions are never evaluated beyond these literal forms, and XAML is bounded in length, element
   count and nesting. XAML outside the subset keeps the placeholder and also records `WORKFLOW_XAML_UNSUPPORTED` naming the
   first unsupported step.
+- Mirage uses the explicit workflow owner when present. Ownerless definitions use the built-in SYSTEM user even when
+  a data pack seeded staff users first. Calling-user and on-demand execution rules still apply.
+- `AssignEntity` takes the target entity ID and an `Owner` variable containing a system user or team reference.
+  It runs the Dataverse Assign message, including privilege checks and plug-in stages. `SendEmail` creates or updates
+  the draft bound to `Entity` and sends it to the local email outbox as Pending Send. Both steps join the triggering
+  transaction. No email leaves the simulator.
+- With [uploaded assemblies](dataverse-plugins.md) enabled (`uploadedAssemblies: clr`), a custom
+  `ActivityReference` can name a registered `System.Activities.CodeActivity` by assembly-qualified name. Mirage
+  checks every reference before starting the workflow. Missing assembly content, an unmatched type or assembly
+  identity, and `uploadedAssemblies: placeholder` leave the whole definition in placeholder mode with a diagnostic.
+  Registration uses the same trusted bytes as a plug-in, including a matching DLL in `pluginAssemblyBuilds`. Only
+  run assemblies you trust. The worker runs with your operating system privileges.
+  - Keyed `InArgument` and `OutArgument` elements bind activity properties to workflow variables. Inputs also
+    accept literal text. The worker supplies `IWorkflowContext`, `IOrganizationServiceFactory` and `ITracingService`.
+    The interpreter never loads workflow XAML into the CLR. It executes each registered activity individually.
+  - The first activity uses NuGet package `Microsoft.CrmSdk.Workflow` 9.0.2.60. Windows supplies System.Activities
+    through .NET Framework. macOS and Linux use `UiPath.Workflow.Runtime` 6.0.3. Mirage restores missing packages
+    with a .NET 10+ SDK. For offline use, restore these versions in the NuGet global packages folder in advance.
+  - These activity bindings and the local mail and assignment steps are local models.
 - Hosted behaviour (observed on a hosted environment; replayed by
   `mirage/test/parity/cases/classic-workflow/hosted-f6.json`):
   - Real-time: the steps run after the operation, inside it. Stop Canceled refuses the write with 400 `0x80040265` and

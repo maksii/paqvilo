@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import {
@@ -106,6 +107,7 @@ function parseViewDocument(xml, entity, file, lcid) {
         .map((c) => ({
           name: c.attrs.name,
           width: Number(c.attrs.width) || undefined,
+          ...(c.attrs.name?.includes('.') && c.attrs.label ? { label: c.attrs.label } : {}),
           // A cell without a width is a zero-width column; disableSorting="1" disables its sort
           // (e.g. the Contact form ActionCards grid).
           ...(c.attrs.width == null ? { widthless: true } : {}),
@@ -536,6 +538,7 @@ function selectFormTabs(tree, definition, lcid) {
     order = 'explicit',
     observed,
     pluginAssemblyBuilds = null,
+    pluginAssemblySources = null,
     selectedPluginRoot = null,
   } = {},
 ) {
@@ -705,6 +708,7 @@ function selectFormTabs(tree, definition, lcid) {
       scan.layers,
       pluginAssemblyBuilds,
       selectedPluginRoot,
+      pluginAssemblySources,
     ),
     observed?.pluginSources,
     portal?.sourceDir,
@@ -1347,12 +1351,57 @@ export async function validateSelectedPluginBuilds(
   }
 }
 
-function attachSolutionAssemblyContent(plugins, layers, buildsFolder, selectedPluginRoot) {
+// Only timestamps are inspected. The explicit source folder is the build unit, so a change to shared code
+// warns for every older local DLL. Ignore generated output and links even when the checkout is the source folder.
+function* pluginSourceFiles(folder) {
+  const pending = [folder];
+  let count = 0;
+  while (pending.length) {
+    const current = pending.pop();
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      if (++count > 100_000) throw new Error('source tree exceeds 100000 entries');
+      const file = path.join(current, entry.name);
+      if (entry.isDirectory() && !/^(?:bin|obj|node_modules|\..*)$/i.test(entry.name)) pending.push(file);
+      if (entry.isFile() && /\.cs$/i.test(entry.name)) yield file;
+    }
+  }
+}
+
+function latestPluginSource(folder, diagnostics) {
+  let newest = null;
+  try {
+    for (const file of pluginSourceFiles(folder)) {
+      const { mtimeMs } = fs.lstatSync(file);
+      if (!newest || mtimeMs > newest.mtimeMs) newest = { file, mtimeMs };
+    }
+  } catch (error) {
+    diagnostics.push({
+      code: 'PLUGIN_ASSEMBLY_SOURCES_UNAVAILABLE',
+      severity: 'warning',
+      message: `Cannot check plug-in source timestamps in ${folder}: ${error.message}`,
+    });
+    return null;
+  }
+  return newest;
+}
+
+function attachSolutionAssemblyContent(plugins, layers, buildsFolder, selectedPluginRoot, sourcesFolder) {
   const digest = createHash('sha256').update(plugins.fingerprint ?? '');
   if (selectedPluginRoot != null) plugins.selectedBuilds = [];
   const context = { plugins, layers, layerFiles: exportedAssemblyFiles(), digest };
-  for (const { assembly, build } of assemblyBuilds(plugins, buildsFolder, selectedPluginRoot))
+  const latest = buildsFolder && sourcesFolder && latestPluginSource(sourcesFolder, plugins.diagnostics);
+  for (const { assembly, build } of assemblyBuilds(plugins, buildsFolder, selectedPluginRoot)) {
+    if (latest && build?.bytes && latest.mtimeMs > fs.statSync(build.file, { throwIfNoEntry: false })?.mtimeMs)
+      plugins.diagnostics.push({
+        code: 'PLUGIN_ASSEMBLY_BUILD_STALE',
+        severity: 'warning',
+        assemblyId: assembly.id,
+        sourceFile: latest.file,
+        file: build.file,
+        message: `Plug-in source ${latest.file} is newer than ${build.file}. Rebuild the assembly and reload Mirage.`,
+      });
     attachAssemblyContent(assembly, build, context);
+  }
   plugins.fingerprint = digest.digest('hex');
   return plugins;
 }

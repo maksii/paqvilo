@@ -3,8 +3,8 @@
 // mirage/docs/dataverse-plugins.md "Uploaded assemblies run by default"). The runtime is built from the stored bytes only:
 // the assembly and, for a package, the other lib/ assemblies of the same target framework are written into an owned
 // directory under the cache root, next to the toolchain's Microsoft.Xrm.Sdk.dll, and the host is compiled there
-// (plugin-clr.mjs buildClrRuntime). Besides those, only the assemblies of the trusted pluginSandboxAssemblies folder (the ones
-// the platform sandbox supplies) are loaded. A step whose assembly cannot be loaded fails the way a
+// (plugin-clr.mjs buildClrRuntime). A trusted pluginSandboxAssemblies folder replaces the classic sandbox's
+// built-in Newtonsoft.Json dependency. A step whose assembly cannot be loaded fails the way a
 // platform plug-in that cannot load fails: a 400 0x80040224 fault naming the type and assembly; its operation rolls back.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DataError } from './data-error.mjs';
+import { nugetPackageFiles } from './clr-nuget.mjs';
 import { InvalidAssembly, inspectAssembly, inspectPackage } from './clr-assembly-reader.mjs';
 import { readLocalFileSync } from '../../lense/local-file.mjs';
 import { buildClrRuntime, releaseClrRuntime } from './plugin-clr.mjs';
@@ -170,6 +171,20 @@ export function readSandboxAssemblies(folder) {
   return result;
 }
 
+// Resolve lazily. A classic assembly without a JSON reference needs no new NuGet package or SDK on Windows.
+// An explicitly configured folder (including an empty one) replaces the default. Packaged assemblies carry their own DLLs.
+function classicSandbox(bytes, env) {
+  if (
+    !bytes.includes('Newtonsoft.Json') ||
+    !inspectAssembly(bytes, { references: true }).references.includes('Newtonsoft.Json')
+  )
+    return [];
+  const name = 'Newtonsoft.Json.dll';
+  const target = process.platform === 'win32' ? 'net45' : 'net6.0';
+  const [file] = nugetPackageFiles('Newtonsoft.Json', '13.0.4', [`lib/${target}/${name}`], { env });
+  return [{ name, bytes: readLocalFileSync(file, { root: path.dirname(file), maxBytes: SANDBOX_BYTES }) }];
+}
+
 // The sandbox assemblies a plug-in gets: not the plug-in itself, the SDK, or a file name its own package supplies.
 function sandboxDependencies(sandbox, assemblyName, packaged) {
   const taken = new Set([
@@ -196,7 +211,8 @@ function organizationContext(store) {
   };
 }
 
-const sameSource = (runtime, assembly, packageContent, sandbox) =>
+const sameSource = (runtime, assembly, packageContent, sandbox, item) =>
+  runtime.uploaded.workflow === item.workflow &&
   canon(runtime.uploaded.assemblyId) === canon(assembly.pluginassemblyid) &&
   runtime.uploaded.content === assembly.content &&
   runtime.uploaded.packageContent === packageContent &&
@@ -224,14 +240,14 @@ export function uploadedClrRuntime({ store, item, runtimes, uploads = {}, diagno
     const current = runtimes.get(item.id);
     if (
       current?.uploaded &&
-      sameSource(current, assembly, source.packageContent, uploads?.sandbox) &&
+      sameSource(current, assembly, source.packageContent, uploads?.sandbox, item) &&
       current.descriptor.typeName === item.typeName
     )
       return current;
     // The plug-in pipeline runs synchronously: the old directory's removal continues; the map's owner awaits it at close.
     if (current?.uploaded) releaseUploadedRuntime(runtimes, item.id, diagnostic);
     const shared = [...runtimes.values()].find(
-      (runtime) => runtime.uploaded && sameSource(runtime, assembly, source.packageContent, uploads?.sandbox),
+      (runtime) => runtime.uploaded && sameSource(runtime, assembly, source.packageContent, uploads?.sandbox, item),
     );
     const runtime = shared
       ? {
@@ -258,7 +274,11 @@ function prepareUploaded({ store, item, assembly, packageContent, uploads }) {
   const sdk = resolveXrmSdk(uploads);
   const cacheRoot = path.resolve(uploads.cacheRoot ?? path.join('.paqvilo', 'plugin-assemblies'));
   const dependencies = packageDependencies(packageContent, assembly.name);
-  const sandbox = sandboxDependencies(uploads.sandbox, assembly.name, dependencies);
+  const bytes = Buffer.from(assembly.content, 'base64');
+  const sandbox =
+    uploads.sandbox || packageContent
+      ? sandboxDependencies(uploads.sandbox, assembly.name, dependencies)
+      : classicSandbox(bytes, uploads.env);
   const context = organizationContext(store);
   const descriptor = {
     trust: 'execute-local-assembly',
@@ -286,7 +306,7 @@ function prepareUploaded({ store, item, assembly, packageContent, uploads }) {
   const runtime = buildClrRuntime(
     descriptor,
     {
-      assembly: { name: descriptor.assembly, bytes: Buffer.from(assembly.content, 'base64') },
+      assembly: { name: descriptor.assembly, bytes },
       sdk: { path: sdk, bytes: read(sdk) },
       // Sandbox assemblies are snapshotted by bytes: the folder is read once per host start, so a change applies on restart.
       dependencies: [
@@ -297,11 +317,13 @@ function prepareUploaded({ store, item, assembly, packageContent, uploads }) {
     },
     {
       kind: 'uploaded-plugin-assembly',
+      workflow: item.workflow,
       securityModel:
         'Registered uploaded assembly bytes run as the platform runs them; the native process is not a sandbox',
     },
   );
   runtime.uploaded = {
+    ...(item.workflow ? { workflow: true } : {}),
     assemblyId: canon(assembly.pluginassemblyid),
     content: assembly.content,
     packageContent,
@@ -335,6 +357,7 @@ export function releaseStaleUploadedRuntimes(store, runtimes, steps, diagnostic 
     const api = step ? null : rowOf(store, 'customapi', id);
     let assembly = null;
     if (step?.uploadedAssemblyId) assembly = rowOf(store, 'pluginassembly', step.uploadedAssemblyId);
+    else if (runtime.uploaded.workflow) assembly = uploadedAssemblyOfType(store, id.slice('workflow-activity:'.length));
     else if (api?.plugintypeid) assembly = uploadedAssemblyOfType(store, api.plugintypeid);
     if (
       !assembly ||

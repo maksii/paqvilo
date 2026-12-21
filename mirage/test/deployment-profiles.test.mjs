@@ -645,3 +645,88 @@ test('withDefinedVariables starts from the loaded entries each time', () => {
   assert.deepEqual(again.environmentVariables, { a: '1', b: '2' });
   assert.deepEqual(again.diagnostics, []);
 });
+
+test('environment edits rebase onto a background commit queued just after the admin snapshot', async (t) => {
+  const fixture = await profileFixture(t);
+  const options = { ...fixture, watch: false, port: 0 };
+  const app = ownedClose(t, await createSimulator(options));
+  const call = (path, method, body) =>
+    fetch(`${app.url}/_sim/api/environment/${path}`, {
+      method,
+      headers: { 'content-type': 'application/json', 'x-sim-csrf': app.csrf },
+      body: JSON.stringify(body),
+    });
+  const variable = 'variables/sample_Url';
+  const original = app.store.snapshot.bind(app.store);
+  const contacts = [];
+  for (const [route, method, body] of [
+    [variable, 'PUT', { value: 'Manual' }],
+    [variable, 'DELETE'],
+    ['profiles', 'PUT', { profile: 'test' }],
+  ]) {
+    const contactid = `aaaaaaaa-bbbb-cccc-dddd-11111111111${contacts.length}`;
+    contacts.push(contactid);
+    let background;
+    const spy = t.mock.method(app.store, 'snapshot', (projection, options) => {
+      const result = original(projection, options);
+      if (options?.forkTables) {
+        spy.mock.restore();
+        background = app.store.create('contact', { contactid, fullname: 'Background' }, { admin: true });
+      }
+      return result;
+    });
+    const response = await call(route, method, body);
+    assert.ok(background);
+    await background;
+    const changed = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(changed));
+    if (route === variable) assert.equal(changed.overridden, method === 'PUT');
+    else assert.equal(changed.profile, 'test');
+    for (const id of contacts) assert.ok(app.store.tableRows('contact').some((row) => row.contactid === id));
+  }
+  const revision = app.store.revision;
+  assert.equal((await call('variables/missing', 'PUT', { value: 'unknown' })).status, 404);
+  assert.equal((await call('profiles', 'PUT', { profile: 'absent' })).status, 400);
+  assert.equal(app.store.revision, revision);
+  await app.close();
+  const restarted = ownedClose(t, await createSimulator(options));
+  assert.equal(restarted.portal.snippets.Greeting, 'Test');
+  for (const id of contacts) assert.ok(restarted.store.tableRows('contact').some((row) => row.contactid === id));
+});
+
+test('standalone variable PUT and DELETE queue behind background commits in the same store', async (t) => {
+  const fixture = await profileFixture(t);
+  const app = ownedClose(
+    t,
+    await createSimulator({
+      runtime: { kind: 'dataverse-api' },
+      solutionRoots: fixture.solutionRoots,
+      stateFile: fixture.stateFile,
+      projectRoot: fixture.root,
+      dataverse: { enabled: true, tls: false, tds: { enabled: false } },
+      port: 0,
+      watch: false,
+    }),
+  );
+  const transact = app.store.transact.bind(app.store);
+  for (const method of ['PUT', 'DELETE']) {
+    const contactid =
+      method === 'PUT' ? 'aaaaaaaa-bbbb-cccc-dddd-111111111111' : 'aaaaaaaa-bbbb-cccc-dddd-222222222222';
+    let background;
+    const spy = t.mock.method(app.store, 'transact', (...args) => {
+      spy.mock.restore();
+      background = app.store.create('contact', { contactid, fullname: 'Background' }, { admin: true });
+      return transact(...args);
+    });
+    const response = await fetch(`${app.url}/_sim/api/environment/variables/sample_Url`, {
+      method,
+      headers: { 'content-type': 'application/json', 'x-sim-csrf': app.csrf },
+      body: method === 'PUT' ? JSON.stringify({ value: 'manual' }) : undefined,
+    });
+    assert.ok(background);
+    await background;
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).overridden, method === 'PUT');
+    assert.ok(app.store.tableRows('contact').some((row) => row.contactid === contactid));
+  }
+});

@@ -133,9 +133,9 @@ const sharedOptionHelp = {
   },
   'analysis-limit': {
     doctor:
-      '  --analysis-limit <ceiling>=<n> raise or lower one static analysis ceiling (files, directories, entries, fileBytes, totalBytes, roots; repeatable)',
+      '  --analysis-limit <ceiling>=<n> raise or lower one static analysis ceiling (files, directories, entries, fileBytes, archiveBytes, totalBytes, roots; repeatable)',
     analyze:
-      '  --analysis-limit <ceiling>=<n> raise or lower one ceiling (files, directories, entries, fileBytes, totalBytes, roots; repeatable)',
+      '  --analysis-limit <ceiling>=<n> raise or lower one ceiling (files, directories, entries, fileBytes, archiveBytes, totalBytes, roots; repeatable)',
   },
   'fail-on': {
     doctor: '  --fail-on <none|error|warning|hint> static analysis threshold (default: none, advisory)',

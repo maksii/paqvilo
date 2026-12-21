@@ -58,21 +58,19 @@ test('documented single-level and nested expands with $select and $filter pass',
   assert.doesNotThrow(() => assertExpand(nested, widget, resolve));
 });
 
-test('more than 15 expand options is rejected and 15 is accepted, nested options included', () => {
-  const flat = Array.from({ length: 15 }, () => 'primarygadgetid').join(',');
-  const lookups = { primarygadgetid: { many: false, target: gadget } };
+test('a nested lookup does not consume another root join, but a sixteenth root lookup is rejected', () => {
+  const names = Array.from({ length: 16 }, (_, index) => 'gadget' + index);
+  const lookups = Object.fromEntries(names.map((name) => [name, { many: false, target: gadget }]));
   const lookupMapping = { logicalName: 'w', relationships: lookups };
-  assert.doesNotThrow(() => assertExpand(parseExpand(flat), lookupMapping, resolve));
-  const sixteen = Array.from({ length: 16 }, () => 'primarygadgetid').join(',');
+  const fifteen = names.slice(0, 15);
+  assert.doesNotThrow(() => assertExpand(parseExpand(fifteen.join(',')), lookupMapping, resolve));
+  const nested = fifteen.map((name) => name + '($expand=owninguser)').join(',');
+  assert.doesNotThrow(() => assertExpand(parseExpand(nested), lookupMapping, resolve));
   expectError(
-    () => assertExpand(parseExpand(sixteen), lookupMapping, resolve),
-    'The number of $expand options exceeded the limit of 15.',
-  ); // native text is a guess
-  const nestedCount = Array.from({ length: 8 }, () => 'primarygadgetid($expand=primarygadgetid)').join(',');
-  expectError(
-    () => assertExpand(parseExpand(nestedCount), lookupMapping, resolve),
-    'The number of $expand options exceeded the limit of 15.',
-  ); // native text is a guess
+    () => assertExpand(parseExpand(names.join(',')), lookupMapping, resolve),
+    'The number of root lookup expansions exceeded the limit of 15.',
+    '0x80040203',
+  );
 });
 
 test('$top or $orderby on a collection child is rejected only when the query nests', () => {

@@ -26,6 +26,7 @@ import { delegatedPluginParent } from './plugin-delegation.mjs';
 import { internalStageContext, internalStageSource, internalStepReference } from './plugin-internal-stage.mjs';
 import { standardFieldDefinition } from './dataverse-standard.mjs';
 import { collectPackExport } from './pack-exports.mjs';
+import { workflowAssemblies } from './clr-workflow-assemblies.mjs';
 import { inspectAssembly } from './clr-assembly-reader.mjs';
 import { clrToolchain, DOTNET_MIN_MAJOR } from './clr-toolchain.mjs';
 import {
@@ -138,8 +139,8 @@ let pooledSessionCount = 0;
 // Pooled hosts are not signalled when this process exits: a host exits by itself when its input closes, and only this
 // process holds the input's write end (plugin-clr-host.cs).
 // One Depth per synchronous execution chain, shared by CLR steps and JavaScript handlers (exported-plugins.mjs), so an
-// alternating JS/CLR chain is capped at PLUGIN_MAX_DEPTH in total and each side reports the same contiguous Depth. Both paths run
-// synchronously (CLR waits with Atomics.wait), so the counter is balanced within one call stack.
+// alternating JS/CLR chain is capped at PLUGIN_MAX_DEPTH in total and each side reports the same contiguous Depth. The CLR driver
+// releases the counter while suspended, so it only counts executions on the current stack.
 export const pluginExecutionDepth = () => executionDepth;
 export const enterPluginExecution = () => ++executionDepth;
 export const leavePluginExecution = () => {
@@ -709,14 +710,14 @@ function clrManifestAssemblies(files, hostName) {
   return assemblies;
 }
 /** The host compiler run for `defines` into `folder`: the SDK's csc under .NET, else the .NET Framework compiler. */
-function clrHostCompiler({ toolchain, inputs, compilerFile, run, timeout, sourceFile, sdkFile, hostName }) {
+function clrHostCompiler({ toolchain, inputs, compilerFile, run, timeout, sourceFile, sdkFile, hostName, workflow }) {
   if (inputs)
     return (defines, folder) =>
       dotnetCompile({ ...toolchain, dotnet: compilerFile }, inputs, {
         out: path.join(folder, hostName),
         target: 'exe',
         sources: [sourceFile],
-        references: [sdkFile],
+        references: [sdkFile, ...workflow],
         defines: ['PAQVILO_CORECLR', ...defines],
         run,
         timeout,
@@ -730,6 +731,13 @@ function clrHostCompiler({ toolchain, inputs, compilerFile, run, timeout, source
         ...defines.map((name) => '/define:' + name),
         '/out:' + path.join(folder, hostName),
         '/reference:' + sdkFile,
+        ...(workflow.length
+          ? [
+              '/reference:System.Activities.dll',
+              '/reference:System.Xaml.dll',
+              ...workflow.map((file) => '/reference:' + file),
+            ]
+          : []),
         '/reference:System.Web.Extensions.dll',
         '/reference:System.Runtime.Serialization.dll',
         '/reference:System.ServiceModel.dll',
@@ -806,7 +814,16 @@ export function buildClrRuntime(descriptor, { assembly, sdk, dependencies = [], 
   // An injected compiler or run replaces the host compilation only; the .NET build inputs are always resolved.
   const dotnet = toolchain.kind === 'dotnet',
     inputs = dotnet ? dotnetBuildInputs(toolchain) : null,
-    originals = [assembly, sdk, ...withoutToolchainAssemblies(dependencies, nameOf, inputs), ...symbols];
+    workflow = options.workflow ? workflowAssemblies() : [],
+    reserved = new Set(workflow.map((file) => path.basename(file).toLowerCase())),
+    originals = [
+      assembly,
+      sdk,
+      ...withoutToolchainAssemblies(dependencies, nameOf, inputs).filter(
+        (file) => !reserved.has(nameOf(file).toLowerCase()),
+      ),
+      ...symbols,
+    ];
   const source = readClrFileSync(hostSource),
     signature = sha(Buffer.concat([source, ...originals.map((f) => f.bytes)]));
   const directory = syncFs.mkdtempSync(path.join(cacheParent, 'clr-' + signature + '-'));
@@ -818,6 +835,9 @@ export function buildClrRuntime(descriptor, { assembly, sdk, dependencies = [], 
     const hostName = path.basename(executable),
       compilerFile = compiler ?? toolchain.compiler;
     copyClrToolchainAssemblies(directory, inputs, files);
+    const workflowFiles = [];
+    copyClrToolchainAssemblies(directory, { runtime: workflow }, workflowFiles);
+    files.push(...workflowFiles);
     copyClrSandboxCultures(directory, files);
     buildClrCompat(directory, toolchain, inputs, files, { compileGuardMs });
     const compile = clrHostCompiler({
@@ -828,13 +848,22 @@ export function buildClrRuntime(descriptor, { assembly, sdk, dependencies = [], 
       timeout: compileGuardMs,
       sourceFile,
       sdkFile: files[1].path,
+      workflow: workflowFiles.map((file) => file.path),
       hostName,
     });
     // The ILogger, IFeatureControlService(2) and IManagedIdentityService classes compile when the SDK declares them.
     const services = clrServiceDefines(sdk.bytes);
+    if (workflow.length) services.push('PAQVILO_WORKFLOW');
     const { meta: contextInterfaceVersion } = compileCached({
       ...(compileCache === undefined ? {} : { root: compileCache }),
-      key: clrHostCacheKey({ toolchain, inputs, compilerFile, source, sdkSha256: files[1].sha256, services }),
+      key: clrHostCacheKey({
+        toolchain,
+        inputs,
+        compilerFile,
+        source,
+        sdkSha256: files[1].sha256,
+        services: [...services, ...workflowFiles.map((file) => file.sha256)],
+      }),
       files: [hostName],
       into: directory,
       build: buildClrHostVersion(compile, services, { compilerFile, compileGuardMs, hostName }),
@@ -2292,13 +2321,26 @@ function verifyClrRuntimeFiles(runtime) {
   return verified;
 }
 
-/** Synchronous pipeline RPC; no queued DataStore.create/update await can deadlock this thread. `hostExitGuardMs` bounds
- * the wait for a fresh host's exit report. */
-export function executeClrPlugin(
-  runtime,
-  input,
-  { store, diagnostic = () => {}, hostExitGuardMs = CLR_HOST_EXIT_GUARD_MS },
-) {
+/** Synchronous SDK calls drive the generator through to completion. The HTTP and job drivers can also yield
+ * a wait, resuming the very same invocation (including its SDK savepoints, deadline and finally blocks). */
+export function drivePluginIo(steps) {
+  const resume = (next) =>
+    next.done
+      ? next.value
+      : next.value.then(
+          (answer) => resume(steps.next(answer)),
+          (error) => resume(steps.throw(error)),
+        );
+  return resume(steps.next());
+}
+
+export function executeClrPlugin(runtime, input, options) {
+  return drivePluginIo(clrSteps(runtime, input, options));
+}
+
+function* clrSteps(runtime, input, options) {
+  const { diagnostic = () => {} } = options;
+  options = { hostExitGuardMs: CLR_HOST_EXIT_GUARD_MS, ...options, diagnostic };
   clrTimeout(runtime.descriptor);
   const verified = verifyClrRuntimeFiles(runtime);
   const contextBytes = Buffer.byteLength(JSON.stringify(input));
@@ -2309,8 +2351,7 @@ export function executeClrPlugin(
       'LocalPluginInputLimit',
       { innerCode: '0x80040216' },
     );
-  if (runtime.descriptor.persistentHost === true)
-    return executePooledClr(runtime, input, { store, diagnostic }, verified);
+  if (runtime.descriptor.persistentHost === true) return yield* executePooledClr(runtime, input, options, verified);
   // The host starts from the runtime's own executable, verified above: a newly written executable image costs its first
   // execution (an on-access scan) on every call. The plug-in assembly loads from the call's snapshot. The SDK, which the
   // host itself loads from that runtime directory before any plug-in, is not copied; dependencies are, as a dependency
@@ -2331,7 +2372,7 @@ export function executeClrPlugin(
         file.sha256 !== runtime.provenance.sdkSha256
       )
         syncFs.writeFileSync(path.join(directory, file.name), file.bytes, { flag: 'wx' });
-    return executeClrSnapshot(runtime, input, { store, diagnostic, hostExitGuardMs }, snapshot);
+    return yield* executeClrSnapshot(runtime, input, options, snapshot);
   } finally {
     try {
       if (snapshot.hostStopped === false) diagnostic(snapshotKeptNote(directory));
@@ -2529,7 +2570,10 @@ function keepSessionPacket(session, message) {
 }
 function drainPooledSessions(diagnostic = () => {}) {
   const sessions = [...pooledHosts.values()];
-  for (const session of sessions) if (drainSessionPackets(session)) stopClrHost(session, diagnostic, { failed: true });
+  // An active listener owns the startup packets and the individual failure (including a timeout).
+  // Another request checking the pool must not consume them before the invocation resumes.
+  for (const session of sessions)
+    if (!session.active && drainSessionPackets(session)) stopClrHost(session, diagnostic, { failed: true });
 }
 export function clrHostPoolStatus() {
   drainPooledSessions();
@@ -2542,7 +2586,7 @@ export function clrHostPoolStatus() {
 /** One long-lived host per prepared runtime, shared by its types, steps, messages and depths: assembly static state
  * survives between executions as in the native sandbox worker (native sandbox constructedInDomain under one
  * domainStamp; depth: nested steps run in the caller's process). Each execution constructs a new plug-in instance. */
-function executePooledClr(runtime, input, options, verified) {
+function* executePooledClr(runtime, input, options, verified) {
   const key = runtime.directory;
   if (executionDepth + 1 > PLUGIN_MAX_DEPTH) throw pluginDepthFault();
   drainPooledSessions(options.diagnostic);
@@ -2605,12 +2649,12 @@ function executePooledClr(runtime, input, options, verified) {
     stopClrHost(session, options.diagnostic, { failed: true });
     fail('Pooled CLR execution bytes changed.', 'LocalPluginSourceChanged', 409);
   }
-  return executeClrSnapshot(runtime, input, options, session.snapshot, session);
+  return yield* executeClrSnapshot(runtime, input, options, session.snapshot, session);
 }
-/* NOSONAR */ function executeClrSnapshot(
+/* NOSONAR */ function* executeClrSnapshot(
   runtime,
   input,
-  { store, diagnostic, constructorConfiguration, hostExitGuardMs },
+  { store, diagnostic, constructorConfiguration, hostExitGuardMs, awaitIo },
   snapshot,
   session,
 ) {
@@ -2706,8 +2750,17 @@ function executePooledClr(runtime, input, options, verified) {
     return undefined;
   };
   executionDepth++;
+  if (awaitIo && session) worker.ref();
   try {
+    if (awaitIo) store?.isolatePluginTransaction?.();
     while (!result) {
+      // Concurrent calls can enter while one host starts. Whichever receives the session's startup
+      // packets publishes them for the other invocations before it yields again.
+      ownedPid ??= session?.pid;
+      if (!ready && session?.ready) {
+        ready = true;
+        deadline = Date.now() + timeout + 1000;
+      }
       let packet;
       while ((packet = next())) {
         const message = packet.message;
@@ -2867,7 +2920,17 @@ function executePooledClr(runtime, input, options, verified) {
           : new DataError('Owned pooled CLR host could not start.', 503, 'LocalPluginHostUnavailable');
       if (Date.now() > deadline)
         throw ready ? timedOut() : new DataError('Owned CLR host did not start.', 503, 'LocalPluginHostUnavailable');
-      designedWait(() => Atomics.wait(flags, 0, 0, 20));
+      if (awaitIo) {
+        const waiting = Atomics.waitAsync(flags, 0, 0, 20);
+        if (waiting.async) {
+          executionDepth--;
+          try {
+            yield waiting.value;
+          } finally {
+            executionDepth++;
+          }
+        }
+      } else designedWait(() => Atomics.wait(flags, 0, 0, 20));
       Atomics.store(flags, 0, 0);
     }
     completed = true;
@@ -2875,6 +2938,7 @@ function executePooledClr(runtime, input, options, verified) {
     executionDepth--;
     if (session) {
       session.active--;
+      if (!session.active) worker.unref();
       session.backlog.delete(invocationId);
       if (!completed && !answered && !session.dead) stopClrHost(session, diagnostic, { failed: true });
     } else {

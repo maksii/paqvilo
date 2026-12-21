@@ -442,6 +442,52 @@ function applyLaneChange(store, change, rows) {
   Object.assign(row, change.set);
   for (const column of change.unset) delete row[column];
 }
+// A CLR callback's Web API request is an independent transaction. Merge only the waiting writer's delta
+// onto the latest committed state. Two writers touching the same row (or the same non-table section)
+// conflict; a rollback must never undo a successful callback, even when the CLR sandbox timed out.
+const callbackQueue = Symbol('callbackQueue');
+function callbackConflict() {
+  throw new DataError('A concurrent Web API request changed data in use by the plug-in.', 409, 'StateConflict');
+}
+
+function rebasePluginRow(store, { base, pending, merged }, { table, key, keyOf, remove }) {
+  const matches = (row) => keyOf(row) === key;
+  const rows = (merged.tables[table] ??= []);
+  const index = rows.findIndex(matches);
+  if (!key || !privateRecordEqual(base.tables[table]?.find(matches), rows[index])) callbackConflict();
+  if (remove) {
+    rows.splice(index, 1);
+    store.rowIndexes?.delete(rows);
+    return;
+  }
+  const row = cloneInternal(pending.tables[table].find(matches));
+  if (row.versionnumber > (base.rowVersion ?? 0) && row.versionnumber <= pending.rowVersion) {
+    merged.rowVersion = (merged.rowVersion ?? 0) + 1;
+    row.versionnumber = merged.rowVersion;
+  }
+  const mapping = merged.mappings[table];
+  if (mapping?.alternateKeys?.length) store.assertAlternateKeys(mapping, row, rows, index);
+  if (index < 0) rows.push(row);
+  else rows[index] = row;
+  store.rowIndexes?.delete(rows);
+}
+
+function rebaseAfterCallbacks(store, base, pending, committed) {
+  const merged = store.copyState(committed);
+  // Two creates may initialize the same empty file map. Identical settings edits can instead be two
+  // allocations of the same sequence number, so never coalesce settings.
+  for (const section of new Set([...Object.keys(base), ...Object.keys(pending)])) {
+    if (section === 'tables' || section === 'rowVersion' || privateRecordEqual(base[section], pending[section]))
+      continue;
+    if (section !== 'settings' && privateRecordEqual(pending[section], committed[section])) continue;
+    if (!privateRecordEqual(base[section], committed[section])) callbackConflict();
+    if (Object.hasOwn(pending, section)) merged[section] = cloneInternal(pending[section]);
+    else delete merged[section];
+  }
+  for (const change of laneChanges(base, pending)) rebasePluginRow(store, { base, pending, merged }, change);
+  if (pending.rowVersion != null) merged.rowVersion = Math.max(merged.rowVersion ?? 0, pending.rowVersion);
+  return merged;
+}
 // Tracing (trace-store.mjs): a read inside one of these spans is already covered and opens no store span of its own.
 const COVERED_READS = new Set(['dataverse', 'store', 'read', 'bulk']);
 const READ_LABEL = { retrieve: 'Retrieve', retrievemultiple: 'RetrieveMultiple', fetchxml: 'FetchXml' };
@@ -1762,7 +1808,11 @@ function permissionParentChainActive(store, rule) {
     seen.add(current.id);
     const parentId = current.parentPermissionId ?? current.parentId;
     current =
-      parentId == null ? null : store.state.permissions.find((p) => p.enabled !== false && equal(p.id, parentId));
+      parentId == null
+        ? null
+        : (store.portalPermissions ?? store.state.permissions).find(
+            (p) => p.enabled !== false && equal(p.id, parentId),
+          );
     if (!current) return false;
   }
   return (current?.scope ?? 'global') === 'global';
@@ -1934,6 +1984,7 @@ export class DataStore {
   // A host that composes state in several stages can publish its first checkpoint with
   // its startup preset. A failed switch must preserve a previous file or its absence.
   #deferFirstCheckpoint;
+  #callbackWrites;
   constructor({
     file = null,
     state = emptyState(),
@@ -2886,6 +2937,31 @@ export class DataStore {
     this.promoteRowTransaction();
     this.pluginRollbackBoundary?.ensureSnapshot?.();
   }
+  // A CLR step can call a service that reads the organization before returning. Keep the existing working
+  // objects (the pipeline holds references into them) and expose the transaction's starting state to other readers.
+  isolatePluginTransaction() {
+    this.ensureReadSnapshot();
+    transactionFrameOf(this)?.isolate?.();
+  }
+  // Only external record requests can use this queue. Each gets the normal transaction, with a private
+  // working copy and its own commit. The waiting transaction owns the main queue until its callbacks drain.
+  tryPluginCallback(fn) {
+    const writes = this.#callbackWrites;
+    if (!writes || writes.closed || this.inTransaction()) return;
+    return this.transact(fn, { isolated: true, incremental: true, pluginVisible: false, [callbackQueue]: writes });
+  }
+  async #finishPluginCallbacks(writes, boundary, frame, succeeded) {
+    writes.closed = true;
+    await writes.queue;
+    this.#callbackWrites = writes.previous;
+    if (this._state === writes.base) return;
+    this.rowIndexes = null;
+    const committed = this._state,
+      independent = boundary.independentCommit ? boundary.backup : null;
+    boundary.persistenceBackup = boundary.backup = committed;
+    if (independent) boundary.backup = rebaseAfterCallbacks(this, writes.base, backupView(independent), committed);
+    if (succeeded) frame.working = rebaseAfterCallbacks(this, writes.base, frame.working, committed);
+  }
   promoteRowTransaction() {
     if (!this.rowTransaction) return;
     const transaction = this.rowTransaction,
@@ -2928,6 +3004,7 @@ export class DataStore {
       privateInitialization = false,
       pluginVisible = true,
       tracked = false,
+      [callbackQueue]: owner = this,
     } = {},
   ) {
     // ponytail: a nested throw that the caller catches keeps that call's partial writes;
@@ -2948,7 +3025,7 @@ export class DataStore {
     const frame = { store: this, working: null, initializing: privateInitialization };
     // Queued and running transactions (transactionPending): an independent read does not queue behind one.
     this.transactionsQueued = (this.transactionsQueued ?? 0) + 1;
-    const run = this.queue.then(() =>
+    const run = owner.queue.then(() =>
       this.withOperationContext(
         /* NOSONAR: single-pass routine, splitting it would change shared state */ async () => {
           assertPluginExecutionActive(this);
@@ -3024,9 +3101,33 @@ export class DataStore {
           this.committedEventCandidates = [];
           this.pluginRollbackBoundary = boundary;
           this.pluginInTransaction = isolated && (pluginVisible || previousTransaction === true);
+          frame.isolate = () => {
+            if (frame.callbacks || privateInitialization || !boundary.persistenceBackup) return;
+            if (!isolated) {
+              const committed = this.copyState(backupView(boundary.persistenceBackup));
+              frame.working = this._state;
+              this._state = committed;
+              this.isolatedCount++;
+              isolated = true;
+              pluginVisible = false;
+            }
+            frame.callbacks = {
+              previous: this.#callbackWrites,
+              base: this._state,
+              queue: Promise.resolve(),
+            };
+            this.#callbackWrites = frame.callbacks;
+          };
           try {
             if (isolated) this.isolatedCount = (this.isolatedCount ?? 0) + 1;
-            const result = await fn();
+            let result,
+              succeeded = false;
+            try {
+              result = await fn();
+              succeeded = !boundary.transactionFailure;
+            } finally {
+              if (frame.callbacks) await this.#finishPluginCallbacks(frame.callbacks, boundary, frame, succeeded);
+            }
             if (boundary.transactionFailure) throw boundary.transactionFailure;
             // Derived state of whole-table replacements, written in this transaction (dataverse-rollup.mjs).
             this.beforeTransactionCommit?.({ isolated });
@@ -3188,7 +3289,7 @@ export class DataStore {
         { fresh: true },
       ),
     );
-    this.queue = run.catch(() => {});
+    owner.queue = run.catch(() => {});
     const settled = () => {
       this.transactionsQueued--;
     };
@@ -4427,7 +4528,7 @@ export class DataStore {
     else if (identity.id || identity.contactId) implicitRoles = ['Authenticated Users'];
     const roles = new Set([...(identity.roles ?? []), ...implicitRoles]);
     const anonymous = !identity.admin && !identity.id && !identity.contactId;
-    const granted = this.state.permissions.filter(
+    const granted = (this.portalPermissions ?? this.state.permissions).filter(
       (p) =>
         p.enabled !== false &&
         (p.scope !== 'custom' || this.portalAuthorization?.customAccessEnabled?.()) &&
@@ -4458,7 +4559,9 @@ export class DataStore {
     seen.add(rule.id);
     const parentId = rule.parentPermissionId ?? rule.parentId;
     const parent =
-      parentId == null ? null : this.state.permissions.find((p) => p.enabled !== false && equal(p.id, parentId));
+      parentId == null
+        ? null
+        : (this.portalPermissions ?? this.state.permissions).find((p) => p.enabled !== false && equal(p.id, parentId));
     return Boolean(parent) && this.grantsWithoutContact(parent, seen);
   }
   /**
@@ -5801,7 +5904,7 @@ export class DataStore {
       const permissionQuery = compileODataPermissionQuery(
         authoredScalarODataFetch(mapping.logicalName, scalarParams, { resolveAttribute }),
         {
-          permissions: this.state.permissions,
+          permissions: this.portalPermissions ?? this.state.permissions,
           identity,
           mappings: this.state.mappings,
           rules: this.rules.bind(this),
@@ -7120,7 +7223,7 @@ export class DataStore {
   associationEnforced() {
     const mode = this.state.settings?.associationPermissions;
     if (mode !== undefined) return mode === 'enforce';
-    return (this.state.permissions ?? []).some((rule) => rule.imported === true);
+    return (this.portalPermissions ?? this.state.permissions ?? []).some((rule) => rule.imported === true);
   }
   /**
    * Binding a lookup (create, update or $ref) or associating records checks the table permissions of both tables.
@@ -8698,7 +8801,7 @@ export class DataStore {
       native = !identity.admin && this.observed?.tablePermissionQueryPipeline === 'native-classic';
     xml = this.preparePortalFetchXml(xml, identity, options);
     const preview = compilePermissionFetchXml(xml, {
-      permissions: this.state.permissions,
+      permissions: this.portalPermissions ?? this.state.permissions,
       identity,
       mappings: this.state.mappings,
       rules: this.rules.bind(this),
@@ -8817,7 +8920,7 @@ export class DataStore {
     // Global Web API reads retain authored multiplicity; the qualified native
     // profile additionally forces scoped DISTINCT when explicitly disabled.
     const permissionQuery = compilePermissionFetchXml(xml, {
-      permissions: this.state.permissions,
+      permissions: this.portalPermissions ?? this.state.permissions,
       identity,
       mappings: this.state.mappings,
       rules: this.rules.bind(this),

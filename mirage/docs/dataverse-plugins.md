@@ -110,6 +110,13 @@ the registration replaces the exported bytes for type checks, preflight and `clr
 mismatched or unreadable build is `PLUGIN_ASSEMBLY_BUILD_INVALID` and the exported file is used; a missing build is not
 reported. Builds are read at source import: restart or reload after rebuilding.
 
+For a timestamp check at import, add `pluginAssemblySources: ./src/plugins` alongside
+`pluginAssemblyBuilds: ./build/plugins`. Both paths resolve relative to the declaring file. Mirage compares each
+accepted local DLL with the newest `.cs` file under the source folder. Use a folder for one build unit, including its
+shared code. A newer source produces `PLUGIN_ASSEMBLY_BUILD_STALE` with both paths. The current DLL still runs.
+Mirage skips links, hidden directories, `bin`, `obj` and `node_modules`. A read failure or more than 100,000 entries
+produces `PLUGIN_ASSEMBLY_SOURCES_UNAVAILABLE`. The check runs no build commands.
+
 Selecting `plugins` in a [source profile](../../docs/configuration.md) makes the local build mandatory. Mirage uses the
 same trusted `pluginAssemblyBuilds` location in the chosen worktree. Supply a compatible DLL for **each** assembly
 registered by the selected Solution layers. Mirage checks the identity and looks for each registered type as a plug-in
@@ -554,7 +561,13 @@ the sandbox does:
 A plug-in's own copy of an assembly the host supplies is not loaded: its .NET Framework build only forwards to the
 framework. Its other dependencies are, unless modern .NET has an assembly of that name.
 
-The platform sandbox also supplies assemblies a classic (unpackaged) plug-in may reference without carrying them. Set
+A classic (unpackaged) assembly referencing `Newtonsoft.Json` gets version 13.0.4 by default. On its first run Mirage
+looks in the NuGet global packages folder and uses the .NET SDK to restore that pinned package if absent. For offline
+use, or on Windows without a .NET SDK, restore it ahead of time. Windows uses the `net45` DLL and modern .NET uses
+`net6.0`. A package continues to supply its own dependencies.
+
+An explicit sandbox folder replaces the default. Use an empty folder to disable it, or put your required
+`Newtonsoft.Json.dll` there along with any other dependencies. Set
 `pluginSandboxAssemblies` (catalogue `mirage` section or project file, relative to that file) to a folder of those
 assemblies, trusted like data packs: every top-level `*.dll` (at most 100, each a .NET assembly of at most 32 MiB, no
 links) is a dependency of every uploaded or exported assembly's runtime, except the plug-in itself, the SDK and a file
@@ -658,17 +671,21 @@ named "CustomApi '<name>' implementation". A caught fault from a main operation 
 
 #### Service callbacks during CLR execution
 
-Both synchronous and asynchronous steps occupy the simulator's Node thread while their CLR code runs. The portal,
-Dataverse Web API and token authority in that process cannot answer HTTP requests during this wait. Moving only the
-service to a separate process still leaves a deadlock if it calls back into Mirage before replying. A timeout can
-release a delayed request even after the original write rolled back.
+A synchronous step still delays the HTTP write that triggered it. While it waits for its CLR host, Mirage keeps
+serving the portal, the token authority and the Organization Web API. The same applies to a queued asynchronous
+step. A loopback service can acquire its own client-credentials token, call `WhoAmI`, read committed rows and
+return a value the plug-in uses immediately. It needs no relay or pre-fetched token.
 
-For a read or write needed before the step returns, use the plug-in's `IOrganizationService`. For work that can run
-separately, send a job to a loopback service running in another process or worker. Have it acknowledge the request
-immediately (for example, HTTP 202), then obtain its token, call `WhoAmI` and update the row in a separate Web API
-request. Check that the original row committed before updating it. Use a correlation ID to avoid duplicate work,
-or arrange delivery from a post-commit job. This works for a write to the same table too. The callback's result is
-available later, outside the original transaction.
+The service runs as its authenticated caller. A synchronous Create's pending row and SDK writes are private.
+An asynchronous step starts after the triggering row commits, so the service can read it. Use the plug-in's
+`IOrganizationService` for operations that need to join the open transaction.
+
+An independent Web API record write can commit during the wait. Mirage drains those writes before publishing
+the waiting transaction. A callback update survives a plug-in exception or sandbox timeout. Overlapping changes
+to the same row or conflicting settings fail the waiting writer with HTTP 409. This is a local conflict model.
+A callback that needs the new row should run after commit. Batches and administration writes still take the
+ordinary host change queue. Direct synchronous SDK entry points, including a nested step reached through
+a synchronous SDK call, still use the blocking CLR bridge.
 
 #### CLR plug-in HTTP
 
@@ -679,7 +696,8 @@ query or fragment. This local guard applies to uploaded and descriptor-based ass
 and web hooks retain their [own delivery rules](#webhooks).
 
 Use `pluginOutbound` in the catalogue's `mirage` mapping or at the top of the project file to send a fixed URL to
-an independent loopback stand-in. Only `allow: loopback` is supported and it is the default.
+an independent loopback stand-in. Only loopback is supported. Both `allow: loopback` (the default) and
+`mode: loopback` select it.
 
 ```yaml
 pluginOutbound:
@@ -692,6 +710,19 @@ pluginOutbound:
 The first matching external HTTP(S) prefix wins. Use a trailing slash for each path prefix and omit credentials, queries and
 fragments. The destination must be loopback. In this example a POST to `/tenant/oauth2/v2.0/token` keeps its path,
 query and form body. The stand-in receives request credentials, so use only local test credentials.
+
+With the Organization Web API enabled, `entraAuthority: local` adds a final rewrite from
+`https://login.microsoftonline.com/` to the current local authority, including its assigned port. Use the local
+tenant ID and development credentials. Explicit rewrites take precedence.
+
+To attach a service after startup, read `config.pluginOutbound` from `GET /_sim/api/state?summary=1`, then send
+`PATCH /_sim/api/config` with the administration CSRF header and JSON such as
+`{"pluginOutbound":{"mode":"loopback","rewrites":[{"from":"https://identity.invalid/","to":"http://127.0.0.1:8181/"}]}}`.
+This replaces the entire policy for subsequent invocations, including pooled workers. Invalid targets return HTTP 400
+and leave the prior policy intact. Send the previous object to restore it, `{"pluginOutbound":{"rewrites":[]}}`
+to clear all rewrites or `{"pluginOutbound":null}` to restore startup settings. These changes last until shutdown.
+Mirage excludes `DOTNET_STARTUP_HOOKS` and HTTP proxy overrides from its internal SDK and compiler commands.
+Plug-in worker processes still inherit the caller's environment.
 
 Modern .NET applies the policy when the HTTP handler starts a request. Windows .NET Framework applies it through
 the default proxy decision. Windows bypasses this decision for addresses it identifies as loopback, including

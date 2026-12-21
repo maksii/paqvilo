@@ -1885,6 +1885,8 @@ async function recordCall(d, route, common) {
     systemParameters: common.systemParameters,
     collectionActions: d.operations?.collectionActions,
     collectionFunctions: d.operations?.collectionFunctions,
+    embedded: common.embedded,
+    dataverseExpandLimit: d.observed?.dataverseExpandLimit,
     dataverseBulkTargetType: d.observed?.dataverseBulkTargetType ?? 'required',
     propertyOrder: d.propertyOrder,
     navigationOrder: d.navigationOrder,
@@ -2481,6 +2483,7 @@ async function handleTaggedDataRequest(
 
   const common = {
     req,
+    embedded,
     origin,
     requestId,
     prefer,

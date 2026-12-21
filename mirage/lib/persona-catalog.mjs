@@ -1,5 +1,7 @@
 import { validatePortalOverrides } from './portal-overrides.mjs';
 import { requiredArgument } from './required-argument.mjs';
+import { personaCatalogError, personaStartPath } from './persona-path.mjs';
+export { personaStartPath };
 
 const object = (value) =>
   value !== null &&
@@ -16,32 +18,6 @@ const ordered = (a, b) =>
   (a.order ?? 1000) - (b.order ?? 1000) ||
   String(a.label ?? a.key ?? a.id).localeCompare(String(b.label ?? b.key ?? b.id), 'en', { sensitivity: 'base' }) ||
   String(a.key ?? a.id).localeCompare(String(b.key ?? b.id));
-const personaCatalogError = (message) =>
-  Object.assign(new Error(message), { code: 'InvalidPersonaCatalog', status: 400 });
-
-export function personaStartPath(value, source = 'Persona startPath') {
-  const fail = (message) => {
-    throw Object.assign(personaCatalogError(message), source === 'returnUrl' ? { invalidParameter: 'returnUrl' } : {});
-  };
-  if (
-    typeof value !== 'string' ||
-    !value.startsWith('/') ||
-    value.startsWith('//') ||
-    // eslint-disable-next-line no-control-regex -- This parser intentionally recognizes control bytes in untrusted text.
-    /[\\\u0000-\u001f\u007f]/.test(value)
-  )
-    fail(`${source} must be a relative path starting with "/"`);
-  let decoded;
-  try {
-    decoded = decodeURIComponent(value.split(/[?#]/, 1)[0]);
-  } catch {
-    fail(`${source} has invalid path encoding`);
-  }
-  // eslint-disable-next-line no-control-regex -- This parser intentionally recognizes control bytes in untrusted text.
-  if (decoded.startsWith('//') || /[\\\u0000-\u001f\u007f]/.test(decoded))
-    fail(`${source} must be a relative path starting with "/"`);
-  return value;
-}
 
 /** Versioned, declarative metadata. Identity/role/account grants are never
  * authored here. Contexts reference configured profiles rather than file paths. */

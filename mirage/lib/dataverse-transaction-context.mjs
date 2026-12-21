@@ -17,6 +17,7 @@ export const ownsChange = () => {
 /** pluginVisible false: the boundary is the request's own, invisible to IsInTransaction (data.mjs transact). */
 export async function runAtomic(api, fn, { pluginVisible = true } = {}) {
   const revision = api.changes?.current();
+  const committedRevision = api.store.revision;
   const elasticSequence = api.store.elasticCommitSequence ?? 0;
   try {
     return await api.store.transact(fn, { isolated: true, cloneResult: false, pluginVisible });
@@ -27,8 +28,10 @@ export async function runAtomic(api, fn, { pluginVisible = true } = {}) {
     // their preserved events are flushed by the store after restoring that state.
     // A request's top-level PreValidation can commit independent SDK writes. Its restored row version
     // includes those events, whereas a changeset rolls back to the original revision.
+    // A service called by a CLR step can commit through a separate request before a change set fails.
+    // Rewind to the restored committed graph in that case, preserving the independent change log entries.
     if ((api.store.elasticCommitSequence ?? 0) === elasticSequence)
-      api.changes?.rewind(pluginVisible ? revision : api.changes.current());
+      api.changes?.rewind(pluginVisible && api.store.revision === committedRevision ? revision : api.changes.current());
     throw error;
   }
 }

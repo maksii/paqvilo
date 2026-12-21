@@ -4,12 +4,13 @@ import { parseArgs } from 'node:util';
  * Refuses a string option that is given twice unless its table entry is `multiple: true`, so a duplicated
  * `--env` cannot silently replace the value the reader saw first. Reads the `tokens` parseArgs reports.
  */
-function refuseRepeatedOptions(tokens, options) {
+function refuseRepeatedOptions(tokens, options, allowOverrides) {
   const seen = new Set();
   for (const token of tokens) {
     if (token.kind !== 'option') continue;
     const declared = options[token.name];
     if (declared?.type !== 'string' || declared.multiple) continue;
+    if (allowOverrides && token.name !== 'start-token') continue;
     if (seen.has(token.name))
       throw Object.assign(new Error(`--${token.name} may be given only once`), { code: 'invalid_argument' });
     seen.add(token.name);
@@ -35,8 +36,8 @@ export function parseFailureMessage(error) {
   return `${sentence} Run with --help to see supported options.`;
 }
 
-/** node:util parseArgs with the repeated-option check; takes and returns the same shapes. */
-export function parseOptions(config) {
+/** Only startup commands opt into script forwarding. parseArgs already keeps the last single value. */
+export function parseOptions(config, allowOverrides) {
   let parsed;
   try {
     parsed = parseArgs({ ...config, tokens: true });
@@ -49,7 +50,7 @@ export function parseOptions(config) {
     }
     throw error;
   }
-  refuseRepeatedOptions(parsed.tokens, config.options);
+  refuseRepeatedOptions(parsed.tokens, config.options, allowOverrides?.(parsed.positionals));
   return parsed;
 }
 
@@ -115,6 +116,8 @@ export const LENSE_OPTIONS = {
   portal: { type: 'string' },
   port: { type: 'string' },
   state: { type: 'string' },
+  'dataverse-enabled': { type: 'boolean' },
+  'dataverse-port': { type: 'string' },
   preset: { type: 'string' },
   'preset-mode': { type: 'string' },
   'apply-configuration': { type: 'boolean' },
@@ -244,6 +247,8 @@ export const LENSE_COMMAND_OPTIONS = {
     'path',
     'port',
     'state',
+    'dataverse-enabled',
+    'dataverse-port',
     'preset',
     'preset-mode',
     'apply-configuration',
@@ -341,7 +346,7 @@ export const MIRAGE_ACTION_OPTIONS = {
     'json',
   ],
   start: mirageOptions([
-    ...browserSelection,
+    ...browserSelection.filter((option) => option !== 'profile'),
     'cdp-url',
     'path',
     'headless',

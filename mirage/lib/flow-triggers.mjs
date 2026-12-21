@@ -11,7 +11,7 @@ import {
 import { flowRunsOf } from './flow-runs.mjs';
 import { dataverseConnectorRow } from './connector-runtime.mjs';
 import { compileODataPredicate, parseODataExpression } from './odata-query.mjs';
-import { validateServiceProfile } from './local-organization-service.mjs';
+import { authorizeGrant, validateServiceProfile } from './local-organization-service.mjs';
 import { committedJobs, detached, jobOrigin, jobParent, liveJob, stageCommittedJobs } from './committed-work.mjs';
 import { systemIds, storeScheduler } from './runtime-clock.mjs';
 import { registerPackExport } from './pack-exports.mjs';
@@ -280,7 +280,8 @@ function triggerServiceProfile(item, definition, connectionReferences, identitie
   validateServiceProfile(profile);
   return profile;
 }
-function requireTriggerReadGrant(profile, event) {
+function requireTriggerReadGrant(store, profile, event) {
+  if (profile.dataverseSecurity) return authorizeGrant(store, profile, event.entity, 'read', event.row);
   const grants = profile.grants.filter((grant) => grant.entity === event.entity && grant.operations.includes('read'));
   if (!grants.some((grant) => !grant.predicate || grant.predicate(structuredClone(event.row), 'read') === true))
     throw new Error('Trigger backend profile has no matching read grant for the committed source row.');
@@ -442,7 +443,7 @@ export function createFlowTriggerRunner({
               checkTriggerActivation(item, workflow, record);
               const connectionReferences = workflow.definition?.properties?.connectionReferences;
               const profile = triggerServiceProfile(item, definition, connectionReferences, identities, connectors);
-              requireTriggerReadGrant(profile, event);
+              requireTriggerReadGrant(store, profile, event);
               if (
                 event.operation === 'update' &&
                 trigger.selectColumns.length &&

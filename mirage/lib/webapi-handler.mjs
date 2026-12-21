@@ -2343,7 +2343,9 @@ function manyToManyChain(store, rule) {
     seen.add(current.id);
     if (current.relationship?.intersect) return true;
     const parentId = current.parentPermissionId ?? current.parentId;
-    current = store.state.permissions.find((item) => String(item.id).toLowerCase() === String(parentId).toLowerCase());
+    current = (store.portalPermissions ?? store.state.permissions).find(
+      (item) => String(item.id).toLowerCase() === String(parentId).toLowerCase(),
+    );
   }
   return false;
 }
@@ -2393,7 +2395,7 @@ function unresolvedScopeGrant(store, table, identity = {}) {
     ...(identity.id || identity.contactId ? ['Authenticated Users'] : []),
   ]);
   const ids = new Set((identity.roleIds ?? []).map((id) => String(id).toLowerCase()));
-  return (store.state.permissions ?? []).some(
+  return (store.portalPermissions ?? store.state.permissions ?? []).some(
     (rule) =>
       rule.enabled === false &&
       rule.disabledCode === 'PERMISSION_RELATIONSHIP_UNRESOLVED' &&
@@ -3305,7 +3307,7 @@ function assertUpdatePermissionQueryAdmission(t, mapping) {
     return;
   const xml = `<fetch><entity name="${xmlEscapeAttribute(mapping.logicalName)}"><attribute name="${xmlEscapeAttribute(mapping.idColumn)}"/></entity></fetch>`;
   const query = compilePermissionFetchXml(xml, {
-    permissions: store.state.permissions,
+    permissions: store.portalPermissions ?? store.state.permissions,
     identity,
     mappings: store.state.mappings,
     operation: 'update',

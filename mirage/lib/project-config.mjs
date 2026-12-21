@@ -28,6 +28,9 @@ const idPattern = /^[a-z0-9][a-z0-9._-]*$/i;
 // Structural project keys; every setting key is a row of config-keys.mjs (projectKeys()).
 const PROJECT_ONLY_KEYS = [
   'version',
+  'extends',
+  'catalogue',
+  'site',
   'defaultPortal',
   'default_portal',
   'portals',
@@ -232,6 +235,7 @@ const OBSERVED_CHOICES = {
   dataverseErrorStacks: ['diagnostic', 'response-template'],
   dataverseBulkTargetType: ['inferred', 'required'],
   dataverseChoiceCursor: ['value', 'label'],
+  dataverseExpandLimit: ['root', 'joined'],
   // Which Bootstrap stylesheet the layout links: the platform's /css/bootstrap.min.css or the
   // site's bootstrap.min.css web file (read by lib/liquid.mjs; default from the export).
   bootstrapStylesheet: ['platform', 'web-file'],
@@ -1112,18 +1116,14 @@ async function resolveDataPack(pack, base, checkSources) {
   return { id: pack.id, module };
 }
 
-function validateEnvironmentVariables(environmentVariables) {
-  if (!environmentVariables || typeof environmentVariables !== 'object' || Array.isArray(environmentVariables))
-    throw new Error('environmentVariables must map schema names to values');
-  for (const [name, value] of Object.entries(environmentVariables))
-    if (!/^[a-z][\w.]*$/i.test(name) || !['string', 'number', 'boolean'].includes(typeof value))
-      throw new Error(`environmentVariables.${name} must be a string, number or boolean value`);
-}
-
-function resolveProjectSettings(raw, runtime, base, diagnostics) {
+function resolveProjectSettings(raw, runtime, base, diagnostics, inherited) {
   const settings = {};
   for (const key of projectKeys()) {
     if (RESOLVED_SEPARATELY.has(key)) continue;
+    if (raw[key] === undefined && inherited[key] !== undefined) {
+      settings[key] = inherited[key];
+      continue;
+    }
     let value;
     if (key === 'dataverse')
       value = raw.dataverse ?? (runtime.kind === 'dataverse-api' ? { enabled: true } : undefined);
@@ -1131,7 +1131,17 @@ function resolveProjectSettings(raw, runtime, base, diagnostics) {
     if (value === undefined) continue;
     settings[key] = parseSetting(key, value, { base, diagnostics });
   }
+  if (runtime.kind !== 'power-pages') resolveStandaloneSettings(settings, raw, base, inherited);
   return settings;
+}
+
+function resolveStandaloneSettings(settings, raw, base, inherited) {
+  if (raw.deploymentProfiles !== undefined || inherited.deploymentProfiles)
+    settings.deploymentProfiles =
+      raw.deploymentProfiles === undefined
+        ? inherited.deploymentProfiles
+        : resolveDeploymentProfiles(raw.deploymentProfiles, base);
+  if (inherited.analysisLimits) settings.analysisLimits = inherited.analysisLimits;
 }
 
 const inside = (root, file) => {
@@ -1178,6 +1188,34 @@ function validateModelDrivenTargets(settings, references) {
   }
 }
 
+// Catalogue paths (including personal settings and PAQVILO_REPO) resolve at the declaring file.
+// Only project settings cross this boundary, never the site's own project link.
+async function inheritedProjectSettings(raw, base) {
+  if (raw.catalogue === undefined && raw.extends === undefined) {
+    if (raw.site !== undefined) throw new Error('Project site requires catalogue or extends');
+    return {};
+  }
+  if (raw.catalogue !== undefined && raw.extends !== undefined)
+    throw new Error('Use either catalogue or extends in a project');
+  const file = raw.catalogue ?? raw.extends;
+  if (typeof file !== 'string' || !file.trim()) throw new Error('Project catalogue must be a file path');
+  const { loadCatalogue, resolveMirageConfig } = await import('../../lense/config.mjs');
+  const catalogue = loadCatalogue({ config: path.resolve(base, file) });
+  const name =
+    raw.site ?? catalogue.settings.values.PAQVILO_SITE ?? catalogue.root.defaultSite ?? Object.keys(catalogue.sites)[0];
+  if (typeof name !== 'string' || !Object.hasOwn(catalogue.sites, name))
+    throw new Error(`Unknown site '${name}' in project catalogue ${catalogue.configFile}`);
+  const site = catalogue.sites[name];
+  if ((raw.runtime?.kind ?? site.mirage?.runtime?.kind ?? 'power-pages') === 'power-pages')
+    throw new Error('Project catalogue inheritance requires a standalone runtime (dataverse-api or model-driven)');
+  return resolveMirageConfig(site.mirage, {
+    configDir: catalogue.configDir,
+    sourceRoot: catalogue.sourceRoot,
+    sourceDir: site.sourceDir ?? catalogue.sourceRoot,
+    analysis: site.analysis,
+  });
+}
+
 export async function resolveProjectConfig(raw, configFile, { checkSources = true } = {}) {
   const absoluteConfig = path.resolve(configFile);
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Project configuration must be an object');
@@ -1186,13 +1224,16 @@ export async function resolveProjectConfig(raw, configFile, { checkSources = tru
   // Version 2 rejects unknown keys; version 1 stays lenient and reports them as diagnostics.
   const diagnostics = [];
   checkProjectConfigKeys(raw, diagnostics);
+  const base = path.dirname(absoluteConfig);
+  const inherited = await inheritedProjectSettings(raw, base);
   const portalEntries = list(raw.portals, 'portals').map((entry, index) => normalizePortal(entry, index));
-  const runtime = parseSetting('runtime', raw.runtime);
+  const runtime = parseSetting('runtime', raw.runtime ?? inherited.runtime);
   assertPortalSources(portalEntries, runtime);
-  const solutionEntries = list(raw.solutions, 'solutions').map((entry, index) => normalizeSolution(entry, index));
+  const solutionEntries = list(raw.solutions ?? inherited.solutionRoots, 'solutions').map((entry, index) =>
+    normalizeSolution(entry, index),
+  );
   assertUniqueEntries(portalEntries, 'portal');
   assertUniqueEntries(solutionEntries, 'solution');
-  const base = path.dirname(absoluteConfig);
   const resolveSource = (sourcePath, kind, id) => resolveProjectSource(base, checkSources, sourcePath, kind, id);
   const solutions = await Promise.all(solutionEntries.map((solution) => resolveSolutionEntry(solution, resolveSource)));
   const byId = new Map(solutions.map((solution) => [solution.id, solution]));
@@ -1210,24 +1251,28 @@ export async function resolveProjectConfig(raw, configFile, { checkSources = tru
   const defaultPortal = raw.defaultPortal ?? raw.default_portal ?? portals[0]?.id ?? null;
   if (defaultPortal !== null && !portals.some((portal) => portal.id === defaultPortal))
     throw new Error(`defaultPortal '${defaultPortal}' is not configured`);
-  const dataPacks = await Promise.all(
-    list(raw.dataPacks ?? raw.presets, 'dataPacks')
-      .map((entry, index) => normalizeDataPack(entry, index))
-      .map((pack) => resolveDataPack(pack, base, checkSources)),
+  // Catalogue entries without IDs use the pack's own ID at discovery, even when several are named pack.mjs.
+  const declaredPacks = raw.dataPacks ?? raw.presets;
+  const packs =
+    declaredPacks == null
+      ? (inherited.dataPacks ?? []).map(({ id, module }) => ({ id, modulePath: module }))
+      : list(declaredPacks, 'dataPacks').map((entry, index) => normalizeDataPack(entry, index));
+  const dataPacks = await Promise.all(packs.map((pack) => resolveDataPack(pack, base, checkSources)));
+  assertUniqueEntries(
+    dataPacks.filter((pack) => pack.id != null),
+    'data pack',
   );
-  assertUniqueEntries(dataPacks, 'data pack');
-  const lcid = raw.lcid ?? raw.dataverse?.localeId ?? 1033;
+  const lcid = raw.lcid ?? (raw.dataverse ?? inherited.dataverse)?.localeId ?? 1033;
   if (!Number.isInteger(lcid) || lcid <= 0) throw new Error('lcid must be a positive integer');
   if (raw.watch !== undefined && typeof raw.watch !== 'boolean') throw new Error('watch must be a boolean');
   // Solution roots are a set layered in dependency order; "explicit" keeps the listed order.
-  const solutionOrder = raw.solutionOrder ?? 'derived';
+  const solutionOrder = raw.solutionOrder ?? inherited.solutionOrder ?? 'derived';
   if (!['explicit', 'derived'].includes(solutionOrder)) throw new Error('solutionOrder must be explicit or derived');
   const stateDirectoryValue = raw.stateDirectory ?? raw.state_directory;
   if (stateDirectoryValue !== undefined && (typeof stateDirectoryValue !== 'string' || !stateDirectoryValue.trim()))
     throw new Error('stateDirectory must be a path');
-  const environmentVariables = raw.environmentVariables ?? {};
-  validateEnvironmentVariables(environmentVariables);
-  const settings = resolveProjectSettings(raw, runtime, base, diagnostics);
+  const environmentVariables = parseSetting('environmentVariables', raw.environmentVariables ?? {});
+  const settings = resolveProjectSettings(raw, runtime, base, diagnostics, inherited);
   validateModelDrivenTargets(settings, references);
   if (checkSources) await validateImplicitGrantKeys(settings, portals, solutions);
   return {
@@ -1252,9 +1297,7 @@ export async function resolveProjectConfig(raw, configFile, { checkSources = tru
     references,
     defaultReference,
     dataPacks,
-    environmentVariables: Object.fromEntries(
-      Object.entries(environmentVariables).map(([name, value]) => [name, String(value)]),
-    ),
+    environmentVariables,
     diagnostics,
   };
 }
@@ -1328,11 +1371,13 @@ export async function bootstrapProject(project, { lcid = project.lcid ?? 1033, c
   if (project.runtime?.kind && project.runtime.kind !== 'power-pages') {
     const organization = await loadOrganizationSources({
       solutionRoots: project.solutionRoots,
+      analysisLimits: project.analysisLimits,
       solutionOrder: project.solutionOrder,
       modelDriven: defaultedSetting(project, 'modelDriven'),
       lcid,
       cacheFile,
       pluginAssemblyBuilds: project.pluginAssemblyBuilds ?? null,
+      pluginAssemblySources: project.pluginAssemblySources ?? null,
     });
     return { project, portals: [], solutionData: organization.solutionData, organization };
   }
@@ -1345,7 +1390,11 @@ export async function bootstrapProject(project, { lcid = project.lcid ?? 1033, c
   const loadLayers = async (roots) => {
     const key = JSON.stringify(roots);
     if (!scans.has(key)) {
-      const scan = await scanSolutionSources(roots, { cache, order: project.solutionOrder ?? 'derived' });
+      const scan = await scanSolutionSources(roots, {
+        cache,
+        order: project.solutionOrder ?? 'derived',
+        analysisLimits: project.analysisLimits,
+      });
       const sideHashes = solutionSideFileHashes(scan.layers, scan.cache);
       scans.set(key, { scan, sideHashes, schema: buildSolutionSchema(scan, { lcid, sideHashes }) });
     }
@@ -1378,6 +1427,7 @@ export async function bootstrapProject(project, { lcid = project.lcid ?? 1033, c
       sideHashes,
       observed: source.observed,
       pluginAssemblyBuilds: project.pluginAssemblyBuilds ?? null,
+      pluginAssemblySources: project.pluginAssemblySources ?? null,
     });
     const solutionData = await importSolutionData(roots, { scan, schema, sideHashes, lcid });
     portals.push({ ...source, portal, metadata, solutionData, activeProfiles });

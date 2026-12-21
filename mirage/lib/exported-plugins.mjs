@@ -27,6 +27,7 @@ import { PLATFORM_SDK_MESSAGES } from './dataverse-sdk-message-catalogue.mjs';
 import {
   clrContext,
   deleteExecutionUser,
+  drivePluginIo,
   enterPluginExecution,
   executeClrPlugin,
   leavePluginExecution,
@@ -2260,9 +2261,9 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
       ...(item.mode === 'clr' || (item.mode === 'handler' && store) ? {} : { input: () => stepInput(item) }),
     });
   const inSpan = (span, fn) => (span ? tracing.run(span, fn) : fn());
-  // The steps from index `from` on; an awaited post returns the promise of the rest (see awaitIo above).
-  /* NOSONAR: single-pass routine, splitting it would change shared state */ const run = (from) => {
-    for (let index = from; index < matched.length; index++) {
+  // A webhook or CLR wait suspends the current step, preserving the stage and its remaining registrations.
+  /* NOSONAR: single-pass routine, splitting it would change shared state */ const run = function* () {
+    for (let index = 0; index < matched.length; index++) {
       const item = matched[index],
         bridged = bridgedStep(item) === 1;
       if (['create', 'update'].includes(operation)) changedAttributes = Object.keys(target ?? {});
@@ -2357,28 +2358,15 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
           correlationId: store?.flowChain?.id ?? currentRequest()?.correlationId ?? (store?.ids ?? systemIds).uuid(),
           diagnostic,
         };
-        let pending;
         const hook = stepSpan(item);
         try {
-          pending = inSpan(hook, () => (awaitIo && webhooks.send ? webhooks.send(facts) : webhooks.sync(facts)));
+          const pending = inSpan(hook, () => (awaitIo && webhooks.send ? webhooks.send(facts) : webhooks.sync(facts)));
+          if (typeof pending?.then === 'function') yield pending;
         } catch (cause) {
           hook?.fail(cause);
           note('PLUGIN_STEP_REJECTED', cause.message);
           throw cause;
         }
-        if (typeof pending?.then === 'function')
-          return pending.then(
-            () => {
-              hook?.end();
-              onStepExecuted?.(item);
-              return run(index + 1);
-            },
-            (cause) => {
-              hook?.fail(cause);
-              note('PLUGIN_STEP_REJECTED', cause.message);
-              throw cause;
-            },
-          );
         hook?.end();
         onStepExecuted?.(item);
         continue;
@@ -2500,9 +2488,10 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
               bridged,
             });
           span?.setInput(() => clrStepInput(context));
-          const answer = inSpan(span, () =>
+          const pending = inSpan(span, () =>
             executeClrPlugin(runtime, context, {
               store,
+              awaitIo,
               constructorConfiguration: stepConstructorSettings(item),
               diagnostic: (entry) => {
                 if (entry.code === 'PLUGIN_CLR_TRACE') traces.push(String(entry.message));
@@ -2510,6 +2499,7 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
               },
             }),
           );
+          const answer = typeof pending?.then === 'function' ? yield pending : pending;
           span?.set({ sdkCalls: answer.sdkCalls });
           span?.output(() => ({
             outputParameters: answer.outputParameters?.values ?? {},
@@ -3111,7 +3101,7 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
     }
     return cloneStateData(executionFrames.get(record) ?? {});
   };
-  if (!tracing) return run(0);
+  if (!tracing) return drivePluginIo(run());
   return tracing.wrap(
     {
       kind: 'plugin-stage',
@@ -3122,6 +3112,6 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
       recordId,
       attributes: { stage, mode: asyncExecution ? 'async' : 'sync', matched: matched.length, asyncExecution },
     },
-    () => run(0),
+    () => drivePluginIo(run()),
   );
 }

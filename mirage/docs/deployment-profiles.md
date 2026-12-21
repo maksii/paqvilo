@@ -42,10 +42,16 @@ and
 [Solution deployment settings](https://learn.microsoft.com/en-us/power-platform/alm/conn-ref-env-variables-build-tools);
 every mapped file may be JSON or YAML.
 
-**Supplied web file content (Mirage only).** A JSON `pages` profile may give an `adx_webfile` patch a `filecontent`
-path, relative to the profile's folder and below it. Mirage serves that file as the web file's content, for a record the
-export lists without its bytes (content the environment holds that the download omitted, captured from it into an
-ignored folder). A path outside the folder, a missing file or a YAML profile fails the import.
+**Supplied web file content (Mirage only).** A YAML or JSON `pages` profile can give an `adx_webfile` patch a
+`filecontent` path. Mirage serves those bytes, including for records whose export omitted the attachment. Paths resolve
+relative to the file declaring `filecontent`. A missing file or a path outside that folder fails import. A new local
+web file also needs its record ID, name, partial URL and parent page ID.
+
+```yaml
+adx_webfile:
+  - adx_webfileid: 11111111-1111-4111-8111-111111111111
+    filecontent: web-files/Core.js
+```
 
 **Paths.** A string resolves against the catalogue directory (also in personal overrides); absolute paths are accepted.
 `{ source: <path> }` resolves against the selected portal source folder and `{ sourceRoot: <path> }` against the
@@ -55,12 +61,18 @@ the project file. For `createSimulator({ deploymentProfiles, projectRoot })` the
 the current directory). `mirage init` copies catalogue mappings into the project with rebased paths; when the toolkit
 launches the catalogue's own `mirage.project`, the catalogue mapping wins so personal overrides still apply.
 
-**Several files.** Both Solution sections accept an ordered list; a later file replaces entries with the same
-case-insensitive schema or logical name and keeps the rest. `pages` takes one file.
+**Several files.** Each section accepts a single path or a nonempty ordered list. In the Solution sections a later
+file replaces entries with the same case-insensitive schema or logical name. In `pages`, files patch the same table
+and record ID field by field. The last file setting a field wins, and earlier sibling fields remain in effect.
+`GET /_sim/api/environment` lists the paths in `profileSelection.sources.pages` and the effective record IDs, fields
+and source files in `pageChanges`, without exposing field values.
 
 ```yaml
 dev:
-  pages: { source: deployment-profiles/dev.yml }
+  pages:
+    - { source: deployment-profiles/dev.yml }
+    - ./overlays/local.yml
+    - ./overlays/web-files.json
   environmentVariables:
     - { sourceRoot: settings/shared.json }
     - { sourceRoot: settings/dev.json }

@@ -1006,7 +1006,8 @@ function* resolveClrMainRuntime(store, api, options, original, synchronous) {
   return runtime;
 }
 
-function executeClrMainOperation({
+function* executeClrMainOperation({
+  synchronous,
   runtime,
   store,
   step,
@@ -1023,11 +1024,12 @@ function executeClrMainOperation({
 }) {
   let answer, failure;
   try {
-    answer = executeClrPlugin(
+    answer = yield executeClrPlugin(
       runtime,
       clrContext({ runtime, store, step, entity, operation, stage: 30, target: {}, record, frame, depth }),
       {
         store,
+        awaitIo: !synchronous,
         diagnostic: (entry) => {
           if (entry.code === 'PLUGIN_CLR_TRACE') plugin.traces.push(String(entry.message));
           api.diagnostic?.(entry);
@@ -1366,7 +1368,8 @@ function* invokeSteps(api, name, c, options, synchronous = false, span = null) {
       const depth = mainPluginDepth(store),
         started = performance.now(),
         startedAt = new Date(stampMs(store, store.clock)).toISOString();
-      const answer = executeClrMainOperation({
+      const answer = yield* executeClrMainOperation({
+        synchronous,
         runtime,
         store,
         step,

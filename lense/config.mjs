@@ -293,7 +293,14 @@ function sitesFromEnv(values, declared) {
 
 function resolvedCatalogueSite(name, raw, root, settings, sourceRoot, configDir) {
   if (!isPlainObject(raw)) return null;
-  const site = deepMerge(deepMerge(SITE_DEFAULTS, root.defaults ?? {}), raw);
+  const defaults = deepMerge(SITE_DEFAULTS, root.defaults ?? {});
+  for (const [id, definition] of Object.entries(root.organizations ?? {})) {
+    const { portals, stateFile, ...settings } = definition;
+    if (!portals.includes(name)) continue;
+    defaults.organization = { id, portals, ...(stateFile ? { stateFile: path.resolve(configDir, stateFile) } : {}) };
+    defaults.mirage = deepMerge(defaults.mirage ?? {}, settings);
+  }
+  const site = deepMerge(defaults, raw);
   site.environments = Object.fromEntries(
     Object.entries(site.environments ?? {})
       // "example-site: https://..." is short for "example-site: { url: https://... }"
@@ -452,7 +459,7 @@ export function isExtract(dir) {
  */
 export function resolveMirageConfig(
   raw,
-  { configDir, sourceRoot, sourceDir = sourceRoot } = requiredArgument(
+  { configDir, sourceRoot, sourceDir = sourceRoot, analysis } = requiredArgument(
     'resolveMirageConfig(raw, where)',
     'where: an object with the catalogue folder (configDir) and the portal checkout root (sourceRoot)',
   ),
@@ -467,6 +474,7 @@ export function resolveMirageConfig(
   // Every key resolves through its row in mirage/lib/config-keys.mjs; compat and head become localOverrides.
   return {
     ...resolveCatalogueSettings(value, { configDir, sourceRoot, sourceDir }),
+    ...(analysis?.limits ? { analysisLimits: analysis.limits } : {}),
     ...(value.selectedPluginRoot ? { selectedPluginRoot: value.selectedPluginRoot } : {}),
     ...(value.compat !== undefined || value.head !== undefined
       ? { localOverrides: resolveLocalOverrides(value, configDir) }
@@ -679,7 +687,16 @@ export function resolveConfig(
   });
   const resolvedSite = resolvedConfigSite(site, opts, settings, env, initial);
 
-  const browser = browserSettings({ browser: root.browser, options: opts, settings: s, configDir });
+  // A declared Mirage startup profile is independent of the persistent browser profile.
+  const team = opts.mirageLaunch && opts.profile && Object.hasOwn(site.mirage?.profiles ?? {}, opts.profile);
+  const browser = browserSettings({
+    browser: root.browser,
+    options: team ? { ...opts, profile: undefined } : opts,
+    settings: s,
+    configDir,
+  });
+  if (team && !opts.path && site.mirage.profiles[opts.profile].startPath)
+    resolvedSite.startPath = site.mirage.profiles[opts.profile].startPath;
 
   return {
     configFile,
@@ -705,7 +722,12 @@ export function resolveConfig(
     sourceMaps: s.PAQVILO_SOURCE_MAPS ? bool(s.PAQVILO_SOURCE_MAPS, 'PAQVILO_SOURCE_MAPS') : root.sourceMaps,
     stateDir: path.join(configDir, '.paqvilo'),
     /** local Mirage runtime settings (`sites.<id>.mirage` over `defaults.mirage`), absolute */
-    mirageConfig: resolveMirageConfig(site.mirage, { configDir, sourceRoot: catalogue.sourceRoot, sourceDir }),
+    mirageConfig: resolveMirageConfig(site.mirage, {
+      configDir,
+      sourceRoot: catalogue.sourceRoot,
+      sourceDir,
+      analysis: site.analysis,
+    }),
     /** where the choice of site and environment came from, for the summary */
     chosen: { site: siteFrom, env: envFrom },
     notes,

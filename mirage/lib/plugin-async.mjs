@@ -523,7 +523,7 @@ export function createAsyncPluginRunner({
         job = claimJob(store, id, item, systemJobs, diagnostic, { pluginAttempt: true });
       }, TRACKED);
       if (!job) return;
-      await store.transact(() => {
+      await store.transact(async () => {
         const previousChain = store.flowChain,
           previousFlag = store.pluginInTransaction,
           previousParent = store.pluginParentContext,
@@ -548,8 +548,9 @@ export function createAsyncPluginRunner({
             return;
           }
           let executed = false;
-          runPluginPhase({
+          await runPluginPhase({
             store,
+            awaitIo: true,
             items: [item],
             // The stage's Context4 image sets as they stood at this job's slot; a delegated record's job has none (native bulk).
             stageItems: event.fromBulk ? null : items(),

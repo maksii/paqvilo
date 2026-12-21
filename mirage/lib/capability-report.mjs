@@ -358,7 +358,7 @@ export function preflightExitCode(report) {
  * pack factories, outbox, service fixtures, inventory and storage readiness) and return its preflight report. Options use
  * the createSimulator names (spread `runtimeOptions()` output): runtime, simulation, solutionRoots, solutionOrder, sourceDir,
  * dataModel, lcid, project, dataPacks, packs (module paths, loaded as createSimulator loads them), environmentVariables, deploymentProfiles, modelDriven, localServices,
- * providers, connections, secrets, canvas, dataverse, uploadedAssemblies, pluginAssemblyBuilds, pluginSandboxAssemblies, projectRoot, initial (its `mappings` join the boot mappings, as on the running host), preset (the startup
+ * providers, connections, secrets, canvas, dataverse, uploadedAssemblies, pluginAssemblyBuilds, pluginAssemblySources, pluginSandboxAssemblies, projectRoot, initial (its `mappings` join the boot mappings, as on the running host), preset (the startup
  * preset a fresh host applies); plus scenario, strict and env (where env:NAME references
  * resolve, default process.env); observed (validated as serve validates it; a refusal throws); loadedPacks takes already discovered packs instead. The one difference from GET /_sim/api/preflight: operation modes are the source defaults.
  */
@@ -371,6 +371,7 @@ async function composePreflight({
   simulation,
   solutionRoots = [],
   solutionOrder = 'derived',
+  analysisLimits,
   sourceDir = null,
   dataModel,
   lcid = 1033,
@@ -390,6 +391,7 @@ async function composePreflight({
   connectorScripts,
   uploadedAssemblies,
   pluginAssemblyBuilds = null,
+  pluginAssemblySources = null,
   selectedPluginRoot = null,
   pluginSandboxAssemblies = null,
   projectRoot = process.cwd(),
@@ -417,12 +419,14 @@ async function composePreflight({
     import('./plugin-uploaded.mjs'),
   ]);
   const sources = await loadOrganizationSources({
+    analysisLimits,
     solutionRoots,
     solutionOrder,
     modelDriven,
     lcid,
     projectRoot,
     pluginAssemblyBuilds,
+    pluginAssemblySources,
     selectedPluginRoot,
   });
   let portal = null;

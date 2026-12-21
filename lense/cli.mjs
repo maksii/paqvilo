@@ -62,7 +62,7 @@ How sources are laid over the site
 
 Browser selection (dev/list/verify/doctor)
   --browser <channel>    msedge, chrome or chromium
-  --profile <name>       named persistent toolkit profile
+  --profile <name>       Mirage startup profile where declared, otherwise a named persistent toolkit browser profile
   --user-data-dir <dir>  explicit existing browser user-data root
   --profile-directory <dir> child profile in that root, such as Default or Profile 1;
                          with --cdp-url, the open profile of the attached browser to use
@@ -127,6 +127,8 @@ Mirage and model-driven projects
   --port <n>        mirage: local Mirage port (0 chooses a free port; default:
                     mirage.port of the catalogue, else 8787)
   --state <file>    mirage: simulation state file
+  --dataverse-enabled mirage start/dev: enable the local Dataverse API
+  --dataverse-port <n> mirage start/dev: enable the API on this port (0 chooses a free port)
   --apply-configuration          mirage: also apply the selected preset’s linked configuration
   --preset-mode bootstrap|always  mirage: seed new state only, or reset on every start
   --preset <name>   mirage: apply a scenario preset when starting (default: mirage.preset)
@@ -151,10 +153,13 @@ Mirage and model-driven projects
 
 let values, positionals;
 try {
-  ({ values, positionals } = parseOptions({
-    allowPositionals: true,
-    options,
-  }));
+  ({ values, positionals } = parseOptions(
+    {
+      allowPositionals: true,
+      options,
+    },
+    ([command, action]) => command === 'mirage' && ['start', 'dev'].includes(action),
+  ));
 } catch (err) {
   const code = err.code === 'unsupported_option' ? 'unsupported_option' : 'invalid_argument';
   const parseArguments = process.argv.slice(2);

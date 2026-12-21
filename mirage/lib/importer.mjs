@@ -380,8 +380,9 @@ function enhancedComponentRecord(file, xml, siteIds) {
   if (!envelope) throw new Error('Malformed Power Pages component XML.');
   siteIds.push(envelope.powerpagesiteid || envelope.websiteid);
   const type = Number(envelope.powerpagecomponenttype);
-  const payload = componentPayload(xml);
-  if (payload.status !== 'record' && payload.status !== 'absent')
+  const payload = componentPayload(xml, file);
+  if (payload.status === 'placeholder') return null;
+  if (!['record', 'absent'].includes(payload.status))
     throw new Error('Power Pages component content must contain one JSON object.');
   const content = payload.value ?? {};
   const attachment = xml.includes('<filecontent') ? child(parseSolutionXml(xml), 'filecontent') : null;
@@ -506,6 +507,115 @@ async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, rec
   return website ?? {};
 }
 
+const profileField = (key) => key.replace(/^(?:adx|mspp)_/, '');
+
+const profileKind = new Map(Object.values(TYPES).map((kind) => [componentIdField(kind).slice(0, -2), kind]));
+
+async function profileWebFile(recordId, value, file, profileName) {
+  // Resolve bytes against the declaring file, even if a later patch changes the URL.
+  if (typeof value !== 'string' || !value) {
+    const format = /\.json$/i.test(file) ? 'JSON' : 'YAML';
+    throw new Error(
+      `Deployment profile '${profileName}' web file filecontent needs a ${format} profile and a file path`,
+    );
+  }
+  const root = path.dirname(file);
+  const supplied = await containedFile(root, path.resolve(root, value));
+  if (!supplied)
+    throw new Error(
+      `Deployment profile '${profileName}' web file ${recordId} filecontent ${value} is not a file below the profile's folder`,
+    );
+  return { file: supplied, root };
+}
+
+async function applyProfilePatch(record, patch, table, { file, profileName, revision, effective }) {
+  record._originalName ??= record.name;
+  record._profileFields ??= {};
+  record._profileSourceFiles ??= {};
+  record._profileRevisions ??= {};
+  record._profileRevisions[file] = revision;
+  record._deploymentProfile = profileName;
+  for (const [key, value] of Object.entries(patch)) {
+    const bare = profileField(key);
+    if (bare.startsWith('_') || ['id', 'kind', table + 'id', 'constructor', 'prototype'].includes(bare)) continue;
+    // A later file can use the other spelling of the same portal field.
+    for (const alias of [`adx_${bare}`, `mspp_${bare}`, bare])
+      if (alias !== key && Object.hasOwn(record, alias)) delete record[alias];
+    if (record.kind === 'webfile' && key === 'filecontent') {
+      delete record.filecontent;
+      record._suppliedFile = await profileWebFile(record.id, value, file, profileName);
+    } else record[key] = value;
+    record._profileFields[bare] = value;
+    record._profileSourceFiles[bare] = file;
+    effective.set(bare, { key, file });
+  }
+  record.name = field(record, 'name', record.name);
+}
+
+function profileRecord(records, kind, targetId, patch, selectedProfileFile) {
+  let record = records.find((r) => r.kind === kind && (targetId ? r.id === targetId : r.name === field(patch, 'name')));
+  // Local files can also supply complete web-file records absent from the export.
+  if (
+    !record &&
+    kind === 'webfile' &&
+    targetId &&
+    Object.hasOwn(patch, 'filecontent') &&
+    field(patch, 'name') &&
+    field(patch, 'partialurl') &&
+    field(patch, 'parentpageid')
+  ) {
+    record = { kind, id: targetId, _file: selectedProfileFile };
+    records.push(record);
+  }
+  return record;
+}
+
+async function applyPagesProfile(profile, profileName, records, diagnostics, changes) {
+  const selectedProfileFile = await fs.realpath(profile);
+  const profileSource = await fs.readFile(selectedProfileFile, 'utf8');
+  const revision = sourceRevisionOf(profileSource);
+  const values = /\.json$/i.test(profile)
+    ? JSON.parse(profileSource.replace(/^\uFEFF/, ''))
+    : YAML.parse(profileSource);
+  if (!values || typeof values !== 'object' || Array.isArray(values))
+    throw new Error('Deployment profile must map tables to record patches');
+  for (const [entity, rows] of Object.entries(values ?? {})) {
+    const raw = profileField(entity);
+    const kind = profileKind.get(raw) ?? raw;
+    for (const patch of Array.isArray(rows) ? rows : [rows]) {
+      const targetId = id(patch?.[`${entity}id`] ?? field(patch, raw + 'id', patch.id));
+      const record = profileRecord(records, kind, targetId, patch, selectedProfileFile);
+      if (!record) {
+        diagnostics.push({
+          code: 'DEPLOYMENT_PROFILE_TARGET_UNRESOLVED',
+          profile: profileName,
+          entity,
+          id: targetId,
+          message: 'Profile override has no matching exported record',
+        });
+        continue;
+      }
+      const effective = changes.get(record) ?? new Map();
+      await applyProfilePatch(record, patch, raw, { file: selectedProfileFile, profileName, revision, effective });
+      changes.set(record, effective);
+    }
+  }
+  return selectedProfileFile;
+}
+
+function effectiveProfileChanges(changes, profile) {
+  const result = [];
+  for (const [{ id: recordId, kind }, fields] of changes) {
+    const byFile = new Map();
+    for (const { key, file } of fields.values()) {
+      if (!byFile.has(file)) byFile.set(file, []);
+      byFile.get(file).push(key);
+    }
+    for (const [file, names] of byFile) result.push({ recordId, kind, fields: names, profile, file });
+  }
+  return result;
+}
+
 /**
  * Read a portal source; no source mutation. Layouts: PAC YAML with adx_ keys, YAML with mspp_ keys
  * (a layout PAC 2.13.1 does not write), the short-key .powerpages-site YAML (unprefixed keys, record IDs in id:, language folders under
@@ -607,7 +717,8 @@ async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, rec
     for (const file of files.filter((f) => path.basename(f) === 'powerpagecomponent.xml')) {
       const xml = await read(file, contents);
       try {
-        records.push(enhancedComponentRecord(file, xml, siteIds));
+        const record = enhancedComponentRecord(file, xml, siteIds);
+        if (record) records.push(record);
       } catch (error) {
         diagnostics.push({
           code: 'invalid-enhanced-content',
@@ -725,7 +836,7 @@ async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, rec
     }
   }
   if (dropped.size) records.splice(0, records.length, ...records.filter((record) => !dropped.has(record)));
-  const profileChanges = [];
+  let profileChanges = [];
   let selectedProfileFile = null;
   if (deploymentProfile) {
     if (!/^[\w.-]+$/.test(deploymentProfile)) throw new Error('Select a deployment profile by its exported name');
@@ -741,82 +852,12 @@ async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, rec
             .toLowerCase() === profileName.toLowerCase(),
       );
     if (!profile) throw new Error(`Deployment profile '${deploymentProfile}' is absent in the export`);
-    selectedProfileFile = await fs.realpath(profile);
-    const profileSource = await fs.readFile(profile, 'utf8');
-    const values = /\.json$/i.test(profile)
-      ? JSON.parse(profileSource.replace(/^\uFEFF/, ''))
-      : YAML.parse(profileSource);
-    if (!values || typeof values !== 'object' || Array.isArray(values))
-      throw new Error('Deployment profile must map tables to record patches');
-    for (const [entity, rows] of Object.entries(values ?? {})) {
-      const raw = entity.replace(/^(?:adx|mspp)_/, '');
-      const kind =
-        {
-          entityform: 'basicform',
-          webform: 'advancedform',
-          entitylist: 'list',
-          entitypermission: 'tablepermission',
-        }[raw] ?? raw;
-      for (const patch of Array.isArray(rows) ? rows : [rows]) {
-        const targetId = id(
-          patch?.[`${entity}id`] ??
-            Object.entries(patch ?? {}).find(([k]) => k === `adx_${raw}id` || k === `mspp_${raw}id`)?.[1],
-        );
-        const record = records.find(
-          (r) => r.kind === kind && (targetId ? r.id === targetId : r.name === field(patch, 'name')),
-        );
-        if (!record) {
-          diagnostics.push({
-            code: 'DEPLOYMENT_PROFILE_TARGET_UNRESOLVED',
-            profile: profileName,
-            entity,
-            id: targetId,
-            message: 'Profile override has no matching exported record',
-          });
-          continue;
-        }
-        const fields = Object.keys(patch).filter((k) => !k.endsWith('id'));
-        record._originalName ??= record.name;
-        Object.assign(record, patch);
-        // A JSON profile (Mirage only) may supply the content of a web file the export holds without it: `filecontent`
-        // names a file below the profile's folder, for bytes captured from the environment that serves them.
-        if (kind === 'webfile' && Object.hasOwn(patch, 'filecontent')) {
-          if (!/\.json$/i.test(profile) || typeof patch.filecontent !== 'string' || !patch.filecontent)
-            throw new Error(
-              `Deployment profile '${profileName}' web file filecontent needs a JSON profile and a file path`,
-            );
-          const root = await fs.realpath(path.dirname(selectedProfileFile));
-          const supplied = await containedFile(root, path.resolve(root, patch.filecontent));
-          if (!supplied)
-            throw new Error(
-              `Deployment profile '${profileName}' web file ${targetId} filecontent ${patch.filecontent} is not a file below the profile's folder`,
-            );
-          delete record.filecontent;
-          record._suppliedFile = { file: supplied, root };
-        }
-        record.name = field(record, 'name', record.name);
-        record._profileFields = {
-          ...record._profileFields,
-          ...Object.fromEntries(fields.map((k) => [k.replace(/^(?:adx|mspp)_/, ''), patch[k]])),
-        };
-        record._deploymentProfile = profileName;
-        record._profileSourceFiles = {
-          ...record._profileSourceFiles,
-          ...Object.fromEntries(fields.map((k) => [k.replace(/^(?:adx|mspp)_/, ''), selectedProfileFile])),
-        };
-        record._profileRevisions = {
-          ...record._profileRevisions,
-          [selectedProfileFile]: sourceRevisionOf(profileSource),
-        };
-        profileChanges.push({
-          recordId: record.id,
-          kind,
-          fields,
-          profile: profileName,
-          file: profile,
-        });
-      }
-    }
+    const changes = new Map();
+    const selected = [];
+    for (const file of Array.isArray(profile) ? profile : [profile])
+      selected.push(await applyPagesProfile(file, profileName, records, diagnostics, changes));
+    selectedProfileFile = Array.isArray(profile) ? selected : selected[0];
+    profileChanges = effectiveProfileChanges(changes, profileName);
   }
   // Local model-driven edits are record overlays. Reuse the normal compiler so page
   // hierarchy, language, forms and templates stay consistent without rewriting exports.

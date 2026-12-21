@@ -55,7 +55,8 @@ await store.compact(); // optional, during an idle period
   because NTFS can update it on a plain read). Any difference is a `StateConflict`, even for an equal-size edit. Two
   stale runtimes never merge their in-memory state: share one runtime between browser sessions and give independent
   scenarios separate state paths.
-- **One runtime per state file.** A runtime that persists its state (every simulation level except `dry-run`) holds its
+- **One runtime per state file.** A [shared organization](toolkit-integration.md#shared-organizations) serves several
+  websites, model-driven apps and the Organization Web API in that one runtime. A runtime that persists its state (every simulation level except `dry-run`) holds its
   state file for as long as it runs, however it was started (`mirage dev`, `start`, `serve` or `createSimulator`). A
   second runtime on that file refuses to start with 409 `StateFileInUse`, naming the holder's process ID and address;
   stop that runtime or pass `--state <other file>`. The hold ends with the process, also when it is killed, so nothing

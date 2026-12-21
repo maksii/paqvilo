@@ -62,9 +62,11 @@ ${PACKAGES.map(([name, version]) => `    <PackageReference Include="${name}" Ver
 </Project>
 `;
 
-/** The environment of a dotnet build: no telemetry, banner or first-run setup output. */
-const buildEnvironment = (env = process.env) => ({
-  ...env,
+/** Keep plug-in startup hooks and HTTP interception out of the SDK, NuGet and compiler processes. */
+export const buildEnvironment = (env = process.env) => ({
+  ...Object.fromEntries(
+    Object.entries(env).filter(([key]) => !/^(?:DOTNET_STARTUP_HOOKS|(?:HTTP|HTTPS|ALL)_PROXY)$/i.test(key)),
+  ),
   DOTNET_CLI_TELEMETRY_OPTOUT: '1',
   DOTNET_NOLOGO: '1',
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1',

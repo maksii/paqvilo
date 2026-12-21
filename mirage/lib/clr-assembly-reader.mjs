@@ -18,7 +18,8 @@ const TYPE_REF = 1,
   TYPE_DEF = 2,
   INTERFACE_IMPL = 9,
   NESTED_CLASS = 41,
-  ASSEMBLY = 32;
+  ASSEMBLY = 32,
+  ASSEMBLY_REF = 35;
 
 export class InvalidAssembly extends Error {
   constructor(message) {
@@ -310,7 +311,10 @@ function assemblyIsActivity(index, typeDefs, typeRefs, nested, strings, memo) {
  * The identity and the plug-in facts of an assembly image. Throws InvalidAssembly for anything that is not a managed
  * assembly with an Assembly row, including truncated images.
  */
-/* NOSONAR: single-pass routine, splitting it would change shared state */ export function inspectAssembly(input) {
+/* NOSONAR: single-pass routine, splitting it would change shared state */ export function inspectAssembly(
+  input,
+  { references = false } = {},
+) {
   const buffer = Buffer.isBuffer(input) ? input : Buffer.from(input.buffer, input.byteOffset, input.byteLength);
   if (buffer.length < 0x40 || buffer.toString('latin1', 0, 2) !== 'MZ') throw invalid('missing MZ header');
   const pe = u32(buffer, 0x3c, 'DOS header');
@@ -392,6 +396,7 @@ function assemblyIsActivity(index, typeDefs, typeRefs, nested, strings, memo) {
     publicKeyToken: publicKey.length
       ? createHash('sha1').update(publicKey).digest().subarray(12).reverse().toString('hex') // NOSONAR: non-security hash used for identity or checksums
       : null,
+    ...(references && { references: (tables[ASSEMBLY_REF] ?? []).map((row) => stringAt(strings, row[6])) }),
     strongNamed: publicKey.length > 0 && (cliFlags & STRONG_NAME_SIGNED) !== 0,
     types,
   };

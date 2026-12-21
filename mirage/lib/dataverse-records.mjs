@@ -1,3 +1,4 @@
+import { ownsChange, runOwned } from './dataverse-transaction-context.mjs';
 import { QUERY_FAULTS } from './dataverse-condition-checks.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { isDeepStrictEqual } from 'node:util';
@@ -66,7 +67,13 @@ import {
   splitTopLevel,
   ODATA_LIMITS,
 } from './odata-query.mjs';
-import { assertExpand, assertExpandLevels, assertExpandText, childLinks } from './dataverse-expand.mjs';
+import {
+  assertExpand,
+  assertExpandLevels,
+  assertExpandSize,
+  assertExpandText,
+  childLinks,
+} from './dataverse-expand.mjs';
 import { hasUnnamedOption } from './dataverse-query-names.mjs';
 import {
   assertBesideStoredQuery,
@@ -1767,23 +1774,6 @@ function assertLinkOption(c) {
     });
 }
 
-// The platform joins every expanded lookup and reads the collections one by one, and bounds both.
-function assertExpandSize(items, starred) {
-  const collections = items.filter((item) => item.many && !item.ref);
-  const named = new Set(items.map((item) => item.navigation));
-  const names = [
-    ...collections.map((item) => item.navigation),
-    ...(starred ?? []).filter((navigation) => !named.has(navigation)),
-  ];
-  if (names.length > 10)
-    throw invalid(
-      `Limit of number of '10' properties allowed for $expand on one-to-many/many-to-many relationship exceeded at property ${names[10]}.`,
-      '0x80060888',
-    );
-  const links = items.length - collections.length;
-  if (links > 15) throw invalid(`Number of link entity: 16 exceed limit 15. isReport=False.`, '0x8004430d');
-}
-
 // The lower-case foreign columns leave every row; the names each row held a value under.
 function dropForeignColumns(rows, foreign) {
   const dropped = new Map();
@@ -2173,7 +2163,13 @@ export function createRecordHandlers({
     };
     return { coerce: true, metadata: writeFields, dataverseWebApi: true, ...extra };
   };
-  const runWrite = (fn) => change(() => store.transact(fn, { incremental: true }));
+  const runWrite = (fn) => {
+    if (!ownsChange()) {
+      const callback = store.tryPluginCallback?.(() => runOwned(fn));
+      if (callback) return callback;
+    }
+    return change(() => store.transact(fn, { incremental: true }));
+  };
   // Deleting a managed solution uninstalls it: its definitions go with the row, so that delete covers the whole state.
   const runDelete = (logical, fn) =>
     logical === 'solution' ? change(() => store.transact(fn, { isolated: true })) : runWrite(fn);
@@ -2875,7 +2871,7 @@ export function createRecordHandlers({
         throw new DataError('Aggregation is not supported while doing a $expand', 501, 'UnsupportedQueryFunction');
     }
     assertOwnStar(read.expand, mapping);
-    whileReading(() => assertExpandSize(c.bound, c.starCollections));
+    whileReading(() => assertExpandSize(c.bound, c.starCollections, c.dataverseExpandLimit));
     if (apply?.grouped && order.length)
       throw invalid('An alias is required for an order clause for an aggregate Query.', '0x80041134');
     if (!apply?.grouped) assertOrderLinks(c, mapping, c.url.searchParams.get('$orderby'));
@@ -5691,7 +5687,7 @@ export function createRecordHandlers({
   // Payload as the store receives it: plain columns and nav@odata.bind, every other annotation dropped.
   // Ignore system stamps including null audit navigations. assertPayload rejects plain lookup values.
   // overriddencreatedon is taken by createPayload only.
-  function payload(mapping, body, update = false) {
+  function payload(mapping, body, update = false, omitEmptyLinks = false) {
     const data = {};
     for (const [key, value] of Object.entries(body)) {
       if (key === OVERRIDDEN || ignoredSystem(key, value)) continue;
@@ -5702,17 +5698,20 @@ export function createRecordHandlers({
       if (!key.includes('@') || key.endsWith(BIND)) data[key] = value;
     }
     assertPayload(mapping, data, update);
+    // Validate the navigation first. POST and batch parts omit an empty lookup link. A standalone PATCH
+    // instead passes it through the link reader (400 0x80060888), even on upsert. Null still clears the link.
+    if (omitEmptyLinks) {
+      for (const key of Object.keys(data))
+        if (data[key] === '' && key.endsWith(BIND) && !navigationOf(mapping, key.slice(0, -BIND.length))?.many)
+          delete data[key];
+    }
     return data;
   }
 
   // A declared import timestamp sets createdon and records the import time in overriddencreatedon.
   // Lightweight mappings without an import column keep their original timestamp convention.
   function createPayload(mapping, body, upsert = false) {
-    const data = payload(mapping, body);
-    // A POST ignores an empty single-valued bind. A PATCH rejects it even when the upsert would create the row.
-    for (const key of Object.keys(data))
-      if (!upsert && data[key] === '' && key.endsWith(BIND) && !navigationOf(mapping, key.slice(0, -BIND.length))?.many)
-        delete data[key];
+    const data = payload(mapping, body, false, !upsert);
     const value = body[OVERRIDDEN];
     if (value == null) return data;
     const date = new Date(value);
@@ -6042,7 +6041,7 @@ export function createRecordHandlers({
   };
 
   async function createData(c, mapping, body) {
-    const data = createPayload(mapping, body, c.method === 'PATCH');
+    const data = createPayload(mapping, body, c.method === 'PATCH' && !c.embedded);
     const logical = mapping.logicalName;
     deferCreateRefusal(c, mapping, data);
     if (Object.keys(data).some((key) => key.endsWith(BIND))) authorize(c, logical, 'append', mapping);
@@ -6122,7 +6121,7 @@ export function createRecordHandlers({
   }
 
   async function updateData(c, mapping, body, existing) {
-    const data = bindsOf(c, mapping, payload(mapping, body, true), existing);
+    const data = bindsOf(c, mapping, payload(mapping, body, true, c.embedded), existing);
     delete data[mapping.idColumn];
     await beforeWrite(c, mapping, { operation: 'update', data, existing });
     // Transition handlers (e.g. canceling an async job) choose their own reason when the caller omitted it.
@@ -6161,7 +6160,7 @@ export function createRecordHandlers({
       ...odataToSdkQuery(mapping.logicalName, params, store),
       columnSet: { allColumns: false, columns: [] },
     };
-    const submitted = payload(mapping, structuredClone(body), Boolean(key.row));
+    const submitted = payload(mapping, structuredClone(body), Boolean(key.row), c.embedded);
     checkUpsertBinds(c, mapping, submitted, key.row);
     // A collection bind associates rows; it sets no column.
     const scalars = Object.fromEntries(
@@ -6238,7 +6237,7 @@ export function createRecordHandlers({
       });
     }
     if (isElastic(mapping) && ifMatch == null) {
-      const data = bindsOf(c, mapping, payload(mapping, body), key.row);
+      const data = bindsOf(c, mapping, payload(mapping, body, false, c.embedded), key.row);
       if (key.alternate) {
         if (Object.hasOwn(data, 'partitionid') && !samePartition(data.partitionid, key.alternate.partitionid))
           throw invalid('The partitionid value of an elastic table row cannot be changed.');

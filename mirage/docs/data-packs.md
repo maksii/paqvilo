@@ -117,6 +117,74 @@ contact-role assignments (`[]` clears them; omitting the key keeps them). The lo
 permissions and the automatic authenticated and anonymous roles, and never change live memberships or a catalogue's role
 tags.
 
+## Startup profiles
+
+Use `sites.<id>.mirage.profiles` or `defaults.mirage.profiles` to select a team's view and data on one Power Pages
+site. The example assumes that a registered `sample` pack defines the `core` preset and a dataset generator. Its
+catalogue includes a `reviewer` persona in the `review` group. The site also declares a `development`
+[deployment profile](deployment-profiles.md).
+
+```yaml
+profiles:
+  team-a:
+    preset: core
+    datasets:
+      - { id: common, pack: sample }
+      - { id: review, pack: sample, profile: reviewers, seed: 42, counts: { items: 20 } }
+    defaultPersona: reviewer
+    personaGroups: [review, common]
+    startPath: /review/
+    deploymentProfile: development
+    environmentVariables: { sample_ServiceUrl: 'http://127.0.0.1:41234/' }
+    operations:
+      'plugin-step:11111111-1111-4111-8111-111111111111': { mode: clr }
+    dataverse: { enabled: true, port: 0 }
+    companionServices:
+      - name: review-service
+        command: [node, server.mjs]
+        cwd: services/review
+        env: { PORT: '41234' }
+        readinessUrl: http://127.0.0.1:41234/ready
+        rewriteFrom: ['https://review.example.test/']
+  team-b:
+    preset: core
+    datasets:
+      - { id: common, pack: sample }
+      - { id: intake, pack: sample }
+    startPath: /intake/
+```
+
+```sh
+paqvilo mirage dev --site portal --profile team-a
+# After stopping dev, use the same local state for team B.
+paqvilo mirage start --site portal --profile team-b --dataverse-enabled --dataverse-port 0
+paqvilo mirage stop --site portal
+```
+
+- `start`, `dev` and `serve` accept `--profile`, `--dataverse-enabled` and `--dataverse-port N`. Either Dataverse flag
+  enables the API, preserving other settings such as applications. Port 0 chooses a free port. Explicit CLI values
+  win. For `dev` on sites without startup profiles, `--profile` keeps selecting a browser profile. With startup
+  profiles, configure the browser separately through `browser.profile` or `PAQVILO_PROFILE`.
+- Startup profiles default to `presetMode: bootstrap`. The preset seeds a new state once. Each dataset calls the
+  named pack's `dataset({profile, seed, counts})` in order, with the slice ID as its default generator profile.
+  Rows merge by primary key, existing edits survive, and explicit dataset `personaRoles` add memberships.
+  `provenance.datasetSlices` tracks successful IDs across team switches, so give each slice a stable, state-wide
+  unique ID. Use a fresh ID to add a new slice. A failed generator publishes no partial batch. An explicit
+  `--preset-mode always` reapplies the base and can replace data, including earlier slices.
+- `dev` opens `startPath` unless `--path` overrides it. `defaultPersona` highlights a catalogue key in the picker.
+  `personaGroups` lists groups in display order and hides other groups and uncatalogued contacts. These are display
+  choices only. Each browser still signs in locally and retains its own cookies. `runtime.startupPreset` in
+  `mirage start --json` reports the selected profile, path, persona and requested slice IDs.
+- The selected deployment profile, environment values and [operation modes](operations.md) are launch defaults.
+  Existing explicit administration overrides and pins still win. The launch defaults do not overwrite those settings.
+- A companion runs **trusted local code** with the inherited environment and the declared string `env` entries.
+  Use an argument array and a working directory under the catalogue folder. The child receives
+  `MIRAGE_PORTAL_ORIGIN`, `MIRAGE_DATAVERSE_ORIGIN` and `MIRAGE_AUTHORITY_URL` after the listeners bind.
+  The last two are empty when the API is disabled. Start waits for a successful loopback GET to `readinessUrl`
+  without following redirects. A ready listener already there is refused. The startup guard defaults to 120 seconds
+  and accepts `timeoutMs` from 1,000 to 300,000. Each `rewriteFrom` prefix routes CLR HTTP to the readiness URL's
+  loopback origin, preserving the remaining path and query. Stopping Mirage or failing startup stops owned children.
+
 ## Generate data offline
 
 ```sh

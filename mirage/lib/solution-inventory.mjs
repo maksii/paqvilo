@@ -11,7 +11,7 @@
 // YAML source-control format (https://learn.microsoft.com/power-platform/alm/solution-source-control-yaml-format).
 // The canvas app `document` column is limited to 32768 KB
 // (https://learn.microsoft.com/power-apps/developer/data-platform/reference/entities/canvasapp), so a larger .msapp is
-// listed by name and size only.
+// listed by name and size only unless a local analysis budget opts into larger archives.
 import YAML from 'yaml';
 import { CANVAS_ASSETS } from './canvas-assets.mjs';
 import { parseSolutionXml, serializeXml } from './solution-xml.mjs';
@@ -22,7 +22,7 @@ import { dotnetSdk, SDK_MISSING } from './custom-connector-script.mjs';
 import { modernFlowFacts } from './flow-yaml.mjs';
 
 export const CANVAS_MSAPP_LIMIT = 32 * 1024 * 1024;
-const TEXT_LIMIT = 16 * 1024 * 1024;
+export const TEXT_LIMIT = 16 * 1024 * 1024;
 
 const ANY = /./;
 const DATA = /\.(?:xml|json|ya?ml)$/i;
@@ -854,8 +854,8 @@ function parsedInventoryEntry(file, text, component, name, size) {
   return records.length ? records : [inventoryRecord({ component, name })];
 }
 
-function populateDataEntryFacts(extra, text, file, component, name, size) {
-  if (text == null || !(size <= TEXT_LIMIT)) return null; // NOSONAR: the negated comparison preserves NaN behavior
+function populateDataEntryFacts(extra, text, file, component, name, size, textLimit) {
+  if (text == null || !(size <= textLimit)) return null; // NOSONAR: the negated comparison preserves NaN behavior
   if (component === 'connector') {
     Object.assign(extra, connectorFacts(text, file));
     return null;
@@ -882,7 +882,10 @@ function populateDataEntryFacts(extra, text, file, component, name, size) {
   return [inventoryRecord({ component, name: fields.connectionreferencelogicalname ?? name, ...extra })];
 }
 
-export function inventoryEntry(file, { size = null, text = null, component, componentName } = {}) {
+export function inventoryEntry(
+  file,
+  { size = null, text = null, component, componentName, textLimit = TEXT_LIMIT } = {},
+) {
   const name = componentName ?? stem(String(file).split('/').at(-1));
   if (component === 'canvasapp' && /\.msapp$/i.test(file))
     return [inventoryRecord({ component, name, msapp: { size } })];
@@ -892,7 +895,7 @@ export function inventoryEntry(file, { size = null, text = null, component, comp
   if (component === 'connector' && /\.csx$/i.test(file))
     return [inventoryRecord({ component, name, script: true, ...(text != null ? { scriptText: text } : {}) })];
   const extra = {};
-  const dataEntry = populateDataEntryFacts(extra, text, file, component, name, size);
+  const dataEntry = populateDataEntryFacts(extra, text, file, component, name, size, textLimit);
   if (dataEntry) return dataEntry;
   return [inventoryRecord({ component, name, ...extra })];
 }
@@ -1059,10 +1062,13 @@ export const inventoryCode = (component) => BY_COMPONENT.get(component)?.code ??
 
 /**
  * The canvas record of an `.msapp` payload: canvas-source.mjs parses its Src/*.pa.yaml (screens, components, data
- * sources, formula text; nothing is evaluated). Above CANVAS_MSAPP_LIMIT only the name and size are listed.
+ * sources, formula text; nothing is evaluated). Above the configured limit only the name and size are listed.
  */
-export async function canvasMsappRecord(bytes, { name, size = bytes?.length ?? null } = {}) {
-  if (!bytes || size > CANVAS_MSAPP_LIMIT)
+export async function canvasMsappRecord(
+  bytes,
+  { name, size = bytes?.length ?? null, limit = CANVAS_MSAPP_LIMIT } = {},
+) {
+  if (!bytes || size > limit || bytes.length > limit)
     return inventoryRecord({
       component: 'canvasapp',
       name,
@@ -1070,7 +1076,7 @@ export async function canvasMsappRecord(bytes, { name, size = bytes?.length ?? n
       diagnostics: [
         {
           code: 'SOLUTION_CANVAS_MSAPP_TOO_LARGE',
-          message: `The .msapp exceeds ${CANVAS_MSAPP_LIMIT} bytes; it is listed by name and size only.`,
+          message: `The .msapp exceeds ${limit} bytes; it is listed by name and size only.`,
         },
       ],
     });
