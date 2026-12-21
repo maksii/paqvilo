@@ -64,6 +64,44 @@ test('analyze selects a standalone first site without a default site or portal',
   }
 });
 
+test('analyze recognizes unpacked service endpoints across all three Dataverse domains', async (t) => {
+  const fx = createFixture();
+  t.after(fx.cleanup);
+  fx.write(
+    'paqvilo.config.yml',
+    'sites:\n  sample:\n    mirage:\n      runtime: { kind: dataverse-api }\n      solutionRoots: [schema]\n',
+  );
+  fx.write('schema/Other/Solution.xml', '<SolutionManifest><Version>1.0.0.0</Version></SolutionManifest>');
+  fx.write('schema/AppModules/sample/AppModule.xml', '<AppModule><UniqueName>sample</UniqueName></AppModule>');
+  fx.write(
+    'schema/PluginAssemblies/ServiceEndpoints.xml',
+    '<ServiceEndpoints>' +
+      '<ServiceEndpoint Name="Queue"><NamespaceAddress>sb://queue.invalid/</NamespaceAddress></ServiceEndpoint>' +
+      '<ServiceEndpoint Name="Hook"><Url>https://private-hook.invalid/</Url></ServiceEndpoint>' +
+      '</ServiceEndpoints>',
+  );
+  const answer = await new Promise((resolve) =>
+    execFile(
+      process.execPath,
+      [cli, 'analyze', '--config', './paqvilo.config.yml', '--site', 'sample', '--json'],
+      { cwd: fx.dir, env, encoding: 'utf8', windowsHide: true },
+      (error, stdout, stderr) => resolve({ status: error?.code ?? 0, stdout, stderr }),
+    ),
+  );
+  assert.doesNotMatch(answer.stdout + answer.stderr, /queue\.invalid|private-hook\.invalid/);
+  const { analysis } = JSON.parse(answer.stdout).reports[0];
+  assert.deepEqual(analysis.coverage.exhaustedLimits, []);
+  for (const name of ['dataverse', 'model-driven', 'alm']) {
+    const domain = analysis.coverage.domains.find((item) => item.domain === name);
+    assert.deepEqual(domain.skipped, [], name);
+    assert.equal(domain.complete, true, name);
+    assert.equal(domain.status, 'source-reviewed', name);
+  }
+  assert.deepEqual(analysis.coverage.skipped, []);
+  assert.equal(analysis.complete, true);
+  assert.equal(answer.status, 0, answer.stdout + answer.stderr);
+});
+
 // @test-kind contract: --source adds a standalone analysis root without dropping declared Solution or project roots.
 test('analyze checks explicit sources on implicit, named and all standalone catalogue sites', async (t) => {
   const fx = createFixture();

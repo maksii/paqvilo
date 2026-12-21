@@ -24,14 +24,16 @@ import { createPackRoutes, routes as PACK_ROUTES } from './lib/sim-pack-routes.m
 import {
   createEnvironmentRoutes,
   environmentVariableTable as sharedEnvironmentVariableTable,
-  applyEnvironmentOverride,
+  applyEnvironmentOverrides,
   routes as ENVIRONMENT_ROUTES,
 } from './lib/sim-environment-routes.mjs';
 import { docsLinks } from './lib/docs-links.mjs';
 import { simulationSettings, simulationReport } from './lib/simulation-settings.mjs';
 import { createSimulationPersistence } from './lib/simulation-persistence.mjs';
 import { dataverseOrganizationId } from './lib/dataverse-organization.mjs';
-import { focusPersonas, profileOperations, startCompanions } from './lib/startup-profiles.mjs';
+import { focusPersonas, profileOperations } from './lib/startup-profiles.mjs';
+import { startCompanions } from './lib/companion-services.mjs';
+import { attachCompanionOverrides } from './lib/companion-overrides.mjs';
 import { preserveDataOwnedTables, preserveOrganizationPresetSections } from './lib/organization-presets.mjs';
 import { createModelDrivenRecordService, createModelDrivenWebApi } from './lib/dataverse-model-driven.mjs';
 import { createStaffSessions, createStaffSessionHandler } from './lib/staff-session.mjs';
@@ -5564,13 +5566,12 @@ export async function createSimulator(options) {
     environment: {
       definitions: environmentVariableTable,
       profiles: () => deploymentProfilesSummary(profileConfig, activeProfiles),
-      setOverride: async (schemaName, value) => {
+      setOverrides: async (values) => {
+        store.companionScope?.assertWritable('variables', Object.keys(values));
         const state = store.snapshot(undefined, { forkTables: true });
-        const rebase = (latest) =>
-          applyEnvironmentOverride(store, latest, schemaName, value, { secrets: organization?.api?.secrets ?? null });
+        const rebase = (latest) => applyEnvironmentOverrides(store, latest, values);
         rebase(state);
         await saveState(state, { rebase });
-        return environmentVariableTable().definitions.find((item) => item.schemaName === schemaName);
       },
       selectProfile: async (body) => {
         profileSelection(profileConfig, body);
@@ -6358,6 +6359,7 @@ export async function createSimulator(options) {
     if (relative === '/config' && method === 'PATCH')
       return change(async () => {
         const patch = await jsonObjectBody(req);
+        store.companionScope?.assertWritable('config', Object.keys(patch));
         const applyOutbound = organizationHost.stagePluginOutbound(patch, error);
         if (applyOutbound) {
           delete patch.pluginOutbound;
@@ -6636,6 +6638,12 @@ export async function createSimulator(options) {
         if (action === 'apply' && kind === 'presets' && method === 'POST') return applyPresetRequest(req, res, url, id);
         const pluginPatch = kind === 'plugins' && !id && method === 'PATCH' ? await jsonObjectBody(req) : null;
         if (pluginPatch && (Object.hasOwn(pluginPatch, 'rules') || Object.hasOwn(pluginPatch, 'undo'))) {
+          store.companionScope?.assertWritable(
+            'plugins',
+            Object.keys(
+              (Object.hasOwn(pluginPatch, 'undo') ? store.state.pluginBatchUndo?.rules : pluginPatch.rules) ?? {},
+            ),
+          );
           const result = await store.transact(() => editRuleBatch(store.state, pluginPatch), {
             incremental: true,
             isolated: true,
@@ -6648,6 +6656,7 @@ export async function createSimulator(options) {
         const body = method === 'DELETE' ? null : (pluginPatch ?? (await jsonObjectBody(req)));
         const key = id ?? body?.id ?? body?.logicalName ?? randomUUID();
         assertConfigurationIdentifier(key);
+        if (kind === 'plugins') store.companionScope?.assertWritable('plugins', [key]);
         if (!['POST', 'PATCH', 'DELETE'].includes(method)) throw error('Unsupported configuration operation.', 405);
         // The edit as a function of a state: checked on this snapshot, applied again to the live state when it commits
         // (persistState rebase), so a record committed while the body arrived (an asynchronous job) is kept.
@@ -10223,7 +10232,12 @@ export async function createSimulator(options) {
           },
         )
       : html;
-    if ((isDocument || browserDocument) && !renderedSource.isSpaSite && !route)
+    if (
+      localOverrides.compat.jqueryReadyBeforeLoad === true &&
+      (isDocument || browserDocument) &&
+      !renderedSource.isSpaSite &&
+      !route
+    )
       responseBody = frameReadiness.decorate(responseBody, {
         path: url.pathname,
         head: req.method === 'HEAD',
@@ -10994,14 +11008,29 @@ export async function createSimulator(options) {
       startupPhase('companion-services');
       companions = await startCompanions(startupProfile.companionServices, {
         portal: localOrigin,
+        admin: adminOrigin,
+        csrf: adminToken,
         dataverse,
+        applications: dataverseConfig.applications,
+        attach: (plan) =>
+          change(() =>
+            attachCompanionOverrides(plan, { store, host: organizationHost, saveState, editRuleBatch, error, change }),
+          ),
+        onRestoreFailure: () =>
+          recordDiagnostic({
+            code: 'COMPANION_SERVICE_RESTORE_FAILED',
+            message: 'Could not restore the runtime after a startup profile companion service exited.',
+          }),
         handleSignals: Boolean(onShutdown),
-        onFailure: () =>
+        onFailure: () => {
+          startupPreset.companionServices = 'stopped';
           recordDiagnostic({
             code: 'COMPANION_SERVICE_EXITED',
             message: 'A startup profile companion service stopped unexpectedly.',
-          }),
+          });
+        },
       });
+      startupPreset.companionServices ??= 'ready';
     }
     bootstrapTimings.listenerMs = Math.round(performance.now() - startedAt);
     bootstrapTimings.memory = { rss: process.memoryUsage().rss, heapUsed: process.memoryUsage().heapUsed };

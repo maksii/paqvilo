@@ -342,6 +342,28 @@ test('runtimeIdentity is stable, limited to identity rows and redacts secrets', 
   assert.equal(runtimeIdentity({}).secrets, null);
 });
 
+test('jqueryReadyBeforeLoad is an opt-in boolean that prevents reusing an incompatible portal runtime', () => {
+  const resolve = (compat) =>
+    runtimeOptions({
+      catalogue: resolveMirageConfig({ compat }, { configDir: process.cwd(), sourceRoot: process.cwd() }),
+    });
+  const enabled = resolve({ jqueryReadyBeforeLoad: true });
+  assert.equal(enabled.localOverrides.compat.jqueryReadyBeforeLoad, true);
+  const disabled = resolve({ jqueryReadyBeforeLoad: false });
+  assert.equal(runtimeIdentity(enabled).jqueryReadyBeforeLoad, true);
+  assert.equal(runtimeIdentity(disabled).jqueryReadyBeforeLoad, false);
+  assert.deepEqual(runtimeIdentity(disabled), runtimeIdentity(resolve(undefined)));
+  assert.notDeepEqual(runtimeIdentity(enabled), runtimeIdentity(disabled));
+  for (const kind of ['model-driven', 'dataverse-api']) {
+    const identity = runtimeIdentity({ ...enabled, runtime: { kind } });
+    assert.equal(Object.hasOwn(identity, 'jqueryReadyBeforeLoad'), false);
+  }
+  assert.throws(
+    () => parseSetting('compat', { jqueryReadyBeforeLoad: 'true' }),
+    /non-boolean mirage.compat.jqueryReadyBeforeLoad/,
+  );
+});
+
 test('changing the standalone expansion limit starts a new service without exposing the evidence', async () => {
   const identity = async (dataverseExpandLimit) => {
     const project = await resolveProjectConfig(

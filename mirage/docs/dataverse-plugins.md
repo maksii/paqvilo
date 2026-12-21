@@ -110,12 +110,26 @@ the registration replaces the exported bytes for type checks, preflight and `clr
 mismatched or unreadable build is `PLUGIN_ASSEMBLY_BUILD_INVALID` and the exported file is used; a missing build is not
 reported. Builds are read at source import: restart or reload after rebuilding.
 
-For a timestamp check at import, add `pluginAssemblySources: ./src/plugins` alongside
-`pluginAssemblyBuilds: ./build/plugins`. Both paths resolve relative to the declaring file. Mirage compares each
-accepted local DLL with the newest `.cs` file under the source folder. Use a folder for one build unit, including its
-shared code. A newer source produces `PLUGIN_ASSEMBLY_BUILD_STALE` with both paths. The current DLL still runs.
-Mirage skips links, hidden directories, `bin`, `obj` and `node_modules`. A read failure or more than 100,000 entries
-produces `PLUGIN_ASSEMBLY_SOURCES_UNAVAILABLE`. The check runs no build commands.
+For a timestamp check at import or reload, set `pluginAssemblySources` to a single folder such as
+`./src/plugins` or to a non-empty list. The paths resolve relative to the catalogue or project that declares them.
+For example, one build can combine code from three checkouts.
+
+```yaml
+pluginAssemblyBuilds: ./build/plugins
+pluginAssemblySources:
+  - ../RepoA/Plugins
+  - ../RepoB/Plugins
+  - ../RepoC/Plugins
+```
+
+Mirage compares every accepted local DLL with the newest `.cs` file across all listed folders. A newer source
+produces one `PLUGIN_ASSEMBLY_BUILD_STALE` warning per affected DLL. The bootstrap report names the source and DLL.
+Its JSON diagnostics include `sourceRoot`, `sourceFile` and `file` (the DLL). Rebuild locally and reload Mirage to
+refresh the check. Mirage keeps the current DLL active and runs no build commands.
+
+Mirage skips links, hidden directories, `bin`, `obj` and `node_modules`. A read failure or more than 100,000
+entries in a folder tree produces `PLUGIN_ASSEMBLY_SOURCES_UNAVAILABLE` for that root. The other roots are still
+checked.
 
 Selecting `plugins` in a [source profile](../../docs/configuration.md) makes the local build mandatory. Mirage uses the
 same trusted `pluginAssemblyBuilds` location in the chosen worktree. Supply a compatible DLL for **each** assembly
@@ -197,6 +211,9 @@ differ from native. Stage 30 is the main operation, not a general extensibility 
   starts when its host is ready to run plug-ins and includes its nested SDK calls and their plug-ins. Past it the step
   fails with 400 `0x80040224` and a `System.TimeoutException` message naming the type (`LocalPluginTimeout`), as recorded
   natively. A host that ends before it is ready answers 503 `LocalPluginHostUnavailable` with the reason it wrote.
+  A missing worker file, a worker exception or a launcher failure also returns 503 immediately. The local error
+  retains the original message and stack. If the worker exits without reporting a result or error, the fault gives
+  its exit code. This applies to pooled and fresh hosts for synchronous and asynchronous calls.
 - **Faults.** An ordinary exception from `IPlugin.Execute` or a JavaScript step-id handler answers 400 `0x80040224` with
   its message. An `InvalidPluginExecutionException` answers `0x80040265` whatever code it authors. Its authored
   `errorCode`, or the SDK's default HRESULT `0x80131500`, is sent as the signed
@@ -673,19 +690,28 @@ named "CustomApi '<name>' implementation". A caught fault from a main operation 
 
 A synchronous step still delays the HTTP write that triggered it. While it waits for its CLR host, Mirage keeps
 serving the portal, the token authority and the Organization Web API. The same applies to a queued asynchronous
-step. A loopback service can acquire its own client-credentials token, call `WhoAmI`, read committed rows and
-return a value the plug-in uses immediately. It needs no relay or pre-fetched token.
+step, a portal or Organization Web API read and a nested CLR SDK call. For example, a `RetrieveMultiple` step
+or a Create step triggered by an SDK `UpsertRequest` can call a loopback service that acquires its own
+client-credentials token, calls `WhoAmI` and reads committed rows before responding to the plug-in.
+It needs no relay or pre-fetched token.
 
-The service runs as its authenticated caller. A synchronous Create's pending row and SDK writes are private.
-An asynchronous step starts after the triggering row commits, so the service can read it. Use the plug-in's
-`IOrganizationService` for operations that need to join the open transaction.
+The service runs as its authenticated caller. When a synchronous CLR step runs at PreOperation or PostOperation
+(`mode: 0`, stages 20 and 40), the pending Create and its SDK writes stay private until commit. A throw rolls
+them back together. The same isolation applies to a synchronous step triggered by an awaited CLR SDK write.
+Use the plug-in's `IOrganizationService` to access the pending rows inside that transaction.
+
+An asynchronous CLR step (`mode: 1`) starts after the triggering row commits. Each SDK request commits
+independently before control returns to the plug-in. A service called immediately after `Create` or `Update`
+can read that row through the Web API while the job is still In Progress (20). A later exception leaves those
+writes committed and records Failed (31). A retry also retains earlier writes, so account for them before
+repeating a side effect. A successful run records Succeeded (30) unless the step deletes successful jobs.
 
 An independent Web API record write can commit during the wait. Mirage drains those writes before publishing
 the waiting transaction. A callback update survives a plug-in exception or sandbox timeout. Overlapping changes
 to the same row or conflicting settings fail the waiting writer with HTTP 409. This is a local conflict model.
-A callback that needs the new row should run after commit. Batches and administration writes still take the
-ordinary host change queue. Direct synchronous SDK entry points, including a nested step reached through
-a synchronous SDK call, still use the blocking CLR bridge.
+A callback that needs a synchronous Create's new row should run after commit. Batches and administration
+writes still take the ordinary host change queue. Direct synchronous SDK entry points from JavaScript
+still use the blocking CLR bridge.
 
 #### CLR plug-in HTTP
 

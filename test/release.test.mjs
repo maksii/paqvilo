@@ -375,9 +375,15 @@ test('the package names its GitHub repository, which npm provenance requires', (
     assert.throws(() => checkPackageMetadata({ repository }), /repository\.url/);
 });
 
-test('release requires the metadata reader and its separately loaded worker asset', () => {
+test('release requires the metadata reader and the separately loaded metadata and CLR worker assets', () => {
   const files = REQUIRED_RELEASE_FILES.map((path) => ({ path }));
-  for (const file of ['mirage/lib/file-stamps.mjs', 'mirage/lib/file-stamps-worker.mjs']) {
+  for (const file of [
+    'mirage/lib/file-stamps.mjs',
+    'mirage/lib/file-stamps-worker.mjs',
+    'mirage/lib/plugin-clr-pool-worker.mjs',
+    'mirage/lib/plugin-clr-worker.mjs',
+    'mirage/lib/plugin-clr-worker-monitor.mjs',
+  ]) {
     assert.ok(REQUIRED_RELEASE_FILES.includes(file));
     assert.throws(
       () => validateReleaseFiles(files.filter((entry) => entry.path !== file)),

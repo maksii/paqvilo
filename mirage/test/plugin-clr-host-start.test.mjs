@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import workerThreads from 'node:worker_threads';
 import { executeClrPlugin, closeClrHostPool, clrHostPoolStatus } from '../lib/plugin-clr.mjs';
 import { CLR_SKIP, compileClr, toolchainPaths } from './fixtures/clr-sdk.mjs';
@@ -36,6 +37,105 @@ function wrapClrWorkers(entry, workerData = {}, exits = []) {
     syncBuiltinESMExports();
   };
 }
+
+// No toolchain required. The worker or launcher fails before it can read the executable.
+for (const persistentHost of [false, true])
+  for (const awaitIo of [false, true])
+    test(`a broken ${persistentHost ? 'pooled' : 'fresh'} CLR worker fails immediately (${awaitIo ? 'awaitIo' : 'sync'})`, async (t) => {
+      t.after(() => closeClrHostPool());
+      const runtime = await silentHostRuntime(t, { persistentHost }, null);
+      const root = path.dirname(runtime.directory);
+      runtime.launcher = path.join(root, 'missing-launcher.exe');
+      const entry = path.join(root, 'broken-worker.mjs');
+      const failures = [
+        {
+          entry,
+          source: 'throw new Error("invented startup failure");',
+          message: /invented startup failure/,
+          stack: /broken-worker\.mjs:1/,
+        },
+        { entry, source: 'process.exit(7);', message: /exit code 7/ },
+        { entry, source: 'process.exit(0);', message: /exit code 0/ },
+        {
+          entry: path.join(root, 'missing-worker.mjs'),
+          message: /missing-worker\.mjs/,
+          stack: /ERR_MODULE_NOT_FOUND|Cannot find module/,
+        },
+        { message: /missing-launcher\.exe.*ENOENT/, stack: /child_process/ },
+      ];
+      // With the message port closed, only the parent's worker events can wake an asynchronous caller.
+      if (awaitIo) {
+        const close = "import { workerData } from 'node:worker_threads'; workerData.port.close(); ";
+        failures.push(
+          {
+            entry,
+            source: close + 'throw new Error("worker event failure");',
+            message: /worker event failure/,
+            stack: /broken-worker\.mjs:1/,
+          },
+          { entry, source: close + 'process.exit(8);', message: /exit code 8/ },
+        );
+      }
+      for (const { entry: file, source, message, stack } of failures) {
+        if (source) await fs.writeFile(file, source);
+        const workers = [];
+        const restore = file ? wrapClrWorkers(pathToFileURL(file), {}, workers) : null;
+        const started = performance.now();
+        try {
+          await assert.rejects(
+            async () => executeClrPlugin(runtime, {}, { store: {}, awaitIo }),
+            (error) => {
+              assert.equal(error.status, 503);
+              assert.equal(error.code, 'LocalPluginHostUnavailable');
+              assert.match(error.message, message);
+              assert.match(error.stack, stack ?? message);
+              return true;
+            },
+          );
+          const elapsed = performance.now() - started;
+          assert.ok(elapsed < 2000, `${message} took ${elapsed} ms`);
+        } finally {
+          restore?.();
+        }
+        await Promise.all(workers);
+        assert.deepEqual(clrHostPoolStatus(), []);
+        assert.deepEqual(
+          (await fs.readdir(root)).filter((name) => name.startsWith('clr-')),
+          [],
+        );
+      }
+    });
+
+test('one worker failure rejects every waiting pooled invocation with its original stack', async (t) => {
+  const runtime = await silentHostRuntime(t, { persistentHost: true }, null);
+  runtime.launcher = null;
+  const entry = path.join(path.dirname(runtime.directory), 'concurrent-worker.mjs');
+  await fs.writeFile(
+    entry,
+    `
+    import { workerData } from 'node:worker_threads';
+    let calls = 0;
+    workerData.port.on('message', ({ kind }) => {
+      if (kind === 'invoke' && ++calls === 2) throw new Error('shared worker failure');
+    });
+  `,
+  );
+  const workers = [];
+  t.after(wrapClrWorkers(pathToFileURL(entry), {}, workers));
+  t.after(() => closeClrHostPool());
+  const invoke = () =>
+    assert.rejects(executeClrPlugin(runtime, {}, { store: {}, awaitIo: true }), {
+      code: 'LocalPluginHostUnavailable',
+      message: 'shared worker failure',
+      stack: /concurrent-worker\.mjs/,
+    });
+  const started = performance.now();
+  await Promise.all([invoke(), invoke()]);
+  assert.ok(performance.now() - started < 2000);
+  assert.equal(workers.length, 1);
+  await Promise.all(workers);
+  assert.deepEqual(clrHostPoolStatus(), []);
+});
 
 for (const persistentHost of [false, true])
   test(
@@ -136,8 +236,8 @@ for (const persistentHost of [false, true])
           (error) =>
             error.status === 503 &&
             error.code === 'LocalPluginHostUnavailable' &&
-            error.message ===
-              (persistentHost ? 'Owned pooled CLR host could not start.' : 'spawn EINVAL (invented refusal)'),
+            error.message === 'spawn EINVAL (invented refusal)' &&
+            error.stack.includes('clr-spawn-refused-worker.mjs'),
         );
       } finally {
         restore();
@@ -219,12 +319,15 @@ async function silentHostRuntime(
   const source = path.join(root, 'Silent.cs'),
     executable = path.join(directory, 'Silent.exe'),
     assembly = path.join(directory, 'Original.dll');
-  await fs.writeFile(source, code);
-  compileClr(source, executable, { target: 'exe' });
+  if (code === null) await fs.writeFile(executable, 'invented executable bytes');
+  else {
+    await fs.writeFile(source, code);
+    compileClr(source, executable, { target: 'exe' });
+  }
   await fs.writeFile(assembly, 'invented assembly bytes');
   const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
   const files = await Promise.all(
-    [assembly, ...toolchainPaths(executable), executable].map(async (file) => ({
+    [assembly, ...(code === null ? [] : toolchainPaths(executable)), executable].map(async (file) => ({
       path: file,
       sha256: hash(await fs.readFile(file)),
     })),

@@ -610,6 +610,9 @@ export function formatReport(report) {
     `Web API tables enabled: ${s.webApiTables}; with complete column metadata: ${report.webApiSettings.filter((w) => w.schemaComplete).length}`,
   );
   add(`Diagnostics: ${pairs(s.diagnostics) || 'none'}`);
+  for (const note of report.diagnostics ?? [])
+    if (note.code === 'PLUGIN_ASSEMBLY_BUILD_STALE' || note.code === 'PLUGIN_ASSEMBLY_SOURCES_UNAVAILABLE')
+      add(note.message);
   add(
     `Timings: portal ${s.timings.portalMs} ms, solutions ${s.timings.solutionsMs} ms (cache hits ${s.timings.cache.hits}, misses ${s.timings.cache.misses}), model ${s.timings.modelMs} ms`,
   );

@@ -162,6 +162,7 @@ function outputTail() {
 }
 // The exit report names the command, the status and the last output lines received before the exit.
 function exitedError(app, status, tail) {
+  if (!tail) return new Error(`Companion service ${app.name} exited (${status}).`);
   const last = tail.text();
   return new Error(
     `Code app ${app.name} dev server exited (${status}). Command: ${app.devServer.command.join(' ')}.` +
@@ -221,13 +222,13 @@ function startConfiguredChild(
   app,
   command,
   cwd,
-  { platform, mirageUrl, output, onFailure, isClosing, owned, spawnChild },
+  { platform, mirageUrl, output, onFailure, isClosing, owned, spawnChild, inheritedEnv },
 ) {
   const launch = launchOf(command, cwd, { platform });
   const child = spawnChild(launch.file, launch.args, {
     cwd,
     env: {
-      ...process.env,
+      ...inheritedEnv,
       ...app.devServer.env,
       ...(mirageUrl ? { PAQVILO_MIRAGE_URL: mirageUrl } : {}),
       PAQVILO_CODE_APP: app.name,
@@ -240,9 +241,14 @@ function startConfiguredChild(
   const closed = new Promise((resolve) => child.once('close', resolve));
   owned.push({ child, closed });
   if (launch.wrapped) child.send({ ...launch.message, cwd });
-  const tail = outputTail();
-  logOutput(app, child.stdout, output, tail);
-  logOutput(app, child.stderr, output, tail);
+  const tail = output && outputTail();
+  if (output) {
+    logOutput(app, child.stdout, output, tail);
+    logOutput(app, child.stderr, output, tail);
+  } else {
+    child.stdout.resume();
+    child.stderr.resume();
+  }
   const getFailure = watchStartupChild(app, child, launch.wrapped, isClosing, onFailure, tail);
   return { getFailure };
 }
@@ -312,6 +318,7 @@ async function startOwnedApp(app, url, state, watch) {
     isClosing: state.isClosing,
     owned: state.owned,
     spawnChild: state.spawnChild,
+    inheritedEnv: state.inheritedEnv,
   });
   const probing = probeSignal(state.signal, watch.abort.signal);
   while (!(await ready(url, state.probe, probing))) {
@@ -321,7 +328,7 @@ async function startOwnedApp(app, url, state, watch) {
     await state.sleep(READINESS_POLL_MS);
   }
   throwIfStartupFailed(getFailure);
-  state.output(`[code app ${app.name}] ready at ${url.origin}\n`);
+  state.output?.(`[code app ${app.name}] ready at ${url.origin}\n`);
 }
 
 async function startApp(app, state) {
@@ -329,12 +336,13 @@ async function startApp(app, state) {
   throwIfStartupAborted(state.signal);
   const watch = startWatch(app, state.schedule);
   try {
-    const reused = await ready(url, state.probe, probeSignal(state.signal, watch.abort.signal));
+    const reserved = await state.releaseReservation?.(app);
+    const reused = !reserved && (await ready(url, state.probe, probeSignal(state.signal, watch.abort.signal)));
     throwIfStartupAborted(state.signal);
     throwIfGuardExpired(watch, app, url);
     if (reused && !state.reuse)
       throw new Error('Companion service ' + app.name + ' already has a listener at ' + url.origin + '.');
-    if (reused) state.output(`[code app ${app.name}] using existing ${url.origin}\n`);
+    if (reused) state.output?.(`[code app ${app.name}] using existing ${url.origin}\n`);
     else await startOwnedApp(app, url, state, watch);
   } finally {
     watch.cancel();
@@ -348,6 +356,8 @@ export async function startCodeAppDevServers(
     signal,
     mirageUrl,
     reuse = true,
+    inheritedEnv = process.env,
+    releaseReservation,
     onFailure = () => {},
     output = (text) => process.stdout.write(text),
     lookup,
@@ -374,6 +384,8 @@ export async function startCodeAppDevServers(
   };
   const state = {
     reuse,
+    inheritedEnv,
+    releaseReservation,
     signal,
     platform,
     mirageUrl,

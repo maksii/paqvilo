@@ -323,7 +323,7 @@ report as a `PROJECT_CONFIG_KEY_UNKNOWN` warning; a version 2 file is refused.
 | `pluginOutbound`          | catalogue, project         | Loopback HTTP policy and optional URL prefix rewrites for CLR plug-ins. See [CLR plug-in HTTP](../mirage/docs/dataverse-plugins.md#clr-plug-in-http).                                                                                         |
 | `uploadedAssemblies`      | catalogue, project         | `clr` (default) or `placeholder`: the default mode of a registered plug-in step whose type is in an assembly with uploaded content; [uploaded assemblies](../mirage/docs/dataverse-plugins.md#uploaded-assemblies-run-by-default).            |
 | `pluginAssemblyBuilds`    | catalogue, project         | Folder of locally built plug-in assemblies, `<assembly name>.dll`, used instead of the exported Solution file when name, version and public key token match; [Solution steps](../mirage/docs/dataverse-plugins.md#registration).              |
-| `pluginAssemblySources`   | catalogue, project         | Optional C# source directory. At import Mirage warns when a local DLL is older than a source file in this directory.                                                                                                                          |
+| `pluginAssemblySources`   | catalogue, project         | C# source folder or non-empty list of folders. Mirage warns when a local DLL is older than the newest `.cs` file across [all roots](../mirage/docs/dataverse-plugins.md#registration).                                                        |
 | `pluginSandboxAssemblies` | catalogue, project         | Folder of assemblies the platform sandbox supplies (top-level `*.dll`), added to every uploaded or exported plug-in assembly's CLR runtime unless its package has the same file; [plug-in dependencies](../mirage/docs/dataverse-plugins.md). |
 | `dataverse`               | catalogue, project         | Simulated Dataverse Web API on its own loopback origin; [Dataverse API](../mirage/docs/dataverse-api.md).                                                                                                                                     |
 | `runtime`                 | catalogue, project         | `power-pages`, `model-driven` or `dataverse-api`.                                                                                                                                                                                             |
@@ -347,6 +347,7 @@ report as a `PROJECT_CONFIG_KEY_UNKNOWN` warning; a version 2 file is refused.
 mirage:
   compat:
     footerSpacing: false
+    jqueryReadyBeforeLoad: true
   head:
     stylesheets: [./local/extra.css]
     scripts: [./local/flags.js]
@@ -356,7 +357,13 @@ Head files must stay inside the catalogue directory after resolving symlinks. Th
 before platform and authored scripts, and doctor, status and page diagnostics mark them local-only; exports are never
 edited.
 
-`compat` booleans: `footerSpacing`, `dateFormat`, `dateTimePicker`, `bootstrapPlugins`, `jqueryUiDialog`,
+`jqueryReadyBeforeLoad` defaults to `false`. Enable it on a portal whose `window.load` handlers depend on work
+queued by jQuery 3's `$(document).ready(...)`. Restart any portal running the earlier version that always waited for
+jQuery ready callbacks. For an embedded simulator pass
+`createSimulator({ sourceDir, compat: { jqueryReadyBeforeLoad: true } })`. See
+[form load ordering](../mirage/docs/forms-lists-parity.md) for what the browser waits for.
+
+The other `compat` booleans are `footerSpacing`, `dateFormat`, `dateTimePicker`, `bootstrapPlugins`, `jqueryUiDialog`,
 `jqueryUiWidgets`, `blockUi`, `entityGrid`, `platformApp` and `webForms`. `false` removes that fallback from toolkit
 injection and local platform bundles; authored and captured scripts keep their own behaviour. See
 [platform resources](../mirage/docs/platform-resources.md) for shell capture.

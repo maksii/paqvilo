@@ -963,6 +963,26 @@ or the project file's `deploymentProfiles.default`) before a restart; without th
 `No deploymentProfiles are configured for this runtime.`. Its `live` field says the live bridge belongs to the Power
 Pages host. The standalone `GET /_sim/api/diagnostics` and `status.diagnostics` carry `byCode`.
 
+Use `PATCH /_sim/api/environment/variables` with the same `x-sim-csrf` header to set and clear several overrides together
+on either host. Send one non-empty `values` object using exact schema names. Strings set local values, including the
+empty string, and `null` clears an override to expose the underlying configured, Solution or default value immediately.
+Omitted variables keep their values.
+
+```json
+{
+  "values": {
+    "sample_ServiceUrl": "http://127.0.0.1:8080",
+    "sample_Enabled": "true",
+    "sample_OldUrl": null
+  }
+}
+```
+
+The host validates the entire batch before writing. An unknown schema name returns 404. Invalid values, including
+plain text for a Secret, return 400. Neither failure changes any overrides. A successful batch commits once, reloads
+the Power Pages runtime once and returns 200 with the same `environmentVariables` summary as `GET /_sim/api/environment`.
+The standalone host publishes the changes in one store revision.
+
 ## Security headers
 
 Both hosts serve `/_sim/` with

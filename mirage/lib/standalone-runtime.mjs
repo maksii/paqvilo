@@ -33,7 +33,7 @@ import { offlineSessionState } from './model-driven/offline.mjs';
 import { canvasAppNames, solutionApps } from './model-driven/catalogue.mjs';
 import { createSolutionMetadataOverlay } from './dataverse-solution-metadata.mjs';
 import { createSourceSolutionComponentStorage } from './dataverse-source-components.mjs';
-import { applySolutionData } from './solution-data.mjs';
+import { applySolutionData, solutionSeedRows } from './solution-data.mjs';
 import {
   ADMIN_CSP,
   adminAssetFile,
@@ -92,7 +92,7 @@ import { createPackRoutes, routes as PACK_ROUTES } from './sim-pack-routes.mjs';
 import {
   createEnvironmentRoutes,
   environmentVariableTable,
-  applyEnvironmentOverride,
+  applyEnvironmentOverrides,
   routes as ENVIRONMENT_ROUTES,
 } from './sim-environment-routes.mjs';
 import { docsLinks } from './docs-links.mjs';
@@ -503,9 +503,12 @@ function profileDefaultLocation({ setup, project }) {
     });
     return loaded && withDefinedVariables(loaded, solutionData.environmentVariables);
   };
-  const environmentOverrides = () => ({
+  const configuredVariables = () => ({
     ...profile?.environmentVariables,
     ...options.environmentVariables,
+  });
+  const environmentOverrides = () => ({
+    ...configuredVariables(),
     ...store.state.simulator?.environmentVariables,
   });
   const solutionDataOptions = (next) => ({
@@ -1040,8 +1043,15 @@ function profileDefaultLocation({ setup, project }) {
       library: () => boot.presetLibrary,
       simulation: policy,
     });
-    // /_sim/api/environment (sim-environment-routes.mjs): Solution environment variables and local overrides; deployment
-    // profile files are read by the Power Pages host only.
+    // Standalone publishes directly from the store without recompiling the portal. Restore the original Solution,
+    // deployment profile or launch value on clear inside that same transaction.
+    const setOverrides = (values) =>
+      store.transact(() => {
+        const seeds = Object.values(values).includes(null)
+          ? solutionSeedRows(sources.solutionData, { environmentVariables: configuredVariables() })
+          : {};
+        applyEnvironmentOverrides(store, store.state, values, seeds.environmentvariablevalue);
+      });
     const environmentRoutes = createEnvironmentRoutes({
       csrf: () => adminToken,
       change,
@@ -1057,16 +1067,7 @@ function profileDefaultLocation({ setup, project }) {
           profile
             ? `The standalone host does not switch deployment profiles while it runs: ${profileDefaultLocation(options)} and restart.`
             : 'No deploymentProfiles are configured for this runtime.',
-        setOverride: async (schemaName, value) => {
-          await store.transact(() =>
-            applyEnvironmentOverride(store, store.state, schemaName, value, {
-              secrets: organization.api?.secrets ?? null,
-            }),
-          );
-          return environmentVariableTable(store, { secrets: organization.api?.secrets ?? null }).definitions.find(
-            (item) => item.schemaName === schemaName,
-          );
-        },
+        setOverrides,
         extra: () => ({
           solutionRoots,
           live: { supported: false, reason: 'The live bridge belongs to the Power Pages host.' },

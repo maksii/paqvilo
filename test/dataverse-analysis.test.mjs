@@ -671,6 +671,37 @@ test('ribbon definitions, formula definitions and web resource content are recog
   );
 });
 
+test('service endpoint collections are checked before being recognized without binding rules', () => {
+  const file = 'PluginAssemblies/ServiceEndpoints.xml';
+  const empty = inspect([xml('<ServiceEndpoints />', file)]);
+  assert.equal(empty.coverage.complete, true);
+  assert.equal(empty.coverage.recognized, 1);
+  assert.ok(empty.coverage.limitations.includes('Recognized without rules: service endpoint definitions.'));
+  const misplaced = 'PluginAssemblies/Other/ServiceEndpoints.xml';
+  assert.deepEqual(inspect([xml('<ServiceEndpoints />', misplaced)]).coverage.skipped, [
+    { file: misplaced, reason: 'unsupported-dataverse-metadata' },
+  ]);
+  for (const text of [
+    '<Other><ServiceEndpoint /></Other>',
+    '<ServiceEndpoints>unexpected</ServiceEndpoints>',
+    '<ServiceEndpoints><ServiceEndpoint /><PluginAssembly /></ServiceEndpoints>',
+  ]) {
+    const result = inspect([xml(text, file)]);
+    assert.equal(result.coverage.complete, false);
+    assert.deepEqual(result.coverage.skipped, [{ file, reason: 'unsupported-dataverse-metadata' }]);
+  }
+  const deep = '<x>'.repeat(129) + '</x>'.repeat(129);
+  for (const text of [
+    '<ServiceEndpoints><ServiceEndpoint />',
+    `<ServiceEndpoints><ServiceEndpoint>${deep}</ServiceEndpoint></ServiceEndpoints>`,
+  ]) {
+    const result = inspect([xml(text, file)]);
+    assert.equal(result.coverage.complete, false);
+    assert.deepEqual(result.ids, ['DV-SOURCE-001']);
+    assert.deepEqual(result.coverage.skipped, [{ file, reason: 'unparsed-dataverse-metadata' }]);
+  }
+});
+
 test('unknown Entities metadata beside the standard unpacked files is still skipped and incomplete', () => {
   const result = inspect([...unpackedWithStandardFiles(), xml('<SomethingElse />', 'Entities/inv_widget/Unknown.xml')]);
   const [dataverse] = result.coverage.domains;

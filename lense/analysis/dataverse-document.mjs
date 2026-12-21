@@ -155,7 +155,12 @@ function unpackedFormTable(entry) {
 export function readDataverseDocument(entry) {
   if (/\.xml$/i.test(entry.file)) {
     const root = parseSolutionXml(entry.text, { locations: true });
-    return { entry, root, rows: xmlRows(root, unpackedFormTable(entry)), format: 'xml' };
+    const rows = xmlRows(root, unpackedFormTable(entry));
+    // Apply the XML structure budget to the entire file. Endpoint settings are opaque to the schema and binding rules.
+    const file = (entry.relativeFile ?? entry.file).replaceAll('\\', '/');
+    if (/(?:^|\/)pluginassemblies\/serviceendpoints\.xml$/i.test(file))
+      return { entry, root, rows: [], format: 'xml', serviceEndpoints: true };
+    return { entry, root, rows, format: 'xml' };
   }
   let value;
   if (/\.json$/i.test(entry.file)) value = JSON.parse(entry.text);
@@ -200,6 +205,12 @@ export function objectRows(value) {
 }
 
 export function knownMetadataKind(document) {
+  if (document.serviceEndpoints)
+    return (
+      localName(document.root) === 'serviceendpoints' &&
+      !document.root.text.trim() &&
+      document.root.children.every((node) => localName(node) === 'serviceendpoint')
+    );
   if (document.format === 'xml') {
     const names = new Set(document.rows.map(({ node }) => localName(node)));
     return [...names].some((name) =>

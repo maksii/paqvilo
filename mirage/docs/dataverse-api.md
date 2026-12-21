@@ -343,11 +343,20 @@ impersonating a user without it gets 403 `0x80040220` naming the impersonated pr
 When you create a parent with nested rows, assign explicit IDs to rows you want to reference in the same
 request. A child can bind to its parent, a stored ancestor or a preceding sibling. Put referenced siblings
 first. For a single-valued navigation, use a distinct lookup for the return link. A cycle through the same
-lookup, a bind to a later sibling or a missing row returns 404 and rolls back the insert. On create, an empty
-string in a single-valued `@odata.bind` leaves the lookup unset. A standalone PATCH rejects the same empty
-string with 400 `0x80060888`. A PATCH inside a multipart batch, including a change set, ignores that empty
-link and saves the other fields. Both preserve the existing lookup. Omit an unchanged lookup to work
-with either transport. A malformed nonempty reference such as `/widgets(not-a-guid)` fails in both.
+lookup, a bind to a later sibling or a missing row returns 404 and rolls back the insert.
+
+On create, an empty string in a declared single-valued `@odata.bind` leaves the lookup unset. For example,
+`{"name":"Demo","parent@odata.bind":""}` saves the name without linking a parent. In a Dataverse v9.2
+sandbox probe without `Prefer: return=representation`, a direct POST returned 204 with no body. A multipart
+`$batch` returned 200 with a 204 response and no body for the POST inside the change set. Reading each
+created row back confirmed a null lookup. You can use the same payload in Mirage with a generated ID.
+If Mirage reports 400 `0x80048d19`, check the navigation name against the entity type in `$metadata`.
+An empty bind on an undeclared property still fails validation.
+
+A standalone PATCH rejects the same empty string with 400 `0x80060888`. A PATCH inside a multipart batch,
+including a change set, ignores that empty link and saves the other fields. Both preserve the existing
+lookup. Omit an unchanged lookup to work with either transport. A malformed nonempty reference such as
+`/widgets(not-a-guid)` fails in both.
 
 For custom many-to-many relationships, look up the intersect table's `EntitySetName` in `EntityDefinitions`.
 Mirage derives it from the intersect logical name plus `set` when the export omits it. Use the navigation

@@ -857,7 +857,10 @@ const PROBE_ANSWERED = 'answered',
 
 // timeout null leaves the wait to the caller's signal: for a caller that has observed the runtime ready.
 async function readRuntime(url, fallbackSite = null, options = {}) {
-  return (await probeRuntime(url, fallbackSite, options)).runtime;
+  const { runtime } = await probeRuntime(url, fallbackSite, options);
+  if (runtime?.startupPreset?.companionServices === 'stopped')
+    throw new Error('A companion service stopped unexpectedly. Stop Mirage before restarting the profile.');
+  return runtime;
 }
 
 /** The fields of an answered status document that a probe keeps; `data` is the parsed body of the status read. */
@@ -1003,7 +1006,7 @@ export async function discoveries(
         ...entry,
         discovery: file,
         processAlive,
-        ready: Boolean(asked.runtime),
+        ready: Boolean(asked.runtime) && asked.runtime.startupPreset?.companionServices !== 'stopped',
         probe: asked.probe,
         runtime: asked.runtime,
       });
@@ -4490,6 +4493,7 @@ function printSessions(sessions) {
 /* NOSONAR: single-pass routine, splitting it would change shared state */ function printSession(session) {
   let state;
   if (session.ready) state = 'ready';
+  else if (session.runtime?.startupPreset?.companionServices === 'stopped') state = 'companion stopped';
   // A runtime that was not known to be ready and gave no answer in time may be busy: that is not "starting".
   else if (session.processAlive) state = session.probe === PROBE_NO_ANSWER ? 'no answer yet' : 'starting';
   else state = 'stopped';

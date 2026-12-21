@@ -177,13 +177,70 @@ paqvilo mirage stop --site portal
   `mirage start --json` reports the selected profile, path, persona and requested slice IDs.
 - The selected deployment profile, environment values and [operation modes](operations.md) are launch defaults.
   Existing explicit administration overrides and pins still win. The launch defaults do not overwrite those settings.
-- A companion runs **trusted local code** with the inherited environment and the declared string `env` entries.
-  Use an argument array and a working directory under the catalogue folder. The child receives
-  `MIRAGE_PORTAL_ORIGIN`, `MIRAGE_DATAVERSE_ORIGIN` and `MIRAGE_AUTHORITY_URL` after the listeners bind.
-  The last two are empty when the API is disabled. Start waits for a successful loopback GET to `readinessUrl`
-  without following redirects. A ready listener already there is refused. The startup guard defaults to 120 seconds
-  and accepts `timeoutMs` from 1,000 to 300,000. Each `rewriteFrom` prefix routes CLR HTTP to the readiness URL's
-  loopback origin, preserving the remaining path and query. Stopping Mirage or failing startup stops owned children.
+
+### Companion services
+
+A companion runs **trusted local code with Mirage administration access**. Use an argument array and a working
+directory under the catalogue folder. For fixed ports use `readinessUrl` as above. For an ephemeral port use
+`port: 0` with an optional `readinessPath` (default `/`). Bind the child to `127.0.0.1` on the supplied
+`PORT`. Mirage reserves all ports before starting the first service. It starts services in order, waiting for a
+successful loopback GET without following redirects. A ready listener already on a fixed port is refused.
+The startup guard defaults to 120 seconds and accepts `timeoutMs` from 1,000 to 300,000.
+
+This example assumes two imported variable definitions, a pack rule named `simulate-replies` and a synthetic local
+application. Set `SAMPLE_WORKER_SECRET` to an invented development value in the environment launching Mirage.
+Never use a production credential.
+
+```yaml
+dataverse:
+  enabled: true
+  port: 0
+  applications:
+    - appId: 11111111-2222-4333-8444-555555555555
+      displayName: Local worker
+      secretEnvironmentVariable: SAMPLE_WORKER_SECRET
+profiles:
+  integration:
+    companionServices:
+      - name: relay
+        command: [node, relay.mjs]
+        port: 0
+        readinessPath: /ready
+        rewriteFrom: ['https://relay.example.test/']
+        environmentVariables: { sample_Relay: '${origin}/messages' }
+      - name: worker
+        command: [node, worker.mjs]
+        port: 0
+        readinessPath: /health
+        env: { RELAY_URL: '${relay.origin}' }
+        entraAuthority: local
+        clientId: 11111111-2222-4333-8444-555555555555
+        pluginOutbound:
+          rewrites:
+            - { from: 'https://worker.example.test/', to: '${origin}/api/' }
+        environmentVariables: { sample_Worker: '${origin}' }
+        pluginRules: { simulate-replies: false }
+```
+
+- In a service's `env`, `environmentVariables` and rewrite destinations, `${origin}` names that service's origin.
+  `${relay.origin}` names the service called `relay`. Each `rewriteFrom` prefix routes CLR HTTP to the service's
+  loopback origin, preserving the remaining path and query. Use `pluginOutbound.rewrites` for a different base path.
+- The child gets its declared string `env` and a limited system environment for paths, home, temporary files,
+  language and time zone. `MIRAGE_ORIGIN` is the administration origin, `MIRAGE_CSRF` supplies the `x-sim-csrf`
+  header, `MIRAGE_PORTAL_ORIGIN` is the portal and `MIRAGE_COMPANION_ORIGIN` is the service itself.
+  `MIRAGE_DATAVERSE_ORIGIN` and `MIRAGE_AUTHORITY_URL` are empty when the API is disabled.
+- `entraAuthority: local` requires the local Dataverse API and redirects CLR Entra requests to it. Only a service
+  selecting a seeded application through `clientId` receives `MIRAGE_CLIENT_ID` and `MIRAGE_CLIENT_SECRET`.
+  Use `MIRAGE_AUTHORITY_URL` with `/oauth2/v2.0/token` for local grants. Keep credentials out of configuration,
+  command arguments and logs. Mirage discards companion output. Stop and restart the profile after changing
+  the local secret so the child receives the new value.
+- After all services are ready, Mirage applies the service variables and rule flags together using the administration
+  batch validators and one runtime reload. Unknown definitions or rule IDs fail startup. Service overrides take
+  precedence for their lifetime. Administration edits to those variables, rules or the controlled outbound policy
+  return HTTP 409. Checkpoints retain the earlier values and unrelated edits. Shutdown or startup
+  failure stops owned children. If a child exits unexpectedly, Mirage stops its peers, restores the previous
+  values and outbound policy, and reports `startupPreset.companionServices: stopped`. Stop Mirage before restarting
+  the profile.
 
 ## Generate data offline
 
