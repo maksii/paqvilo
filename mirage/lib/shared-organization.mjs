@@ -43,7 +43,6 @@ export function sharedOrganizationHost() {
     projections,
     companionPortals: [],
     datasetLayers: [],
-    apiTables: [],
     permissionViews: [],
     profiles: [],
     refreshers: [],

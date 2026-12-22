@@ -270,14 +270,19 @@ const evidenced = (value) => typeof value === 'string' && Boolean(value.trim());
 // Microsoft.Dynamics.CRM.<name>.
 export const messageName = (name) => String(name).replace(/^Microsoft\.Dynamics\.CRM\./i, '');
 const messageKey = (name) => messageName(name).toLowerCase();
-/** Whether a profile's grants include execute on the message. */
-export const grantsMessage = (grants, name) =>
-  grants.some(
+/** The check before a profile executes a message. The security roles of a Dataverse user (and SYSTEM) decide inside the
+ * message, as on the Web API: its execute privilege and the rows it reads and writes. Any other profile needs a grant that
+ * names the message. */
+export function authorizeMessage(profile, name) {
+  if (profile.dataverseSecurity) return;
+  const granted = profile.grants.some(
     (grant) =>
       typeof grant.message === 'string' &&
       messageKey(grant.message) === messageKey(name) &&
       grant.operations.includes('execute'),
   );
+  if (!granted) fail(`Local backend profile denied execute on ${name}.`, 'LocalBackendPermissionDenied', 403);
+}
 // A message grant ({ message, operations: ['execute'] }) authorizes executeMessageInternal (dataverse-customapi.mjs).
 const messageGrant = (grant) =>
   typeof grant?.message === 'string' &&
@@ -664,19 +669,13 @@ export function localOrganizationService(store, profile, records, { diagnostic =
     for (const row of answer.value) records.projectInternal(c, logical, row, { unmask, single: false });
   };
   const executeMessage = (name, target, parameters, awaitIo) => {
-    // A Dataverse run-as user executes any message its privileges allow: the message's own execute privilege is checked
-    // by the operation as that user, as on the Web API.
-    const principal = profile.dataverseSecurity
-      ? { ...profile, grants: [{ message: name, operations: ['execute'] }] }
-      : profile;
-    if (!grantsMessage(principal.grants, name))
-      fail('Local backend profile denied execute on ' + name, 'LocalBackendPermissionDenied', 403);
+    authorizeMessage(profile, name);
     const execute = awaitIo ? records?.executeSdkMessageAsyncInternal : records?.executeMessageSyncInternal;
     if (!execute)
       fail('Custom SDK messages require an organization message adapter.', 'LocalPluginSdkUnsupported', 501);
     const invoke = () =>
       execute({
-        principal,
+        principal: profile,
         name,
         target,
         parameters,

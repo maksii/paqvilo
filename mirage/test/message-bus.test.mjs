@@ -280,7 +280,7 @@ test('descriptors declare the local bus and the core emulator transport as behav
     ordering: 'fifo-per-entity',
     redelivery: true,
     deadLetter: true,
-    sessions: false,
+    sessions: true,
     scheduled: true,
   });
   assert.equal(localMessageBusDescriptor.stateOwner, `store:tables.${QUEUE_MESSAGE_TABLE}`);

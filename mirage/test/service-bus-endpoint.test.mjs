@@ -195,7 +195,7 @@ test('management requests schedule, cancel, peek, defer, renew and settle', asyn
   assert.equal(deferred.body.messages.length, 1);
   const late = await settle('completed');
   assert.deepEqual([late.status, late.condition], [410, 'com.microsoft:message-lock-lost']);
-  assert.equal((await call('get-session-state', { 'session-id': 'x' })).status, 501);
+  assert.equal((await call('no-such-operation', {})).status, 501);
 });
 
 test('batches and large messages arrive whole and an oversized one is refused', async (t) => {
@@ -328,14 +328,14 @@ test('a dead-lettered message that was deferred reaches a client as an active on
   assert.equal((await receiver.receive()).annotations['x-opt-message-state'], 0);
 });
 
-test('sessions and transactions are refused with a reason, and the connection goes on', async (t) => {
+test('a session on an entity without sessions and a transaction are refused with a reason, and the connection goes on', async (t) => {
   const { amqp, broker, port } = await signedIn(t);
   const session = (id) => new Map([[sym('com.microsoft:session-filter'), id]]);
   for (const filter of [session('A'), session(null)]) {
     const refused = await amqp.link('orders', { filter });
     assert.deepEqual(refused.error.slice(0, 2), [
-      'amqp:not-implemented',
-      'The local Service Bus endpoint does not support sessions.',
+      'amqp:not-allowed',
+      'The entity does not require sessions. Declare it with requiresSession: true to accept a session.',
     ]);
   }
   const transaction = await amqp.link(null, { role: 'sender', coordinator: true });

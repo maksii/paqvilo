@@ -171,6 +171,55 @@ test('an entity group transaction keeps all of its changes or none', async (t) =
   assert.deepEqual(rows(await call('GET', '/Orders()')), ['1', '2', '3'], 'failed transactions left nothing');
 });
 
+// @test-kind compatibility: the reply headers of Microsoft's sample response (https://learn.microsoft.com/rest/api/storageservices/performing-entity-group-transactions), which @azure/data-tables for Node.js reads by name and case.
+test('an insert without a reply body names its entity, also inside a transaction', async (t) => {
+  const { call, account } = await withTable(t);
+  const alone = await call('POST', '/Orders', { PartitionKey: "it's", RowKey: 'a b' }, QUIET);
+  assert.equal(alone.status, 204);
+  assert.ok(
+    alone.headers.location.endsWith(`/${account}/Orders(PartitionKey='it''s',RowKey='a%20b')`),
+    alone.headers.location,
+  );
+  assert.equal(alone.headers.dataserviceid, alone.headers.location);
+  const batch = batchBody([
+    ['POST', '/Orders', { PartitionKey: 'p', RowKey: '1' }],
+    ['MERGE', at('p', '2'), { N: 1 }],
+  ]);
+  const { text } = await call('POST', '/$batch', batch, {
+    accept: 'application/json',
+    'content-type': 'multipart/mixed; boundary=batch_1',
+  });
+  const [, inserted, merged] = text.split('HTTP/1.1 204 No Content');
+  assert.match(inserted, /\r\nLocation: http:.*Orders\(PartitionKey='p',RowKey='1'\)\r\n/);
+  assert.match(inserted, /\r\nDataServiceId: http:.*RowKey='1'\)\r\n/);
+  for (const part of [inserted, merged]) assert.match(part, /\r\nETag: W\/"datetime'/);
+  assert.doesNotMatch(merged, /Location/);
+});
+
+// @test-kind compatibility: @azure/data-tables for Node.js writes { value: '7', type: 'Int32' } as the text "7" with the type beside it.
+test('numbers written as text beside their type are stored as numbers', async (t) => {
+  const { call } = await withTable(t);
+  const typed = (value, type) => ({ PartitionKey: 'p', RowKey: '1', N: value, 'N@odata.type': `Edm.${type}` });
+  for (const [value, type, stored] of [
+    ['7', 'Int32', '7'],
+    ['-2147483648', 'Int32', '-2147483648'],
+    ['3', 'Double', '3.0'],
+    ['1.5e3', 'Double', '1500.0'],
+  ]) {
+    assert.equal((await call('PUT', at('p', '1'), typed(value, type))).status, 204, value);
+    assert.match((await call('GET', at('p', '1'))).text, new RegExp(`"N":${stored.replaceAll('.', '\\.')}[,}]`));
+  }
+  for (const [value, type] of [
+    ['7.5', 'Int32'],
+    ['2147483648', 'Int32'],
+    ['', 'Int32'],
+    ['seven', 'Double'],
+    ['1e999', 'Double'],
+    ['true', 'Boolean'],
+  ])
+    assert.deepEqual(failure(await call('PUT', at('p', '1'), typed(value, type))), [400, 'InvalidInput'], value);
+});
+
 test('a flow and the endpoint see the same entities', async (t) => {
   const connectorId = 'shared_azuretables';
   const parameters = { account: 'contosofiles', table: 'Orders' };

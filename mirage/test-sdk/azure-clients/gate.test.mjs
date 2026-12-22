@@ -20,7 +20,7 @@ const REQUIRED = {
     ...['queue', 'batch', 'topicTo', 'deadLetter', 'scheduled', 'defer', 'settlement', 'activation', 'expiry'].map(
       (n) => `bus.${n}`,
     ),
-    ...['unmatched', 'processor', 'refusals', 'leave'].map((n) => `bus.${n}`),
+    ...['unmatched', 'processor', 'sessions', 'rules', 'refusals', 'leave'].map((n) => `bus.${n}`),
   ],
   restart: ['restart.blob', 'restart.queue', 'restart.table', 'restart.message'],
 };
@@ -32,6 +32,7 @@ const messaging = {
       kept: {},
       short: { lockDurationMs: 1000 },
       expiring: { deadLetterOnExpiration: true },
+      steps: { requiresSession: true },
     },
     topics: {
       events: {
@@ -42,6 +43,7 @@ const messaging = {
         },
       },
       quiet: {},
+      news: { subscriptions: { all: {} } },
     },
   },
 };

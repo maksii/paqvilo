@@ -153,9 +153,10 @@ Mirage's built-in process; see [sign-in and sessions](../mirage/docs/sim-adminis
 
 A trusted pack can implement its Dataverse custom APIs. Export
 `customApis: { '<uniquename>': async (ctx) => ({ outputs }) }`, or `{ '<uniquename>': { handler, pluginType } }`; the
-key is the custom API's unique name. `pluginType` is the full name of the provisioned plug-in type (for example
-`Contoso.Plugins.Echo`) used in plug-in messages: the timeout message and the `Plugin.ExceptionFromPluginExecute` and
-trace annotations. Without it, the custom API name stands in.
+key is the custom API's unique name. The handler implements the custom API and does not define it: the definition comes
+from a Solution or a `customapi` row, and without one every call answers "Resource not found". `pluginType` is the full
+name of the provisioned plug-in type (for example `Contoso.Plugins.Echo`) used in plug-in messages: the timeout message
+and the `Plugin.ExceptionFromPluginExecute` and trace annotations. Without it, the custom API name stands in.
 
 `ctx` has `name`, `inputs` (typed by parameter), `target` (`{ logicalName, id, row }` for a bound call), `caller`,
 `origin`, `version`, `api` and `trace(text)`, which records a plug-in trace line (as `ITracingService.Trace` does).

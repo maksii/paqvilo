@@ -645,7 +645,8 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   fallback and `filename*=UTF-8''<name>`. `x-ms-file-name` on
   a download is the name when printable ASCII, else its UTF-8 percent-encoding; an upload header in raw UTF-8 bytes is
   decoded. A file's MIME type comes from its extension.
-- File and image columns come from the table mapping's `fields` and its Solution `fieldMetadata`. A standard table also
+- File and image columns come from the table mapping's `fields` and its Solution `fieldMetadata`, which every Solution
+  table has: a Power Pages site does not need `Webapi/<table>/enabled` for it. A standard table also
   keeps its own file and image columns, such as `contact.entityimage`, when a Solution customises other columns of it.
   The size limit is the column's `MaxSizeInKB`: a project mapping's `MaxSizeInKB`, the value a metadata POST or PUT stored, or the exported
   `MaxValue` of a Solution file or image column; without one, the file and image defaults apply. An upload over it

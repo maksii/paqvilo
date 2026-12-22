@@ -279,9 +279,17 @@ const retry = closed({
   deadLetter: flag,
 });
 const lockDurationMs = integer(1000, 300_000);
-const receivePolicy = { maxDeliveryCount: integer(1, 2000), lockDurationMs, deadLetterOnExpiration: flag };
+const receivePolicy = {
+  maxDeliveryCount: integer(1, 2000),
+  lockDurationMs,
+  deadLetterOnExpiration: flag,
+  requiresSession: flag,
+};
 const messageFilter = closed({
-  ...same(['to', 'label', 'correlationId', 'messageId', 'replyTo', 'contentType'], text),
+  ...same(
+    ['to', 'label', 'correlationId', 'messageId', 'replyTo', 'contentType', 'sessionId', 'replyToSessionId'],
+    text,
+  ),
   properties: map(scalar),
 });
 const topic = closed({

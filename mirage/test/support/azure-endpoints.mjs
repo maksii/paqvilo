@@ -223,10 +223,18 @@ export async function amqpConnection(t, { port, mechanism = 'MSSBCBS', response 
   send(0, described(CODE.begin, [null, uint(0), uint(5000), uint(5000)]));
   await next(code(CODE.begin));
 
-  /** Attaches a link; filter is the source's filter map and coordinator targets the transaction controller. → { attach, detach?, send(payload), grant(credit), receive(), settle(id, state) } */
+  /** Attaches a link; filter is the source's filter map, properties are those of the link, and coordinator targets the transaction controller. → { attach, detach?, send(payload), grant(credit), receive(), settle(id, state) } */
   async function link(
     address,
-    { role = 'receiver', settled = false, target = null, name = `link-${handles}`, filter, coordinator } = {},
+    {
+      role = 'receiver',
+      settled = false,
+      target = null,
+      name = `link-${handles}`,
+      filter,
+      properties,
+      coordinator,
+    } = {},
   ) {
     const handle = handles++,
       receiver = role === 'receiver';
@@ -245,13 +253,14 @@ export async function amqpConnection(t, { port, mechanism = 'MSSBCBS', response 
         null,
         null,
         receiver ? null : uint(0),
+        ...(properties ? [null, null, null, properties] : []),
       ]),
     );
     const attach = (await next((item) => item.code === CODE.attach && item.fields[0] === name)).fields;
     const refused = attach[receiver ? 5 : 6] == null;
     if (refused) {
       const detach = await next((item) => item.code === CODE.detach && item.fields[0] === handle);
-      return { attach, error: detach.fields[2].value };
+      return { attach, error: detach.fields[2]?.value ?? null };
     }
     let received = 0;
     return {
@@ -290,6 +299,7 @@ export async function amqpConnection(t, { port, mechanism = 'MSSBCBS', response 
         const payload = Buffer.concat(chunks);
         return { id: first[1], tag: first[2], settled: first[4], ...decodeMessage(payload), payload };
       },
+      detach: () => send(0, described(CODE.detach, [uint(handle), true])),
       detached: () => next((item) => item.code === CODE.detach && item.fields[0] === handle),
       drained: () => next((item) => item.code === CODE.flow && item.fields[4] === handle && item.fields[8] === true),
       async settle(id, state) {
@@ -301,15 +311,17 @@ export async function amqpConnection(t, { port, mechanism = 'MSSBCBS', response 
       },
     };
   }
-  /** Opens a request/response pair on $cbs or <entity>/$management: call(application properties, body) → the reply. */
-  async function requests(address) {
+  /** Opens a request/response pair on $cbs or <entity>/$management: call(application properties, body) → the reply. byName:
+   * the reply link has no target address, so requests name the link itself, as the client for Node.js does on $cbs. */
+  async function requests(address, { byName = false } = {}) {
     const replyTo = `replies-${handles}`;
     const sender = await link(address, { role: 'sender' });
-    const receiver = await link(address, { target: replyTo });
+    const receiver = await link(address, byName ? { name: replyTo } : { target: replyTo });
     receiver.grant?.(50);
     let count = 0;
     return {
       sender,
+      receiver,
       async call(applicationProperties, body) {
         const id = `request-${count++}`;
         await sender.send(encodeMessage({ properties: [id, null, null, null, replyTo], applicationProperties, body }));
@@ -317,7 +329,7 @@ export async function amqpConnection(t, { port, mechanism = 'MSSBCBS', response 
       },
     };
   }
-  return { mechanisms, outcome, link, requests, frames };
+  return { mechanisms, outcome, link, requests, frames, send: (performative) => send(0, performative) };
 }
 
 /** A SharedAccessSignature token for a resource, as the SDKs make it. */

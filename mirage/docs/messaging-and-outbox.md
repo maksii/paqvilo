@@ -12,7 +12,7 @@ to the organization as `api.providers.messaging` and `api.providers.outbox`.
 | Azure Service Bus, mail servers   | Refused: nothing contacts a non-loopback host.                                              |
 
 The queue and outbox state are rows of internal tables (`paqvilo_queuemessage`, `paqvilo_queuesequence`,
-`paqvilo_outboxentry`, plus the standard `flowrun` table), composed in the organization's startup transaction at every
+`paqvilo_queuesession`, `paqvilo_queuerule`, `paqvilo_outboxentry`, plus the standard `flowrun` table), composed in the organization's startup transaction at every
 simulation level and without an entity set, so the portal and Web API never route to them. At `dry-run`, or without a
 state file, they work in memory and are lost when the runtime closes; use a persistent level and a state file when they
 must survive a restart.
@@ -38,20 +38,22 @@ transaction, so the message rolls back with it.
   `deadLetter: false`.
 - A `scheduledEnqueueTime` hides the message until due. Time comes from the injected clock, else the store's, so a
   test can move a fixed clock to expire locks and release scheduled messages.
-- `queues` and `topics` declare entities with their own delivery limit, lock time and subscription filters:
+- `queues` and `topics` declare entities with their own delivery limit, lock time, sessions and subscription filters:
   [Service Bus entities](azure-sdk-endpoints.md#service-bus-entities). An undeclared topic is one entity with one implicit
-  subscription. Sessions, SQL filters and auto-forwarding are not modelled. The descriptor is `message-bus:local` at
+  subscription. Auto-forwarding is not modelled. The descriptor is `message-bus:local` at
   `behaviour`.
 - Processes with an Azure SDK client can use the same entities through the
   [Service Bus endpoint](azure-sdk-endpoints.md).
 
 ## Queue message fields
 
-Both built-in buses accept optional string fields `contentType`, `label`, `correlationId`, `to` and `replyTo` in the
-third argument to `send`. The [Service Bus connector](https://learn.microsoft.com/connectors/servicebus/) maps
-`ContentType`, `Label`, `CorrelationId`, `To` and `ReplyTo` on single and batch sends and on peek-lock receives.
+Both built-in buses accept optional string fields `contentType`, `label`, `correlationId`, `to`, `replyTo`, `sessionId`
+and `replyToSessionId` in the third argument to `send`. The [Service Bus connector](https://learn.microsoft.com/connectors/servicebus/) maps
+`ContentType`, `Label`, `CorrelationId`, `To`, `ReplyTo`, `SessionId` and `ReplyToSessionId` on single and batch sends and
+on peek-lock receives.
 Application `Properties` can reuse the same names. The queue name determines delivery. Addresses are metadata and
-Mirage does not send replies automatically. The connector has no topic actions, sessions or per-message expiry.
+Mirage does not send replies automatically. The connector has no topic actions, session actions or per-message expiry: it can
+send to a queue that requires sessions, but not receive from it.
 
 The local bus retains the fields across retries and dead-lettering. The administration preview masks credential text
 in these fields. The emulator uses the corresponding [AMQP properties](https://learn.microsoft.com/azure/service-bus-messaging/service-bus-messages-payloads),

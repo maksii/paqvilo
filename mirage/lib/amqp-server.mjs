@@ -48,7 +48,7 @@ class IncomingLink {
     const delivery = this.partial;
     delivery.settled ||= settled === true;
     delivery.size += payload.length;
-    if (delivery.size > this.handlers.maxMessageSize) return this.session.refuseSize(this);
+    if (delivery.size > this.handlers.maxMessageSize) return this.refuse(delivery);
     delivery.chunks.push(payload);
     if (more && !aborted) return;
     this.partial = null;
@@ -56,6 +56,12 @@ class IncomingLink {
     if (aborted) return this.grant();
     this.open += 1;
     this.work = this.work.then(() => this.process(delivery));
+  }
+  // Some clients wait for the outcome of the message and do not read it from the end of the link.
+  refuse({ deliveryId, settled }) {
+    const error = new ServiceBusError('MessageTooLarge', 'The message is larger than the link accepts.');
+    if (!settled) this.session.disposition({ receiver: true, id: deliveryId, state: rejected(error) });
+    this.fail(error);
   }
   async process({ deliveryId, format, settled, chunks }) {
     let state;
@@ -71,6 +77,9 @@ class IncomingLink {
   detached() {
     this.handlers.close?.();
   }
+  fail(error) {
+    this.session.drop(this, error);
+  }
 }
 
 /** A link on which this side sends; `credit` is what the peer granted and has not been used. */
@@ -78,9 +87,12 @@ class OutgoingLink {
   constructor(session, fields, handlers) {
     Object.assign(this, { session, handle: fields.handle, handlers, sent: 0, credit: 0 });
     this.settled = handlers.settled === true;
+    this.settling = null; // the outcomes that the caller still stores
+    this.ended = false; // the peer can use the handle again for another link
   }
   /** Sends one message. context comes back to handlers.settle(context, state, rawState) with the peer's outcome. */
   send(payload, { tag, context = null }) {
+    if (this.ended) return;
     this.credit -= 1;
     this.sent = (this.sent + 1) >>> 0;
     this.session.transfer(this, payload, tag, context);
@@ -89,6 +101,7 @@ class OutgoingLink {
     if (linkCredit == null) return;
     this.credit = Math.max(0, ((deliveryCount ?? 0) + linkCredit - this.sent) | 0);
     await this.handlers.credit?.(drain === true);
+    if (this.ended) return;
     if (drain) {
       // Credit that found no message is consumed, which tells the peer that nothing more is coming (transport 2.6.7).
       this.sent = (this.sent + this.credit) >>> 0;
@@ -98,8 +111,30 @@ class OutgoingLink {
       this.session.flow({ handle: this.handle, deliveryCount: this.sent, credit: this.credit, drain: drain === true });
   }
   detached() {
+    this.ended = true;
     for (const [id, delivery] of this.session.unsettled) if (delivery.link === this) this.session.unsettled.delete(id);
-    this.handlers.close?.();
+    this.handlers.close?.(this.settling);
+  }
+  /** Ends the link from this side, for example when the lock of its session is lost. */
+  fail(error) {
+    this.session.drop(this, error);
+  }
+}
+
+/** The peer's handle while the caller still decides about its attach. A detach, or the end of the session, ends the wait. */
+class PendingLink {
+  /** refused(): answers the attach without a link, which a peer needs before it can read a detach. */
+  constructor(refused) {
+    this.refused = refused;
+    this.waiting = new AbortController();
+    this.flow = null;
+  }
+
+  onFlow(fields) {
+    this.flow = fields;
+  }
+  detached() {
+    this.waiting.abort();
   }
 }
 
@@ -111,9 +146,11 @@ class Session {
     this.nextDelivery = 0;
     this.remoteWindow = begin[2] ?? 0;
     this.sinceFlow = 0;
+    this.ended = false;
   }
+  // A peer uses the channel of an ended session again, so an outcome that is stored later must not go to its next session.
   send(performative, payload) {
-    this.connection.send(frame(0, this.channel, performative, payload));
+    if (!this.ended) this.connection.send(frame(0, this.channel, performative, payload));
   }
   flow({ handle, deliveryCount, credit, drain = false } = {}) {
     this.sinceFlow = 0;
@@ -134,7 +171,7 @@ class Session {
   attach(body) {
     const fields = attachFields(body);
     if (this.links.has(fields.handle)) throw new ServiceBusError('HandleInUse', 'The link handle is in use.');
-    const reply = (accepted) => {
+    const answer = (accepted) => {
       const { name, handle, sending, sendSettle, receiveSettle, source, target } = fields;
       this.send(
         described(CODE.attach, [
@@ -143,34 +180,50 @@ class Session {
           sending,
           sendSettle,
           receiveSettle,
-          accepted ? source : null,
+          accepted ? (accepted.source ?? source) : null,
           accepted ? target : null,
           null,
           null,
           sending ? null : uint(0),
           accepted?.maxMessageSize ? ulong(accepted.maxMessageSize) : null,
+          ...(accepted?.properties ? [null, null, accepted.properties] : []),
         ]),
       );
     };
-    let handlers;
-    try {
-      handlers = this.connection.server.attach({ connection: this.connection, ...fields.link });
-    } catch (error) {
-      reply(null);
+    const refuse = (error) => {
+      answer(null);
       this.send(described(CODE.detach, [uint(fields.handle), true, errorValue(error)]));
       this.links.set(fields.handle, null); // the peer's detach still refers to it
-      return;
+    };
+    const accept = (handlers, flow = null) => {
+      // `sending` is the peer's role: it sends, so this side receives.
+      const link = new (fields.sending ? IncomingLink : OutgoingLink)(this, fields, handlers);
+      this.links.set(fields.handle, link);
+      answer(handlers);
+      handlers.attached?.(link);
+      link.grant?.();
+      return flow && link.onFlow(flow);
+    };
+    const pending = new PendingLink(() => answer(null));
+    let handlers;
+    try {
+      const { signal } = pending.waiting;
+      handlers = this.connection.server.attach({ connection: this.connection, ...fields.link, signal });
+    } catch (error) {
+      return refuse(error);
     }
-    // `sending` is the peer's role: it sends, so this side receives.
-    const link = new (fields.sending ? IncomingLink : OutgoingLink)(this, fields, handlers);
-    this.links.set(fields.handle, link);
-    reply(handlers);
-    handlers.attached?.(link);
-    link.grant?.();
+    if (typeof handlers.then !== 'function') return accept(handlers);
+    this.links.set(fields.handle, pending);
+    // Once the peer has gone, its detach is answered and what it was given goes back.
+    const waits = () => this.links.get(fields.handle) === pending;
+    return handlers.then(
+      (value) => (waits() ? accept(value, pending.flow) : value?.close?.()),
+      (error) => waits() && refuse(error),
+    );
   }
   /** Ends one link with an error; the peer's detach and frames it already sent still refer to the handle. */
-  refuseSize(link) {
-    const error = new ServiceBusError('MessageTooLarge', 'The message is larger than the link accepts.');
+  drop(link, error) {
+    if (this.links.get(link.handle) !== link) return;
     this.send(described(CODE.detach, [uint(link.handle), true, errorValue(error)]));
     this.links.set(link.handle, null);
     link.detached();
@@ -179,8 +232,12 @@ class Session {
     const link = this.links.get(handle);
     this.links.delete(handle);
     if (!link) return;
+    link.refused?.();
     link.detached();
-    this.send(described(CODE.detach, [uint(handle), closed === true]));
+    const reply = () => this.send(described(CODE.detach, [uint(handle), closed === true]));
+    // A client that closes a receiver still waits for the outcomes it sent before.
+    if (link.settling) link.settling.then(reply, reply);
+    else reply();
   }
   onFlow(fields) {
     // Transfer ids are serial numbers of 32 bits, so only their difference is signed; a window may be 2^32 - 1.
@@ -199,7 +256,7 @@ class Session {
   }
   // Frames beyond the peer's session window wait for its next flow (transport 2.5.6).
   release() {
-    while (this.waiting.length && this.remoteWindow > 0) {
+    while (!this.ended && this.waiting.length && this.remoteWindow > 0) {
       this.remoteWindow -= 1;
       this.connection.send(this.waiting.shift());
     }
@@ -217,15 +274,20 @@ class Session {
     }
     this.release();
   }
-  async onDisposition(body) {
+  onDisposition(body) {
     const [receiver, first, last = first, settled, state] = body.value;
-    if (!receiver) return;
+    if (!receiver || (!state && !settled)) return undefined;
     const rawState = state ? rawItems(body.raw)[4] : null;
-    const ids = [...this.unsettled.keys()].filter((id) => id >= first && id <= (last ?? first));
-    for (const id of ids) {
-      const { link, context } = this.unsettled.get(id);
-      if (!state && !settled) continue;
-      this.unsettled.delete(id);
+    // They are taken now: the peer may detach the link while the first outcomes are stored.
+    const deliveries = [...this.unsettled].filter(([id]) => id >= first && id <= (last ?? first));
+    for (const [id] of deliveries) this.unsettled.delete(id);
+    const done = this.settle(deliveries, { settled, state, rawState });
+    for (const link of new Set(deliveries.map(([, delivery]) => delivery.link)))
+      link.settling = Promise.all([link.settling, done]).then(() => undefined); // not a list that holds the earlier ones
+    return done;
+  }
+  async settle(deliveries, { settled, state, rawState }) {
+    for (const [id, { link, context }] of deliveries) {
       let outcome = state;
       try {
         if (state) outcome = (await link.handlers.settle?.(context, state, rawState)) ?? state;
@@ -236,6 +298,7 @@ class Session {
     }
   }
   close() {
+    this.ended = true;
     for (const link of this.links.values()) link?.detached();
     this.links.clear();
   }
@@ -246,9 +309,11 @@ class Session {
 function attachFields({ value, raw }) {
   const items = rawItems(raw),
     optional = (item) => (item ? encoded(item) : null);
-  const [name, handle, role, sendSettle, receiveSettle, source, target] = value;
+  const [name, handle, role, sendSettle, receiveSettle, source, target] = value,
+    properties = value[13];
   const address = (terminus) => (terminus?.value?.[0] == null ? null : String(terminus.value[0]));
   const filters = source?.value?.[7]; // a filter's value can be null, so its name decides
+  const isMap = (item) => item !== null && typeof item === 'object';
   return {
     name,
     handle,
@@ -258,11 +323,14 @@ function attachFields({ value, raw }) {
     source: optional(items[5]),
     target: optional(items[6]),
     link: {
+      name: String(name),
       sending: role === false,
       settled: sendSettle === 1,
       source: address(source),
       target: address(target),
-      filters: filters && typeof filters === 'object' ? Object.keys(filters) : [],
+      filters: isMap(filters) ? filters : {},
+      rawSource: items[5],
+      properties: isMap(properties) ? properties : {},
       coordinator: target?.descriptor === CODE.coordinator,
     },
   };
@@ -375,24 +443,26 @@ class Connection {
       this.sessions.delete(channel);
       return this.send(frame(0, channel, described(CODE.end, [])));
     }
-    if (descriptor === CODE.attach) return session.attach({ value, raw });
     if (descriptor === CODE.detach) return session.detach(value);
     if (descriptor === CODE.transfer) return session.onTransfer(value, payload);
-    const pending =
-      descriptor === CODE.flow
-        ? session.onFlow(value)
-        : descriptor === CODE.disposition && session.onDisposition({ value, raw });
+    let pending;
+    if (descriptor === CODE.attach) pending = session.attach({ value, raw });
+    else if (descriptor === CODE.flow) pending = session.onFlow(value);
+    else if (descriptor === CODE.disposition) pending = session.onDisposition({ value, raw });
     return pending?.catch?.((error) => this.fail(error));
   }
 }
 
 /**
  * Listens on a loopback address. mechanisms: SASL names; authenticate(mechanism, response) returns the connection's identity
- * or null; attach({ connection, sending, settled, source, target, filters, coordinator }) returns the link's handlers or
- * throws an error of service-bus-errors.mjs. filters are the names of the source's filters; coordinator marks a transaction controller.
+ * or null; attach({ connection, name, sending, settled, source, target, filters, properties, rawSource, coordinator, signal })
+ * returns the link's handlers, or a promise of them, or throws an error of service-bus-errors.mjs. filters are the source's
+ * filters by name; rawSource is the peer's source as it sent it; coordinator marks a transaction controller; signal ends a
+ * wait whose peer has gone.
  *   peer sends:    { maxMessageSize, receive(payload, format) → outcome or nothing (accepted) }
  *   peer receives: { settled, credit(drain), settle(context, state, rawState) → outcome }
- *   either:        { attached(link), close() }
+ *   either:        { attached(link), close(settling), source, properties }: source and properties, when given, go into the attach
+ * reply; settling resolves when the outcomes the peer sent before are stored. A link's fail(error) ends it from this side.
  */
 export async function listenAmqp({ host = '127.0.0.1', port = 0, mechanisms, authenticate, attach }) {
   const state = { id: `paqvilo-${randomUUID()}`, mechanisms, authenticate, attach, connections: new Set() };

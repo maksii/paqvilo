@@ -8,7 +8,16 @@ export const DEFAULT_RETRY = Object.freeze({ maxAttempts: 1, backoffMs: Object.f
 
 const ENTITY_NAME = /^[A-Za-z0-9][A-Za-z0-9._~-]{0,259}$/;
 const DEFAULT_MAX_DELIVERY_COUNT = 10; // Service Bus default MaxDeliveryCount
-const FILTER_FIELDS = ['to', 'label', 'correlationId', 'messageId', 'replyTo', 'contentType'];
+const FILTER_FIELDS = [
+  'to',
+  'label',
+  'correlationId',
+  'messageId',
+  'replyTo',
+  'contentType',
+  'sessionId',
+  'replyToSessionId',
+];
 const PROVIDER_ID = /^[a-z][a-z0-9-]{0,63}$/;
 const KINDS = new Set(['local-queue', 'servicebus-emulator']);
 const PACK_KIND = /^pack:[A-Za-z0-9@._-]+\/[A-Za-z0-9._-]+$/;
@@ -130,7 +139,7 @@ function declarations(value, at, parse) {
 }
 
 function receivePolicy(value, at, extra) {
-  knownKeys(value, ['maxDeliveryCount', 'lockDurationMs', 'deadLetterOnExpiration', ...extra], at);
+  knownKeys(value, ['maxDeliveryCount', 'lockDurationMs', 'deadLetterOnExpiration', 'requiresSession', ...extra], at);
   const maxDeliveryCount = value.maxDeliveryCount ?? DEFAULT_MAX_DELIVERY_COUNT;
   if (!Number.isInteger(maxDeliveryCount) || maxDeliveryCount < 1 || maxDeliveryCount > 2000)
     throw new Error(`${at}.maxDeliveryCount must be an integer from 1 through 2000`);
@@ -138,6 +147,7 @@ function receivePolicy(value, at, extra) {
     maxDeliveryCount,
     ...(value.lockDurationMs === undefined ? {} : { lockDurationMs: lockDuration(value.lockDurationMs, at) }),
     ...flag(value, 'deadLetterOnExpiration', at),
+    ...flag(value, 'requiresSession', at),
     ...flag(value, 'duplicateDetection', at),
   };
 }

@@ -2252,6 +2252,7 @@
                         "maxDeliveryCount": { "type": ["integer", "null"], "minimum": 1, "maximum": 2000 },
                         "lockDurationMs": { "type": ["integer", "null"], "minimum": 1000, "maximum": 300000 },
                         "deadLetterOnExpiration": { "type": ["boolean", "null"] },
+                        "requiresSession": { "type": ["boolean", "null"] },
                         "duplicateDetection": { "type": ["boolean", "null"] }
                       },
                       "additionalProperties": false
@@ -2271,6 +2272,7 @@
                               "maxDeliveryCount": { "type": ["integer", "null"], "minimum": 1, "maximum": 2000 },
                               "lockDurationMs": { "type": ["integer", "null"], "minimum": 1000, "maximum": 300000 },
                               "deadLetterOnExpiration": { "type": ["boolean", "null"] },
+                              "requiresSession": { "type": ["boolean", "null"] },
                               "filters": {
                                 "type": ["array", "null"],
                                 "items": {
@@ -2282,6 +2284,8 @@
                                     "messageId": { "type": ["string", "null"] },
                                     "replyTo": { "type": ["string", "null"] },
                                     "contentType": { "type": ["string", "null"] },
+                                    "sessionId": { "type": ["string", "null"] },
+                                    "replyToSessionId": { "type": ["string", "null"] },
                                     "properties": {
                                       "type": ["object", "null"],
                                       "additionalProperties": { "type": ["string", "number", "boolean"] }

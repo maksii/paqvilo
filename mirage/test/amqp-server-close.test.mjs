@@ -123,3 +123,66 @@ test('a peer that has stopped reading does not hold the listener', async (t) => 
   for (let i = 0; i < 15; i++) if (!client.socket.write(many)) await guarded(once(client.socket, 'drain'), 'the peer');
   await assert.doesNotReject(guarded(server.close(), 'close()'));
 });
+
+// @test-kind contract: AMQP 1.0 transport 2.5.1: a peer can begin a new session on the channel of an ended one, which must not hear of the earlier session's deliveries.
+test('an outcome that is stored after its session has ended is not sent to the next session on the channel', async (t) => {
+  let stored, asked;
+  const storing = new Promise((resolve) => (stored = resolve)),
+    settling = new Promise((resolve) => (asked = resolve));
+  const attach = () => ({
+    attached: (link) => link.send(Buffer.from('x'), { tag: Buffer.from('1') }),
+    async settle() {
+      asked();
+      await storing;
+    },
+  });
+  const server = await listenAmqp({ mechanisms: ['PLAIN'], authenticate: () => ({}), attach });
+  ownedFixture(t).add(() => server.close());
+  const begin = frame(0, 1, described(CODE.begin, [null, uint(0), uint(100), uint(100)]));
+  const terminus = (code) => described(code, ['orders']);
+  const receiver = described(CODE.attach, ['r', uint(0), true, 0, 0, terminus(CODE.source), terminus(CODE.target)]);
+  const accept = described(CODE.disposition, [true, uint(0), uint(0), false, described(CODE.accepted, [])]);
+  const client = await halfOpen({ port: server.port, clients: [] }, [
+    ...opened,
+    begin,
+    frame(0, 1, receiver),
+    frame(0, 1, accept),
+  ]);
+  await guarded(settling, 'the outcome reaches the handler');
+  for (const part of [frame(0, 1, described(CODE.end, [])), begin]) client.socket.write(part);
+  const seen = (code) => performatives(Buffer.concat(client.chunks)).filter((item) => item.descriptor === code);
+  while (seen(CODE.begin).length < 2) await new Promise((resolve) => client.socket.once('data', resolve));
+  stored();
+  client.socket.write(frame(0, 0, described(CODE.close, [])));
+  assert.deepEqual(
+    performatives(await client.received()).filter((item) => item.descriptor === CODE.disposition),
+    [],
+  );
+});
+
+// @test-kind contract: a receiver link can settle messages for days, so what it keeps to answer its detach must not grow with them.
+test('a link keeps nothing of the outcomes that are stored', async (t) => {
+  let closed;
+  const closing = new Promise((resolve) => (closed = resolve));
+  const attach = () => ({
+    attached(link) {
+      for (const tag of ['1', '2', '3']) link.send(Buffer.from('x'), { tag: Buffer.from(tag) });
+    },
+    settle: async () => {},
+    close: closed,
+  });
+  const server = await listenAmqp({ mechanisms: ['PLAIN'], authenticate: () => ({}), attach });
+  ownedFixture(t).add(() => server.close());
+  const terminus = (code) => described(code, ['orders']);
+  const accept = (id) => described(CODE.disposition, [true, uint(id), uint(id), false, described(CODE.accepted, [])]);
+  await halfOpen({ port: server.port, clients: [] }, [
+    ...opened,
+    frame(0, 1, described(CODE.begin, [null, uint(0), uint(100), uint(100)])),
+    frame(0, 1, described(CODE.attach, ['r', uint(0), true, 0, 0, terminus(CODE.source), terminus(CODE.target)])),
+    ...[0, 1, 2].map((id) => frame(0, 1, accept(id))),
+    frame(0, 1, described(CODE.detach, [uint(0), true])),
+  ]);
+  // A promise cannot resolve to a promise, so what it resolves to is wrapped.
+  const settling = guarded(closing, 'the end of the link').then((value) => value);
+  assert.equal(await settling, undefined);
+});
