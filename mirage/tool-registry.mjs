@@ -78,21 +78,19 @@ export const MIRAGE_CORE_COMMANDS = Object.freeze([
 export const MIRAGE_COMMANDS = Object.freeze([
   ...new Set(['demo', ...MIRAGE_LIFECYCLE, ...MIRAGE_CORE_COMMANDS, ...Object.keys(MIRAGE_TOOLS)]),
 ]);
+/** Edits (insert, remove, replace) that turn `from` into `to`; an adjacent transposition counts as two. */
+export function editDistance(from, to) {
+  let previous = Array.from({ length: to.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= from.length; i++) {
+    const row = [i];
+    for (let j = 1; j <= to.length; j++)
+      row[j] = Math.min(row[j - 1] + 1, previous[j] + 1, previous[j - 1] + Number(from[i - 1] !== to[j - 1]));
+    previous = row;
+  }
+  return previous[to.length];
+}
 export function unknownMirageCommand(command) {
-  const distance = (candidate) => {
-    let previous = Array.from({ length: candidate.length + 1 }, (_, i) => i);
-    for (let i = 1; i <= command.length; i++) {
-      const row = [i];
-      for (let j = 1; j <= candidate.length; j++)
-        row[j] = Math.min(
-          row[j - 1] + 1,
-          previous[j] + 1,
-          previous[j - 1] + Number(command[i - 1] !== candidate[j - 1]),
-        );
-      previous = row;
-    }
-    return previous[candidate.length];
-  };
+  const distance = (candidate) => editDistance(command, candidate);
   const closest = [...MIRAGE_COMMANDS].sort((a, b) => distance(a) - distance(b))[0];
   // At most two edits, and at most half of the longer word. Adjacent transpositions
   // count as two edits (for example strat -> start).
