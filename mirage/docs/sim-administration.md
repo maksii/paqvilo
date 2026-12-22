@@ -741,11 +741,16 @@ requires linked settings, change its `presetConfiguration` to `data-only` before
 - **Apply now** in [Lense Tweaks](../../docs/lense.md) changes the running Power Pages preview, including
   DATA-backed rows where permitted. It does not edit the launch configuration. In standalone runtimes, use startup
   presets. Manual switches and optional linked configuration require a Power Pages preview.
+- The datasets of the startup profile are added again after every preset you apply, as a restart would add them. A dataset
+  that does not fit the preset refuses the switch (422) and leaves the data as it was.
+- **Reset** rebuilds the imported sources, the startup preset and the datasets of the startup profile. It replaces local
+  changes and a preset you applied by hand, and keeps saved scenarios. In a shared organization it rebuilds the data of all
+  sites, with the preset of the first one.
 
 To review a switch programmatically, read `GET /_sim/api/status`. The `presets` list provides descriptions, sources
 and availability without loading table contents. `startupPreset.applied` reports whether startup used the configured
-preset. `lastAppliedPreset` reports the last successful application in this process (startup, manual or scenario),
-or `null` if none. Subsequent edits may have changed the contents. Applying data does not select another browser
+preset. `lastAppliedPreset` reports the last successful application in this process (startup, manual, scenario or
+reset), or `null` if none. Subsequent edits may have changed the contents. Applying data does not select another browser
 persona. If a preset removes the signed-in contact, the session can become anonymous. If it keeps that contact ID,
 the session uses the new record.
 

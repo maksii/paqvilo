@@ -202,6 +202,8 @@ Profiles and companion services can share operation modes and rule switches thro
   none of that [portal's batch](toolkit-integration.md#shared-organizations). An explicit
   `--preset-mode always` reapplies the base and can replace data, including earlier slices. For a pack that changed
   after a slice was applied, see [changed packs and kept state](#changed-packs-and-kept-state).
+- Applying a preset in the administration adds the profile's datasets again. A reset rebuilds the startup preset and then
+  the datasets, as a new state gets them.
 - `dev` opens `startPath` unless `--path` overrides it. `defaultPersona` highlights a catalogue key in the picker.
   `personaGroups` lists groups in display order and hides other groups and uncatalogued contacts. These are display
   choices only: `/_sim/sign-in?persona=KEY`, launches and test sessions accept every persona and scenario of the

@@ -860,7 +860,8 @@ export function install(api) {
 }
 
 export function reset(api) {
-  return api.store.transact(() => seed(api.store));
+  // A reseed runs all resets in its own transaction and reads no answer.
+  return api.store.transact(() => seed(api.store), { cloneResult: !api.store.inTransaction?.() });
 }
 
 /** Capability record for the capability registry; dataverse-extensions.mjs adds the operations install registered. */

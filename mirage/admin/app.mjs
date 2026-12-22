@@ -4227,7 +4227,7 @@ const ACCESS_MODES = {
   const requestSummary = retained ? '' : '<p>No requests have reached the Dataverse API yet.</p>';
   const requests = `<section class="panel section-gap" data-panel="dv-requests"><div class="panel-heading"><h2>Recent requests</h2>${keptBadge}${failedBadge}</div>${panelHelp('dataverse.requests')}${requestSummary}${activityLinks}</section>`;
   const reset = powerPages()
-    ? `<section class="panel section-gap"><div class="panel-heading"><h2>Reset</h2>${badge('Local state change', 'amber')}</div>${panelHelp('dataverse.reset')}<p class="note">Reset the workspace to its imported defaults. Application registrations and user passwords are kept; the security tables are seeded again, so runtime-created users are removed.</p><button class="button danger" data-action="reset-workspace">Reset to imported defaults</button></section>`
+    ? `<section class="panel section-gap"><div class="panel-heading"><h2>Reset</h2>${badge('Local state change', 'amber')}</div>${panelHelp('dataverse.reset')}<p class="note">Rebuild the workspace from the imported sources, the startup preset and the datasets of the startup profile. Application registrations, users with their passwords and role assignments are kept; the other security tables are seeded again.</p><button class="button danger" data-action="reset-workspace">Reset to imported defaults</button></section>`
     : '';
   // Runtime settings the API reads per request, then the values only a restart can change.
   const env = result.environment ?? null;
@@ -5260,7 +5260,7 @@ async function saveConfig(patch, { form } = {}) {
   if (target.dataset.action === 'reset-workspace') {
     askConfirmation(
       'Reset the workspace?',
-      'Restore imported records, configuration, identity and permissions. Local records, overrides and rules are replaced; saved scenarios are kept. Open portal pages reload.',
+      'Rebuild the workspace as a new start makes it: the imported sources, the startup preset and the datasets of the startup profile. Local records, overrides, identity and rules are replaced; saved scenarios are kept. Open portal pages reload.',
       async () => {
         await request('/reset?summary=1', { method: 'POST', body: '{}' });
         await refresh();
@@ -5429,7 +5429,7 @@ async function saveConfig(patch, { form } = {}) {
     const applyConfiguration = $('#preset-apply-configuration')?.checked === true;
     askConfirmation(
       'Apply this preset?',
-      'The preset will update simulator records and configuration according to its definition.',
+      'The preset will update simulator records and configuration according to its definition. The datasets of the startup profile are then added again.',
       async () => {
         try {
           await request(`/presets/${encodeURIComponent(id)}/apply?summary=1`, {

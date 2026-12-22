@@ -70,7 +70,7 @@ export function startupReceipt(status) {
 function lastReceipt(status) {
   const last = status.lastAppliedPreset;
   if (last === null) return null;
-  if (!publicId(last?.id, status) || !['startup', 'manual', 'scenario'].includes(last.via)) return undefined;
+  if (!publicId(last?.id, status) || !['startup', 'manual', 'scenario', 'reset'].includes(last.via)) return undefined;
   return { id: last.id, via: last.via, applyConfiguration: publicId(last.configurationPreset, status) };
 }
 

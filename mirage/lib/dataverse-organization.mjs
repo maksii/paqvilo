@@ -525,7 +525,7 @@ async function composeOrganizationRuntime({
   );
   const seedAgain = async () => {
     await registerApplications();
-    await store.transact(() => composeInternalTables(store));
+    await store.transact(() => composeInternalTables(store), { cloneResult: false });
     api.diagnostic.hold();
     try {
       for (const extension of extensions) await extension.reset?.(api);

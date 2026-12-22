@@ -36,6 +36,7 @@ import { simulationSettings, simulationReport } from './lib/simulation-settings.
 import { createSimulationPersistence } from './lib/simulation-persistence.mjs';
 import { dataverseOrganizationId } from './lib/dataverse-organization.mjs';
 import { isDatasetPermission } from './lib/dataset-permissions.mjs';
+import { DATASET_ERRORS } from './lib/dataset-error.mjs';
 import { forgetDatasetPlugin, resetDatasetSlices } from './lib/dataset-slices.mjs';
 import { datasetApplied } from './lib/startup-dataset.mjs';
 import { personaViews, profileDatasets } from './lib/startup-profiles.mjs';
@@ -106,6 +107,7 @@ import {
 } from './lib/deployment-profiles.mjs';
 import {
   DataStore,
+  emptyState,
   parseFetchXml,
   resolvePreset,
   normalizeMockLiquidRecord,
@@ -986,6 +988,8 @@ function dataverseInputSettings(option) {
 }
 
 const PORTAL_GROUP = Symbol('shared organization');
+// The sections a data preset replaces as a whole.
+const PRESET_SECTIONS = new Set(['mappings', 'tables', 'permissions', 'plugins', 'settings']);
 const RECORD_OWNERS = Symbol('owned record storage');
 // A persona runtime records into its parent's trace store (D-R2-18): one #trace view, one set of run-time settings.
 const SHARED_TRACES = Symbol('shared trace store');
@@ -4320,30 +4324,18 @@ async function startSimulator(options) {
     if (!configuration) throw error('Configuration preset not found: ' + id, 404);
     state.simulator = applyExperiment({ simulator: state.simulator }, configuration).simulator;
   };
-  const applySelectedPreset = async (
-    name,
-    adjust,
-    { applyConfiguration = false, returnState = true, via = 'manual' } = {},
-  ) => {
-    const preset = resolvePreset(store.state, name, generatedPresets, store.recordContext());
-    if (!preset) throw presetNotFound(name);
-    const replaced = ['mappings', 'tables', 'permissions', 'plugins', 'settings'].filter(
-      (key) => preset[key] !== undefined,
-    );
-    // Preserve all unspecified state, without copying business sections that
-    // this preset replaces. Organization-owned rows are retained explicitly.
-    // Paged tables fork their immutable pages instead of materializing rows.
-    const state = store.snapshot(
-      { sections: Object.keys(store.state).filter((key) => !replaced.includes(key)) },
-      { forkTables: true },
-    );
+  /**
+   * Lays a preset and the datasets of the startup profile over `state`, which becomes the composed state. `previous` holds
+   * the organization's sections the preset does not own. Answers what the status reports about it.
+   */
+  const composePreset = async (state, previous, preset, name, { applyConfiguration, via, adjust }) => {
     state.simulator ??= config();
     const organizationSections = {
-      mappings: store.state.mappings,
-      tables: store.state.tables,
-      dataverse: store.state.dataverse,
+      mappings: previous.mappings,
+      tables: previous.tables,
+      dataverse: previous.dataverse,
     };
-    for (const key of replaced)
+    for (const key of PRESET_SECTIONS)
       // resolvePreset returned a detached graph owned by this operation.
       if (preset[key] !== undefined) state[key] = preset[key];
     preserveOrganizationPresetSections(organizationSections, preset, state);
@@ -4354,16 +4346,100 @@ async function startSimulator(options) {
     resetDatasetSlices(state, preset);
     applyPresetSections(state, preset, name);
     recordPresetRules(state, name, preset, [generatedPresets, builtinPresets]);
+    await addProfileDatasets(state);
     // Scenarios adjust persona/permissions in the same state replacement as their preset.
     if (adjust) await adjust(state);
     const linked = applyConfiguration && preset.configurationPreset;
     if (linked) applyConfigurationPreset(state, linked);
+    return { id: name, via, ...(linked ? { configurationPreset: linked } : {}) };
+  };
+  // Siblings apply against the same store, but role and grant lookups must use their own website.
+  const heldDatasets = (state) =>
+    new Set(datasets.filter((dataset) => datasetApplied(state, dataset, portal)).map(({ id }) => id));
+  let addedDatasets = [];
+  // Datasets of the startup profile that a state does not hold yet. In a shared organization every site adds its own, with
+  // its own website and packs; a preset or a reset replaces the rows of all of them.
+  const addOwnDatasets = async (state) => {
+    if (!datasets.length) return;
+    // A data preset may have replaced slices of the state before.
+    const present = heldDatasets(state);
+    addedDatasets = datasets.map(({ id }) => id).filter((id) => !present.has(id));
+    const { applyStartupDatasets } = await import('./lib/data-generation.mjs');
+    await applyStartupDatasets(state, datasets, {
+      packs: projectPacks ?? [],
+      library: generatedPresets,
+      records: store.recordContext(),
+      portal,
+      metadata: solutionData,
+    });
+  };
+  portalGroup?.datasetLayers.push(portalGroup.bind(addOwnDatasets));
+  const addProfileDatasets = async (state) => {
+    try {
+      for (const add of portalGroup?.datasetLayers ?? [addOwnDatasets]) await add(state);
+    } catch (cause) {
+      if (Object.values(DATASET_ERRORS).includes(cause.code)) cause.status ??= 422;
+      throw cause;
+    }
+  };
+  // The state a start without a state file makes: the sources, the startup preset and the datasets of the profile. What a
+  // reset keeps is carried over first, so a preset extends it as it extends a running state.
+  const startingState = async () => {
+    // Generated presets are only named: a copy that reads them would make the body of every one.
+    const seed = seededInitialState();
+    const next = copyStateGraph({ ...seed, presets: compactBuiltinPresets(seed.presets ?? {}, generatedPresets) });
+    // A data reset keeps no multistep form progress.
+    delete next.portalFormSessions;
+    // Saved scenario definitions are workspace tooling and survive a reset.
+    const scenarios = config().scenarios;
+    if (Array.isArray(scenarios)) next.simulator = { ...next.simulator, scenarios: structuredClone(scenarios) };
+    // Dataverse registrations survive a reset. Application users are created by the admin API, not by the settings,
+    // so their rows and role links are carried over too; seedAgain() then restores the settings-level security rows.
+    if (store.state.dataverse) {
+      next.dataverse = copyStateGraph(store.state.dataverse);
+      for (const table of ['systemuser', 'systemuserroles'])
+        if (store.state.tables?.[table]) next.tables[table] = copyStateGraph(store.state.tables[table]);
+    }
+    if (!preset) {
+      await addProfileDatasets(next);
+      return { state: next, committed: () => (lastAppliedPreset = null) };
+    }
+    const base = { ...emptyState(), ...applySolutions(next, { owned: true }) };
+    const body = resolvePreset(base, preset, generatedPresets, store.recordContext());
+    if (!body) throw presetNotFound(preset);
+    const state = { ...base };
+    const applied = await composePreset(state, base, body, preset, {
+      applyConfiguration: presetConfiguration === 'apply',
+      via: 'reset',
+    });
+    return { state, committed: () => (lastAppliedPreset = applied) };
+  };
+  // The first site of a shared organization applied its preset, so a reset on any site rebuilds from that one.
+  if (portalGroup && !sharedOrganization) portalGroup.startingState = portalGroup.bind(startingState);
+  const resetState = async () => {
+    const { state, committed } = await (portalGroup?.startingState ?? startingState)();
+    await commitPackData(state, { owned: true, complete: organization?.seedAgain });
+    committed();
+  };
+  const applySelectedPreset = async (
+    name,
+    adjust,
+    { applyConfiguration = false, returnState = true, via = 'manual' } = {},
+  ) => {
+    const preset = resolvePreset(store.state, name, generatedPresets, store.recordContext());
+    if (!preset) throw presetNotFound(name);
+    // Preserve all unspecified state, without copying business sections that
+    // this preset replaces. Organization-owned rows are retained explicitly.
+    // Paged tables fork their immutable pages instead of materializing rows.
+    const kept = Object.keys(store.state).filter((key) => preset[key] === undefined || !PRESET_SECTIONS.has(key));
+    const state = store.snapshot({ sections: kept }, { forkTables: true });
+    const applied = await composePreset(state, store.state, preset, name, { applyConfiguration, via, adjust });
     // A preset's table mappings are declared schema, accepted at every simulation level (lib/simulation-persistence.mjs).
     // On a running organization the preset's rows get the creator and owner a create records, in the same preset
     // application (at startup, the organization's security seeding does this once it exists).
     const commit = () => saveState(state, { complete: organization?.stampSeededRows });
     await (storageAdapter ? storageAdapter.presetApplication(commit) : commit());
-    lastAppliedPreset = { id: name, via, ...(linked ? { configurationPreset: linked } : {}) };
+    lastAppliedPreset = applied;
     return returnState ? exposedState() : undefined;
   };
   const applyPresetRequest = async (req, res, url, id) => {
@@ -5683,8 +5759,8 @@ async function startSimulator(options) {
   };
   const dashboardChoice = (condition, whenTrue, whenFalse) => (condition ? whenTrue : whenFalse);
   // Pack rules and startup datasets of the state (lib/pack-state.mjs).
-  const commitPackData = (state) => {
-    const commit = () => saveState(state);
+  const commitPackData = (state, options) => {
+    const commit = () => saveState(state, options);
     return storageAdapter ? storageAdapter.presetApplication(commit) : commit();
   };
   const packStateRoutes = createPackStateRoutes({
@@ -6749,23 +6825,7 @@ async function startSimulator(options) {
     }
     if (relative === '/reset' && method === 'POST')
       return change(async () => {
-        // replaceCompiledState applies the current Solution data to the replacement. Generated presets are only named: a
-        // copy that reads them would make the body of every one.
-        const seed = seededInitialState();
-        const next = copyStateGraph({ ...seed, presets: compactBuiltinPresets(seed.presets ?? {}, generatedPresets) });
-        // A data reset keeps no multistep form progress.
-        delete next.portalFormSessions;
-        // Saved scenario definitions are workspace tooling and survive a reset.
-        const scenarios = config().scenarios;
-        if (Array.isArray(scenarios)) next.simulator = { ...next.simulator, scenarios: structuredClone(scenarios) };
-        // Dataverse registrations survive a reset. Application users are created by the admin API, not by the settings,
-        // so their rows and role links are carried over too; seedAgain() then restores the settings-level security rows.
-        if (store.state.dataverse) {
-          next.dataverse = copyStateGraph(store.state.dataverse);
-          for (const table of ['systemuser', 'systemuserroles'])
-            if (store.state.tables?.[table]) next.tables[table] = copyStateGraph(store.state.tables[table]);
-        }
-        await saveState(next, { owned: true, complete: organization?.seedAgain });
+        await resetState();
         localCaptcha?.clear();
         localAccounts.clear();
         await organization?.expireChanges();
@@ -11049,27 +11109,12 @@ async function startSimulator(options) {
   recordOwners?.add({ closeHost: closeAppsListener });
   bootstrapStageAt = performance.now();
   startupPhase('preset');
-  // Siblings apply against the same store, but role and grant lookups must use their own website.
-  const previousSlices = (state) =>
-    new Set(datasets.filter((dataset) => datasetApplied(state, dataset, portal)).map(({ id }) => id));
-  let priorSlices = startupPreset.applied ? new Set() : previousSlices(store.state);
-  const addDatasets = async (state) => {
-    const { applyStartupDatasets } = await import('./lib/data-generation.mjs');
-    // A data preset may replace prior slices. Inspect the adjusted snapshot before generation.
-    if (startupPreset.applied) priorSlices = previousSlices(state);
-    await applyStartupDatasets(state, datasets, {
-      packs: projectPacks ?? [],
-      library: generatedPresets,
-      records: store.recordContext(),
-      portal,
-      metadata: solutionData,
-    });
-  };
+  const priorSlices = startupPreset.applied ? new Set() : heldDatasets(store.state);
   const refreshing = await packState.requestedItems(store.state);
   if (startupPreset.applied)
     await store.initialize(
       () =>
-        applySelectedPreset(preset, datasets.length ? addDatasets : undefined, {
+        applySelectedPreset(preset, undefined, {
           applyConfiguration: presetConfiguration === 'apply',
           returnState: false,
           via: 'startup',
@@ -11079,7 +11124,7 @@ async function startSimulator(options) {
   else if (refreshing.length || datasets.some(({ id }) => !priorSlices.has(id))) {
     const state = store.snapshot(undefined, { forkTables: true });
     await packState.refreshOn(state, refreshing);
-    await addDatasets(state);
+    await addOwnDatasets(state);
     await commitPackData(state);
   }
   if (refreshing.length) startupPreset.refreshedDatasets = refreshing.map(({ id }) => id);
@@ -11090,7 +11135,7 @@ async function startSimulator(options) {
     for (const { id } of datasets)
       if (!installed.has(id)) throw new Error('Missing receipt for startup dataset ' + id + '.');
     startupPreset.datasets = datasets.map(({ id }) => id);
-    startupPreset.appliedDatasets = startupPreset.datasets.filter((id) => !priorSlices.has(id));
+    startupPreset.appliedDatasets = addedDatasets;
   }
   if (startupProfile?.defaultPersona) findPersona(startupProfile.defaultPersona);
   bootstrapTimings.presetMs = Math.round(performance.now() - bootstrapStageAt);

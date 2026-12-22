@@ -40,6 +40,7 @@ export function sharedOrganizationHost() {
     current,
     projections,
     companionPortals: [],
+    datasetLayers: [],
     apiTables: [],
     permissionViews: [],
     profiles: [],

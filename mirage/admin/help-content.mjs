@@ -369,7 +369,7 @@ const HELP = {
   },
   'plugins.apply': {
     intro:
-      'Applying a preset replaces the records and rules it supplies in local data. A portal business-data preset keeps the organization-owned tables it omits, staff grants, credentials and imported schema. Its linked configuration preset is applied only when you tick the box.',
+      'Applying a preset replaces the records and rules it supplies in local data. A portal business-data preset keeps the organization-owned tables it omits, staff grants, credentials and imported schema. The datasets of the startup profile are then added again. Its linked configuration preset is applied only when you tick the box.',
     doc: `${PACKS}#pack-configuration-presets`,
     fields: {
       preset: 'The data preset to apply: it replaces the records and rules it supplies in local data.',
@@ -804,7 +804,7 @@ const HELP = {
   },
   'dataverse.reset': {
     intro:
-      'Restores the imported defaults: registrations and user passwords are kept, the security tables are seeded again, so users created here are removed.',
+      'Rebuilds the imported sources, the startup preset and the datasets of the startup profile: registrations, users with their passwords and role assignments are kept, the other security tables are seeded again.',
     doc: `${DATAVERSE}#endpoints`,
   },
   'dataverse.connect': {
@@ -843,7 +843,7 @@ const HELP = {
   },
   'scenarios.reset': {
     intro:
-      'Restores the imported records, configuration, identity and permissions of this workspace. Saved scenarios are kept.',
+      'Rebuilds this workspace as a new start makes it: the imported sources, the startup preset and the datasets of the startup profile. Local changes are replaced. Saved scenarios are kept.',
   },
 
   // ---- Runtime
