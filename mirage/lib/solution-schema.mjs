@@ -19,7 +19,7 @@ import { metadataNumeric } from './exact-numeric.mjs';
 import { parseSolutionXml, descendants, child, childText, labelsOf, pickLabel, serializeXml } from './solution-xml.mjs';
 import { classifyYamlPath, yamlNode, yamlEntityNode, yamlComponentNode, YAML_ROOTS } from './solution-yaml.mjs';
 import { parseAnalysisLimits } from '../../lense/analysis/limits.mjs';
-import { savedText, stripByteOrderMark } from '../../lense/local-file.mjs';
+import { EncodingError, savedText, stripByteOrderMark } from '../../lense/local-file.mjs';
 import { SolutionFileCache, fileStamp, mapLimit } from './solution-cache.mjs';
 import { parsePluginDocument } from './exported-plugins.mjs';
 import { hasStepConstructorSettings, copyStepConstructorSettings } from './plugin-constructor-configuration.mjs';
@@ -1023,6 +1023,19 @@ export function parseSchemaDocument(text, info = {}) {
   return parseXmlSchemaFacts(text, info, facts);
 }
 
+/**
+ * `{ facts }` of one document of a Solution ZIP. A component file refused as UTF-16 has none and gives its refusal in
+ * `refused`; the rest of the archive stays usable.
+ */
+export function parseZipDocument(text, info) {
+  try {
+    return { facts: parseSchemaDocument(text, info) };
+  } catch (error) {
+    if (!(error instanceof EncodingError)) throw error;
+    return { facts: {}, refused: error.message };
+  }
+}
+
 function parseXmlSchemaFacts(text, info, facts) {
   const root = parseSolutionXml(text, { recover: true });
   Object.assign(facts, parseAppDefinitions(root));
@@ -1437,7 +1450,7 @@ function xmlZipEntry(bytes, member, classified) {
               parsed.push({
                 name: entry.name,
                 kind: entry.kind,
-                facts: parseSchemaDocument(entry.xml, { ...entry, size: Buffer.byteLength(entry.xml), textLimit }),
+                ...parseZipDocument(entry.xml, { ...entry, size: Buffer.byteLength(entry.xml), textLimit }),
                 hash: createHash('sha256').update(entry.xml).digest('hex'),
               });
             }
@@ -1454,12 +1467,22 @@ function xmlZipEntry(bytes, member, classified) {
             if (needsPluginConstructorSettings(entry.facts))
               restorePluginConstructorSettings(entry.facts, entries.get(entry.name)?.xml);
         }
-        return value.map((entry) => ({
-          file: `${file.path}!/${entry.name}`,
-          kind: entry.kind,
-          facts: entry.facts,
-          hash: entry.hash ?? hash,
-        }));
+        for (const { name, kind, refused } of value)
+          if (refused)
+            diagnostics.push({
+              code: solutionReadErrorCode(kind),
+              severity: 'error',
+              source: `${file.path}!/${name}`,
+              message: refused,
+            });
+        return value
+          .filter((entry) => !entry.refused)
+          .map((entry) => ({
+            file: `${file.path}!/${entry.name}`,
+            kind: entry.kind,
+            facts: entry.facts,
+            hash: entry.hash ?? hash,
+          }));
       }
       const { value, hash } = await cache.parse(
         file.path,

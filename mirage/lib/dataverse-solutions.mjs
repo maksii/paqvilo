@@ -23,7 +23,7 @@ import { DataError } from './data-error.mjs';
 import { stampMs, systemClock } from './runtime-clock.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
 import { whenJobSettled } from './dataverse-async.mjs';
-import { readSolutionZip, parseSchemaDocument } from './solution-schema.mjs';
+import { readSolutionZip, parseSchemaDocument, parseZipDocument } from './solution-schema.mjs';
 import { parseSolutionXml, child, childText, labelsOf, pickLabel } from './solution-xml.mjs';
 import { solutionFormulaResolver } from './solution-formulas.mjs';
 import {
@@ -925,7 +925,7 @@ function readArchiveParts(base64) {
     )
       archive.payloadComponents.push(...solutionDocumentComponents(entry.data.toString('utf8'), entry));
   }
-  const documents = docs.map((doc) => ({ ...doc, file: doc.name, facts: parseSchemaDocument(doc.xml, doc) }));
+  const documents = docs.map((doc) => ({ ...doc, file: doc.name, ...parseZipDocument(doc.xml, doc) }));
   // A formula, calculated or rollup column names the file that holds its definition.
   const withFormula = solutionFormulaResolver(documents, []);
   for (const entity of documents.flatMap((doc) => doc.facts.entities ?? []))

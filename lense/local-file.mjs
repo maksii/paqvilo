@@ -85,6 +85,9 @@ export function stripByteOrderMark(text) {
   return text.startsWith(String.fromCodePoint(0xfeff)) ? text.slice(1) : text;
 }
 
+/** The refusal of savedText, for a reader that can go on without the file. */
+export class EncodingError extends Error {}
+
 /**
  * The content of a file a person saves, given its bytes decoded as UTF-8: the text without its byte order mark. UTF-16,
  * which Windows PowerShell 5.1 writes for `>` and `>>`, is refused by name: its mark decodes to two replacement
@@ -93,8 +96,8 @@ export function stripByteOrderMark(text) {
 export function savedText(text, file) {
   const marked = text.startsWith('\uFFFD\uFFFD');
   const wide = text.includes('\0');
-  if (marked && (wide || text.length === 2)) throw new Error(`${file} is saved as UTF-16. Save it as UTF-8.`);
-  if (wide) throw new Error(`${file} holds UTF-16 text or other NUL characters. Save it as UTF-8.`);
+  if (marked && (wide || text.length === 2)) throw new EncodingError(`${file} is saved as UTF-16. Save it as UTF-8.`);
+  if (wide) throw new EncodingError(`${file} holds UTF-16 text or other NUL characters. Save it as UTF-8.`);
   return stripByteOrderMark(text);
 }
 
