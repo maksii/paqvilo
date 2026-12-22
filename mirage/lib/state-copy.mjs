@@ -10,7 +10,7 @@ import { syncDirectory } from './record-page-file.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { keepFolder, keepOriginal } from './start-writes.mjs';
 import { claimStateFile, stateFileHolder } from './state-file-claim.mjs';
-import { stateFileSignature } from './state-storage.mjs';
+import { assertStateFile, stateFileSignature } from './state-storage.mjs';
 import { packJournalOf } from './transactional-files.mjs';
 
 /*
@@ -160,11 +160,18 @@ async function clearInterrupted(to) {
   await remove(staging);
 }
 
-/** The state file `from`, which must be a file. */
+/** The file `from`, which must exist. */
 async function sourceInfo(from) {
   const found = await info(from);
   if (!found?.isFile()) throw new DataError(`There is no state file ${from} to copy.`, 404, 'StateFileNotFound');
   return found;
+}
+
+/** Refuses a source that is missing or no state, and storage roots outside its folder, before anything is made. */
+async function assertSource(from, { storageRoots = [] } = {}) {
+  storageRootNames(from, storageRoots);
+  await sourceInfo(from);
+  await assertStateFile(from);
 }
 
 /** Refuses a destination that holds a state or its data, also data the source does not have: the copy would use it. */
@@ -307,9 +314,13 @@ async function claimFolder(folder) {
  * written beside `from`. The state file is put in place last, so an interrupted copy leaves no state at `to`.
  * `storageRoots` are the configured roots of local-disk storage. `durable` syncs the copy, so it survives a power loss.
  */
-export async function copyStateFiles(from, to, { storageRoots = [], durable = false } = {}) {
+export async function copyStateFiles(from, to, options) {
+  await assertSource(from, options);
+  await copyCheckedFiles(from, to, options);
+}
+
+async function copyCheckedFiles(from, to, { storageRoots = [], durable = false } = {}) {
   const parts = partsOf(from, to, storageRoots);
-  await sourceInfo(from);
   await fs.mkdir(path.dirname(to), { recursive: true });
   const claim = await claimFolder(path.dirname(to));
   try {
@@ -383,14 +394,16 @@ export async function seedStateFile(seed, file, options) {
   const from = path.resolve(seed),
     to = path.resolve(file);
   if (await info(to)) return remove(to + '.copying');
+  await assertSource(from, options);
   await refuseHeld(from);
-  await copyStateFiles(from, to, { ...options, durable: true });
+  await copyCheckedFiles(from, to, { ...options, durable: true });
 }
 
 /**
  * Copies the state file `from`, in any format, with its record pages, file bytes, keys and caches to the new state file
- * `to`. The source is only read, and several copies may run at once. Refuses a state that a runtime holds, and a
- * destination that has a state already. `storageRoots` lists each `providers.storage.<id>.root` of the source's settings.
+ * `to`. The source is only read, and several copies may run at once. Refuses a file that is no state, a state that a
+ * runtime holds, and a destination that has a state already. `storageRoots` lists each `providers.storage.<id>.root` of
+ * the source's settings.
  */
 export async function copyState(
   from = requiredArgument('copyState(from, to)', 'a source state file path'),
@@ -405,11 +418,12 @@ export async function copyState(
   const source = path.resolve(from),
     target = path.resolve(to);
   if (await info(target)) throw taken(target);
+  await assertSource(source, { storageRoots });
+  await refuseHeld(source);
   await fs.mkdir(path.dirname(target), { recursive: true });
   const claim = await claimStateFile(target);
   try {
-    await refuseHeld(source);
-    await copyStateFiles(source, target, { storageRoots, durable: true });
+    await copyCheckedFiles(source, target, { storageRoots, durable: true });
   } finally {
     await claim.release();
   }

@@ -67,6 +67,9 @@ that creates a registry cycle; generators may import runtime utilities lazily.
 | `{ name, description, load() }`        | Lazy body, memoized; each use receives a detached copy. Wins when `createOwned` is also present.                 |
 | `{ name, description, createOwned() }` | Ownership transfer for large generated presets (see below).                                                      |
 
+Each form takes an optional `version`, a string or a number. Raise it when the data of the preset changes: a state that
+the earlier version seeded then says so ([changed packs and kept state](#changed-packs-and-kept-state)).
+
 `createOwned({ records })` must return synchronously (an `async` factory or a returned promise is rejected as a preset
 that did not load an object) and must return a new private plain body on every call; do not keep or reuse its rows,
 arrays, mappings or other mutable objects after returning. When a runtime applies the preset, `records` is that
@@ -497,6 +500,10 @@ With `presetMode: bootstrap` the state outlives the pack version that seeded it.
 - **Data and slice rules stay as they were applied.** Mirage compares each applied dataset with the loaded pack and the
   startup profile, and warns when the version or an option (`profile`, `seed`, `counts`, `patchRows`,
   `groupMetadata`) differs. Without a version, only the options are compared.
+- **Data of a preset stays as it was applied.** Mirage records the `version` of each applied preset under
+  `provenance.presetVersions` in the state and warns when the loaded pack has another one. A preset without a version,
+  or a state that recorded none, is not compared. On a site a preset replaces all data, so only the last one counts. A
+  runtime without a portal replaces only the tables that the preset has, and compares every preset whose rows can remain.
 
 The warnings appear in the startup output, `paqvilo mirage status`, `paqvilo mirage preflight` (with the same
 `--profile` and `--state` as the start; without `--state`, both use the default state file of the selected site) and on
@@ -506,6 +513,8 @@ the **Data packs** page of `/_sim/`. `startupPreset.drift` lists them in JSON ou
 | ----------------------------- | -------------------------------------------------------------------------------- |
 | `DATASET_DRIFT`               | The pack or the profile defines an applied dataset differently.                  |
 | `DATASET_VERSION_UNAVAILABLE` | The current version could not be read, for example because a generator failed.   |
+| `PRESET_DRIFT`                | The pack has another version of a preset that seeded the state.                  |
+| `PRESET_VERSION_UNAVAILABLE`  | That preset is not registered any more, or its version could not be read.        |
 | `PACK_RULES_DRIFT`            | Local edits, or a state of an earlier toolkit, keep rules that the pack changed. |
 | `PACK_RULES_FOLLOWED`         | Information: this start took over changed pack rules.                            |
 | `PACK_RULES_UNAVAILABLE`      | The preset that installed the rules is not registered, so they stay as they are. |
@@ -515,7 +524,11 @@ Data is not replaced until you ask for it:
 ```sh
 paqvilo mirage start --site my-site --refresh-dataset review-v1   # one dataset; repeat the option for more
 paqvilo mirage start --site my-site --refresh-rules               # the rules of the startup preset
+paqvilo mirage start --site my-site --preset base --preset-mode always  # the data of a preset, once
 ```
+
+A preset is applied as a whole: your edits of its tables are lost. Applying it in `/_sim/` or resetting the state there
+does the same on a running site. Each of them records the version of the pack and ends the warning.
 
 A dataset refresh takes back the rows, rules, permissions, memberships and personas that the slice added, including your
 edits of them, and applies the slice again. Other data stays. A row that other data still refers to also stays, and
@@ -537,13 +550,13 @@ A saved rule that the loaded pack can no longer run, for example because its exp
 start with `STATE_RULE_UNLOADABLE`. The error names the state file, the rule, its pack and the option that replaces it.
 `--preset-mode always` does not check rules that it replaces.
 
-Two declarations keep these checks fast. Put `plugins` beside `load` or `createOwned` in a lazy preset, and Mirage reads
-the rules without generating the preset. They then supply the rules of the preset. Without it, each start on a kept
-state that holds rules runs `load` or `createOwned` once more to compare them; rows given to `records.table()` as an
-iterable are not generated for that. Put a `version` on the dataset
-function (`Object.assign(generate, { version: 2 })`) or on `profiles[name]`, and Mirage does not run the generator to
-learn its version. `mirage preflight` compares a kept state in the same way. Otherwise the offline reports generate no
-preset or dataset ([what preflight reads of a preset](capabilities-and-preflight.md)).
+Two declarations keep these checks fast. Put `plugins` and `version` beside `load` or `createOwned` in a lazy preset, and
+Mirage reads them without generating the preset. They then replace those of the generated body. Without them, each start
+on a kept state that holds rules, or that recorded a version, runs `load` or `createOwned` once more to compare them;
+rows given to `records.table()` as an iterable are not generated for that. Put a `version` on the dataset function
+(`Object.assign(generate, { version: 2 })`) or on `profiles[name]`, and Mirage does not run the generator to learn its
+version. `mirage preflight` compares a kept state in the same way. Otherwise the offline reports generate no preset or
+dataset ([what preflight reads of a preset](capabilities-and-preflight.md)).
 
 ### Dataset errors
 

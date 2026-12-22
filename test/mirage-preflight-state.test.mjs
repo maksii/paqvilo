@@ -88,3 +88,49 @@ test(
     assert.match(refused.stdout, /BLOCKING unsupported state:pack-rules/);
   },
 );
+
+test(
+  'preflight and start name the preset whose version differs, until it is applied again',
+  { timeout: SCENARIO_HANG_GUARD_MS },
+  async (t) => {
+    const { directory, write, run } = smallPortal(t, {
+      catalogue: { sites: { contoso: site({ dataPacks: ['./pack.mjs'], preset: 'base', presetMode: 'bootstrap' }) } },
+    });
+    ownStartedRuntimes(t, [], { ownershipFile: path.join(directory, '.paqvilo/mirage/sessions.json') });
+    const versioned = (version) => pack(1).replace("name: 'Base',", `name: 'Base', version: '${version}',`);
+    const drift = async (...args) => {
+      const { status, stdout, stderr } = await run('mirage', 'preflight', '--json', ...args);
+      assert.equal(status, 0, stdout + stderr);
+      return JSON.parse(stdout).diagnostics.filter(({ code }) => code === 'PRESET_DRIFT');
+    };
+    const start = async (...args) => {
+      const started = await run('mirage', 'start', ...args);
+      assert.equal(started.status, 0, started.stdout + started.stderr);
+      assert.equal((await run('mirage', 'stop')).status, 0);
+      return started.stdout + started.stderr;
+    };
+    write('pack.mjs', versioned(1));
+    await start();
+    assert.deepEqual(await drift(), []);
+    write('pack.mjs', versioned(2));
+    const [finding, ...others] = await drift();
+    assert.equal(others.length, 0);
+    assert.deepEqual([finding.preset, finding.stored, finding.current], ['base', '1', '2']);
+    assert.match(await start(), /preset 'base' of data pack 'contoso' changed .*stored version 1, current version 2/);
+    assert.doesNotMatch(await start('--preset', 'base', '--preset-mode', 'always'), /changed since it was applied/);
+    assert.deepEqual(await drift(), []);
+  },
+);
+
+test('a --state file that is no state is refused and kept', { timeout: SCENARIO_HANG_GUARD_MS }, async (t) => {
+  const { write, run } = smallPortal(t, { catalogue: { sites: { contoso: site() } } });
+  for (const text of ['[]\n', '{ "name": "contoso", "version": "1.0.0" }\n']) {
+    const file = write('settings.json', text);
+    for (const command of ['preflight', 'start']) {
+      const { status, stdout, stderr } = await run('mirage', command, '--state', 'settings.json');
+      assert.notEqual(status, 0, `${command}: ${stdout}`);
+      assert.match(stdout + stderr, /settings\.json is not a Mirage state/, command);
+      assert.equal(fs.readFileSync(file, 'utf8'), text, command);
+    }
+  }
+});

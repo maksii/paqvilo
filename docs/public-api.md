@@ -369,7 +369,8 @@ returns value-free errors for invalid configuration bodies and links without gen
 `stateFileHolder(file)` resolves to `{ pid: number | null, url: string | null, unknown?: true }` for the Mirage that holds
 the state file, or to `null`. `unknown: true` says that a holder can neither be named nor ruled out.
 `copyState(from, to, { storageRoots?: string[] })` resolves to nothing once the closed state `from` and everything that
-belongs to it is at `to`; `createSimulator({ seedState: from, stateFile })` does the same when `stateFile` does not exist
+belongs to it is at `to`; `createSimulator({ seedState: from, stateFile })` does the same when `stateFile` does not
+exist. Both reject a file that is no state with `StateFileInvalid` (400) before they create anything
 ([copy a state](../mirage/docs/state-storage.md#copy-a-state)).
 
 ## Connect to a running local runtime

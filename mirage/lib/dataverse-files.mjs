@@ -20,7 +20,7 @@ import {
   preferenceApplied,
 } from './dataverse-odata.mjs';
 import { formattedValue, guidKey } from './dataverse-values.mjs';
-import { standardFields } from './dataverse-standard.mjs';
+import { columnsOf, fileColumn, fileColumnKind, kindOf } from './dataverse-file-columns.mjs';
 import { contentDisposition, fileColumnDisposition, fileColumnNameHeader } from './response-headers.mjs';
 import { authorizeGrant, validateServiceProfile } from './local-organization-service.mjs';
 import { denied as fieldDenied } from './dataverse-fls.mjs';
@@ -31,6 +31,8 @@ import { lexicalNumeric } from './exact-numeric.mjs';
 import { pngThumbnail } from './portal-png.mjs';
 import { bmpThumbnail, gifThumbnail } from './portal-image-formats.mjs';
 import { unmatchedMediaMessage } from './dataverse-payload-reader.mjs';
+
+export { columnsOf, fileColumnKind };
 
 const CHUNK_SIZE = 4194304;
 // The size from which a whole file download is streamed without a Content-Length: live cov8b-writes/1797669594674
@@ -332,37 +334,7 @@ export const mimeOfName = (name) => {
   return Object.hasOwn(MIME_BY_EXTENSION, extension) ? MIME_BY_EXTENSION[extension] : null;
 };
 
-const kindOf = (def) => {
-  const type = String(def?.dataverseType ?? def?.columnMetadata?.type ?? '').toLowerCase();
-  return type === 'file' || type === 'image' ? type : null;
-};
-// A standard table's own file and image columns. A Solution that customises the table exports only the columns it adds
-// or changes, so these are in neither part of its mapping.
-const standardMedia = new Map();
-function standardMediaColumns(logical) {
-  if (!standardMedia.has(logical))
-    standardMedia.set(
-      logical,
-      Object.entries(standardFields(logical)).filter(([, def]) => kindOf(def)),
-    );
-  return standardMedia.get(logical);
-}
-/**
- * A table's columns by logical name: Solution-imported columns live in mapping.fieldMetadata, project mappings and
- * API-created columns in mapping.fields (which wins for a column in both). A standard table's file and image columns
- * the mapping does not state come last, so the mapping's own columns keep their order (audit column numbers).
- */
-export const columnsOf = (mapping) => {
-  const columns = { ...mapping?.fieldMetadata, ...mapping?.fields };
-  for (const [column, def] of standardMediaColumns(mapping?.logicalName)) columns[column] ??= def;
-  return columns;
-};
 const NOTE_TABLES = new Set(['annotation', 'activitymimeattachment']);
-const fileColumn = (mapping, column) => {
-  const def = columnsOf(mapping)[column],
-    kind = kindOf(def);
-  return kind ? { column, kind, def } : null;
-};
 const mediaColumns = (mapping) =>
   Object.entries(columnsOf(mapping)).flatMap(([column, def]) => {
     const kind = kindOf(def);
@@ -372,8 +344,6 @@ const imageColumns = (mapping) => Object.entries(columnsOf(mapping)).filter(([, 
 // The columns a read derives from a file or an image column: a write may send them, and the service drops them (live
 // cov-writes writes.post-readonly-file-image-parts).
 const COMPANIONS = { file: ['_name'], image: ['_url', 'id', '_timestamp'] };
-/** The kind (file or image) of a table's column, or null. */
-export const fileColumnKind = (mapping, column) => fileColumn(mapping, column)?.kind ?? null;
 /** Whether name is a read-only companion of one of the table's file or image columns. */
 export const isFileCompanion = (mapping, name) =>
   Object.entries(columnsOf(mapping)).some(([column, def]) =>

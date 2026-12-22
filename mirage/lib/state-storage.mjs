@@ -34,6 +34,19 @@ const NEWER_MAGIC = /^\{"\$paqvilo":"mirage-state-journal-v([4-9]|[1-9]\d+)"/;
 const MINIMUM_TAIL_BYTES = 16 * 1024 * 1024;
 const overLimit = Symbol('journal limit');
 const STATE_VERSION = 1;
+const NO_STATE = 'StateFileInvalid';
+const DATA_SECTIONS = ['tables', 'mappings', 'simulator', 'dataverse'];
+const STATE_KEYS = new Set([
+  'version',
+  'rowVersion',
+  'permissions',
+  'plugins',
+  'presets',
+  'settings',
+  'personaCatalog',
+  'provenance',
+  ...DATA_SECTIONS,
+]);
 const DEFAULT_JOURNAL_THRESHOLD = 16 * 1024 * 1024;
 const DEFAULT_COMPACTION_IDLE_MS = 2000;
 const REPLAY_BUFFER_ENTRIES = 4096;
@@ -54,17 +67,37 @@ const newerState = (format, file) =>
     400,
     'StateVersion',
   );
+const noState = (file, reason) =>
+  new DataError(
+    `The file ${file} is not a Mirage state: ${reason}. It is left as it is. Pass the path of a state file, or of a file that does not exist yet.`,
+    400,
+    NO_STATE,
+  );
 /**
  * The failure of a state file whose content cannot be parsed or fails its integrity check: the bare parser message names
  * neither the file nor what to do, and V8's text about a damaged line quotes it. Any other failure (a lock, a
  * permission, a newer format) explains itself.
  */
 function unreadableState(file, cause) {
+  if (cause.code === 'EISDIR') return noState(file, 'it is a folder');
   if (!(cause instanceof SyntaxError) && cause.code !== 'StateIntegrity') return cause;
   const reason = cause.message.endsWith(' is not valid JSON') ? 'a line is not valid JSON' : cause.message;
   const message = `The local state file ${file} cannot be read: ${reason}. It is left as it is. Move it aside to start from the sources and the preset, or pass --state <other file>; put a good copy back to keep its data.`;
-  const failure = cause.code ? new DataError(message, cause.status, cause.code) : new Error(message);
+  const failure = new DataError(message, cause.status ?? 400, cause.code ?? NO_STATE);
   return Object.assign(failure, { cause });
+}
+const isObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+/** Why `value`, the parsed content of a JSON file, is no state, or null. A state may lack any section, even all of them. */
+function noStateReason(value) {
+  if (Array.isArray(value)) return 'it holds a JSON list';
+  if (!isObject(value)) return 'it holds no JSON object';
+  if (DATA_SECTIONS.some((section) => isObject(value[section]))) return null;
+  return Object.keys(value).every((key) => STATE_KEYS.has(key)) ? null : 'it holds JSON without a section of a state';
+}
+/** Refuses JSON that is no state: a runtime would start on it and write its own state over the file. */
+function assertStateContent(state, file) {
+  const reason = noStateReason(state);
+  if (reason) throw noState(file, reason);
 }
 /** Refuses a state of a later version than this release writes. A state without a version is an ordinary state. */
 export function assertStateVersion(state, file) {
@@ -80,6 +113,15 @@ export const stateFileSignature = (info, platform = process.platform) =>
 const signature = stateFileSignature;
 const identity = (info) => [info.dev, info.ino].join(':');
 const fileSignature = async (file) => signature(await stat(file, { bigint: true }));
+async function firstBytes(file, length) {
+  const handle = await open(file, 'r');
+  try {
+    const { bytesRead, buffer } = await handle.read(Buffer.alloc(length));
+    return buffer.subarray(0, bytesRead).toString();
+  } finally {
+    await handle.close();
+  }
+}
 const put = (object, key, value) =>
   Object.defineProperty(object, key, { value, writable: true, enumerable: true, configurable: true });
 
@@ -415,15 +457,7 @@ export class StateStorage {
     // those lines are checksummed but not parsed.
     const skipTables = selected && !selected.has('tables');
     const before = await fileSignature(this.file);
-    const handle = await open(this.file, 'r');
-    let prefix;
-    try {
-      const buffer = Buffer.alloc(Buffer.byteLength(magicOf(FORMAT)));
-      const { bytesRead } = await handle.read(buffer);
-      prefix = buffer.subarray(0, bytesRead).toString();
-    } finally {
-      await handle.close();
-    }
+    const prefix = await firstBytes(this.file, Buffer.byteLength(magicOf(FORMAT)));
     const newer = NEWER_MAGIC.exec(prefix);
     if (newer) throw newerState(`state journal v${newer[1]}`, this.file);
     let state;
@@ -595,6 +629,7 @@ export class StateStorage {
         yield decoder.end();
       }
       state = await parseJsonStream(chunks(this.file), { onObject: retainText });
+      assertStateContent(state, this.file);
       this.digest = hash.digest('hex');
       // An explicit reload can switch a previously journaled file back to JSON.
       // Never append using offsets and a hash inherited from that previous file.
@@ -811,5 +846,24 @@ export async function readStateFile(file = requiredArgument('readStateFile(file)
     return storage.recordSession ? cloneStateData(state) : state;
   } finally {
     storage.recordSession?.close();
+  }
+}
+
+/**
+ * Refuses a file that is no state, and a state of a newer release, before it is copied. A journal is known by its header
+ * and its first transaction, however large it is; a plain JSON state, which stays small, is read.
+ */
+export async function assertStateFile(file) {
+  const [header, first = ''] = (await firstBytes(file, 256)).split(/(?<=\n)/);
+  if (FORMATS.has(header)) {
+    if (first.startsWith('{"op":"begin"')) return;
+    throw new DataError(`The file ${file} is not a Mirage state: its journal holds no data.`, 400, NO_STATE);
+  }
+  try {
+    await new StateStorage(file).readState({ sections: [] });
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    const message = `The file ${file} is not a Mirage state: it is neither a state journal nor whole JSON.`;
+    throw Object.assign(new DataError(message, 400, NO_STATE), { cause: error });
   }
 }

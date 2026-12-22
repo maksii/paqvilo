@@ -69,6 +69,9 @@ const simulator = await createSimulator({
   each runtime has its own. `seedState` copies the roots that the new runtime's settings name. `copyState` reads no
   settings: pass them as `copyState(from, to, { storageRoots: ['files'] })`, relative to the folder of `from`. Bytes in
   Azurite or in a pack's storage are not copied; both runtimes use them.
+- **The source must be a state.** Text, an empty file, a JSON list, other JSON without a section of a state and the
+  other files of a state folder are refused with 400 `StateFileInvalid`, and a missing file or a folder with 404
+  `StateFileNotFound`. Nothing is created then. `seedState` checks the same.
 - The source is only read. Several copies may run at once, and later writes to a copy never reach the source.
 - A state that a runtime holds, or may hold, is refused with 409 `StateFileInUse`: stop that runtime first. A source that
   changes while it is copied is refused with `StateConflict`. A source with an unfinished write of
@@ -99,7 +102,10 @@ const simulator = await createSimulator({
   Restart verifies the checksums and ignores a transaction left unfinished by an interrupted write; the next locked
   commit removes that tail. A damaged committed checksum fails with `StateIntegrity`.
 - **A state of a newer release** (a later state version or journal format) is refused with `StateVersion` at start, by
-  `readStateFile` and on import. The refused file and its journal stay unchanged.
+  `readStateFile`, `copyState` and on import. The refused file and its journal stay unchanged.
+- **A file that is no state** is refused with `StateFileInvalid` by a start, `mirage preflight`, the `mirage data`
+  commands, `readStateFile` and `copyState`, also when it is valid JSON such as a list or a `package.json`. The file
+  stays unchanged. `{}` is an empty state.
 - **Writers** are serialized by an exclusive sibling lock. Before writing, the store compares the file identity, byte
   length and nanosecond modification time with what it loaded (plus the change time on POSIX; Windows excludes it
   because NTFS can update it on a plain read). Any difference is a `StateConflict`, even for an equal-size edit. Two

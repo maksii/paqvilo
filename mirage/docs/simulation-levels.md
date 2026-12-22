@@ -25,7 +25,10 @@ paqvilo mirage start --project ./mirage.project.yml --simulation dry-run
 
 `simulation` takes only `level`; any other key, or another value, fails at startup. Source and bootstrap imports
 establish the initial schema at every level. Creating a table, adding a column or importing schema through a running API
-is a schema change, including one made by trusted extension code inside the transaction.
+is a schema change, including one made by trusted extension code inside the transaction. The tables that the portal
+runtime adds itself on first use are not: multistep form sessions (`adx_webformsession`), external identities
+(`adx_externalidentity`), invitation redemptions (`adx_inviteredemption`) and stored web role memberships. The
+import of a state that has them is none either. A changed column or key of such a table is a schema change again.
 
 A configuration that omits `simulation` keeps the older private local-state persistence: every write goes to the ignored
 state file and schema changes are allowed. Administration labels it `local-state`; it is not pack writeback. New guided
@@ -114,9 +117,13 @@ The control plane is private runtime state at every level, so only business tabl
   references, and the Power Pages configuration tables of both data models (including
   `powerpagesite`/`powerpagecomponent`/`mspp_*`);
 - the deployment-profile pin and operation choices (`/_sim/api/operations`, including local flow activation);
+- multistep form sessions, external identities, invitation redemptions, web role memberships and time zones; a pack that
+  declares a DATA owner for `adx_inviteredemption`, a membership table or a time zone table gets those rows;
 - run history (`workflowlog`, `processsession`, `asyncoperation`, `plugintracelog`).
 
-Flow activation, a profile switch and a preset apply therefore work at `simulation`. A preset applied through `/_sim/`
+Flow activation, a profile switch, a reset and a preset apply therefore work at `simulation`. Rows that belong to a
+business record are business rows too: creating a contact or an account also creates `customeraddress` rows, so declare
+an owner for that table beside `contact` or `account`. A preset applied through `/_sim/`
 needs a DATA owner for each business table it writes (`SimulationDataTargetRequired` otherwise). Its table mappings are
 declared schema and are accepted at every level. Any other schema it carries (custom API definitions, request
 parameters, response properties, metadata) keeps the level's rule: below `deep` the apply answers 403

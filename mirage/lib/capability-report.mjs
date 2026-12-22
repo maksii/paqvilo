@@ -462,6 +462,7 @@ async function savedFindings({ stateFile, preset, presetMode, startupProfile, pa
     preset,
     presetMode,
     library: presets(),
+    mergesPresets: !portal,
     datasets: profileDatasets(startupProfile?.datasets),
     sources: { packs, portal, metadata },
   });

@@ -74,7 +74,7 @@ function files({ contactRights = ['read', 'append', 'appendto', 'write'], compon
   };
 }
 
-async function site(t, options = {}, { directory = null, stateFile = null } = {}) {
+async function site(t, options = {}, { directory = null, stateFile = null, ...simulatorOptions } = {}) {
   let sourceDir = directory;
   if (!sourceDir) {
     sourceDir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'pp-webrole-membership-'));
@@ -90,6 +90,7 @@ async function site(t, options = {}, { directory = null, stateFile = null } = {}
     watch: false,
     port: 0,
     ...(stateFile ? { stateFile } : {}),
+    ...simulatorOptions,
     initial: {
       mappings: { contact: { entitySet: 'contacts', idColumn: 'contactid', nameColumn: 'fullname' } },
       tables: {
@@ -204,4 +205,29 @@ test('a permitted membership $ref changes the roles every portal surface reads a
   assert.deepEqual(await second.reads(), { contacts: ['Invented contact'], roles: ['Runner'] });
   assert.equal((await second.disassociate()).status, 204, 'removing an absent link changes nothing');
   assert.deepEqual(await second.roles(), ['Runner']);
+});
+
+// @test-kind contract: the stored memberships are private runtime state at every simulation level (mirage/docs/simulation-levels.md).
+test('a permitted membership $ref works at every simulation level, without a pack DATA owner', async (t) => {
+  const stateDirectory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'pp-webrole-membership-levels-'));
+  ownedFixture(t).remove(() => fs.rm(stateDirectory, { recursive: true, force: true }));
+  for (const level of ['dry-run', 'simulation', 'deep']) {
+    const options = { simulation: { level }, stateFile: path.join(stateDirectory, level, 'state.json') };
+    const fixture = await site(t, {}, options);
+    assert.equal((await fixture.associate()).status, 204, level);
+    assert.deepEqual(await fixture.roles(), ['Runner', 'Target'], level);
+    assert.equal((await fixture.disassociate()).status, 204, level);
+    assert.deepEqual(await fixture.roles(), ['Runner'], level);
+    if (level !== 'dry-run') continue;
+    // Another runtime takes the exported state, although its own has no such table yet.
+    const state = await (await fetch(`${fixture.app.adminOrigin}/_sim/api/state/export`)).text();
+    const other = await site(t, {}, { simulation: { level } });
+    const imported = await fetch(`${other.app.adminOrigin}/_sim/api/state/import`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-sim-csrf': other.app.csrf },
+      body: state,
+    });
+    assert.equal(imported.status, 200, await imported.text());
+    assert.deepEqual(await other.roles(), ['Runner']);
+  }
 });
