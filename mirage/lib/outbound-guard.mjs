@@ -1,6 +1,6 @@
 // The loopback-only guard of a child process and everything it starts: a preload for Node and a startup hook for .NET.
-// Both are switched on through environment variables, which children inherit. The guard covers the standard clients of
-// trusted code; it is no sandbox.
+// Both are switched on through environment variables, which children inherit. What they cannot refuse they append to a
+// file, which is read here. The guard is for trusted code; it is no sandbox.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,6 +15,9 @@ const HOOK_SOURCE = fileURLToPath(new URL('./outbound-guard-hook.cs', import.met
 const HOOK_FILE = 'PaqviloOutboundGuard.dll';
 // hang guard only: the compiler needs a second
 const COMPILE_GUARD_MS = 120_000;
+const REPORT_POLL_MS = 500;
+const MAX_REPORTS = 100; // per service
+const MAX_REPORT_CHARS = 500;
 
 /** Compiles the startup hook into `into`. The SDK's own netstandard reference needs no package download. */
 function buildHook(toolchain, into, run) {
@@ -50,17 +53,44 @@ export const proxyVariables = (env) =>
     .filter((name) => PROXY_VARIABLE.test(name) && env[name])
     .sort((a, b) => (a < b ? -1 : 1));
 
+/** Passes each new line of `file` once to `reported`. Returns the end of it, which reads what is left. */
+function followReports(file, reported) {
+  fs.writeFileSync(file, '');
+  const seen = new Set();
+  const read = () => {
+    let text;
+    try {
+      text = fs.readFileSync(file, 'utf8');
+    } catch {
+      return; // A temporary folder can be emptied.
+    }
+    for (const line of text.slice(0, text.lastIndexOf('\n') + 1).split(/\r?\n/)) {
+      const entry = line.slice(0, MAX_REPORT_CHARS);
+      if (!entry || seen.has(entry) || seen.size >= MAX_REPORTS) continue;
+      seen.add(entry);
+      reported(entry);
+    }
+  };
+  fs.watchFile(file, { interval: REPORT_POLL_MS, persistent: false }, read);
+  return () => {
+    fs.unwatchFile(file, read);
+    read();
+  };
+}
+
 const isDotnet = (command) => /^dotnet(?:\.exe)?$/i.test(path.basename(command.replaceAll('\\', '/')));
 
 /**
  * Prepares the guard for a set of child processes. `rewrites` is an ordered list of { from, to } URL prefixes, as
- * pluginOutboundSettings returns it. `environment(env, command)` returns `env` with the guard switched on; startup hooks
- * and Node options that `env` already sets keep running, after the guard. Its proxy settings are left out; the caller reports
- * them (proxyVariables). `close()` removes the compiled hook once the processes have ended.
+ * pluginOutboundSettings returns it. `environment(env, command, reported)` returns `env` with the guard switched on; startup
+ * hooks and Node options that `env` already sets keep running, after the guard. Its proxy settings are left out; the caller
+ * reports them (proxyVariables). `reported(text)` receives what the processes do that the guard cannot refuse. `close()` removes the compiled hook once the processes have ended.
  */
 export function outboundGuard(rewrites, { toolchain = dotnetToolchain(), run = spawnSync } = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'paqvilo-outbound-guard-'));
+  const followed = [];
   const close = () => {
+    for (const end of followed.splice(0)) end();
     try {
       fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
     } catch {
@@ -80,13 +110,16 @@ export function outboundGuard(rewrites, { toolchain = dotnetToolchain(), run = s
   const rules = rewrites.map(({ from, to }) => `${from} ${to}`).join(' ');
   return {
     close,
-    environment(env, command = []) {
+    environment(env, command = [], reported = () => {}) {
       if (!toolchain && command[0] && isDotnet(command[0]))
         throw new Error('outbound: loopback-only needs a .NET SDK 10 or later to guard a .NET companion service.');
       const proxies = new Set(proxyVariables(env));
+      const reports = path.join(folder, `reports-${followed.length}.txt`);
+      followed.push(followReports(reports, reported));
       return {
         ...Object.fromEntries(Object.entries(env).filter(([name]) => !proxies.has(name))),
         PAQVILO_OUTBOUND_REWRITES: rules,
+        PAQVILO_OUTBOUND_REPORT: reports,
         // Quoted: the installation folder may contain spaces.
         NODE_OPTIONS: ['--require ' + JSON.stringify(NODE_GUARD), env.NODE_OPTIONS].filter(Boolean).join(' '),
         DOTNET_STARTUP_HOOKS: [hook, env.DOTNET_STARTUP_HOOKS].filter(Boolean).join(path.delimiter),

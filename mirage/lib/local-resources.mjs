@@ -103,29 +103,198 @@ const rulesOf = (entry) =>
     ? STAND_INS[entry.standIn].map((text) => [text, true])
     : [[entry.url.replace(/^https?:\/\//, ''), false]];
 
+// The text with each [start, end, replacement] applied. Runs here and in the page.
+function replaceAt(text, edits) {
+  let result = text;
+  for (const [start, end, replacement] of edits.toSorted((a, b) => b[0] - a[0]))
+    result = result.slice(0, start) + replacement + result.slice(end);
+  return result;
+}
+
+// Returns a function that rewrites the mapped tags in markup which a page script is about to insert, so that the browser
+// never requests the external URL; every other character stays. A tag counts only when a parser without scripts and
+// requests finds it as an element, not in text, a comment or an attribute value. `local(tag, value)` returns the local
+// address, or null. Runs in the page only.
+function markupRewriter(attributes, local, replace) {
+  const TAG = /<(script|link|iframe)(?=[\s/])(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
+  const VALUE = /"[^"]*"|'[^']*'|[^\s>]+/;
+  const ATTRIBUTE = new RegExp(String.raw`([^\s"'>/=]+)(?:\s*=\s*(?:${VALUE.source}))?`, 'g');
+  const MARK = 'data-sim-resource-';
+  const inert = document.implementation.createHTMLDocument('');
+  const parseInto = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML').set;
+
+  function candidate(match) {
+    const tag = match[1].toLowerCase();
+    const start = match.index + 1 + tag.length;
+    const found = new Map();
+    // The first attribute of a name counts, as in the parser.
+    for (const { 0: text, 1: name, index } of match[0].slice(1 + tag.length, -1).matchAll(ATTRIBUTE)) {
+      const key = name.toLowerCase();
+      const at = start + index;
+      if (!found.has(key)) found.set(key, { start: at, nameEnd: at + name.length, end: at + text.length });
+    }
+    return { source: found.get(attributes[tag]), integrity: found.get('integrity') };
+  }
+  function elementsOf(text) {
+    const template = inert.createElement('template');
+    parseInto.call(template, text);
+    const pending = [template.content],
+      elements = [];
+    while (pending.length)
+      for (const element of pending.pop().querySelectorAll('script, link, iframe, template'))
+        if (element.localName === 'template') pending.push(element.content);
+        else if (!element.closest('noscript')) elements.push(element); // Text, where scripts run.
+    return elements;
+  }
+
+  return (text) => {
+    const candidates = Array.from(text.matchAll(TAG), candidate).filter(({ source }) => source);
+    if (!candidates.length) return text;
+    // Each address attribute gets a name of its own, which tells what became of it and gives its decoded value.
+    const marked = replace(
+      text,
+      candidates.map(({ source }, index) => [source.start, source.nameEnd, MARK + index]),
+    );
+    const edits = [];
+    for (const element of elementsOf(marked)) {
+      const mark = element.getAttributeNames().find((name) => name.startsWith(MARK));
+      const path = mark && local(element.localName, element.getAttribute(mark));
+      const { source, integrity } = (path && candidates[mark.slice(MARK.length)]) || {};
+      if (!source) continue;
+      const value = path.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
+      edits.push([source.start, source.end, `${attributes[element.localName]}="${value}"`]);
+      if (integrity) edits.push([integrity.start, integrity.end, '']);
+    }
+    return replace(text, edits);
+  };
+}
+
+// Markup that page scripts insert as text.
+function installMarkup(rewrite) {
+  const TEXT_ONLY = /^(?:script|style|textarea|title|xmp|noscript|noembed|noframes|iframe|plaintext)$/;
+  let policy = null;
+  // `value` is a string, or a TrustedHTML object, which a page can require.
+  function rewritten(value) {
+    if (value == null) return value;
+    const text = String(value);
+    const changed = rewrite(text);
+    if (changed === text) return value;
+    if (typeof value === 'string') return changed;
+    try {
+      policy ??= globalThis.trustedTypes.createPolicy('paqvilo-local-resources', { createHTML: (html) => html });
+      return policy.createHTML(changed);
+    } catch {
+      return value; // The page allows no other policy.
+    }
+  }
+  // Only what enters this document: a script can inspect markup in another one, and its nodes are mapped on insertion.
+  // `target` is a node or a range.
+  const inPage = (target) => {
+    const node = target.startContainer ?? target;
+    return (node.ownerDocument ?? node) === document;
+  };
+  const isText = (target, place) =>
+    TEXT_ONLY.test(target.localName ?? '') && !/^(?:beforebegin|afterend)$/i.test(place);
+
+  for (const [type, name] of [
+    [Element, 'innerHTML'],
+    [Element, 'outerHTML'],
+    [ShadowRoot, 'innerHTML'],
+  ]) {
+    const property = Object.getOwnPropertyDescriptor(type.prototype, name);
+    Object.defineProperty(type.prototype, name, {
+      ...property,
+      set(value) {
+        const place = name === 'outerHTML' ? 'beforebegin' : '';
+        property.set.call(this, inPage(this) && !isText(this, place) ? rewritten(value) : value);
+      },
+    });
+  }
+  for (const [type, name, position] of [
+    [Element, 'insertAdjacentHTML', 1],
+    [Element, 'setHTMLUnsafe', 0],
+    [ShadowRoot, 'setHTMLUnsafe', 0],
+    [Range, 'createContextualFragment', 0],
+  ]) {
+    const method = type.prototype[name];
+    if (!method) continue; // An older browser.
+    type.prototype[name] = function (...args) {
+      if (args.length > position && inPage(this) && !isText(this, position ? args[0] : ''))
+        args[position] = rewritten(args[position]);
+      return method.apply(this, args);
+    };
+  }
+  for (const name of ['write', 'writeln']) {
+    const method = Document.prototype[name];
+    Document.prototype[name] = function (...parts) {
+      // A tag can continue in the next argument.
+      const whole = parts.length > 1 && parts.every((part) => typeof part === 'string') ? [parts.join('')] : parts;
+      return method.apply(this, inPage(this) ? whole.map(rewritten) : parts);
+    };
+  }
+}
+
+// Nodes of another document, such as one that DOMParser made or the content of a template, when they enter this one.
+function installAdoption(attributes, local) {
+  const selector = Object.entries(attributes)
+    .map(([tag, name]) => `${tag}[${name}]`)
+    .join(',');
+  function mapTree(node) {
+    const elements = node.querySelectorAll ? [...node.querySelectorAll(selector)] : [];
+    if (node.matches?.(selector)) elements.push(node);
+    for (const element of elements) {
+      const name = attributes[element.localName];
+      const value = element.getAttribute(name);
+      if (local(element.localName, value)) element.setAttribute(name, value);
+    }
+    return node;
+  }
+  const isForeign = (value) => value instanceof Node && value.ownerDocument !== document;
+  for (const [type, names] of [
+    [Node, ['appendChild', 'insertBefore', 'replaceChild']],
+    [Element, ['append', 'prepend', 'replaceChildren', 'before', 'after', 'replaceWith', 'insertAdjacentElement']],
+    [CharacterData, ['before', 'after', 'replaceWith']],
+    [DocumentFragment, ['append', 'prepend', 'replaceChildren']],
+    [Range, ['insertNode']],
+    [Document, ['adoptNode']],
+  ])
+    for (const name of names) {
+      const method = type.prototype[name];
+      type.prototype[name] = function (...args) {
+        const target = this.startContainer ?? this; // A range, or a node.
+        if ((target.ownerDocument ?? target) === document) args.filter(isForeign).forEach(mapTree);
+        return method.apply(this, args);
+      };
+    }
+  const importNode = Document.prototype.importNode;
+  Document.prototype.importNode = function (...args) {
+    const copy = importNode.apply(this, args);
+    return this === document ? mapTree(copy) : copy;
+  };
+}
+
 // Elements that page scripts create get the same local URLs, before the browser requests anything.
 function installInPage(rules, root, address, attributes) {
-  const localized = new WeakSet();
+  const isLocal = (element) => Boolean(element.getAttribute(attributes[element.localName])?.startsWith(root));
   const local = (element, name, value) => {
     const tag = element.localName;
     if (attributes[tag] !== name) return value;
     const found = address(rules, root, tag, value);
     if (!found) return value;
-    localized.add(element);
     element.removeAttribute('integrity');
     return found.path;
   };
   const setAttribute = Element.prototype.setAttribute;
   Element.prototype.setAttribute = function (name, value) {
     const key = String(name).toLowerCase();
-    if (key === 'integrity' && localized.has(this)) return;
+    if (key === 'integrity' && isLocal(this)) return;
     setAttribute.call(this, name, local(this, key, value));
   };
   const setAttributeNS = Element.prototype.setAttributeNS;
   Element.prototype.setAttributeNS = function (namespace, name, value) {
     // These attributes have no namespace, and this method keeps the letter case of a name.
     const key = namespace ? '' : String(name);
-    if (key === 'integrity' && localized.has(this)) return;
+    if (key === 'integrity' && isLocal(this)) return;
     setAttributeNS.call(this, namespace, name, local(this, key, value));
   };
   for (const [type, name] of [
@@ -139,7 +308,7 @@ function installInPage(rules, root, address, attributes) {
     Object.defineProperty(type.prototype, name, {
       ...property,
       set(value) {
-        if (name === 'integrity' && localized.has(this)) return;
+        if (name === 'integrity' && isLocal(this)) return;
         property.set.call(this, local(this, name, value));
       },
     });
@@ -214,9 +383,10 @@ export function createLocalResources(entries, { projectRoot, mime, diagnostics, 
       edits.push(...found.edits);
       reportReplaced(entries[found.index]);
     }
-    let text = html;
-    for (const [location, replacement] of edits.toSorted((a, b) => b[0].startOffset - a[0].startOffset))
-      text = text.slice(0, location.startOffset) + replacement + text.slice(location.endOffset);
+    const text = replaceAt(
+      html,
+      edits.map(([location, replacement]) => [location.startOffset, location.endOffset, replacement]),
+    );
     const head = documentAnchors(text).headStart;
     if (head < 0 || text.includes(`src="${CLIENT}"`)) return text;
     return insertAt(
@@ -226,8 +396,15 @@ export function createLocalResources(entries, { projectRoot, mime, diagnostics, 
     );
   }
 
-  const clientScript = () =>
-    `(${installInPage})(${JSON.stringify(rules)}, ${JSON.stringify(LOCAL_RESOURCE_ROOT)}, ${localAddress}, ${JSON.stringify(SOURCE_ATTRIBUTE)});\n`;
+  const clientScript = () => `{
+const rules = ${JSON.stringify(rules)}, root = ${JSON.stringify(LOCAL_RESOURCE_ROOT)}, attributes = ${JSON.stringify(SOURCE_ATTRIBUTE)};
+const address = ${localAddress};
+const local = (tag, value) => address(rules, root, tag, value)?.path ?? null;
+(${installMarkup})((${markupRewriter})(attributes, local, ${replaceAt}));
+(${installInPage})(rules, root, address, attributes);
+(${installAdoption})(attributes, local);
+}
+`;
 
   async function fileAnswer(entry) {
     try {
