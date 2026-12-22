@@ -39,7 +39,7 @@ import { resxCulture } from './liquid-resx.mjs';
 import { compilePortalSearchQuery, compilePortalSearchTemplate } from './portal-search-query.mjs';
 import { knowledgeArticleAccess } from './content-access-levels.mjs';
 import { portalField } from './importer.mjs';
-import { canPreviewUnpublished, pageAccess } from './page-access.mjs';
+import { canPreviewUnpublished, visitorAccess } from './page-access.mjs';
 
 const DEFAULT_SEARCH_TABLES = Object.freeze([
   'knowledgearticle',
@@ -434,7 +434,7 @@ function unpublishedWebPages(rows, idColumn, { portal, identity }) {
 }
 
 /**
- * The web page rows this visitor may find: each page's access control rules decide (page-access.mjs pageAccess, the rule
+ * The web page rows this visitor may find: each page's access control rules decide (page-access.mjs visitorAccess, the rule
  * that governs a page request). Security decision: unpublished pages stay out of results unless the site was observed
  * listing them (F3 PAGE-04f); then only their publishing state stops counting, never their access rules.
  */
@@ -447,9 +447,12 @@ function admitWebPages(rows, idColumn, context, legacyLucene, diagnostic) {
     : portal;
   const pages = new Map((portal?.pages ?? []).map((page) => [canonical(page.id), page]));
   const now = context.store?.clock?.now?.() ?? Date.now();
+  let access;
   const readable = (row) => {
     const page = pages.get(canonical(row[idColumn]));
-    return Boolean(page) && pageAccess(rulesOf, page, identity ?? {}, { now }).allowed;
+    if (!page) return false;
+    access ??= visitorAccess(rulesOf, identity ?? {}, { now });
+    return access.target(page).allowed;
   };
   const admitted = rows.filter((row) => !hidden.has(canonical(row[idColumn])) && readable(row));
   if (hidden.size && !legacyLucene)

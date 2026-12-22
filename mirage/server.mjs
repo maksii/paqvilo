@@ -241,7 +241,7 @@ import { captureRichTextAssets } from './lib/richtext-assets.mjs';
 import { captureObservedSnippetComposition } from './lib/observed-snippet-composition.mjs';
 import { captureObservedStylesheets, resolveObservedStylesheet } from './lib/observed-stylesheets.mjs';
 import { resolveRichTextConfiguration, richTextConfigurationStatus } from './lib/richtext-config.mjs';
-import { pageAccess } from './lib/page-access.mjs';
+import { pageAccess, visitorAccess } from './lib/page-access.mjs';
 import { answerPageCors } from './lib/page-cors.mjs';
 import {
   CODE_SITE_MISSING_FILE_DOCUMENT,
@@ -4008,6 +4008,7 @@ async function startSimulator(options) {
     }
     const configurations = experimentPresets(state, sourcePortal, packConfigurations.presets);
     const availablePresets = runtimePresets(configurations);
+    const readableBy = visitorAccess(portal, effectiveIdentity, { now: store.clock.now() });
     return {
       csrf: adminToken,
       ...runtimeState(),
@@ -4077,7 +4078,7 @@ async function startSimulator(options) {
           name: p.name,
           url: p.url,
           path: p.url,
-          access: pageAccess(portal, p, effectiveIdentity, { now: store.clock.now() }),
+          access: readableBy.target(p),
         })),
         pageCount: portal.pages.length,
         webRoles: portal.records
@@ -4924,7 +4925,7 @@ async function startSimulator(options) {
       sourcePortal,
       overrides: config().portalOverrides ?? {},
       identity,
-      access: (page) => pageAccess(portal, page, identity, { now: store.clock.now(), previewCookie, languageId }),
+      access: visitorAccess(portal, identity, { now: store.clock.now(), previewCookie, languageId }).target,
       mapping: (entity) => mappings[entity] ?? null,
       tablePermissions: (entity) => tablePermissionSummary(entity, identity, permissionMode),
     });
