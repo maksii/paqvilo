@@ -36,6 +36,7 @@ import { validateCatalogue } from '../../lense/config-schema.mjs';
 import { resolveMirageConfig } from '../../lense/config.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
+import { withSettingsTable } from '../../scripts/settings-docs.mjs';
 
 const cli = fileURLToPath(new URL('../cli.mjs', import.meta.url));
 const NEW_KEYS = [
@@ -627,4 +628,29 @@ test('the configuration guide lists every registered setting', async () => {
     [...table.matchAll(/^\|\s*`(\w+)`\s*\|/gm)].map((match) => match[1]),
     Object.keys(MIRAGE_SETTINGS),
   );
+});
+
+// @test-kind tooling: the settings table of the configuration guide is the one scripts/settings-docs.mjs writes.
+test('the settings table of the configuration guide has the registry names, order and scopes', async () => {
+  const url = new URL('../../docs/configuration.md', import.meta.url);
+  const guide = (await fs.readFile(url, 'utf8')).replaceAll('\r\n', '\n');
+  assert.equal(await withSettingsTable(guide), guide, 'run node scripts/settings-docs.mjs');
+
+  const narrowed = guide.replace(/^(\| `observed`\s*\|)[^|]*\|/m, '$1 catalogue, portal |');
+  assert.notEqual(narrowed, guide);
+  assert.equal(await withSettingsTable(narrowed), guide, 'a wrong scope list is rewritten');
+
+  const extra = guide.replace(
+    '<!-- /settings-table -->',
+    '| `invented` | catalogue | Text. |\n<!-- /settings-table -->',
+  );
+  assert.doesNotMatch(await withSettingsTable(extra), /`invented`/, 'an unregistered row is removed');
+
+  const missing = guide.replace(/^\| `port`.*\n/m, '');
+  assert.match(
+    await withSettingsTable(missing),
+    /^\| `port`\s*\| catalogue\s*\| Local port/m,
+    'a missing row is added',
+  );
+  await assert.rejects(withSettingsTable('# No table'), /no settings table markers/);
 });

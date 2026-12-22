@@ -46,6 +46,7 @@
       "observePageLifecycle",
       "observeContextLifecycle",
       "reconcileSupersededRead",
+      "recordCdpFailure",
       "runAcceptance",
       "simulatorBackgroundRequest",
       "sourceFingerprint",

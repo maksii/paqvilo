@@ -105,6 +105,21 @@ site. A value that a header cannot carry (a line break, a control character or a
 such as `€`) is not sent, for any `HTTP/*` setting, and `PORTAL_HTTP_HEADER_INVALID` names the setting. An
 `HTTP/X-Frame-Options` value like that leaves the default header, `SAMEORIGIN`.
 
+## Web file caching
+
+Mirage caches web files as a hosted site does: `Cache-Control: public, max-age=3600` with `Expires` and an ETag. An
+ordinary browser can therefore keep showing the old file for up to an hour after you edit it. `webFileCaching:
+revalidate` sends `no-cache` instead. The browser then asks on every reload and still gets 304 for an unchanged file.
+
+`webFileCaching` belongs to the `settings` section of the local state. It is not a `mirage` configuration key or a site
+setting. Set it in one of these ways:
+
+- In the **Workspace state** panel of `/_sim/`, choose **Export state JSON**, add `"webFileCaching": "revalidate"` to
+  `settings` in the file, then choose **Import state JSON**. Scripts use `GET /_sim/api/state/export` and
+  `POST /_sim/api/state/import`.
+- Give a [data preset](data-packs.md#presets) a `settings` section: `settings: { webFileCaching: 'revalidate' }`.
+  Applying the preset replaces the whole `settings` section, so name every state setting you need there.
+
 ## Edge controls
 
 The hosted edge applies these controls before a request reaches the site. They are not in the export:

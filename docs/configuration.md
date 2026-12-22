@@ -294,7 +294,7 @@ module has not registered its validator is accepted as an object and reported as
 version 1 project file still loads with an unknown key, which `mirage inspect` and the runtime's startup diagnostics
 report as a `PROJECT_CONFIG_KEY_UNKNOWN` warning; a version 2 file is refused.
 
-<!-- settings-table: generated from MIRAGE_SETTINGS (mirage/lib/config-keys.mjs) -->
+<!-- settings-table: node scripts/settings-docs.mjs writes names and scopes from MIRAGE_SETTINGS (mirage/lib/config-keys.mjs) and keeps Purpose -->
 
 | Setting                   | Scopes                     | Purpose                                                                                                                                                                                                                                                   |
 | ------------------------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -318,7 +318,7 @@ report as a `PROJECT_CONFIG_KEY_UNKNOWN` warning; a version 2 file is refused.
 | `externalAssets`          | catalogue, project, portal | Allow external assets in confined pages.                                                                                                                                                                                                                  |
 | `externalFrameOrigins`    | catalogue, project, portal | Origins confined pages may frame.                                                                                                                                                                                                                         |
 | `localResources`          | catalogue, project         | Local files that pages load instead of [external scripts, style sheets and frames](../mirage/docs/platform-resources.md#replace-external-resources).                                                                                                      |
-| `observed`                | catalogue, portal          | [Observed platform behaviour](#observed-platform-behaviour) with its evidence.                                                                                                                                                                            |
+| `observed`                | catalogue, portal, project | [Observed platform behaviour](#observed-platform-behaviour) with its evidence.                                                                                                                                                                            |
 | `dataModel`               | catalogue, portal          | Power Pages data model of the export (`standard` or `enhanced`), only when the export does not record it. Unrelated to deployment profiles of the same names.                                                                                             |
 | `compat`                  | catalogue                  | Local compatibility adapters; [below](#local-assets-and-compatibility).                                                                                                                                                                                   |
 | `head`                    | catalogue                  | Local head stylesheets and scripts; [below](#local-assets-and-compatibility).                                                                                                                                                                             |
@@ -519,6 +519,11 @@ project-scope settings above. Portals are
 references `{ id, origin, default? }`. Paths are project-relative and each portal has its own state. References select
 context; they authorize no network reads or writes. Solutions layer in dependency order unless
 `solutionOrder: explicit`.
+
+`stateDirectory` moves the saved state of a project from `.paqvilo/` to `<stateDirectory>/<portal>/state.json`; API and
+model-driven projects use `organization` as `<portal>`. With `simulation.level: dry-run` no state file is read or
+written, so `stateDirectory` and `--state` name no file. `--state` still selects a running dry run for `mirage status`
+and `mirage stop`. See [simulation levels](../mirage/docs/simulation-levels.md).
 
 An API or model-driven project can inherit a catalogue site's Mirage settings. For example, save this as
 `mirage.dataverse.project.yml` and run `paqvilo mirage start --project mirage.dataverse.project.yml`.

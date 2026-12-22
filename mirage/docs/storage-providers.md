@@ -172,7 +172,7 @@ separated by commas, semicolons or whitespace, with optional leading dots. The s
 The cache stores only the original bytes of web files from the export or the `portalWebFiles` route.
 It checks publication, access and edge rules on every request. Private sites, authenticated sessions,
 preview requests and live mode bypass the cache. So do query strings, ranges, cache bypass directives and
-`settings.webFileCaching: revalidate`. Browser caching remains separate. Generated headers and script
+[`settings.webFileCaching: revalidate`](http-headers.md#web-file-caching). Browser caching remains separate. Generated headers and script
 debugging data belong to the current request.
 
 The local policy uses a one-hour lifetime on the simulator clock, with at most 256 files and 32 MiB per

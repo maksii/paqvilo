@@ -34,7 +34,8 @@ observed setting on your own site before you select it.
 Every organization write runs one pipeline: Web API and SOAP writes through the records layer, and SDK calls from CLR
 plug-ins, flow Dataverse actions, portal `/_api` and form writes, activity messages and note, attachment and SharePoint
 rows through its internal entries. They share state defaults, record hooks, audit and version columns and alternate-key
-errors (`0x80048d19` for a calculated-column value, `0x80060892` for a duplicate alternate key). `Merge` and the
+errors (`0x80060892` for a duplicate alternate key). A [calculated-column value](dataverse-contract-modules.md#calculated-columns)
+is ignored and the write succeeds; a formula-column value is refused with 400 `0x80048d19`. `Merge` and the
 `CalculateRollupField` store write (which keeps `modifiedon`) use it too. The portal keeps its own table permissions and
 value rules and wraps an organization error in its CDS envelope (`9004010D`) with the organization's code and message as
 `innererror`.

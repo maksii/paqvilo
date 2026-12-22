@@ -267,7 +267,7 @@ local build as hosted sites serve it after `pac pages upload-code-site`:
   `private, max-age=3600` without one. An HTML file is `text/html; charset=utf-8` with `no-cache, no-store,
 must-revalidate`. A request that spells a path in another case gets the file with private caching and no ETag.
   `.js`, `.css`, `.json`, `.map`, `.txt` and HTML are gzip-compressed for a client that accepts it. Other types keep
-  the headers of ordinary web files. `webFileCaching: revalidate` switches the caching to `no-cache`, as for other web
+  the headers of ordinary web files. [`webFileCaching: revalidate`](http-headers.md#web-file-caching) switches the caching to `no-cache`, as for other web
   files.
 - `WebAssembly.instantiateStreaming` fails with a `TypeError` on the `application/octet-stream` type, as it does
   online.

@@ -166,7 +166,9 @@ const sharedOptionHelp = {
     '*': "  --allow-live-writes let the runtime send create, update and delete\n                    requests to the live environment once _sim's live-writes switch is on\n                    (default: off; without it no live write can leave the runtime)",
   },
   site: { 'mirage status': '  --site <name>     only the runtimes of this catalogue site' },
-  project: { analyze: "  --project <file>  review a Mirage project's declared sources without a portal" },
+  project: {
+    analyze: "  --project <file>  review a Mirage project's sources and inherited portal (portals: [] excludes it)",
+  },
 };
 
 const agentOptionHelp = {

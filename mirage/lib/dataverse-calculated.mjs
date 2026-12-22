@@ -1,6 +1,6 @@
 import { cloneStateData } from './state-clone.mjs';
 import { validateDerivedColumns, derivedColumnsOf } from './derived-columns.mjs';
-// Calculated columns (SourceType 1) in the Dataverse API: computed on read, refused on write.
+// Calculated columns (SourceType 1) in the Dataverse API: computed on read; a written value is ignored.
 //
 // A column is calculated when its metadata says SourceType 1 (exported column facts sit under columnMetadata). On every read
 // the store's computed-column seam (store.setComputedColumns) answers the value computed from the row, so $filter, $orderby,
