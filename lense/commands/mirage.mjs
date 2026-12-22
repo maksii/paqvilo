@@ -1514,15 +1514,23 @@ export async function mirageCommandConfiguration(
 }
 
 /**
- * The configuration `select` answers. For a start or dev whose project file has browser settings it is selected again
- * with them: the catalogue may be what names the project file.
+ * The configuration `select` answers. For a dev whose project file has browser settings it is selected again with them:
+ * the catalogue may be what names the project file. The other actions open no browser.
  */
 async function withProjectBrowser(values, action, select) {
-  const cfg = await select();
+  if (action !== 'dev') return select();
+  let refused = null;
+  const cfg = await select().catch((error) => {
+    refused = error;
+    // An option can clash with the catalogue's browser that the project replaces. With any profile of a project in place
+    // the selection still names the project file.
+    return select({ profile: 'project' }).catch(() => ({}));
+  });
   const file = values.project ?? cfg.mirageConfig?.project;
-  if (!['start', 'dev'].includes(action) || !isFile(file)) return cfg;
-  const { browser } = await loadProject(file, { checkSources: false });
-  return browser ? select(browser) : cfg;
+  const browser = isFile(file) ? (await loadProject(file, { checkSources: false })).browser : null;
+  if (browser) return select(browser);
+  if (refused) throw refused;
+  return cfg;
 }
 
 /** The configuration whoami asks about: the selected site's, with the port of its project file. */
@@ -1712,16 +1720,21 @@ async function bareFolderConfiguration(values, action) {
   return { ...standaloneMirageConfiguration(null, values), siteName: null };
 }
 
+/** The standalone project that --project names, with its browser settings for dev, the one action that opens a browser. */
+async function selectedStandaloneProject(values, action) {
+  if (!values.project || values.config || values.site) return null;
+  // A preStart command may create the sources; start and dev check them after it.
+  const loading = loadProject(values.project, { checkSources: !['start', 'dev'].includes(action) });
+  // stop selects by the records, so it goes on without a project file that is gone or does not load.
+  const project = await (action === 'stop' ? loading.catch(() => null) : loading);
+  if (!project || project.runtime?.kind === 'power-pages') return null;
+  return action === 'dev' ? project : { ...project, browser: null };
+}
+
 /** A standalone runtime's own configuration when the selection names one, else null. */
 async function standaloneConfiguration(values, action) {
   const options = { resolveSources: action !== 'stop' && action !== 'whoami' };
-  let standaloneProject = null;
-  if (values.project && !values.config && !values.site && (action !== 'stop' || isFile(values.project))) {
-    const { loadProjectConfig } = await import('../../mirage/lib/project-config.mjs');
-    // A preStart command may create the sources; start and dev check them after it.
-    const candidate = await loadProjectConfig(values.project, { checkSources: !['start', 'dev'].includes(action) });
-    if (candidate.runtime?.kind !== 'power-pages') standaloneProject = candidate;
-  }
+  const standaloneProject = await selectedStandaloneProject(values, action);
   if (!values.project && (values.config || values.site)) {
     const catalogue = loadCatalogue(values),
       name =
@@ -3707,7 +3720,8 @@ export function portAvailable(port, host = '127.0.0.1') {
     stateDir.error = error.message.split('\n')[0];
     errors.push(`Mirage state folder ${stateRoot} is not writable: ${stateDir.error}`);
   }
-  const portNumber = loaded?.port ?? configured.port ?? DEFAULT_PORT;
+  const { projectPort } = await import('../../mirage/lib/project-config.mjs');
+  const portNumber = projectPort(loaded, configured.port) ?? DEFAULT_PORT;
   const port = { port: portNumber, available: portNumber === 0 ? true : await checkPort(portNumber) };
   if (!port.available)
     warnings.push(
@@ -3971,7 +3985,11 @@ function projectStartPlans(cfg, effective, portals) {
  */
 async function prepareLaunch(cfg, args, runPreStart, portGiven) {
   const project = args.project ? await loadProject(args.project, { checkSources: false }) : null;
-  if (!portGiven && project?.port != null) args.port = String(project.port);
+  if (!portGiven && project) {
+    const { projectPort } = await import('../../mirage/lib/project-config.mjs');
+    const port = projectPort(project, args.port);
+    if (port != null) args.port = String(port);
+  }
   const settings = await launchSettingsOf(cfg, args, project);
   if (settings.startupTimeout !== null) args['startup-timeout'] ??= String(settings.startupTimeout);
   if (settings.nodeHeapMb !== null) args['node-heap'] ??= String(settings.nodeHeapMb);
@@ -4283,16 +4301,35 @@ async function projectPortalPids(paths, cfg, project, args) {
 }
 
 /**
- * A selected project file; one that no longer exists still selects the runtimes recorded for it (`missing`), with
- * the runtime kind they were started with.
+ * A selected project file; one that no longer exists (`missing`) or does not load (`unreadable`: why) still selects the
+ * runtimes recorded for it, with the runtime kind they were started with.
  */
 async function selectedProjectOf(file, paths) {
   const configFile = path.resolve(file);
-  if (isFile(configFile)) return loadProject(configFile);
+  const missing = !isFile(configFile);
+  let unreadable = null;
+  if (!missing)
+    try {
+      return await loadProject(configFile);
+    } catch (error) {
+      unreadable = error.message;
+    }
   const recorded = (await ownedSessionsIn(await recordFolders(paths, configFile))).find((entry) =>
     samePath(entry.project, configFile),
   );
-  return { configFile, portals: [], runtime: recorded?.identity?.runtime ?? { kind: 'power-pages' }, missing: true };
+  return {
+    configFile,
+    portals: [],
+    runtime: recorded?.identity?.runtime ?? { kind: 'power-pages' },
+    missing,
+    unreadable,
+  };
+}
+
+/** Why only the records say what runs for the selected project; '' when its file does. */
+function recordedProjectState({ configFile, missing, unreadable } = {}) {
+  if (missing) return `The project file ${configFile} no longer exists`;
+  return unreadable ? `The project file does not load (${unreadable})` : '';
 }
 
 /** The selection the catalogue and the project file describe now. */
@@ -4859,8 +4896,12 @@ export function inspectProcessResult(result) {
 
 /** The text of a status report: the selected sessions, then every other toolkit-owned one with how to list it. */
 function printStatus(value) {
-  if (value.projectMissing)
-    console.log(`The project file ${value.projectMissing} no longer exists; listing the runtimes recorded for it.`);
+  const state = recordedProjectState({
+    configFile: value.projectMissing,
+    missing: Boolean(value.projectMissing),
+    unreadable: value.projectUnreadable,
+  });
+  if (state) console.log(printable(`${state}; listing the runtimes recorded for it.`));
   const others = value.others ?? [];
   if (!value.sessions.length && others.length) console.log('No Mirage session in this selection.');
   else printSessions(value.sessions);
@@ -5218,6 +5259,7 @@ function validateAllowedOptions(args, action, allowedOptions) {
         sessions: sessions.map((session) => ({ ...session, ...sessionState(session) })),
         ...(others.length ? { others } : {}),
         ...(project?.missing ? { projectMissing: project.configFile } : {}),
+        ...(project?.unreadable ? { projectUnreadable: project.unreadable } : {}),
       },
       args.json,
     );
@@ -5256,14 +5298,13 @@ function validateAllowedOptions(args, action, allowedOptions) {
         kind === 'power-pages' ? stillRunning(report) : 'An owned standalone Mirage session did not stop.',
       );
     const label = kind === 'power-pages' && !project ? siteSelectionLabel(cfg, args) : (project?.configFile ?? kind);
-    const missing = project?.missing
-      ? ` The project file ${project.configFile} no longer exists; the runtimes recorded for it were selected.`
-      : '';
+    const state = recordedProjectState(project ?? undefined);
+    const recordedOnly = state && ` ${state}; the runtimes recorded for it were selected.`;
     const foreground = await foregroundSessions(cfg, args, paths, host);
     print(
       {
         action: 'stop',
-        message: stopSummary(report, label, label) + missing + othersNote(others) + foregroundNote(foreground),
+        message: stopSummary(report, label, label) + recordedOnly + othersNote(others) + foregroundNote(foreground),
         ...report,
         ...(others.length ? { others } : {}),
         ...(foreground.length ? { foreground } : {}),

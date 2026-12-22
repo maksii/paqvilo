@@ -11,9 +11,6 @@
 **/.env
 **/.env.local
 **/paqvilo.config.local.yml
-**/*.local.yml
-**/*.local.yaml
-**/*.local.json
 docs/assets/*
 !docs/assets/overview.svg
 !docs/assets/lense-icon.png

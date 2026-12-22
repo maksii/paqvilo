@@ -70,6 +70,14 @@ Then check the lists below for what your project uses.
   `error`. Check `error` for a command that could not run.
 - `mirage demo` refuses a repeated option, and the `mirage capture-*` commands refuse `--preset` also with `--help`.
   Give each option once and pass `--preset` to `mirage serve`.
+- A file named `<name>.local.yml`, `.local.yaml` or `.local.json` beside a version 2 project file is now read and checked
+  as its personal settings. Rename a file that is not meant as an override.
+- Add `*.local.yml`, `*.local.yaml` and `*.local.json` to the `.gitignore` of an existing project before you use a local
+  project file. `paqvilo init --check` now fails for a local project file, or a state folder chosen with `stateFile` or
+  `stateDirectory`, that Git does not ignore.
+- A standalone project that names a `catalogue` (or `extends`) and is started with `--project` now takes the
+  `mirage.port` of that site. Set `port` in the project file to keep another port. A site that links the project keeps
+  its own `mirage.port`.
 
 #### Tests and administration clients
 
@@ -183,6 +191,16 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - A command whose output reader closes early ends without a stack trace. A slow stop says what it waits for.
 - `init --refresh-editor --workspace-only` works in a hand-written project, and a refresh adds editor tasks for
   standalone project files.
+- A version 2 project file can set `port`, `stateFile` and `browser`, so `mirage start`, `dev` and `serve --project` need
+  no options for them ([project settings](configuration.md#port-state-file-and-browser)). Two projects whose `stateFile`
+  lies in one folder are refused with 409 `StateFolderInUse`.
+- A [personal `<name>.local.yml`](configuration.md#personal-project-settings) beside a version 2 project file is merged
+  over it. New projects ignore it in Git, and `mirage inspect` and Setup name it.
+- The package contains JSON Schemas for catalogues and project files in `schemas/`. Editors complete settings and mark
+  unknown keys offline through a comment that `paqvilo init` and `mirage init` write into new files.
+- `mirage status` and `mirage stop` find the runtime of a project whose file has a mistake.
+- `paqvilo lense list --settings` prints the port of the linked project file, and resolving a catalogue no longer fails
+  for a standalone site with a linked project.
 
 #### Lense
 

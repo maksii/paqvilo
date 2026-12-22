@@ -9,6 +9,7 @@ import { constants, cpSync } from 'node:fs';
 import { assertScaffoldPath, prepareScaffoldDirectory } from '../scaffold.mjs';
 import { followLauncher, ownedChildOptions } from '../launcher-link.mjs';
 import { endOnLostReader, forwardTerminationSignals } from '../signal-forwarding.mjs';
+import { installedSchemaComment } from '../config-schema-comment.mjs';
 import { helpText } from '../cli-contract.mjs';
 import { DEMO_OPTIONS, parseOptions } from '../cli-options.mjs';
 
@@ -95,7 +96,7 @@ export async function prepareDemo(directory, { copy = cpSync, rename = fs.rename
   // The copy goes into a sibling staging folder, so an interrupted copy never leaves a partial target behind.
   const staging = await prepareScaffoldDirectory(`${target}.partial-${process.pid}`);
   try {
-    await copyStarter(staging, copy);
+    await copyStarter(staging, copy, target);
     // An empty target from the user is replaced; reuseExistingDemo returned null, so it holds nothing.
     if (existing) await fs.rmdir(target);
     await renameIntoPlace(staging, target, { rename, wait });
@@ -106,7 +107,17 @@ export async function prepareDemo(directory, { copy = cpSync, rename = fs.rename
   return { directory: target, created: true };
 }
 
-async function copyStarter(target, copy) {
+/** The example names the schema of this checkout; the copy names the one installed above it, or none. */
+async function adaptSchemaComment(file, folder) {
+  const comment = installedSchemaComment('catalogue', folder);
+  const text = await fs.readFile(file, 'utf8');
+  await fs.writeFile(
+    file,
+    text.replace(/^# yaml-language-server:.*\n/, () => (comment ? `#${comment}\n` : '')),
+  );
+}
+
+async function copyStarter(target, copy, destination) {
   for (const name of [
     'portal',
     'solution',
@@ -144,6 +155,7 @@ async function copyStarter(target, copy) {
   for (const name of ['editor-workspace.mjs', 'cli.mjs'])
     await fs.copyFile(path.join(STARTER, name), path.join(target, name));
   await normalizeText(target);
+  await adaptSchemaComment(path.join(target, 'paqvilo.config.yml'), destination);
   const { version, dependencies } = JSON.parse(await fs.readFile(path.join(ROOT, 'package.json'), 'utf8'));
   const example = JSON.parse(await fs.readFile(path.join(STARTER, 'package.json'), 'utf8'));
   await fs.writeFile(

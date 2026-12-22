@@ -28,6 +28,7 @@ export { MIRAGE_COMMAND_OPTIONS };
 import { readJsonOption } from './lib/path-options.mjs';
 import { RUNNING } from './lib/running-summary.mjs';
 import { nodeHeapOption } from './lib/launch-settings.mjs';
+import { OWN_STATE_FOLDER } from './lib/state-file-claim.mjs';
 import { helpText, inspectionErrors, jsonRequested, reportResult, stateReport } from '../lense/cli-contract.mjs';
 import { findingSummary, plural, sortFindings, summaryLines } from '../lense/findings.mjs';
 import { printableText } from '../lense/printable.mjs';
@@ -53,13 +54,17 @@ const createSimulator = async (options) => {
   options.onStartup?.({ phase: 'runtime-module-ready', elapsedMs: Math.round(performance.now() - started) });
   return runtime.createSimulator(options);
 };
+/** Whether the project file itself names this state file, also when the launcher passes it on as --state. */
+const stateFolderOption = (project, portalId, stateFile) => ({
+  [OWN_STATE_FOLDER]: Boolean(project?.stateFile) && projectStateFile(project, portalId) === stateFile,
+});
 // The administration entry /_sim/ on the runtime's admin origin: the Power Pages handle reports it as /__sim/.
 const adminEntryOf = (simulator) => new URL('/_sim/', simulator.adminUrl).href;
 // The command modules load after the invocation has been parsed and checked: their module graph is most of this
 // process's start-up, and an invocation refused for its options or its command never needs it.
 let createPortalRenderer, builtinPresets, presetDescriptor, loadOrganizationSources;
 let assertSolutionOrder, resolveSolutionRoots;
-let bootstrapProject, loadProjectConfig, projectOrigin, projectStateFile, projectSummary;
+let bootstrapProject, loadProjectConfig, projectOrigin, projectPort, projectStateFile, projectSummary;
 let resolveDeploymentProfiles, deploymentProfilesSummary;
 let runtimeOptions, configuredSettingKeys, startupPresetChoice, commandLinePreset;
 const loadPresets = async () => ({ builtinPresets, presetDescriptor } = await import('./lib/presets.mjs'));
@@ -68,7 +73,7 @@ const loadCommandModules = async () => {
   ({ createPortalRenderer } = await import('./lib/liquid.mjs'));
   ({ assertSolutionOrder, resolveSolutionRoots } = await import('./lib/solution-roots.mjs'));
   ({ loadOrganizationSources } = await import('./lib/solution-runtime-source.mjs'));
-  ({ bootstrapProject, loadProjectConfig, projectOrigin, projectStateFile, projectSummary } =
+  ({ bootstrapProject, loadProjectConfig, projectOrigin, projectPort, projectStateFile, projectSummary } =
     await import('./lib/project-config.mjs'));
   ({ resolveDeploymentProfiles, deploymentProfilesSummary } = await import('./lib/deployment-profiles.mjs'));
   ({ runtimeOptions, configuredSettingKeys, startupPresetChoice, commandLinePreset } =
@@ -721,7 +726,7 @@ export async function runMirageCommand( // NOSONAR: the command dispatch of the 
   // mirage.port, as the lifecycle commands do (docs/cli.md: else 8787).
   const portGiven = tokens.some((token) => token.kind === 'option' && token.name === 'port');
   const servePort = (project, catalogue) =>
-    runtimePort(portGiven ? args.port : (project?.port ?? catalogue?.port ?? args.port));
+    runtimePort(portGiven ? args.port : (projectPort(project, catalogue?.port) ?? args.port));
   // The scenario file as the invocation spelled it: the preflight report names that file, not its resolved path.
   const givenScenario = args.scenario;
   // Paths in the arguments name files relative to the invocation's working directory.
@@ -1014,6 +1019,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
             solutionRoots: roots,
             solutionOrder: order,
             stateFile,
+            ...stateFolderOption(project, 'organization', stateFile),
             port: servePort(project, profileMirage),
             project: project && projectSummary(project),
             projectRoot: standaloneProjectRoot(),
@@ -1199,6 +1205,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
                   },
               sourceDir: portal.sourceDir,
               stateFile,
+              ...stateFolderOption(project, portal.id, stateFile),
               preset: startup.preset,
               presetMode: startup.presetMode,
               ...refreshOptions(args),
@@ -1482,6 +1489,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
             projectRoot: powerPagesProjectRoot(),
             ...(project ? { project: projectSummary(project, configuredPortal.id) } : {}),
             stateFile,
+            ...stateFolderOption(project, configuredPortal?.id, stateFile),
             preset: startup.preset,
             presetMode: startup.presetMode,
             ...refreshOptions(args),

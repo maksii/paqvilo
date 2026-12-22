@@ -329,7 +329,7 @@ report as a `PROJECT_CONFIG_KEY_UNKNOWN` warning; a version 2 file is refused.
 | `dataPacks`               | catalogue, project         | Trusted pack modules (`{ id, module }` or a path); [data packs](../mirage/docs/data-packs.md).                                                                                                                                                            |
 | `connectorScripts`        | catalogue, project         | Trusted custom connector C# scripts (`{ connector, sha256 }`); any other `script.csx` is refused.                                                                                                                                                         |
 | `port`                    | catalogue, project         | Local port (default 8787; 0 chooses a free port). A project with several portals uses consecutive ports from this one.                                                                                                                                    |
-| `stateFile`               | project                    | State file, relative to the project file; it wins over `stateDirectory`. With several portals `DIR/FILE` becomes `DIR/<portal>/FILE`.                                                                                                                     |
+| `stateFile`               | project                    | State file in a [folder of its own](#port-state-file-and-browser) under `.paqvilo/`, relative to the project file; it wins over `stateDirectory`. With several portals `DIR/FILE` becomes `DIR/<portal>/FILE`.                                            |
 | `browser`                 | project                    | [Browser settings](#port-state-file-and-browser) of `mirage dev` for this project, over the catalogue's `browser`. Folders are relative to the project file.                                                                                              |
 | `startupTimeout`          | catalogue, project         | Longest start-up silence of `mirage start` and `dev` in milliseconds (1,000–600,000, default 120,000); [start commands and limits](#start-commands-and-limits).                                                                                           |
 | `preStart`                | catalogue, project         | Trusted commands that `mirage start` and `dev` run first; [start commands and limits](#start-commands-and-limits).                                                                                                                                        |
@@ -593,12 +593,19 @@ browser:
   profile: api
 ```
 
-- `port` wins over the catalogue site's `mirage.port`; `--port` wins over both. `mirage status` and `stop` find the
-  runtime by its record, so they need no port.
-- `stateFile` wins over `stateDirectory`; `--state` wins over both.
+- `port` wins over the `mirage.port` of the catalogue site that links the project; `--port` wins over both. The port of
+  a site that the project inherits from (`catalogue` or `extends`) applies only when none of these is set.
+  `mirage status` and `stop` find the runtime by its record, so they need no port.
+- `stateFile` wins over `stateDirectory`; `--state` wins over both. Give the file a folder of its own under `.paqvilo/`:
+  its folder also holds file bytes, caches and local keys. Two projects whose `stateFile` lies in one folder cannot run
+  at the same time (409 `StateFolderInUse`), and `paqvilo init --check` reports a state folder that Git does not ignore.
 - `browser` takes the keys of the catalogue's [`browser`](#lense-catalogue-settings) mapping. The keys it gives replace
-  the catalogue's, and options such as `--profile`, shell variables and `.env` win over them. It applies to the browser
-  that `mirage dev` opens; `mirage start` opens none.
+  the catalogue's, and options such as `--profile`, shell variables and `.env` win over them. `profile`, `userDataDir`
+  and `cdpUrl` replace each other: one named in the project drops the other two of the catalogue, and an option or
+  variable that names one drops the other two of the project. It applies to the browser that `mirage dev` opens;
+  `mirage start` opens none and does not read it.
+
+A version 1 project file ignores these three settings and reports `PROJECT_CONFIG_KEY_UNKNOWN`.
 
 ### Personal project settings
 
@@ -617,7 +624,8 @@ Relative paths resolve from the same folder as those of the project file. The pr
 unknown keys of either file are refused, and only one local file may exist. Every command and Setup read it with the
 project file; `mirage inspect` reports it as `localFile`. A version 1 project file takes no local file and reports
 `PROJECT_LOCAL_FILE_IGNORED`. Keep the file out of Git: new projects ignore `*.local.yml`, a save in Setup adds the rule
-for its project file, and `paqvilo init --check` reports the local file of a linked project that Git does not ignore.
+for its project file, and `paqvilo init --check` reports a local file that Git does not ignore. `mirage status` and
+`mirage stop` still find the runtime of a project whose files have a mistake.
 
 Use the catalogue for ordinary project development; the standalone form suits embedded tools and repeatable runtime
 inputs. See [bootstrap and sources](../mirage/docs/bootstrap-and-sources.md).

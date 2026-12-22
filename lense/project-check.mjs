@@ -433,27 +433,46 @@ const pathExists = (file, kind) => {
   }
 };
 
-/** The personal file beside a project file must stay out of Git; no answer from Git says nothing about it. */
-function checkLocalFileIgnored(name, file, add) {
-  const git = runGit([
-    '--no-optional-locks',
-    '-C',
-    path.dirname(file),
-    'check-ignore',
-    '-q',
-    '--',
-    path.basename(file),
-  ]);
-  if (git.status === 1)
+/** Whether Git would track one of these files; false outside a repository and when Git does not answer. */
+function trackable(files) {
+  let folder = path.dirname(files[0]);
+  // The state folder may not exist before the first start.
+  while (!fs.existsSync(folder) && path.dirname(folder) !== folder) folder = path.dirname(folder);
+  return files.some(
+    (file) =>
+      runGit(['--no-optional-locks', '-C', folder, 'check-ignore', '-q', '--', path.relative(folder, file)]).status ===
+      1,
+  );
+}
+
+/** The folders a project file chooses for its state: the default one lies in `.paqvilo/`. */
+function chosenStateFolders(project, projectStateFile) {
+  if (!project.stateFile && !project.stateDirectory) return [];
+  const portals = project.runtime.kind === 'power-pages' ? project.portals.map(({ id }) => id) : ['organization'];
+  return portals.map((id) => path.dirname(projectStateFile(project, id)));
+}
+
+/** The personal file beside a project file and its state must stay out of Git. */
+function checkProjectIgnored(name, project, projectStateFile, add) {
+  // The state file and what a runtime keeps beside it: a rule such as *.json covers only part of them.
+  for (const folder of chosenStateFolders(project, projectStateFile))
+    if (trackable(['state.json', 'mirage-vault.key', 'blobs/index.json'].map((file) => path.join(folder, file))))
+      add(
+        name,
+        'PROJECT_STATE_FOLDER_NOT_IGNORED',
+        folder,
+        'Add this state folder to .gitignore: it holds local data, file bytes and keys. Or give the state a folder under .paqvilo/.',
+      );
+  if (project.localFile && trackable([project.localFile]))
     add(
       name,
       'PROJECT_LOCAL_FILE_NOT_IGNORED',
-      file,
+      project.localFile,
       'Add the personal project file to .gitignore, and untrack it if Git already tracks it.',
     );
 }
 
-async function configuredProject(name, configured, add) {
+async function configuredProject(name, configured, add, checked) {
   if (!configured.project) return undefined;
   if (!pathExists(configured.project, 'isFile')) {
     add(
@@ -465,9 +484,10 @@ async function configuredProject(name, configured, add) {
     return undefined;
   }
   try {
-    const { loadProjectConfig } = await import('../mirage/lib/project-config.mjs');
+    const { loadProjectConfig, projectStateFile } = await import('../mirage/lib/project-config.mjs');
+    checked.add(path.resolve(configured.project));
     const project = await loadProjectConfig(configured.project, { checkSources: false });
-    if (project.localFile) checkLocalFileIgnored(name, project.localFile, add);
+    checkProjectIgnored(name, project, projectStateFile, add);
     return project;
   } catch {
     add(
@@ -477,6 +497,30 @@ async function configuredProject(name, configured, add) {
       'Repair the configured Mirage project file or the .local file beside it.',
     );
     return undefined;
+  }
+}
+
+/** The ignore rules of the project files that no site links, as `mirage start --project` runs them. */
+async function checkUnlinkedProjects(target, checked, add) {
+  const { loadProjectConfig, projectStateFile } = await import('../mirage/lib/project-config.mjs');
+  let names = [];
+  try {
+    names = projectFiles(target).filter((name) => /\.(?:ya?ml|json)$/i.test(name));
+  } catch {
+    /* scaffoldMarkers reports that Git did not answer */
+  }
+  for (const name of names) {
+    const file = path.join(target, name);
+    if (checked.has(file)) continue;
+    try {
+      const text = readLocalFileSync(file, { root: target, maxBytes: 1024 * 1024, encoding: 'utf8' });
+      // Only version 2 has these settings. Most files here are portal exports, which are not parsed.
+      if (!/^[ \t{]*["']?version["']?[ \t]*:[ \t]*2\b/m.test(text)) continue;
+      const project = await loadProjectConfig(file, { checkSources: false });
+      checkProjectIgnored(undefined, project, projectStateFile, add);
+    } catch {
+      /* another kind of file, or a project file that the command using it reports */
+    }
   }
 }
 
@@ -565,7 +609,7 @@ function checkPortalPath(cfg, name, sites, add) {
     );
 }
 
-async function inspectSitePaths(name, env, catalogue, sites, diagnostics, add) {
+async function inspectSitePaths(name, env, catalogue, sites, diagnostics, add, checked) {
   const { configFile } = catalogue;
   try {
     const site = catalogue.sites[name];
@@ -582,7 +626,7 @@ async function inspectSitePaths(name, env, catalogue, sites, diagnostics, add) {
       });
     else checkPortalPath(cfg, name, sites, add);
     const configured = cfg.mirageConfig;
-    const project = await configuredProject(name, configured, add);
+    const project = await configuredProject(name, configured, add, checked);
     await checkSolutionRoots(name, project?.solutionRoots ?? configured.solutionRoots, add);
     checkProjectPortals(name, project, diagnostics);
     checkPackModules(name, [...configured.dataPacks, ...(project?.dataPacks ?? [])], add);
@@ -631,15 +675,17 @@ export async function inspectProjectPaths(directory, { config, processEnv = proc
       ],
     };
   }
+  const checked = new Set();
   for (const name of Object.keys(catalogue.sites)) {
     const site = catalogue.sites[name];
     const profiled = hasSourceProfiles(site);
     for (const env of reportEnvironments(site)) {
       const before = diagnostics.length;
-      await inspectSitePaths(name, env, catalogue, sites, diagnostics, add);
+      await inspectSitePaths(name, env, catalogue, sites, diagnostics, add, checked);
       if (profiled && env) for (const item of diagnostics.slice(before)) item.environment = env;
     }
   }
+  await checkUnlinkedProjects(target, checked, add);
   return { ok: sites.length > 0 && diagnostics.length === 0, sites, diagnostics };
 }
 

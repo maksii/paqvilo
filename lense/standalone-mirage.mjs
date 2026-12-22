@@ -2,7 +2,6 @@ import path from 'node:path';
 import { existsSync } from 'node:fs';
 import {
   browserSettings,
-  deepMerge,
   readEnvSettings,
   resolveMirageConfig,
   loadCatalogue,
@@ -10,7 +9,6 @@ import {
   sourceEnvironment,
 } from './config.mjs';
 import { nameChoices, unknownSite } from '../mirage/lib/close-matches.mjs';
-import { BROWSER_DEFAULTS } from './browser-settings.mjs';
 import { assertSourceProfileFlags } from '../mirage/tool-options.mjs';
 import { runtimeSettings } from '../mirage/lib/runtime-config.mjs';
 import { startupProgress, startupWaitOptions, waitForStartupPage } from './startup-progress.mjs';
@@ -68,7 +66,8 @@ export function standaloneMirageConfiguration(project, args = {}, options = {}) 
     mirageConfig: {},
     browser: browserSettings({
       configDir: catalogue?.configDir ?? configDir,
-      browser: deepMerge(catalogue?.root.browser ?? BROWSER_DEFAULTS, project?.browser ?? undefined),
+      browser: catalogue?.root.browser,
+      project: project?.browser,
       options: args,
       settings,
     }),
@@ -115,7 +114,8 @@ export function standaloneCatalogueConfiguration(catalogue, name, args = {}, { r
     mirageConfig,
     editor: catalogue.settings.values.PAQVILO_EDITOR ?? catalogue.root.editor,
     browser: browserSettings({
-      browser: deepMerge(catalogue.root.browser, browser),
+      browser: catalogue.root.browser,
+      project: browser,
       configDir: catalogue.configDir,
       options: args,
       settings: catalogue.settings.values,

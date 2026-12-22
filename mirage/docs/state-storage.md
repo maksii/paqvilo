@@ -111,6 +111,8 @@ const simulator = await createSimulator({
   second runtime on that file refuses to start with 409 `StateFileInUse`, naming the holder's process ID and address;
   stop that runtime or pass `--state <other file>`. The hold ends with the process, also when it is killed, so nothing
   has to be cleaned up.
+  A runtime whose project file sets `stateFile` also holds the folder: a second such project with its state file in that
+  folder is refused with 409 `StateFolderInUse`, because both would write the same `blobs/`, `cache/` and keys.
 - **Stale locks**: each lock records its owner (process, host, toolkit version). A writer killed during a checkpoint
   leaves `<state file>.lock` and possibly `<state file>.paqvilo-<token>.tmp`; the state file keeps its last committed
   content. A lock taken on this host whose owner process has ended is reclaimed, with its unpublished temporary file, at
