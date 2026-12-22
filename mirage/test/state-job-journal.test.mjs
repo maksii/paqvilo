@@ -166,6 +166,35 @@ for (const [name, run] of Object.entries({ job, promoted, isolated, waiting }))
     assert.deepEqual(reopened.snapshot(), live);
   });
 
+test('a table that came into the state outside a saved write is written whole by the first journaled commit on it', async (t) => {
+  const { store, file, open, modes } = await journaledStore(t, widgetState());
+  // A module seeds its own table when it is installed, before any transaction.
+  store.state.mappings.queue = { logicalName: 'queue', entitySet: 'queues', idColumn: 'queueid', fields: {} };
+  store.state.tables.queue = [{ queueid: 'seeded' }];
+  modes.length = 0;
+  const add = (queueid) =>
+    store.transact(() => void store.state.tables.queue.push({ queueid }, { queueid: `${queueid}-second` }), {
+      tracked: true,
+    });
+  await add('a');
+  await add('b');
+  assert.deepEqual(modes, ['journal', 'journal']);
+  const expected = ['seeded', 'a', 'a-second', 'b', 'b-second'];
+  assert.deepEqual(
+    (await readStateFile(file)).tables.queue.map((row) => row.queueid),
+    expected,
+  );
+  await store.close();
+  const again = await open();
+  assert.deepEqual(plain(again.state.tables.queue), plain(store.state.tables.queue));
+  // The reopened file names its tables: the next commit on this one writes its row operations only.
+  const before = (await fs.stat(file)).size;
+  await again.transact(() => void (again.state.tables.queue[0].name = 'changed'), { tracked: true });
+  const added = (await fs.readFile(file, 'utf8')).slice(before);
+  assert.match(added, /"op":"set","table":"queue"/);
+  assert.doesNotMatch(added, /table-value/);
+});
+
 test('a transaction without options is journaled too, unless it replaces the state', async (t) => {
   const written = [];
   for (const unrelated of [200, 400]) {

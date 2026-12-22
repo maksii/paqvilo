@@ -316,18 +316,24 @@ async function truncateOwn(file, handle, owned, bytes) {
   return true;
 }
 
-// The operations of one transaction as the file takes them. A paged table is written as one reference to its pages, and
-// `sectionEntries` collects the section operations (FileSections).
-async function* appended(entries, { state, rowVersion, sectionEntries }) {
-  const seen = new Set();
+// The operations of one transaction as the file takes them. A table is written whole, once, when it is paged (as one
+// reference to its pages) or when the file does not hold it: a table that came into the state outside a saved write has no
+// operation of its own, and a row operation on it could not be read back. `sectionEntries` collects the section operations
+// (FileSections); `tables`, the names of the tables in the file, follows the operations.
+async function* appended(entries, { state, rowVersion, sectionEntries, tables }) {
+  const whole = new Set();
   for await (const entry of entries) {
     if (entry.key !== undefined) sectionEntries.push(entry);
-    const paged = ROW_OPERATIONS.has(entry.op) && pagedRecordsOf(state?.tables?.[entry.table]);
-    if (!paged) yield entry;
-    else if (!seen.has(entry.table)) {
-      seen.add(entry.table);
-      yield { op: 'table-value', table: entry.table, value: state.tables[entry.table] };
-    }
+    const rows = ROW_OPERATIONS.has(entry.op) ? state?.tables?.[entry.table] : undefined;
+    const missing = rows && entry.op !== 'table' && tables?.has(entry.table) === false;
+    if (missing || pagedRecordsOf(rows) || whole.has(entry.table)) {
+      if (!whole.has(entry.table)) yield { op: 'table-value', table: entry.table, value: rows };
+      whole.add(entry.table);
+    } else yield entry;
+    if (entry.op === 'remove-table') {
+      tables?.delete(entry.table);
+      whole.delete(entry.table);
+    } else if (entry.table !== undefined) tables?.add(entry.table);
   }
   // A version number can be taken without a save; the file always records the current counter.
   if (state && state.rowVersion !== rowVersion && !sectionEntries.some((entry) => entry.key === 'rowVersion'))
@@ -349,6 +355,8 @@ export class StateStorage {
     this.journal = false;
     // What the file holds of each section, for a journal this release may add member operations to; null otherwise.
     this.sections = null;
+    // The names of the tables in the file; null while they are not known.
+    this.tables = null;
   }
   /** The bytes the journal may reach before a commit writes a checkpoint instead. */
   get limitBytes() {
@@ -365,8 +373,9 @@ export class StateStorage {
       2 * (this.committedBytes - this.checkpointBytes) > this.limitBytes - this.checkpointBytes
     );
   }
-  /** Notes the sections of `state`, exactly as load() returned it, so that their changes can be journaled by member. */
+  /** Notes the tables and sections of `state`, exactly as load() returned it: section changes can be journaled by member. */
   noteSections(state) {
+    this.tables = new Set(Object.keys(state.tables ?? {}));
     this.sections = this.format === FORMAT ? new FileSections(state) : null;
   }
   /** The state in the file, or its `sections`; content that cannot be read is refused by naming the file and what to do. */
@@ -648,6 +657,7 @@ export class StateStorage {
         return {
           ...result,
           sections,
+          tables: Object.keys(state.tables ?? {}),
           digest: result.hash.copy().digest('hex'),
           journal: true,
           rowVersion: state.rowVersion,
@@ -675,6 +685,7 @@ export class StateStorage {
       result.digest = result.hash.copy().digest('hex');
     }
     result.rowVersion = state.rowVersion;
+    result.tables = Object.keys(state.tables ?? {});
     return result;
   }
   async checkpointCommitted(result) {
@@ -682,6 +693,7 @@ export class StateStorage {
     this.format = this.journal ? FORMAT : null;
     this.recordReferences = this.journal;
     this.sections = result.sections ?? null;
+    this.tables = new Set(result.tables);
     this.appended = false;
     this.rowVersion = result.rowVersion;
     this.hash = result.hash;
@@ -693,7 +705,7 @@ export class StateStorage {
     return this.recordReferences || !recordTablesCreated || !hasRecordGraph(state);
   }
   /** Writes the operations and their commit marker after the last committed transaction, on the file this store knows. */
-  async #write(handle, opened, entries, { state, sectionEntries }) {
+  async #write(handle, opened, entries, { state, sectionEntries, tables }) {
     const { committedBytes, rowVersion } = this;
     if (opened !== this.signature) throw conflict();
     await this.assertUnchanged();
@@ -702,7 +714,7 @@ export class StateStorage {
     const recordReferences = this.recordReferences && recordTablesCreated;
     const result = await append(
       positionedAt(handle, committedBytes),
-      appended(entries, { state, rowVersion, sectionEntries }),
+      appended(entries, { state, rowVersion, sectionEntries, tables }),
       this.hash.copy(),
       committedBytes,
       {
@@ -725,14 +737,15 @@ export class StateStorage {
     if (this.committedBytes >= this.limitBytes) return false;
     const handle = await open(this.file, 'r+');
     const { committedBytes: previousBytes, sections } = this,
-      sectionEntries = [];
+      sectionEntries = [],
+      tables = this.tables && new Set(this.tables);
     let result,
       owned,
       failure,
       rolledBack = false;
     try {
       owned = await handle.stat({ bigint: true });
-      result = await this.#write(handle, signature(owned), entries, { state, sectionEntries });
+      result = await this.#write(handle, signature(owned), entries, { state, sectionEntries, tables });
     } catch (error) {
       failure = error;
       if (error.code !== 'StateConflict') rolledBack = await truncateOwn(this.file, handle, owned, previousBytes);
@@ -758,6 +771,7 @@ export class StateStorage {
     this.digest = this.hash.copy().digest('hex');
     this.recoveredTail = false;
     sections?.apply(sectionEntries);
+    this.tables = tables;
     if (state) this.rowVersion = state.rowVersion;
     this.appended = true;
     return true;
