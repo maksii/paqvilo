@@ -148,7 +148,7 @@ test('with listed join fields a column of a table that is not enabled stays refu
   assert.deepEqual((await listed({ batch: '<attribute name="x_code"/>' })).slice(0, 2), [403, '90040101']);
 });
 
-// @test-kind security+observation: recorded live 2026-12-22, two equal runs: an outer link from an enabled table may join a table that is not enabled on two text columns, while a column of it stays refused; an inner link and a join below such a table were not recorded and stay refused, because they compare the value as a condition does
+// @test-kind security+observation: recorded live 2026-12-22, two equal runs: an outer link from an enabled table may join a table that is not enabled on two text columns, while a column of it stays refused; an inner link on such columns and a join on them below such a table were not recorded and stay refused, because they compare the value as a condition does
 test('a join on a column no relationship uses is accepted only as an outer link from an enabled table', async (t) => {
   const read = await start(t);
   const probe = (from, to, type = '', inner = '') =>
@@ -172,8 +172,42 @@ test('a join on a column no relationship uses is accepted only as an outer link 
   assert.deepEqual(strict.slice(0, 2), [403, '90040101']);
 });
 
-// @test-kind security: only the outer link itself was recorded on two text columns; anything inside it that drops or empties the rows without a match would tell a visitor whether a value of theirs is stored in a table that is not enabled
-test('an outer join on text columns with anything in it, below another link or on an unlisted column is refused', async (t) => {
+const TEXT_JOIN = '<link-entity name="x_batch" from="x_code" to="x_code" alias="p" link-type="outer">';
+const inner = (name, from, columns = '', type = ' link-type="inner"') =>
+  `<link-entity name="${name}" from="${from}" to="x_graderef" alias="q"${type}>${columns}</link-entity>`;
+/** Two orders, of which only O1 has a batch with its code; reads them with one link in the text join. */
+async function matched(t) {
+  const initial = state(TABLES);
+  initial.tables.x_batch.push({ x_batchid: G(6), x_code: 'O1', x_graderef: G(3) });
+  const call = await startPortalSite(t, { settings: LISTED, initial, name: 'unenabled-links' });
+  return async (link, columns = '<attribute name="x_code"/>') => {
+    const xml = `<fetch><entity name="x_order">${columns}${TEXT_JOIN}${link}</link-entity></entity></fetch>`;
+    const { status, json } = await call(`/_api/x_orders?fetchXml=${encodeURIComponent(xml)}`);
+    return status === 200
+      ? json.value.map((row) => [row.x_code, row['q.x_flag']])
+      : [status, json.error.code, json.error.message];
+  };
+}
+
+test('one inner link in an outer text join drops the parents without a match and returns its listed columns', async (t) => {
+  const read = await matched(t);
+  const both = ['O1', 'O2'].map((code) => [code, undefined]);
+  assert.deepEqual(await read(''), both);
+  assert.deepEqual(await read(inner('x_grade', 'x_gradeid')), [['O1', undefined]], 'the inner table is not enabled');
+  assert.deepEqual(await read(inner('x_label', 'x_graderef')), [['O1', undefined]]);
+  const flag = '<attribute name="x_flag"/>';
+  for (const type of [' link-type="inner"', ''])
+    assert.deepEqual(await read(inner('x_label', 'x_graderef', flag, type)), [['O1', 'yes']], type);
+  const unlisted = inner('x_label', 'x_graderef', '<attribute name="createdon"/>');
+  assert.deepEqual(await read(unlisted), refused('createdon', 'x_label'));
+  const closed = inner('x_grade', 'x_gradeid', '<attribute name="x_code"/>');
+  assert.deepEqual(await read(closed), refused('x_code', 'x_grade'));
+  for (const link of ['', inner('x_grade', 'x_gradeid')])
+    assert.deepEqual(await read(link, '<attribute name="x_hidden"/>'), refused('x_hidden', 'x_order'), link);
+});
+
+// @test-kind security+observation: recorded live 2026-12-22, two equal runs each: an outer link on two text columns is accepted when it is empty or holds one inner link with columns only; anything else inside it that drops or empties the rows without a match would tell a visitor whether a value of theirs is stored in a table that is not enabled, and an unlisted root column was recorded as refused
+test('an outer join on text columns with anything else in it, below another link or on an unlisted column is refused', async (t) => {
   const read = await start(t);
   const link = (name, from, to, rest = '', inner = '') =>
     `<link-entity name="${name}" from="${from}" to="${to}"${rest}>${inner}</link-entity>`;
@@ -182,10 +216,19 @@ test('an outer join on text columns with anything in it, below another link or o
   const grade = (rest, inner) => link('x_grade', 'x_gradeid', 'x_graderef', rest, inner);
   const label = (rest, inner = '') => link('x_label', 'x_graderef', 'x_graderef', rest, inner);
   const closed = refused('x_code', 'x_batch');
+  const filtersInner = '<filter><condition entityname="q" attribute="x_flag" operator="eq" value="yes"/></filter>';
+  const comparesInner = '<filter><condition attribute="x_code" operator="eq" valueof="q.x_flag"/></filter>';
   const inFilter = (type) => `<filter>${label(` link-type="${type}"`)}</filter>`;
   for (const [name, root] of [
-    ['inner', guess(grade(' alias="q" link-type="inner"'))],
-    ['no link type', guess(grade(' alias="q"'))],
+    ['two inner links', guess(grade(' alias="q"') + label(' alias="r"'))],
+    ['a link in the inner link', guess(grade(' alias="q"', link('x_label', 'x_graderef', 'x_gradeid', ' alias="r"')))],
+    ['a filter in the inner link', guess(label(' alias="q"', condition('x_flag', 'yes')))],
+    ['an order in the inner link', guess(label(' alias="q"', '<order attribute="x_flag"/>'))],
+    ['a root filter on the inner link', guess(label(' alias="q"')) + filtersInner],
+    ['a root order on the inner link', guess(label(' alias="q"')) + '<order entityname="q" attribute="x_flag"/>'],
+    ['a root valueof on the inner link', guess(label(' alias="q"')) + comparesInner],
+    ['an inner link on a text column', guess(link('x_label', 'x_flag', 'x_code', ' alias="q"'))],
+    ['an inner link and an unlisted root column', guess(grade(' alias="q"'), 'x_hidden')],
     ['outer', guess(grade(' alias="q" link-type="outer"'))],
     ['exists', guess(grade(' link-type="exists"'))],
     ['in', guess(grade(' link-type="in"'))],
@@ -210,6 +253,12 @@ test('an outer join on text columns with anything in it, below another link or o
   }
   const count = '<attribute name="x_code" alias="n" aggregate="count"/>';
   assert.deepEqual(await read({ head: ' aggregate="true"', label: '', root: count + guess('') }), closed, 'aggregate');
+  const counted = count + guess(grade(' alias="q"'));
+  assert.deepEqual(
+    await read({ head: ' aggregate="true"', label: '', root: counted }),
+    closed,
+    'aggregate, inner link',
+  );
   assert.deepEqual(names(await read({ root: guess('') })), [['O1', 'yes', undefined]], 'the recorded form');
 });
 

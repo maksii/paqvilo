@@ -477,17 +477,6 @@ function checkBulkTargets(targets, original, primary, update) {
 
 const STATE_COLUMNS = ['statecode', 'statuscode'];
 const carries = ({ attributes }, name) => Object.hasOwn(attributes, name);
-const setsState = (target) => STATE_COLUMNS.some((name) => carries(target, name));
-
-// The entry of a repeated row whose state applies, by index. Recorded are entries with both state columns: the last entry
-// counts, with or without a state. When an entry has only one of the two (`derivedStatus` names those whose status Mirage
-// added), the first entry counts, as for a row without this rule.
-function stateEntry(indexes, targets, derivedStatus) {
-  const recorded = indexes
-    .filter((index) => setsState(targets[index]))
-    .every((index) => !derivedStatus.has(index) && STATE_COLUMNS.every((name) => carries(targets[index], name)));
-  return recorded ? indexes.at(-1) : indexes[0];
-}
 
 // The entries of every row an UpdateMultiple names again, per row ID; empty when no row is repeated.
 function repeatedEntries(targets, writeIndexes) {
@@ -501,27 +490,25 @@ function repeatedEntries(targets, writeIndexes) {
   return entries;
 }
 
-// The one write of a row named by several entries: their columns are merged and the first value of a column stays. The state
-// of the last entry applies when an earlier entry carries one too; a state in the first or a middle entry only is dropped, and
-// one in the last entry only fails the request (recorded live 2026-12-22, Web API, the first rule also from a plug-in).
-function mergedValues(indexes, targets, derivedStatus, submitted) {
+// The one write of a row named by several entries: their columns are merged and the first value of a column stays, except for
+// statecode and statuscode, which only the last entry sets (recorded live 2026-12-22, Web API, two values and two states also
+// from a plug-in).
+function mergedValues(indexes, targets, submitted) {
   const merged = {};
   const claimed = new Set(STATE_COLUMNS);
   for (const index of indexes) {
-    const { attributes } = targets[index];
-    const added = Object.keys(attributes).filter((name) => !claimed.has(name));
+    const added = Object.keys(targets[index].attributes).filter((name) => !claimed.has(name));
     Object.assign(merged, submitted(index, added));
     for (const name of added) claimed.add(name);
   }
-  return Object.assign(merged, submitted(stateEntry(indexes, targets, derivedStatus), STATE_COLUMNS));
+  return Object.assign(merged, submitted(indexes.at(-1), STATE_COLUMNS));
 }
 
-// Dataverse reads the new state from the merged row, which has none when only the last entry carries it.
-function refuseLateState(mapping, targets, writeIndexes, derivedStatus) {
-  for (const [row, indexes] of repeatedEntries(targets, writeIndexes)) {
-    const last = indexes.at(-1);
-    const first = indexes.find((index) => setsState(targets[index]));
-    if (indexes.length > 1 && first === last && stateEntry(indexes, targets, derivedStatus) === last)
+// A state that only the last entry sets fails the request: Dataverse finds no state in the row it merged before. Recorded
+// for the state with and without its reason; a reason alone in the last entry is checked against the stored state instead.
+function refuseLateState(mapping, targets, writeIndexes) {
+  for (const [row, indexes] of repeatedEntries(targets, writeIndexes))
+    if (indexes.length > 1 && indexes.find((index) => carries(targets[index], 'statecode')) === indexes.at(-1))
       fail(
         `-1 is not a valid state code on ${mapping.logicalName} with Id ${row}.`,
         'InvalidStateCodeStatusCode',
@@ -530,17 +517,14 @@ function refuseLateState(mapping, targets, writeIndexes, derivedStatus) {
           innerCode: '0x80048408',
         },
       );
-  }
 }
 
-// The columns whose value is dropped from the entries of one repeated row. `firstOnly`: only the first entry is written.
-function ignoredColumns(indexes, targets, primary, derivedStatus, firstOnly) {
+// The columns whose value is dropped from the entries of one repeated row. `derivedStatus` holds the entries whose status
+// Mirage added.
+function ignoredColumns(indexes, targets, primary, derivedStatus) {
   const entries = indexes.map((index) => targets[index]);
-  const state = targets[stateEntry(indexes, targets, derivedStatus)];
-  const writer = (name) => {
-    if (firstOnly) return entries[0];
-    return STATE_COLUMNS.includes(name) ? state : entries.find((entry) => carries(entry, name));
-  };
+  const writer = (name) =>
+    STATE_COLUMNS.includes(name) ? entries.at(-1) : entries.find((entry) => carries(entry, name));
   const ignored = new Set();
   for (const index of indexes)
     for (const [name, value] of Object.entries(targets[index].attributes)) {
@@ -553,12 +537,10 @@ function ignoredColumns(indexes, targets, primary, derivedStatus, firstOnly) {
 
 // Dataverse answers a repeated row like any other: the finding is the only trace of the values it drops. It names the
 // columns of the request, without their values.
-function reportRepeatedTargets(store, mapping, primary, targets, writeIndexes, derivedStatus, firstOnly) {
+function reportRepeatedTargets(store, mapping, primary, targets, writeIndexes, derivedStatus, upsert) {
   if (targets.length === writeIndexes.length) return;
   const rows = [...repeatedEntries(targets, writeIndexes).values()].filter((indexes) => indexes.length > 1);
-  const ignored = new Set(
-    rows.flatMap((indexes) => [...ignoredColumns(indexes, targets, primary, derivedStatus, firstOnly)]),
-  );
+  const ignored = new Set(rows.flatMap((indexes) => [...ignoredColumns(indexes, targets, primary, derivedStatus)]));
   store.onFinding?.({
     code: 'UPDATE_MULTIPLE_TARGET_REPEATED',
     severity: 'warning',
@@ -566,18 +548,16 @@ function reportRepeatedTargets(store, mapping, primary, targets, writeIndexes, d
     rows: rows.length,
     repeatedTargets: targets.length - writeIndexes.length,
     ignoredColumns: [...ignored].sort((left, right) => left.localeCompare(right)),
-    message: firstOnly
-      ? `UpsertMultiple on ${mapping.logicalName} names a row more than once. Mirage writes its first entry only; what ` +
-        'Dataverse does with the others is not recorded.'
-      : `UpdateMultiple on ${mapping.logicalName} names a row more than once. Dataverse merges the columns of its entries, ` +
-        'keeps the first value of each and takes the statecode and statuscode of the last entry only; the other values are ' +
-        'ignored without an error.',
+    message:
+      `${upsert ? 'UpsertMultiple' : 'UpdateMultiple'} on ${mapping.logicalName} names a row more than once. Dataverse merges ` +
+      'the columns of its entries, keeps the first value of each and takes the statecode and statuscode of the last entry ' +
+      'only; the other values are ignored without an error.',
   });
 }
 
 function prepareAuthorizedBulkWrite(
   index,
-  { targets, repeated, derivedStatus, stamped, update, primary, store, entity, identity, single, authorize },
+  { targets, repeated, stamped, update, primary, store, entity, identity, single, authorize },
 ) {
   const target = targets[index];
   const submitted = (entry, names = null) => {
@@ -593,7 +573,7 @@ function prepareAuthorizedBulkWrite(
     return record;
   };
   const entries = update ? repeated.get(target.id.toLowerCase()) : null;
-  const values = entries?.length > 1 ? mergedValues(entries, targets, derivedStatus, submitted) : submitted(index);
+  const values = entries?.length > 1 ? mergedValues(entries, targets, submitted) : submitted(index);
   const current = update ? store.get(entity, target.id, identity, { skipPluginRead: true }) : null;
   if (update && !current) fail('Bulk target was removed during PreOperation.', 'NotFound', 404);
   authorize(single, update ? { ...current, ...values } : values, current, values);
@@ -950,7 +930,7 @@ function* bulkSteps(
   const check = () => checkBulkTargets(targets, original, primary, update);
   // Reported before any step or stamp changes the Targets.
   if (update) {
-    if (!delegated) refuseLateState(mapping, targets, writeIndexes, derivedStatus);
+    refuseLateState(mapping, targets, writeIndexes);
     reportRepeatedTargets(store, mapping, primary, targets, writeIndexes, derivedStatus, delegated);
   }
   const phase = function* (stage, records) {
@@ -994,12 +974,11 @@ function* bulkSteps(
     // Preimages retain the original request snapshot. Authorization must see
     // current rows after every stage20 SDK side effect, for every target before
     // the first bulk primary write.
-    const repeated = update && !delegated ? repeatedEntries(targets, writeIndexes) : new Map();
+    const repeated = update ? repeatedEntries(targets, writeIndexes) : new Map();
     const writes = writeIndexes.map((index) =>
       prepareAuthorizedBulkWrite(index, {
         targets,
         repeated,
-        derivedStatus,
         stamped,
         update,
         primary,

@@ -7536,8 +7536,8 @@ export function createRecordHandlers({
         rowIds = [];
       withUpsertClassificationIndex(store, mapping, targets, texts, () => {
         for (const [index, target] of targets.entries()) {
-          // A row named twice: only its first entry is written (what UpdateMultiple does with the others was not recorded
-          // for UpsertMultiple), and CreateMultiple fails atomically. A new row takes the values of the key that names it; an existing row keeps its own.
+          // A row named twice: UpdateMultiple merges the entries of an existing one, and CreateMultiple fails for a new one
+          // (both recorded). A new row takes the values of the key that names it; an existing row keeps its own.
           // A target that names no key is a new row, whatever its columns hold (live open35 upsertBody).
           const key = texts[index] ? lookupKey(c, mapping, texts[index]) : { row: null, alternate: null };
           const values = { ...(key.row ? null : key.alternate), ...target };

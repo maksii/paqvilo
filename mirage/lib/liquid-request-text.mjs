@@ -5,8 +5,9 @@
 //   argument, an include parameter, a loop over a list of `user`, and the filters of an assignment. What a filter, an
 //   argument or a parameter makes of it (`derived`) prints as it is on a page.
 //
-// A derived text keeps its encoded twin, `safe`. A fetchxml body prints that one: no capture shows derived text there, and
-// as sent it would let a visitor rewrite the query.
+// A derived text keeps its encoded twin, `safe`. A fetchxml body prints that one where no capture shows the text, because as
+// sent it lets a visitor rewrite the query. Recorded as sent there (`asSent`) is what an argument, an assignment with a
+// filter and an include parameter make of a text of `params`.
 //
 // Only a value assigned without a filter, and the pieces of a list split from one, keep a form of their own. USES lists
 // what each use takes from each form; a later capture changes one cell there and a line of docs/liquid-parity.md.
@@ -50,7 +51,7 @@ const USES = {
   'assigned user': {
     page: SENT,
     capture: SENT,
-    fetchxml: /* not recorded */ ENCODED,
+    fetchxml: /* see queryText */ ENCODED,
     cycle: SENT,
     argument: /* not recorded */ ENCODED,
     parameter: SENT,
@@ -76,8 +77,10 @@ const USES = {
 
 const DIRECT = Object.freeze({ form: 'direct', address: true });
 const DIRECT_OBJECT = Object.freeze({ form: 'direct' });
-const DIRECT_PARAMS = Object.freeze({ form: 'direct', params: true });
-const DIRECT_USER = Object.freeze({ form: 'direct', user: true });
+// `decodes`: url_decode in an output prints percent-encoded markup of it.
+const DIRECT_PARAMS = Object.freeze({ form: 'direct', params: true, decodes: true });
+const DIRECT_USER = Object.freeze({ form: 'direct', user: true, decodes: true });
+const DIRECT_USER_MEMBER = Object.freeze({ form: 'direct', user: true });
 const PIECE = Object.freeze({ form: 'piece' });
 const ASSIGNED_USER = Object.freeze({ form: 'assigned user' });
 
@@ -111,21 +114,30 @@ const MARKUP_FILTERS = new Set([
 const DECODING_FILTERS = new Set([...MARKUP_FILTERS, 'url_decode']);
 
 const isText = (value) => typeof value === 'string';
-const derived = (safe) => ({ form: 'derived', safe });
+const derived = (safe, asSent = false) => ({ form: 'derived', safe, asSent });
 const encodeMarkup = (text) => text.replaceAll(/[<>"']/g, (character) => htmlEncode(character));
+const encodeQuotes = (text) => text.replaceAll(/["']/g, (character) => htmlEncode(character));
 const encodeTags = (text) => text.replaceAll(/[<>"]/g, (character) => htmlEncode(character));
 
 /**
- * A text of `request` itself outside an output. request.url shows a quote and markup decoded; no capture hands that on, so
- * it stays percent-encoded, as in the address.
+ * A text of `request` itself outside an output. request.url shows a quote and markup decoded. A filter argument takes the
+ * quote and the greater-than sign so (recorded); everything else stays percent-encoded, as in the address.
  */
-const addressText = (text) => text.replaceAll(/[<>"]/g, encodeURIComponent);
+const addressText = (text, use) => text.replaceAll(use === 'argument' ? /</g : /[<>"]/g, encodeURIComponent);
+
+/**
+ * An assigned `user` text in a fetchxml body: recorded as stored with an ampersand, which breaks the query, and encoded
+ * with a quote. A text with both was not recorded and is encoded, because its quote could rewrite the query.
+ */
+const queryText = (text) => (/[<>"']/.test(text) ? htmlEncode(text) : text);
 
 /** The text one use of USES takes from a read. */
 function textFor({ value, request }, use) {
   if (!request || request.form === 'derived' || !isText(value)) return value;
   const text = request.sent ?? value;
-  const sent = request.address && use !== 'comparison' && USES[request.form][use] === SENT ? addressText(text) : text;
+  if (request.form === 'assigned user' && use === 'fetchxml') return queryText(text);
+  const sent =
+    request.address && use !== 'comparison' && USES[request.form][use] === SENT ? addressText(text, use) : text;
   return USES[request.form][use] === SENT ? sent : htmlEncode(sent);
 }
 
@@ -134,6 +146,9 @@ function safeText({ value, request }) {
   if (request?.form === 'derived') return request.safe;
   return request?.form === 'direct' || request?.form === 'assigned user' ? htmlEncode(value) : value;
 }
+
+/** Whether a read is a text of `params`, or what a recorded use made of one: a fetchxml body takes its results as sent. */
+const isParameterText = ({ value, request }) => isText(value) && Boolean(request?.params || request?.asSent);
 
 /** Lists that filters made from an assigned value: `whole` is its form where the list holds only the whole text. */
 const requestLists = new WeakMap();
@@ -170,7 +185,7 @@ function derivedMember(member, encoded) {
 /** What a member (index, first, last or property) of a value is. */
 export function memberRequest(request, owner, member, name = null) {
   if (request?.address && String(name).toLowerCase() === 'params') return DIRECT_PARAMS;
-  if (request?.form === 'direct') return request;
+  if (request?.form === 'direct') return request.user && Array.isArray(owner) ? DIRECT_USER_MEMBER : request;
   const list = isText(member) ? requestLists.get(owner) : null;
   if (list) return list.whole ?? PIECE;
   return derivedLists.has(owner) ? derivedMember(member, derivedLists.get(owner).encoded) : null;
@@ -189,7 +204,10 @@ export function assignedRead(read) {
   if (request?.form !== 'direct' || !isText(value)) return read;
   return request.user
     ? { value, request: ASSIGNED_USER }
-    : { value: htmlEncode(value), request: { form: 'assigned', sent: value, address: request.address } };
+    : {
+        value: htmlEncode(value),
+        request: { form: 'assigned', sent: value, address: request.address, params: request.params },
+      };
 }
 
 /** The text one use takes from a read, with its encoded twin. */
@@ -197,7 +215,10 @@ const handed = (read, use) =>
   read.request && isText(read.value) ? { value: textFor(read, use), request: derived(safeText(read)) } : read;
 
 /** The value an include parameter holds. */
-export const parameterRead = (read) => handed(read, 'parameter');
+export const parameterRead = (read) => {
+  const taken = handed(read, 'parameter');
+  return isParameterText(read) ? { value: taken.value, request: derived(taken.request.safe, true) } : taken;
+};
 /** The value a loop takes its items from. */
 export const collectionRead = (read) => handed(read, 'loop');
 /** The value `include ... with` (or `for`) hands to the template, once for each character of a text. */
@@ -216,7 +237,8 @@ export function printedText(read, text, place = 'page') {
     const printed = request.form === 'derived' ? text : textFor({ value: text, request }, place);
     return { text: printed, safe: printed };
   }
-  if (request.form === 'derived') return { text: place === 'fetchxml' ? request.safe : text, safe: request.safe };
+  if (request.form === 'derived')
+    return { text: place === 'fetchxml' && !request.asSent ? request.safe : text, safe: request.safe };
   const printed = textFor(read, place);
   return { text: printed, safe: USES[request.form][place] === SENT ? safeText(read) : printed };
 }
@@ -251,6 +273,9 @@ export class RequestFilters {
   /** The value with every request text encoded, and whether the value holds such text at all. */
   #safe;
   #requestText;
+  /** Whether a fetchxml body takes the result as sent, and whether every request text so far was one of `params`. */
+  #asSent;
+  #parametersOnly;
 
   constructor(source, names, assigning) {
     const handsOn = assigning && source.request?.form === 'direct' && source.request.address && isText(source.value);
@@ -265,6 +290,8 @@ export class RequestFilters {
     this.#guarded = isText(read.value) && (printed || this.#form === 'assigned');
     this.#requestText = isRequestRead(read);
     this.#safe = safeValue(read);
+    this.#parametersOnly = !this.#requestText || isParameterText(source);
+    this.#asSent = isParameterText(source) && (assigning || Boolean(source.request.asSent));
   }
 
   /** Whether json writes the text without quotes, as recorded for a value read straight from a request object. */
@@ -289,7 +316,10 @@ export class RequestFilters {
     const input = this.#input(name);
     const values = args.map((arg) => textFor(arg, 'argument'));
     const safeValues = args.map(safeValue);
-    this.#requestText ||= args.some(isRequestRead);
+    const taken = args.filter(isRequestRead);
+    this.#requestText ||= taken.length > 0;
+    this.#asSent ||= taken.length > 0;
+    this.#parametersOnly &&= taken.every(isParameterText) && !MARKUP_FILTERS.has(name);
     // Before the filter runs: its result can come with provenance that belongs to the text that prints.
     const twin = this.#requestText ? await this.#twin(name, input, values, safeValues, invoke) : null;
     let value;
@@ -308,10 +338,13 @@ export class RequestFilters {
   /** The result of a filter that decodes, without markup where none was recorded. */
   #withoutMarkup(name, value) {
     if (MARKUP_FILTERS.has(name)) return encodeMarkup(value);
-    // Recorded: url_decode in an output prints percent-encoded markup of a parameter. Of request.url it prints a single quote
-    // and an ampersand, and no other markup. A stored `user` text with percent-encoded markup was not recorded.
-    if (name !== 'url_decode' || this.#form !== 'direct' || this.#assigning || this.read.request.params) return value;
-    return this.read.request.address ? encodeTags(value) : encodeMarkup(value);
+    if (name !== 'url_decode' || this.#form !== 'direct' || this.#assigning) return value;
+    // Recorded: url_decode in an output prints percent-encoded markup of a parameter, and of a `user` column
+    // as the first filter and without a quote. Of request.url it prints a single quote and an ampersand, and no other markup.
+    const { params, address, decodes } = this.read.request;
+    if (params) return value;
+    if (decodes && this.#untouched) return encodeQuotes(value);
+    return address ? encodeTags(value) : encodeMarkup(value);
   }
 
   /**
@@ -368,7 +401,11 @@ export class RequestFilters {
     // The text of a whole object is not one parameter: nothing decodes markup out of it.
     if (form === 'direct' && whole && !this.#escapes)
       return { value: this.value, request: request.params ? DIRECT_OBJECT : request };
-    return { value: this.value, request: this.#requestText && isText(this.value) ? derived(this.#safe) : null };
+    return {
+      value: this.value,
+      request:
+        this.#requestText && isText(this.value) ? derived(this.#safe, this.#asSent && this.#parametersOnly) : null,
+    };
   }
 }
 
