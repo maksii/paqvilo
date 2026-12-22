@@ -275,8 +275,10 @@ test('a catalogue that is not valid YAML is named with the parser code and posit
   await assert.rejects(load(), (error) => {
     assert.match(
       error.message,
-      /^paqvilo\.config\.yml is not valid YAML \([A-Z_]+ at line 3, column \d+\)\. Fix the file\.$/,
+      /^\S*paqvilo\.config\.yml is not valid YAML \([A-Z_]+ at line 3, column \d+\)\. Fix the file\.$/,
     );
+    // The file is outside the working directory: its whole path is given.
+    assert.ok(path.isAbsolute(error.message.split(' is not valid')[0]), error.message);
     assert.doesNotMatch(error.message, /invented-secret-value|:$/);
     return true;
   });

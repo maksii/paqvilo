@@ -8,6 +8,7 @@ import {
   resolveSiteSources,
   sourceEnvironment,
 } from './config.mjs';
+import { nameChoices, unknownSite } from '../mirage/lib/close-matches.mjs';
 import { assertSourceProfileFlags } from '../mirage/tool-options.mjs';
 import { runtimeSettings } from '../mirage/lib/runtime-config.mjs';
 import { startupProgress, startupWaitOptions, waitForStartupPage } from './startup-progress.mjs';
@@ -30,7 +31,7 @@ export function standaloneMirageConfiguration(project, args = {}, options = {}) 
     ((args.config || args.site) && Object.keys(catalogue?.sites ?? {}).length && !catalogue?.sites[selectedSite]) ||
     (args.site && !catalogue?.sites[args.site])
   )
-    throw new Error(`Unknown Mirage configuration '${selectedSite}'.`);
+    throw unknownSite(selectedSite, catalogue?.sites);
   // A catalogue site selected without a project is the runtime's site, whatever its own runtime kind: the runtime takes
   // the site's Mirage settings (Solution roots, data packs, port) and is recorded for that site.
   if (
@@ -74,7 +75,7 @@ export function standaloneMirageConfiguration(project, args = {}, options = {}) 
 
 export function standaloneCatalogueConfiguration(catalogue, name, args = {}, { resolveSources = true } = {}) {
   const selected = catalogue.sites[name];
-  if (!selected) throw new Error(`Unknown Mirage configuration '${name}'.`);
+  if (!selected) throw unknownSite(name, catalogue.sites);
   const env = sourceEnvironment(name, selected, catalogue.settings, { site: args.site, ...args });
   const url = args.url ?? (!args.site && !args.env ? catalogue.settings.values.PAQVILO_URL : undefined);
   if (
@@ -84,7 +85,9 @@ export function standaloneCatalogueConfiguration(catalogue, name, args = {}, { r
     (env || args.env) &&
     !Object.hasOwn(selected.environments ?? {}, env)
   )
-    throw new Error(`Unknown environment "${env ?? args.env}" for site "${name}".`);
+    throw new Error(
+      `Unknown environment "${env ?? args.env}" for site "${name}". ${nameChoices(env ?? args.env, Object.keys(selected.environments ?? {}), 'environments')}`,
+    );
   const envName = env ?? 'local';
   const { site, sourceSelection } = resolveSources
     ? resolveSiteSources(catalogue, name, envName, { ...args, url })

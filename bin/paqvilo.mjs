@@ -23,6 +23,7 @@ if (!process.versions.node.startsWith('26.'))
     `paqvilo: warning: Paqvilo supports Node.js ${MINIMUM_NODE} or later in the 26.x line; this is Node.js ${process.versions.node}.`,
   );
 const { parseOptions, SETUP_DOCTOR_OPTIONS, ANALYZE_OPTIONS } = await import('../lense/cli-options.mjs');
+const { failedResult, unknownNameError } = await import('../lense/cli-contract.mjs');
 const { MIRAGE_TOOLS, MIRAGE_TOOL_USAGE_EXIT, MIRAGE_LIFECYCLE, MIRAGE_CORE_COMMANDS, mirageToolHelp } =
   await import('../mirage/tool-registry.mjs');
 const { parseToolHelp } = await import('../mirage/tool-options.mjs');
@@ -84,8 +85,7 @@ const [product, ...args] = argv;
 const hasFlag = (items, ...flags) =>
   items.slice(0, !items.includes('--') ? items.length : items.indexOf('--')).some((arg) => flags.includes(arg));
 function failure(error, code, label = 'paqvilo', items = args) {
-  if (hasFlag(items, '--json'))
-    console.log(JSON.stringify({ schemaVersion: 1, ok: false, error: { code, message: error.message } }));
+  if (hasFlag(items, '--json')) console.log(JSON.stringify(failedResult(error, code)));
   else console.error(`${label}: ${error.message.replace(/[\r\n]+/g, ' ')}`);
   process.exitCode = 1;
 }
@@ -226,8 +226,16 @@ if (['lense', 'mirage'].includes(product) && args.length === 1 && ['--version', 
     process.exitCode = MIRAGE_TOOL_USAGE_EXIT[args[0]] ?? 1;
   }
 } else if (!['lense', 'mirage', 'dataverse', 'analyze'].includes(product)) {
-  const message = `Unknown command ${JSON.stringify(product)}. Choose lense, mirage, dataverse, analyze, init, setup or doctor. Run paqvilo --help for options.`;
-  failure(new Error(message), 'unknown_command', 'paqvilo', argv);
+  const error = unknownNameError(
+    `Unknown command ${JSON.stringify(product)}. Choose lense, mirage, dataverse, analyze, init, setup or doctor.`,
+    {
+      kind: 'command',
+      name: product,
+      names: ['lense', 'mirage', 'dataverse', 'analyze', 'init', 'setup', 'doctor'],
+      next: ' Run paqvilo --help for options.',
+    },
+  );
+  failure(error, 'unknown_command', 'paqvilo', argv);
 } else {
   const lifecycle = new Set(MIRAGE_LIFECYCLE);
   const tools = new Set(Object.keys(MIRAGE_TOOLS));

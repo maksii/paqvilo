@@ -46,6 +46,7 @@ import { catalogueStateFile, selectedPluginSettings } from './lib/source-state.m
 import { portalField } from './lib/importer.mjs';
 import { isHtmlDocument } from './lib/source-dependencies.mjs';
 import { retainedResponseBody } from './lib/render-sweep-body.mjs';
+import { unknownPortal } from './lib/close-matches.mjs';
 import { inventoryPortal } from './liquid-inventory.mjs';
 import { assertReportOutput } from './lib/report-output.mjs';
 import { assertProjectOutput } from './lib/project-output.mjs';
@@ -263,8 +264,7 @@ export async function resolveTarget(options) {
       await import('./lib/project-config.mjs');
     const project = await loadProjectConfig(options.project);
     const portal = project.portals.find((candidate) => candidate.id === (options.portal ?? project.defaultPortal));
-    if (!portal)
-      throw new Error(`Portal '${options.portal ?? project.defaultPortal}' is not configured in ${project.configFile}`);
+    if (!portal) throw unknownPortal(project, options.portal ?? project.defaultPortal);
     return {
       id: portal.id,
       env: null,

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { startedAsProgram, reportCliError } from './cli-output.mjs';
+import { unknownPortal } from './lib/close-matches.mjs';
 import { observeProcessReadiness } from './lib/process-readiness.mjs';
 import { orderedMap as mapLimit } from '../lense/async-map.mjs';
 import {
@@ -836,9 +837,7 @@ async function resolveProjectTargets(options) {
   const { loadProjectConfig, projectOrigin, projectSummary } = await import('./lib/project-config.mjs');
   const project = await loadProjectConfig(options.project);
   const selected = options.portals?.length ? options.portals : project.portals.map((portal) => portal.id);
-  for (const id of selected)
-    if (!project.portals.some((portal) => portal.id === id))
-      throw new Error(`Portal '${id}' is not configured in ${project.configFile}`);
+  for (const id of selected) if (!project.portals.some((portal) => portal.id === id)) throw unknownPortal(project, id);
   return {
     mode: 'project',
     project,

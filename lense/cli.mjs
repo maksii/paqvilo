@@ -9,6 +9,7 @@ import {
   LENSE_COMMAND_OPTIONS as allowed,
 } from './cli-options.mjs';
 import { invocationOptions, lenseActions, lenseCommandHelp } from './cli-help.mjs';
+import { errorDetails, jsonRequested, unknownNameError } from './cli-contract.mjs';
 import { failureDocument, jsonEnvelope } from './cli-envelope.mjs';
 
 endOnLostReader();
@@ -168,13 +169,15 @@ try {
       allowPositionals: true,
       options,
     },
-    ([command, action]) => command === 'mirage' && ['start', 'dev'].includes(action),
+    {
+      allowOverrides: ([command, action]) => command === 'mirage' && ['start', 'dev'].includes(action),
+      accepted: ([command, action]) =>
+        Object.hasOwn(allowed, command ?? '') ? invocationOptions(command, action) : null,
+    },
   ));
 } catch (err) {
   const code = err.code === 'unsupported_option' ? 'unsupported_option' : 'invalid_argument';
   const parseArguments = process.argv.slice(2);
-  const separator = parseArguments.indexOf('--');
-  const jsonRequested = (separator < 0 ? parseArguments : parseArguments.slice(0, separator)).includes('--json');
   const { positionals: parsedPositionals } = parseArgs({
     args: parseArguments,
     options,
@@ -182,7 +185,7 @@ try {
     strict: false,
   });
   const [parsedCommand, parsedAction] = parsedPositionals;
-  if (jsonRequested || parsedCommand === 'agent')
+  if (jsonRequested(parseArguments) || parsedCommand === 'agent')
     console.log(
       JSON.stringify({
         schemaVersion: 1,
@@ -191,8 +194,8 @@ try {
         ok: false,
         offline: true,
         writesFiles: [],
-        errors: [{ code, message: err.message }],
-        error: { code, message: err.message },
+        errors: [errorDetails(err, code)],
+        error: errorDetails(err, code),
       }),
     );
   else console.error(`paqvilo: ${err.message}`);
@@ -238,10 +241,15 @@ const commands = {
 if (!Object.hasOwn(commands, command)) {
   // One line naming the command and the valid ones; full help only for --help.
   const { paqviloCommand } = await import('./command-hint.mjs');
-  const message = `Unknown command "${command}". Choose ${Object.keys(commands).join(', ')}. Run ${paqviloCommand(['lense', '--help'])} for options.`;
-  if (values.json)
-    console.log(JSON.stringify({ schemaVersion: 1, command, ok: false, error: { code: 'unknown_command', message } }));
-  else console.error(`paqvilo: ${message}`);
+  const error = unknownNameError(`Unknown command "${command}". Choose ${Object.keys(commands).join(', ')}.`, {
+    kind: 'command',
+    name: command,
+    names: Object.keys(commands),
+    code: 'unknown_command',
+    next: ` Run ${paqviloCommand(['lense', '--help'])} for options.`,
+  });
+  if (values.json) console.log(JSON.stringify({ schemaVersion: 1, command, ok: false, error: errorDetails(error) }));
+  else console.error(`paqvilo: ${error.message}`);
   process.exit(1);
 }
 
@@ -252,7 +260,11 @@ if (!Object.hasOwn(commands, command)) {
 function checkHelpPositionals(action) {
   const actions = lenseActions(command);
   if (actions.length && action !== undefined && !actions.includes(action))
-    throw new Error(`Unknown ${command} action "${action}". Choose ${actions.join(', ')}.`);
+    throw unknownNameError(`Unknown ${command} action "${action}". Choose ${actions.join(', ')}.`, {
+      kind: 'action',
+      name: action,
+      names: actions,
+    });
   const limit = command === 'use' ? 3 : 1 + Number(actions.length > 0);
   if (positionals.length > limit) throw new Error(`Unexpected argument "${positionals[limit]}" for ${command}`);
 }

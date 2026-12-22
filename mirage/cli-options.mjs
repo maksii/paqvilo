@@ -181,7 +181,10 @@ export function parseMirageOptions(argv) {
   const options = MIRAGE_OPTIONS;
   return parseRaw(
     { args: joinNegativeValues(argv, options), allowPositionals: true, tokens: true, options },
-    ([command = 'serve']) => command === 'serve',
+    {
+      allowOverrides: ([command = 'serve']) => command === 'serve',
+      accepted: ([command = 'serve']) => MIRAGE_COMMAND_OPTIONS[command],
+    },
   );
 }
 

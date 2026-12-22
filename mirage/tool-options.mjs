@@ -1,3 +1,4 @@
+import { unknownNameError } from '../lense/cli-contract.mjs';
 import { parseOptions } from '../lense/cli-options.mjs';
 import fs from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -404,7 +405,12 @@ export function dataAction(subcommands, args) {
   if (action === 'generate' && args.rows !== undefined)
     throw new Error('--rows is supported only by data scaffold; use --count NAME=N for pack-defined generation counts');
   if (!TOOL_ACTIONS.data.includes(action))
-    throw new Error(`Unknown data action "${action}"; use generate or scaffold. ${help}`);
+    throw unknownNameError(`Unknown data action "${action}"; use generate or scaffold.`, {
+      kind: 'action',
+      name: action,
+      names: TOOL_ACTIONS.data,
+      next: ` ${help}`,
+    });
   return action;
 }
 
@@ -421,9 +427,11 @@ export function parseToolHelp(name, args) {
   if (positional && parsed.positionals.length) {
     const [action, ...rest] = parsed.positionals;
     const actions = TOOL_ACTIONS[name];
-    if (!actions.includes(action) || rest.length > (name === 'trace' && action === 'show' ? 1 : 0))
-      throw new Error(
+    const known = actions.includes(action);
+    if (!known || rest.length > (name === 'trace' && action === 'show' ? 1 : 0))
+      throw unknownNameError(
         `Unexpected positional arguments for ${name}: ${parsed.positionals.join(' ')}. Choose ${actions.join(', ')}.`,
+        { kind: 'action', name: action, names: known ? [] : actions },
       );
   }
   return parsed;

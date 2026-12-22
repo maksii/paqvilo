@@ -19,18 +19,20 @@ import { MIRAGE_COMMAND_OPTIONS, checkMirageSyntax, parseMirageOptions } from '.
 export { MIRAGE_COMMAND_OPTIONS };
 import { readJsonOption } from './lib/path-options.mjs';
 import { nodeHeapOption } from './lib/launch-settings.mjs';
-import { mirageFailureCode } from './cli-output.mjs';
+import { jsonRequested } from '../lense/cli-contract.mjs';
+import { failedMirageCommand } from './cli-output.mjs';
+import { unknownPortal, unknownSite } from './lib/close-matches.mjs';
 
 // A command this entry does not run: a toolkit Mirage command (init, dev, trace, ...) runs through paqvilo mirage.
 const unknownCommandError = (command) =>
-  Object.assign(
-    new Error(
-      MIRAGE_COMMANDS.includes(command)
-        ? `Unknown command: ${command} for mirage/cli.mjs, which runs ${MIRAGE_CORE_COMMANDS.join(', ')}. Run paqvilo mirage ${command}.`
-        : unknownMirageCommand(command),
-    ),
-    { code: 'unknown_command' },
-  );
+  MIRAGE_COMMANDS.includes(command)
+    ? Object.assign(
+        new Error(
+          `Unknown command: ${command} for mirage/cli.mjs, which runs ${MIRAGE_CORE_COMMANDS.join(', ')}. Run paqvilo mirage ${command}.`,
+        ),
+        { code: 'unknown_command' },
+      )
+    : unknownMirageCommand(command);
 
 // Loaded on first use: the server's module graph takes seconds to load, and data, verify and help never start it.
 const createSimulator = async (options) => {
@@ -586,8 +588,6 @@ export async function runMirageCommand( // NOSONAR: the command dispatch of the 
     err(JSON.stringify({ type: 'runtime-startup', ...event }));
     announceStartup(event);
   };
-  const terminator = argv.indexOf('--');
-  const jsonRequested = (terminator < 0 ? argv : argv.slice(0, terminator)).includes('--json');
   const invocationCommand = () => {
     for (let i = 0; i < argv.length; i++) {
       const word = argv[i];
@@ -598,15 +598,9 @@ export async function runMirageCommand( // NOSONAR: the command dispatch of the 
     }
   };
   const invocationError = (error) => {
-    if (jsonRequested)
-      out(
-        JSON.stringify({
-          schemaVersion: 1,
-          ok: false,
-          error: { code: mirageFailureCode(error), message: error.message },
-        }),
-      );
-    else err(error.message);
+    const failure = failedMirageCommand(error, argv);
+    if (jsonRequested(argv)) out(JSON.stringify(failure));
+    else err(failure.error.message);
   };
   let parsed;
   try {
@@ -790,7 +784,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
       if (args['data-model'] != null && !['standard', 'enhanced'].includes(args['data-model']))
         throw new Error('--data-model must be standard or enhanced.');
       if (project && args.portal && !project.portals.some((p) => p.id === args.portal))
-        throw new Error(`Portal '${args.portal}' is not configured in ${project.configFile}`);
+        throw unknownPortal(project, args.portal);
       if (args.profile && runtime.kind !== 'power-pages')
         throw new Error('Startup profiles require a Power Pages site.');
       const context = {
@@ -1575,7 +1569,7 @@ async function catalogueSiteMirage(args, cwd, project) {
     catalogue.root.defaultSite ??
     Object.keys(catalogue.sites)[0];
   const selected = catalogue.sites[name];
-  if (!selected && args['source-profile']) throw new Error(`Unknown Mirage configuration '${name}'.`);
+  if (!selected && args['source-profile']) throw unknownSite(name, catalogue.sites);
   if (!selected) return undefined;
   const kind = args.runtime ?? selected.mirage?.runtime?.kind;
   if (!project && kind && kind !== 'power-pages') {
@@ -1601,7 +1595,7 @@ async function projectDataSource(options) {
   const project = await loadProjectConfig(options.project);
   const portalId = options.portal ?? project.defaultPortal;
   const portal = project.portals.find((candidate) => candidate.id === portalId);
-  if (!portal) throw new Error(`Portal '${portalId}' is not configured in ${project.configFile}`);
+  if (!portal) throw unknownPortal(project, portalId);
   return {
     source: portal.sourceDir,
     dataModel: portal.dataModel ?? undefined,

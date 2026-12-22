@@ -3,6 +3,7 @@
 // identity), and it never contacts a portal environment.
 import fs from 'node:fs/promises';
 import { adminServes, appsPath } from '../../mirage/lib/admin-origin.mjs';
+import { unknownPortal, unknownProfile } from '../../mirage/lib/close-matches.mjs';
 import { renderSettings } from '../../mirage/lib/render-settings.mjs';
 import fsSync from 'node:fs';
 import net from 'node:net';
@@ -30,6 +31,7 @@ import { CODE_APP_STARTUP_CANCELLED } from '../code-app-dev-servers.mjs';
 import { readLocalFile } from '../local-file.mjs';
 import { mirageStopCommand, mirageCommandHint, listenerPort } from '../stop-command.mjs';
 import { paqviloCommand } from '../command-hint.mjs';
+import { unknownNameError } from '../cli-contract.mjs';
 import { LENSE_OPTIONS, MIRAGE_ACTION_OPTIONS } from '../cli-options.mjs';
 import { persistCommandPayload, pruneCommandPayloads } from '../command-payload.mjs';
 import { withMirageDebugOutput } from '../mirage-debug-output-scope.mjs';
@@ -204,8 +206,14 @@ const STOP_DEADLINE = 5000;
 const ACTIONS = ['init', 'start', 'dev', 'status', 'whoami', 'inspect', 'stop'];
 export function validateMirageAction(action) {
   if (!ACTIONS.includes(action))
-    throw new Error(
-      `Unknown mirage action "${action}"; use ${ACTIONS.slice(0, -1).join(', ')} or ${ACTIONS.at(-1)}. Run ${paqviloCommand(['mirage', '--help'])} for options.`,
+    throw unknownNameError(
+      `Unknown mirage action "${action}"; use ${ACTIONS.slice(0, -1).join(', ')} or ${ACTIONS.at(-1)}.`,
+      {
+        kind: 'action',
+        name: action,
+        names: ACTIONS,
+        next: ` Run ${paqviloCommand(['mirage', '--help'])} for options.`,
+      },
     );
 }
 const PROJECT_ID = /^[a-z0-9][a-z0-9._-]*$/i;
@@ -2527,7 +2535,7 @@ export async function start(
     );
   if (port !== '0' && !(await startup.available(Number(port))))
     throw new Error(
-      `Port ${port} is already in use by another process or Mirage session with different settings. Pass --port 0 (any free port) or another --port, or stop that session first.`,
+      `Port ${port} is already in use by another process or Mirage session with different settings. Pass --port 0 (any free port) or another --port, or stop that session first. paqvilo mirage whoami --url http://127.0.0.1:${port} shows whether a Mirage uses it.`,
     );
   const { cli, values } = cliArgs(cfg, 'serve', { ...args, port, state: identity.stateFile }, projectInfo);
   // On the command line, so the operating system can show which process was started with it.
@@ -2911,7 +2919,7 @@ async function ownedRuntime(session, owner, { started, timeout, startup }) {
 function validateProjectLaunchArguments(projectInfo, args) {
   if (args['solution-root']?.length) throw new Error('--solution-root is supplied by the project configuration.');
   if (args.portal && !projectInfo.portals.some((item) => item.id === args.portal))
-    throw new Error(`Unknown Mirage portal "${args.portal}" in ${projectInfo.configFile}`);
+    throw unknownPortal(projectInfo, args.portal);
 }
 
 function isReusableRuntimeCandidate(session, owned, identity) {
@@ -4895,7 +4903,7 @@ function validateAllowedOptions(args, action, allowedOptions) {
     (action === 'start' || cfg.mirageConfig?.profiles) &&
     !Object.hasOwn(cfg.mirageConfig?.profiles ?? {}, args.profile)
   )
-    throw new Error('Unknown Mirage startup profile ' + JSON.stringify(args.profile) + '.');
+    throw unknownProfile(args.profile, cfg.mirageConfig?.profiles);
   if (severalPortals(cfg, args, action)) return miragePortals(cfg, args, action, paths, host);
   if (action === 'init') {
     print(await initProject(cfg, args), args.json);
@@ -5250,5 +5258,5 @@ function hasSeveralPowerPagesPortals(effective, project) {
 
 function validateSelectedProjectPortal(project, effective) {
   if (effective.portal && !project.portals.some((item) => item.id === effective.portal))
-    throw new Error(`Unknown Mirage portal "${effective.portal}" in ${project.configFile}`);
+    throw unknownPortal(project, effective.portal);
 }

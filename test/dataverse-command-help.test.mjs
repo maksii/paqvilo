@@ -216,6 +216,7 @@ test('directory errors identify the exact input even when a different option poi
     assert.equal(result.stderr, '', option);
     const file = args[args.indexOf(`--${option}`) + 1];
     assert.deepEqual(JSON.parse(result.stdout), {
+      schemaVersion: 1,
       ok: false,
       error: { code: 'EISDIR', message: `--${option} ${file} is a directory; give a file path.` },
     });

@@ -1,4 +1,5 @@
 /** Public CLI tools, their programs and their argument contracts. */
+import { unknownNameError } from '../lense/cli-contract.mjs';
 import { assertToolPaths, toolOptionsHelp } from './tool-options.mjs';
 export const MIRAGE_TOOLS = Object.freeze({
   'bootstrap-report':
@@ -78,23 +79,12 @@ export const MIRAGE_CORE_COMMANDS = Object.freeze([
 export const MIRAGE_COMMANDS = Object.freeze([
   ...new Set(['demo', ...MIRAGE_LIFECYCLE, ...MIRAGE_CORE_COMMANDS, ...Object.keys(MIRAGE_TOOLS)]),
 ]);
-/** Edits (insert, remove, replace) that turn `from` into `to`; an adjacent transposition counts as two. */
-export function editDistance(from, to) {
-  let previous = Array.from({ length: to.length + 1 }, (_, i) => i);
-  for (let i = 1; i <= from.length; i++) {
-    const row = [i];
-    for (let j = 1; j <= to.length; j++)
-      row[j] = Math.min(row[j - 1] + 1, previous[j] + 1, previous[j - 1] + Number(from[i - 1] !== to[j - 1]));
-    previous = row;
-  }
-  return previous[to.length];
-}
-export function unknownMirageCommand(command) {
-  const distance = (candidate) => editDistance(command, candidate);
-  const closest = [...MIRAGE_COMMANDS].sort((a, b) => distance(a) - distance(b))[0];
-  // At most two edits, and at most half of the longer word. Adjacent transpositions
-  // count as two edits (for example strat -> start).
-  const threshold = Math.min(2, Math.floor(Math.max(command.length, closest.length) / 2));
-  const suggestion = distance(closest) <= threshold ? ` Closest command: ${closest}.` : '';
-  return `Unknown command: ${command}. Choose ${MIRAGE_COMMANDS.join(', ')}.${suggestion} Run paqvilo mirage --help for options.`;
-}
+/** The refusal of a `paqvilo mirage` command that does not exist. */
+export const unknownMirageCommand = (command) =>
+  unknownNameError(`Unknown command: ${command}. Choose ${MIRAGE_COMMANDS.join(', ')}.`, {
+    kind: 'command',
+    name: command,
+    names: MIRAGE_COMMANDS,
+    code: 'unknown_command',
+    next: ' Run paqvilo mirage --help for options.',
+  });

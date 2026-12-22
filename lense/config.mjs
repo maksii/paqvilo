@@ -161,7 +161,13 @@ export function deepMerge(base, over) {
   return out;
 }
 
-function readYamlFile(file, readText) {
+/** How messages name a file: relative to the working directory when it is inside it, else its full path. */
+function shownFile(file, cwd) {
+  const relative = path.relative(cwd, file);
+  return relative && !relative.startsWith('..') && !path.isAbsolute(relative) ? relative : file;
+}
+
+function readYamlFile(file, readText, cwd) {
   if (!fs.existsSync(file)) return null;
   // A project may supply a bounded reader. Its size/identity refusals are not YAML syntax errors.
   const text = readText?.(file);
@@ -174,7 +180,7 @@ function readYamlFile(file, readText) {
     const where = [err.code ?? 'YAMLParseError', at && `at line ${at.line}, column ${at.col}`]
       .filter(Boolean)
       .join(' ');
-    throw configurationError(`${path.basename(file)} is not valid YAML (${where}). Fix the file.`);
+    throw configurationError(`${shownFile(file, cwd)} is not valid YAML (${where}). Fix the file.`);
   }
 }
 
@@ -413,13 +419,17 @@ export function loadCatalogue(opts = {}, processEnv = process.env, readText) {
     if (!(opts.source || opts.project) || opts.site) throw catalogueNotFound(localConfig);
     configFile = SAMPLE_CATALOGUE;
   }
-  const base = readYamlFile(configFile, readText);
+  const base = readYamlFile(configFile, readText, cwd);
   if (!base) throw catalogueNotFound(configFile, { explicit: true });
   // The sample is never a project folder: its .env, personal config and state belong to the working directory.
   const configDir = path.relative(configFile, SAMPLE_CATALOGUE) === '' ? cwd : path.dirname(configFile);
-  const local = readYamlFile(path.join(configDir, 'paqvilo.config.local.yml'), readText);
+  const localFile = path.join(configDir, 'paqvilo.config.local.yml');
+  const local = readYamlFile(localFile, readText, cwd);
   const settings = readEnvSettings(configDir, processEnv, readText);
-  const root = catalogueRoot(base, local ?? {}, settings.values);
+  const root = fileCatalogueRoot(base, local ?? {}, settings.values, {
+    base: shownFile(configFile, cwd),
+    local: shownFile(localFile, cwd),
+  });
 
   const rootKey = sourceRootVariable(settings);
   const sourceRootSetting = opts.repo ?? settings.values[rootKey] ?? root.sourceRoot ?? '.';
@@ -435,6 +445,29 @@ export function loadCatalogue(opts = {}, processEnv = process.env, readText) {
   }
   const provenance = catalogueProvenance(sites, opts, settings, local, rootKey);
   return { configFile, configDir, sourceRoot, root, sites, settings, provenance };
+}
+
+/**
+ * catalogueRoot of the read files; a refusal starts with the file that causes it: the catalogue when it is refused alone,
+ * else the personal file. One that needs neither comes from a PAQVILO_ variable, which its message names.
+ */
+function fileCatalogueRoot(base, local, settings, files) {
+  try {
+    return catalogueRoot(base, local, settings);
+  } catch (error) {
+    const refused = (...layers) => {
+      try {
+        catalogueRoot(...layers);
+        return false;
+      } catch (error_) {
+        return error_.message === error.message;
+      }
+    };
+    const layered = refused(base, local) ? files.local : null;
+    const file = refused(base) ? files.base : layered;
+    if (file) error.message = `${file}: ${error.message}`;
+    throw error;
+  }
 }
 
 /** Shared parsing/validation for file loading and setup edits; never executes project modules. */

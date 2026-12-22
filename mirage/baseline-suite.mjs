@@ -1,3 +1,4 @@
+import { unknownNameError } from '../lense/cli-contract.mjs';
 import { startedAsProgram } from './cli-output.mjs';
 import {
   validateScenarioId,
@@ -900,9 +901,12 @@ async function main() {
   });
   const action = positionals[0];
   if (action !== undefined && !TOOL_ACTIONS['baseline-suite'].includes(action))
-    throw new Error(
-      `Unknown baseline-suite action "${action}"; use capture or compare. Run paqvilo mirage baseline-suite --help for options.`,
-    );
+    throw unknownNameError(`Unknown baseline-suite action "${action}"; use capture or compare.`, {
+      kind: 'action',
+      name: action,
+      names: TOOL_ACTIONS['baseline-suite'],
+      next: ' Run paqvilo mirage baseline-suite --help for options.',
+    });
   if (positionals.length !== 1) throw new Error(mirageToolHelp('baseline-suite').trimEnd());
   assertToolOptions('baseline-suite', values, [], { paths: false });
   if (action === 'capture') assertCaptureSelection(values);

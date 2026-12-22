@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isLoopbackOrigin } from './client.mjs';
-import { readInputFile } from './input-file.mjs';
+import { readInputFile, readInputJson } from './input-file.mjs';
 import { matchNamedLine } from '../../mirage/lib/text-scanning.mjs';
 import { paqviloCommand } from '../command-hint.mjs';
 import { requiredArgument } from '../../mirage/lib/required-argument.mjs';
@@ -473,7 +473,7 @@ export async function connectExistingApplication(
   privateStatePath(connectionFile, '--connection');
   if (existsSync(connectionFile))
     throw new Error('Connection already exists; existing credentials will not be overwritten.');
-  const registration = JSON.parse(await readInputFile(registrationFile, 'registration'));
+  const registration = await readInputJson(registrationFile, 'registration');
   const supplied = parseCredentialFile(await readInputFile(secretFile, 'secret-file'));
   const secret = supplied.value;
   if (!secret || secret.length > 4096 || /\s/.test(secret))
@@ -588,7 +588,7 @@ export async function loadConnection(
   file = requiredArgument('loadConnection(file)', 'a connection file path'),
   { allowLoopback = false } = {},
 ) {
-  const connection = JSON.parse(await readInputFile(file, 'connection'));
+  const connection = await readInputJson(file, 'connection');
   if (connection.schemaVersion !== 1) throw new Error('Unsupported connection schema.');
   connection.environmentUrl = environmentOrigin(connection.environmentUrl, { allowLoopback });
   for (const field of ['tenantId', 'clientId'])

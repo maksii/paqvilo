@@ -6,6 +6,7 @@
 // queued persisted lines and SSE frames. --json prints one envelope { schemaVersion: 1, ok, command, result } (watch: one
 // per line); a failure is { ok: false, error: { code, message, parameter? } }. A filter or setting the runtime (or the
 // same check before connecting) refuses prints `<code>: <message>` and exits 2; any other failure exits 1.
+import { jsonRequested, unknownNameError } from '../lense/cli-contract.mjs';
 import { startedAsProgram } from './cli-output.mjs';
 import { once } from 'node:events';
 import { assertToolPaths, parseToolCommand, TOOL_ACTIONS } from './tool-options.mjs';
@@ -333,7 +334,12 @@ async function showTree(client, id, filters) {
   if (values.help) return io.print(mirageToolHelp('trace').trim());
   const [action, ...rest] = positionals;
   if (action !== undefined && !ACTIONS.has(action))
-    throw invalid(`Unknown trace subcommand '${action}'. Choose ${[...ACTIONS].join(', ')}.`);
+    throw unknownNameError(`Unknown trace subcommand '${action}'. Choose ${[...ACTIONS].join(', ')}.`, {
+      kind: 'action',
+      name: action,
+      names: ACTIONS,
+      code: 'InvalidArguments',
+    });
   if (!ACTIONS.has(action)) throw usage();
   progress.command = action;
   const { filtered, change } = checkTraceSyntax(action, rest, values);
@@ -385,20 +391,21 @@ function traceFailure(error, accepted) {
     envelope,
     message: envelope?.message ?? error.message ?? String(error),
     parameter: envelope?.parameter ?? error.parameter,
+    suggestion: error.suggestion,
     refused,
   };
 }
 
 /** Prints a failed trace command as a JSON envelope or as text, and resolves to its exit code (2 when refused). */
 function printTraceFailure(failure, args, io, command) {
-  const { code, envelope, message, parameter, refused } = failure;
-  if (args.slice(0, args.includes('--') ? args.indexOf('--') : undefined).includes('--json'))
+  const { code, envelope, message, parameter, suggestion, refused } = failure;
+  if (jsonRequested(args))
     io.print(
       JSON.stringify({
         schemaVersion: 1,
         ok: false,
         command,
-        error: { code, message, ...(parameter ? { parameter } : {}) },
+        error: { code, message, ...(parameter ? { parameter } : {}), ...(suggestion ? { suggestion } : {}) },
       }),
     );
   else io.report(envelope || refused ? `${code}: ${message}` : message);

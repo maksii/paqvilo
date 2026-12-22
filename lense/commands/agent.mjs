@@ -1,6 +1,7 @@
 // Structured access to an explicitly owned paqvilo dev browser. Credentials stay in its
 // ignored discovery file and are never printed or forwarded through HTTP redirects.
 import fs from 'node:fs/promises';
+import { unknownNameError } from '../cli-contract.mjs';
 import { AGENT_PAGE_ACTIONS as PAGE_ACTIONS, agentActionOptions } from '../cli-options.mjs';
 import path from 'node:path';
 import { readLocalFile } from '../local-file.mjs';
@@ -355,7 +356,12 @@ function assertAgentArguments(action, args, pageActions) {
 
 function validateAgentAction(action, args) {
   if (!AGENT_ACTIONS.includes(action))
-    throw argument(`Unknown agent action "${action}". Expected ${AGENT_ACTIONS.join(', ')}`);
+    throw unknownNameError(`Unknown agent action "${action}". Expected ${AGENT_ACTIONS.join(', ')}.`, {
+      kind: 'action',
+      name: action,
+      names: AGENT_ACTIONS,
+      code: 'invalid_argument',
+    });
   const allowed = agentActionOptions(action);
   for (const option of Object.keys(args))
     if (!allowed.has(option)) throw argument(`--${option} is not supported by agent ${action}`, 'unsupported_option');

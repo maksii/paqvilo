@@ -28,6 +28,7 @@ import { importSolutionData, applySolutionData } from './lib/solution-data.mjs';
 import { buildPermissionModel, portalWebRoles } from './lib/permissions.mjs';
 import { assertSolutionOrder, resolveSolutionRoots } from './lib/solution-roots.mjs';
 import { catalogueStateFile } from './lib/source-state.mjs';
+import { unknownPortal } from './lib/close-matches.mjs';
 import { loadProjectConfig, projectOrigin, observedConfig } from './lib/project-config.mjs';
 import {
   resolveDeploymentProfiles,
@@ -241,7 +242,7 @@ function reportWebApiSettings(portal, state) {
 async function projectReportInputs(args) {
   const project = await loadProjectConfig(args.project);
   const portal = project.portals.find((item) => item.id === (args.portal ?? project.defaultPortal));
-  if (!portal) throw new Error(`Portal '${args.portal}' is not configured in ${project.configFile}`);
+  if (!portal) throw unknownPortal(project, args.portal ?? project.defaultPortal);
   return {
     label: `${path.basename(project.configFile)}#${portal.id}`,
     configFile: project.configFile,

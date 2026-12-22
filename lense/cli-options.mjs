@@ -1,4 +1,5 @@
 import { parseArgs } from 'node:util';
+import { unknownNameError } from './cli-contract.mjs';
 
 /**
  * Refuses a string option that is given twice unless its table entry is `multiple: true`, so a duplicated
@@ -36,35 +37,56 @@ function refuseEmptyValues(tokens, options) {
 }
 
 /**
- * A parseArgs refusal as one line that says what to do. Node's unknown-option text explains positional values with
- * an unbalanced quote, and an ambiguous value spans several lines.
+ * A parseArgs refusal as one line that says what to do: an ambiguous value spans several lines. An unknown option is
+ * named by unknownOption, as Node's text about it explains positional values with an unbalanced quote.
  */
-export function parseFailureMessage(error) {
-  const unknown = error.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION' && /^Unknown option '([^']*)'/.exec(error.message);
+function parseFailureMessage(error) {
   // Lines are split and trimmed rather than matched with a whitespace-run pattern, which backtracks.
-  const what = unknown
-    ? `Unknown option '${unknown[1]}'.`
-    : error.message
-        .split('\n')
-        .map((line) => line.trim())
-        .filter(Boolean)
-        .join(' ');
+  const what = error.message
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join(' ');
   // Node ends some refusals without a full stop ("... argument missing", "... positional arguments").
   const sentence = /[.!?]$/.test(what) ? what : what + '.';
   return `${sentence} Run with --help to see supported options.`;
 }
 
-/** Only startup commands opt into script forwarding. parseArgs already keeps the last single value. */
-export function parseOptions(config, allowOverrides) {
+/**
+ * The refusal of an option no command of `config` has, with the closest option of the command it was given to:
+ * `accepted` returns that command's options from the positional arguments, or nothing when the command is unknown.
+ */
+function unknownOption(error, config, accepted) {
+  const named = /^Unknown option '([^']*)'/.exec(error.message);
+  if (!named) return error;
+  const option = named[1];
+  const { positionals } = parseArgs({ ...config, strict: false, allowPositionals: true });
+  const names = accepted?.(positionals) ?? Object.keys(config.options);
+  return unknownNameError(`Unknown option '${option}'.`, {
+    kind: 'option',
+    name: option.replace(/^-+/, ''),
+    names: ['help', ...names],
+    code: 'unsupported_option',
+    next: ' Run with --help to see supported options.',
+  });
+}
+
+/**
+ * node:util parseArgs with the refusals every command shares. Only startup commands opt into script forwarding with
+ * `allowOverrides`: parseArgs already keeps the last single value. `accepted` narrows the suggested option to those of
+ * the command the positional arguments name.
+ */
+export function parseOptions(config, { allowOverrides, accepted } = {}) {
   let parsed;
   try {
     parsed = parseArgs({ ...config, tokens: true });
   } catch (error) {
+    // Node's parse codes are not an output contract: an unknown option is `unsupported_option` in every command's
+    // JSON error, and any other argument mistake (a missing value, a stray positional) is `invalid_argument`.
+    if (error.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION') throw unknownOption(error, config, accepted);
     if (error.code?.startsWith('ERR_PARSE_ARGS_')) {
       error.message = parseFailureMessage(error);
-      // Node's parse codes are not an output contract: an unknown option is `unsupported_option` in every command's
-      // JSON error, and any other argument mistake (a missing value, a stray positional) is `invalid_argument`.
-      error.code = error.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION' ? 'unsupported_option' : 'invalid_argument';
+      error.code = 'invalid_argument';
     }
     throw error;
   }

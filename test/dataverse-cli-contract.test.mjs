@@ -170,6 +170,7 @@ test('Dataverse diagnostics use the requested stream and retain the JSON error p
   assert.equal(machine.status, 1);
   assert.equal(machine.stderr, '');
   assert.deepEqual(JSON.parse(machine.stdout), {
+    schemaVersion: 1,
     ok: false,
     error: { code: 'DATAVERSE_COMMAND_FAILED', message: '--manifest required for dataverse plan' },
   });
@@ -194,7 +195,10 @@ test('malformed credential input does not expose file contents in diagnostics', 
     const result = run(command, '--connection', file, '--json');
     assert.equal(result.status, 1);
     assert.equal(result.stderr, '');
-    assert.equal(JSON.parse(result.stdout).error.message, 'Invalid JSON input.');
+    assert.equal(
+      JSON.parse(result.stdout).error.message,
+      `--connection ${file} is not valid JSON (line 1, column 40). Fix the file.`,
+    );
     assert.doesNotMatch(result.stdout, /invented-private-value/);
   }
 });

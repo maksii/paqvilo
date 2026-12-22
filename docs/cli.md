@@ -131,6 +131,10 @@ An unknown command or subcommand is one stderr line naming it and the valid choi
 paqvilo: Unknown command "bogus". Choose lense, mirage, dataverse, analyze, init, setup or doctor. Run paqvilo --help for options.
 ```
 
+A mistyped command, action or option also names the closest one the command accepts, at most two edits away:
+`Closest command: list.`, `Closest action: start.` or `Closest option: --config.`. In JSON the same name is
+`error.suggestion`.
+
 With `--json`, an unknown command of `paqvilo`, `lense`, `mirage` or `dataverse` has the code `unknown_command`. An
 unknown action of a command is an argument error with its family's code from the table below: `lense model-driven bogus`
 is `invalid_argument`, `mirage data bogus` is `MIRAGE_FAILED` and `mirage trace bogus` is `InvalidArguments`.
@@ -159,6 +163,21 @@ workspace that creates that file. Other argument errors keep the code of their c
 | `mirage trace`                                                                  | `InvalidArguments` ([request tracing](../mirage/docs/tracing.md#cli)) |
 
 A rejected duplicate option is `invalid_argument`.
+
+### Errors about names, files and ports
+
+- An unknown `--profile`, `--portal`, `--site`, `--env` or `--preset` lists the configured ones, close matches first.
+- A refused catalogue setting starts with the file that holds it, `paqvilo.config.local.yml` when the personal file is
+  the cause: `paqvilo.config.yml: sites.contoso.mirage.port must be ...`. A refused project setting starts with
+  `Project file <path>:`. A file that is not valid YAML or JSON is named with the position, never with its content; this
+  includes the `--manifest`, `--catalogue`, `--connection` and `--registration` files of `paqvilo dataverse` and the
+  `--state` file of `mirage data` and `mirage serve`.
+- A path that cannot be read names its option: `--source portal cannot be accessed (permission denied); check its
+permissions.`
+- A port in use names the port, `--port 0` and the `paqvilo mirage whoami --url` command that shows whether a Mirage
+  uses it.
+- A Secret environment variable with a plain value names the Solution file, startup profile, project file or deployment
+  profile that holds the value, and never the value.
 
 On a Node.js version older than 26.13.1, every command prints the found and the required version and exits 1 (code
 `unsupported_node` with `--json`). On a newer major version it prints one warning line on stderr and continues.
