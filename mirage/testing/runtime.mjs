@@ -16,12 +16,15 @@ function requestError(status, value, label = 'Local runtime request') {
   });
 }
 
+// The token and sources of a runtime. One that does not know the flag answers its whole status, which has them too.
+const CONTROL_STATUS = '/status?summary=1';
+
 // The /_sim/api/status of the runtime at origin. Something that answers there without a Mirage status (another server
 // on the default port, a portal) is RuntimeNotMirage, naming what answered and how to select a runtime.
 async function mirageStatus(request, origin) {
   let status, answered;
   try {
-    status = await request('/status');
+    status = await request(CONTROL_STATUS);
   } catch (error) {
     // A runtime's own refusal carries its error envelope; anything else answered without one.
     if (typeof error.status !== 'number' || error.response?.error) throw error;
@@ -248,12 +251,12 @@ export async function connectRuntime({
     if (returnedCookie) cookie = returnedCookie.split(';', 1)[0];
     return value;
   };
-  // The administration token of the connected runtime, read once from /status. A runtime restarted at the same origin
+  // The administration token of the connected runtime, read once from its status. A runtime restarted at the same origin
   // has another one: a write refused with 403 reads it again and is sent once more only when it changed.
   let csrf = null;
   const refreshToken = async () => {
     const previous = csrf;
-    csrf = (await request('/status')).csrf ?? null;
+    csrf = (await request(CONTROL_STATUS)).csrf ?? null;
     return csrf !== previous;
   };
   const withToken = async (write) => {

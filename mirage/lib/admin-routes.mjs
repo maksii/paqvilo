@@ -103,7 +103,15 @@ const portalWrite = ([method, operation]) => [method, method === 'GET' ? operati
 
 const ROUTES = [
   ['/openapi.json', BOTH, { GET: op('This API as an OpenAPI document') }],
-  ['/status', BOTH, { GET: op('Runtime status, with the administration token (`csrf`)') }],
+  [
+    '/status',
+    BOTH,
+    {
+      GET: op('Runtime status, with the administration token (`csrf`)', {
+        query: [flag('summary', 'Only the token, runtime kind, source folder and modes.')],
+      }),
+    },
+  ],
   [
     '/state',
     BOTH,

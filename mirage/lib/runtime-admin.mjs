@@ -68,6 +68,8 @@ export function queryFlag(params, name) {
     parameter: name,
   });
 }
+// What a client needs to control the runtime: the token, which sources it runs and whether it is local (?summary=1).
+const controlStatus = ({ csrf, runtime, sourceDir, mode, pageMode }) => ({ csrf, runtime, sourceDir, mode, pageMode });
 /** Content type of an admin asset; modules are text/javascript. */
 export const adminAssetType = (name) => {
   if (name.endsWith('.css')) return 'text/css; charset=utf-8';
@@ -236,8 +238,10 @@ export function createRuntimeAdminRouter({
       status &&
         (async (c) => {
           if (c.method !== 'GET' || c.relative !== '/status') return false;
+          const summary = queryFlag(c.url.searchParams, 'summary');
           // An asynchronous status provider resolves before its chunks are encoded.
           const value = await status();
+          if (summary) return c.answer(controlStatus(value));
           return c.answer(value, statusChunks ? { chunks: statusChunks(value) } : undefined);
         }),
     ],

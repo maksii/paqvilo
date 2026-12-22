@@ -14,7 +14,7 @@ test('configured sign-in validates contacts before POST and preserves membership
       if (options.method === 'POST') posts.push(JSON.parse(options.body));
       return new Response(
         JSON.stringify(
-          url.endsWith('/status')
+          url.includes('/api/status')
             ? { csrf: 'synthetic' }
             : url.endsWith('/session')
               ? { configuredIdentity: { ...identity, contactId: identity?.contactId ?? identity?.id ?? null } }

@@ -415,7 +415,7 @@ more specific code has the code of its status: `InvalidRequest` (400), `Forbidde
 `ServiceUnavailable` (503) or `InternalError` (500). An administration 400 for a refused query parameter or
 body field names it in `parameter` (for example `/logs`, `/audit`, `/render-sources`, `/activity/export`,
 `/verification-witness` without `tables`, and a non-boolean `applyConfiguration` of a preset apply). The boolean query
-parameters `?strict` (`/preflight`), `?summary` (`/state`), and `?full` and `?summary` of a write take `true` or `1` and
+parameters `?strict` (`/preflight`), `?summary` (`/state`, `/status`), and `?full` and `?summary` of a write take `true` or `1` and
 `false` or `0` (empty or absent is false); any other value answers 400 `InvalidQueryParameter`, a write before it
 changes anything.
 
@@ -476,7 +476,7 @@ Paths are below `/_sim/api`. The last column names the query parameters a route 
 | Route                                                              | Host        | Purpose                                                                           | Query                                                                                                                                                                                                                                                                                                                                    |
 | ------------------------------------------------------------------ | ----------- | --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /openapi.json`                                                | both        | This API as an OpenAPI document                                                   |                                                                                                                                                                                                                                                                                                                                          |
-| `GET /status`                                                      | both        | Runtime status, with the administration token (`csrf`)                            |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /status`                                                      | both        | Runtime status, with the administration token (`csrf`)                            | `summary`                                                                                                                                                                                                                                                                                                                                |
 | `GET /state`                                                       | both        | Runtime state                                                                     | `summary`                                                                                                                                                                                                                                                                                                                                |
 | `GET /state/export`                                                | Power Pages | The complete state as a JSON file, for `/state/import`                            |                                                                                                                                                                                                                                                                                                                                          |
 | `POST /state/import`                                               | Power Pages | Replace the state with an exported one (at most 256 MiB)                          |                                                                                                                                                                                                                                                                                                                                          |
@@ -700,7 +700,10 @@ configuration, status and row counts. It leaves out the lists whose size follows
 `listed` has `mappings` and `operations`, and `portalSnippets` on Power Pages. Read a list from its `route`. The summary
 carries `capabilityReport` once, beside `status`.
 
-To sign a browser in from a script, read the token from `GET /status` once and keep it. Read it again after a 403: a
+`GET /status?summary=1` answers only `csrf`, `runtime`, `sourceDir`, `mode` and `pageMode` (the modes on Power Pages), for
+a client that needs the token.
+
+To sign a browser in from a script, read the token from there once and keep it. Read it again after a 403: a
 restarted runtime has another token. `GET /session` answers `configuredIdentity` (`contactId`, `roles`, `roleSource`), the
 persona the runtime is configured with.
 

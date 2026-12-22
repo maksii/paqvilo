@@ -117,38 +117,47 @@ test('a wrong answer flag refuses the write before anything changes', async (t) 
   assert.equal(sim.state().config.confinePortalPages, before);
 });
 
-test('signing in and out through the testing client transfers under 100 KB beside 500 table mappings', async (t) => {
-  const [{ sim }] = await hostsWith(t, 1);
+test('connecting, signing in and signing out transfers under 100 KB beside 500 table mappings', async (t) => {
+  const [{ sim }] = await hostsWith(t, 3000);
   const requests = [];
-  const runtime = await connectRuntime({
-    origin: sim.url,
-    fetchImpl: async (url, init) => {
-      const response = await fetch(url, init);
-      const text = await response.text();
-      requests.push({ route: `${init.method} ${new URL(url).pathname.slice('/_sim/api'.length)}`, bytes: text.length });
-      return new Response(text, response);
-    },
-  });
+  const counted = async (url, init) => {
+    const response = await fetch(url, init);
+    const text = await response.text();
+    const route = `${init.method} ${url.slice(`${sim.url}/_sim/api`.length)}`;
+    requests.push({ route, bytes: Buffer.byteLength(text) });
+    return new Response(text, response);
+  };
   const context = {
     request: {
       post: async (url, { headers, data }) => {
-        const response = await fetch(url, {
+        const response = await counted(url, {
           method: 'POST',
           headers: { ...headers, 'content-type': 'application/json' },
           body: JSON.stringify(data),
         });
-        const text = await response.text();
-        requests.push({ route: 'context', bytes: text.length });
-        return { ok: () => response.ok, status: () => response.status, json: async () => JSON.parse(text) };
+        return { ok: () => response.ok, status: () => response.status, json: () => response.json() };
       },
     },
   };
+  let runtime;
+  const connect = async () => (runtime = await connectRuntime({ origin: sim.url, fetchImpl: counted }));
+  const connected = 'GET /status?summary=1',
+    signIn = 'POST /session/sign-in',
+    signOut = 'POST /session/sign-out';
   for (const [name, action, expected] of [
-    ['configured', () => runtime.signIn(null, { configuredPersona: true }), ['GET /session', 'POST /session/sign-in']],
-    ['contact', () => runtime.signIn(null, { contactId: CONTACT }), ['POST /session/sign-in']],
-    ['context', () => runtime.signIn(context, { contactId: CONTACT }), ['context']],
-    ['sign out', () => runtime.signOut(), ['POST /session/sign-out']],
-    ['context sign out', () => runtime.signOut(context), ['context']],
+    [
+      'connect and sign in',
+      async () => (await connect()).signIn(null, { configuredPersona: true }),
+      [connected, 'GET /session', signIn],
+    ],
+    ['sign out', () => runtime.signOut(), [signOut]],
+    ['contact', () => runtime.signIn(null, { contactId: CONTACT }), [signIn]],
+    [
+      'connect and sign a context in',
+      async () => (await connect()).signIn(context, { contactId: CONTACT }),
+      [connected, signIn],
+    ],
+    ['context sign out', () => runtime.signOut(context), [signOut]],
   ]) {
     requests.length = 0;
     await action();
@@ -160,6 +169,27 @@ test('signing in and out through the testing client transfers under 100 KB besid
     const bytes = requests.reduce((sum, request) => sum + request.bytes, 0);
     assert.ok(bytes < 100_000, `${name}: ${bytes}`);
   }
+});
+
+test('the status summary carries what a client needs to connect, and the plain status stays whole', async (t) => {
+  for (const { name, sim, call } of await startAdminHosts(t)) {
+    const { body: whole } = await call('GET', '/api/status');
+    const { body: brief } = await call('GET', '/api/status?summary=1');
+    const { csrf, runtime, sourceDir, mode, pageMode } = whole;
+    assert.deepEqual(brief, JSON.parse(JSON.stringify({ csrf, runtime, sourceDir, mode, pageMode })), name);
+    assert.equal(brief.csrf, sim.csrf, name);
+    assert.ok(whole.capabilityReport && whole.recordCapabilities && whole.routes.length, name);
+    assert.deepEqual(Object.keys(await (await connectRuntime({ origin: sim.url })).status()), Object.keys(whole), name);
+  }
+});
+
+test('the testing client connects to a runtime that answers its whole status whatever the query', async (t) => {
+  const [{ sim }] = await hostsWith(t, 1);
+  const runtime = await connectRuntime({
+    origin: sim.url,
+    fetchImpl: (url, init) => fetch(url.replace('/status?summary=1', '/status'), init),
+  });
+  assert.ok((await runtime.signIn(null, { configuredPersona: true })).cookie);
 });
 
 test('the testing client reads the token again only when a write is refused and the token changed', async () => {
