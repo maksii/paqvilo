@@ -877,8 +877,11 @@ function decodeBytes(text, { plus, unicodeEscapes }) {
   flush();
   return out;
 }
-/** System.Uri.ToString(): unescape percent-encoded characters that carry no reserved meaning. */
-const RESERVED_URI_CHARACTERS = '%:/?#[]@!$&\'()*+,;="<>`^{|}\\';
+/**
+ * System.Uri.ToString(): unescape percent-encoded characters that carry no reserved meaning. A hosted page's
+ * request.url (captured 2026-12-22) shows %22, %3C and %7C as characters and keeps %26 and %27.
+ */
+const RESERVED_URI_CHARACTERS = "%:/?#[]@!$&'()*+,;=\\";
 export function uriToDisplayString(href) {
   return String(href).replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
     let decoded;

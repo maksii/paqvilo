@@ -55,6 +55,7 @@ import {
   Tag,
   Block,
   RawBlock,
+  collectBody,
   renderAll,
   tagAttributes,
   formatItem,
@@ -75,6 +76,7 @@ import {
   uriToDisplayString,
   htmlEncode,
 } from './liquid-dotnet.mjs';
+import { REQUEST_ROOTS } from './liquid-request-text.mjs';
 import { clockFunction, systemClock } from './runtime-clock.mjs';
 import { CMS_VIEW_TEMPLATES, EMBEDDED_TEMPLATES } from './liquid-builtins.mjs';
 import { createAdsDrop, createPollsDrop } from './liquid-community.mjs';
@@ -1190,7 +1192,7 @@ class FetchXmlTag extends Block {
   }
   async render(context) {
     const buffer = [];
-    await renderAll(this.nodeList, context, buffer);
+    await collectBody(this.nodeList, context, buffer);
     const xml = buffer.join('');
     const host = context.engine.portalHost;
     if (!host.fetchXml) throw new LiquidError('FetchXML data provider is not configured');
@@ -2368,9 +2370,7 @@ export function createPortalRenderer(
           .toLowerCase() === 'false'
       )
         return null;
-      return (options.observed ?? portal.observed)?.liquidRuntimeCompatibility === 'observed'
-        ? new Set([...AUTO_ENCODE_ROOTS, 'params'])
-        : AUTO_ENCODE_ROOTS;
+      return REQUEST_ROOTS;
     },
     // A substitution block reads the current request, also inside a cached header or footer (renderOutputCached).
     freshContext: (context) =>
@@ -3932,7 +3932,6 @@ export function createPortalRenderer(
     serviceLayout,
   };
 }
-const AUTO_ENCODE_ROOTS = new Set(['user', 'request']);
 
 /** WebLinkSetsDrop: GUIDs select readable sets by ID, other keys read the first matching active set. */
 class WebLinkSetsDrop extends LiquidDrop {

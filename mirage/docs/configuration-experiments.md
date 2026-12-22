@@ -30,6 +30,14 @@ controls come only from overrides and defaults.
 | `FetchConditionLimit` (500), `AggregateQueryRecordLimit` (50,000), `FetchLinkAndFilterLimit` (27)                                                                             | **Simulator experiments** with no supported cloud administration path. The aggregate limit affects FetchXML only, not OData `$apply`; an authored `aggregatelimit` keeps its lower-limit semantics. `FetchLinkAndFilterLimit` bounds ordinary joins plus existential filter links.                                                                   |
 | `FetchLinkDepth` (32), `FetchJoinRowLimit` (250,000)                                                                                                                          | **Simulator safety bounds**, not organization settings. Exceeding one is an error, never truncated data.                                                                                                                                                                                                                                             |
 
+A read that passes `FetchJoinRowLimit` answers 400. The error says that this is a local safety limit and names the setting,
+the link that passed it and its row counts. The `FETCH_JOIN_LIMIT_EXCEEDED` diagnostic has the same values as fields; for a
+direct Dataverse request they are on its `DATAVERSE_API` diagnostic. Narrow the query, or raise the setting.
+
+A portal visitor sees less in two cases. Without `Webapi/error/innererror`, the portal Web API answers its generic error, as
+for every Dataverse failure. When table permissions add joins to the query, the text leaves out the row counts, and it does
+not name a link that the permissions added. The diagnostic still has both.
+
 No blocked-extension list is invented for an unknown environment: supply the organization row or an override. Raising a
 budget changes only what Mirage evaluates with its own permission and query model; it is not evidence about a real site.
 
