@@ -316,24 +316,33 @@ async function truncateOwn(file, handle, owned, bytes) {
   return true;
 }
 
+// Follows an operation the file takes: `tables` holds the names of the tables in it, or is null while they are not known.
+function followTable(tables, { op, table }) {
+  if (table === undefined) return;
+  if (op === 'remove-table') tables?.delete(table);
+  else tables?.add(table);
+}
+
 // The operations of one transaction as the file takes them. A table is written whole, once, when it is paged (as one
 // reference to its pages) or when the file does not hold it: a table that came into the state outside a saved write has no
 // operation of its own, and a row operation on it could not be read back. `sectionEntries` collects the section operations
 // (FileSections); `tables`, the names of the tables in the file, follows the operations.
 async function* appended(entries, { state, rowVersion, sectionEntries, tables }) {
   const whole = new Set();
+  const writtenWhole = ({ op, table }) => {
+    if (!ROW_OPERATIONS.has(op)) return false;
+    const missing = op !== 'table' && tables?.has(table) === false;
+    return whole.has(table) || missing || Boolean(pagedRecordsOf(state?.tables?.[table]));
+  };
   for await (const entry of entries) {
     if (entry.key !== undefined) sectionEntries.push(entry);
-    const rows = ROW_OPERATIONS.has(entry.op) ? state?.tables?.[entry.table] : undefined;
-    const missing = rows && entry.op !== 'table' && tables?.has(entry.table) === false;
-    if (missing || pagedRecordsOf(rows) || whole.has(entry.table)) {
-      if (!whole.has(entry.table)) yield { op: 'table-value', table: entry.table, value: rows };
+    if (!writtenWhole(entry)) yield entry;
+    else if (!whole.has(entry.table)) {
       whole.add(entry.table);
-    } else yield entry;
-    if (entry.op === 'remove-table') {
-      tables?.delete(entry.table);
-      whole.delete(entry.table);
-    } else if (entry.table !== undefined) tables?.add(entry.table);
+      yield { op: 'table-value', table: entry.table, value: state.tables[entry.table] ?? [] };
+    }
+    if (entry.op === 'remove-table') whole.delete(entry.table);
+    followTable(tables, entry);
   }
   // A version number can be taken without a save; the file always records the current counter.
   if (state && state.rowVersion !== rowVersion && !sectionEntries.some((entry) => entry.key === 'rowVersion'))
