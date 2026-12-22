@@ -10,6 +10,9 @@ import { ownedFixture, makeTemporaryDirectory } from '../../testing/owned-fixtur
 const here = (name) => fileURLToPath(new URL('../' + name, import.meta.url));
 const guard = new URL('paged-tables.mjs', import.meta.url).href;
 
+/** The time one whole suite may take; the slowest one needs about two minutes on a busy machine without paging. */
+export const SUITE_LIMIT = 600_000;
+
 /** Runs `file` in a process that keeps every table paged; answers its exit code and output and what the guard saw. */
 export async function paged(t, file, ...args) {
   const folder = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paged-tables-'));

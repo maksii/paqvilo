@@ -1,6 +1,6 @@
 // @test-kind contract: Paqvilo's own paged record storage (docs/state-storage.md): the runtime behaves the same when every table is paged, and never copies a paged row or table with a cloner that does not know it
 import test from 'node:test';
-import { checkPagedSuites } from './support/paged-suites.mjs';
+import { checkPagedSuites, SUITE_LIMIT } from './support/paged-suites.mjs';
 
 const areas = {
   datasets: ['dataset-slices', 'dataset-permissions', 'data-generation-validation'],
@@ -16,6 +16,11 @@ const areas = {
   Solutions: ['dataverse-solutions', 'dataverse-addon-git'],
 };
 
+// Each test runs a whole suite in its own process, so the limit is one for a suite and not for a single test.
 for (const [area, suites] of Object.entries(areas))
-  test(`${area}: every table can be paged, and no paged row is copied as plain data`, (t) =>
-    checkPagedSuites(t, suites));
+  for (const suite of suites)
+    test(
+      `${area}, ${suite}: every table can be paged, and no paged row is copied as plain data`,
+      { timeout: SUITE_LIMIT },
+      (t) => checkPagedSuites(t, [suite]),
+    );
