@@ -177,6 +177,18 @@ test('an anonymous GET of the SOAP endpoint is challenged for WS-Federation', as
   assert.equal(answer.headers.get('x-content-type-options'), 'nosniff');
 });
 
+// @test-kind compatibility: the Dataverse SDK clients write the SdkClientVersion query parameter in different cases (ServiceClient sends SDKClientVersion) and read authorization_uri from the challenge
+test('a SOAP GET that names SdkClientVersion in any case is challenged with the local authority', async (t) => {
+  const { call } = await start(t);
+  for (const query of ['SdkClientVersion=9.2', 'SDKClientVersion=9.2.49.17970', 'sdkclientversion=9.2']) {
+    const answer = await call('/XRMServices/2011/Organization.svc/web?' + query, { anonymous: true });
+    assert.equal(answer.status, 401, query);
+    assert.match(answer.headers.get('www-authenticate'), /^Bearer authorization_uri=\S+, resource_id=\S+$/, query);
+  }
+  const other = await call('/XRMServices/2011/Organization.svc/web?SdkClientVersionX=9', { anonymous: true });
+  assert.match(other.headers.get('www-authenticate'), /^Bearer redirect_uri=/);
+});
+
 // Live auth-missing-malformed-prefer, auth-missing-empty-maxpagesize, options-anonymous-no-origin, auth-missing-head.
 test('a malformed Prefer, an empty page size, an OPTIONS and a HEAD without a token are refused by the bearer check', async (t) => {
   const { call } = await start(t);

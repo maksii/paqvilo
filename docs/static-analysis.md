@@ -53,7 +53,8 @@ and `coverage.exhaustedLimits` before relying on a report.
 
 Findings carry a stable rule ID, severity, category, confidence, source-relative location, explanation,
 remediation and references. Messages omit source excerpts, setting values, action names, source URLs and
-parser error text; paths and validated metadata GUIDs remain, so keep private reports under the project's
+parser error text (`FLOW-EXPR-003` names the flow, action and input it is about); paths and validated metadata
+GUIDs remain, so keep private reports under the project's
 ignored `.paqvilo/`. Text output prints file paths relative to the working directory (terminal links) with
 terminal controls escaped; `--json` keeps root-relative labels.
 
@@ -99,6 +100,19 @@ Package declarations do not establish installed versions.
 Some advice needs context: public access may be deliberate, view-based Web API fields need actual view
 evidence, dynamic query builders cannot be inferred from literals, and project routes or server-managed
 field allowlists are not universal contracts.
+
+### Escaped flow expressions
+
+`FLOW-EXPR-003` is a hint for a cloud flow or Logic App action input that starts with `@@item(`,
+`@@body(` or `@@outputs(`, also inside a key/value map or an array. The doubled `@` is the
+[language's escape](https://learn.microsoft.com/en-us/azure/logic-apps/workflow-definition-language-schema):
+the flow writes the text with one `@` removed and does not evaluate it. A Select with
+`"select": "@@item()?['new_code']"` gives `@item()?['new_code']` once per row. To evaluate the value, start
+it with a single `@`; in the designer, enter it as an expression. Keep `@@` when you want the literal text.
+
+The message names the flow (its exported display name, else the file name), the action and the input path,
+and `field` is that path, such as `actions.Two.inputs.select.code`. Names are cut to 80 characters. Text
+that only contains `@@` elsewhere, such as after other words, is not reported.
 
 ### Azure site settings
 

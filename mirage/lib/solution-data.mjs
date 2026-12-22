@@ -12,6 +12,7 @@ import { pluralizeEntitySetName, standardTable } from './solution-standard.mjs';
 import { resolveScopedRelationship } from './permissions.mjs';
 import { sourceRecordId } from './source-record-id.mjs';
 import { hasInvalidSecretValue } from './secret-reference.mjs';
+import { untrackedEntries } from './state-tracking.mjs';
 import { cloneStateData, copyPlainGraph } from './state-clone.mjs';
 export { sourceRecordId };
 
@@ -373,9 +374,11 @@ export function applySolutionData(
   // Imported table permissions in configured mode: resolve scopes from relationships.
   const permissions = result.permissions ?? [];
   const resolved = resolveImportedPermissions(permissions, metadata, result);
+  // How this start read the files (parsed or cached) is no fact about the Solution: a restart would change the state.
+  const { cache: _cache, ...stats } = metadata.stats ?? {}; // NOSONAR: the omitted member
   result.simulator.solutionData = {
     roots: metadata.roots,
-    stats: metadata.stats,
+    stats: metadata.stats && stats,
     fingerprint: metadata.fingerprint,
     ...(metadata.contentFingerprint !== undefined ? { contentFingerprint: metadata.contentFingerprint } : {}),
     ...(Object.keys(seeded).length ? { seededRows: seeded } : {}),
@@ -414,7 +417,8 @@ function applyImportedMappings({
       dataverseSeeded,
       schema: metadata.schema,
     });
-    result.tables[name] ??= [];
+    // Asking for the key hands no table out (state-tracking.mjs): a start copies only the tables it changes.
+    if (!Object.hasOwn(result.tables, name)) result.tables[name] = [];
   }
   resetRemovedMappings(result.mappings, metadata.mappings, diagnostics);
   applyWebApiFieldMetadata(result.mappings, metadata.schema, webApiTables, imported);
@@ -461,7 +465,7 @@ function packDeclaredFields(fields, schema, name) {
 }
 
 function resetRemovedMappings(resultMappings, importedMappings, diagnostics) {
-  for (const [name, mapping] of Object.entries(resultMappings))
+  for (const [name, mapping] of untrackedEntries(resultMappings))
     if (!importedMappings[name] && mapping.userConfigured !== true && mapping.metadataSources?.length) {
       resultMappings[name] = {
         entitySet: standardTable(name)?.entitySet ?? pluralizeEntitySetName(name),
@@ -483,15 +487,17 @@ function resetRemovedMappings(resultMappings, importedMappings, diagnostics) {
 
 function applyWebApiFieldMetadata(mappings, schema, webApiTables, imported) {
   const apiTables = webApiTables ? new Set([...webApiTables].map((name) => String(name).toLowerCase())) : null;
-  for (const [name, mapping] of Object.entries(mappings)) {
-    if (mapping.userConfigured === true) continue;
+  for (const [name, current] of untrackedEntries(mappings)) {
+    if (current.userConfigured === true) continue;
     const table = schema?.tables[name];
-    const ours = imported(mapping) || mapping.fieldMetadataSource === 'solution' || mapping.fieldMetadata === undefined;
+    const ours = imported(current) || current.fieldMetadataSource === 'solution' || current.fieldMetadata === undefined;
     if (apiTables?.has(name) && table && ours) {
+      const mapping = mappings[name];
       mapping.fieldMetadata = fieldsWithoutProvenance(schema, name);
       mapping.schemaComplete = table.schemaComplete === true;
       mapping.fieldMetadataSource = 'solution';
-    } else if (mapping.fieldMetadataSource === 'solution') {
+    } else if (current.fieldMetadataSource === 'solution') {
+      const mapping = mappings[name];
       delete mapping.fieldMetadata;
       delete mapping.schemaComplete;
       delete mapping.fieldMetadataSource;

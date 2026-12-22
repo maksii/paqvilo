@@ -157,7 +157,8 @@ test('attachment rejection after the primary form row rolls back the entire unit
       );
     const saved = await submit('/__sim/forms/entityform/create/submit', payload);
     assert.equal(saved.status, 201, await saved.text());
-    assert.equal(app.store.lastSave.mode, trusted ? 'checkpoint' : 'journal');
+    assert.equal(app.store.lastSave.mode, 'journal');
+    assert.deepEqual(await readStateFile(app.store.file), app.store.snapshot());
     app.store.state.plugins = [
       {
         entity: 'annotation',

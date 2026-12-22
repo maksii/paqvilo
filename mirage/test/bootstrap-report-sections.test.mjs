@@ -269,6 +269,27 @@ test('the report and the runtime status size the local state; a paged table is c
   assert.deepEqual([row(running.tableSizes, 'x_widget').rows, row(running.tableSizes, 'x_widget').paged], [3000, true]);
   assert.equal(row(running.tableSizes, 'x_note').rows, 12);
 
+  // Rows written after the checkpoint are journaled and count too.
+  const later = await createSimulator({
+    sourceDir: portal,
+    solutionRoots: [solution],
+    stateFile,
+    watch: false,
+    packs: [pack],
+  });
+  ownedFixture(t).add(() => later.close());
+  await later.store.transact(
+    () => {
+      for (const [table, id] of [
+        ['x_widget', 'x_widgetid'],
+        ['x_note', 'x_noteid'],
+      ])
+        later.store.insertRow(table, later.store.tableRows(table), { [id]: 'later', x_name: 'Invented later' });
+    },
+    { incremental: true },
+  );
+  await later.close();
+
   // Unreadable page files prove that counting does not open them.
   const pages = `${stateFile}.records`;
   const listing = await fs.readdir(pages, { recursive: true });
@@ -276,11 +297,11 @@ test('the report and the runtime status size the local state; a paged table is c
   const sized = await report({ project: portalProject, state: stateFile });
   assert.equal(count(sized, 'STATE_SIZES_UNAVAILABLE'), 0);
   assert.deepEqual([sized.tableSizes.source, sized.tableSizes.stateFile], ['state', stateFile]);
-  assert.deepEqual([row(sized.tableSizes, 'x_widget').rows, row(sized.tableSizes, 'x_widget').paged], [3000, true]);
+  assert.deepEqual([row(sized.tableSizes, 'x_widget').rows, row(sized.tableSizes, 'x_widget').paged], [3001, true]);
   assert.ok(row(sized.tableSizes, 'x_widget').approximateBytes > 3000);
-  assert.equal(row(sized.tableSizes, 'x_note').rows, 12);
+  assert.equal(row(sized.tableSizes, 'x_note').rows, 13);
   assert.ok(sized.tableSizes.inMemoryBytes < sized.tableSizes.approximateBytes);
-  assert.match(formatReport(sized), /x_widget: 3000 rows/);
+  assert.match(formatReport(sized), /x_widget: 3001 rows/);
   await fs.rename(`${pages}.moved`, pages);
   assert.deepEqual((await fs.readdir(pages, { recursive: true })).sort(), listing.sort(), 'the report writes no claim');
 

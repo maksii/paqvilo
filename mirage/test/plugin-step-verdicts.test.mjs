@@ -216,6 +216,35 @@ test('the runtime lists a step finding once, with a severity', async (t) => {
   }
 });
 
+test('step and build findings are derived at every start and never written to the state file', async (t) => {
+  const { dir, portal, solution } = await fixture(t);
+  for (const [name, host] of Object.entries({
+    portal: { sourceDir: portal },
+    standalone: { runtime: { kind: 'dataverse-api' } },
+  })) {
+    const stateFile = path.join(dir, `${name}.json`);
+    const run = async () => {
+      const sim = await createSimulator({
+        ...host,
+        solutionRoots: [solution],
+        pluginAssemblyBuilds: path.join(dir, 'absent-builds'),
+        stateFile,
+        watch: false,
+        port: 0,
+      });
+      ownedFixture(t).add(() => sim.close());
+      const { diagnostics } = await (await fetch(`${sim.url}/_sim/api/diagnostics`)).json();
+      assert.equal(diagnostics.filter((item) => item.code === UNSUPPORTED).length, 1, name);
+      await sim.settle?.();
+      await sim.close();
+      return fs.readFile(stateFile, 'utf8');
+    };
+    const first = await run();
+    assert.doesNotMatch(first, /PLUGIN_STEP_|PLUGIN_ASSEMBLY_BUILD/, name);
+    assert.equal(await run(), first, `${name}: a restart writes nothing`);
+  }
+});
+
 test('the importer alone reports only what no configuration can run, and no disabled step', async (t) => {
   const { solution } = await fixture(t);
   await disableSteps(solution, 3, 3);

@@ -282,7 +282,7 @@ Evidence reads return sanitized data without headers or row bodies:
   and `ancestry` `[]` for an id no longer retained. `flush()` resolves once persisted lines and live frames are handed
   off. `subscribe` returns `unsubscribe()` with a `closed` promise. Errors: `status: 400` with `code`
   `InvalidTraceFilter` (with the refused `parameter`, such as `limit` or `traceId`) or `InvalidTraceSettings`;
-  `RuntimeUnreachable` and `RuntimeConnectionLost` keep the fetch error as `cause`. The in-process `simulator.trace`
+  `RuntimeUnreachable`, `RuntimeTimeout` and `RuntimeConnectionLost` keep the fetch error as `cause`. The in-process `simulator.trace`
   has the same reads synchronously, `flush()` as a promise and `subscribe(listener, { payloads, events, traceId })`;
   instrumentation (`start`, `run`, `wrap`, `link`, …) stays on the organization store
   ([store contract](design/tracing.md#store-contract)). See [request tracing](../mirage/docs/tracing.md#api).
@@ -338,6 +338,13 @@ try {
 automatically; identity changes and `close()` refuse while the visitor has pending requests. Requests are
 confined to portal paths on loopback, cannot override identity headers and refuse live runtime execution.
 Session descriptions omit cookie values.
+
+`connectRuntime` and the session helpers, later calls of an open session included, name a transport
+failure with the runtime origin and keep the original error as `cause`: `RuntimeUnreachable` (nothing
+accepts the connection), `RuntimeTimeout` (the client deadline passed; the error's `name` stays
+`TimeoutError`) and `RuntimeConnectionLost` (the runtime closed the connection before the response
+completed). An abort by your own `signal` stays your error. Reading the body of a response that
+`request()` returns is named the same way.
 
 `runSessionMatrix({ sessions, cases, concurrency, signal, onResult, failFast, maxCells })` runs every
 visitor × case cell once. Each case has a unique `id` and `run(visitor, { signal, index, sessionId, caseId })`;

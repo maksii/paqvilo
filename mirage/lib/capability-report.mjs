@@ -106,6 +106,8 @@ function addOperationRequirements(operations, push) {
       message: operationMessage(item, status),
       // Why an operation is a placeholder (for a classic workflow, the first XAML step outside the interpreted subset).
       ...(item.reason ? { reason: String(item.reason) } : {}),
+      // A cloud flow's required backend grants.
+      ...(item.details ? { details: item.details } : {}),
     });
   }
 }
