@@ -15,6 +15,10 @@ variables and permission relationships. Roots are a set layered in dependency or
 doctor reports disagreement. Source caches are keyed by physical file properties and implementation fingerprints; local
 state and source provenance remain distinct.
 
+A root is an unpacked Solution folder, a folder that holds unpacked Solutions, a Solution ZIP or an XML metadata file.
+`solutionRoots` of a site, `solutions[].path` of a project file and `--solution-root` take each of them. A ZIP that is
+exported again is reloaded as a changed folder is.
+
 Every selected root must be readable. `createSimulator()`, `mirage serve` and `mirage start` refuse a root that cannot be
 read and name its path; `importSolutionData()` rejects with the same code:
 

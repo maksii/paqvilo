@@ -1,5 +1,6 @@
 // One set of transaction, persistence and organization services. Each portal owns its request-facing
 // providers. A request may suspend during an SDK call and resume after another site served a request.
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { combinedLaunchSettings } from './launch-settings.mjs';
@@ -213,8 +214,9 @@ export function recordsOfWebsite(records, website) {
 }
 
 // A deployment profile references the files of one export. Persist the selection independently of
-// which listener starts first, while preserving the original state layout for a single portal.
-export function portalDeploymentPin(key) {
+// which listener starts first, while preserving the original state layout for a single portal (sourceDir null).
+export function portalDeploymentPin(sourceDir) {
+  const key = sourceDir === null ? null : createHash('sha256').update(sourceDir).digest('hex');
   const name = key ?? 'deploymentProfilePin';
   return {
     read(simulator) {

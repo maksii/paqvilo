@@ -72,6 +72,8 @@ groups they use, so the maps are written once:
 ```yaml
 sites:
   portal:
+    source: portal
+    environments: { dev: https://portal-dev.example.com }
     mirage:
       operationGroups:
         no-mail:

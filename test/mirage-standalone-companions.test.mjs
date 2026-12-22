@@ -28,16 +28,19 @@ http.createServer((request,response)=> {
 async function fixture(t, kind) {
   const { directory, start, run } = await workspace(t);
   const project = path.join(directory, 'mirage.' + kind + '.project.yml');
-  const definition = path.join(directory, 'solution', 'environmentvariabledefinitions', 'sample_Service');
-  await fs.mkdir(definition, { recursive: true });
+  const define = async (name, type, fallback = '') => {
+    const definition = path.join(directory, 'solution', 'environmentvariabledefinitions', name);
+    await fs.mkdir(definition, { recursive: true });
+    await fs.writeFile(
+      path.join(definition, 'environmentvariabledefinition.xml'),
+      `<environmentvariabledefinition schemaname="${name}">${fallback}<type>${type}</type></environmentvariabledefinition>`,
+    );
+  };
+  await define('sample_Service', 100000000, '<defaultvalue>fallback</defaultvalue>');
   await fs.mkdir(path.join(directory, 'solution/Other'));
   await fs.writeFile(
     path.join(directory, 'solution/Other/Solution.xml'),
     '<ImportExportXml><SolutionManifest><UniqueName>Sample</UniqueName></SolutionManifest></ImportExportXml>',
-  );
-  await fs.writeFile(
-    path.join(definition, 'environmentvariabledefinition.xml'),
-    '<environmentvariabledefinition schemaname="sample_Service"><defaultvalue>fallback</defaultvalue><type>100000000</type></environmentvariabledefinition>',
   );
   await fs.mkdir(path.join(directory, 'worker'));
   await fs.writeFile(path.join(directory, 'worker', 'start.mjs'), worker);
@@ -76,6 +79,7 @@ async function fixture(t, kind) {
     command,
     stop,
     save,
+    define,
     raw,
     origin: () => companionOrigin(path.join(directory, 'worker'), 'ready'),
   };
@@ -125,6 +129,30 @@ for (const kind of ['dataverse-api', 'model-driven'])
     await assert.rejects(fetch(origin), /fetch failed/);
     assert.equal(JSON.stringify(await readStateFile(launched.stateFile)).includes(origin), false);
   });
+
+test('a start names each environment variable without a definition, its service and close matches', async (t) => {
+  const app = await fixture(t, 'dataverse-api');
+  const [service] = app.raw.companionServices;
+  const refused = async (...variables) => {
+    app.raw.companionServices = variables.map((environmentVariables, index) => ({
+      ...service,
+      name: `worker${index + 1}`,
+      environmentVariables,
+      ...(index ? { rewriteFrom: [] } : {}),
+    }));
+    await app.save();
+    const { status, stdout, stderr } = await app.command('start');
+    assert.notEqual(status, 0);
+    return stdout + stderr;
+  };
+  const listed =
+    /not found: 'sample_service' of companion service worker1 \(close matches: sample_Service\), 'x_Unknown' of companion service worker2\. The selected Solutions must contain the definition/;
+  assert.match(await refused({ sample_service: '${origin}' }, { x_Unknown: 'invented-value' }), listed);
+  await app.define('sample_Key', 100000005);
+  const secret = await refused({ sample_Key: 'invented-value' });
+  assert.match(secret, /The Secret environment variable 'sample_Key' of companion service worker1 takes a Key Vault/);
+  assert.ok(!secret.includes('invented-value'), 'the value is never shown');
+});
 
 test('an invalid standalone override tears down launched children and releases project state', async (t) => {
   const app = await fixture(t, 'dataverse-api');

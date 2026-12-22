@@ -13,7 +13,8 @@ import { hasSourceProfiles, reportEnvironments } from './source-reports.mjs';
 import YAML from 'yaml';
 import { readLocalFileSync } from './local-file.mjs';
 import { detectSourceDialect } from '../mirage/lib/source-dialect.mjs';
-import { discoverSolutionTrees } from '../mirage/lib/solution-schema.mjs';
+import { discoverSolutionTrees, hasSolutionMetadata } from '../mirage/lib/solution-schema.mjs';
+import { solutionRootKind, SOLUTION_ROOT_KINDS } from '../mirage/solution-root-path.mjs';
 import { cataloguePortalSites, developmentScriptDrift, catalogueStartupProfiles } from './project-workflows.mjs';
 import { GIT_HANG_GUARD_MS, GIT_MISSING_MESSAGE, gitMissing } from './git.mjs';
 import { paqviloCommand } from './command-hint.mjs';
@@ -135,12 +136,21 @@ function checkCatalogueSite(name, site, catalogue, folder, origin, add) {
   }
 }
 
+function checkCatalogueSolutionRoots(roots, field, folder, add) {
+  for (const root of roots) {
+    const kind = solutionRootKind(root);
+    if (kind === 'missing') folder(root, field);
+    else if (kind === 'unsupported')
+      add('missing-source', `${field}: not ${SOLUTION_ROOT_KINDS}: ${root}`, field, 'warning');
+  }
+}
+
 function checkCatalogueSources(name, site, catalogue, folder, add) {
   if (site.sourceDir) folder(site.sourceDir, `sites.${name}.source`);
   else if (!mirageOnlySite(site))
     add('missing-source', `sites.${name}.source: select a portal export folder`, `sites.${name}.source`, 'warning');
   const mirage = resolveMirageConfig(site.mirage, { ...catalogueFolders(catalogue), sourceDir: site.sourceDir });
-  for (const root of mirage.solutionRoots) folder(root, `sites.${name}.mirage.solutionRoots`);
+  checkCatalogueSolutionRoots(mirage.solutionRoots, `sites.${name}.mirage.solutionRoots`, folder, add);
   if (mirage.selectedPluginRoot) folder(mirage.pluginAssemblyBuilds, `sites.${name}.mirage.pluginAssemblyBuilds`);
   for (const { file } of mirage.localResources ?? [])
     if (file && !fs.existsSync(file))
@@ -534,12 +544,16 @@ async function checkUnlinkedProjects(target, checked, add) {
 
 async function checkSolutionRoots(name, roots, add) {
   for (const root of roots)
-    if (!(await discoverSolutionTrees(root)).length)
+    if (
+      solutionRootKind(root) === 'file'
+        ? !(await hasSolutionMetadata(root))
+        : !(await discoverSolutionTrees(root)).length
+    )
       add(
         name,
         'SOLUTION_LAYOUT_MISSING',
         root,
-        'Select an unpacked Solution root containing Other/Solution.xml, directly or one directory below.',
+        'Select a Solution ZIP, or an unpacked Solution root containing Other/Solution.xml, directly or one directory below.',
       );
 }
 
@@ -726,7 +740,7 @@ export async function readyProject(directory, { config, processEnv = process.env
   const paths = await inspectProjectPaths(target, { config, processEnv });
   let doctor;
   try {
-    const { collectDoctor } = await import('./commands/doctor.mjs');
+    const { baselineError, collectDoctor } = await import('./commands/doctor.mjs');
     const { report } = await collectDoctor({ config: configFile, all: true, mirage: true }, { processEnv });
     doctor = {
       ok: report.ready,
@@ -739,9 +753,12 @@ export async function readyProject(directory, { config, processEnv = process.env
         mirageReady: item.mirage?.ready ?? false,
         source: item.source,
         diagnostics: [
-          ...(item.errors ?? []).map((error) => ({
-            code: typeof error === 'object' ? error.code : 'LENSE_CHECK_FAILED',
-          })),
+          ...(item.errors ?? []).map((error) => {
+            const baseline = item.baseline?.unavailable && baselineError(item.baseline);
+            if (baseline && error === baseline.message)
+              return { code: 'BASELINE_UNAVAILABLE', reason: item.baseline.unavailable, action: baseline.action };
+            return { code: typeof error === 'object' ? error.code : 'LENSE_CHECK_FAILED' };
+          }),
           ...(item.mirage?.errors ?? []).map(() => ({ code: 'MIRAGE_CHECK_FAILED' })),
           ...(item.counts?.pages === 0 ? [{ code: 'PORTAL_PAGES_MISSING' }] : []),
         ],

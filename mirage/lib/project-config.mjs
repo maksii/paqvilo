@@ -14,6 +14,7 @@ import { importPortal } from './importer.mjs';
 import { importSolutionMetadata } from './solution-metadata.mjs';
 import { importSolutionData } from './solution-data.mjs';
 import { scanSolutionSources, buildSolutionSchema } from './solution-schema.mjs';
+import { isSolutionRoot, SOLUTION_ROOT_KINDS } from '../solution-root-path.mjs';
 import { solutionSideFileHashes } from './solution-content-fingerprint.mjs';
 import { SolutionFileCache } from './solution-cache.mjs';
 import { applyObserved } from './redirects.mjs';
@@ -1129,7 +1130,11 @@ async function resolveProjectSource(base, checkSources, sourcePath, kind, id) {
   } catch {
     throw new Error(`${kind} '${id}' source directory does not exist: ${resolved}`);
   }
-  if (!stat.isDirectory()) throw new Error(`${kind} '${id}' source is not a directory: ${resolved}`);
+  // Portal sources are folders; a Solution can also be the ZIP or metadata file that the loader reads.
+  if (kind === 'Solution' && !isSolutionRoot(resolved))
+    throw new Error(`Solution '${id}' source is not ${SOLUTION_ROOT_KINDS}: ${resolved}`);
+  if (kind !== 'Solution' && !stat.isDirectory())
+    throw new Error(`${kind} '${id}' source is not a directory: ${resolved}`);
   return fs.realpath(resolved);
 }
 

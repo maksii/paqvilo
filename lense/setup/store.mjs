@@ -30,6 +30,7 @@ import {
 } from '../../mirage/lib/project-config.mjs';
 import { detectSourceDialect } from '../../mirage/lib/source-dialect.mjs';
 import { hasSolutionMetadata } from '../../mirage/lib/solution-schema.mjs';
+import { isSolutionRoot, SOLUTION_ROOT_KINDS, solutionRootKind } from '../../mirage/solution-root-path.mjs';
 import { runtimeSettings } from '../../mirage/lib/runtime-config.mjs';
 import { simulationSettings } from '../../mirage/lib/simulation-settings.mjs';
 import { projectKeys, runtimeIdentity, runtimeOptions, startupPresetChoice } from '../../mirage/lib/config-keys.mjs';
@@ -220,7 +221,13 @@ function addSiteResourceFindings(site, add) {
   for (const row of site.sourceChoices?.rows ?? [])
     if (row.error) add('source-profile', `${row.environment ?? site.id} · ${row.current}: ${row.error}`);
   for (const solution of site.solutions)
-    if (!solution.exists) add('missing-solution', `Solution folder does not exist: ${solution.path}`);
+    if (!solution.exists)
+      add(
+        'missing-solution',
+        solutionRootKind(solution.path) === 'unsupported'
+          ? `Solution is not ${SOLUTION_ROOT_KINDS}: ${solution.path}`
+          : `Solution folder does not exist: ${solution.path}`,
+      );
     else if (solution.recognized === false)
       add(
         'solution-layout',
@@ -550,7 +557,7 @@ export async function sourceStatus(
   const status = { path: directory, exists: false, format: null, git: null };
   if (!directory) return status;
   try {
-    status.exists = (await fs.stat(directory)).isDirectory();
+    status.exists = portal ? (await fs.stat(directory)).isDirectory() : isSolutionRoot(directory);
   } catch {
     return status;
   }
@@ -565,7 +572,9 @@ export async function sourceStatus(
     status.gitState = 'ready';
     return status;
   }
-  return inspectGit(directory, status, { runGit, gitDeadlineMs, gitQueues });
+  // Git runs in the folder of a Solution ZIP.
+  const folder = (await fs.stat(directory)).isDirectory() ? directory : path.dirname(directory);
+  return inspectGit(folder, status, { runGit, gitDeadlineMs, gitQueues });
 }
 
 async function inspectGit(directory, status, { runGit, gitDeadlineMs, gitQueues }) {

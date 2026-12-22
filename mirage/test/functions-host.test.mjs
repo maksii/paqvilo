@@ -31,6 +31,28 @@ test('an HTTP function gets the request and its output binding runs the subscrib
   assert.deepEqual(await log(), ['all:first:1', 'all:second:1']);
 });
 
+test('a worker message without a category or text is logged without the missing part', async (t) => {
+  let report;
+  const { lines } = await start(t, {
+    async startWorker(options) {
+      report = options.onLog;
+      const launch = { ...options.launch, command: process.execPath, args: [fake] };
+      return startFunctionsWorker({ ...options, launch });
+    },
+  });
+  const logged = lines.length;
+  report({ category: 'Contoso', level: 2, message: 'started' });
+  report({ level: 1, message: '{"invented":true}' });
+  report({ category: '', level: 2, message: 'no category' });
+  report({ category: 'Contoso', level: 4, exception: { message: 'invented failure' } });
+  report({ level: 4, exception: { message: 'only the exception' } });
+  report({ level: 2 });
+  assert.deepEqual(
+    lines.slice(logged).map((line) => line.replace(/^\w+ /, '')),
+    ['Contoso: started', '{"invented":true}', 'no category', 'Contoso\ninvented failure', 'only the exception'],
+  );
+});
+
 test('routes, missing results and failures answer as the Functions host does', async (t) => {
   const { call, lines } = await start(t);
   assert.equal((await call('GET', '/')).status, 200);

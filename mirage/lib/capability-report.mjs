@@ -468,6 +468,13 @@ async function savedFindings({ stateFile, preset, presetMode, startupProfile, pa
   });
 }
 
+/** The applications without a usable secret, after the credentials that the saved state keeps. */
+async function secretFindings(description, stateFile) {
+  if (!description.unsetSecrets().length || !stateFile || !existsSync(stateFile)) return description.unsetSecrets();
+  const { readStateFile } = await import('./state-storage.mjs');
+  return description.unsetSecrets((await readStateFile(stateFile, { sections: ['dataverse'] })).dataverse);
+}
+
 /** The preset a start applies to a fresh state: null for one that only the saved state has. An unknown preset is refused. */
 async function freshPreset(preset, { stateFile, portal, metadata, packs }) {
   if (!preset) return null;
@@ -494,6 +501,24 @@ export async function checkConfiguration(options) {
   await description.close();
 }
 
+/**
+ * The deployment profile pinned in the state a start restores: that profile applies instead of the default. A site of a
+ * shared organization keeps its own pin.
+ */
+async function savedProfilePin({ stateFile, simulation, initial, sourceDir }) {
+  let { simulator } = initial ?? {};
+  if (stateFile && simulationSettings(simulation)?.level !== 'dry-run' && existsSync(stateFile)) {
+    const { readStateFile } = await import('./state-storage.mjs');
+    ({ simulator } = await readStateFile(stateFile, { sections: ['simulator'] }));
+  }
+  const [{ portalDeploymentPin }, { portalSourceDir }] = await Promise.all([
+    import('./shared-organization.mjs'),
+    import('./source-dialect.mjs'),
+  ]);
+  const member = simulator?.deploymentProfilePins && sourceDir ? portalSourceDir(sourceDir) : null;
+  return portalDeploymentPin(member).read(simulator);
+}
+
 /** Loads the sources and composes the listener-free host of a configuration; the caller closes the description. */
 async function describeConfiguration({
   runtime,
@@ -510,6 +535,7 @@ async function describeConfiguration({
   loadedPacks,
   environmentVariables = {},
   deploymentProfiles,
+  deploymentProfile: legacyProfile = null,
   modelDriven,
   localServices,
   providers,
@@ -558,16 +584,34 @@ async function describeConfiguration({
     selectedPluginRoot,
   });
   throwIfAborted(signal);
+  // The active profile's pages files are part of the import, as on the running host.
+  const activeProfile = await activeDeploymentProfile({
+    deploymentProfiles,
+    projectRoot,
+    sourceDir,
+    pin: Object.keys(deploymentProfiles?.profiles ?? {}).length
+      ? await savedProfilePin({ stateFile, simulation, initial, sourceDir })
+      : null,
+    pinStateFile: stateFile ? path.resolve(stateFile) : null,
+  });
+  if (activeProfile && legacyProfile) throw new Error('Use deploymentProfiles or legacy deploymentProfile, not both.');
+  const pagesFiles = activeProfile?.pagesFile;
   let portal = null;
   if (sourceDir) {
     const [{ importPortal }, { assertPortalSource }] = await Promise.all([
       import('./importer.mjs'),
       import('./source-dialect.mjs'),
     ]);
-    portal = assertPortalSource(await importPortal(sourceDir, { dataModel, lcid }));
+    portal = assertPortalSource(
+      await importPortal(sourceDir, {
+        dataModel,
+        lcid,
+        deploymentProfile: pagesFiles ? activeProfile.profile : legacyProfile,
+        ...(pagesFiles ? { deploymentProfileFile: pagesFiles } : {}),
+      }),
+    );
   }
   throwIfAborted(signal);
-  const deploymentProfile = await activeDeploymentProfile({ deploymentProfiles, projectRoot, sourceDir });
   // packs: module paths, as createSimulator reads them (one loader); loadedPacks: already discovered packs (internal callers).
   const packs = loadedPacks ?? (await discoverPacks({ project, portal, explicit: dataPacks, packs: packModules }));
   const operationPortal = portal
@@ -581,7 +625,7 @@ async function describeConfiguration({
     portal,
     operationPortal,
     packs,
-    deploymentProfile,
+    deploymentProfile: activeProfile,
     runtime,
     simulation: simulationSettings(simulation),
     projectRoot,
@@ -631,10 +675,10 @@ async function composePreflight(options) {
     const sandbox = pluginSandboxAssemblies
       ? readSandboxAssemblies(path.resolve(projectRoot, pluginSandboxAssemblies))
       : null;
-    const saved =
-      stateFile && simulationSettings(simulation)?.level !== 'dry-run'
-        ? await savedFindings({ stateFile, preset, presetMode, startupProfile, packs, portal, sources })
-        : [];
+    const savedState = simulationSettings(simulation)?.level === 'dry-run' ? null : stateFile;
+    const saved = savedState
+      ? await savedFindings({ stateFile: savedState, preset, presetMode, startupProfile, packs, portal, sources })
+      : [];
     return await description.preflight({
       scenario,
       strict,
@@ -643,6 +687,7 @@ async function composePreflight(options) {
         ...(sandbox?.diagnostics ?? []),
         ...(sourceDir || solutionRoots.length ? [] : [NO_SOLUTIONS]),
         ...saved,
+        ...(await secretFindings(description, savedState)),
         ...observedRedundancies(observedSettings),
       ],
     });

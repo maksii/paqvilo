@@ -1,5 +1,4 @@
 // The picker persists a name only. Configuration keeps ownership of paths, trusted build folders and origins.
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
   catalogueFolders,
@@ -9,6 +8,7 @@ import {
   resolveSiteSources,
   sourceEnvironment,
 } from '../config.mjs';
+import { isSolutionRoot } from '../../mirage/solution-root-path.mjs';
 import { portalSourceDir } from '../portal-model.mjs';
 import { hasSourceProfiles, selectedPluginBuilds } from '../source-reports.mjs';
 
@@ -49,13 +49,8 @@ async function inspectSelection({ site, mirage, sourceSelection }) {
     throw new Error(`No website export found at ${site.sourceDir}. Check this profile’s portal folder.`);
   if (sourceSelection?.solutions) {
     for (const root of mirage.solutionRoots)
-      if (
-        !(await fs.stat(root).then(
-          (entry) => entry.isDirectory(),
-          () => false,
-        ))
-      )
-        throw new Error(`Solution folder not found at ${root}. Check this profile’s Solution folders.`);
+      if (!isSolutionRoot(root))
+        throw new Error(`No Solution folder or Solution ZIP at ${root}. Check this profile’s Solution folders.`);
   }
   return selectedPluginBuilds({ sourceSelection, mirageConfig: mirage, sourceDir: site.sourceDir });
 }

@@ -97,7 +97,11 @@ Unknown keys are refused.
 | `applications[].federatedCredentials`                            | `[{ issuer, subject, audiences }]`: trusts a client assertion from `issuer` with that `subject`. Exactly one audience; default `api://AzureADTokenExchange`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `users`                                                          | Interactive users `{ domainname, fullname, objectId?, roles? }`. `objectId` is the Entra object id (`azureactivedirectoryobjectid`); without it a deterministic id is derived from `domainname`. `roles` defaults to `Basic User`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
-Secrets come only from named environment variables; Administration can also generate a secret and show it once. Secrets
+Secrets come only from named environment variables; Administration can also generate a secret and show it once. Set the
+variable in the shell that starts Mirage, before the start (`export SIM_CLIENT_SECRET=…`, or `$env:SIM_CLIENT_SECRET = '…'`
+in PowerShell), and give the client the same value. While it is not set and the application has no other credential, the
+start output, `mirage status`, `mirage preflight` and `GET /_sim/api/diagnostics` warn with
+`DATAVERSE_APPLICATION_SECRET_UNSET` and the name of the variable, and its token requests answer `AADSTS7000215`. Secrets
 and user passwords are stored hashed, with private control-plane persistence selected by the
 [simulation level](simulation-levels.md); dry run keeps control-plane changes in memory.
 
@@ -172,7 +176,8 @@ the bare token, without `Bearer`.
 application is unknown: the token request answered `AADSTS700016` and `GET /_sim/api/diagnostics` lists a
 `DATAVERSE_API` diagnostic `dataverse token refused: unknown application` with the `clientId`, the `grant` and a
 `hint`. In dry run, applications registered in `/_sim/` live only in memory; declare the application in
-`dataverse.applications` or register it again. Every failed request is listed the same way as
+`dataverse.applications` or register it again. Any other refused token request is listed as `dataverse token refused` with
+the `clientId`, the `grant` and the `error` code. Every failed request is listed the same way as
 `dataverse request failed` with its `requestId`, `requestPath` (no query string), `status` and `reason` (the error message, which may quote a query's filter text); tokens and secrets are
 never listed.
 

@@ -150,7 +150,7 @@ Mirage and model-driven projects
   --runtime <kind>  mirage: power-pages, model-driven or dataverse-api (default: the project's or catalogue's)
   --simulation <level> mirage: dry-run keeps records in memory, simulation saves them as pack data,
                     deep also allows schema changes
-  --solution-root <dir> mirage: add a solution source root (repeatable; default:
+  --solution-root <dir> mirage: add a Solution folder or Solution ZIP (repeatable; default:
                     mirage.solutionRoots, else unpacked solutions next to the portal repository)
   --solution-order <derived|explicit> mirage inspect: derive the layer order (default) or keep the listed one
   --data-model <standard|enhanced> mirage inspect: data model of a YAML source

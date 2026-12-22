@@ -197,7 +197,7 @@ const INPUT_PATHS = {
   project: 'file',
   source: 'dir',
   repo: 'dir',
-  'solution-root': 'dir',
+  'solution-root': 'solution-root',
   scenario: 'file',
   'pack-module': 'module',
 };

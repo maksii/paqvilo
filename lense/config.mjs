@@ -684,6 +684,10 @@ export function sourceEnvironment(siteName, site, settings, opts = {}) {
   return chooseConfigEnvironment(siteName, site, { site: siteName, ...opts }, settings, '', {}).envName;
 }
 
+/** The text of the error for a site that has no environment to select: which key to add, and where. */
+export const noEnvironments = (siteName, configFile) =>
+  `Site "${siteName}" has no environments. Add one under sites.${siteName}.environments in ${configFile}.`;
+
 function selectedConfigEnvironment(siteName, site, opts, settings, configFile, root, initial) {
   const { envNames, url, envName, envFrom, notes } = chooseConfigEnvironment(
     siteName,
@@ -700,7 +704,9 @@ function selectedConfigEnvironment(siteName, site, opts, settings, configFile, r
   if (!env?.url)
     throw Object.assign(
       new Error(
-        `Unknown environment "${envName}" for site "${siteName}". Known: ${envNames.join(', ') || '(none)'}. Run "${listCommand(configFile, opts)}" to see them.`,
+        !envNames.length
+          ? noEnvironments(siteName, configFile)
+          : `Unknown environment "${envName}" for site "${siteName}". Known: ${envNames.join(', ')}. Run "${listCommand(configFile, opts)}" to see them.`,
       ),
       { code: initial && opts.env !== undefined ? 'invalid_argument' : 'configuration_error' },
     );
@@ -919,7 +925,7 @@ function collectAllDevTargets(catalogue, opts, initial, options) {
   for (const [site, entry] of Object.entries(catalogue.sites)) {
     if (mirageOnlySite(entry)) continue;
     const environments = Object.keys(entry.environments);
-    if (!environments.length) throw configurationError(`Site "${site}" has no environments configured for portals=all`);
+    if (!environments.length) throw configurationError(noEnvironments(site, catalogue.configFile));
     for (const env of environments)
       addEnvironmentTarget(catalogue, opts, initial, options, targets, byOrigin, { site, env });
   }

@@ -27,7 +27,7 @@ import { classicWorkflowReadiness, workflowHandlers, workflowsWithActivation } f
 import { customApiHandlers, powerFxRequirements } from './dataverse-customapi.mjs';
 import { addonHandlers } from './dataverse-addon-common.mjs';
 import { sourceOrganizationExtensions } from './source-organization-extensions.mjs';
-import { createOrganizationRuntime } from './dataverse-organization.mjs';
+import { createOrganizationRuntime, unsetApplicationSecrets } from './dataverse-organization.mjs';
 import { createOrganizationBackend } from './organization-backend.mjs';
 import { committedJobs } from './committed-work.mjs';
 import {
@@ -851,6 +851,7 @@ const DATAVERSE_LOG_FIELDS = {
   status: 'status',
   clientId: 'clientId',
   grant: 'grant',
+  error: 'error',
   hint: 'hint',
   // A query that passed the local join limit (fetchxml-engine.mjs refuseJoin).
   link: 'link',
@@ -2435,6 +2436,7 @@ export async function composeHostDescription({
       layers: () => sources.solutionData?.layers ?? [],
     },
   });
+  let organization;
   try {
     await composed.loadExtensions();
     await composed.loadCanvas();
@@ -2444,7 +2446,7 @@ export async function composeHostDescription({
       config.dataverse && typeof config.dataverse === 'object' && !Array.isArray(config.dataverse)
         ? config.dataverse
         : {};
-    await composed.createOrganization({
+    organization = await composed.createOrganization({
       settings: dataverseSettings({ ...input, enabled: surfaces.dataverseApi }),
       change: (fn) => fn(),
       schema: () => sources.schema,
@@ -2484,6 +2486,8 @@ export async function composeHostDescription({
     registry: composed.capabilities(),
     operations: composed.operations(),
     providers: providerDescriptors(composed.providers),
+    // The state of this description is empty, so the caller passes the `dataverse` section of the saved state.
+    unsetSecrets: (dataverse) => unsetApplicationSecrets(organization.settings, dataverse),
     preflight: ({ scenario = null, strict = false, env = process.env, diagnostics = [] } = {}) =>
       composed.preflight({
         simulation,

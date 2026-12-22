@@ -33,6 +33,7 @@ import { definitionQuery } from './definition-query.mjs';
 import { moduleImportMatches } from '../mirage/lib/text-scanning.mjs';
 import { contentStylesheetFiles } from '../mirage/lib/liquid.mjs';
 import { discoverSolutionRoots } from '../mirage/lib/solution-roots.mjs';
+import { isSolutionRoot } from '../mirage/solution-root-path.mjs';
 
 // Keep the browser entry point serializable, with owned dependencies embedded.
 /* NOSONAR */ export const inspectRenderedPage = new Function(
@@ -169,8 +170,9 @@ const bodyFile = (record, suffix) => {
 };
 const profileFilesKey = (files) => JSON.stringify([files ?? []].flat().map((file) => path.resolve(file)));
 
-// Match the imported-file cache's change detection without reading every asset body.
-async function inspectionDirectoryStamp(root) {
+// Match the imported-file cache's change detection without reading every asset body. A Solution root can be a file.
+async function inspectionRootStamp(root) {
+  if ((await fs.stat(root)).isFile()) return [['', (await fileStamp(root)).stamp]];
   const files = [],
     skip = new Set(['.git', '.portalconfig', 'node_modules', '.paqvilo']);
   let directories = [root];
@@ -655,18 +657,18 @@ function assetPaths(text, basePath) {
   return values.filter(Boolean);
 }
 
-/** The Solution roots that are directories, as real paths; each one that is not is reported in `diagnostics`. */
+/** The Solution roots that the loader reads (folders, ZIPs and metadata files), as real paths; each one that is not is reported in `diagnostics`. */
 async function existingSolutionRoots(roots, diagnostics) {
   const selected = [];
   for (const root of roots) {
     try {
       const real = await fs.realpath(root);
-      if (!(await fs.stat(real)).isDirectory()) throw new Error('not a directory');
+      if (!isSolutionRoot(real)) throw new Error('not a Solution root');
       selected.push(real);
     } catch {
       diagnostics.push({
         code: 'INSPECT_SOLUTION_UNAVAILABLE',
-        reason: `Solution source folder not found: ${root}`,
+        reason: `No Solution folder or Solution ZIP at ${root}`,
       });
     }
   }
@@ -3174,7 +3176,7 @@ export function createSourceInspector(cfg) {
       ...(await Promise.all([
         Promise.all(
           [sources.sourceDir, ...sources.roots, ...sources.pcfLayers.map((layer) => layer.dir)].map(
-            inspectionDirectoryStamp,
+            inspectionRootStamp,
           ),
         ),
         mappedPluginStamps(sources),

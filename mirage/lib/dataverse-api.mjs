@@ -3682,6 +3682,10 @@ export async function startDataverseApi({
           grant,
           hint: 'No application registration has this client id. Registrations made in /_sim/ in dry run are kept in memory and end with a restart; declare it in dataverse.applications or register it again.',
         }),
+      onRefusedClient: ({ clientId, grant, error }) => {
+        const unset = organization.unsetSecrets?.().find((item) => item.appId === String(clientId).toLowerCase());
+        log('dataverse token refused', { clientId, grant, error, hint: unset?.message });
+      },
     });
 
     const requests = [];

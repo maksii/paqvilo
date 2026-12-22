@@ -38,6 +38,7 @@ export function runningSummary({
   operations,
   services,
   emptySolutionRoots = [],
+  unsetSecrets = [],
 }) {
   return {
     version: toolkitVersion(),
@@ -49,5 +50,6 @@ export function runningSummary({
     companions: companionSummary(services, startupPreset),
     stateFile,
     ...(emptySolutionRoots.length ? { emptySolutionRoots } : {}),
+    ...(unsetSecrets.length ? { warnings: unsetSecrets.map(({ message }) => message) } : {}),
   };
 }

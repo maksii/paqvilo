@@ -50,5 +50,6 @@ export function runningLines(running) {
     setupLine(shown),
     restartText(shown.configuration),
     ...(shown.emptySolutionRoots ?? []).map((root) => `warning: no Solution in ${root}`),
+    ...(shown.warnings ?? []).map((text) => `warning: ${text}`),
   ].filter(Boolean);
 }

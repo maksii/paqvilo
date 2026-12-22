@@ -178,3 +178,23 @@ test('the CLI accepts the syntax of documented Paqvilo commands in Markdown and 
     assert.ok(checked.has(file), `No commands in ${file}`);
   t.diagnostic(`Checked ${count} CLI examples in ${checked.size} documents.`);
 });
+
+test('a command that the text of a guide names exists', () => {
+  const docs = fs.globSync(markdown, { cwd: root, exclude: ['**/node_modules/**', '**/obj/**', '**/bin/**'] });
+  const errors = [];
+  let count = 0;
+  for (const file of docs)
+    for (const [index, line] of fs.readFileSync(path.join(root, file), 'utf8').split(/\r?\n/).entries())
+      for (const [, group, command] of line.matchAll(
+        /`(?:paqvilo )?(lense|mirage|(?<=paqvilo )dataverse) ([a-z][a-z-]*)(?=[ `])/g,
+      )) {
+        count++;
+        try {
+          parseInvocation([group, command, '--help']);
+        } catch (error) {
+          errors.push(`${file}:${index + 1} ${group} ${command}: ${error.message}`);
+        }
+      }
+  assert.deepEqual(errors, []);
+  assert.ok(count > 100, `Only ${count} commands were found in the guides`);
+});

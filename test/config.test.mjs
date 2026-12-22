@@ -6,6 +6,8 @@ import path from 'node:path';
 import { loadConfig, loadCatalogue, loadDevTargets } from '../lense/config.mjs';
 import { setEnvLine, rememberSelection } from '../lense/commands/use.mjs';
 import { resolveCatalogue } from '../lense/api.mjs';
+import { pickSiteAndEnv } from '../lense/prompt.mjs';
+import analyze from '../lense/commands/analyze.mjs';
 import { tempDirSync } from './fixture.mjs';
 
 const CATALOGUE = `
@@ -253,6 +255,21 @@ test('agent access defaults to enabled and can be disabled with validated person
   await assert.rejects(load({}, { PAQVILO_AGENT: 'maybe' }), /PAQVILO_AGENT must be true or false/);
   write('paqvilo.config.local.yml', 'agent: { enabled: false }');
   assert.equal((await load()).agent.enabled, false);
+});
+
+test('a site without environments says which key to add, and a URL of the command line still works', async () => {
+  const text = `Site "bare" has no environments. Add one under sites.bare.environments in ${config}.`;
+  for (const environments of ['', '\n    environments: {}']) {
+    write('paqvilo.config.local.yml', `sites:\n  bare:\n    source: portals/gamma${environments}\n`);
+    await assert.rejects(load({ site: 'bare' }), { message: text, code: 'configuration_error' });
+    await assert.rejects(load({ site: 'bare', env: 'dev' }), { message: text, code: 'invalid_argument' });
+    await assert.rejects(pickSiteAndEnv(loadCatalogue({ config }, {}), { site: 'bare' }), { message: text });
+    await assert.rejects(targets({ portals: 'all' }), { message: text });
+    await assert.rejects(analyze(null, { config, site: 'bare', env: 'dev' }), { message: text });
+    assert.equal((await load({ site: 'bare', url: 'https://bare.example.com' })).envName, 'custom');
+  }
+  write('paqvilo.config.local.yml', 'sites:\n  alpha:\n    defaultEnv: nope\n');
+  await assert.rejects(load(), /(Unknown environment|defaultEnv).*"?nope/);
 });
 
 test('mistakes are explained', async () => {

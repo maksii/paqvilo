@@ -39,6 +39,7 @@ import { PRE_START_INTERRUPTED, preStartRunner } from '../pre-start.mjs';
 import { runtimePort } from '../../mirage/lib/runtime-port.mjs';
 import { assertInputPaths, assertSourceSelection, assertValueChoices } from '../../mirage/cli-options.mjs';
 import { RUNTIME_KINDS } from '../../mirage/lib/runtime-config.mjs';
+import { isSolutionRoot, SOLUTION_ROOT_KINDS, solutionRootKind } from '../../mirage/solution-root-path.mjs';
 import { observedText } from '../../mirage/admin/observed-text.mjs';
 import { RUNTIME_ALIVE, RUNTIME_READY, runtimeStartupEvent } from '../startup-progress.mjs';
 import { START_CHANNEL_ENV, openStartChannel } from '../start-channel.mjs';
@@ -269,6 +270,19 @@ export const samePath = (a, b) => {
     right = canonical(b);
   return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right;
 };
+/** Refuses the roots of `roots` the Solution loader cannot read, telling a missing path from a file of another type. */
+function assertSolutionRoots(roots, { label, remedy = '' }) {
+  for (const [kind, one, many, problem] of [
+    ['missing', 'does', 'do', 'not exist'],
+    ['unsupported', 'is', 'are', `not ${SOLUTION_ROOT_KINDS}`],
+  ]) {
+    const refused = roots.filter((root) => solutionRootKind(root) === kind);
+    if (!refused.length) continue;
+    const verb = refused.length > 1 ? 's ' + many : ' ' + one;
+    const advice = kind === 'missing' ? remedy : '';
+    throw new Error(`${label}${verb} ${problem}: ${refused.join(', ')}${advice}`);
+  }
+}
 const isDirectory = (dir) => {
   try {
     return fsSync.statSync(dir).isDirectory();
@@ -313,7 +327,7 @@ const rootNames = (roots) => roots.map((root) => path.basename(root)).join(' →
  */
 export async function derivedSolutionOrder(roots, { diagnostics = [], cacheFile = solutionOrderCache() } = {}) {
   const resolved = [...new Set(roots.map((root) => path.resolve(root)))];
-  if (resolved.length < 2 || resolved.some((root) => !isDirectory(root))) return resolved;
+  if (resolved.length < 2 || resolved.some((root) => !isSolutionRoot(root))) return resolved;
   const { scanSolutionSources } = await import('../../mirage/lib/solution-schema.mjs');
   const scan = await scanSolutionSources(resolved, { cacheFile, order: 'derived' });
   try {
@@ -2747,22 +2761,23 @@ export async function start(
     projectInfo = await loadProject(args.project);
     validateProjectLaunchArguments(projectInfo, args);
   } else {
-    const missing = (args['solution-root'] ?? [])
-      .map((root) => path.resolve(root))
-      .filter((root) => !isDirectory(root));
+    assertSolutionRoots(
+      (args['solution-root'] ?? []).map((root) => path.resolve(root)),
+      {
+        label: 'Mirage Solution root',
+        remedy:
+          '. Restore that checkout, pass --solution-root explicitly, or set "solutionRoots: []" for this site in paqvilo.config.local.yml to use sibling discovery.',
+      },
+    );
     // Catalogue and command-line roots are a set: the dependency order applies unless the site
     // sets mirage.solutionOrder: explicit (the Mirage keeps the order it is given).
-    if (!missing.length && args['solution-root']?.length > 1 && solutionOrderOf(cfg) !== 'explicit')
+    if (args['solution-root']?.length > 1 && solutionOrderOf(cfg) !== 'explicit')
       args = {
         ...args,
         'solution-root': await derivedSolutionOrder(args['solution-root'], {
           cacheFile: path.join(paths.discoveryRoot, 'cache/solution-discovery.json'),
         }),
       };
-    if (missing.length)
-      throw new Error(
-        `Mirage Solution root${missing.length > 1 ? 's do' : ' does'} not exist: ${missing.join(', ')}. Restore that checkout, pass --solution-root explicitly, or set "solutionRoots: []" for this site in paqvilo.config.local.yml to use sibling discovery.`,
-      );
   }
   const { identity, solutionRoots } = await launchIdentity(cfg, { ...args, port }, projectInfo);
   const launch = { ...identity, solutionRoots };
@@ -3496,8 +3511,7 @@ async function matchingPacks(cfg, dataPacks) {
     : configured.solutionRoots;
   if (!listed?.length)
     listed = await (await import('../../mirage/lib/solution-roots.mjs')).discoverSolutionRoots(cfg.sourceDir);
-  const missing = listed.filter((root) => !isDirectory(root));
-  validateInitSolutionRoots(missing);
+  assertSolutionRoots(listed, { label: 'Configured Solution root' });
   // The project records the order its solutions are layered in: the dependency order (written
   // in that order), or the catalogue's listed order when the site sets solutionOrder: explicit.
   const solutionOrder = solutionOrderOf(cfg);
@@ -3644,13 +3658,6 @@ function validateInitFile(file, args) {
   if (!/\.(?:ya?ml|json)$/i.test(file)) throw new Error('The Mirage project file must end in .yml, .yaml or .json');
   if (isDirectory(file)) throw new Error(`${file} is a folder; name a project file`);
   if (fsSync.existsSync(file) && !args.force) throw new Error(`${file} already exists; pass --force to replace it`);
-}
-
-function validateInitSolutionRoots(missing) {
-  if (missing.length)
-    throw new Error(
-      `Configured Solution root${missing.length > 1 ? 's do' : ' does'} not exist: ${missing.join(', ')}`,
-    );
 }
 
 function validateInitDataPacks(missingPacks) {
@@ -3849,7 +3856,7 @@ export function portAvailable(port, host = '127.0.0.1') {
   const order = readinessSolutionOrder(loaded, source, cfg);
   let effective = roots,
     derivedOrder = null;
-  if (roots.length > 1 && source !== 'discovered' && roots.every((root) => isDirectory(root))) {
+  if (roots.length > 1 && source !== 'discovered' && roots.every(isSolutionRoot)) {
     const diagnostics = [];
     try {
       derivedOrder = await derivedSolutionOrder(roots, {
@@ -3999,11 +4006,13 @@ function readinessSolutionRootSummary(source, order, effective, derivedOrder, er
   const solutionRoots = {
     source,
     order,
-    roots: effective.map((root) => ({ path: root, exists: isDirectory(root) })),
+    roots: effective.map((root) => ({ path: root, exists: solutionRootKind(root) !== 'missing' })),
     ...(derivedOrder ? { derivedOrder } : {}),
   };
   for (const root of solutionRoots.roots.filter((item) => !item.exists))
     errors.push(`Mirage Solution root does not exist: ${root.path}`);
+  for (const root of effective.filter((item) => solutionRootKind(item) === 'unsupported'))
+    errors.push(`Mirage Solution root is not ${SOLUTION_ROOT_KINDS}: ${root}`);
   return solutionRoots;
 }
 

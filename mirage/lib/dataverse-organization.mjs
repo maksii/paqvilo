@@ -110,6 +110,31 @@ function seedRegistrations(store, settings, ids, clock) {
   }
 }
 
+/**
+ * The configured applications that no client can sign in with: the environment variable that holds their secret is not set,
+ * and they have no other credential (a stored secret or certificate, a federated credential, a public client). Each item
+ * names the application and the variable, never a value.
+ */
+export function unsetApplicationSecrets(settings, dataverse) {
+  if (!settings.enabled) return [];
+  return (settings.applications ?? [])
+    .filter((app) => {
+      const variable = app.secretEnvironmentVariable;
+      if (!variable || process.env[variable] || app.publicClient) return false;
+      const stored = (dataverse?.applications ?? []).find((item) => String(item.appId).toLowerCase() === app.appId);
+      return ![app.federatedCredentials, stored?.federatedCredentials, stored?.secrets, stored?.certificates].some(
+        (credentials) => credentials?.length,
+      );
+    })
+    .map(({ appId, displayName, secretEnvironmentVariable }) => ({
+      code: 'DATAVERSE_APPLICATION_SECRET_UNSET',
+      severity: 'warning',
+      appId,
+      secretEnvironmentVariable,
+      message: `Dataverse application '${displayName}' (${appId}) has no client secret: the environment variable ${secretEnvironmentVariable} is not set. Set it before the start, or its token requests are refused.`,
+    }));
+}
+
 // The providers object: every key present, each a provider or null.
 const PROVIDER_KEYS = [
   'storage',
@@ -269,6 +294,8 @@ async function composeOrganizationRuntime({
     return seeded;
   };
   await change(registerApplications);
+  const unsetSecrets = () => unsetApplicationSecrets(settings, store.state.dataverse);
+  for (const finding of unsetSecrets()) diagnostic(finding);
   await change(() => store.transact(() => composeInternalTables(store)));
   await change(seedSecurity);
   // Record writes from inside a $batch skip `change` (see inBatch); other record writes use the caller's change.
@@ -571,6 +598,7 @@ async function composeOrganizationRuntime({
     organizationId,
     environmentId,
     requests: () => [],
+    unsetSecrets,
     /** Starts the jobs an earlier process saved: committed jobs, then the asynchronous service's own. */
     resume() {
       store.committedJobs?.resume();
