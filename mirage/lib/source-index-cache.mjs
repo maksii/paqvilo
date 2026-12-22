@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { recordedStamp } from '../../lense/file-cache.mjs';
+import { everyFile } from './source-changes.mjs';
 
 /** The identity of a file for one index build, or null when it cannot be read. */
 function stampOf(file) {
@@ -20,11 +21,15 @@ class SourceIndexPass {
   #known;
   #files = new Map();
   #hashes = new Map();
+  #identities = new Map();
+  #absent = new Set();
   #finish;
+  #changes;
   opened = 0;
 
-  constructor(known, finish) {
+  constructor(known, changes, finish) {
     this.#known = known;
+    this.#changes = changes;
     this.#finish = finish;
   }
 
@@ -36,11 +41,29 @@ class SourceIndexPass {
     return value;
   }
 
+  /**
+   * The id and content revision of the source with this key. An index asks for several thousand, nearly all as before:
+   * only a new source or a changed text is hashed.
+   */
+  identity(key, text) {
+    let known = this.#identities.get(key) ?? this.#known.identities.get(key) ?? { id: this.hash(key) };
+    if (known.text !== text) known = { ...known, text, revision: this.hash(text) };
+    this.#identities.set(key, known);
+    return known;
+  }
+
+  /** Whether there is no such file. Most records lack most sidecars; while the listing is valid none can appear. */
+  absent(file) {
+    if (!(this.#known.absent.has(file) && this.#changes.stillAbsent(file)) && fs.existsSync(file)) return false;
+    this.#absent.add(file);
+    return true;
+  }
+
   #entry(file) {
     let entry = this.#files.get(file);
     if (entry) return entry;
-    const stamp = stampOf(file);
     const known = this.#known.files.get(file);
+    const stamp = known && this.#changes.unchanged(file, known.stamp) ? known.stamp : stampOf(file);
     entry = { stamp, values: new Map(stamp !== null && known?.stamp === stamp ? known.values : []) };
     this.#files.set(file, entry);
     return entry;
@@ -67,7 +90,13 @@ class SourceIndexPass {
 
   /** Keeps what this complete build used for the next one. */
   finish() {
-    this.#finish({ files: this.#files, hashes: this.#hashes }, this.opened);
+    const kept = {
+      files: this.#files,
+      hashes: this.#hashes,
+      identities: this.#identities,
+      absent: this.#absent,
+    };
+    this.#finish(kept, this.opened);
   }
 }
 
@@ -78,12 +107,20 @@ class SourceIndexPass {
  * finished pass replaces what was kept.
  */
 export class SourceIndexCache {
-  #kept = { files: new Map(), hashes: new Map() };
+  #kept = { files: new Map(), hashes: new Map(), identities: new Map(), absent: new Set() };
+  #changes;
   /** Files the last finished build had to open. */
   opened = 0;
 
+  /** With `changes` (a reader of SourceChanges) only the files a watcher reported are checked. */
+  constructor({ changes = everyFile } = {}) {
+    this.#changes = changes;
+  }
+
   begin() {
-    return new SourceIndexPass(this.#kept, (kept, opened) => {
+    const pass = this.#changes.begin();
+    return new SourceIndexPass(this.#kept, pass, (kept, opened) => {
+      pass.end(true);
       this.#kept = kept;
       this.opened = opened;
     });

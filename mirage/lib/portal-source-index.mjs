@@ -50,7 +50,7 @@ const localizedValues = (value) => {
   }
 };
 
-function sourceFieldOrigin(record, field, portal, fieldBodies) {
+function sourceFieldOrigin(record, field, { portal, fieldBodies, absent }) {
   if (Object.hasOwn(record?._fieldOrigins ?? {}, field)) return record._fieldOrigins[field];
   const profileFile = record?._profileSourceFiles?.[field],
     file = profileFile ?? record?._file;
@@ -70,9 +70,9 @@ function sourceFieldOrigin(record, field, portal, fieldBodies) {
         // Most fields have no sidecar: one stat instead of a failing guarded read.
         fieldBodies.set(
           sidecar,
-          fs.existsSync(sidecar)
-            ? readLocalFileSync(sidecar, { root: portal.sourceDir, maxBytes: 8 * 1024 * 1024, encoding: 'utf8' })
-            : null,
+          absent(sidecar)
+            ? null
+            : readLocalFileSync(sidecar, { root: portal.sourceDir, maxBytes: 8 * 1024 * 1024, encoding: 'utf8' }),
         );
       } catch {
         fieldBodies.set(sidecar, null);
@@ -90,7 +90,7 @@ function addPortalSource(context, record, field, text, extra = {}) {
   const languageId =
     norm(portalField(record, 'contentsnippetlanguageid') ?? portalField(record, 'webpagelanguageid')) || null;
   const selectedProfile = extra.profileId ?? (record._profileSourceFiles?.[field] ? record._deploymentProfile : null);
-  const origin = sourceFieldOrigin(record, field, portal, context.fieldBodies);
+  const origin = sourceFieldOrigin(record, field, context);
   const localized = origin.sidecar ? null : localizedValues(origin.value);
   if (localized && extra.lcid === undefined) {
     const selected = localized.findIndex((entry) => Number(entry?.LCID) === Number(lcid));
@@ -110,9 +110,10 @@ function addPortalSource(context, record, field, text, extra = {}) {
     extra.layer ?? null,
     extra.lcid ?? null,
   ]);
+  const { id, revision } = context.identity(key, text);
   const sourceFile = origin.file;
   const ref = {
-    id: textHash(key),
+    id,
     key,
     kind: record.kind,
     recordId: norm(record.id),
@@ -120,7 +121,7 @@ function addPortalSource(context, record, field, text, extra = {}) {
     languageId,
     profileId: selectedIdentityProfile,
     layer: extra.layer ?? null,
-    contentRevision: textHash(text),
+    contentRevision: revision,
     region: { start: 0, end: text.length, line: 1, column: 1 },
     file: sourceFile ?? null,
     sourceDir: portal.sourceDir,
@@ -161,8 +162,12 @@ function reportDuplicateSource(ref, field, previous, identityDiagnostics) {
   }
 }
 
-function indexPortalRecords(portal, fieldOrigin, add) {
-  for (const record of portal.records ?? []) indexPortalRecord(record, fieldOrigin, add);
+// The first index of a large export hashes every record, so it gives other work a turn between them.
+function* indexPortalRecords(portal, fieldOrigin, add) {
+  for (const record of portal.records ?? []) {
+    indexPortalRecord(record, fieldOrigin, add);
+    yield;
+  }
 }
 
 function indexPortalRecord(record, fieldOrigin, add) {
@@ -557,10 +562,24 @@ function* sourceIndexSteps({
   const lcid = portal.selectedLcid ?? 1033;
   const fieldBodies = new Map();
   const textHash = pass ? (text) => pass.hash(text) : hash;
-  const addContext = { portal, profileId, lcid, sources, records, identityDiagnostics, fieldBodies, textHash };
-  const fieldOrigin = (record, field) => sourceFieldOrigin(record, field, portal, fieldBodies);
+  const identity = pass
+    ? (key, text) => pass.identity(key, text)
+    : (key, text) => ({ id: hash(key), revision: hash(text) });
+  const addContext = {
+    portal,
+    profileId,
+    lcid,
+    sources,
+    records,
+    identityDiagnostics,
+    fieldBodies,
+    textHash,
+    identity,
+    absent: (file) => (pass ? pass.absent(file) : !fs.existsSync(file)),
+  };
+  const fieldOrigin = (record, field) => sourceFieldOrigin(record, field, addContext);
   const add = (record, field, text, extra = {}) => addPortalSource(addContext, record, field, text, extra);
-  indexPortalRecords(portal, fieldOrigin, add);
+  yield* indexPortalRecords(portal, fieldOrigin, add);
   indexTemplates(portal, add, templates);
   indexPageScripts(portal, add);
   const effectiveSnippets = indexSnippets(portal, language, fieldOrigin, add, records, snippets);
