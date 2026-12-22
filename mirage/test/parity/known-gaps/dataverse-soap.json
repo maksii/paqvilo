@@ -1,1 +1,141 @@
-{}
+{
+  "upstream-multiple-messages#ctso_upchild:create-multiple": {
+    "/result/attributes/{http:~1~1www.w3.org~12001~1XMLSchema-instance}type": "A response without a type of its own carries no i:type; Mirage names the type of the response (recorded 2026-12-22, two runs)."
+  },
+  "upstream-multiple-messages#ctso_upchild:upsert-multiple": {
+    "/result/attributes/{http:~1~1www.w3.org~12001~1XMLSchema-instance}type": "A response without a type of its own carries no i:type; Mirage names the type of the response (recorded 2026-12-22, two runs)."
+  },
+  "upstream-multiple-messages#ctso_upelastic:create-multiple": {
+    "/result/attributes/{http:~1~1www.w3.org~12001~1XMLSchema-instance}type": "A response without a type of its own carries no i:type; Mirage names the type of the response (recorded 2026-12-22, two runs).",
+    "/result/children/1/children": "The answer for an elastic table has no session token over SOAP; Mirage adds x-ms-session-token (recorded 2026-12-22, two runs)."
+  },
+  "upstream-multiple-messages#ctso_upelastic:delete-multiple": {
+    "/result/attributes/{http:~1~1www.w3.org~12001~1XMLSchema-instance}type": "A response without a type of its own carries no i:type; Mirage names the type of the response (recorded 2026-12-22, two runs).",
+    "/result/children/1/children": "The answer for an elastic table has no session token over SOAP; Mirage adds x-ms-session-token (recorded 2026-12-22, two runs)."
+  },
+  "upstream-multiple-messages#ctso_upelastic:upsert-multiple": {
+    "/result/attributes/{http:~1~1www.w3.org~12001~1XMLSchema-instance}type": "A response without a type of its own carries no i:type; Mirage names the type of the response (recorded 2026-12-22, two runs).",
+    "/result/children/1/children": "The answer for an elastic table has no session token over SOAP; Mirage adds x-ms-session-token (recorded 2026-12-22, two runs)."
+  },
+  "upstream-multiple-messages#retrieve-principal-access": {
+    "/result/attributes/{http:~1~1www.w3.org~12001~1XMLSchema-instance}type": "A response without a type of its own carries no i:type; Mirage names the type of the response (recorded 2026-12-22, two runs)."
+  },
+  "upstream-multiple-messages#unknown-row-access": {
+    "/fault/message": "The fault names the empty id and the table; Mirage words it differently (recorded 2026-12-22, two runs)."
+  },
+  "upstream-nested-messages#multiple": {
+    "/result/attributes/{http:~1~1www.w3.org~12001~1XMLSchema-instance}type": "A response without a type of its own carries no i:type; Mirage names the type of the response (recorded 2026-12-22, two runs).",
+    "/result/children/1/children/1/children/1/children/0/children/2/attributes/{http:~1~1www.w3.org~12001~1XMLSchema-instance}type": "A response without a type of its own carries no i:type; Mirage names the type of the response (recorded 2026-12-22, two runs).",
+    "/result/children/1/children/1/children/1/children/1/children/2/attributes/{http:~1~1www.w3.org~12001~1XMLSchema-instance}type": "A response without a type of its own carries no i:type; Mirage names the type of the response (recorded 2026-12-22, two runs)."
+  },
+  "upstream-nested-messages#multiple-fault": {
+    "/result/attributes/{http:~1~1www.w3.org~12001~1XMLSchema-instance}type": "A response without a type of its own carries no i:type; Mirage names the type of the response (recorded 2026-12-22, two runs).",
+    "/result/children/1/children/1/children/1/children/0/children/0/children/1/children/0": "The fault of a RetrievePrincipalAccess without a record names the empty id and the table; Mirage words it differently (recorded 2026-12-22, two runs).",
+    "/result/children/1/children/1/children/1/children/1/children/2/attributes/{http:~1~1www.w3.org~12001~1XMLSchema-instance}type": "A response without a type of its own carries no i:type; Mirage names the type of the response (recorded 2026-12-22, two runs)."
+  },
+  "upstream-nested-messages#plain-version": {
+    "/result/attributes/{http:~1~1www.w3.org~12001~1XMLSchema-instance}type": "A response without a type of its own carries no i:type; Mirage names the type of the response (recorded 2026-12-22, two runs)."
+  },
+  "upstream-nested-messages#transaction": {
+    "/result/attributes/{http:~1~1www.w3.org~12001~1XMLSchema-instance}type": "A response without a type of its own carries no i:type; Mirage names the type of the response (recorded 2026-12-22, two runs).",
+    "/result/children/1/children/0/children/1/children/0/name": "The responses inside an ExecuteTransaction are elements of the 7.1 contracts namespace; Mirage writes them in the one of 2011 (recorded 2026-12-22, two runs).",
+    "/result/children/1/children/0/children/1/children/0/attributes/{http:~1~1www.w3.org~12001~1XMLSchema-instance}type": "A response without a type of its own carries no i:type; Mirage names the type of the response (recorded 2026-12-22, two runs).",
+    "/result/children/1/children/0/children/1/children/1/name": "The responses inside an ExecuteTransaction are elements of the 7.1 contracts namespace; Mirage writes them in the one of 2011 (recorded 2026-12-22, two runs).",
+    "/result/children/1/children/0/children/1/children/1/attributes/{http:~1~1www.w3.org~12001~1XMLSchema-instance}type": "A response without a type of its own carries no i:type; Mirage names the type of the response (recorded 2026-12-22, two runs)."
+  },
+  "upstream-nested-messages#transaction-fault": {
+    "/fault/type": "The organization service answers RetrieveVersion, and ExecuteMultiple and ExecuteTransaction that hold plain requests, over SOAP; Mirage answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/fault/message": "The organization service answers RetrieveVersion, and ExecuteMultiple and ExecuteTransaction that hold plain requests, over SOAP; Mirage answers that the message is not simulated (recorded 2026-12-22, two runs)."
+  },
+  "upstream-closed-email#sent:subject": {
+    "/status": "The subject of a sent email cannot be changed and the update is refused; Mirage accepts it (recorded 2026-12-22, two runs).",
+    "/fault": "The subject of a sent email cannot be changed and the update is refused; Mirage accepts it (recorded 2026-12-22, two runs).",
+    "/after/0/body/senton": "SendEmail stamps senton, with IssueSend false too; Mirage leaves it empty (recorded 2026-12-22, two runs).",
+    "/after/0/body/subject": "SendEmail adds a tracking token to the subject of the email; Mirage leaves the subject as it is (recorded 2026-12-22, two runs).",
+    "/after/0/body/isunsafe": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs).",
+    "/after/0/body/safedescription": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs).",
+    "/result": "The subject of a sent email cannot be changed and the update is refused; Mirage accepts it (recorded 2026-12-22, two runs)."
+  },
+  "upstream-closed-email#sent:send": {
+    "/status": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/result": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/after/0/body/senton": "SendEmail stamps senton, with IssueSend false too; Mirage leaves it empty (recorded 2026-12-22, two runs).",
+    "/after/0/body/subject": "SendEmail adds a tracking token to the subject of the email; Mirage leaves the subject as it is (recorded 2026-12-22, two runs).",
+    "/after/0/body/isunsafe": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs).",
+    "/after/0/body/safedescription": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs).",
+    "/fault": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs)."
+  },
+  "upstream-file-column-values#empty:foreign-id": {
+    "/result/attributes/{http:~1~1www.w3.org~12001~1XMLSchema-instance}type": "A response without a type of its own carries no i:type; Mirage names the type of the response (recorded 2026-12-22, two runs).",
+    "/after/0/body/ctso_doc": "An Update ignores the file id of another row; Mirage stores it, so the row answers that file (recorded 2026-12-22, two runs).",
+    "/after/1/status": "An Update ignores the file id of another row; Mirage stores it, so the row answers that file (recorded 2026-12-22, two runs).",
+    "/after/1/error": "An Update ignores the file id of another row; Mirage stores it, so the row answers that file (recorded 2026-12-22, two runs).",
+    "/after/1/body": "An Update ignores the file id of another row; Mirage stores it, so the row answers that file (recorded 2026-12-22, two runs)."
+  },
+  "upstream-file-column-values#filled:foreign-id": {
+    "/result/attributes/{http:~1~1www.w3.org~12001~1XMLSchema-instance}type": "A response without a type of its own carries no i:type; Mirage names the type of the response (recorded 2026-12-22, two runs).",
+    "/after/0/body/ctso_doc": "An Update ignores the file id of another row; Mirage stores it, so the row answers that file (recorded 2026-12-22, two runs).",
+    "/after/1/body": "An Update ignores the file id of another row; Mirage stores it, so the row answers that file (recorded 2026-12-22, two runs)."
+  },
+  "upstream-queue-items#first-queue": {
+    "/status": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/result": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/after/0/body/value": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/fault": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs)."
+  },
+  "upstream-queue-items#other-queue": {
+    "/status": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/result": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/after/0/body/value/0/_queueid_value": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/fault": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs)."
+  },
+  "upstream-queue-items#wrong-source": {
+    "/fault/code": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/fault/message": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs)."
+  },
+  "upstream-upsert-identities#id-only": {
+    "/result/attributes/{http:~1~1www.w3.org~12001~1XMLSchema-instance}type": "A response without a type of its own carries no i:type; Mirage names the type of the response (recorded 2026-12-22, two runs)."
+  },
+  "upstream-upsert-identities#key-only": {
+    "/result/attributes/{http:~1~1www.w3.org~12001~1XMLSchema-instance}type": "A response without a type of its own carries no i:type; Mirage names the type of the response (recorded 2026-12-22, two runs).",
+    "/result/children/1/children/0/children/1/children/0": "An Upsert by an alternate key finds the row that has the key and updates it; Mirage creates a row (recorded 2026-12-22, two runs).",
+    "/result/children/1/children/1/children/1/children/0/children/0": "An Upsert by an alternate key finds the row that has the key and updates it; Mirage creates a row (recorded 2026-12-22, two runs).",
+    "/after/0/body/value/1/ctso_name": "An Upsert by an alternate key finds the row that has the key and updates it; Mirage creates a row (recorded 2026-12-22, two runs)."
+  },
+  "upstream-upsert-identities#id-and-other-key": {
+    "/result/attributes/{http:~1~1www.w3.org~12001~1XMLSchema-instance}type": "A response without a type of its own carries no i:type; Mirage names the type of the response (recorded 2026-12-22, two runs).",
+    "/result/children/1/children/1/children/1/children/0/children/0": "An Upsert with the id of one row and the key of another writes to the row that has the key; Mirage writes to the row with the id (recorded 2026-12-22, two runs).",
+    "/after/0/body/value/0/ctso_name": "An Upsert with the id of one row and the key of another writes to the row that has the key; Mirage writes to the row with the id (recorded 2026-12-22, two runs).",
+    "/after/0/body/value/1/ctso_name": "An Upsert with the id of one row and the key of another writes to the row that has the key; Mirage writes to the row with the id (recorded 2026-12-22, two runs)."
+  },
+  "upstream-upsert-identities#id-and-own-key": {
+    "/result/attributes/{http:~1~1www.w3.org~12001~1XMLSchema-instance}type": "A response without a type of its own carries no i:type; Mirage names the type of the response (recorded 2026-12-22, two runs)."
+  },
+  "upstream-upsert-identities#id-and-unknown-key": {
+    "/status": "An Upsert with the id of a row and a key that no row has is refused and changes nothing; Mirage updates the row with the id (recorded 2026-12-22, two runs).",
+    "/fault": "An Upsert with the id of a row and a key that no row has is refused and changes nothing; Mirage updates the row with the id (recorded 2026-12-22, two runs).",
+    "/after/0/body/value/0/ctso_name": "An Upsert with the id of a row and a key that no row has is refused and changes nothing; Mirage updates the row with the id (recorded 2026-12-22, two runs).",
+    "/result": "An Upsert with the id of a row and a key that no row has is refused and changes nothing; Mirage updates the row with the id (recorded 2026-12-22, two runs)."
+  },
+  "upstream-upsert-identities#unknown-id-and-key": {
+    "/status": "An Upsert with an unknown id and the key of a row is refused as a duplicate key; Mirage creates a row without the key (recorded 2026-12-22, two runs).",
+    "/fault": "An Upsert with an unknown id and the key of a row is refused as a duplicate key; Mirage creates a row without the key (recorded 2026-12-22, two runs).",
+    "/after/0/body/value": "An Upsert with an unknown id and the key of a row is refused as a duplicate key; Mirage creates a row without the key (recorded 2026-12-22, two runs).",
+    "/result": "An Upsert with an unknown id and the key of a row is refused as a duplicate key; Mirage creates a row without the key (recorded 2026-12-22, two runs)."
+  },
+  "upstream-upsert-identities#unknown-id-and-unknown-key": {
+    "/result/attributes/{http:~1~1www.w3.org~12001~1XMLSchema-instance}type": "A response without a type of its own carries no i:type; Mirage names the type of the response (recorded 2026-12-22, two runs).",
+    "/after/0/body/value/2/ctso_code": "The row that an Upsert creates gets the values of its alternate key; Mirage leaves the key column empty (recorded 2026-12-22, two runs)."
+  },
+  "upstream-upsert-identities#id-and-other-key-with-column": {
+    "/result/attributes/{http:~1~1www.w3.org~12001~1XMLSchema-instance}type": "A response without a type of its own carries no i:type; Mirage names the type of the response (recorded 2026-12-22, two runs).",
+    "/result/children/1/children/1/children/1/children/0/children/0": "An Upsert with the id of one row and the key of another writes to the row that has the key; Mirage writes to the row with the id (recorded 2026-12-22, two runs).",
+    "/after/0/body/value/0/ctso_name": "An Upsert with the id of one row and the key of another writes to the row that has the key; Mirage writes to the row with the id (recorded 2026-12-22, two runs).",
+    "/after/0/body/value/0/ctso_code": "An Upsert with the id of one row and the key of another writes to the row that has the key; Mirage writes to the row with the id (recorded 2026-12-22, two runs).",
+    "/after/0/body/value/1/ctso_name": "An Upsert with the id of one row and the key of another writes to the row that has the key; Mirage writes to the row with the id (recorded 2026-12-22, two runs).",
+    "/after/0/body/value/1/ctso_code": "An Upsert with the id of one row and the key of another writes to the row that has the key; Mirage writes to the row with the id (recorded 2026-12-22, two runs)."
+  },
+  "upstream-upsert-identities#update:id-and-other-key": {
+    "/result/attributes/{http:~1~1www.w3.org~12001~1XMLSchema-instance}type": "A response without a type of its own carries no i:type; Mirage names the type of the response (recorded 2026-12-22, two runs)."
+  }
+}

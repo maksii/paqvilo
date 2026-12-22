@@ -10,10 +10,32 @@
 //   { lane: 'sdk', fetchXml | condition, user }     one RetrieveMultiple of a plug-in -> error or rows
 //   { lane: 'bind', via, method, body }             a write whose body binds ctso_region, then its row read back
 //   { lane: 'update-multiple', via, targets }       UpdateMultiple whose targets are all one row, then the row
+//   { lane: 'update-child', message, before, targets } the same, or UpsertMultiple, on a child row with two text columns;
+//                                                  without `before` on a row that does not exist
+//   { lane: 'ref', target }                         PUT of the child's parent $ref, then its parent
+//   { lane: 'message', method, path, body }         one unbound or bound message of the Dataverse Web API
+//   { lane: 'soap', request, envelope, rows, table } one SOAP Execute over the named rows -> its result or fault, and
+//                                                  after a delete the names of the rows left
+//   { lane: 'nested', envelope }                     one SOAP Execute that holds other requests -> its result, or its fault
+//                                                  with the position of the request that failed
+//   { lane: 'access', path }                        RetrievePrincipalAccess of the Dataverse Web API -> rights or error
+//   { lane: 'reference', api, id, headers }         a custom API that answers a reference to that row -> the JSON answer
+//   { lane: 'sequence', before, request, after }    requests that set the stage, the request of the case and reads after
+//                                                  it, each of the Dataverse Web API, a SOAP envelope or, with `via: 'portal'`,
+//                                                  of the portal Web API -> its answer and theirs, a portal's with its
+//                                                  annotations; <id 1> is the first id the service made in the answers so far
+//   { lane: 'request', method, path, body, signedIn } one page request -> status, and what kind of error page it is
+//   { lane: 'answer', path }                        one read of one row, or with a count, through the portal Web API ->
+//                                                  status, error, counts and the row or rows
+//   { lane: 'write', method, path, body, row }      one write through the portal Web API -> its answer, and whether that
+//                                                  row holds the sent text (PATCH) or exists (POST)
+// A case may name the parent and child tables' permissions (`family`), the visitor's web roles (`roles`) and the rows of
+// the later recording (`named`).
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { openUpstreamSite } from './upstream-fixture-site.mjs';
+import { xmlInfoset } from './adapters/xml-infoset.mjs';
+import { openUpstreamSite, registerReferenceApis, upstreamId } from './upstream-fixture-site.mjs';
 
 /**
  * The labelled parts a recorded page printed (`A[…] B[…]`, `ROWS[…] XML[…]`) and, as `text`, what it printed before
@@ -49,6 +71,17 @@ export function projectRead(status, body) {
   };
 }
 
+/** One whole answer of the portal Web API; the site's origin and the numbers of row and metadata versions are named. */
+export function projectPortalAnswer(status, body) {
+  const error = errorOf(body);
+  if (error) return { status, error };
+  const text = JSON.stringify(body)
+    .replace(/https?:\/\/[^/"]+(?=\/_api\/)/g, '<origin>')
+    .replace(/W\/\\"\d+\\"/g, '<version>')
+    .replace(/(globalmetadataversion":")\d+/, '$1<version>');
+  return { status, error: null, body: JSON.parse(text) };
+}
+
 /** The bound lookup of the row a write left, or null when there is no such row. */
 export const projectBound = (status, body) =>
   status === 200
@@ -58,6 +91,13 @@ export const projectBound = (status, body) =>
       }
     : null;
 export const projectWrite = (status, body) => ({ status, error: errorOf(body) });
+// A fault that names the written row ends with its id, which differs in every run.
+export function projectNamedWrite(status, body) {
+  const answer = projectWrite(status, body);
+  if (answer.error)
+    answer.error.message = answer.error.message.replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi, '<row>');
+  return answer;
+}
 /** The one answer inside a batch response: the operation's status and error. */
 export function projectBatch(text) {
   const status = Number(/HTTP\/1\.1 (\d{3})/.exec(text)?.[1]);
@@ -95,7 +135,9 @@ const lanes = {
     await site.app.reload();
     const { status, text } = await site.page(input.page, input.query);
     if (status !== 200) return { status };
-    return { status, parts: labelledParts(PRINTED.exec(text)?.[1] ?? text) };
+    // An address the page printed starts with the site's origin.
+    const printed = (PRINTED.exec(text)?.[1] ?? text).replaceAll(site.app.url, '<origin>');
+    return { status, parts: labelledParts(printed) };
   },
   async subgrid(site, input) {
     const { text } = await site.page(input.page, input.query);
@@ -234,17 +276,266 @@ const lanes = {
   },
 };
 
+const CHILD = upstreamId(45),
+  CHILD_PARENT = upstreamId(34);
+/** The SOAP answer: the Execute result's infoset, or the fault's error code and message. */
+export function projectSoap(status, xml) {
+  const fault = /<ErrorCode>(-?\d+)<\/ErrorCode>/.exec(xml);
+  if (fault)
+    return { status, fault: { code: Number(fault[1]), message: /<Message>([\s\S]*?)<\/Message>/.exec(xml)?.[1] } };
+  const [envelope] = xmlInfoset(xml).children;
+  return { status, result: envelope.children[0].children[0] };
+}
+/**
+ * A SOAP answer whose result holds other answers. A fault keeps its type, code, message and the index of the request
+ * that failed; a fault inside a result keeps its code and message (the rest names servers, times and call stacks), and
+ * the organization's version number, which every service update changes, is written as 9.2.
+ */
+export function projectNested(status, xml) {
+  const answer = projectSoap(status, reducedFaults(xml));
+  if (!/<(?:\w+:)?OrganizationServiceFault[\s>]/.test(xml)) return answer;
+  return {
+    status,
+    fault: {
+      type: /<OrganizationServiceFault[^>]*\si:type="([^"]*)"/.exec(xml)?.[1] ?? null,
+      code: Number(/<ErrorCode>(-?\d+)</.exec(xml)?.[1]),
+      message: /<Message>([^<]*)</.exec(xml)?.[1] ?? null,
+      index: Number(/FaultedRequestIndex>(\d+)</.exec(xml)?.[1] ?? NaN),
+    },
+  };
+}
+const reducedFaults = (xml) =>
+  xml.replace(/>\d+\.\d+\.\d+\.\d+</g, '>9.2<').replace(/<(\w+:)Fault>([\s\S]*?)<\/\1Fault>/g, (_, prefix, body) => {
+    const kept = ['ErrorCode', 'Message'].map(
+      (name) => new RegExp(`<(?:\\w+:)?${name}>[^<]*</(?:\\w+:)?${name}>`).exec(body)?.[0] ?? '',
+    );
+    return `<${prefix}Fault>${kept.join('')}</${prefix}Fault>`;
+  });
+/** A whole JSON answer, with the address of the service left out. */
+export const projectAnswer = (status, text) => ({
+  status,
+  body: text ? JSON.parse(text.replaceAll(/https?:\/\/[^/"]+\/api\/data\/v9\.2\//g, '<service root>/')) : null,
+});
+/** The rights one principal has on a row, or the error. */
+export const projectAccess = (status, body) => ({ ...projectWrite(status, body), rights: body?.AccessRights ?? null });
+/** A page answer: its status and, when it failed, its type, title and whether it is the site's own page. */
+export const projectRequest = (status, contentType, html) =>
+  status === 500 ? { status, contentType, title: /<title>([^<]*)/i.exec(html)?.[1].trim() ?? null } : { status };
+// The time a service stamped and the number in an email's tracking token differ in every run.
+const unstamped = (value) =>
+  JSON.parse(
+    JSON.stringify(value)
+      .replace(/"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z"/g, '"<time>"')
+      .replace(/CRM:\d{7}/g, 'CRM:<number>'),
+  );
+const withoutAnnotations = (value) => {
+  if (Array.isArray(value)) return value.map(withoutAnnotations);
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([name]) => !name.includes('@'))
+      .map(([name, item]) => [name, withoutAnnotations(item)]),
+  );
+};
+/**
+ * One answer of a sequence: its error, or its body without annotations; a download's body is its text. Of the rows of an
+ * answer a step may compare some columns (`columns`), the names of all (`names`) or their number (`count`).
+ */
+export function projectStep({ envelope, via, columns, names, count }, status, text) {
+  if (envelope) return unstamped(projectSoap(status, text));
+  if (via === 'portal') return projectPortalStep(status, text);
+  let body = text || null;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    // An empty answer or the text of a file.
+  }
+  if (body?.error) return { ...projectWrite(status, body), body: null };
+  body = withoutAnnotations(body);
+  if (columns)
+    body.value = body.value.map((row) =>
+      Object.fromEntries(Object.entries(row).filter(([name]) => columns.includes(name))),
+    );
+  if (names) body.value = body.value.map((row) => Object.keys(row).sort());
+  if (count) body = { rows: body.value.length };
+  return { status, error: null, body: unstamped(body) };
+}
+// The whole answer of the portal, its error too; a download's body is its text.
+function projectPortalStep(status, text) {
+  let body = text || null;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    // An empty answer or the text of a file.
+  }
+  return body?.error ? { status, error: body.error } : projectPortalAnswer(status, body);
+}
+const IDS = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g;
+/** Names the ids the service made <id 1>, <id 2>, … as they appear; `made` keeps them for the sequence. */
+export const nameIds = (value, made) =>
+  JSON.parse(
+    JSON.stringify(value).replace(IDS, (id) => {
+      if (/^(?:c5c5c5c5|00000000)-/.test(id)) return id;
+      if (!made.includes(id)) made.push(id);
+      return `<id ${made.indexOf(id) + 1}>`;
+    }),
+  );
+export const projectChild = (body) => ({
+  name: body.ctso_name,
+  code: body.ctso_code,
+  ...('statecode' in body ? { statecode: body.statecode, statuscode: body.statuscode } : {}),
+});
+
+Object.assign(lanes, {
+  async 'update-child'(site, input) {
+    // Without `before` the row does not exist yet.
+    const id = input.before ? CHILD : randomUUID(),
+      target = `ctso_upchildren(${id})`;
+    if (input.before)
+      await site.organization('PATCH', target, { body: { ...input.before, statecode: 0, statuscode: 1 } });
+    const message = input.message ?? 'UpdateMultiple';
+    const sent = await site.organization('POST', `ctso_upchildren/Microsoft.Dynamics.CRM.${message}`, {
+      body: {
+        Targets: input.targets.map((values) => ({
+          '@odata.type': 'Microsoft.Dynamics.CRM.ctso_upchild',
+          ctso_upchildid: id,
+          ...values,
+        })),
+      },
+    });
+    const after = await site.organization('GET', `${target}?$select=${input.columns}`);
+    return {
+      ...projectNamedWrite(sent.status, sent.body),
+      row: after.status === 404 ? null : projectChild(after.body),
+    };
+  },
+  async ref(site, input) {
+    const target = `ctso_upchildren(${CHILD})`;
+    await site.organization('PATCH', target, {
+      body: { 'ctso_parent@odata.bind': `/ctso_upparents(${CHILD_PARENT})` },
+    });
+    const sent = await site.portal('PUT', `/_api/${target}/ctso_parent/$ref`, {
+      '@odata.id': site.app.url + input.target,
+    });
+    const after = await site.organization('GET', `${target}?$select=_ctso_parent_value`);
+    return { ...projectWrite(sent.status, sent.body), parent: after.body._ctso_parent_value };
+  },
+  async message(site, input) {
+    const { status, body } = await site.organization(input.method, input.path, { body: input.body });
+    return projectWrite(status, body);
+  },
+  async soap(site, input) {
+    const { table } = input;
+    const set = table === 'ctso_upchild' ? 'ctso_upchildren' : `${table}s`;
+    for (const { id, name } of input.rows ?? [])
+      await site.organization('POST', set, { body: { [`${table}id`]: id, ctso_name: name } });
+    try {
+      const { status, text } = await site.soap(input.envelope);
+      const answer = projectSoap(status, text);
+      if (input.request !== 'DeleteMultiple') return answer;
+      const left = await site.organization('GET', `${set}?$select=ctso_name&$filter=startswith(ctso_name,'soap')`);
+      return { ...answer, left: left.body.value.map((row) => row.ctso_name).sort() };
+    } finally {
+      for (const id of input.ids ?? []) await site.organization('DELETE', `${set}(${id})`);
+    }
+  },
+  async nested(site, input) {
+    const { status, text } = await site.soap(input.envelope);
+    return projectNested(status, text);
+  },
+  async sequence(site, input) {
+    const made = [];
+    let deltaLink;
+    const fill = (text) =>
+      text
+        .replaceAll('<administrator>', site.administrator())
+        .replaceAll('<now>', new Date().toISOString())
+        .replaceAll('<delta link>', deltaLink)
+        .replace(/<id (\d+)>/g, (_, n) => made[n - 1]);
+    const answerTo = (step) => {
+      const { method, path: target, body, file, headers } = step;
+      if (step.envelope) return site.soap(fill(step.envelope));
+      const sent = body && JSON.parse(fill(JSON.stringify(body)));
+      if (step.via === 'portal') return site.portal(method, fill(target), sent);
+      return site.organization(method, fill(target), {
+        ...(sent ? { body: sent } : {}),
+        ...(file ? { rawBody: file.text } : {}),
+        headers: file ? { 'content-type': 'application/octet-stream', 'x-ms-file-name': file.name } : (headers ?? {}),
+      });
+    };
+    const send = async (step) => {
+      const { status, text } = await answerTo(step);
+      deltaLink = /"@odata\.deltaLink":"[^"]*\/v9\.2\/([^"]*)"/.exec(text)?.[1] ?? deltaLink;
+      return nameIds(projectStep(step, status, text), made);
+    };
+    for (const step of input.before) {
+      const { status, error } = await send(step);
+      if (status >= 400) throw new Error(`${step.method} ${step.path} answered HTTP ${status}: ${error.message}`);
+    }
+    const answer = await send(input.request);
+    // A job the request queued has run.
+    await site.app.settle();
+    const after = [];
+    for (const step of input.after) after.push(await send(step));
+    return { ...answer, after };
+  },
+  async access(site, input) {
+    const { status, body } = await site.organization(
+      'GET',
+      input.path.replace('<administrator>', site.administrator()),
+    );
+    return projectAccess(status, body);
+  },
+  async reference(site, input) {
+    site.references ??= registerReferenceApis(site.organization);
+    await site.references;
+    const { status, text } = await site.organization('POST', input.api, {
+      body: { Id: input.id },
+      headers: { prefer: '', ...input.headers },
+    });
+    return projectAnswer(status, text);
+  },
+  async answer(site, input) {
+    const { status, body } = await site.portal('GET', input.path);
+    return projectPortalAnswer(status, body);
+  },
+  async write(site, input) {
+    const sent = await site.portal(input.method, input.path, input.body);
+    const { status, body } = await site.organization('GET', input.row);
+    const created = input.method === 'POST';
+    const stored =
+      status === 200 && (created || Object.entries(input.body).every(([name, value]) => body[name] === value));
+    // The next create finds no such row.
+    if (created && stored) await site.organization('DELETE', input.row);
+    return { ...projectWrite(sent.status, sent.body), stored };
+  },
+  async request(site, input) {
+    const response = await fetch(site.app.url + input.path, {
+      method: input.method,
+      redirect: 'manual',
+      headers: {
+        accept: 'text/html',
+        ...(input.signedIn ? { cookie: site.cookie } : {}),
+        ...(input.body === undefined ? {} : { 'content-type': 'application/x-www-form-urlencoded' }),
+      },
+      body: input.body,
+    });
+    return projectRequest(response.status, response.headers.get('content-type'), await response.text());
+  },
+});
+
 /** One session for a case file: a site per distinct settings, opened when a case first needs it. */
 export function openUpstreamReplay() {
   const sites = new Map();
   return {
     async run(input) {
-      const { observed, settings = {} } = input;
-      const key = JSON.stringify([observed, settings]);
+      const { observed, settings = {}, family, roles, named } = input;
+      const references = input.lane === 'reference';
+      const key = JSON.stringify([observed, settings, family, roles, named, references]);
       if (!sites.has(key)) {
         // The recorded pages of these suites; each case writes its own template into its page.
         const pages = Object.fromEntries(RECORDED_PAGES.map((name) => [name, '']));
-        sites.set(key, await openUpstreamSite({ observed, settings, pages }));
+        sites.set(key, await openUpstreamSite({ observed, settings, pages, family, roles, named, references }));
       }
       return lanes[input.lane](sites.get(key), input);
     },
@@ -263,4 +554,11 @@ const RECORDED_PAGES = [
   'ctso-up-orders',
   'ctso-up-orders-customer',
   'ctso-up-direct',
+  'ctso-up-joined',
+  'ctso-up-secret',
+  'ctso-up-text',
+  'ctso-up-unclosed',
+  'ctso-up-more',
+  'ctso-up-last',
+  'ctso-up-formats',
 ];

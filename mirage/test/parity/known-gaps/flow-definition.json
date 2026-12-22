@@ -1,0 +1,408 @@
+{
+  "upstream-concat-null#values": {
+    "/values/null/outputs": "concat() takes null and a missing property as an empty text; Mirage writes the word null (recorded 2026-12-22, two runs).",
+    "/values/missing/outputs": "concat() takes null and a missing property as an empty text; Mirage writes the word null (recorded 2026-12-22, two runs)."
+  },
+  "upstream-concat-null#one-argument": {
+    "/values/only/status": "concat() accepts one argument, and null alone gives an empty text; Mirage fails the action for fewer than two arguments (recorded 2026-12-22, two runs).",
+    "/values/only/outputs": "concat() accepts one argument, and null alone gives an empty text; Mirage fails the action for fewer than two arguments (recorded 2026-12-22, two runs)."
+  },
+  "upstream-delay-until#definition:zone": {
+    "/status": "The caller receives the Response that follows a Delay until, at once when the time is over; Mirage answers 202 with the id of the run as soon as the action starts, for a past time too (recorded 2026-12-22, two runs).",
+    "/action/outputs": "actions() has no outputs for a Delay until; Mirage gives an empty object (recorded 2026-12-22, two runs)."
+  },
+  "upstream-delay-until#definition:no-zone": {
+    "/status": "Delay until takes a UTC time that ends in Z and fails for a time without a zone, with an offset, without seconds or without a time of day; Mirage takes each of them and waits (recorded 2026-12-22, two runs).",
+    "/action/status": "Delay until takes a UTC time that ends in Z and fails for a time without a zone, with an offset, without seconds or without a time of day; Mirage takes each of them and waits (recorded 2026-12-22, two runs).",
+    "/action/outputs": "actions() has no outputs for a Delay until; Mirage gives an empty object (recorded 2026-12-22, two runs).",
+    "/action/error": "Delay until takes a UTC time that ends in Z and fails for a time without a zone, with an offset, without seconds or without a time of day; Mirage takes each of them and waits (recorded 2026-12-22, two runs)."
+  },
+  "upstream-delay-until#definition:space": {
+    "/status": "Delay until takes a UTC time that ends in Z and fails for a time without a zone, with an offset, without seconds or without a time of day; Mirage takes each of them and waits (recorded 2026-12-22, two runs).",
+    "/action/status": "Delay until takes a UTC time that ends in Z and fails for a time without a zone, with an offset, without seconds or without a time of day; Mirage takes each of them and waits (recorded 2026-12-22, two runs).",
+    "/action/outputs": "actions() has no outputs for a Delay until; Mirage gives an empty object (recorded 2026-12-22, two runs).",
+    "/action/error": "Delay until takes a UTC time that ends in Z and fails for a time without a zone, with an offset, without seconds or without a time of day; Mirage takes each of them and waits (recorded 2026-12-22, two runs)."
+  },
+  "upstream-delay-until#definition:word": {
+    "/action/outputs": "actions() gives the error of a failed action in error, with the code and text of the service; Mirage gives it in outputs, with a code and text of its own (recorded 2026-12-22, two runs).",
+    "/action/error": "actions() gives the error of a failed action in error, with the code and text of the service; Mirage gives it in outputs, with a code and text of its own (recorded 2026-12-22, two runs)."
+  },
+  "upstream-delay-until#body:zone": {
+    "/status": "The caller receives the Response that follows a Delay until, at once when the time is over; Mirage answers 202 with the id of the run as soon as the action starts, for a past time too (recorded 2026-12-22, two runs).",
+    "/action/outputs": "actions() has no outputs for a Delay until; Mirage gives an empty object (recorded 2026-12-22, two runs)."
+  },
+  "upstream-delay-until#body:offset": {
+    "/status": "Delay until takes a UTC time that ends in Z and fails for a time without a zone, with an offset, without seconds or without a time of day; Mirage takes each of them and waits (recorded 2026-12-22, two runs).",
+    "/action/status": "Delay until takes a UTC time that ends in Z and fails for a time without a zone, with an offset, without seconds or without a time of day; Mirage takes each of them and waits (recorded 2026-12-22, two runs).",
+    "/action/outputs": "actions() has no outputs for a Delay until; Mirage gives an empty object (recorded 2026-12-22, two runs).",
+    "/action/error": "Delay until takes a UTC time that ends in Z and fails for a time without a zone, with an offset, without seconds or without a time of day; Mirage takes each of them and waits (recorded 2026-12-22, two runs).",
+    "/waited": "Delay until takes a UTC time that ends in Z and fails for a time without a zone, with an offset, without seconds or without a time of day; Mirage takes each of them and waits (recorded 2026-12-22, two runs)."
+  },
+  "upstream-delay-until#body:minutes": {
+    "/status": "Delay until takes a UTC time that ends in Z and fails for a time without a zone, with an offset, without seconds or without a time of day; Mirage takes each of them and waits (recorded 2026-12-22, two runs).",
+    "/action/status": "Delay until takes a UTC time that ends in Z and fails for a time without a zone, with an offset, without seconds or without a time of day; Mirage takes each of them and waits (recorded 2026-12-22, two runs).",
+    "/action/outputs": "actions() has no outputs for a Delay until; Mirage gives an empty object (recorded 2026-12-22, two runs).",
+    "/action/error": "Delay until takes a UTC time that ends in Z and fails for a time without a zone, with an offset, without seconds or without a time of day; Mirage takes each of them and waits (recorded 2026-12-22, two runs).",
+    "/waited": "Delay until takes a UTC time that ends in Z and fails for a time without a zone, with an offset, without seconds or without a time of day; Mirage takes each of them and waits (recorded 2026-12-22, two runs)."
+  },
+  "upstream-delay-until#body:date": {
+    "/status": "Delay until takes a UTC time that ends in Z and fails for a time without a zone, with an offset, without seconds or without a time of day; Mirage takes each of them and waits (recorded 2026-12-22, two runs).",
+    "/action/status": "Delay until takes a UTC time that ends in Z and fails for a time without a zone, with an offset, without seconds or without a time of day; Mirage takes each of them and waits (recorded 2026-12-22, two runs).",
+    "/action/outputs": "actions() has no outputs for a Delay until; Mirage gives an empty object (recorded 2026-12-22, two runs).",
+    "/action/error": "Delay until takes a UTC time that ends in Z and fails for a time without a zone, with an offset, without seconds or without a time of day; Mirage takes each of them and waits (recorded 2026-12-22, two runs)."
+  },
+  "upstream-http-bodies#application-xml:values": {
+    "/values/body": "body() of an Http action whose answer is neither JSON nor a text type is an object with $content-type and $content, and $formdata or $multipart for a form; Mirage gives the text of the answer (recorded 2026-12-22, two runs).",
+    "/values/type/outputs": "body() of an Http action whose answer is neither JSON nor a text type is an object with $content-type and $content, and $formdata or $multipart for a form; Mirage gives the text of the answer (recorded 2026-12-22, two runs).",
+    "/values/content/status": "body() of an Http action whose answer is neither JSON nor a text type is an object with $content-type and $content, and $formdata or $multipart for a form; Mirage gives the text of the answer (recorded 2026-12-22, two runs).",
+    "/values/content/outputs": "body() of an Http action whose answer is neither JSON nor a text type is an object with $content-type and $content, and $formdata or $multipart for a form; Mirage gives the text of the answer (recorded 2026-12-22, two runs).",
+    "/values/length/status": "body() of an Http action whose answer is neither JSON nor a text type is an object with $content-type and $content, and $formdata or $multipart for a form; Mirage gives the text of the answer (recorded 2026-12-22, two runs).",
+    "/values/length/outputs": "body() of an Http action whose answer is neither JSON nor a text type is an object with $content-type and $content, and $formdata or $multipart for a form; Mirage gives the text of the answer (recorded 2026-12-22, two runs).",
+    "/values/length/error": "body() of an Http action whose answer is neither JSON nor a text type is an object with $content-type and $content, and $formdata or $multipart for a form; Mirage gives the text of the answer (recorded 2026-12-22, two runs).",
+    "/values/json/status": "json() turns an XML body into an object; Mirage fails the action (recorded 2026-12-22, two runs).",
+    "/values/json/outputs/?xml": "json() turns an XML body into an object; Mirage fails the action (recorded 2026-12-22, two runs).",
+    "/values/json/outputs/order": "json() turns an XML body into an object; Mirage fails the action (recorded 2026-12-22, two runs).",
+    "/values/json/outputs/error": "json() turns an XML body into an object; Mirage fails the action (recorded 2026-12-22, two runs)."
+  },
+  "upstream-http-bodies#application-xml:xml": {
+    "/status": "xml() and xpath() read the body of an Http action, or fail their action for a content type or text they cannot read; Mirage has neither function and refuses the flow (recorded 2026-12-22, two runs).",
+    "/values": "xml() and xpath() read the body of an Http action, or fail their action for a content type or text they cannot read; Mirage has neither function and refuses the flow (recorded 2026-12-22, two runs)."
+  },
+  "upstream-http-bodies#application-xml:form": {
+    "/status": "formDataValue(), formDataMultiValues() and multipartBody() read the body of a form, and fail their action for any other content type; Mirage has none of the functions and refuses the flow (recorded 2026-12-22, two runs).",
+    "/values": "formDataValue(), formDataMultiValues() and multipartBody() read the body of a form, and fail their action for any other content type; Mirage has none of the functions and refuses the flow (recorded 2026-12-22, two runs)."
+  },
+  "upstream-http-bodies#text-xml:values": {
+    "/values/type/status": "Selecting a property of a text with ?[] fails the action; Mirage gives null (recorded 2026-12-22, two runs).",
+    "/values/type/error": "Selecting a property of a text with ?[] fails the action; Mirage gives null (recorded 2026-12-22, two runs).",
+    "/values/content/outputs": "actions() gives the error of a failed action in error, with the code and text of the service; Mirage gives it in outputs, with a code and text of its own (recorded 2026-12-22, two runs).",
+    "/values/content/error": "actions() gives the error of a failed action in error, with the code and text of the service; Mirage gives it in outputs, with a code and text of its own (recorded 2026-12-22, two runs).",
+    "/values/json/outputs": "actions() gives the error of a failed action in error, with the code and text of the service; Mirage gives it in outputs, with a code and text of its own (recorded 2026-12-22, two runs).",
+    "/values/json/error": "actions() gives the error of a failed action in error, with the code and text of the service; Mirage gives it in outputs, with a code and text of its own (recorded 2026-12-22, two runs)."
+  },
+  "upstream-http-bodies#text-xml:xml": {
+    "/status": "xml() and xpath() read the body of an Http action, or fail their action for a content type or text they cannot read; Mirage has neither function and refuses the flow (recorded 2026-12-22, two runs).",
+    "/values": "xml() and xpath() read the body of an Http action, or fail their action for a content type or text they cannot read; Mirage has neither function and refuses the flow (recorded 2026-12-22, two runs)."
+  },
+  "upstream-http-bodies#text-xml:form": {
+    "/status": "formDataValue(), formDataMultiValues() and multipartBody() read the body of a form, and fail their action for any other content type; Mirage has none of the functions and refuses the flow (recorded 2026-12-22, two runs).",
+    "/values": "formDataValue(), formDataMultiValues() and multipartBody() read the body of a form, and fail their action for any other content type; Mirage has none of the functions and refuses the flow (recorded 2026-12-22, two runs)."
+  },
+  "upstream-http-bodies#url-encoded:values": {
+    "/values/body": "body() of an Http action whose answer is neither JSON nor a text type is an object with $content-type and $content, and $formdata or $multipart for a form; Mirage gives the text of the answer (recorded 2026-12-22, two runs).",
+    "/values/type/outputs": "body() of an Http action whose answer is neither JSON nor a text type is an object with $content-type and $content, and $formdata or $multipart for a form; Mirage gives the text of the answer (recorded 2026-12-22, two runs).",
+    "/values/content/status": "body() of an Http action whose answer is neither JSON nor a text type is an object with $content-type and $content, and $formdata or $multipart for a form; Mirage gives the text of the answer (recorded 2026-12-22, two runs).",
+    "/values/content/outputs": "body() of an Http action whose answer is neither JSON nor a text type is an object with $content-type and $content, and $formdata or $multipart for a form; Mirage gives the text of the answer (recorded 2026-12-22, two runs).",
+    "/values/length/status": "body() of an Http action whose answer is neither JSON nor a text type is an object with $content-type and $content, and $formdata or $multipart for a form; Mirage gives the text of the answer (recorded 2026-12-22, two runs).",
+    "/values/length/outputs": "body() of an Http action whose answer is neither JSON nor a text type is an object with $content-type and $content, and $formdata or $multipart for a form; Mirage gives the text of the answer (recorded 2026-12-22, two runs).",
+    "/values/length/error": "body() of an Http action whose answer is neither JSON nor a text type is an object with $content-type and $content, and $formdata or $multipart for a form; Mirage gives the text of the answer (recorded 2026-12-22, two runs).",
+    "/values/json/outputs": "actions() gives the error of a failed action in error, with the code and text of the service; Mirage gives it in outputs, with a code and text of its own (recorded 2026-12-22, two runs).",
+    "/values/json/error": "actions() gives the error of a failed action in error, with the code and text of the service; Mirage gives it in outputs, with a code and text of its own (recorded 2026-12-22, two runs)."
+  },
+  "upstream-http-bodies#url-encoded:xml": {
+    "/status": "xml() and xpath() read the body of an Http action, or fail their action for a content type or text they cannot read; Mirage has neither function and refuses the flow (recorded 2026-12-22, two runs).",
+    "/values": "xml() and xpath() read the body of an Http action, or fail their action for a content type or text they cannot read; Mirage has neither function and refuses the flow (recorded 2026-12-22, two runs)."
+  },
+  "upstream-http-bodies#url-encoded:form": {
+    "/status": "formDataValue(), formDataMultiValues() and multipartBody() read the body of a form, and fail their action for any other content type; Mirage has none of the functions and refuses the flow (recorded 2026-12-22, two runs).",
+    "/values": "formDataValue(), formDataMultiValues() and multipartBody() read the body of a form, and fail their action for any other content type; Mirage has none of the functions and refuses the flow (recorded 2026-12-22, two runs)."
+  },
+  "upstream-http-bodies#multipart:values": {
+    "/values/body": "body() of an Http action whose answer is neither JSON nor a text type is an object with $content-type and $content, and $formdata or $multipart for a form; Mirage gives the text of the answer (recorded 2026-12-22, two runs).",
+    "/values/type/outputs": "body() of an Http action whose answer is neither JSON nor a text type is an object with $content-type and $content, and $formdata or $multipart for a form; Mirage gives the text of the answer (recorded 2026-12-22, two runs).",
+    "/values/content/status": "body() of an Http action whose answer is neither JSON nor a text type is an object with $content-type and $content, and $formdata or $multipart for a form; Mirage gives the text of the answer (recorded 2026-12-22, two runs).",
+    "/values/content/outputs": "body() of an Http action whose answer is neither JSON nor a text type is an object with $content-type and $content, and $formdata or $multipart for a form; Mirage gives the text of the answer (recorded 2026-12-22, two runs).",
+    "/values/length/status": "body() of an Http action whose answer is neither JSON nor a text type is an object with $content-type and $content, and $formdata or $multipart for a form; Mirage gives the text of the answer (recorded 2026-12-22, two runs).",
+    "/values/length/outputs": "body() of an Http action whose answer is neither JSON nor a text type is an object with $content-type and $content, and $formdata or $multipart for a form; Mirage gives the text of the answer (recorded 2026-12-22, two runs).",
+    "/values/length/error": "body() of an Http action whose answer is neither JSON nor a text type is an object with $content-type and $content, and $formdata or $multipart for a form; Mirage gives the text of the answer (recorded 2026-12-22, two runs).",
+    "/values/json/outputs": "actions() gives the error of a failed action in error, with the code and text of the service; Mirage gives it in outputs, with a code and text of its own (recorded 2026-12-22, two runs).",
+    "/values/json/error": "actions() gives the error of a failed action in error, with the code and text of the service; Mirage gives it in outputs, with a code and text of its own (recorded 2026-12-22, two runs)."
+  },
+  "upstream-http-bodies#multipart:xml": {
+    "/status": "xml() and xpath() read the body of an Http action, or fail their action for a content type or text they cannot read; Mirage has neither function and refuses the flow (recorded 2026-12-22, two runs).",
+    "/values": "xml() and xpath() read the body of an Http action, or fail their action for a content type or text they cannot read; Mirage has neither function and refuses the flow (recorded 2026-12-22, two runs)."
+  },
+  "upstream-http-bodies#multipart:form": {
+    "/status": "formDataValue(), formDataMultiValues() and multipartBody() read the body of a form, and fail their action for any other content type; Mirage has none of the functions and refuses the flow (recorded 2026-12-22, two runs).",
+    "/values": "formDataValue(), formDataMultiValues() and multipartBody() read the body of a form, and fail their action for any other content type; Mirage has none of the functions and refuses the flow (recorded 2026-12-22, two runs)."
+  },
+  "upstream-http-bodies#json:values": {
+    "/values/content/outputs": "actions() gives the error of a failed action in error, with the code and text of the service; Mirage gives it in outputs, with a code and text of its own (recorded 2026-12-22, two runs).",
+    "/values/content/error": "actions() gives the error of a failed action in error, with the code and text of the service; Mirage gives it in outputs, with a code and text of its own (recorded 2026-12-22, two runs).",
+    "/values/length/outputs": "actions() gives the error of a failed action in error, with the code and text of the service; Mirage gives it in outputs, with a code and text of its own (recorded 2026-12-22, two runs).",
+    "/values/length/error": "actions() gives the error of a failed action in error, with the code and text of the service; Mirage gives it in outputs, with a code and text of its own (recorded 2026-12-22, two runs).",
+    "/values/json/outputs": "actions() gives the error of a failed action in error, with the code and text of the service; Mirage gives it in outputs, with a code and text of its own (recorded 2026-12-22, two runs).",
+    "/values/json/error": "actions() gives the error of a failed action in error, with the code and text of the service; Mirage gives it in outputs, with a code and text of its own (recorded 2026-12-22, two runs)."
+  },
+  "upstream-http-bodies#json:xml": {
+    "/status": "xml() and xpath() read the body of an Http action, or fail their action for a content type or text they cannot read; Mirage has neither function and refuses the flow (recorded 2026-12-22, two runs).",
+    "/values": "xml() and xpath() read the body of an Http action, or fail their action for a content type or text they cannot read; Mirage has neither function and refuses the flow (recorded 2026-12-22, two runs)."
+  },
+  "upstream-http-bodies#octet-stream:values": {
+    "/values/body": "body() of an Http action whose answer is neither JSON nor a text type is an object with $content-type and $content, and $formdata or $multipart for a form; Mirage gives the text of the answer (recorded 2026-12-22, two runs).",
+    "/values/type/outputs": "body() of an Http action whose answer is neither JSON nor a text type is an object with $content-type and $content, and $formdata or $multipart for a form; Mirage gives the text of the answer (recorded 2026-12-22, two runs).",
+    "/values/content/status": "body() of an Http action whose answer is neither JSON nor a text type is an object with $content-type and $content, and $formdata or $multipart for a form; Mirage gives the text of the answer (recorded 2026-12-22, two runs).",
+    "/values/content/outputs": "body() of an Http action whose answer is neither JSON nor a text type is an object with $content-type and $content, and $formdata or $multipart for a form; Mirage gives the text of the answer (recorded 2026-12-22, two runs).",
+    "/values/length/status": "body() of an Http action whose answer is neither JSON nor a text type is an object with $content-type and $content, and $formdata or $multipart for a form; Mirage gives the text of the answer (recorded 2026-12-22, two runs).",
+    "/values/length/outputs": "body() of an Http action whose answer is neither JSON nor a text type is an object with $content-type and $content, and $formdata or $multipart for a form; Mirage gives the text of the answer (recorded 2026-12-22, two runs).",
+    "/values/length/error": "body() of an Http action whose answer is neither JSON nor a text type is an object with $content-type and $content, and $formdata or $multipart for a form; Mirage gives the text of the answer (recorded 2026-12-22, two runs).",
+    "/values/json/outputs": "actions() gives the error of a failed action in error, with the code and text of the service; Mirage gives it in outputs, with a code and text of its own (recorded 2026-12-22, two runs).",
+    "/values/json/error": "actions() gives the error of a failed action in error, with the code and text of the service; Mirage gives it in outputs, with a code and text of its own (recorded 2026-12-22, two runs)."
+  },
+  "upstream-http-bodies#octet-stream:xml": {
+    "/status": "xml() and xpath() read the body of an Http action, or fail their action for a content type or text they cannot read; Mirage has neither function and refuses the flow (recorded 2026-12-22, two runs).",
+    "/values": "xml() and xpath() read the body of an Http action, or fail their action for a content type or text they cannot read; Mirage has neither function and refuses the flow (recorded 2026-12-22, two runs)."
+  },
+  "upstream-response-types#text": {
+    "/contentType": "A Response whose body is a text answers the text itself, as text/plain with charset=utf-8 or with the Content-Type the action names; Mirage answers a JSON string as application/json (recorded 2026-12-22, two runs).",
+    "/text": "A Response whose body is a text answers the text itself, as text/plain with charset=utf-8 or with the Content-Type the action names; Mirage answers a JSON string as application/json (recorded 2026-12-22, two runs)."
+  },
+  "upstream-response-types#text-with-type": {
+    "/contentType": "A Response whose body is a text answers the text itself, as text/plain with charset=utf-8 or with the Content-Type the action names; Mirage answers a JSON string as application/json (recorded 2026-12-22, two runs).",
+    "/text": "A Response whose body is a text answers the text itself, as text/plain with charset=utf-8 or with the Content-Type the action names; Mirage answers a JSON string as application/json (recorded 2026-12-22, two runs)."
+  },
+  "upstream-response-types#text-other-header": {
+    "/contentType": "A Response whose body is a text answers the text itself, as text/plain with charset=utf-8 or with the Content-Type the action names; Mirage answers a JSON string as application/json (recorded 2026-12-22, two runs).",
+    "/text": "A Response whose body is a text answers the text itself, as text/plain with charset=utf-8 or with the Content-Type the action names; Mirage answers a JSON string as application/json (recorded 2026-12-22, two runs)."
+  },
+  "upstream-response-types#text-like-json": {
+    "/contentType": "A Response whose body is a text answers the text itself, as text/plain with charset=utf-8 or with the Content-Type the action names; Mirage answers a JSON string as application/json (recorded 2026-12-22, two runs).",
+    "/text": "A Response whose body is a text answers the text itself, as text/plain with charset=utf-8 or with the Content-Type the action names; Mirage answers a JSON string as application/json (recorded 2026-12-22, two runs)."
+  },
+  "upstream-response-types#boolean": {
+    "/status": "bool() makes a yes/no value of a text; Mirage does not have the function and refuses the flow (recorded 2026-12-22, two runs).",
+    "/text": "bool() makes a yes/no value of a text; Mirage does not have the function and refuses the flow (recorded 2026-12-22, two runs)."
+  },
+  "upstream-response-types#null": {
+    "/contentType": "A Response whose body is null or absent answers without a body and without a Content-Type; Mirage answers the JSON null or {} (recorded 2026-12-22, two runs).",
+    "/text": "A Response whose body is null or absent answers without a body and without a Content-Type; Mirage answers the JSON null or {} (recorded 2026-12-22, two runs)."
+  },
+  "upstream-response-types#no-body": {
+    "/contentType": "A Response whose body is null or absent answers without a body and without a Content-Type; Mirage answers the JSON null or {} (recorded 2026-12-22, two runs).",
+    "/text": "A Response whose body is null or absent answers without a body and without a Content-Type; Mirage answers the JSON null or {} (recorded 2026-12-22, two runs)."
+  },
+  "upstream-response-types#object-anyone": {
+    "/status": "A flow whose Request trigger has the triggerAuthenticationType All answers whoever calls its URL; Mirage refuses the flow for that input (recorded 2026-12-22, two runs).",
+    "/text": "A flow whose Request trigger has the triggerAuthenticationType All answers whoever calls its URL; Mirage refuses the flow for that input (recorded 2026-12-22, two runs)."
+  },
+  "upstream-property-case#child:workflow": {
+    "/values/C001_outputs_Child_Body/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C001_outputs_Child_Body/outputs": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C002_outputs_Child_Body/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C002_outputs_Child_Body/outputs": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C003_outputs_Child_body/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C003_outputs_Child_body/outputs": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C004_outputs_Child_body/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C004_outputs_Child_body/outputs": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C005_outputs_Child_BODY/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C005_outputs_Child_BODY/outputs": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C006_outputs_Child_BODY/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C006_outputs_Child_BODY/outputs": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C007_outputs_Child_StatusCode/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C007_outputs_Child_StatusCode/outputs": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C008_outputs_Child_StatusCode/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C008_outputs_Child_StatusCode/outputs": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C009_outputs_Child_statusCode/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C009_outputs_Child_statusCode/outputs": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C010_outputs_Child_statusCode/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C010_outputs_Child_statusCode/outputs": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C011_outputs_Child_Headers/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C011_outputs_Child_Headers/outputs/Content-Type": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C012_outputs_Child_Headers/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C012_outputs_Child_Headers/outputs/Content-Type": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C013_outputs_Child_headers/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C013_outputs_Child_headers/outputs/Content-Type": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C014_outputs_Child_headers/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C014_outputs_Child_headers/outputs/Content-Type": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C015_outputs_Child_headers_Content_Type/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C015_outputs_Child_headers_Content_Type/outputs": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C016_outputs_Child_headers_Content_Type/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C016_outputs_Child_headers_Content_Type/outputs": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C017_outputs_Child_headers_content_type/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C017_outputs_Child_headers_content_type/outputs": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C018_outputs_Child_headers_content_type/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C018_outputs_Child_headers_content_type/outputs": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C019_outputs_Child2_body_name/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C019_outputs_Child2_body_name/outputs": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C020_outputs_Child2_body_name/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C020_outputs_Child2_body_name/outputs": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C021_outputs_Child2_body_Name/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C021_outputs_Child2_body_Name/outputs": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C022_outputs_Child2_body_Name/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C022_outputs_Child2_body_Name/outputs": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C023_outputs_Child2_body_Inner_key/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C023_outputs_Child2_body_Inner_key/outputs": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C024_outputs_Child2_body_Inner_key/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C024_outputs_Child2_body_Inner_key/outputs": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C025_outputs_Child2_body_inner_Key/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C025_outputs_Child2_body_inner_Key/outputs": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C026_outputs_Child2_body_inner_Key/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C026_outputs_Child2_body_inner_Key/outputs": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C027_body_Child2_name/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C027_body_Child2_name/outputs": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C028_body_Child2_name/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C028_body_Child2_name/outputs": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C029_body_Child2_Name/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C029_body_Child2_Name/outputs": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C030_body_Child2_Name/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C030_body_Child2_Name/outputs": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C031_outputs_Child/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C031_outputs_Child/outputs/statusCode": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C031_outputs_Child/outputs/headers": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C031_outputs_Child/outputs/body": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C032_outputs_Child2_body/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C032_outputs_Child2_body/outputs/Name": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C032_outputs_Child2_body/outputs/inner": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C033_body_Child/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C033_body_Child/outputs": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C034_text_outputs_Child_Body_end/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C034_text_outputs_Child_Body_end/outputs": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C035_text_outputs_Child_body_end/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C035_text_outputs_Child_body_end/outputs": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C036_outputs_Child_Body/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C036_outputs_Child_Body/outputs": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C037_outputs_Child_nothing/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C037_outputs_Child_nothing/outputs": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C038_outputs_Child_nothing/status": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C038_outputs_Child_nothing/outputs": "A child flow may start with an Http Request trigger; Mirage takes only one with a Button trigger, fails the action Child and skips this one (recorded 2026-12-22, two runs).",
+    "/values/C038_outputs_Child_nothing/error": "outputs('Child')['nothing'] fails the action, because the property is not there; Mirage never comes to it: it takes only a child flow with a Button trigger and fails the action Child (recorded 2026-12-22, two runs)."
+  },
+  "upstream-property-case#child:http-secured-trigger": {
+    "/status": "A Request trigger may secure its outputs (runtimeConfiguration.secureData), and the flow answers; Mirage refuses the trigger for that setting with 400 (recorded 2026-12-22, two runs).",
+    "/values": "A Request trigger may secure its outputs (runtimeConfiguration.secureData), and the flow answers; Mirage refuses the trigger for that setting with 400 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-property-case#child:http": {
+    "/values/C001_outputs_Child_Body/outputs": "A property name is matched without letter case; Mirage compares the names exactly and gives null (recorded 2026-12-22, two runs).",
+    "/values/C002_outputs_Child_Body/status": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/C002_outputs_Child_Body/outputs": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/C005_outputs_Child_BODY/outputs": "A property name is matched without letter case; Mirage compares the names exactly and gives null (recorded 2026-12-22, two runs).",
+    "/values/C006_outputs_Child_BODY/status": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/C006_outputs_Child_BODY/outputs": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/C007_outputs_Child_StatusCode/outputs": "A property name is matched without letter case; Mirage compares the names exactly and gives null (recorded 2026-12-22, two runs).",
+    "/values/C008_outputs_Child_StatusCode/status": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/C008_outputs_Child_StatusCode/outputs": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/C011_outputs_Child_Headers/outputs": "A property name is matched without letter case; Mirage compares the names exactly and gives null (recorded 2026-12-22, two runs).",
+    "/values/C012_outputs_Child_Headers/status": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/C012_outputs_Child_Headers/outputs/Content-Type": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/C012_outputs_Child_Headers/outputs/error": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/C013_outputs_Child_headers/outputs/Content-Type": "The headers of an Http answer keep the spelling the server sent, Content-Type; Mirage writes them in lower case (recorded 2026-12-22, two runs).",
+    "/values/C013_outputs_Child_headers/outputs/content-type": "The headers of an Http answer keep the spelling the server sent, Content-Type; Mirage writes them in lower case (recorded 2026-12-22, two runs).",
+    "/values/C014_outputs_Child_headers/outputs/Content-Type": "The headers of an Http answer keep the spelling the server sent, Content-Type; Mirage writes them in lower case (recorded 2026-12-22, two runs).",
+    "/values/C014_outputs_Child_headers/outputs/content-type": "The headers of an Http answer keep the spelling the server sent, Content-Type; Mirage writes them in lower case (recorded 2026-12-22, two runs).",
+    "/values/C015_outputs_Child_headers_Content_Type/outputs": "A property name is matched without letter case; Mirage compares the names exactly and gives null (recorded 2026-12-22, two runs).",
+    "/values/C016_outputs_Child_headers_Content_Type/status": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/C016_outputs_Child_headers_Content_Type/outputs": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/C019_outputs_Child2_body_name/outputs": "A property name is matched without letter case; Mirage compares the names exactly and gives null (recorded 2026-12-22, two runs).",
+    "/values/C020_outputs_Child2_body_name/status": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/C020_outputs_Child2_body_name/outputs": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/C023_outputs_Child2_body_Inner_key/outputs": "A property name is matched without letter case; Mirage compares the names exactly and gives null (recorded 2026-12-22, two runs).",
+    "/values/C024_outputs_Child2_body_Inner_key/status": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/C024_outputs_Child2_body_Inner_key/outputs": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/C027_body_Child2_name/outputs": "A property name is matched without letter case; Mirage compares the names exactly and gives null (recorded 2026-12-22, two runs).",
+    "/values/C028_body_Child2_name/status": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/C028_body_Child2_name/outputs": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/C031_outputs_Child/outputs/headers/Content-Type": "The headers of an Http answer keep the spelling the server sent, Content-Type; Mirage writes them in lower case (recorded 2026-12-22, two runs).",
+    "/values/C031_outputs_Child/outputs/headers/content-type": "The headers of an Http answer keep the spelling the server sent, Content-Type; Mirage writes them in lower case (recorded 2026-12-22, two runs).",
+    "/values/C034_text_outputs_Child_Body_end/outputs": "A property name is matched without letter case, in an interpolated text too; Mirage writes an empty text (recorded 2026-12-22, two runs).",
+    "/values/C036_outputs_Child_Body/status": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/C036_outputs_Child_Body/outputs": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/C038_outputs_Child_nothing/outputs": "A property that is not there fails the action with InvalidTemplate, a text that names the expression and the properties there are, and no outputs; Mirage gives the action no error and puts a LocalFlowExpression of its own in the outputs (recorded 2026-12-22, two runs).",
+    "/values/C038_outputs_Child_nothing/error": "A property that is not there fails the action with InvalidTemplate, a text that names the expression and the properties there are, and no outputs; Mirage gives the action no error and puts a LocalFlowExpression of its own in the outputs (recorded 2026-12-22, two runs)."
+  },
+  "upstream-property-case#trigger": {
+    "/values/D001_triggerBody_name/outputs": "A property name is matched without letter case; Mirage compares the names exactly and gives null (recorded 2026-12-22, two runs).",
+    "/values/D002_triggerBody_name/status": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/D002_triggerBody_name/outputs": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/D005_triggerBody_Inner_key/outputs": "A property name is matched without letter case; Mirage compares the names exactly and gives null (recorded 2026-12-22, two runs).",
+    "/values/D006_triggerBody_Inner_key/status": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/D006_triggerBody_Inner_key/outputs": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/D007_triggerOutputs_Body/outputs": "A property name is matched without letter case; Mirage compares the names exactly and gives null (recorded 2026-12-22, two runs).",
+    "/values/D008_triggerOutputs_Body/status": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/D008_triggerOutputs_Body/outputs/Name": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/D008_triggerOutputs_Body/outputs/inner": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/D008_triggerOutputs_Body/outputs/error": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/D011_triggerOutputs_Body_name/outputs": "A property name is matched without letter case; Mirage compares the names exactly and gives null (recorded 2026-12-22, two runs).",
+    "/values/D012_triggerOutputs_Body_name/status": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/D012_triggerOutputs_Body_name/outputs": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/D014_triggerBody_nothing/outputs": "A property that is not there fails the action with InvalidTemplate, a text that names the expression and the properties there are, and no outputs; Mirage gives the action no error and puts a LocalFlowExpression of its own in the outputs (recorded 2026-12-22, two runs).",
+    "/values/D014_triggerBody_nothing/error": "A property that is not there fails the action with InvalidTemplate, a text that names the expression and the properties there are, and no outputs; Mirage gives the action no error and puts a LocalFlowExpression of its own in the outputs (recorded 2026-12-22, two runs)."
+  },
+  "upstream-property-case#path": {
+    "/values/D015_json_A_1_a/outputs": "A property name is matched without letter case; Mirage compares the names exactly and gives null (recorded 2026-12-22, two runs).",
+    "/values/D016_json_A_1_a/status": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/D016_json_A_1_a/outputs": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/D019_variables_v_a/outputs": "A property name is matched without letter case; Mirage compares the names exactly and gives null (recorded 2026-12-22, two runs).",
+    "/values/D020_variables_v_a/status": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/D020_variables_v_a/outputs": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/D023_json_a_1_A/outputs": "A property name is matched without letter case; Mirage compares the names exactly and gives null (recorded 2026-12-22, two runs).",
+    "/values/D024_json_a_1_A/status": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/D024_json_a_1_A/outputs": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/D025_json_1/outputs": "A property name is matched without letter case; Mirage compares the names exactly and gives null (recorded 2026-12-22, two runs).",
+    "/values/D026_json_1/status": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/D026_json_1/outputs": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/D028_json_A_1_b/outputs": "A property that is not there fails the action with InvalidTemplate, a text that names the expression and the properties there are, and no outputs; Mirage gives the action no error and puts a LocalFlowExpression of its own in the outputs (recorded 2026-12-22, two runs).",
+    "/values/D028_json_A_1_b/error": "A property that is not there fails the action with InvalidTemplate, a text that names the expression and the properties there are, and no outputs; Mirage gives the action no error and puts a LocalFlowExpression of its own in the outputs (recorded 2026-12-22, two runs)."
+  },
+  "upstream-property-case#contains": {
+    "/values/D043_contains_json_A_1_a/outputs": "contains() finds a property of an object whatever its letter case; Mirage compares the names exactly (recorded 2026-12-22, two runs)."
+  },
+  "upstream-property-case#set-property": {
+    "/status": "setProperty() with 'a' or 'A' replaces the value of A and keeps the recorded spelling; of a and A it replaces the one named exactly; Mirage has no such function and refuses the flow with 501 (recorded 2026-12-22, two runs).",
+    "/values": "setProperty() with 'a' or 'A' replaces the value of A and keeps the recorded spelling; of a and A it replaces the one named exactly; Mirage has no such function and refuses the flow with 501 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-property-case#add-property": {
+    "/status": "addProperty() fails the action when the property is there in any letter case and adds it otherwise; Mirage has no such function and refuses the flow with 501 (recorded 2026-12-22, two runs).",
+    "/values": "addProperty() fails the action when the property is there in any letter case and adds it otherwise; Mirage has no such function and refuses the flow with 501 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-property-case#remove-property": {
+    "/status": "removeProperty() removes a property whatever its letter case and leaves the object as it is when there is none; Mirage has no such function and refuses the flow with 501 (recorded 2026-12-22, two runs).",
+    "/values": "removeProperty() removes a property whatever its letter case and leaves the object as it is when there is none; Mirage has no such function and refuses the flow with 501 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-property-case#intersection": {
+    "/status": "intersection() compares the property names with letter case; Mirage has no such function and refuses the flow with 501 (recorded 2026-12-22, two runs).",
+    "/values": "intersection() compares the property names with letter case; Mirage has no such function and refuses the flow with 501 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-property-case#select": {
+    "/values/S1/outputs/body/0/value": "A property name is matched without letter case; Mirage compares the names exactly and gives null (recorded 2026-12-22, two runs).",
+    "/values/S3/status": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/S3/outputs/body": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/S3/outputs/error": "A property name is matched without letter case; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/S6/outputs": "A property that is not there fails the action with InvalidTemplate, a text that names the expression and the properties there are, and no outputs; Mirage gives the action no error and puts a LocalFlowExpression of its own in the outputs (recorded 2026-12-22, two runs).",
+    "/values/S6/error": "A property that is not there fails the action with InvalidTemplate, a text that names the expression and the properties there are, and no outputs; Mirage gives the action no error and puts a LocalFlowExpression of its own in the outputs (recorded 2026-12-22, two runs)."
+  },
+  "upstream-property-case#loop": {
+    "/status": "result() of a Foreach lists the actions in it with the outcome of each turn, where items() and item() find a property whatever its letter case; Mirage has no result() for a Foreach and fails the Response (recorded 2026-12-22, two runs).",
+    "/values": "result() of a Foreach lists the actions in it with the outcome of each turn, where items() and item() find a property whatever its letter case; Mirage has no result() for a Foreach and fails the Response (recorded 2026-12-22, two runs)."
+  },
+  "upstream-property-case#both-spellings:third-name": {
+    "/values/C019_json_ab_1_AB_2_Ab/outputs": "A property name is matched without letter case when none is spelled exactly so, and the first of ab and AB is taken; Mirage compares the names exactly and gives null (recorded 2026-12-22, two runs).",
+    "/values/C020_json_ab_1_AB_2_Ab/status": "A property name is matched without letter case when none is spelled exactly so, and the first of ab and AB is taken; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/C020_json_ab_1_AB_2_Ab/outputs": "A property name is matched without letter case when none is spelled exactly so, and the first of ab and AB is taken; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/C021_contains_json_ab_1_AB_2_Ab/outputs": "contains() finds a property of an object whatever its letter case; Mirage compares the names exactly (recorded 2026-12-22, two runs).",
+    "/values/C027_json_AB_2_ab_1_Ab/outputs": "A property name is matched without letter case when none is spelled exactly so, and the first of ab and AB is taken; Mirage compares the names exactly and gives null (recorded 2026-12-22, two runs).",
+    "/values/C028_json_AB_2_ab_1_Ab/status": "A property name is matched without letter case when none is spelled exactly so, and the first of ab and AB is taken; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/C028_json_AB_2_ab_1_Ab/outputs": "A property name is matched without letter case when none is spelled exactly so, and the first of ab and AB is taken; Mirage compares the names exactly and fails the action (recorded 2026-12-22, two runs).",
+    "/values/C029_contains_json_AB_2_ab_1_Ab/outputs": "contains() finds a property of an object whatever its letter case; Mirage compares the names exactly (recorded 2026-12-22, two runs)."
+  },
+  "upstream-property-case#both-spellings:third-name-functions": {
+    "/status": "setProperty() and removeProperty() with Ab take the first of ab and AB, an exact spelling wins, and addProperty() with Ab fails the action; Mirage has no such function and refuses the flow with 501 (recorded 2026-12-22, two runs).",
+    "/values": "setProperty() and removeProperty() with Ab take the first of ab and AB, an exact spelling wins, and addProperty() with Ab fails the action; Mirage has no such function and refuses the flow with 501 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-property-case#set-property:order": {
+    "/status": "setProperty() puts the property it replaces last, under the spelling the object had; Mirage has no such function and refuses the flow with 501 (recorded 2026-12-22, two runs).",
+    "/values": "setProperty() puts the property it replaces last, under the spelling the object had; Mirage has no such function and refuses the flow with 501 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-property-case#letters": {
+    "/values/C043_json_k_1/outputs": "A property name is matched without letter case outside ASCII too, so the Kelvin sign finds the property k or K; Mirage gives null (recorded 2026-12-22, two runs).",
+    "/values/C045_json_K_1/outputs": "A property name is matched without letter case outside ASCII too, so the Kelvin sign finds the property k or K; Mirage gives null (recorded 2026-12-22, two runs).",
+    "/values/C046_json_1/outputs": "A property name is matched without letter case outside ASCII too, so a final sigma finds the property σ; Mirage gives null (recorded 2026-12-22, two runs)."
+  },
+  "upstream-property-case#alone:property": {
+    "/status": "A flow with the unknown function property() is saved, and its action fails with InvalidTemplate while the run goes on; Mirage refuses the flow with 501 (recorded 2026-12-22, two runs).",
+    "/values": "A flow with the unknown function property() is saved, and its action fails with InvalidTemplate while the run goes on; Mirage refuses the flow with 501 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-property-case#alone:getProperty": {
+    "/status": "A flow with the unknown function getProperty() is saved, and its action fails with InvalidTemplate while the run goes on; Mirage refuses the flow with 501 (recorded 2026-12-22, two runs).",
+    "/values": "A flow with the unknown function getProperty() is saved, and its action fails with InvalidTemplate while the run goes on; Mirage refuses the flow with 501 (recorded 2026-12-22, two runs)."
+  }
+}

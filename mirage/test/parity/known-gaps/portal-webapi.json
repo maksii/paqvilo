@@ -62,5 +62,31 @@
     "/body/rows/0/_pqf1_root_value@OData.Community.Display.V1.FormattedValue": "Security decision: a hosted site returns every column a provider answers, outside Webapi/<table>/fields and $select; Mirage applies the column list to provider rows and reports WEBAPI_PROVIDER_COLUMNS_HOSTED_EXPOSED (hosted session F1 follow-up 2026-11-27).",
     "/body/rows/0/pqf1_amount": "Security decision: a hosted site returns every column a provider answers, outside Webapi/<table>/fields and $select; Mirage applies the column list to provider rows and reports WEBAPI_PROVIDER_COLUMNS_HOSTED_EXPOSED (hosted session F1 follow-up 2026-11-27).",
     "/body/rows/0/pqf1_amount@OData.Community.Display.V1.FormattedValue": "Security decision: a hosted site returns every column a provider answers, outside Webapi/<table>/fields and $select; Mirage applies the column list to provider rows and reports WEBAPI_PROVIDER_COLUMNS_HOSTED_EXPOSED (hosted session F1 follow-up 2026-11-27)."
+  },
+  "upstream-file-column-writes#filled:foreign-id": {
+    "/after/0/body/ctso_file": "The file id of another row in a PATCH is accepted and changes nothing; Mirage writes it, and the row then has the other row's file (recorded 2026-12-22, two runs).",
+    "/after/1/body": "The file id of another row in a PATCH is accepted and changes nothing; Mirage writes it, and the row then has the other row's file (recorded 2026-12-22, two runs).",
+    "/after/2/body/ctso_file": "The file id of another row in a PATCH is accepted and changes nothing; Mirage writes it, and the row then has the other row's file (recorded 2026-12-22, two runs).",
+    "/after/3/body": "The file id of another row in a PATCH is accepted and changes nothing; Mirage writes it, and the row then has the other row's file (recorded 2026-12-22, two runs)."
+  },
+  "upstream-file-column-writes#filled:null": {
+    "/after/0/body/ctso_file": "Null for a file column in a PATCH is accepted and changes nothing; Mirage removes the file (recorded 2026-12-22, two runs).",
+    "/after/1/status": "Null for a file column in a PATCH is accepted and changes nothing; Mirage removes the file (recorded 2026-12-22, two runs).",
+    "/after/1/error": "Null for a file column in a PATCH is accepted and changes nothing; Mirage removes the file (recorded 2026-12-22, two runs).",
+    "/after/1/body": "Null for a file column in a PATCH is accepted and changes nothing; Mirage removes the file (recorded 2026-12-22, two runs).",
+    "/after/2/body/ctso_file": "Null for a file column in a PATCH is accepted and changes nothing; Mirage removes the file (recorded 2026-12-22, two runs).",
+    "/after/3/status": "Null for a file column in a PATCH is accepted and changes nothing; Mirage removes the file (recorded 2026-12-22, two runs).",
+    "/after/3/error": "Null for a file column in a PATCH is accepted and changes nothing; Mirage removes the file (recorded 2026-12-22, two runs).",
+    "/after/3/body": "Null for a file column in a PATCH is accepted and changes nothing; Mirage removes the file (recorded 2026-12-22, two runs)."
+  },
+  "upstream-file-column-writes#create:foreign-id": {
+    "/after/0/body/ctso_file": "The file id of another row in a POST is accepted and ignored, so the new row has no file; Mirage writes it, and the row then has the other row's file (recorded 2026-12-22, two runs).",
+    "/after/1/status": "The file id of another row in a POST is accepted and ignored, so the new row has no file; Mirage writes it, and the row then has the other row's file (recorded 2026-12-22, two runs).",
+    "/after/1/error": "The file id of another row in a POST is accepted and ignored, so the new row has no file; Mirage writes it, and the row then has the other row's file (recorded 2026-12-22, two runs).",
+    "/after/1/body": "The file id of another row in a POST is accepted and ignored, so the new row has no file; Mirage writes it, and the row then has the other row's file (recorded 2026-12-22, two runs).",
+    "/after/2/body/ctso_file": "The file id of another row in a POST is accepted and ignored, so the new row has no file; Mirage writes it, and the row then has the other row's file (recorded 2026-12-22, two runs).",
+    "/after/3/status": "The file id of another row in a POST is accepted and ignored, so the new row has no file; Mirage writes it, and the row then has the other row's file (recorded 2026-12-22, two runs).",
+    "/after/3/error": "The file id of another row in a POST is accepted and ignored, so the new row has no file; Mirage writes it, and the row then has the other row's file (recorded 2026-12-22, two runs).",
+    "/after/3/body": "The file id of another row in a POST is accepted and ignored, so the new row has no file; Mirage writes it, and the row then has the other row's file (recorded 2026-12-22, two runs)."
   }
 }

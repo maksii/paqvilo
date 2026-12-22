@@ -1,0 +1,1084 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "dataverse-soap",
+  "suite": "upstream-upsert-identities",
+  "oracle": {
+    "kind": "native",
+    "name": "Dataverse organization service (SOAP)",
+    "version": "9.2",
+    "scope": "SOAP Execute of Upsert whose Target has an Id, an alternate key, or both: of one row, of two rows, and with an Id or key value no row has, once with the key column among the attributes; and Update with the Id of one row and the key of another: the result or fault and the rows after it. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-upsert-identities-a",
+      "sha256": "81c93ac25ffa4b86994fbabdc8e22d857cdc3220ae7b844566df22c1b1735ace",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-upsert-identities-b",
+      "sha256": "55f7d96d54f0a62eb224983efddcc6dedf2688348c6b2df576fab94aa4c64c96",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "id-only",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "ctso_upkeys",
+            "body": {
+              "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009400",
+              "ctso_name": "A",
+              "ctso_code": "A0"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_upkeys",
+            "body": {
+              "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009401",
+              "ctso_name": "B",
+              "ctso_code": "B0"
+            }
+          }
+        ],
+        "request": {
+          "envelope": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Target</b:key><b:value i:type=\"a:Entity\"><a:Attributes><a:KeyValuePairOfstringanyType><b:key>ctso_name</b:key><b:value i:type=\"c:string\" xmlns:c=\"http://www.w3.org/2001/XMLSchema\">by id</b:value></a:KeyValuePairOfstringanyType></a:Attributes><a:EntityState i:nil=\"true\" /><a:FormattedValues></a:FormattedValues><a:Id>c5c5c5c5-0000-4000-8000-000000009400</a:Id><a:KeyAttributes xmlns:e=\"http://schemas.microsoft.com/xrm/7.1/Contracts\"></a:KeyAttributes><a:LogicalName>ctso_upkey</a:LogicalName><a:RelatedEntities /><a:RowVersion i:nil=\"true\" /></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>Upsert</a:RequestName></request></Execute></s:Body></s:Envelope>"
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "ctso_upkeys?$select=ctso_name,ctso_code&$filter=ctso_upkeyid eq c5c5c5c5-0000-4000-8000-000000009400 or ctso_upkeyid eq c5c5c5c5-0000-4000-8000-000000009401"
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "result": {
+          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts/Services}ExecuteResult",
+          "attributes": {},
+          "children": [
+            {
+              "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}ResponseName",
+              "attributes": {},
+              "children": ["Upsert"]
+            },
+            {
+              "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}Results",
+              "attributes": {},
+              "children": [
+                {
+                  "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}KeyValuePairOfstringanyType",
+                  "attributes": {},
+                  "children": [
+                    {
+                      "name": "{http://schemas.datacontract.org/2004/07/System.Collections.Generic}key",
+                      "attributes": {},
+                      "children": ["RecordCreated"]
+                    },
+                    {
+                      "name": "{http://schemas.datacontract.org/2004/07/System.Collections.Generic}value",
+                      "attributes": {
+                        "{http://www.w3.org/2001/XMLSchema-instance}type": "{http://www.w3.org/2001/XMLSchema}boolean"
+                      },
+                      "children": ["false"]
+                    }
+                  ]
+                },
+                {
+                  "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}KeyValuePairOfstringanyType",
+                  "attributes": {},
+                  "children": [
+                    {
+                      "name": "{http://schemas.datacontract.org/2004/07/System.Collections.Generic}key",
+                      "attributes": {},
+                      "children": ["Target"]
+                    },
+                    {
+                      "name": "{http://schemas.datacontract.org/2004/07/System.Collections.Generic}value",
+                      "attributes": {
+                        "{http://www.w3.org/2001/XMLSchema-instance}type": "{http://schemas.microsoft.com/xrm/2011/Contracts}EntityReference"
+                      },
+                      "children": [
+                        {
+                          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}Id",
+                          "attributes": {},
+                          "children": ["c5c5c5c5-0000-4000-8000-000000009400"]
+                        },
+                        {
+                          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}KeyAttributes",
+                          "attributes": {},
+                          "children": []
+                        },
+                        {
+                          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}LogicalName",
+                          "attributes": {},
+                          "children": ["ctso_upkey"]
+                        },
+                        {
+                          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}Name",
+                          "attributes": {
+                            "{http://www.w3.org/2001/XMLSchema-instance}nil": "true"
+                          },
+                          "children": []
+                        },
+                        {
+                          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}RowVersion",
+                          "attributes": {
+                            "{http://www.w3.org/2001/XMLSchema-instance}nil": "true"
+                          },
+                          "children": []
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": [
+                {
+                  "ctso_name": "by id",
+                  "ctso_code": "A0",
+                  "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009400"
+                },
+                {
+                  "ctso_name": "B",
+                  "ctso_code": "B0",
+                  "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009401"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "key-only",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "ctso_upkeys",
+            "body": {
+              "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009410",
+              "ctso_name": "by id",
+              "ctso_code": "A1"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_upkeys",
+            "body": {
+              "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009411",
+              "ctso_name": "B",
+              "ctso_code": "B1"
+            }
+          }
+        ],
+        "request": {
+          "envelope": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Target</b:key><b:value i:type=\"a:Entity\"><a:Attributes><a:KeyValuePairOfstringanyType><b:key>ctso_name</b:key><b:value i:type=\"c:string\" xmlns:c=\"http://www.w3.org/2001/XMLSchema\">by key</b:value></a:KeyValuePairOfstringanyType></a:Attributes><a:EntityState i:nil=\"true\" /><a:FormattedValues></a:FormattedValues><a:Id>00000000-0000-0000-0000-000000000000</a:Id><a:KeyAttributes xmlns:e=\"http://schemas.microsoft.com/xrm/7.1/Contracts\"><e:KeyValuePairOfstringanyType><b:key>ctso_code</b:key><b:value i:type=\"c:string\" xmlns:c=\"http://www.w3.org/2001/XMLSchema\">B1</b:value></e:KeyValuePairOfstringanyType></a:KeyAttributes><a:LogicalName>ctso_upkey</a:LogicalName><a:RelatedEntities /><a:RowVersion i:nil=\"true\" /></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>Upsert</a:RequestName></request></Execute></s:Body></s:Envelope>"
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "ctso_upkeys?$select=ctso_name,ctso_code&$filter=ctso_upkeyid eq c5c5c5c5-0000-4000-8000-000000009410 or ctso_upkeyid eq c5c5c5c5-0000-4000-8000-000000009411"
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "result": {
+          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts/Services}ExecuteResult",
+          "attributes": {},
+          "children": [
+            {
+              "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}ResponseName",
+              "attributes": {},
+              "children": ["Upsert"]
+            },
+            {
+              "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}Results",
+              "attributes": {},
+              "children": [
+                {
+                  "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}KeyValuePairOfstringanyType",
+                  "attributes": {},
+                  "children": [
+                    {
+                      "name": "{http://schemas.datacontract.org/2004/07/System.Collections.Generic}key",
+                      "attributes": {},
+                      "children": ["RecordCreated"]
+                    },
+                    {
+                      "name": "{http://schemas.datacontract.org/2004/07/System.Collections.Generic}value",
+                      "attributes": {
+                        "{http://www.w3.org/2001/XMLSchema-instance}type": "{http://www.w3.org/2001/XMLSchema}boolean"
+                      },
+                      "children": ["false"]
+                    }
+                  ]
+                },
+                {
+                  "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}KeyValuePairOfstringanyType",
+                  "attributes": {},
+                  "children": [
+                    {
+                      "name": "{http://schemas.datacontract.org/2004/07/System.Collections.Generic}key",
+                      "attributes": {},
+                      "children": ["Target"]
+                    },
+                    {
+                      "name": "{http://schemas.datacontract.org/2004/07/System.Collections.Generic}value",
+                      "attributes": {
+                        "{http://www.w3.org/2001/XMLSchema-instance}type": "{http://schemas.microsoft.com/xrm/2011/Contracts}EntityReference"
+                      },
+                      "children": [
+                        {
+                          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}Id",
+                          "attributes": {},
+                          "children": ["c5c5c5c5-0000-4000-8000-000000009411"]
+                        },
+                        {
+                          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}KeyAttributes",
+                          "attributes": {},
+                          "children": []
+                        },
+                        {
+                          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}LogicalName",
+                          "attributes": {},
+                          "children": ["ctso_upkey"]
+                        },
+                        {
+                          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}Name",
+                          "attributes": {
+                            "{http://www.w3.org/2001/XMLSchema-instance}nil": "true"
+                          },
+                          "children": []
+                        },
+                        {
+                          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}RowVersion",
+                          "attributes": {
+                            "{http://www.w3.org/2001/XMLSchema-instance}nil": "true"
+                          },
+                          "children": []
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": [
+                {
+                  "ctso_name": "by id",
+                  "ctso_code": "A1",
+                  "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009410"
+                },
+                {
+                  "ctso_name": "by key",
+                  "ctso_code": "B1",
+                  "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009411"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "id-and-other-key",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "ctso_upkeys",
+            "body": {
+              "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009420",
+              "ctso_name": "A",
+              "ctso_code": "A2"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_upkeys",
+            "body": {
+              "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009421",
+              "ctso_name": "B",
+              "ctso_code": "B2"
+            }
+          }
+        ],
+        "request": {
+          "envelope": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Target</b:key><b:value i:type=\"a:Entity\"><a:Attributes><a:KeyValuePairOfstringanyType><b:key>ctso_name</b:key><b:value i:type=\"c:string\" xmlns:c=\"http://www.w3.org/2001/XMLSchema\">both</b:value></a:KeyValuePairOfstringanyType></a:Attributes><a:EntityState i:nil=\"true\" /><a:FormattedValues></a:FormattedValues><a:Id>c5c5c5c5-0000-4000-8000-000000009420</a:Id><a:KeyAttributes xmlns:e=\"http://schemas.microsoft.com/xrm/7.1/Contracts\"><e:KeyValuePairOfstringanyType><b:key>ctso_code</b:key><b:value i:type=\"c:string\" xmlns:c=\"http://www.w3.org/2001/XMLSchema\">B2</b:value></e:KeyValuePairOfstringanyType></a:KeyAttributes><a:LogicalName>ctso_upkey</a:LogicalName><a:RelatedEntities /><a:RowVersion i:nil=\"true\" /></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>Upsert</a:RequestName></request></Execute></s:Body></s:Envelope>"
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "ctso_upkeys?$select=ctso_name,ctso_code&$filter=ctso_upkeyid eq c5c5c5c5-0000-4000-8000-000000009420 or ctso_upkeyid eq c5c5c5c5-0000-4000-8000-000000009421"
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "result": {
+          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts/Services}ExecuteResult",
+          "attributes": {},
+          "children": [
+            {
+              "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}ResponseName",
+              "attributes": {},
+              "children": ["Upsert"]
+            },
+            {
+              "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}Results",
+              "attributes": {},
+              "children": [
+                {
+                  "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}KeyValuePairOfstringanyType",
+                  "attributes": {},
+                  "children": [
+                    {
+                      "name": "{http://schemas.datacontract.org/2004/07/System.Collections.Generic}key",
+                      "attributes": {},
+                      "children": ["RecordCreated"]
+                    },
+                    {
+                      "name": "{http://schemas.datacontract.org/2004/07/System.Collections.Generic}value",
+                      "attributes": {
+                        "{http://www.w3.org/2001/XMLSchema-instance}type": "{http://www.w3.org/2001/XMLSchema}boolean"
+                      },
+                      "children": ["false"]
+                    }
+                  ]
+                },
+                {
+                  "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}KeyValuePairOfstringanyType",
+                  "attributes": {},
+                  "children": [
+                    {
+                      "name": "{http://schemas.datacontract.org/2004/07/System.Collections.Generic}key",
+                      "attributes": {},
+                      "children": ["Target"]
+                    },
+                    {
+                      "name": "{http://schemas.datacontract.org/2004/07/System.Collections.Generic}value",
+                      "attributes": {
+                        "{http://www.w3.org/2001/XMLSchema-instance}type": "{http://schemas.microsoft.com/xrm/2011/Contracts}EntityReference"
+                      },
+                      "children": [
+                        {
+                          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}Id",
+                          "attributes": {},
+                          "children": ["c5c5c5c5-0000-4000-8000-000000009421"]
+                        },
+                        {
+                          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}KeyAttributes",
+                          "attributes": {},
+                          "children": []
+                        },
+                        {
+                          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}LogicalName",
+                          "attributes": {},
+                          "children": ["ctso_upkey"]
+                        },
+                        {
+                          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}Name",
+                          "attributes": {
+                            "{http://www.w3.org/2001/XMLSchema-instance}nil": "true"
+                          },
+                          "children": []
+                        },
+                        {
+                          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}RowVersion",
+                          "attributes": {
+                            "{http://www.w3.org/2001/XMLSchema-instance}nil": "true"
+                          },
+                          "children": []
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": [
+                {
+                  "ctso_name": "A",
+                  "ctso_code": "A2",
+                  "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009420"
+                },
+                {
+                  "ctso_name": "both",
+                  "ctso_code": "B2",
+                  "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009421"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "id-and-own-key",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "ctso_upkeys",
+            "body": {
+              "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009430",
+              "ctso_name": "A",
+              "ctso_code": "A3"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_upkeys",
+            "body": {
+              "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009431",
+              "ctso_name": "B",
+              "ctso_code": "B3"
+            }
+          }
+        ],
+        "request": {
+          "envelope": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Target</b:key><b:value i:type=\"a:Entity\"><a:Attributes><a:KeyValuePairOfstringanyType><b:key>ctso_name</b:key><b:value i:type=\"c:string\" xmlns:c=\"http://www.w3.org/2001/XMLSchema\">same row</b:value></a:KeyValuePairOfstringanyType></a:Attributes><a:EntityState i:nil=\"true\" /><a:FormattedValues></a:FormattedValues><a:Id>c5c5c5c5-0000-4000-8000-000000009430</a:Id><a:KeyAttributes xmlns:e=\"http://schemas.microsoft.com/xrm/7.1/Contracts\"><e:KeyValuePairOfstringanyType><b:key>ctso_code</b:key><b:value i:type=\"c:string\" xmlns:c=\"http://www.w3.org/2001/XMLSchema\">A3</b:value></e:KeyValuePairOfstringanyType></a:KeyAttributes><a:LogicalName>ctso_upkey</a:LogicalName><a:RelatedEntities /><a:RowVersion i:nil=\"true\" /></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>Upsert</a:RequestName></request></Execute></s:Body></s:Envelope>"
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "ctso_upkeys?$select=ctso_name,ctso_code&$filter=ctso_upkeyid eq c5c5c5c5-0000-4000-8000-000000009430 or ctso_upkeyid eq c5c5c5c5-0000-4000-8000-000000009431"
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "result": {
+          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts/Services}ExecuteResult",
+          "attributes": {},
+          "children": [
+            {
+              "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}ResponseName",
+              "attributes": {},
+              "children": ["Upsert"]
+            },
+            {
+              "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}Results",
+              "attributes": {},
+              "children": [
+                {
+                  "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}KeyValuePairOfstringanyType",
+                  "attributes": {},
+                  "children": [
+                    {
+                      "name": "{http://schemas.datacontract.org/2004/07/System.Collections.Generic}key",
+                      "attributes": {},
+                      "children": ["RecordCreated"]
+                    },
+                    {
+                      "name": "{http://schemas.datacontract.org/2004/07/System.Collections.Generic}value",
+                      "attributes": {
+                        "{http://www.w3.org/2001/XMLSchema-instance}type": "{http://www.w3.org/2001/XMLSchema}boolean"
+                      },
+                      "children": ["false"]
+                    }
+                  ]
+                },
+                {
+                  "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}KeyValuePairOfstringanyType",
+                  "attributes": {},
+                  "children": [
+                    {
+                      "name": "{http://schemas.datacontract.org/2004/07/System.Collections.Generic}key",
+                      "attributes": {},
+                      "children": ["Target"]
+                    },
+                    {
+                      "name": "{http://schemas.datacontract.org/2004/07/System.Collections.Generic}value",
+                      "attributes": {
+                        "{http://www.w3.org/2001/XMLSchema-instance}type": "{http://schemas.microsoft.com/xrm/2011/Contracts}EntityReference"
+                      },
+                      "children": [
+                        {
+                          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}Id",
+                          "attributes": {},
+                          "children": ["c5c5c5c5-0000-4000-8000-000000009430"]
+                        },
+                        {
+                          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}KeyAttributes",
+                          "attributes": {},
+                          "children": []
+                        },
+                        {
+                          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}LogicalName",
+                          "attributes": {},
+                          "children": ["ctso_upkey"]
+                        },
+                        {
+                          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}Name",
+                          "attributes": {
+                            "{http://www.w3.org/2001/XMLSchema-instance}nil": "true"
+                          },
+                          "children": []
+                        },
+                        {
+                          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}RowVersion",
+                          "attributes": {
+                            "{http://www.w3.org/2001/XMLSchema-instance}nil": "true"
+                          },
+                          "children": []
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": [
+                {
+                  "ctso_name": "same row",
+                  "ctso_code": "A3",
+                  "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009430"
+                },
+                {
+                  "ctso_name": "B",
+                  "ctso_code": "B3",
+                  "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009431"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "id-and-unknown-key",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "ctso_upkeys",
+            "body": {
+              "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009440",
+              "ctso_name": "A",
+              "ctso_code": "A4"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_upkeys",
+            "body": {
+              "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009441",
+              "ctso_name": "B",
+              "ctso_code": "B4"
+            }
+          }
+        ],
+        "request": {
+          "envelope": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Target</b:key><b:value i:type=\"a:Entity\"><a:Attributes><a:KeyValuePairOfstringanyType><b:key>ctso_name</b:key><b:value i:type=\"c:string\" xmlns:c=\"http://www.w3.org/2001/XMLSchema\">id and unknown key</b:value></a:KeyValuePairOfstringanyType></a:Attributes><a:EntityState i:nil=\"true\" /><a:FormattedValues></a:FormattedValues><a:Id>c5c5c5c5-0000-4000-8000-000000009440</a:Id><a:KeyAttributes xmlns:e=\"http://schemas.microsoft.com/xrm/7.1/Contracts\"><e:KeyValuePairOfstringanyType><b:key>ctso_code</b:key><b:value i:type=\"c:string\" xmlns:c=\"http://www.w3.org/2001/XMLSchema\">X4N</b:value></e:KeyValuePairOfstringanyType></a:KeyAttributes><a:LogicalName>ctso_upkey</a:LogicalName><a:RelatedEntities /><a:RowVersion i:nil=\"true\" /></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>Upsert</a:RequestName></request></Execute></s:Body></s:Envelope>"
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "ctso_upkeys?$select=ctso_name,ctso_code&$filter=ctso_upkeyid eq c5c5c5c5-0000-4000-8000-000000009440 or ctso_upkeyid eq c5c5c5c5-0000-4000-8000-000000009441 or ctso_code eq 'X4N'"
+          }
+        ]
+      },
+      "output": {
+        "status": 500,
+        "fault": {
+          "code": -2147088239,
+          "message": "A record with the specified key values does not exist in ctso_upkey entity"
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": [
+                {
+                  "ctso_name": "A",
+                  "ctso_code": "A4",
+                  "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009440"
+                },
+                {
+                  "ctso_name": "B",
+                  "ctso_code": "B4",
+                  "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009441"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "unknown-id-and-key",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "ctso_upkeys",
+            "body": {
+              "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009450",
+              "ctso_name": "A",
+              "ctso_code": "A5"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_upkeys",
+            "body": {
+              "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009451",
+              "ctso_name": "B",
+              "ctso_code": "B5"
+            }
+          }
+        ],
+        "request": {
+          "envelope": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Target</b:key><b:value i:type=\"a:Entity\"><a:Attributes><a:KeyValuePairOfstringanyType><b:key>ctso_name</b:key><b:value i:type=\"c:string\" xmlns:c=\"http://www.w3.org/2001/XMLSchema\">unknown id</b:value></a:KeyValuePairOfstringanyType></a:Attributes><a:EntityState i:nil=\"true\" /><a:FormattedValues></a:FormattedValues><a:Id>c5c5c5c5-0000-4000-8000-000000009452</a:Id><a:KeyAttributes xmlns:e=\"http://schemas.microsoft.com/xrm/7.1/Contracts\"><e:KeyValuePairOfstringanyType><b:key>ctso_code</b:key><b:value i:type=\"c:string\" xmlns:c=\"http://www.w3.org/2001/XMLSchema\">B5</b:value></e:KeyValuePairOfstringanyType></a:KeyAttributes><a:LogicalName>ctso_upkey</a:LogicalName><a:RelatedEntities /><a:RowVersion i:nil=\"true\" /></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>Upsert</a:RequestName></request></Execute></s:Body></s:Envelope>"
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "ctso_upkeys?$select=ctso_name,ctso_code&$filter=ctso_upkeyid eq c5c5c5c5-0000-4000-8000-000000009450 or ctso_upkeyid eq c5c5c5c5-0000-4000-8000-000000009451 or ctso_upkeyid eq c5c5c5c5-0000-4000-8000-000000009452"
+          }
+        ]
+      },
+      "output": {
+        "status": 500,
+        "fault": {
+          "code": -2147088238,
+          "message": "Entity Key Code key violated. A record with the same value for Code already exists. A duplicate record cannot be created. Select one or more unique values and try again."
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": [
+                {
+                  "ctso_name": "A",
+                  "ctso_code": "A5",
+                  "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009450"
+                },
+                {
+                  "ctso_name": "B",
+                  "ctso_code": "B5",
+                  "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009451"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "unknown-id-and-unknown-key",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "ctso_upkeys",
+            "body": {
+              "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009460",
+              "ctso_name": "A",
+              "ctso_code": "A6"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_upkeys",
+            "body": {
+              "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009461",
+              "ctso_name": "B",
+              "ctso_code": "B6"
+            }
+          }
+        ],
+        "request": {
+          "envelope": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Target</b:key><b:value i:type=\"a:Entity\"><a:Attributes><a:KeyValuePairOfstringanyType><b:key>ctso_name</b:key><b:value i:type=\"c:string\" xmlns:c=\"http://www.w3.org/2001/XMLSchema\">both unknown</b:value></a:KeyValuePairOfstringanyType></a:Attributes><a:EntityState i:nil=\"true\" /><a:FormattedValues></a:FormattedValues><a:Id>c5c5c5c5-0000-4000-8000-000000009462</a:Id><a:KeyAttributes xmlns:e=\"http://schemas.microsoft.com/xrm/7.1/Contracts\"><e:KeyValuePairOfstringanyType><b:key>ctso_code</b:key><b:value i:type=\"c:string\" xmlns:c=\"http://www.w3.org/2001/XMLSchema\">X6N</b:value></e:KeyValuePairOfstringanyType></a:KeyAttributes><a:LogicalName>ctso_upkey</a:LogicalName><a:RelatedEntities /><a:RowVersion i:nil=\"true\" /></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>Upsert</a:RequestName></request></Execute></s:Body></s:Envelope>"
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "ctso_upkeys?$select=ctso_name,ctso_code&$filter=ctso_upkeyid eq c5c5c5c5-0000-4000-8000-000000009460 or ctso_upkeyid eq c5c5c5c5-0000-4000-8000-000000009461 or ctso_upkeyid eq c5c5c5c5-0000-4000-8000-000000009462 or ctso_code eq 'X6N'"
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "result": {
+          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts/Services}ExecuteResult",
+          "attributes": {},
+          "children": [
+            {
+              "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}ResponseName",
+              "attributes": {},
+              "children": ["Upsert"]
+            },
+            {
+              "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}Results",
+              "attributes": {},
+              "children": [
+                {
+                  "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}KeyValuePairOfstringanyType",
+                  "attributes": {},
+                  "children": [
+                    {
+                      "name": "{http://schemas.datacontract.org/2004/07/System.Collections.Generic}key",
+                      "attributes": {},
+                      "children": ["RecordCreated"]
+                    },
+                    {
+                      "name": "{http://schemas.datacontract.org/2004/07/System.Collections.Generic}value",
+                      "attributes": {
+                        "{http://www.w3.org/2001/XMLSchema-instance}type": "{http://www.w3.org/2001/XMLSchema}boolean"
+                      },
+                      "children": ["true"]
+                    }
+                  ]
+                },
+                {
+                  "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}KeyValuePairOfstringanyType",
+                  "attributes": {},
+                  "children": [
+                    {
+                      "name": "{http://schemas.datacontract.org/2004/07/System.Collections.Generic}key",
+                      "attributes": {},
+                      "children": ["Target"]
+                    },
+                    {
+                      "name": "{http://schemas.datacontract.org/2004/07/System.Collections.Generic}value",
+                      "attributes": {
+                        "{http://www.w3.org/2001/XMLSchema-instance}type": "{http://schemas.microsoft.com/xrm/2011/Contracts}EntityReference"
+                      },
+                      "children": [
+                        {
+                          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}Id",
+                          "attributes": {},
+                          "children": ["c5c5c5c5-0000-4000-8000-000000009462"]
+                        },
+                        {
+                          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}KeyAttributes",
+                          "attributes": {},
+                          "children": []
+                        },
+                        {
+                          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}LogicalName",
+                          "attributes": {},
+                          "children": ["ctso_upkey"]
+                        },
+                        {
+                          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}Name",
+                          "attributes": {
+                            "{http://www.w3.org/2001/XMLSchema-instance}nil": "true"
+                          },
+                          "children": []
+                        },
+                        {
+                          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}RowVersion",
+                          "attributes": {
+                            "{http://www.w3.org/2001/XMLSchema-instance}nil": "true"
+                          },
+                          "children": []
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": [
+                {
+                  "ctso_name": "A",
+                  "ctso_code": "A6",
+                  "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009460"
+                },
+                {
+                  "ctso_name": "B",
+                  "ctso_code": "B6",
+                  "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009461"
+                },
+                {
+                  "ctso_name": "both unknown",
+                  "ctso_code": "X6N",
+                  "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009462"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "id-and-other-key-with-column",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "ctso_upkeys",
+            "body": {
+              "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009470",
+              "ctso_name": "A",
+              "ctso_code": "A7"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_upkeys",
+            "body": {
+              "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009471",
+              "ctso_name": "B",
+              "ctso_code": "B7"
+            }
+          }
+        ],
+        "request": {
+          "envelope": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Target</b:key><b:value i:type=\"a:Entity\"><a:Attributes><a:KeyValuePairOfstringanyType><b:key>ctso_name</b:key><b:value i:type=\"c:string\" xmlns:c=\"http://www.w3.org/2001/XMLSchema\">both and column</b:value></a:KeyValuePairOfstringanyType><a:KeyValuePairOfstringanyType><b:key>ctso_code</b:key><b:value i:type=\"c:string\" xmlns:c=\"http://www.w3.org/2001/XMLSchema\">Z7N</b:value></a:KeyValuePairOfstringanyType></a:Attributes><a:EntityState i:nil=\"true\" /><a:FormattedValues></a:FormattedValues><a:Id>c5c5c5c5-0000-4000-8000-000000009470</a:Id><a:KeyAttributes xmlns:e=\"http://schemas.microsoft.com/xrm/7.1/Contracts\"><e:KeyValuePairOfstringanyType><b:key>ctso_code</b:key><b:value i:type=\"c:string\" xmlns:c=\"http://www.w3.org/2001/XMLSchema\">B7</b:value></e:KeyValuePairOfstringanyType></a:KeyAttributes><a:LogicalName>ctso_upkey</a:LogicalName><a:RelatedEntities /><a:RowVersion i:nil=\"true\" /></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>Upsert</a:RequestName></request></Execute></s:Body></s:Envelope>"
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "ctso_upkeys?$select=ctso_name,ctso_code&$filter=ctso_upkeyid eq c5c5c5c5-0000-4000-8000-000000009470 or ctso_upkeyid eq c5c5c5c5-0000-4000-8000-000000009471"
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "result": {
+          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts/Services}ExecuteResult",
+          "attributes": {},
+          "children": [
+            {
+              "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}ResponseName",
+              "attributes": {},
+              "children": ["Upsert"]
+            },
+            {
+              "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}Results",
+              "attributes": {},
+              "children": [
+                {
+                  "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}KeyValuePairOfstringanyType",
+                  "attributes": {},
+                  "children": [
+                    {
+                      "name": "{http://schemas.datacontract.org/2004/07/System.Collections.Generic}key",
+                      "attributes": {},
+                      "children": ["RecordCreated"]
+                    },
+                    {
+                      "name": "{http://schemas.datacontract.org/2004/07/System.Collections.Generic}value",
+                      "attributes": {
+                        "{http://www.w3.org/2001/XMLSchema-instance}type": "{http://www.w3.org/2001/XMLSchema}boolean"
+                      },
+                      "children": ["false"]
+                    }
+                  ]
+                },
+                {
+                  "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}KeyValuePairOfstringanyType",
+                  "attributes": {},
+                  "children": [
+                    {
+                      "name": "{http://schemas.datacontract.org/2004/07/System.Collections.Generic}key",
+                      "attributes": {},
+                      "children": ["Target"]
+                    },
+                    {
+                      "name": "{http://schemas.datacontract.org/2004/07/System.Collections.Generic}value",
+                      "attributes": {
+                        "{http://www.w3.org/2001/XMLSchema-instance}type": "{http://schemas.microsoft.com/xrm/2011/Contracts}EntityReference"
+                      },
+                      "children": [
+                        {
+                          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}Id",
+                          "attributes": {},
+                          "children": ["c5c5c5c5-0000-4000-8000-000000009471"]
+                        },
+                        {
+                          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}KeyAttributes",
+                          "attributes": {},
+                          "children": []
+                        },
+                        {
+                          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}LogicalName",
+                          "attributes": {},
+                          "children": ["ctso_upkey"]
+                        },
+                        {
+                          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}Name",
+                          "attributes": {
+                            "{http://www.w3.org/2001/XMLSchema-instance}nil": "true"
+                          },
+                          "children": []
+                        },
+                        {
+                          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}RowVersion",
+                          "attributes": {
+                            "{http://www.w3.org/2001/XMLSchema-instance}nil": "true"
+                          },
+                          "children": []
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": [
+                {
+                  "ctso_name": "A",
+                  "ctso_code": "A7",
+                  "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009470"
+                },
+                {
+                  "ctso_name": "both and column",
+                  "ctso_code": "Z7N",
+                  "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009471"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "update:id-and-other-key",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "ctso_upkeys",
+            "body": {
+              "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009480",
+              "ctso_name": "A",
+              "ctso_code": "A8"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_upkeys",
+            "body": {
+              "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009481",
+              "ctso_name": "B",
+              "ctso_code": "B8"
+            }
+          }
+        ],
+        "request": {
+          "envelope": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Target</b:key><b:value i:type=\"a:Entity\"><a:Attributes><a:KeyValuePairOfstringanyType><b:key>ctso_name</b:key><b:value i:type=\"c:string\" xmlns:c=\"http://www.w3.org/2001/XMLSchema\">update both</b:value></a:KeyValuePairOfstringanyType></a:Attributes><a:EntityState i:nil=\"true\" /><a:FormattedValues></a:FormattedValues><a:Id>c5c5c5c5-0000-4000-8000-000000009480</a:Id><a:KeyAttributes xmlns:e=\"http://schemas.microsoft.com/xrm/7.1/Contracts\"><e:KeyValuePairOfstringanyType><b:key>ctso_code</b:key><b:value i:type=\"c:string\" xmlns:c=\"http://www.w3.org/2001/XMLSchema\">B8</b:value></e:KeyValuePairOfstringanyType></a:KeyAttributes><a:LogicalName>ctso_upkey</a:LogicalName><a:RelatedEntities /><a:RowVersion i:nil=\"true\" /></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>Update</a:RequestName></request></Execute></s:Body></s:Envelope>"
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "ctso_upkeys?$select=ctso_name,ctso_code&$filter=ctso_upkeyid eq c5c5c5c5-0000-4000-8000-000000009480 or ctso_upkeyid eq c5c5c5c5-0000-4000-8000-000000009481"
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "result": {
+          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts/Services}ExecuteResult",
+          "attributes": {},
+          "children": [
+            {
+              "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}ResponseName",
+              "attributes": {},
+              "children": ["Update"]
+            },
+            {
+              "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}Results",
+              "attributes": {},
+              "children": []
+            }
+          ]
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": [
+                {
+                  "ctso_name": "A",
+                  "ctso_code": "A8",
+                  "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009480"
+                },
+                {
+                  "ctso_name": "update both",
+                  "ctso_code": "B8",
+                  "ctso_upkeyid": "c5c5c5c5-0000-4000-8000-000000009481"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}
