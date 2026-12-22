@@ -702,6 +702,16 @@ function environmentProfilePin(deploymentProfiles, envName, diagnostics) {
 }
 
 /**
+ * The profile the import takes. As the runtime does: a profile without a Pages file patches nothing, so its name is
+ * not sought in the export and the configured export profile applies.
+ */
+function pagesProfile(active, configured) {
+  return active?.pagesFile
+    ? { deploymentProfile: active.profile, deploymentProfileFile: active.pagesFile }
+    : { deploymentProfile: configured, deploymentProfileFile: null };
+}
+
+/**
  * Solution roots by the rule `mirage dev` applies (lense/commands/mirage.mjs launchSolutionRoots): the roots a running
  * Mirage runtime reported, else the configured project's, else configured solutionRoots, else unpacked Solutions
  * discovered next to the portal's repository. An unrelated project default never replaces this site. The selection
@@ -776,8 +786,7 @@ export async function inspectionSources(cfg) {
     lcid,
     observed,
     dataModel,
-    deploymentProfile: activeProfile?.profile ?? deploymentProfile,
-    deploymentProfileFile: activeProfile?.pagesFile ?? null,
+    ...pagesProfile(activeProfile, deploymentProfile),
     // pcf.sources build outputs (mirage/lib/pcf-sources.mjs), layered after the Solutions as Mirage layers them.
     pcfLayers: await pcfBuildLayers(pcf, {
       diagnostic: (entry) => diagnostics.push({ code: entry.code, reason: entry.message }),
