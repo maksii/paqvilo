@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { unknownNameError } from '../cli-contract.mjs';
 import { MODEL_DRIVEN_INSPECT_OPTIONS } from '../cli-options.mjs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -181,7 +182,11 @@ function validateRunTimeout(args) {
 
 export function validateModelDrivenArguments(args, action = 'dev') {
   if (!['inspect', 'dev'].includes(action))
-    throw new Error(`Unknown model-driven action "${action}"; use inspect or dev.`);
+    throw unknownNameError(`Unknown model-driven action "${action}"; use inspect or dev.`, {
+      kind: 'action',
+      name: action,
+      names: ['inspect', 'dev'],
+    });
   if (action === 'inspect') validateInspectOptions(args);
   // The CLI runs dev when no action is named, so the message names the action it checked and the valid ones.
   if (!args.project)

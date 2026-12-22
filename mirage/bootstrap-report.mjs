@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-import { isEntryPoint } from '../lense/entry-point.mjs';
-import { reportCliError } from './cli-output.mjs';
+import { startedAsProgram, reportCliError } from './cli-output.mjs';
 import { assertReportOutput } from './lib/report-output.mjs';
 /**
  * Read-only bootstrap quality report: what the Mirage derives from the portal
@@ -31,6 +30,7 @@ import { importSolutionData, applySolutionData } from './lib/solution-data.mjs';
 import { buildPermissionModel, portalWebRoles } from './lib/permissions.mjs';
 import { assertSolutionOrder, resolveSolutionRoots } from './lib/solution-roots.mjs';
 import { catalogueStateFile } from './lib/source-state.mjs';
+import { unknownPortal } from './lib/close-matches.mjs';
 import { loadProjectConfig, projectOrigin, projectStateFile, observedConfig } from './lib/project-config.mjs';
 import { runtimeOptions } from './lib/config-keys.mjs';
 import { hostInputs } from './lib/plugin-step-report.mjs';
@@ -297,7 +297,7 @@ async function projectReportInputs(args) {
   const project = await loadProjectConfig(args.project, { allowMissingSolutions: true });
   if (project.runtime.kind !== 'power-pages') return standaloneProjectInputs(args, project);
   const portal = project.portals.find((item) => item.id === (args.portal ?? project.defaultPortal));
-  if (!portal) throw new Error(`Portal '${args.portal}' is not configured in ${project.configFile}`);
+  if (!portal) throw unknownPortal(project, args.portal ?? project.defaultPortal);
   const projectRoot = path.dirname(project.configFile);
   const stateFile = projectStateFile(project, portal.id, path.join(projectRoot, '.paqvilo/simulator/projects'));
   return {
@@ -691,7 +691,7 @@ export function formatReport(report) {
   return lines.join('\n');
 }
 
-const isMain = isEntryPoint(import.meta.url);
+const isMain = startedAsProgram(import.meta.url);
 if (isMain) {
   try {
     const args = parseToolArgs('bootstrap-report', process.argv.slice(2));

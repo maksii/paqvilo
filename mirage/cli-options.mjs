@@ -117,67 +117,74 @@ export const MIRAGE_COMMAND_OPTIONS = Object.freeze({
   ],
 });
 
+/** Every option of the direct Mirage commands; each command admits its own subset (MIRAGE_COMMAND_OPTIONS). */
+const MIRAGE_OPTIONS = {
+  source: { type: 'string' },
+  runtime: { type: 'string' },
+  simulation: { type: 'string' },
+  repo: { type: 'string' },
+  'source-profile': { type: 'string' },
+  // The toolkit catalogue file (lense/config.mjs), as the toolkit's own --config.
+  config: { type: 'string' },
+  site: { type: 'string' },
+  // Without --env the catalogue site's defaultEnv applies (lense/config.mjs).
+  env: { type: 'string' },
+  // runtimePort refuses an empty value.
+  port: { type: 'string', default: '8787', allowEmpty: true },
+  state: { type: 'string' },
+  'state-dir': { type: 'string' },
+  origin: { type: 'string' },
+  cdp: { type: 'string' },
+  'dataverse-enabled': { type: 'boolean' },
+  'dataverse-port': { type: 'string' },
+  preset: { type: 'string' },
+  'preset-mode': { type: 'string' },
+  'refresh-dataset': { type: 'string', multiple: true },
+  'refresh-rules': { type: 'boolean' },
+  'apply-configuration': { type: 'boolean' },
+  path: { type: 'string', default: '/' },
+  stylesheet: { type: 'string', multiple: true },
+  'parent-snippet': { type: 'string' },
+  'child-snippet': { type: 'string' },
+  output: { type: 'string' },
+  local: { type: 'string' },
+  'solution-root': { type: 'string', multiple: true },
+  'solution-order': { type: 'string' },
+  project: { type: 'string' },
+  portal: { type: 'string' },
+  'deployment-profile': { type: 'string' },
+  pack: { type: 'string' },
+  'pack-module': { type: 'string', multiple: true },
+  profile: { type: 'string' },
+  seed: { type: 'string' },
+  rows: { type: 'string' },
+  out: { type: 'string' },
+  count: { type: 'string', multiple: true },
+  'materialize-persona-memberships': { type: 'boolean' },
+  help: { type: 'boolean', short: 'h' },
+  json: { type: 'boolean' },
+  // preflight: a scenario JSON file { id, requires: [...] } scopes blocking; --strict blocks on every unsatisfied requirement.
+  scenario: { type: 'string' },
+  strict: { type: 'boolean' },
+  'no-watch': { type: 'boolean' },
+  // Live create, update and delete requests are impossible without this runtime flag.
+  'allow-live-writes': { type: 'boolean' },
+  'node-heap': { type: 'string' },
+  // standard or enhanced: the data model of a YAML source (a .powerpages-site export
+  // defaults to enhanced); a project portal and a catalogue site set dataModel instead.
+  'data-model': { type: 'string' },
+  // Given by the toolkit command that starts and records this runtime (lense/process-identity.mjs).
+  'start-token': { type: 'string' },
+};
+
 export function parseMirageOptions(argv) {
-  const options = {
-    source: { type: 'string' },
-    runtime: { type: 'string' },
-    simulation: { type: 'string' },
-    repo: { type: 'string' },
-    'source-profile': { type: 'string' },
-    // The toolkit catalogue file (lense/config.mjs), as the toolkit's own --config.
-    config: { type: 'string' },
-    site: { type: 'string' },
-    // Without --env the catalogue site's defaultEnv applies (lense/config.mjs).
-    env: { type: 'string' },
-    port: { type: 'string', default: '8787' },
-    state: { type: 'string' },
-    'state-dir': { type: 'string' },
-    origin: { type: 'string' },
-    cdp: { type: 'string' },
-    'dataverse-enabled': { type: 'boolean' },
-    'dataverse-port': { type: 'string' },
-    preset: { type: 'string' },
-    'preset-mode': { type: 'string' },
-    'refresh-dataset': { type: 'string', multiple: true },
-    'refresh-rules': { type: 'boolean' },
-    'apply-configuration': { type: 'boolean' },
-    path: { type: 'string', default: '/' },
-    stylesheet: { type: 'string', multiple: true },
-    'parent-snippet': { type: 'string' },
-    'child-snippet': { type: 'string' },
-    output: { type: 'string' },
-    local: { type: 'string' },
-    'solution-root': { type: 'string', multiple: true },
-    'solution-order': { type: 'string' },
-    project: { type: 'string' },
-    portal: { type: 'string' },
-    'deployment-profile': { type: 'string' },
-    pack: { type: 'string' },
-    'pack-module': { type: 'string', multiple: true },
-    profile: { type: 'string' },
-    seed: { type: 'string' },
-    rows: { type: 'string' },
-    out: { type: 'string' },
-    count: { type: 'string', multiple: true },
-    'materialize-persona-memberships': { type: 'boolean' },
-    help: { type: 'boolean', short: 'h' },
-    json: { type: 'boolean' },
-    // preflight: a scenario JSON file { id, requires: [...] } scopes blocking; --strict blocks on every unsatisfied requirement.
-    scenario: { type: 'string' },
-    strict: { type: 'boolean' },
-    'no-watch': { type: 'boolean' },
-    // Live create, update and delete requests are impossible without this runtime flag.
-    'allow-live-writes': { type: 'boolean' },
-    'node-heap': { type: 'string' },
-    // standard or enhanced: the data model of a YAML source (a .powerpages-site export
-    // defaults to enhanced); a project portal and a catalogue site set dataModel instead.
-    'data-model': { type: 'string' },
-    // Given by the toolkit command that starts and records this runtime (lense/process-identity.mjs).
-    'start-token': { type: 'string' },
-  };
+  const options = MIRAGE_OPTIONS;
   return parseRaw(
     { args: joinNegativeValues(argv, options), allowPositionals: true, tokens: true, options },
-    ([command = 'serve']) => command === 'serve',
+    {
+      allowOverrides: ([command = 'serve']) => command === 'serve',
+      accepted: ([command = 'serve']) => MIRAGE_COMMAND_OPTIONS[command],
+    },
   );
 }
 
@@ -188,12 +195,17 @@ export function checkMirageSyntax({ positionals, tokens, values }) {
   // Defaults are not evidence that an option was supplied: inspect only parser tokens.
   const matrix = MIRAGE_COMMAND_OPTIONS;
   const isCapture = ['capture-stylesheets', 'capture-snippet-composition'].includes(command);
-  const allowed = new Set([...matrix[command], 'help', ...(isCapture ? ['preset'] : [])]);
+  const allowed = new Set([...matrix[command], 'help']);
   for (const token of tokens) {
     if (token.kind === 'option' && !allowed.has(token.name))
-      throw Object.assign(new Error(`--${token.name} is not supported by mirage ${command}`), {
-        code: 'unsupported_option',
-      });
+      throw Object.assign(
+        new Error(
+          isCapture && token.name === 'preset'
+            ? `${command} does not apply presets. Apply --preset when starting serve.`
+            : `--${token.name} is not supported by mirage ${command}`,
+        ),
+        { code: 'unsupported_option' },
+      );
   }
   if (command === 'data' && rest.length) dataAction(rest, values);
   return isCapture;

@@ -5,7 +5,7 @@
  * browser (signed-in identity) or a cookie-free request/owned headless browser
  * (anonymous). Every saved value passes through normalisation and redaction.
  */
-import { isEntryPoint } from '../lense/entry-point.mjs';
+import { startedAsProgram } from './cli-output.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { selectedPluginSettings } from './lib/source-state.mjs';
@@ -14,7 +14,7 @@ import { openBrowserWriteNet, UNATTRIBUTED } from './lib/browser-write-net.mjs';
 import { readLocalFile } from '../lense/local-file.mjs';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { assertToolPaths, parseToolArgs } from './tool-options.mjs';
-import { mirageToolHelp, toolArguments } from './tool-registry.mjs';
+import { mirageToolUsage, toolArguments } from './tool-registry.mjs';
 import { fileURLToPath } from 'node:url';
 import { CDP_CONNECT_FAILURE, validateLivePath, decodePagingCookie } from './lib/live.mjs';
 import { fetchLocalState } from './lib/local-state-fetch.mjs';
@@ -5546,7 +5546,7 @@ function resolveMainTarget(values, site) {
     !values.out && '--out',
     !origin && '--origin (or a catalogue site with an origin)',
   ].filter(Boolean);
-  if (missing.length) throw new Error(`Missing ${missing.join('; ')}.\n${mirageToolHelp('parity-suite').trimEnd()}`);
+  if (missing.length) throw new Error(`Missing ${missing.join('; ')}.\n${mirageToolUsage('parity-suite')}`);
   return { origin, sourceDir };
 }
 
@@ -5801,7 +5801,7 @@ async function cleanupMainResources(identity, live, anonymousCdp, browser, owned
   if (owned?.workspace) await fs.rm(owned.workspace, { recursive: true, force: true }).catch(() => {});
 }
 
-if (isEntryPoint(import.meta.url)) {
+if (startedAsProgram(import.meta.url)) {
   /* NOSONAR: module-level promise chain must not block evaluation */ main().catch((error) => {
     console.error(cliMessage(error));
     process.exitCode = error.exitCode ?? 1;

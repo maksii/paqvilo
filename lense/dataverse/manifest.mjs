@@ -1,4 +1,4 @@
-import { readInputFile } from './input-file.mjs';
+import { readInputFile, readInputJson } from './input-file.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
@@ -363,7 +363,7 @@ export function validateManifest(input = requiredArgument('validateManifest(mani
 
 export async function readManifest(file = requiredArgument('readManifest(file)', 'a manifest file path')) {
   if (file instanceof URL) file = fileURLToPath(file);
-  const raw = JSON.parse(await readInputFile(file, 'manifest'));
+  const raw = await readInputJson(file, 'manifest');
   for (const form of raw.forms ?? [])
     if (form.formXmlFile) form.formXml = await readInputFile(path.resolve(path.dirname(file), form.formXmlFile));
   for (const view of raw.views ?? [])

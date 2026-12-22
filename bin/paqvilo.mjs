@@ -23,11 +23,19 @@ if (!process.versions.node.startsWith('26.'))
     `paqvilo: warning: Paqvilo supports Node.js ${MINIMUM_NODE} or later in the 26.x line; this is Node.js ${process.versions.node}.`,
   );
 const { parseOptions, SETUP_DOCTOR_OPTIONS, ANALYZE_OPTIONS } = await import('../lense/cli-options.mjs');
-const { MIRAGE_TOOLS, MIRAGE_TOOL_USAGE_EXIT, MIRAGE_LIFECYCLE, MIRAGE_CORE_COMMANDS, mirageToolHelp } =
-  await import('../mirage/tool-registry.mjs');
+const { failedResult, unknownNameError } = await import('../lense/cli-contract.mjs');
+const {
+  MIRAGE_TOOLS,
+  MIRAGE_TOOL_USAGE_EXIT,
+  MIRAGE_LIFECYCLE,
+  MIRAGE_CORE_COMMANDS,
+  mirageToolHelp,
+  mirageToolOverview,
+} = await import('../mirage/tool-registry.mjs');
 const { parseToolHelp } = await import('../mirage/tool-options.mjs');
-const { exitOnUnhandledTermination, exitStatus, forwardTerminationSignals } =
+const { endOnLostReader, exitOnUnhandledTermination, exitStatus, forwardTerminationSignals } =
   await import('../lense/signal-forwarding.mjs');
+endOnLostReader();
 
 const HELP = `paqvilo — Power Platform source development
 
@@ -55,7 +63,7 @@ Usage: paqvilo lense <command> [options]
 Run paqvilo lense --help, paqvilo mirage --help or paqvilo dataverse --help for options.
 `;
 const DOCTOR_HELP =
-  'Usage: paqvilo doctor --setup [--json] [--config FILE] [--browser CHANNEL]\n\n  --setup    Check installed dependencies and browser readiness.\n  --json     Print the readiness report as JSON.\n  --config   Catalogue whose browser is checked (default: ./paqvilo.config.yml when present), read without importing portal sources.\n  --browser  Explicit browser channel, overriding the catalogue.\nWithout a catalogue or --browser the browser is not checked, and the report says so.';
+  'Usage: paqvilo doctor --setup [--json] [--config FILE] [--browser CHANNEL]\n\n  --setup            Check installed dependencies and browser readiness.\n  --json             Print the readiness report as JSON.\n  --config FILE      Catalogue whose browser is checked (default: ./paqvilo.config.yml when present), read without importing portal sources.\n  --browser CHANNEL  msedge, chrome or chromium, overriding the catalogue.\n  --help, -h         Show this help.\n\nWithout a catalogue or --browser the browser is not checked, and the report says so.';
 const ANALYZE_HELP = `Usage: paqvilo analyze [--source PATH | --project FILE | --config FILE] [options]
 
 Review declared Power Platform sources locally, including standalone Dataverse projects.
@@ -73,6 +81,7 @@ Review declared Power Platform sources locally, including standalone Dataverse p
   --analysis-limit CEILING=N
                    Raise or lower one static analysis ceiling for this run (repeatable); see docs/static-analysis.md.
   --json           Include rule, domain, inventory and separate-evidence capability details.
+  --help, -h       Show this help.
 
 Analysis does not run builds, project modules, native tools, flows or live requests.
 See docs/static-analysis.md for supported source formats and evidence boundaries.`;
@@ -83,8 +92,7 @@ const [product, ...args] = argv;
 const hasFlag = (items, ...flags) =>
   items.slice(0, !items.includes('--') ? items.length : items.indexOf('--')).some((arg) => flags.includes(arg));
 function failure(error, code, label = 'paqvilo', items = args) {
-  if (hasFlag(items, '--json'))
-    console.log(JSON.stringify({ schemaVersion: 1, ok: false, error: { code, message: error.message } }));
+  if (hasFlag(items, '--json')) console.log(JSON.stringify(failedResult(error, code)));
   else console.error(`${label}: ${error.message.replace(/[\r\n]+/g, ' ')}`);
   process.exitCode = 1;
 }
@@ -133,7 +141,6 @@ if (['lense', 'mirage'].includes(product) && args.length === 1 && ['--version', 
         const { paqviloCommand } = await import('../lense/command-hint.mjs');
         throw new Error(`doctor requires --setup. Run ${paqviloCommand(['doctor', '--help'])} for options.`);
       }
-      if (values.config !== undefined && !values.config.trim()) throw new Error('--config requires a non-empty value');
       let browser = values.browser;
       let unreadable;
       if (browser !== undefined && !['msedge', 'chrome', 'chromium'].includes(browser))
@@ -226,8 +233,16 @@ if (['lense', 'mirage'].includes(product) && args.length === 1 && ['--version', 
     process.exitCode = MIRAGE_TOOL_USAGE_EXIT[args[0]] ?? 1;
   }
 } else if (!['lense', 'mirage', 'dataverse', 'analyze'].includes(product)) {
-  const message = `Unknown command ${JSON.stringify(product)}. Choose lense, mirage, dataverse, analyze, init, setup or doctor. Run paqvilo --help for options.`;
-  failure(new Error(message), 'unknown_command', 'paqvilo', argv);
+  const error = unknownNameError(
+    `Unknown command ${JSON.stringify(product)}. Choose lense, mirage, dataverse, analyze, init, setup or doctor.`,
+    {
+      kind: 'command',
+      name: product,
+      names: ['lense', 'mirage', 'dataverse', 'analyze', 'init', 'setup', 'doctor'],
+      next: ' Run paqvilo --help for options.',
+    },
+  );
+  failure(error, 'unknown_command', 'paqvilo', argv);
 } else {
   const lifecycle = new Set(MIRAGE_LIFECYCLE);
   const tools = new Set(Object.keys(MIRAGE_TOOLS));
@@ -254,10 +269,12 @@ if (['lense', 'mirage'].includes(product) && args.length === 1 && ['--version', 
     program = '../mirage/cli.mjs';
     forwarded = args.length ? args : ['--help'];
     const overview = !args.length || ['--help', '-h', 'help'].includes(args[0]);
-    if (overview) helpSupplement = `Public Mirage tools:\n${Object.keys(MIRAGE_TOOLS).map(mirageToolHelp).join('')}`; // NOSONAR: preserve callback identity and iteration arguments
-    if (overview && hasFlag(args, '--help', '-h'))
-      helpSupplement +=
-        '\nMirage demo: paqvilo mirage demo (editable sample and development browser).\nMirage lifecycle: init, dev, start, status, stop (catalogue and browser options: paqvilo lense --help).\nMirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configuration workspace at /_setup/).';
+    if (overview)
+      helpSupplement = `${mirageToolOverview()}
+
+Mirage demo: paqvilo mirage demo (editable sample and development browser).
+Mirage lifecycle: ${MIRAGE_LIFECYCLE.join(', ')} (paqvilo mirage COMMAND --help lists the options of one).
+Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configuration workspace at /_setup/).`;
   }
   if (program === LENSE_CLI) {
     // The lense command line (lense, analyze and the Mirage lifecycle) runs in this process: a second Node process

@@ -163,7 +163,7 @@ import {
   withPlatformTags,
 } from './lib/render-provenance.mjs';
 import { assetKind } from './lib/asset-type.mjs';
-import { builtinPresets, listPresets, listRuntimePresets } from './lib/presets.mjs';
+import { builtinPresets, listPresets, listRuntimePresets, presetChoices } from './lib/presets.mjs';
 import {
   applyPortalOverrides,
   bindPortalEnvironment,
@@ -298,7 +298,12 @@ import {
 } from './lib/dataverse-solution-metadata.mjs';
 import { writeJsonChunks } from './lib/json-response.mjs';
 import { createSourceSolutionComponentStorage } from './lib/dataverse-source-components.mjs';
-import { importSolutionData, applySolutionData, solutionEnvironmentState } from './lib/solution-data.mjs';
+import {
+  importSolutionData,
+  applySolutionData,
+  environmentVariableLayers,
+  solutionEnvironmentState,
+} from './lib/solution-data.mjs';
 import {
   scanSolutionSources,
   buildSolutionSchema,
@@ -594,20 +599,6 @@ import { answerIdentity, createRuntimeIdentity, identityRequest } from './lib/ru
 const DATAVERSE_BLOCKED_ATTACHMENTS =
   'ade;adp;app;asa;ashx;asmx;asp;bas;bat;cdx;cer;chm;class;cmd;com;config;cpl;crt;csh;dll;exe;fxp;hlp;hta;htr;htw;ida;idc;idq;inf;ins;isp;its;jar;js;jse;ksh;lnk;mad;maf;mag;mam;maq;mar;mas;mat;mau;mav;maw;mda;mdb;mde;mdt;mdw;mdz;msc;msh;msh1;msh1xml;msh2;msh2xml;mshxml;msi;msp;mst;ops;pcd;pif;prf;prg;printer;pst;reg;rem;scf;scr;sct;shb;shs;shtm;shtml;soap;stm;tmp;url;vb;vbe;vbs;vsmacros;vss;vst;vsw;ws;wsc;wsf;wsh;svg';
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
-/**
- * A state file whose content cannot be parsed or fails its integrity check, as the runtime reports it at start: the
- * bare parser message names neither the file nor what to do. Any other failure (a lock, a permission) explains itself.
- */
-function unreadableStateFile(stateFile, cause) {
-  if (!(cause instanceof SyntaxError) && cause.code !== 'StateIntegrity') return cause;
-  const failure = new Error(
-    `The local state file ${stateFile} cannot be read: ${cause.message}. It is left as it is. Move it aside to start from the sources and the preset, or pass --state <other file>; put a good copy back to keep its data.`,
-    { cause },
-  );
-  if (cause.code) failure.code = cause.code;
-  if (cause.status) failure.status = failure.statusCode = cause.status;
-  return failure;
-}
 
 const toolkitPackage = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8'));
 const DOCS = docsLinks(toolkitPackage.version, toolkitPackage.repository?.url ?? toolkitPackage.repository);
@@ -1393,7 +1384,7 @@ async function startSimulator(options) {
         (restoredState ?? (await readStateFile(stateFile, { sections: ['simulator'] }))).simulator,
       );
     } catch (cause) {
-      if (cause.code !== 'ENOENT') throw unreadableStateFile(stateFile, cause);
+      if (cause.code !== 'ENOENT') throw cause;
     }
     bootstrapTimings.profilePinMs = Math.round(performance.now() - preloadStarted);
     bootstrapTimings.statePreloadMs = restoredState === undefined ? 0 : bootstrapTimings.profilePinMs;
@@ -1779,6 +1770,12 @@ async function startSimulator(options) {
         }).map(([name, value]) => [name.toLowerCase(), value]),
       ),
       connectionReferences: bindings.connectionReferences,
+      variableLayers: environmentVariableLayers({
+        local: state.simulator?.environmentVariables,
+        startupProfile,
+        configured: environmentVariables,
+        deployments: portalGroup ? portalGroup.profiles.map((profile) => profile()) : [activeProfiles],
+      }),
     };
   };
   const applySolutions = (state, { owned = false } = {}) =>
@@ -2171,7 +2168,8 @@ async function startSimulator(options) {
   // SYSTEM user. portalOverrides.settings still win over both.
   const environmentBound = (source, state, metadata = solutionData) => {
     if (!Object.keys(source.settingEnvironmentVariables ?? {}).length) return source;
-    const preview = solutionEnvironmentState(state, metadata, solutionBindings(state).environmentVariables);
+    const bindings = solutionBindings(state);
+    const preview = solutionEnvironmentState(state, metadata, bindings.environmentVariables, bindings.variableLayers);
     return bindPortalEnvironment(source, preview, {
       resolver: organizationHost.providers.secrets,
       principalId: uuidV5(dataverseOrganizationId(dataverseConfig), 'systemuser:SYSTEM'),
@@ -4465,6 +4463,12 @@ async function startSimulator(options) {
     { applyConfiguration = false, returnState = true, via = 'manual' } = {},
   ) => {
     const preset = resolvePreset(store.state, name, generatedPresets, store.recordContext());
+    // Before the start completes there is no /_sim/ to list the presets.
+    if (!preset && via === 'startup')
+      throw error(
+        `Preset '${name}' not found. ${presetChoices(name, { state: store.state, library: generatedPresets })}`,
+        404,
+      );
     if (!preset) throw presetNotFound(name);
     const replaced = ['mappings', 'tables', 'permissions', 'plugins', 'settings'].filter(
       (key) => preset[key] !== undefined,

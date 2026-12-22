@@ -13,7 +13,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createTraceStore, TRACE_HOSTS } from '../lib/trace-store.mjs';
-import { toolOptionsHelp } from '../tool-options.mjs';
+import { mirageToolHelp } from '../tool-registry.mjs';
 import { createTraceChannel, createTraceRoutes } from '../lib/sim-trace-routes.mjs';
 import { writeActivityBundle } from '../lib/sim-activity.mjs';
 import { connectRuntime } from '../testing/runtime.mjs';
@@ -617,7 +617,7 @@ test('the command rejects unknown flags, actions and misplaced options before co
   }
   const help = await cli('--help');
   assert.equal(help.status, 0);
-  assert.match(help.stdout, /paqvilo mirage trace .*--min-duration-ms N/);
+  assert.match(help.stdout, /paqvilo mirage trace .*--min-duration-ms N/s);
   assert.match(help.stdout, /--sort start\|duration\|spans\|errors/);
   assert.match(help.stdout, /--format json\|ndjson\|otlp/);
   assert.ok(
@@ -787,8 +787,7 @@ test('a failed step fails its activity: stats count it in Roots and list shows t
 });
 
 test('trace help lists exactly the hosts the host filter accepts', () => {
-  const usage = toolOptionsHelp('trace');
-  const listed = /--host ([a-z|-]+)/.exec(usage)?.[1].split('|');
+  const listed = /--host ([a-z|-]+)/.exec(mirageToolHelp('trace'))?.[1].split('|');
   assert.deepEqual(listed, [...TRACE_HOSTS]);
 });
 

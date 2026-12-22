@@ -68,7 +68,7 @@ test('public project inspect/start/reuse/stop works without any portal or catalo
     '--runtime',
     'model-driven',
     '--state',
-    started.stateFile,
+    started.stateKey,
     '--port',
     new URL(started.url).port,
   ]);
@@ -121,7 +121,7 @@ test('catalogue standalone lifecycle needs no source or environment and stops on
     '--runtime',
     'model-driven',
     '--state',
-    first.stateFile,
+    first.stateKey,
     '--port',
     new URL(first.url).port,
   ]);
@@ -176,7 +176,7 @@ test('projectless stop hints retain runtime, Solution and state selectors withou
     }),
   );
   if (process.platform === 'win32') assert.match(first.stop, /^node -e /);
-  assert.ok(stopArguments(first.stop).includes(first.stateFile));
+  assert.ok(stopArguments(first.stop).includes(first.stateKey));
   // The exact published command stops its runtime; started again from the hint's own selectors, it does so again.
   for (const round of [1, 2]) {
     const active =

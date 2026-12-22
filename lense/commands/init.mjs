@@ -3,6 +3,7 @@ import path from 'node:path';
 import { parseInitOptions } from '../cli-options.mjs';
 import { choose } from '../prompt.mjs';
 import { paqviloCommand } from '../command-hint.mjs';
+import { endOnLostReader } from '../signal-forwarding.mjs';
 
 // Loaded by the operation that needs them: each brings in the catalogue schema and with it every Mirage setting parser
 // (some 300 modules), which help and argument errors never use.
@@ -39,14 +40,6 @@ Use TODO(paqvilo-init) markers for values the project owner must fill in.
 --check permits configuration before exports are cloned. --ready checks every site/profile,
 never imports pack modules or contacts portals; doctor may write ignored local cache/probes.
 `;
-
-function validateInitValues(values) {
-  for (const [key, value] of Object.entries(values)) {
-    const entries = Array.isArray(value) ? value : [value];
-    if (entries.some((item) => typeof item === 'string' && !item.trim()))
-      throw new Error(`--${key} must not be empty or whitespace`);
-  }
-}
 
 function validateInitPositionals(positionals) {
   if (positionals.some((item) => !item.trim()))
@@ -180,7 +173,6 @@ export async function runInit(args = process.argv.slice(2)) {
     console.log(INIT_HELP);
     return 0;
   }
-  validateInitValues(values);
   validateInitPositionals(positionals);
   validateInitOperations(values);
   const directory = path.resolve(positionals[0] ?? '.');
@@ -203,6 +195,7 @@ export async function runInit(args = process.argv.slice(2)) {
 }
 
 if (isEntryPoint(import.meta.url)) {
+  endOnLostReader();
   runInit()
     .then((code) => {
       process.exitCode = code;

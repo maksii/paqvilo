@@ -1,3 +1,15 @@
+import { failedResult, jsonRequested } from '../lense/cli-contract.mjs';
+import { fileFailureMessage } from '../lense/file-failure.mjs';
+import { isEntryPoint } from '../lense/entry-point.mjs';
+import { endOnLostReader } from '../lense/signal-forwarding.mjs';
+
+/** Whether the tool at `moduleUrl` runs as its own program. One that does ends quietly when its output has no reader. */
+export function startedAsProgram(moduleUrl) {
+  const started = isEntryPoint(moduleUrl);
+  if (started) endOnLostReader();
+  return started;
+}
+
 /** The toolkit's CLI codes, kept as every paqvilo command reports them (docs/cli.md). */
 const TOOLKIT_CLI_CODES = new Set(['unsupported_option', 'invalid_argument', 'unknown_command', 'CONFIG_NOT_FOUND']);
 
@@ -5,7 +17,24 @@ const TOOLKIT_CLI_CODES = new Set(['unsupported_option', 'invalid_argument', 'un
  * The JSON error code of a failed Mirage command: an unsupported option, a repeated single-value option, an unknown
  * command and a missing catalogue keep the toolkit's codes; any other failure is MIRAGE_FAILED.
  */
-export const mirageFailureCode = (error) => (TOOLKIT_CLI_CODES.has(error?.code) ? error.code : 'MIRAGE_FAILED');
+const mirageFailureCode = (error) => (TOOLKIT_CLI_CODES.has(error?.code) ? error.code : 'MIRAGE_FAILED');
+
+/**
+ * The line a failed Mirage command prints. Node's text about a file or a port names neither the option nor a next step,
+ * so those are worded here; every other error explains itself.
+ */
+function mirageFailureMessage(error, args) {
+  if (error?.syscall === 'listen' && error.port) {
+    const next = 'Pass --port 0 (any free port) or another --port.';
+    if (error.code !== 'EADDRINUSE') return `Port ${error.port} is not available (${error.code}). ${next}`;
+    return `Port ${error.port} is already in use. ${next} paqvilo mirage whoami --url http://127.0.0.1:${error.port} shows whether a Mirage uses it.`;
+  }
+  return (error?.syscall && fileFailureMessage(error, args)) || (error.message ?? String(error));
+}
+
+/** The JSON document of a failed Mirage command; its `error.message` is the line printed without --json. */
+export const failedMirageCommand = (error, args) =>
+  failedResult(error, mirageFailureCode(error), mirageFailureMessage(error, args));
 
 /**
  * Report invocation failures as a single JSON value when requested. `args` are the invocation's arguments (its
@@ -15,13 +44,7 @@ export function reportCliError(
   error,
   { args = process.argv.slice(2), stdout = process.stdout, stderr = process.stderr } = {},
 ) {
-  if (args.slice(0, !args.includes('--') ? undefined : args.indexOf('--')).includes('--json'))
-    stdout.write(
-      `${JSON.stringify({
-        schemaVersion: 1,
-        ok: false,
-        error: { code: mirageFailureCode(error), message: error.message ?? String(error) },
-      })}\n`,
-    );
-  else stderr.write(`${error.message ?? String(error)}\n`);
+  const failure = failedMirageCommand(error, args);
+  if (jsonRequested(args)) stdout.write(`${JSON.stringify(failure)}\n`);
+  else stderr.write(`${failure.error.message}\n`);
 }

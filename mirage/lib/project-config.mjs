@@ -1009,7 +1009,12 @@ export async function loadProjectConfig(configFile, options) {
       cause: error,
     });
   }
-  return resolveProjectConfig(raw, absoluteConfig, options);
+  try {
+    return await resolveProjectConfig(raw, absoluteConfig, options);
+  } catch (error) {
+    if (!error.message.includes(absoluteConfig)) error.message = `Project file ${absoluteConfig}: ${error.message}`;
+    throw error;
+  }
 }
 
 /** Setup validates structure separately from source readiness, without importing packs. */
@@ -1442,6 +1447,7 @@ export async function bootstrapProject(project, { lcid = project.lcid ?? 1033, c
       observed: source.observed,
       pluginAssemblyBuilds: project.pluginAssemblyBuilds ?? null,
       pluginAssemblySources: project.pluginAssemblySources ?? null,
+      selectedPluginRoot: project.selectedPluginRoot ?? null,
     });
     const solutionData = await importSolutionData(roots, {
       scan,

@@ -6,7 +6,13 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { MIRAGE_CORE_COMMANDS, MIRAGE_DATA_USAGE, MIRAGE_TOOLS, mirageToolHelp } from '../tool-registry.mjs';
+import {
+  MIRAGE_CORE_COMMANDS,
+  MIRAGE_DATA_USAGE,
+  MIRAGE_TOOLS,
+  mirageToolHelp,
+  mirageToolUsage,
+} from '../tool-registry.mjs';
 import { assertReportOutput } from '../lib/report-output.mjs';
 import { runMirageCommand } from '../cli-command.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
@@ -563,7 +569,7 @@ test(
     for (const name of ['query-inventory', 'liquid-conformance']) {
       const result = run(`mirage/${name}.mjs`);
       assert.ok(result.status > 0, name);
-      assert.ok(result.stderr.includes(mirageToolHelp(name).trimEnd()), `${name}: ${result.stderr}`);
+      assert.ok(result.stderr.includes(mirageToolUsage(name)), `${name}: ${result.stderr}`);
       assert.doesNotMatch(result.stderr, /node mirage\//);
     }
     const help = run('mirage/bootstrap-report.mjs', '--help');

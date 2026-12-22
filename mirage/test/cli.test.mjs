@@ -555,20 +555,20 @@ test('the startup preset comes from the command line, else the project file', as
       version: 2,
       runtime: { kind: 'model-driven' },
       solutions: [],
-      preset: 'invented-preset',
+      preset: 'open-sandbox',
     }),
   });
   const project = path.join(directory, 'project.json');
   const fromProject = await invoke(['inspect', '--project', project, '--json'], directory);
   assert.equal(fromProject.code, 0, fromProject.stderr);
   assert.deepEqual(JSON.parse(fromProject.stdout).startupPreset, {
-    name: 'invented-preset',
+    name: 'open-sandbox',
     mode: 'always',
     from: 'project',
   });
-  const fromCli = await invoke(['inspect', '--project', project, '--preset', 'other-one', '--json'], directory);
+  const fromCli = await invoke(['inspect', '--project', project, '--preset', 'empty-local', '--json'], directory);
   assert.equal(fromCli.code, 0, fromCli.stderr);
-  assert.deepEqual(JSON.parse(fromCli.stdout).startupPreset, { name: 'other-one', mode: 'always', from: 'cli' });
+  assert.deepEqual(JSON.parse(fromCli.stdout).startupPreset, { name: 'empty-local', mode: 'always', from: 'cli' });
 });
 
 // @test-kind contract: a default startup preset applies to serve only

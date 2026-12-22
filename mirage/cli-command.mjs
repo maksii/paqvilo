@@ -14,23 +14,25 @@ import { runtimePort } from './lib/runtime-port.mjs';
 import { RUNTIME_KINDS, choiceMessage, runtimeSettings } from './lib/runtime-config.mjs';
 import { SIMULATION_LEVELS, simulationSettings } from './lib/simulation-settings.mjs';
 import { MIRAGE_COMMANDS, MIRAGE_CORE_COMMANDS, MIRAGE_DATA_USAGE, unknownMirageCommand } from './tool-registry.mjs';
-import { assertPathOptions, assertSourceProfileFlags } from './tool-options.mjs';
+import { assertPathOptions, assertSourceProfileFlags, DATA_ACTION_REFUSED } from './tool-options.mjs';
 import { MIRAGE_COMMAND_OPTIONS, checkMirageSyntax, parseMirageOptions } from './cli-options.mjs';
 export { MIRAGE_COMMAND_OPTIONS };
 import { readJsonOption } from './lib/path-options.mjs';
 import { nodeHeapOption } from './lib/launch-settings.mjs';
-import { mirageFailureCode } from './cli-output.mjs';
+import { jsonRequested, stateReport } from '../lense/cli-contract.mjs';
+import { failedMirageCommand } from './cli-output.mjs';
+import { unknownPortal, unknownSite } from './lib/close-matches.mjs';
 
 // A command this entry does not run: a toolkit Mirage command (init, dev, trace, ...) runs through paqvilo mirage.
 const unknownCommandError = (command) =>
-  Object.assign(
-    new Error(
-      MIRAGE_COMMANDS.includes(command)
-        ? `Unknown command: ${command} for mirage/cli.mjs, which runs ${MIRAGE_CORE_COMMANDS.join(', ')}. Run paqvilo mirage ${command}.`
-        : unknownMirageCommand(command),
-    ),
-    { code: 'unknown_command' },
-  );
+  MIRAGE_COMMANDS.includes(command)
+    ? Object.assign(
+        new Error(
+          `Unknown command: ${command} for mirage/cli.mjs, which runs ${MIRAGE_CORE_COMMANDS.join(', ')}. Run paqvilo mirage ${command}.`,
+        ),
+        { code: 'unknown_command' },
+      )
+    : unknownMirageCommand(command);
 
 // Loaded on first use: the server's module graph takes seconds to load, and data, verify and help never start it.
 const createSimulator = async (options) => {
@@ -44,22 +46,20 @@ const createSimulator = async (options) => {
 const adminEntryOf = (simulator) => new URL('/_sim/', simulator.adminUrl).href;
 // The command modules load after the invocation has been parsed and checked: their module graph is most of this
 // process's start-up, and an invocation refused for its options or its command never needs it.
-let importPortal, createPortalRenderer, builtinPresets, presetDescriptor, loadOrganizationSources;
+let createPortalRenderer, builtinPresets, presetDescriptor, loadOrganizationSources;
 let assertSolutionOrder, resolveSolutionRoots;
 let bootstrapProject, loadProjectConfig, projectOrigin, projectStateFile, projectSummary;
-let resolveDeploymentProfiles, loadDeploymentProfiles, deploymentProfilesSummary;
+let resolveDeploymentProfiles, deploymentProfilesSummary;
 let runtimeOptions, configuredSettingKeys, startupPresetChoice, commandLinePreset;
 const loadPresets = async () => ({ builtinPresets, presetDescriptor } = await import('./lib/presets.mjs'));
 const loadCommandModules = async () => {
   await loadPresets();
-  ({ importPortal } = await import('./lib/importer.mjs'));
   ({ createPortalRenderer } = await import('./lib/liquid.mjs'));
   ({ assertSolutionOrder, resolveSolutionRoots } = await import('./lib/solution-roots.mjs'));
   ({ loadOrganizationSources } = await import('./lib/solution-runtime-source.mjs'));
   ({ bootstrapProject, loadProjectConfig, projectOrigin, projectStateFile, projectSummary } =
     await import('./lib/project-config.mjs'));
-  ({ resolveDeploymentProfiles, loadDeploymentProfiles, deploymentProfilesSummary } =
-    await import('./lib/deployment-profiles.mjs'));
+  ({ resolveDeploymentProfiles, deploymentProfilesSummary } = await import('./lib/deployment-profiles.mjs'));
   ({ runtimeOptions, configuredSettingKeys, startupPresetChoice, commandLinePreset } =
     await import('./lib/config-keys.mjs'));
 };
@@ -251,9 +251,21 @@ const mirageOptionLines = (names) =>
       return `  ${flag}  ${text}`;
     })
     .join('\n');
-/** The help of one direct Mirage command, from COMMAND_HELP and the options it accepts. */
-function mirageCommandHelp(command) {
-  const { purpose, usage, exit } = COMMAND_HELP[command];
+/** The usage lines of one data action: its own command line, without that of the other action. */
+function dataActionUsage(usage, action) {
+  let other = false;
+  return usage.filter((line) => {
+    const named = /^paqvilo mirage data (\S+)/.exec(line)?.[1];
+    // The portal options below the command lines belong to both actions.
+    if (named || /^ +portal for /.test(line)) other = Boolean(named) && named !== action;
+    return !other;
+  });
+}
+/** The help of one direct Mirage command, or of one data action, from COMMAND_HELP and the options it accepts. */
+function mirageCommandHelp(command, action) {
+  const refused = command === 'data' ? DATA_ACTION_REFUSED[action] : undefined;
+  const { purpose, exit } = COMMAND_HELP[command];
+  const usage = refused ? dataActionUsage(COMMAND_HELP[command].usage, action) : COMMAND_HELP[command].usage;
   return [
     `paqvilo mirage ${command}: ${purpose}`,
     '',
@@ -261,7 +273,7 @@ function mirageCommandHelp(command) {
     ...usage.map((line) => `  ${line}`),
     '',
     'Options:',
-    mirageOptionLines(MIRAGE_COMMAND_OPTIONS[command]),
+    mirageOptionLines(MIRAGE_COMMAND_OPTIONS[command].filter((name) => !refused?.includes(name))),
     '  -h, --help  Show this help.',
     ...(exit ? ['', `Exit status: ${exit}`] : []),
   ].join('\n');
@@ -293,12 +305,12 @@ const sourceOptionsFor = (args, cwd) => ({
   'source-profile': args['source-profile'],
 });
 
-function groupReport(simulator, cfg, members, stateFile) {
+function groupReport(simulator, cfg, members, state) {
   if (!members.length) return {};
   const describe = (sim, id, sourceDir) => ({
     id,
     sourceDir,
-    stateFile,
+    ...state,
     url: sim.url,
     adminUrl: adminEntryOf(sim),
     appsUrl: sim.appsUrl,
@@ -373,17 +385,6 @@ async function inspectedSources(cfg, roots, order) {
     });
   }
   return report;
-}
-
-async function inspectPortalSources(cfg, args) {
-  if (!cfg?.sourceSelection) return {};
-  const { roots, order } = await resolveSolutionRoots({
-    sourceDir: cfg.sourceDir,
-    explicitRoots: args['solution-root'],
-    explicitOrder: args['solution-order'],
-    catalogue: cfg.mirageConfig,
-  });
-  return inspectedSources(cfg, roots, order);
 }
 
 // The parent chose the state file before starting us. Recheck that it still belongs
@@ -507,32 +508,100 @@ function preflightStateFile(args, { stateDir, project, siteSettings, runtime, ro
   return path.join(simulator, args.site ?? 'default', 'state.json');
 }
 
+/**
+ * The state file of --state for one portal of a project whose portals all run. A single portal uses the file as given,
+ * as `mirage start` does. Several portals each keep their own state directory (cache/, assets/ and evidence/ live next to
+ * the state file): DIR/FILE becomes DIR/<portal>/FILE.
+ */
+function portalStateFile(file, project, portal) {
+  if (project.portals.length === 1) return path.resolve(file);
+  const state = path.parse(path.resolve(file));
+  return path.join(state.dir, portal.id, state.base);
+}
+
 /** The one-time refreshes a serve was asked for (createSimulator refreshDatasets and refreshRules). */
 const refreshOptions = (args) => ({
   refreshDatasets: args['refresh-dataset'] ?? [],
   refreshRules: args['refresh-rules'] === true,
 });
 
-/** The `preflight` command for these arguments: prints its report and resolves to the exit code. */
-async function runPreflight(args, context) {
-  const { cwd, givenScenario, project, profileMirage, runtime, simulation, out } = context;
-  // Same input resolution as serve; sources are loaded without listeners (lib/capability-report.mjs).
-  const { preflight, standalonePreflight, preflightExitCode } = await import('./lib/capability-report.mjs');
+/** The options of the configuration that preflight and inspect check, resolved as serve resolves them. */
+async function checkedOptions(args, context) {
+  const { cwd, project, profileMirage, runtime, simulation } = context;
   const { options, presetCatalogue } = await preflightScope(args, { cwd, project, profileMirage, runtime });
-  const scenario = await readScenario(args, givenScenario);
   const startup = startupPresetChoice(args, { project, catalogue: presetCatalogue });
-  const report = await (runtime.kind === 'power-pages' ? preflight : standalonePreflight)({
+  return {
     ...options,
     runtime,
     simulation,
     project: project && projectSummary(project),
     lcid: project?.lcid,
     dataPacks: [...(options.dataPacks ?? []), ...(args['pack-module'] ?? []).map((module) => ({ module }))],
-    scenario,
-    strict: args.strict === true,
     preset: startup.preset,
     presetMode: startup.presetMode,
     stateFile: preflightStateFile(args, { ...context, roots: options.solutionRoots }),
+  };
+}
+
+/** Refuses, before inspect prints, the settings and startup preset that preflight and serve refuse. */
+async function checkInspected(args, context) {
+  const { checkConfiguration } = await import('./lib/capability-report.mjs');
+  if (!context.project || context.runtime.kind !== 'power-pages')
+    return checkConfiguration(await checkedOptions(args, context));
+  for (const { id } of context.project.portals)
+    if (!args.portal || id === args.portal)
+      await checkConfiguration(await checkedOptions({ ...args, portal: id }, context));
+}
+
+/** One portal and its Solutions as a project portal is loaded: what inspect reports for --source and a catalogue site. */
+async function loadInspectedPortal(sourceDir, { config, siteMirage, args, ...source }) {
+  const { roots, order } = await resolveSolutionRoots({
+    sourceDir,
+    explicitRoots: args['solution-root'],
+    explicitOrder: args['solution-order'],
+    catalogue: siteMirage,
+  });
+  const { pluginAssemblyBuilds, pluginAssemblySources } = runtimeOptions({ catalogue: siteMirage });
+  const {
+    portals: [loaded],
+  } = await bootstrapProject({
+    pluginAssemblyBuilds,
+    pluginAssemblySources,
+    ...selectedPluginSettings(siteMirage),
+    analysisLimits: siteMirage?.analysisLimits,
+    solutionRoots: roots,
+    solutionOrder: order,
+    portals: [{ ...source, sourceDir }],
+  });
+  return { ...loaded, sources: await inspectedSources(config, roots, order) };
+}
+
+/**
+ * The metadata findings of a loaded portal that inspect reports, with the verdict on each plug-in step that preflight
+ * gives it. `settings` selects the configuration (lib/plugin-step-report.mjs hostInputs).
+ */
+async function inspectedMetadata({ portal, metadata, solutionData }, args, runtime, settings) {
+  const { hostInputs, resolvedOperations, withStepVerdicts } = await import('./lib/plugin-step-report.mjs');
+  const { operations, diagnostics } = await resolvedOperations({
+    ...hostInputs(args, settings),
+    sources: { metadata, solutionData },
+    portal,
+    runtime,
+  });
+  return [...withStepVerdicts(metadata.diagnostics, operations), ...diagnostics];
+}
+
+/** The `preflight` command for these arguments: prints its report and resolves to the exit code. */
+async function runPreflight(args, context) {
+  const { givenScenario, runtime, out } = context;
+  // Same input resolution as serve; sources are loaded without listeners (lib/capability-report.mjs).
+  const { preflight, standalonePreflight, preflightExitCode } = await import('./lib/capability-report.mjs');
+  const options = await checkedOptions(args, context);
+  const scenario = await readScenario(args, givenScenario);
+  const report = await (runtime.kind === 'power-pages' ? preflight : standalonePreflight)({
+    ...options,
+    scenario,
+    strict: args.strict === true,
   });
   printPreflight(report, args.json, out);
   return preflightExitCode(report);
@@ -562,8 +631,6 @@ export async function runMirageCommand( // NOSONAR: the command dispatch of the 
     err(JSON.stringify({ type: 'runtime-startup', ...event }));
     announceStartup(event);
   };
-  const terminator = argv.indexOf('--');
-  const jsonRequested = (terminator < 0 ? argv : argv.slice(0, terminator)).includes('--json');
   const invocationCommand = () => {
     for (let i = 0; i < argv.length; i++) {
       const word = argv[i];
@@ -574,15 +641,9 @@ export async function runMirageCommand( // NOSONAR: the command dispatch of the 
     }
   };
   const invocationError = (error) => {
-    if (jsonRequested)
-      out(
-        JSON.stringify({
-          schemaVersion: 1,
-          ok: false,
-          error: { code: mirageFailureCode(error), message: error.message },
-        }),
-      );
-    else err(error.message);
+    const failure = failedMirageCommand(error, argv);
+    if (jsonRequested(argv)) out(JSON.stringify(failure));
+    else err(failure.error.message);
   };
   let parsed;
   try {
@@ -651,7 +712,7 @@ export async function runMirageCommand( // NOSONAR: the command dispatch of the 
       invocationError(error);
       return command === 'preflight' ? 2 : 1;
     }
-    out(mirageCommandHelp(command));
+    out(mirageCommandHelp(command, positionals[1]));
     return 0;
   }
   if (args.help || command === 'help') {
@@ -697,7 +758,6 @@ Live access uses the selected connected browser identity. Exact parity requires 
     const isCapture = checkMirageSyntax(parsed);
     for (const token of tokens) {
       if (token.kind === 'option' && token.name === 'port') runtimePort(token.value);
-      if (token.kind === 'option' && token.value === '') throw new Error(`--${token.name} requires a nonempty value`);
     }
 
     assertSourceProfileFlags(args);
@@ -715,9 +775,6 @@ Live access uses the selected connected browser identity. Exact parity requires 
     if (args.simulation !== undefined && !SIMULATION_LEVELS.includes(args.simulation))
       throw new Error(choiceMessage('--simulation', SIMULATION_LEVELS, args.simulation));
     if (isCapture && !args.cdp) throw new Error(`${command} requires --cdp for the intended connected browser.`);
-    if (isCapture && args.preset)
-      throw new Error(`${command} does not apply presets. Apply --preset when starting serve.`);
-
     nodeHeapOption(args['node-heap']);
     if (command === 'serve' && !processEntry) throw new Error('mirage serve runs as its own process.');
     if (command === 'render' && (!args.path.startsWith('/') || args.path.startsWith('//') || args.path.includes('\\')))
@@ -770,21 +827,21 @@ Live access uses the selected connected browser identity. Exact parity requires 
       if (args['data-model'] != null && !['standard', 'enhanced'].includes(args['data-model']))
         throw new Error('--data-model must be standard or enhanced.');
       if (project && args.portal && !project.portals.some((p) => p.id === args.portal))
-        throw new Error(`Portal '${args.portal}' is not configured in ${project.configFile}`);
+        throw unknownPortal(project, args.portal);
       if (args.profile && runtime.kind !== 'power-pages')
         throw new Error('Startup profiles require a Power Pages site.');
-      if (command === 'preflight')
-        exitCode = await runPreflight(args, {
-          cwd,
-          givenScenario,
-          project,
-          profileMirage,
-          siteSettings,
-          stateDir,
-          runtime,
-          simulation,
-          out,
-        });
+      const context = {
+        cwd,
+        givenScenario,
+        project,
+        profileMirage,
+        siteSettings,
+        stateDir,
+        runtime,
+        simulation,
+        out,
+      };
+      if (command === 'preflight') exitCode = await runPreflight(args, context);
       else if (runtime.kind !== 'power-pages') {
         if (!['serve', 'inspect'].includes(command)) throw new Error(`${command} requires a Power Pages runtime.`);
         if (args.source || args.portal || args.cdp)
@@ -795,6 +852,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
         if (processEntry && command === 'serve') verifyChildBinding(args, siteSettings, roots);
         const order = project?.solutionOrder ?? args['solution-order'] ?? profileMirage?.solutionOrder;
         if (command === 'inspect') {
+          await checkInspected(args, context);
           // The same Dataverse API validation as serve's startup (lib/standalone-runtime.mjs).
           const { standaloneDataverseSettings } = await import('./lib/dataverse-settings.mjs');
           standaloneDataverseSettings(runtime.kind, runtimeOptions({ project, catalogue: profileMirage }).dataverse);
@@ -962,26 +1020,22 @@ Live access uses the selected connected browser identity. Exact parity requires 
           }
         }
       } else if (project && command === 'inspect') {
+        await checkInspected(args, context);
         const selected = args.portal ? project.portals.filter((p) => p.id === args.portal) : project.portals;
         const bootstrapped = await bootstrapProject({ ...project, portals: selected });
         // A source with zero recognised pages is not a portal: fail loudly, naming its layout.
         for (const { portal } of bootstrapped.portals) assertPortalSource(portal);
         const choice = startupPresetChoice(args, { project, catalogue: profileMirage });
-        const { hostInputs, resolvedOperations, withStepVerdicts } = await import('./lib/plugin-step-report.mjs');
-        const stepFindings = new Map();
-        for (const { id, portal, metadata, solutionData } of bootstrapped.portals) {
-          const { operations, diagnostics } = await resolvedOperations({
-            ...hostInputs(args, {
+        const metadataFindings = new Map();
+        for (const loaded of bootstrapped.portals)
+          metadataFindings.set(
+            loaded.id,
+            await inspectedMetadata(loaded, args, runtime, {
               project,
-              portal: selected.find((item) => item.id === id),
+              portal: selected.find((item) => item.id === loaded.id),
               projectRoot: path.dirname(project.configFile),
             }),
-            sources: { metadata, solutionData },
-            portal,
-            runtime,
-          });
-          stepFindings.set(id, [...withStepVerdicts(metadata.diagnostics, operations), ...diagnostics]);
-        }
+          );
         out(
           JSON.stringify(
             {
@@ -1029,7 +1083,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
                   lists: portal.lists.length,
                   liquidSyntax: createPortalRenderer(portal).inspectCapabilities(),
                   solutionMetadata: metadata.summary,
-                  diagnostics: [...portal.diagnostics, ...stepFindings.get(id)],
+                  diagnostics: [...portal.diagnostics, ...metadataFindings.get(id)],
                 }),
               ),
               solutions: project.solutions,
@@ -1060,13 +1114,8 @@ Live access uses the selected connected browser identity. Exact parity requires 
         try {
           for (let index = 0; index < project.portals.length; index++) {
             const portal = project.portals[index];
-            // Each portal keeps its own state directory (cache/, assets/ and evidence/ live
-            // next to the state file): --state DIR/FILE becomes DIR/<portal>/FILE.
             const stateFile = args.state
-              ? (() => {
-                  const state = path.parse(path.resolve(args.state));
-                  return path.join(state.dir, portal.id, state.base);
-                })()
+              ? portalStateFile(args.state, project, portal)
               : projectStateFile(project, portal.id, path.join(stateDir, 'simulator/projects'));
             const startup = startupPresetChoice(args, { project, catalogue: profileMirage });
             const simulator = await createSimulator({
@@ -1162,7 +1211,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
                 return {
                   id: portal.id,
                   sourceDir: portal.sourceDir,
-                  stateFile,
+                  ...stateReport(stateFile, simulation?.level),
                   url: simulator.url,
                   adminUrl: adminEntryOf(simulator),
                   appsUrl: simulator.appsUrl,
@@ -1227,26 +1276,31 @@ Live access uses the selected connected browser identity. Exact parity requires 
         const dataModel =
           args['data-model'] ?? (project ? configuredPortal?.dataModel : siteMirage?.dataModel) ?? undefined;
         if (command === 'inspect') {
-          const profileConfig = resolveDeploymentProfiles(
-            siteMirage?.deploymentProfiles ?? configuredPortal?.deploymentProfiles,
-          );
-          if (deploymentProfile && Object.keys(profileConfig.profiles).length)
-            throw new Error('Use deploymentProfiles or legacy deploymentProfile, not both.');
-          const activeProfiles = await loadDeploymentProfiles(profileConfig);
+          await checkInspected(args, context);
+          const profileConfig = resolveDeploymentProfiles(siteMirage?.deploymentProfiles);
+          const loaded = await loadInspectedPortal(sourceDir, {
+            config: selectedConfig,
+            siteMirage,
+            args,
+            deploymentProfile,
+            deploymentProfiles: profileConfig,
+            dataModel,
+            observed: siteMirage?.observed,
+          });
           // A source with zero recognised pages is not a portal: fail loudly, naming its layout.
-          const portal = assertPortalSource(
-            await importPortal(sourceDir, {
-              deploymentProfile: activeProfiles.pagesFile ? activeProfiles.profile : deploymentProfile,
-              deploymentProfileFile: activeProfiles.pagesFile,
-              dataModel,
-            }),
-          );
+          const { portal, metadata, solutionData, activeProfiles, sources } = loaded;
+          assertPortalSource(portal);
+          const metadataFindings = await inspectedMetadata(loaded, args, runtime, {
+            catalogue: siteMirage,
+            projectRoot: sourceConfigFile ? path.dirname(path.resolve(sourceConfigFile)) : cwd,
+          });
+          const diagnostics = [...portal.diagnostics, ...metadataFindings, ...solutionData.diagnostics];
           const choice = startupPresetChoice(args, { project, catalogue: siteMirage });
           out(
             JSON.stringify(
               {
                 sourceDir: portal.sourceDir,
-                ...(await inspectPortalSources(selectedConfig, args)),
+                ...sources,
                 startupPreset: { name: choice.preset, mode: choice.presetMode, from: choice.from },
                 profileSelection: deploymentProfilesSummary(profileConfig, activeProfiles),
                 format: portal.format,
@@ -1267,13 +1321,16 @@ Live access uses the selected connected browser identity. Exact parity requires 
                 forms: portal.forms.length,
                 lists: portal.lists.length,
                 liquidSyntax: createPortalRenderer(portal).inspectCapabilities(),
-                diagnostics: portal.diagnostics,
+                solutionLayers: solutionData.layers.map(({ solution }) => solution),
+                solutionData: solutionData.stats,
+                solutionMetadata: metadata.summary,
+                diagnostics,
               },
               null,
               2,
             ),
           );
-          exitCode = portal.diagnostics.some((d) => d.code?.startsWith('invalid')) ? 1 : 0;
+          exitCode = diagnostics.some((d) => d.code?.startsWith('invalid')) ? 1 : 0;
         } else if (
           command === 'serve' ||
           command === 'render' ||
@@ -1467,7 +1524,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
               exitCode = response.ok ? 0 : 1;
               await simulator.close();
             } else {
-              const organizationReport = groupReport(simulator, selectedConfig, members, stateFile);
+              const organizationReport = groupReport(simulator, selectedConfig, members, { stateFile });
               const discovery = path.join(stateDir, 'simulator', `session-${process.pid}.json`);
               await fs.mkdir(path.dirname(discovery), { recursive: true });
               await fs.writeFile(
@@ -1514,8 +1571,8 @@ Live access uses the selected connected browser identity. Exact parity requires 
                     appsUrl: simulator.appsUrl,
                     sourceDir,
                     ...startedSources(selectedConfig, solutionRoots, simulator),
-                    ...organizationReport,
-                    stateFile,
+                    ...groupReport(simulator, selectedConfig, members, stateReport(stateFile, simulation?.level)),
+                    ...stateReport(stateFile, simulation?.level),
                     discovery,
                     // Portal pages carry only site-setting headers unless confinement is opted in.
                     confinePortalPages: startedConfig.confinePortalPages,
@@ -1592,7 +1649,7 @@ async function catalogueSiteMirage(args, cwd, project) {
     catalogue.root.defaultSite ??
     Object.keys(catalogue.sites)[0];
   const selected = catalogue.sites[name];
-  if (!selected && args['source-profile']) throw new Error(`Unknown Mirage configuration '${name}'.`);
+  if (!selected && args['source-profile']) throw unknownSite(name, catalogue.sites);
   if (!selected) return undefined;
   const kind = args.runtime ?? selected.mirage?.runtime?.kind;
   if (!project && kind && kind !== 'power-pages') {
@@ -1618,7 +1675,7 @@ async function projectDataSource(options) {
   const project = await loadProjectConfig(options.project);
   const portalId = options.portal ?? project.defaultPortal;
   const portal = project.portals.find((candidate) => candidate.id === portalId);
-  if (!portal) throw new Error(`Portal '${portalId}' is not configured in ${project.configFile}`);
+  if (!portal) throw unknownPortal(project, portalId);
   return {
     source: portal.sourceDir,
     dataModel: portal.dataModel ?? undefined,

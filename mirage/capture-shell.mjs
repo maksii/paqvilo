@@ -1,5 +1,4 @@
-import { isEntryPoint } from '../lense/entry-point.mjs';
-import { reportCliError } from './cli-output.mjs';
+import { startedAsProgram, reportCliError } from './cli-output.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -382,6 +381,6 @@ export async function runCaptureShellCommand(args, { stdout = process.stdout, st
   }
 }
 
-if (isEntryPoint(import.meta.url)) {
+if (startedAsProgram(import.meta.url)) {
   process.exitCode = await runCaptureShellCommand(toolArguments('capture-shell'));
 }

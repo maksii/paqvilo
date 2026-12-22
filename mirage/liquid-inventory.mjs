@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-import { isEntryPoint } from '../lense/entry-point.mjs';
-import { reportCliError } from './cli-output.mjs';
+import { startedAsProgram, reportCliError } from './cli-output.mjs';
 import { assertReportOutput } from './lib/report-output.mjs';
 import { assertProjectOutput } from './lib/project-output.mjs';
-import { assertToolPaths, parseToolArgs, toolOptionsHelp, inventoryInputs } from './tool-options.mjs';
+import { assertToolPaths, parseToolArgs, inventoryInputs } from './tool-options.mjs';
+import { mirageToolHelp, mirageToolUsage } from './tool-registry.mjs';
 /**
  * Liquid inventory for an exported Power Pages site (PAC standard YAML or enhanced data model).
  *
@@ -831,12 +831,11 @@ function summarize(report) {
 
 async function main(argv = process.argv.slice(2)) {
   const options = parseToolArgs('liquid-inventory', argv);
-  const usage = `Usage: paqvilo mirage liquid-inventory ${toolOptionsHelp('liquid-inventory')}`;
   if (options.help) {
-    console.log(usage);
+    console.log(mirageToolHelp('liquid-inventory').trimEnd());
     return 0;
   }
-  if (!(options.portal || options.config || options.site)) throw new Error(usage);
+  if (!(options.portal || options.config || options.site)) throw new Error(mirageToolUsage('liquid-inventory'));
   assertToolPaths('liquid-inventory', options);
   const inputs = await inventoryInputs(options);
   if (options.out) {
@@ -860,7 +859,7 @@ async function main(argv = process.argv.slice(2)) {
   return options.strict && report.unsupported.length ? 1 : 0;
 }
 
-if (isEntryPoint(import.meta.url))
+if (startedAsProgram(import.meta.url))
   /* NOSONAR: module-level promise chain must not block evaluation */ main().then(
     (code) => {
       process.exitCode = code;

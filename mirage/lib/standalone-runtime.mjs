@@ -35,7 +35,7 @@ import { offlineSessionState } from './model-driven/offline.mjs';
 import { canvasAppNames, solutionApps } from './model-driven/catalogue.mjs';
 import { createSolutionMetadataOverlay } from './dataverse-solution-metadata.mjs';
 import { createSourceSolutionComponentStorage } from './dataverse-source-components.mjs';
-import { applySolutionData, solutionSeedRows } from './solution-data.mjs';
+import { applySolutionData, environmentVariableLayers, solutionSeedRows } from './solution-data.mjs';
 import {
   ADMIN_CSP,
   adminAssetFile,
@@ -328,10 +328,18 @@ function profileDefaultLocation({ setup, project }) {
   bootstrapTimings.packsMs = Math.round(performance.now() - seedStarted);
   seedStarted = performance.now();
   startupPhase('preset-library');
+  const variableLayers = (local, deployment) =>
+    environmentVariableLayers({
+      local,
+      startupProfile: options.startupProfile,
+      configured: options.environmentVariables,
+      deployments: [deployment],
+    });
   const boot = initialOrganizationState({
     solutionData: sources.solutionData,
     packs,
     environmentVariables: options.environmentVariables,
+    variableLayers: variableLayers(),
   });
   bootstrapTimings.presetLibraryMs = Math.round(performance.now() - seedStarted);
   seedStarted = performance.now();
@@ -558,6 +566,7 @@ function profileDefaultLocation({ setup, project }) {
   const solutionDataOptions = (next) => ({
     webApiTables: Object.keys(next.solutionData.mappings),
     environmentVariables: environmentOverrides(),
+    variableLayers: variableLayers(store.state.simulator?.environmentVariables, profile),
     connectionReferences: profile?.connectionReferences ?? [],
     presetLibrary: boot.presetLibrary,
   });

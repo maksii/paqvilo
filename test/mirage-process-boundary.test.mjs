@@ -165,9 +165,11 @@ async function sameContract(t, work, selectors) {
   const published = shapeOf(realRecord);
   for (const [key, kind] of Object.entries(shapeOf(doubleRecord)))
     assert.equal(published[key], kind, `a real runtime publishes ${key} as the double does`);
+  // A dry run names no state file; its key is the path the file would have.
+  const writesState = (session) => session.writesFiles.includes(session.stateFile ?? session.stateKey);
   assert.equal(
-    double.writesFiles.includes(double.stateFile),
-    real.writesFiles.includes(real.stateFile),
+    writesState(double),
+    writesState(real),
     'the double writes a state file exactly when a real runtime of this command line does',
   );
   for (const session of [real, double]) {

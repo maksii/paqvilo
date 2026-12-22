@@ -14,7 +14,9 @@ In a project, use `npx --no-install paqvilo`. In a toolkit checkout, use `node b
 When parsing JSON, call the CLI directly because `npm run` adds a preamble to stdout.
 
 To check syntax without starting a session, request help for the exact action. For example,
-`paqvilo lense agent events --help` lists the event options. Lense command help also accepts
+`paqvilo lense agent events --help` lists the event options and `paqvilo mirage data scaffold --help` those of that
+action; without the action the help covers every action of the command. Tool help also gives the defaults and the exit
+status. Lense command help also accepts
 `--json` when the command itself is interactive. For example, `paqvilo lense dev --help --json`
 returns a help document with `command`, `ok` and `usage`. It does not start a browser.
 Help checks option names and actions. A successful help request does not validate paths, credentials
@@ -94,6 +96,10 @@ npx --no-install paqvilo lense resources --config './My Portal/paqvilo.config.ym
 npx --no-install paqvilo mirage preflight --project './My Portal/mirage.project.yml' --json > preflight.json 2> preflight-errors.log
 ```
 
+A reader may close the output early (`paqvilo mirage preflight --json | head`). The command then ends without an error
+message and keeps its own exit status. `mirage serve` and other commands that run until you stop them shut down, as after
+Ctrl+C, the next time they print something.
+
 | Commands                                                                                            | Output and exit status                                                                                                                                                                         |
 | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `init`, `setup`, `doctor --setup`                                                                   | `--json` supported; failure 1. `init --check` and `--ready` return 1 for unfinished projects.                                                                                                  |
@@ -124,6 +130,10 @@ An unknown command or subcommand is one stderr line naming it and the valid choi
 paqvilo: Unknown command "bogus". Choose lense, mirage, dataverse, analyze, init, setup or doctor. Run paqvilo --help for options.
 ```
 
+A mistyped command, action or option also names the closest one the command accepts, at most two edits away:
+`Closest command: list.`, `Closest action: start.` or `Closest option: --config.`. In JSON the same name is
+`error.suggestion`.
+
 With `--json`, an unknown command of `paqvilo`, `lense`, `mirage` or `dataverse` has the code `unknown_command`. An
 unknown action of a command is an argument error with its family's code from the table below: `lense model-driven bogus`
 is `invalid_argument`, `mirage data bogus` is `MIRAGE_FAILED` and `mirage trace bogus` is `InvalidArguments`.
@@ -153,14 +163,36 @@ workspace that creates that file. Other argument errors keep the code of their c
 
 A rejected duplicate option is `invalid_argument`.
 
+### Errors about names, files and ports
+
+- An unknown `--profile`, `--portal`, `--site`, `--env` or `--preset` lists the configured ones, close matches first.
+- A refused catalogue setting starts with the file that holds it, `paqvilo.config.local.yml` when the personal file is
+  the cause: `paqvilo.config.yml: sites.contoso.mirage.port must be ...`. A refused project setting starts with
+  `Project file <path>:`. A file that is not valid YAML or JSON is named with the position, never with its content; this
+  includes the `--manifest`, `--catalogue`, `--connection` and `--registration` files of `paqvilo dataverse` and the
+  `--state` file of `mirage data` and `mirage serve`.
+- A path that cannot be read names its option: `--source portal cannot be accessed (permission denied); check its
+permissions.`
+- A port in use names the port, `--port 0` and the `paqvilo mirage whoami --url` command that shows whether a Mirage
+  uses it.
+- A Secret environment variable with a plain value names the Solution file, startup profile, project file or deployment
+  profile that holds the value, and never the value.
+
 On a Node.js version older than 26.13.1, every command prints the found and the required version and exits 1 (code
 `unsupported_node` with `--json`). On a newer major version it prints one warning line on stderr and continues.
 
 ## Defaults and validation
 
 - Lense settings resolve from explicit flags, shell `PAQVILO_*`, `.env`, `paqvilo.config.local.yml`, then the catalogue
-  ([precedence](configuration.md#personal-settings-and-worktrees)). Empty option values are rejected rather than falling
-  back to a default; an empty resource search means no filter.
+  ([precedence](configuration.md#personal-settings-and-worktrees)). Every command rejects an empty or blank option value
+  (`--source ""`, as a script with an unset variable passes) rather than falling back to a default. The one exception is
+  an empty resource search, which means no filter.
+- `mirage inspect` checks the startup preset and the same settings as `mirage preflight` (observed behaviour, data packs,
+  operation modes, connections) and fails with the same message. It reads the Solutions a start would use, from
+  `--solution-root`, the catalogue or discovery, and reports them in `solutionLayers`, `solutionData`,
+  `solutionMetadata` and `diagnostics`.
+- `--state FILE` is used as given by `mirage start` and `mirage serve`. Only a `mirage serve --project` that runs several
+  portals at once gives each its own folder: `DIR/FILE` becomes `DIR/<portal>/FILE`.
 - Argument mistakes are rejected before source reads or startup where the command can check them independently; Mirage
   `data --rows` and `--count` are checked even when the selected catalogue or project is missing.
 - `resources`: 100 results at offset 0 by default; `--limit` is 1–500.

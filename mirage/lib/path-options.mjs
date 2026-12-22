@@ -8,14 +8,14 @@ const lineColumn = (text, index) => {
 const endOfInput = (error) => /Unexpected end of JSON input/.test(error.message);
 
 /**
- * Where JSON text stops parsing ("line L, column C" or "unexpected end of input"), never quoting the text: parser
- * messages repeat the start of the content, which may be a token. When the message names no position, the first
- * prefix that fails for a reason other than its end is found by bisection (a failing prefix only grows).
+ * Where JSON text stops parsing ("line L, column C" or "unexpected end of input at line L, column C"), never quoting the
+ * text: parser messages repeat the start of the content, which may be a token. When the message names no position, the
+ * first prefix that fails for a reason other than its end is found by bisection (a failing prefix only grows).
  */
 export function jsonErrorPosition(text, error) {
   const position = /at position (\d+)/.exec(error.message)?.[1];
   if (position !== undefined) return lineColumn(text, Number(position));
-  if (endOfInput(error)) return 'unexpected end of input';
+  if (endOfInput(error)) return `unexpected end of input at ${lineColumn(text, text.length)}`;
   const fails = (length) => {
     try {
       JSON.parse(text.slice(0, length));
