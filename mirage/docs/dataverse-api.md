@@ -139,10 +139,14 @@ Client notes:
   then also sends the application's other `http://` requests there, except to hosts in `no_proxy`. .NET Framework
   ignores `http_proxy`: set `port: 80` for it, which must be free and on macOS and Linux needs administrator rights. Use
   the constructor that takes a token provider. `IOrganizationService` calls go to the
-  [SOAP endpoint](#soap-organization-service). A connection string (`AuthType=ClientSecret;...` or another `AuthType`)
-  cannot use the local authority: MSAL needs a trusted https authority, and the connection string takes no custom
-  certificate authority or `WithInstanceDiscovery(false)`. Use the token-provider constructor,
-  `new ServiceClient(new Uri(origin), url => GetTokenAsync(), useUniqueInstance: true)`.
+  [SOAP endpoint](#soap-organization-service). The supported form is the token-provider constructor,
+  `new ServiceClient(new Uri(origin), url => GetTokenAsync(), useUniqueInstance: true)`. A connection string
+  (`AuthType=ClientSecret;...`) cannot use the local authority in the usual setup: MSAL refuses an http authority, and
+  the connection string takes no certificate authority of its own and no `WithInstanceDiscovery(false)`. It connects
+  only with `tls: true`, a certificate that the operating system trusts, and port 443 or a CONNECT proxy
+  (`https_proxy`) that leads port 443 to Mirage, because the client drops the port over https too. It then also calls
+  `login.microsoftonline.com`; the connection works when that call is blocked, and the call leaves your machine when
+  nothing blocks it.
 - **`Microsoft.CrmSdk.XrmTooling.CoreAssembly`** (`CrmServiceClient`, .NET Framework, used by XrmToolBox) lets Entra
   validate the authority of its own authentication types, so it cannot use the local authority. Set `port: 80`, register
   an `IOverrideAuthHookWrapper` in `CrmServiceClient.AuthOverrideHook` and construct

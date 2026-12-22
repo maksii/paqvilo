@@ -53,7 +53,7 @@ async function work(t) {
   page.on('pageerror', (error) => errors.push(error.message));
   return { root, page, errors, resources };
 }
-async function organization(t, options = {}) {
+async function organization(t, { polymorphic, ...options } = {}) {
   const context = await work(t),
     { root } = context,
     solution = path.join(root, 'solution');
@@ -65,7 +65,7 @@ async function organization(t, options = {}) {
     'AppModules/x_workspace/AppModule.xml': `<AppModule><UniqueName>x_workspace</UniqueName><AppModuleId>{${APP}}</AppModuleId><LocalizedNames><LocalizedName description="Invented workspace" languagecode="1033"/></LocalizedNames><AppModuleComponents><AppModuleComponent type="1" schemaName="x_item"/></AppModuleComponents></AppModule>`,
   };
   const sharedTargetId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
-  if (options.polymorphic) {
+  if (polymorphic) {
     files['Entities/x_item/Entity.xml'] = files['Entities/x_item/Entity.xml'].replace(
       '</attributes>',
       '<attribute PhysicalName="x_customer"><Name>x_customer</Name><Type>lookup</Type><displaynames><displayname description="Customer" languagecode="1033"/></displaynames></attribute></attributes>',
@@ -124,7 +124,7 @@ async function organization(t, options = {}) {
       mappings: { x_item: { entitySet: 'x_items', idColumn: 'x_itemid', nameColumn: 'x_name' } },
       tables: {
         x_item: [{ x_itemid: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', x_name: 'Visible local row' }],
-        ...(options.polymorphic
+        ...(polymorphic
           ? {
               x_targeta: [{ x_targetaid: sharedTargetId, x_name: 'First target' }],
               x_targetb: [{ x_targetbid: sharedTargetId, x_name: 'Second target' }],
