@@ -44,6 +44,8 @@ import { flowVault } from './flow-vault.mjs';
 import { packFlowActions } from './flow-actions.mjs';
 import { effectiveEnvironmentVariables } from './secret-resolver.mjs';
 import { recordHttpError, statusFromHttp } from './trace-store.mjs';
+import { stringifyExactJson } from './exact-numeric.mjs';
+import { contentText, headerValue, isContentObject, readContent, sendContent } from './http-content.mjs';
 import { cloneStateData } from './state-clone.mjs';
 
 // Own properties only, for the maps keyed by flow-author, connector or request text: a name such as constructor, __proto__
@@ -229,13 +231,13 @@ function expandRows(store, service, entity, rows, specs, select) {
     // Retain the join keys before the nested projection drops lookup columns or their companion partition IDs.
     const targetMapping = store.resolveMapping(rel.entity);
     const keys = targets.map((target) => joinKey(target, rel.to, targetMapping, mapping, rel.many !== false));
+    const targetsById = groupById(keys);
     expandRows(store, service, rel.entity, targets, spec.expand, spec.select);
     for (const row of rows) {
       const from = joinKey(row, rel.from, mapping, targetMapping, rel.many === false);
-      let linked =
-        from.id == null
-          ? []
-          : targets.filter((_, i) => same(keys[i].id, from.id) && samePartition(keys[i].partition, from.partition));
+      let linked = (from.id == null ? [] : (targetsById.get(String(from.id).toLowerCase()) ?? []))
+        .filter((i) => samePartition(keys[i].partition, from.partition))
+        .map((i) => targets[i]);
       if (spec.top != null) linked = linked.slice(0, Number(spec.top));
       row[spec.navigation] = rel.many === false ? (linked[0] ?? null) : linked;
     }
@@ -253,6 +255,18 @@ function expandRows(store, service, entity, rows, specs, select) {
         ),
       ),
     );
+}
+// The indexes of the join keys by their id without case, in order, so a parent finds its rows without reading every one.
+function groupById(keys) {
+  const groups = new Map();
+  for (const [index, { id }] of keys.entries()) {
+    if (id == null) continue;
+    const key = String(id).toLowerCase(),
+      group = groups.get(key);
+    if (group) group.push(index);
+    else groups.set(key, [index]);
+  }
+  return groups;
 }
 function joinKey(row, name, mapping, other, lookup) {
   const value = row[name];
@@ -756,7 +770,7 @@ export { rewrite };
 function appendHttpQueries(url, queries) {
   try {
     const parsed = new URL(url);
-    for (const [key, value] of Object.entries(queries)) parsed.searchParams.append(key, String(value));
+    for (const [key, value] of Object.entries(queries)) parsed.searchParams.append(key, contentText(value));
     return parsed.href;
   } catch {
     fail('ProviderFailed', 'The http request uri is invalid.');
@@ -776,18 +790,42 @@ function appendHttpQueries(url, queries) {
     }
   let url = rewrite(raw, settings?.rewrites);
   if (!nextLink && isMap(p.queries)) url = appendHttpQueries(url, p.queries);
-  const headers = isMap(p.headers) ? Object.fromEntries(Object.entries(p.headers).map(([k, v]) => [k, String(v)])) : {};
-  const json = p.body !== undefined && p.body !== null && typeof p.body !== 'string';
-  if (json && !Object.keys(headers).some((k) => k.toLowerCase() === 'content-type'))
-    headers['content-type'] = 'application/json';
-  let requestBody;
-  if (p.body != null) requestBody = json ? JSON.stringify(p.body) : p.body;
+  const headers = isMap(p.headers)
+    ? Object.fromEntries(Object.entries(p.headers).map(([k, v]) => [k, contentText(v)]))
+    : {};
+  const authorization = httpAuthorization(p.authentication);
+  if (authorization !== null && headerValue(headers, 'authorization') === undefined)
+    headers.Authorization = authorization;
   return {
     method: String(nextLink ? 'GET' : (p.method ?? 'GET')).toUpperCase(),
     url,
     headers,
-    body: requestBody,
+    body: httpBody(p.body, headers),
   };
+}
+// Text goes as it is, a content object as its bytes and anything else as JSON; headers take the type unless they name one.
+function httpBody(body, headers) {
+  let sent = body ?? undefined;
+  if (isContentObject(body)) sent = sendContent(body, headers);
+  else if (sent !== undefined && typeof body !== 'string') {
+    if (headerValue(headers, 'content-type') === undefined) headers['content-type'] = 'application/json';
+    sent = stringifyExactJson(body);
+  }
+  return sent;
+}
+// The Http action's own authentication: Basic (UTF-8 user name and password) and Raw (the header value) are sent. Every other
+// type needs an identity this runtime does not have; the flow contract warns about it (flow-runtime.mjs).
+export const HTTP_AUTHENTICATION_TYPES = Object.freeze(['basic', 'raw']);
+function httpAuthorization(authentication) {
+  if (!isMap(authentication)) return null;
+  const text = (value) => (value == null ? '' : contentText(value)),
+    type = String(authentication.type).toLowerCase();
+  if (type === 'basic')
+    return (
+      'Basic ' +
+      Buffer.from(`${text(authentication.username)}:${text(authentication.password)}`, 'utf8').toString('base64')
+    );
+  return type === 'raw' && authentication.value != null ? text(authentication.value) : null;
 }
 const nextLinkOf = (body) => (isMap(body) ? (body['@odata.nextLink'] ?? body.nextLink ?? undefined) : undefined);
 
@@ -855,7 +893,7 @@ async function sendLoopback({ method, url, headers, body }, context) {
   const deadline = new AbortController();
   const disarm = armDeadline(() => deadline.abort(), timeBudgetMs(context.timeoutMs));
   const signal = AbortSignal.any([deadline.signal, ...(context.signal ? [context.signal] : [])]);
-  let response, text;
+  let response, bytes;
   try {
     response = await loopbackFetch(url, {
       method,
@@ -863,25 +901,27 @@ async function sendLoopback({ method, url, headers, body }, context) {
       ...(body === undefined || ['GET', 'HEAD'].includes(method) ? {} : { body }),
       signal,
     });
-    text = await response.text();
+    bytes = await response.arrayBuffer();
   } catch (error) {
     failLoopbackCall(error, deadline, context.signal);
   } finally {
     disarm();
   }
-  let parsed = text;
-  if (/json/i.test(response.headers.get('content-type') ?? '') && text) {
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      fail('ProviderFailed', 'The local http service answered with invalid JSON.');
-    }
+  let answer;
+  try {
+    // A flow computes with exact numbers; a code app or canvas call reads plain JSON.
+    answer = readContent(new Uint8Array(bytes), response.headers.get('content-type'), {
+      exact: context.caller === 'flow',
+      raw: context.rawContent === true,
+    });
+  } catch {
+    fail('ProviderFailed', 'The local http service answered with invalid JSON.');
   }
-  const nextLink = nextLinkOf(parsed);
+  const nextLink = nextLinkOf(answer);
   return {
     statusCode: response.status,
     headers: Object.fromEntries(response.headers),
-    body: text ? parsed : null,
+    body: answer,
     ...(nextLink ? { nextLink } : {}),
   };
 }
@@ -1166,7 +1206,9 @@ const SCRIPT_RESTORE =
               request: req,
               timeoutMs: context.timeoutMs ?? DEFAULT_CONNECTOR_TIMEOUT_MS,
               signal: context.signal ?? null,
-              send: (outgoing) => exchange(outgoing, context),
+              exact: context.caller === 'flow',
+              // The script reads the answer's own bytes, never a content object.
+              send: (outgoing) => exchange(outgoing, { ...context, rawContent: true }),
             })
           : await exchange(req, context);
       return applyResponsePolicies(connector, operationId, answer, connection);
@@ -1633,6 +1675,11 @@ function approvalsProvider(store, { now, uuid }) {
     get: (id) => {
       const approval = approvalNamed(store?.state?.simulator?.approvals, id);
       return approval ? structuredClone(approval) : null;
+    },
+    /** The outputs a completed approval gives its waiting action; null when it does not exist. */
+    outputs: (id) => {
+      const approval = approvalNamed(store?.state?.simulator?.approvals, id);
+      return approval ? approvalOutputs(approval) : null;
     },
     list: ({ status } = {}) =>
       Object.values(store?.state?.simulator?.approvals ?? {})
@@ -2556,7 +2603,13 @@ export function createConnectorRuntime({
       },
     },
     /** Approval records (state.simulator.approvals); respond() answers the outputs of the waiting action. */
-    approvals: { get: approvals.get, list: approvals.list, respond: approvals.respond, close: approvals.close },
+    approvals: {
+      get: approvals.get,
+      outputs: approvals.outputs,
+      list: approvals.list,
+      respond: approvals.respond,
+      close: approvals.close,
+    },
     /** Cancels every pending sign-in: its completion rejects, and the close answers once each sign-in's loopback listener has
      * closed and its token exchange has returned. */
     async close() {

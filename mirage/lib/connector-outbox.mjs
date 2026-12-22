@@ -3,6 +3,7 @@
 // (https://learn.microsoft.com/connectors/teams/, /office365/, /outlook/, /sendmail/). Designer exports flatten a
 // request object into "<object>/<name>" parameters; a hand-written flow may nest it, and both read the same.
 import { DataError } from './data-error.mjs';
+import { stringifyExactJson } from './exact-numeric.mjs';
 
 const MAIL_SENDS = ['SendEmailV2', 'SendEmail'];
 export const OUTBOX_OPERATIONS = Object.freeze({
@@ -55,7 +56,7 @@ function fieldsOf(parameters) {
   return fields;
 }
 
-const textOf = (value) => (value == null || typeof value === 'string' ? (value ?? null) : JSON.stringify(value));
+const textOf = (value) => (value == null || typeof value === 'string' ? (value ?? null) : stringifyExactJson(value));
 const listOf = (value, separators) =>
   String(value ?? '')
     .split(separators)

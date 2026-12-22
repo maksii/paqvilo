@@ -45,10 +45,35 @@ const unsupportedKeywords = new Set([
 const unsupported = (message) => {
   throw new DataError(message, 501, 'LocalFlowUnsupported');
 };
+const WORK_LIMIT = 10_000,
+  WORK_PER_ENTRY = 1000,
+  MAX_WORK = 1_000_000;
+// The evaluation checks a value may use: a list of rows needs more than one small object, so each object and array inside the
+// value adds to the limit. The schema traversal keeps the fixed limit, since a schema does not grow with its data.
+function evaluationLimit(value) {
+  const open = [value];
+  let limit = WORK_LIMIT - WORK_PER_ENTRY;
+  while (open.length && limit < MAX_WORK) {
+    const current = open.pop();
+    if (!Array.isArray(current) && !map(current)) continue;
+    limit += WORK_PER_ENTRY;
+    for (const child of Object.values(current)) if (child && typeof child === 'object') open.push(child);
+  }
+  return Math.min(Math.max(limit, WORK_LIMIT), MAX_WORK);
+}
 const bounded = (depth, state, kind, count = 1) => {
   if (depth > 32) unsupported('The cloud-flow input schema exceeds the local nesting limit.');
   state[kind] += count;
-  if (state[kind] > 10000) unsupported('The cloud-flow input schema exceeds the local validation work limit.');
+  if (state[kind] <= WORK_LIMIT) return;
+  if (kind === 'schemas')
+    unsupported(
+      `The cloud-flow input schema exceeds the local validation work limit of ${WORK_LIMIT} schema traversal checks.`,
+    );
+  state.limit ??= evaluationLimit(state.value);
+  if (state.checks > state.limit)
+    unsupported(
+      `The cloud-flow input exceeds the local validation work limit of ${state.limit} evaluation checks for its size.`,
+    );
 };
 
 /** Keyword and limit checks of a schema; they fail for an unsupported schema whatever the body is. */
@@ -123,9 +148,12 @@ function equalValue(a, b, depth, state) {
   );
 }
 
+// The mismatch of a schema branch, which only its combination reads: one error, so that many rows do not each build another.
+const BRANCH_MISMATCH = new DataError('The value does not match this schema branch.', 400, 'InvalidRequest');
 function validate(value, schema, name, depth, state) {
   bounded(depth, state, 'checks');
   const invalid = (message) => {
+    if (state.branches) throw BRANCH_MISMATCH;
     throw new DataError(`Cloud-flow input ${name} ${message}.`, 400, 'InvalidRequest');
   };
   if (schema === true) return;
@@ -156,14 +184,16 @@ function validateCombinations(value, schema, name, depth, state, invalid) {
 
 function validateCombination(value, keyword, schema, name, depth, state, invalid) {
   let matching = 0;
+  state.branches++;
   for (const branch of schema[keyword]) {
     try {
       validate(value, branch, name, depth + 1, state);
       matching++;
     } catch (error) {
-      if (error.code !== 'InvalidRequest') throw error;
+      if (error !== BRANCH_MISMATCH) throw error;
     }
   }
+  state.branches--;
   if (
     (keyword === 'allOf' && matching !== schema[keyword].length) ||
     (keyword === 'anyOf' && matching === 0) ||
@@ -190,7 +220,7 @@ function validateArray(value, items, name, depth, state) {
 }
 
 export function validateFlowInput(value, schema = {}, name = 'body', depth = 0) {
-  const state = { schemas: 0, checks: 0 };
+  const state = { schemas: 0, checks: 0, limit: null, branches: 0, value };
   inspectSchema(schema, depth, state);
   validate(value, schema, name, depth, state);
 }
