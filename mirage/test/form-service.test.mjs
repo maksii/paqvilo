@@ -143,8 +143,8 @@ async function setup() {
     sessions: createWebFormSessions(),
   };
 }
-// @test-kind unproven: https://olashyn.dev/lookup-filtering-in-2024/ reports the submitted record must be in the view. The exact refusal is not captured.
-test('native lookup saves recheck the selected or default view before writing a changed selection', async () => {
+// @test-kind observation: recorded 2026-12-22 on a hosted basic form, insert and edit: a dialog lookup is saved whatever its view lists, an id without a row fails with HTTP 500
+test('native lookup saves do not check the view of a dialog lookup but need an existing row', async () => {
   const options = await setup();
   const { store, schemas } = options;
   const field = schemas.create.fields.find((field) => field.name === 'parentcustomerid');
@@ -165,9 +165,11 @@ test('native lookup saves recheck the selected or default view before writing a 
       },
       options,
     );
-  await assert.rejects(create('closed'), { code: 'FormLookupOutsideView' });
+  await assert.rejects(create('missing'), { code: 'FormLookupRecordNotFound', status: 500 });
   assert.equal(store.state.tables.contact.length, 0);
+  assert.equal((await create('closed')).record.parentcustomerid.id, 'closed');
   const { recordId } = await create('org');
+  const saved = () => store.state.tables.contact.find((row) => row.contactid === recordId);
   delete field.lookupView;
   options.metadata = { views: [{ ...view, queryType: 64, isDefault: true }] };
   const edit = (value) =>
@@ -180,15 +182,16 @@ test('native lookup saves recheck the selected or default view before writing a 
       },
       options,
     );
-  await assert.rejects(edit('/accounts(closed)'), { code: 'FormLookupOutsideView' });
-  assert.equal(store.state.tables.contact[0].fullname, 'New');
+  await assert.rejects(edit('/accounts(missing)'), { code: 'FormLookupRecordNotFound', status: 500 });
+  assert.equal(saved().fullname, 'New');
+  assert.equal((await edit('/accounts(closed)')).record.parentcustomerid.id, 'closed');
   store.state.tables.account[0].statecode = 1;
   assert.equal((await edit('/accounts(org)')).record.parentcustomerid.id, 'org');
   assert.equal((await edit(null)).record.parentcustomerid, null);
 });
 
-// @test-kind unproven: a local lookup's permitted choices come from the visible control's views under the reader's grants.
-test('a lookup honors the view limit and alternative picker views without overriding table permissions', async () => {
+// @test-kind observation: recorded 2026-12-22 on a hosted basic form: a drop-down saves only an option it offers (HTTP 500 event validation), a dialog lookup any row the visitor may read
+test('a drop-down lookup honors its view and its limit, and no lookup overrides table permissions', async () => {
   const options = await setup();
   const { store, schemas } = options;
   const field = schemas.create.fields.find((field) => field.name === 'parentcustomerid');
@@ -211,11 +214,20 @@ test('a lookup honors the view limit and alternative picker views without overri
       options,
     );
   field.lookupStyle = 'dropdown';
-  await assert.rejects(select(), { code: 'FormLookupOutsideView' });
+  await assert.rejects(select(), { code: 'FormEventValidationInvalid', status: 500 });
+  assert.equal(store.state.tables.contact.length, 0);
   delete field.lookupStyle;
   assert.equal((await select()).record.parentcustomerid.id, 'later');
   store.state.permissions.find((grant) => grant.entity === 'account').roles = ['Other'];
-  await assert.rejects(select(), { code: 'FormLookupOutsideView' });
+  await assert.rejects(select(), (error) => {
+    assert.equal(error.code, 'PermissionDenied');
+    assert.deepEqual(error.details.validationErrors, [
+      { code: 'PermissionDenied', message: "You don't have the appropriate permissions." },
+    ]);
+    return true;
+  });
+  field.lookupStyle = 'dropdown';
+  await assert.rejects(select(), { code: 'FormEventValidationInvalid', status: 500 });
   assert.equal(store.state.tables.contact.length, 1);
 });
 

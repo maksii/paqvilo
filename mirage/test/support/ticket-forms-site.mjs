@@ -205,9 +205,9 @@ export async function ticketSite(
     form,
     action,
     values,
-    { route = '/', multipart = false, extra = [], kind = 'entityform' } = {},
+    { route = '/', multipart = false, extra = [], kind = 'entityform', modal = false } = {},
   ) => {
-    const ids = nativeFormControlIds(kind, form);
+    const ids = nativeFormControlIds(kind, form, { modal });
     const entries = [
       ['__EVENTTARGET', ids.buttons + action],
       ['__EVENTARGUMENT', ''],

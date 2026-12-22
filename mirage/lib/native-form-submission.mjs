@@ -466,6 +466,8 @@ const nativeValidationCodes = new Set([
   'FormRankOrderTie',
   'FormFileColumnInvalid',
   'CaptchaInvalid',
+  // A posted lookup names a record the visitor may not read: the save's own entry in the summary, of no field.
+  'PermissionDenied',
 ]);
 
 /**
@@ -485,7 +487,7 @@ export function nativePostbackResponse({ result, error, context, values, observe
     if (presentation) return { status: 200, state: { ...context, values, outcome: presentation } };
     const errors = error.details?.validationErrors;
     if (
-      error.status !== 400 ||
+      ![400, 403].includes(error.status) ||
       !Array.isArray(errors) ||
       !errors.length ||
       errors.some((item) => !nativeValidationCodes.has(item.code))

@@ -137,6 +137,25 @@ takes its marks from the locale data (uncaptured).
   metadata ("Field is Required", "Force All Fields Required"). To enforce a file, or a lookup that page script may hide, check it on
   the server, for example in a plug-in.
 
+- **Lookup values.** The save checks the record a changed lookup names, not the lookup's view, as recorded on a hosted
+  basic form (insert and edit alike):
+
+  | Posted record                  | Lookup with a dialog                                                                 | Drop-down lookup     |
+  | ------------------------------ | ------------------------------------------------------------------------------------ | -------------------- |
+  | Readable, listed by the view   | saved                                                                                | saved                |
+  | Readable, left out by the view | saved                                                                                | error page, HTTP 500 |
+  | The visitor may not read it    | the form again, summary "You don't have the appropriate permissions.", nothing saved | error page, HTTP 500 |
+  | An id without a row            | error page, HTTP 500, nothing saved                                                  | error page, HTTP 500 |
+
+  A view is therefore no protection: restrict the parents a visitor can choose with table permissions or a plug-in. The
+  returned form keeps every posted value, the lookup's name and table as posted included, and the summary entry has no
+  link to a field. A drop-down list offers only the rows of its view, so any other value fails like a choice outside its
+  column's options (`FormEventValidationInvalid`); the record the form itself shows (stored, prepopulated or named by the
+  page URL) is an option too. Append and Append To are checked with the write as before. The same rule applies locally to
+  multistep and modal forms, to hidden lookups, which post like a dialog, and to polymorphic lookups, where the
+  permissions of the posted table count. An unchanged lookup of an edit form is not checked. None of these local cases is
+  recorded. With live data, a record the portal's Web API answers with 404 is left to the portal's own save.
+
 - **Unreadable dates.** A date the server cannot read is refused with "<label> must have a valid date format. Example:
   {1}". The platform leaves that placeholder unfilled, so the text shows `{1}` as it is. A DateOnly column takes
   `2026-12-22T00:00:00.0000000Z` and saves the date, and refuses `2026-12-22` alone. Other times with a `Z` and offsets are
@@ -180,7 +199,7 @@ takes its marks from the locale data (uncaptured).
 - **Validation and write errors.** Required, format, range and length errors re-render the form as HTML with HTTP
   status 200. The posted values win over the column defaults and prepopulated values, and a lookup keeps its posted name
   and table. The summary renders as the hosted site renders it: focusable (`tabindex="0"`), its header
-  `role="none"` and its list `role="presentation"`, each item linking to its field (`referencecontrolid`). A failed atomic basic-form write also re-renders with escaped posted values and
+  `role="none"` and its list `role="presentation"`, each item of a field linking to it (`referencecontrolid`). A failed atomic basic-form write also re-renders with escaped posted values and
   `#MessagePanel.alert-danger`; the original error stays in diagnostics. CSRF failures, malformed or forged controls,
   inaccessible pages and errors before the write keep their error status. The JSON endpoint keeps its status and the
   browser reloads the document with the posted values and error panel. Advanced forms keep their inline save-error

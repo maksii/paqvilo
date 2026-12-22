@@ -3734,10 +3734,7 @@ function prepopulateValue(row, identity, now) {
     for (const field of fields) if (field.richText?.name) delete managedControls[field.richText.name];
   }
   // Native "reference entity" query parameters prefill the referencing lookup.
-  const reference =
-    mode === FORM_MODE.insert && params.refentity && params.refid && params.refrel
-      ? { entity: params.refentity, id: params.refid, rel: params.refrel }
-      : null;
+  const reference = referenceParameters(params, mode);
   // Set Entity Reference metadata: the referenced record named by the query parameter fills the
   // target lookup of an insert form (lib/form-service.mjs relates it again on save). A multistep
   // step keeps its configured mode for this: an insert start step revisited after the session saved
@@ -5888,6 +5885,8 @@ export function validationSummaryMarkup(errors, summaryHeader, linksEnabled) {
 function validationSummaryItem(item, linksEnabled) {
   if (item.field === 'captcha')
     return `<li><a href='#captcha' onclick='javascript:scrollToAndFocusCapatch();return false;'>${escape(item.message)}</a></li>`;
+  // An entry of the save itself, not of a field, has no link (recorded 2026-12-22: a lookup's unreadable record).
+  if (!item.field) return `<li>${item.message}</li>`;
   return `<li>${summaryLink(item.field, item.message, linksEnabled)}</li>`;
 }
 
@@ -7103,6 +7102,38 @@ function resolveFormFieldValue(field, context) {
   }
   if (mode === FORM_MODE.insert) return insertFormFieldValue(field, context);
   return record?.[field.name] ?? null;
+}
+
+/**
+ * The record a lookup of an editable form shows before the visitor edits it: the stored one, else one its form metadata
+ * prepopulates, the page URL names or the column defaults to. A drop-down offers it whatever its view lists.
+ */
+export async function shownLookupValue(
+  field,
+  { record, insert, row, params, componentMetadata, fields, mapping, store, readProvider, identity, now },
+) {
+  const mode = insert ? FORM_MODE.insert : FORM_MODE.edit;
+  const lookup = {
+    ...field,
+    control: 'lookup',
+    prepopulate: formFieldPrepopulate(row, identity, now),
+    ignoreDefault: truthy(fieldOf(row, 'ignoredefaultvalue')),
+  };
+  return resolveFormFieldValue(lookup, {
+    record,
+    mode,
+    entityReference: await resolveEntityReference({ componentMetadata, mode, params, store, readProvider, identity }),
+    reference: referenceParameters(params, mode),
+    mapping,
+    fields: fields.map((item) => ({ name: item.name, control: nativeControlKind(item) })),
+  });
+}
+
+/** The parent record a subgrid's create link names in the page URL (refentity, refid, refrel), or null. */
+function referenceParameters(params, mode) {
+  return mode === FORM_MODE.insert && params.refentity && params.refid && params.refrel
+    ? { entity: params.refentity, id: params.refid, rel: params.refrel }
+    : null;
 }
 
 /** A posted lookup value with its display name and table (native-form-submission.mjs postedLookups), or null. */
