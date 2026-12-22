@@ -44,6 +44,8 @@ import { startedAsProgram, reportCliError } from './cli-output.mjs';
  * limit; bodyTruncated and bodyOmittedRuntimeScripts describe that sample. Classification uses the full response.
  */
 import { assertToolPaths, parseToolArgs } from './tool-options.mjs';
+import { assertKnownOptions } from './lib/known-options.mjs';
+import { requiredArgument } from './lib/required-argument.mjs';
 import { mirageToolHelp, mirageToolUsage } from './tool-registry.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -79,7 +81,30 @@ const INJECTION_MARKERS = [
   { name: 'sim-runtime', pattern: /data-paqvilo-mirage-runtime/ },
   { name: 'sim-trace', pattern: /<meta name="sim-trace-id"/ },
 ];
-const INLINE_ERROR = /Liquid (?:syntax )?error: [^<\r\n]{0,200}/g;
+// An ArgumentException prints its parameter on a second line, which belongs to the message (hosted capture,
+// 2026-12-05: "Value cannot be null.\r\nParameter name: key").
+const INLINE_ERROR = /Liquid (?:syntax )?error: [^<\r\n]{0,200}(?:\r?\nParameter name: [^<\r\n]{0,100})?/g;
+const JSON_TYPE = /^\s*(?:application|text)\/(?:[\w.-]+\+)?json\b/i;
+
+/** Why a successful response sent as JSON does not parse; null when it does, and for any other response. */
+function jsonProblem(status, contentType, body) {
+  if (status < 200 || status >= 300 || status === 204 || !JSON_TYPE.test(contentType ?? '')) return null;
+  try {
+    JSON.parse(body);
+    return null;
+  } catch (error) {
+    return error.message.replace(/\s+/g, ' ').slice(0, 300);
+  }
+}
+
+function checkSweepSelection(options) {
+  const sources = [options.site, options.source, options.project].filter(Boolean).length;
+  if (sources > 1) throw new Error('Use one of --site, --source or --project.');
+  if (options.source && options['source-profile']) throw new Error('--source-profile requires catalogue sources.');
+  if (options.solutionRoots.length && !options.source) throw new Error('--solution-root applies to --source only.');
+  if (options.persona && !['both', 'all', 'configured', COVERAGE_PERSONA, ...PERSONAS].includes(options.persona))
+    throw new Error('--persona must be anonymous, authenticated, all-roles, configured, both or all.');
+}
 
 function parseArgs(argv) {
   const args = parseToolArgs('render-sweep', argv);
@@ -91,12 +116,7 @@ function parseArgs(argv) {
   };
   if (args.limit != null && (!/^\d+$/.test(args.limit) || !Number.isSafeInteger(options.limit) || options.limit < 1))
     throw new Error('--limit must be a positive integer');
-  const sources = [options.site, options.source, options.project].filter(Boolean).length;
-  if (sources > 1) throw new Error('Use one of --site, --source or --project.');
-  if (options.source && options['source-profile']) throw new Error('--source-profile requires catalogue sources.');
-  if (options.solutionRoots.length && !options.source) throw new Error('--solution-root applies to --source only.');
-  if (options.persona && !['both', 'all', 'configured', COVERAGE_PERSONA, ...PERSONAS].includes(options.persona))
-    throw new Error('--persona must be anonymous, authenticated, all-roles, configured, both or all.');
+  checkSweepSelection(options);
   assertToolPaths('render-sweep', args);
   return options;
 }
@@ -251,13 +271,18 @@ export function classifyResponse({ status, contentType, body, diagnostics }) {
     ? []
     : INJECTION_MARKERS.filter((marker) => marker.pattern.test(html)).map((marker) => marker.name);
   const liquid = diagnostics.filter((diagnostic) => String(diagnostic.code ?? '').startsWith('liquid-'));
+  const invalidJson = jsonProblem(status, contentType, html);
   return {
+    ...(invalidJson ? { invalidJson } : {}),
     status,
     contentType,
     bytes: Buffer.byteLength(html),
     document,
     injected,
-    inlineErrors: [...new Set(html.match(INLINE_ERROR) ?? [])].slice(0, 10),
+    inlineErrors: [...new Set((html.match(INLINE_ERROR) ?? []).map((error) => error.replace(/\r?\n/, ' ')))].slice(
+      0,
+      10,
+    ),
     liquidErrors: liquid.filter((diagnostic) => LIQUID_ERROR_CODES.has(diagnostic.code)),
     liquidNotices: liquid.filter((diagnostic) => !LIQUID_ERROR_CODES.has(diagnostic.code)),
     otherDiagnostics: diagnostics
@@ -514,6 +539,7 @@ function runReport(results, { persona, started, ...run }) {
     ),
     liquidErrorPages: failing('liquid-error').map((result) => result.url),
     injectedNonDocuments: failing('injected').map((result) => ({ url: result.url, markers: result.injected })),
+    invalidJsonResponses: failing('invalid-json').map((result) => ({ url: result.url, error: result.invalidJson })),
     failures: results
       .filter((result) =>
         resultOutcomes(result).some((outcome) => ['request-failed', 'server-error'].includes(outcome)),
@@ -703,14 +729,13 @@ export async function renderSweep(options) {
 
 /** The comparison of a finished sweep with its --expectations file. */
 function sweepBaseline(report, expectations, options) {
-  const narrowed = Boolean(options.pathPrefix || options.limit);
-  const skipped = new Set(report.runs.flatMap((run) => run.skippedUnpublished ?? []).map((url) => url.toLowerCase()));
   return {
     file: path.resolve(options.expectations),
     ...compareBaseline(expectations, {
       runs: report.runs,
       ran: report.runs.flatMap((run) => [run.persona, ...run.results.map((result) => result.role ?? run.persona)]),
-      filtered: (entry) => narrowed || skipped.has(entry.route.toLowerCase()),
+      narrowed: Boolean(options.pathPrefix || options.limit),
+      skipped: [...new Set(report.runs.flatMap((run) => run.skippedUnpublished ?? []))],
       unsupported: [...new Set((report.inventory?.unsupported ?? []).map((construct) => construct.name))],
     }),
   };
@@ -735,6 +760,7 @@ export function ciSummary(report, run) {
     authoredSyntaxErrors: report.inventory?.syntaxErrors.length ?? null,
     permissionRowMultiplication: run.permissionQueries ?? [],
     injectedNonDocuments: run.injectedNonDocuments.length,
+    ...(run.invalidJsonResponses?.length ? { invalidJsonResponses: run.invalidJsonResponses.length } : {}),
     failures: run.failures.length,
     ...(run.unmetExpectations ? { unmetExpectations: run.unmetExpectations.length } : {}),
   };
@@ -791,6 +817,8 @@ function appendRunSummary(lines, run) {
   }
   lines.push(`Non-document responses with local injection: ${run.injectedNonDocuments.length}`);
   for (const entry of run.injectedNonDocuments) lines.push(`  ${entry.url}: ${entry.markers.join(', ')}`);
+  lines.push(`JSON responses that do not parse: ${run.invalidJsonResponses.length}`);
+  for (const entry of run.invalidJsonResponses.slice(0, 40)) lines.push(`  ${entry.url}: ${entry.error}`);
   lines.push(`Failures (5xx or request errors): ${run.failures.length}`);
   for (const entry of run.failures.slice(0, 40)) {
     const failureText = entry.failure ?? `HTTP ${entry.status}`;
@@ -822,6 +850,55 @@ async function main(argv = process.argv.slice(2)) {
   return exitCode;
 }
 
+const SOURCE_SELECTION = 'an options object with one of site, source or project';
+const PROGRAM_OPTIONS = [
+  'site',
+  'env',
+  'config',
+  'repo',
+  'sourceProfile',
+  'source',
+  'solutionRoots',
+  'project',
+  'portal',
+  'persona',
+  'preset',
+  'state',
+  'path',
+  'limit',
+  'publishedOnly',
+  'cases',
+  'expectations',
+  'strict',
+  'keepBodies',
+];
+
+/**
+ * `renderSweep` of paqvilo/mirage/acceptance: the report of the command with `ok`, which says whether the command
+ * would exit with 0. The options are those of the command in camel case; no report file is written.
+ */
+export async function sweepForProgram(options = requiredArgument('renderSweep(options)', SOURCE_SELECTION)) {
+  assertKnownOptions('renderSweep(options)', options, PROGRAM_OPTIONS);
+  const { path: pathPrefix, sourceProfile, publishedOnly, solutionRoots = [], ...rest } = options;
+  const selected = {
+    ...rest,
+    solutionRoots,
+    pathPrefix,
+    'source-profile': sourceProfile,
+    'published-only': publishedOnly,
+  };
+  if (!Array.isArray(solutionRoots))
+    throw new TypeError('renderSweep(options): solutionRoots must be a list of paths.');
+  checkSweepSelection(selected);
+  if (!selected.site && !selected.source && !selected.project)
+    requiredArgument('renderSweep(options)', SOURCE_SELECTION);
+  if (selected.limit !== undefined && !(Number.isSafeInteger(selected.limit) && selected.limit > 0))
+    throw new Error('limit must be a positive integer.');
+  assertToolPaths('render-sweep', { ...selected, 'solution-root': solutionRoots });
+  const report = await renderSweep(selected);
+  return { ...report, ok: sweepExitCode(report, selected) === 0 };
+}
+
 /** 2 when --strict selected no page, 1 when the sweep failed, else 0. */
 function sweepExitCode(report, options) {
   const pageRuns = report.runs.filter((run) => !run.unmetExpectations);
@@ -846,7 +923,13 @@ function sweepFailed(report, options) {
   if (report.runs.some((run) => run.unmetExpectations?.length)) return true;
   return Boolean(
     options.strict &&
-    (report.runs.some((run) => run.liquidErrorPages.length || run.injectedNonDocuments.length || run.failures.length) ||
+    (report.runs.some(
+      (run) =>
+        run.liquidErrorPages.length ||
+        run.injectedNonDocuments.length ||
+        run.invalidJsonResponses.length ||
+        run.failures.length,
+    ) ||
       report.inventory?.unsupported.length),
   );
 }

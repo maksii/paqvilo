@@ -55,6 +55,7 @@
       "assertLocalRuntime",
       "assertReportOutput",
       "runBoundedStage",
+      "renderSweep",
       "simulatorBackgroundRequest",
       "sourceFingerprint",
       "stateFingerprint",

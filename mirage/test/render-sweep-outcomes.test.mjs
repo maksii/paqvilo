@@ -294,3 +294,126 @@ test('case and expectation files are refused with the file, row and key at fault
   assert.equal(missing.code, 2);
   assert.match(missing.stderr, /--expectations file not found/);
 });
+
+test('an empty baseline passes a portal without failures and lists every failure it finds', async (t) => {
+  const { source, list, write, dir } = await orderPortal(t);
+  const copy = (folder, name, html) => write(`portal/web-pages/${folder}/${name}.webpage.copy.html`, html);
+  for (const [folder, name] of [
+    ['detail', 'Detail'],
+    ['broken', 'Broken'],
+    ['draft', 'Draft'],
+  ])
+    await copy(folder, name, '<p>ok</p>');
+  const expectations = await list('expected.json', []);
+  const healthy = await sweep(source, ['--expectations', expectations, '--json']);
+  assert.equal(healthy.code, 0, healthy.stderr);
+  assert.deepEqual(JSON.parse(healthy.stdout).baseline, {
+    file: expectations,
+    known: [],
+    unexpected: [],
+    stale: [],
+    notChecked: [],
+  });
+
+  await copy('broken', 'Broken', FAILURE);
+  const failing = await sweep(source, ['--expectations', expectations, '--json']);
+  assert.equal(failing.code, 1, failing.stderr);
+  assert.deepEqual(JSON.parse(failing.stdout).baseline.unexpected, [
+    { url: '/broken/', persona: 'anonymous', outcome: 'liquid-error' },
+  ]);
+
+  for (const [name, content] of [
+    ['comments.yml', '# no known failure yet\n'],
+    ['null.yml', 'null\n'],
+  ]) {
+    await write(name, content);
+    await assert.rejects(
+      loadSweepExpectations(path.join(dir, name)),
+      /must hold a list; write \[\] when no failure is known\./,
+    );
+    await assert.rejects(loadSweepCases(path.join(dir, name)), /must hold a non-empty list\./);
+  }
+});
+
+test('a JSON response that does not parse fails, and one baseline entry covers a failure that pages share', async (t) => {
+  const { source, list, write } = await orderPortal(t);
+  await write(
+    'portal/web-templates/Main.webtemplate.source.html',
+    '<!doctype html><html><body><header>{{ entities.contact[request.params.none].fullname }}</header></body></html>',
+  );
+  await write(
+    'portal/web-templates/Json.webtemplate.yml',
+    `adx_webtemplateid: ${guid(72)}\nadx_name: Json\nadx_mimetype: application/json\n`,
+  );
+  await write('portal/web-templates/Json.webtemplate.source.html', '{ "name": "a"b" }');
+  await write(
+    'portal/page-templates/Json.pagetemplate.yml',
+    `adx_pagetemplateid: ${guid(73)}\nadx_name: Json\nadx_usewebsiteheaderandfooter: false\nadx_webtemplateid: ${guid(72)}\n`,
+  );
+  await write(
+    'portal/web-pages/feed/Feed.webpage.yml',
+    `adx_webpageid: ${guid(6)}\nadx_name: Feed\nadx_partialurl: feed\nadx_parentpageid: ${guid(1)}\nadx_pagetemplateid: ${guid(73)}\nadx_publishingstateid: ${guid(91)}\n`,
+  );
+  const { renderSweep: sweepForProgram } = await import('../acceptance-api.mjs');
+
+  const plain = await sweepForProgram({ source, strict: true });
+  assert.equal(plain.ok, false);
+  const [run] = plain.runs;
+  assert.deepEqual(
+    run.invalidJsonResponses.map((entry) => entry.url),
+    ['/feed/'],
+  );
+  assert.equal(plain.summary[0].invalidJsonResponses, 1);
+  assert.ok(run.liquidErrorPages.length > 3);
+
+  const header = { message: 'Value cannot be null. Parameter name: key', outcome: 'liquid-error' };
+  const feed = { route: '/f*/', outcome: 'invalid-json' };
+  const known = await sweepForProgram({ source, expectations: await list('expected.json', [header, feed]) });
+  assert.equal(known.ok, true, JSON.stringify(known.baseline, null, 2));
+  assert.deepEqual(known.baseline.unexpected, []);
+  assert.deepEqual(known.baseline.stale, []);
+  assert.equal(known.baseline.known.length, run.liquidErrorPages.length + 1);
+
+  const gone = { route: '/orders/*', outcome: 'server-error' };
+  const expectations = await list('expected.json', [header, feed, gone]);
+  const stale = await sweepForProgram({ source, expectations });
+  assert.equal(stale.ok, false);
+  assert.deepEqual(stale.baseline.stale, [
+    { route: '/orders/*', outcome: 'server-error', problem: 'no longer fails this way' },
+  ]);
+  const narrowed = await sweepForProgram({ source, expectations, path: '/orders/' });
+  assert.equal(narrowed.ok, true);
+  assert.deepEqual(narrowed.baseline.notChecked.map((row) => row.route).sort(), ['/f*/', '/orders/*']);
+
+  // The message as the page prints it counts too, and a page left out keeps only the entries that can name it.
+  const printed = { ...header, message: `Liquid error: ${header.message}` };
+  const draft = { route: '/dr*', outcome: 'server-error' };
+  const other = { message: 'divide by zero', outcome: 'liquid-error' };
+  const published = await sweepForProgram({
+    source,
+    expectations: await list('expected.json', [printed, feed, gone, draft, other]),
+    publishedOnly: true,
+  });
+  assert.deepEqual(published.baseline.unexpected, []);
+  assert.deepEqual(
+    published.baseline.stale.map((row) => row.route),
+    ['/orders/*'],
+  );
+  assert.deepEqual(
+    published.baseline.notChecked.map((row) => row.route ?? row.message),
+    ['/dr*', 'divide by zero'],
+  );
+
+  await assert.rejects(sweepForProgram({ source, published: true }), /does not know the option 'published'/);
+  await assert.rejects(
+    sweepForProgram({}),
+    /renderSweep\(options\) requires an options object with one of site, source or project/,
+  );
+  await assert.rejects(sweepForProgram({ source, limit: '2' }), /limit must be a positive integer/);
+  await assert.rejects(sweepForProgram({ source, solutionRoots: 'x' }), /solutionRoots must be a list of paths/);
+  await assert.rejects(sweepForProgram({ source, cases: 'missing.yml' }), /--cases file not found: .*missing\.yml/);
+  await assert.rejects(
+    loadSweepExpectations(await list('expected.json', [{ outcome: 'server-error', message: 'x' }])),
+    /without "route" names a liquid-error by its "message"/,
+  );
+});

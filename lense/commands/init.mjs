@@ -29,7 +29,8 @@ Unlike mirage init, this creates the catalogue, project scripts, packs and tests
   --no-vscode            Omit editor/workspace files
   --into-existing        Add only missing files; never overwrite
   --interactive          Ask for the browser in an interactive terminal
-  --check                Read-only completion diagnostics, file:line; exits 1 if unfinished
+  --check                Read-only completion diagnostics, file:line; exits 1 if unfinished,
+                         also for a personal project file or chosen state folder Git does not ignore
   --ready                Offline configured-project gate: completion, adoption, paths and doctor
   --refresh-editor       Refresh generated editor files from the resolved catalogue
   --workspace-only       With refresh, update only the workspace file (needs no scaffold marker)
@@ -184,7 +185,7 @@ export async function runInit(args = process.argv.slice(2)) {
   validateInitOperations(values);
   const directory = path.resolve(positionals[0] ?? '.');
   let report;
-  if (values.check) report = (await check()).checkProject(directory, { config: values.config });
+  if (values.check) report = await (await check()).completionReport(directory, { config: values.config });
   else if (values.ready) report = await (await check()).readyProject(directory, { config: values.config });
   else if (values['refresh-editor'])
     report = await (

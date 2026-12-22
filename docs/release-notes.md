@@ -58,7 +58,8 @@ Then check the lists below for what your project uses.
   version before you upgrade, or stop them without `--env`: their record does not name the environment.
 - The stop command that `start` and `dev` print names only what is needed. A script that reads `--state`, `--runtime`,
   `--source` or `--repo` from it reads `stateFile`, `runtime` and `sourceDir` of `--json` instead.
-- Stop the Mirage that holds a state before you run `render-sweep` on that state.
+- `render-sweep` on the state of a running Mirage ends with `StateFileInUse` when that state keeps changing for several
+  seconds. Stop that Mirage then.
 - With `mirage.profiles`, run `paqvilo init --refresh-editor` and apply the proposed `mirage:dev` script updates.
 - `analyze` has new Azure checks: `PP-AI-001` to `PP-AI-003`, `PP-SEC-005`, more headers in `FLOW-SEC-002` and Logic
   Apps in ARM templates. Finding counts can change, and a CI run with `--fail-on warning` can start to fail.
@@ -75,8 +76,13 @@ Then check the lists below for what your project uses.
   `npm run mirage:dev -- --debug-port <n>`. A script runner other than npm may need the option removed from the script.
 - `mirage inspect` refuses an unknown `--preset-mode`, and so does `mirage serve`. With `--json` its failures now have
   the codes of `lense mirage inspect`: `invalid_argument`, `configuration_error` or `command_failed` instead of
-  `MIRAGE_FAILED`. A missing `--config` file is `CONFIG_NOT_FOUND` in every Mirage command. `lense mirage inspect` now
-  also refuses `--portal` without `--project`, and `--source` or `--solution-root` beside `--project`.
+  `MIRAGE_FAILED`. A missing `--config` file is `CONFIG_NOT_FOUND` in every Mirage command that reads it; `status` and
+  `stop` still find the runtimes of a removed catalogue. `lense mirage inspect` now also refuses `--portal` without
+  `--project`, and `--source` or `--solution-root` beside `--project`.
+- `paqvilo mirage inspect` resolves the catalogue as `lense mirage inspect` does. For a site with `mirage.project` it now
+  reports that project, not the site's portal source: pass `--source` to inspect one export. Beside `--source` or
+  `--project` it refuses an unknown `--env` or `--site`, and a `--source` folder that is no portal export fails with
+  `source_not_portal_extract` instead of a report. Correct such a call.
 - `mirage demo` refuses a repeated option, and the `mirage capture-*` commands refuse `--preset` also with `--help`.
   Give each option once and pass `--preset` to `mirage serve`.
 - A file named `<name>.local.yml`, `.local.yaml` or `.local.json` beside a version 2 project file is now read and checked
@@ -109,8 +115,9 @@ Then check the lists below for what your project uses.
   so are the functions of `paqvilo/dataverse`.
 - Do not pass the parsed options of your own command line to `loadCatalogue`, `loadConfig`, `loadDevTargets` or
   `resolveCatalogue`: pass only the selection options they accept, and `checkSource` and `resolveSources` in the third
-  argument of `loadConfig` and `loadDevTargets`. `resolveMirageConfig` takes `{ configDir, sourceRoot, sourceDir }`, not
-  a whole catalogue.
+  argument of `loadConfig` and `loadDevTargets`. `resolveMirageConfig` takes `{ configDir, sourceRoot, sourceDir }`
+  and `analysis`, not a whole catalogue: replace `resolveMirageConfig(site.mirage, { ...catalogue, sourceDir })` by
+  `resolveMirageConfig(site.mirage, { configDir: catalogue.configDir, sourceRoot: catalogue.sourceRoot, sourceDir })`.
 - A TypeScript project that declared `paqvilo/…` modules itself can remove those declarations. The real types can show
   errors that `any` hid.
 
@@ -380,7 +387,7 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - `--summary` on `analyze`, `lense doctor`, `lense audit`, `lense list`, `mirage preflight`, `bootstrap-report` and
   `liquid-inventory` prints the verdict, the counts and the errors only. `--min-severity` on `analyze` and `lense doctor`
   leaves out lower findings. Exit codes do not change.
-- `mirage bootstrap-report` and `lense doctor` print the same report for the same sources.
+- `mirage bootstrap-report` and `lense doctor` each print the same report on every run over the same sources.
 - Text reports print names, messages and paths of a source without control characters.
 - `mirage preflight` reports a missing .NET SDK and a stale or missing plug-in build, and accepts a standalone project
   without Solutions. `PLUGIN_STEP_UNSUPPORTED` names only the steps that this configuration cannot run.

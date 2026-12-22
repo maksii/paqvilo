@@ -6,7 +6,7 @@ import fs from 'node:fs/promises';
 import YAML from 'yaml';
 
 /** How a swept request can fail; an expectation names one or more of these. */
-const SWEEP_OUTCOMES = ['liquid-error', 'server-error', 'request-failed', 'injected', 'expectation'];
+const SWEEP_OUTCOMES = ['liquid-error', 'server-error', 'request-failed', 'injected', 'invalid-json', 'expectation'];
 const CASE_KEYS = ['route', 'query', 'role', 'expect'];
 const EXPECT_KEYS = ['status', 'contains', 'notContains'];
 const ENTRY_KEYS = ['route', 'query', 'persona', 'outcome', 'message', 'unsupported', 'reason'];
@@ -27,14 +27,18 @@ function knownKeys(value, allowed, label) {
   if (unknown !== undefined) fail(label, `has the unknown key "${unknown}"; use ${allowed.join(', ')}.`);
 }
 
-async function readList(option, file) {
+async function readList(option, file, { emptyAllowed = false } = {}) {
   let rows;
   try {
     rows = YAML.parse((await fs.readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
   } catch (error) {
     throw new Error(`--${option} ${file} is not valid JSON or YAML: ${error.message.split('\n')[0]}`, { cause: error });
   }
-  if (!Array.isArray(rows) || !rows.length) fail(`--${option} ${file}`, 'must hold a non-empty list.');
+  if (!Array.isArray(rows) || (!rows.length && !emptyAllowed))
+    fail(
+      `--${option} ${file}`,
+      emptyAllowed ? 'must hold a list; write [] when no failure is known.' : 'must hold a non-empty list.',
+    );
   return rows;
 }
 
@@ -99,8 +103,11 @@ function expectationOf(row, label) {
     fail(`${label}.outcome`, `must be one or a list of ${SWEEP_OUTCOMES.join(', ')}.`);
   for (const key of ['persona', 'message'])
     if (row[key] !== undefined && !text(row[key])) fail(`${label}.${key}`, 'must be text.');
+  const anyRoute = row.route === undefined;
+  if (anyRoute && (row.message === undefined || row.query !== undefined || outcomes.some((o) => o !== 'liquid-error')))
+    fail(label, 'without "route" names a liquid-error by its "message", wherever it occurs, and takes no query.');
   return {
-    route: routeOf(row.route, label),
+    route: anyRoute ? null : routeOf(row.route, label),
     query: row.query === undefined ? null : queryOf(row.query, label),
     persona: row.persona ?? null,
     message: row.message ?? null,
@@ -109,9 +116,9 @@ function expectationOf(row, label) {
   };
 }
 
-/** The validated entries of an --expectations file. */
+/** The validated entries of an --expectations file; an empty list is the baseline with no known failure. */
 export async function loadSweepExpectations(file) {
-  return (await readList('expectations', file)).map((row, index) =>
+  return (await readList('expectations', file, { emptyAllowed: true })).map((row, index) =>
     expectationOf(row, `--expectations ${file}[${index}]`),
   );
 }
@@ -135,6 +142,7 @@ export function resultOutcomes(result) {
   if (result.status >= 500 && result.status !== result.expect?.status) outcomes.push('server-error');
   if (result.liquidErrors.length || result.inlineErrors.length) outcomes.push('liquid-error');
   if (result.injected.length) outcomes.push('injected');
+  if (result.invalidJson) outcomes.push('invalid-json');
   if (result.expectation?.length) outcomes.push('expectation');
   return outcomes;
 }
@@ -159,15 +167,47 @@ function observations(runs) {
   );
 }
 
-function addresses(entry, seen) {
-  if (entry.persona && !same(entry.persona, seen.persona)) return false;
-  const target = splitUrl(entry.query ? `${entry.route}?${entry.query}` : entry.route);
-  return target.pathname === seen.pathname && (entry.query === null || target.query === seen.query);
+/** Whether the path matches a route in which "*" stands for any characters. */
+function matchesRoute(route, pathname) {
+  const [first, ...parts] = route.split('*');
+  if (!parts.length) return first === pathname;
+  const last = parts.pop();
+  if (!pathname.startsWith(first)) return false;
+  let from = first.length;
+  for (const part of parts) {
+    const at = pathname.indexOf(part, from);
+    if (at < 0) return false;
+    from = at + part.length;
+  }
+  return pathname.endsWith(last) && pathname.length - last.length >= from;
 }
 
-function covers(entry, seen, outcome) {
-  if (!entry.outcomes.includes(outcome) || !addresses(entry, seen)) return false;
-  return outcome !== 'liquid-error' || !entry.message || seen.errors.every((error) => error.includes(entry.message));
+/** Whether an entry is about the page at `url`, whatever its query. */
+const coversPage = (entry, url) =>
+  entry.route === null || matchesRoute(splitUrl(entry.route).pathname, splitUrl(url).pathname);
+
+function addresses(entry, seen) {
+  if (entry.persona && !same(entry.persona, seen.persona)) return false;
+  if (entry.route === null) return true;
+  const target = splitUrl(entry.query ? `${entry.route}?${entry.query}` : entry.route);
+  return matchesRoute(target.pathname, seen.pathname) && (entry.query === null || target.query === seen.query);
+}
+
+/** An entry for more than one page: every route, or a route with "*". */
+const shared = (entry) => entry.route === null || entry.route.includes('*');
+
+// A page prints this before the message; the runtime's diagnostic of the same error does not.
+const ERROR_PREFIX = /^Liquid (?:syntax )?error: (?=.)/;
+
+/** The entries that make a failure known. Each Liquid error of a request must be named by one of them. */
+function covering(entries, seen, outcome) {
+  const addressed = entries.filter(
+    (entry) => !entry.unsupported && entry.outcomes.includes(outcome) && addresses(entry, seen),
+  );
+  if (outcome !== 'liquid-error') return addressed;
+  const names = (entry, error) => !entry.message || error.includes(entry.message.replace(ERROR_PREFIX, ''));
+  if (!seen.errors.every((error) => addressed.some((entry) => names(entry, error)))) return [];
+  return addressed.filter((entry) => seen.errors.some((error) => names(entry, error)));
 }
 
 /** Sorts each observed failure into the known (listed) and the unexpected ones; returns which entries matched. */
@@ -175,19 +215,36 @@ function sortFailures(entries, seen, result) {
   const matched = new Set();
   for (const request of seen)
     for (const outcome of request.outcomes) {
-      const covering = entries.filter((entry) => !entry.unsupported && covers(entry, request, outcome));
+      const known = covering(entries, request, outcome);
       const row = { url: request.url, persona: request.persona, outcome };
-      (covering.length ? result.known : result.unexpected).push(row);
-      for (const entry of covering) matched.add(`${entries.indexOf(entry)}|${outcome}|${request.persona}`);
+      (known.length ? result.known : result.unexpected).push(row);
+      for (const entry of known) {
+        const index = entries.indexOf(entry);
+        matched.add(`${index}|${outcome}`).add(`${index}|${outcome}|${request.persona}`);
+      }
     }
   return matched;
 }
 
+/** A shared entry is stale when no page it addresses fails that way any more, whoever requested it. */
+function checkShared(entry, index, { matched, leftOut, ran }, result) {
+  const excluded = leftOut(entry) || Boolean(entry.persona && !ran.some((persona) => same(persona, entry.persona)));
+  for (const outcome of entry.outcomes)
+    if (!matched.has(`${index}|${outcome}`))
+      (excluded ? result.notChecked : result.stale).push({
+        ...described(entry),
+        outcome,
+        problem: excluded ? 'not requested' : 'no longer fails this way',
+      });
+}
+
 /** An entry is stale when a persona that requested its page no longer shows the listed failure. */
-function checkEntry(entry, index, { seen, matched, filtered, ran }, result) {
+function checkEntry(entry, index, context, result) {
+  if (shared(entry)) return checkShared(entry, index, context, result);
+  const { seen, matched, leftOut, ran } = context;
   const requests = seen.filter((request) => addresses(entry, request));
   if (!requests.length) {
-    const excluded = (entry.persona && !ran.some((persona) => same(persona, entry.persona))) || filtered(entry);
+    const excluded = (entry.persona && !ran.some((persona) => same(persona, entry.persona))) || leftOut(entry);
     (excluded ? result.notChecked : result.stale).push({ ...described(entry), problem: 'not requested' });
     return;
   }
@@ -201,22 +258,24 @@ const described = (entry) =>
   entry.unsupported
     ? { unsupported: entry.unsupported }
     : {
-        route: entry.route,
+        ...(entry.route === null ? { message: entry.message } : { route: entry.route }),
         ...(entry.query === null ? {} : { query: entry.query }),
         ...(entry.persona ? { persona: entry.persona } : {}),
         outcome: entry.outcomes.join(', '),
       };
 
 /**
- * Compare a sweep with its baseline. `filtered(entry)` says that this sweep was narrowed so that it could not request
- * the entry's route; `ran` lists the personas and case roles it used; `unsupported` the constructs of the inventory.
+ * Compare a sweep with its baseline. `narrowed` says that this sweep requested only some of the pages, `skipped` lists
+ * the unpublished pages it left out: a listed failure of such a page is not stale. `ran` lists the personas and case
+ * roles it used, `unsupported` the constructs of the inventory.
  */
-export function compareBaseline(entries, { runs, ran, filtered, unsupported }) {
+export function compareBaseline(entries, { runs, ran, narrowed = false, skipped = [], unsupported }) {
+  const leftOut = (entry) => narrowed || skipped.some((url) => coversPage(entry, url));
   const result = { known: [], unexpected: [], stale: [], notChecked: [] };
   const seen = observations(runs);
   const matched = sortFailures(entries, seen, result);
   entries.forEach((entry, index) => {
-    if (!entry.unsupported) return checkEntry(entry, index, { seen, matched, filtered, ran }, result);
+    if (!entry.unsupported) return checkEntry(entry, index, { seen, matched, leftOut, ran }, result);
     if (!unsupported.includes(entry.unsupported))
       result.stale.push({ ...described(entry), problem: 'no longer unsupported' });
   });
@@ -229,7 +288,7 @@ export function compareBaseline(entries, { runs, ran, filtered, unsupported }) {
 
 const baselineLine = (row) =>
   [
-    row.unsupported ? `unsupported ${row.unsupported}` : (row.url ?? row.route),
+    row.unsupported ? `unsupported ${row.unsupported}` : (row.url ?? row.route ?? `any route with "${row.message}"`),
     row.query ? `?${row.query}` : '',
     row.persona ? ` (${row.persona})` : '',
     row.outcome && !row.unsupported ? `: ${row.outcome}` : '',

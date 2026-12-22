@@ -553,8 +553,8 @@ context; they authorize no network reads or writes. Solutions layer in dependenc
 
 `stateDirectory` moves the saved state of a project from `.paqvilo/` to `<stateDirectory>/<portal>/state.json`; API and
 model-driven projects use `organization` as `<portal>`. With `simulation.level: dry-run` no state file is read or
-written, so `stateDirectory` and `--state` name no file. `--state` still selects a running dry run for `mirage status`
-and `mirage stop`. See [simulation levels](../mirage/docs/simulation-levels.md).
+written, so `stateDirectory` and `--state` name no file. `mirage stop` beside the same `--project` or `--site` still
+takes `--state`, with the `stateKey` that the runtime reports. See [simulation levels](../mirage/docs/simulation-levels.md).
 
 An API or model-driven project can inherit a catalogue site's Mirage settings. For example, save this as
 `mirage.dataverse.project.yml` and run `paqvilo mirage start --project mirage.dataverse.project.yml`.

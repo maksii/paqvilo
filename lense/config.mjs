@@ -728,6 +728,15 @@ function selectedConfigEnvironment(siteName, site, opts, settings, configFile, r
   return { envName, env, envFrom, notes, url };
 }
 
+/** A folder that may not be listed fails as that, not as one with the wrong layout. */
+function assertListable(dir) {
+  try {
+    fs.readdirSync(dir);
+  } catch (error) {
+    if (error.code === 'EACCES' || error.code === 'EPERM') throw error;
+  }
+}
+
 function selectedConfigSource(siteName, site, opts, settings, configDir, { validSources, checkSource, notes }) {
   const s = settings.values,
     sourceSetting = opts.source ?? (!opts.site ? s.PAQVILO_SOURCE : undefined);
@@ -750,6 +759,7 @@ function selectedConfigSource(siteName, site, opts, settings, configDir, { valid
       'source_not_portal_extract',
     );
   if (checkSource && !validSources.has(sourceDir) && !isExtract(sourceDir)) {
+    assertListable(sourceDir);
     // A layout the toolkit cannot read is named, so it is never treated as an empty portal.
     const layout = unsupportedSourceLayout(sourceDir);
     if (layout)

@@ -100,7 +100,8 @@ function captureFailure(error) {
     })
     .slice(0, 2000);
   return {
-    code: error?.code === 'unsupported_option' ? error.code : 'SHELL_CAPTURE_FAILED',
+    // A refused option or a missing catalogue keeps the code every command has for it.
+    code: ['unsupported_option', 'CONFIG_NOT_FOUND'].includes(error?.code) ? error.code : 'SHELL_CAPTURE_FAILED',
     blocking: true,
     message,
     ...(error?.disconnectFailed ? { disconnectFailed: true } : {}),

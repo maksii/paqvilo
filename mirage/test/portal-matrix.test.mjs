@@ -914,3 +914,28 @@ test('a preset or an environment for an unknown portal is refused before any sta
   const other = await matrix({ project, portals: ['std'], presets: { enh: 'empty-local' } });
   assert.deepEqual(other.problems, []);
 });
+
+// @test-kind contract: a JSON response that does not parse is a matrix problem, as an injected non-document is
+test('the matrix reports a JSON response that does not parse as a problem of the sweep', async (t) => {
+  const dir = await tree(t, {
+    'portal/website.yml': 'adx_websiteid: site\nadx_name: Feed',
+    'portal/web-pages/home/Home.webpage.yml':
+      'adx_webpageid: home\nadx_name: Home\nadx_isroot: true\nadx_partialurl: /\nadx_pagetemplateid: json',
+    'portal/page-templates/Json.pagetemplate.yml':
+      'adx_pagetemplateid: json\nadx_name: Json\nadx_usewebsiteheaderandfooter: false\nadx_webtemplateid: feed',
+    'portal/web-templates/Feed.webtemplate.yml':
+      'adx_webtemplateid: feed\nadx_name: Feed\nadx_mimetype: application/json',
+    'portal/web-templates/Feed.webtemplate.source.html': '{ "name": "a"b" }',
+    'project.yml': 'version: 2\nportals:\n  - id: feed\n    path: ./portal\n',
+  });
+  const matrix = await portalMatrix({
+    project: path.join(dir, 'project.yml'),
+    out: path.join(dir, 'out'),
+    only: ['sweep'],
+    log: () => {},
+  });
+  assert.deepEqual(
+    matrix.problems.map((item) => [item.stage, item.problem.replace(/: (Expected|Unexpected).*$/, '')]),
+    matrix.portals[0].sweep.runs.map((run) => ['sweep', `${run.persona}: / sends JSON that does not parse`]),
+  );
+});

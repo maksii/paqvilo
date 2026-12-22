@@ -68,7 +68,9 @@ and reconcile those values yourself.
 `--refresh-editor`. It lists `TODO(paqvilo-init):` markers with file/line, validates the catalogue and site/environment
 selections, and reports placeholder `.example.test` origins, missing pack modules, and missing source/Solution folders.
 Personal environment overrides cannot hide a shared placeholder URL. Missing source paths have warning severity because
-an external checkout may be absent, but any unfinished item still yields exit code 1. Resolve them in the checkout where
+an external checkout may be absent, but any unfinished item still yields exit code 1. A
+[personal project file](configuration.md#personal-project-settings) or a chosen state folder that Git does not ignore is
+an error too (`PROJECT_LOCAL_FILE_NOT_IGNORED`, `PROJECT_STATE_FOLDER_NOT_IGNORED`). Resolve them in the checkout where
 you validate readiness. Removing a marker is an explicit project decision, including confirming that no Solution roots
 are needed.
 
@@ -131,7 +133,8 @@ references: review those generated files before committing, or keep the catalogu
 configuration/evidence with the catalogue when selecting another export worktree.
 
 Development tasks invoke the installed CLI with the resolved catalogue's sites and browser; refresh adds/removes these
-tasks when the catalogue changes. Other tasks invoke the project's npm scripts. Browser launches attach to the
+tasks when the catalogue changes. Other tasks invoke the project's npm scripts, except the `pre<name>` and `post<name>`
+hooks of an existing script, which npm runs with it. Browser launches attach to the
 corresponding toolkit browser. Lense uses profile `lense` and debugger port 9222, Mirage uses `mirage` and 9223. Their
 background matcher comes from the toolkit's development-ready message. The generated `tools/test-browser.mjs` collects
 actual test files under the project's browser-test folders, so empty pack folders work on Windows too. Add fixtures
@@ -147,6 +150,13 @@ mirage`. Each startup profile also gets a task `mirage:dev:<site>:<profile>`, wh
 preset. A profile whose task name is taken, such as `debug`, gets `mirage:dev:<site>:profile:debug`. A startup profile
 named `mirage` keeps `--profile mirage`, which starts it. Refresh and `init --ready` report older generated shortcuts
 as update proposals.
+
+The [`browser` settings of a project file](configuration.md#port-state-file-and-browser) win over these choices. A
+standalone project's task, and the `mirage:dev` tasks of a site with `mirage.project`, leave out the profile option when
+that file selects a profile (`profile`, `userDataDir` or `cdpUrl`), `--browser` when it names a channel and `--headed`
+when it sets `headless`. Its `.local` file counts for editor tasks. Package scripts are shared, so their proposals follow
+the shared project file only. The `--portals all` commands follow the default site. A `:debug` task of a project with
+`cdpUrl` starts the toolkit's browser, because an attached one takes no debugger port.
 
 Generated editor documents have a `paqvilo.scaffold` marker and content hash. Refresh replaces only untouched generated
 documents; edited files and alternatives remain protected. New npm development commands resolve their browser from

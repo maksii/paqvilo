@@ -1,4 +1,8 @@
-import { mirageOnlySite } from './config.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import YAML from 'yaml';
+import { selectsBrowserProfile } from './browser-settings.mjs';
+import { catalogueFolders, mirageOnlySite, resolveMirageConfig } from './config.mjs';
 
 /** Avoid collisions with project-wide picker/debug scripts without restricting site IDs. */
 export const siteWorkflowName = (product, site) =>
@@ -12,7 +16,7 @@ const scriptArgument = (value) => {
 };
 export const developmentScript = (name, workflow) => {
   const args = name.endsWith(':debug')
-    ? ['npm', 'run', name.slice(0, -6), '--', '--debug-port', workflow.args.at(-1)]
+    ? ['npm', 'run', name.slice(0, -6), '--', ...workflow.debug]
     : ['paqvilo', ...workflow.args];
   const quoted = args.map(scriptArgument);
   if (quoted.includes(null)) throw new Error('Development shortcut arguments require manual portable shell quoting.');
@@ -43,14 +47,40 @@ const profileOption = (namespace, profile, targets, startupProfiles) =>
     ? '--browser-profile'
     : '--profile';
 
-const commandStart = (namespace, config, browser) => [
+// `own` is the `browser` mapping of the project file that `mirage dev` reads: it wins over the catalogue's, so a
+// generated command passes no option that would replace what it sets.
+const commandStart = (namespace, config, browser, own) => [
   namespace,
   'dev',
   '--config',
   config,
-  '--headed',
-  ...(browser === undefined ? [] : ['--browser', browser]),
+  ...headedOption(own),
+  ...browserOption(browser, own),
 ];
+const headedOption = (own) => (own?.headless === undefined ? ['--headed'] : []);
+const browserOption = (browser, own) =>
+  browser === undefined || own?.channel !== undefined ? [] : ['--browser', browser];
+const profileArguments = (option, profile, own) => (selectsBrowserProfile(own) ? [] : [option, profile]);
+
+/**
+ * The `browser` mapping of each site's project file as the repository shares it, which is what a committed package
+ * script can follow. A personal `.local` file changes editor tasks only.
+ */
+export function sharedProjectBrowsers(catalogue) {
+  return Object.fromEntries(
+    Object.entries(catalogue.sites).flatMap(([name, site]) => {
+      try {
+        const where = { ...catalogueFolders(catalogue), sourceDir: site.sourceDir };
+        const { project } = resolveMirageConfig(site.mirage, where);
+        if (!project) return [];
+        const browser = YAML.parse(fs.readFileSync(path.resolve(project), 'utf8'), { merge: true })?.browser;
+        return browser ? [[name, browser]] : [];
+      } catch {
+        return []; // Readiness and the command that reads the file report it.
+      }
+    }),
+  );
+}
 
 /**
  * Shared CLI arguments for npm shortcuts and catalogue-derived editor development tasks. `portalSites` are the sites
@@ -62,26 +92,35 @@ export function developmentWorkflows({
   browser,
   config = './paqvilo.config.yml',
   startupProfiles = {},
+  projectBrowsers = {},
+  defaultSite = all[0],
 }) {
   const workflows = {};
   for (const { product, namespace, profile, port } of PRODUCTS) {
     const sites = namespace === 'lense' ? portalSites : all;
     if (!sites.length && all.length) continue;
-    const common = (targets) => [
-      ...commandStart(namespace, config, browser),
-      profileOption(namespace, profile, targets, startupProfiles),
-      profile,
-      ...(namespace === 'mirage' ? ['--preset-mode', 'bootstrap'] : []),
-    ];
-    const add = (name, args) => {
+    // A command for every site opens the browser of the default site.
+    const add = (name, selection, targets = sites, site = defaultSite) => {
+      const own = namespace === 'mirage' ? projectBrowsers[site] : undefined;
+      const option = profileOption(namespace, profile, targets, startupProfiles);
+      const args = [
+        ...commandStart(namespace, config, browser, own),
+        ...profileArguments(option, profile, own),
+        ...(namespace === 'mirage' ? ['--preset-mode', 'bootstrap'] : []),
+        ...selection,
+      ];
+      // A browser that the project attaches to takes no debugger port: debugging starts the toolkit's own browser.
+      const debug = [...(own?.cdpUrl ? [option, profile] : []), '--debug-port', String(port)];
       workflows[name] = { args, background: true };
-      workflows[`${name}:debug`] = { args: [...args, '--debug-port', String(port)], background: true };
+      workflows[`${name}:debug`] = { args: [...args, ...debug], debug, background: true };
     };
-    add(product, [...common(sites), '--portals', 'all']);
+    add(product, ['--portals', 'all']);
     for (const site of sites)
-      add(siteWorkflowName(product, site), [...common([site]), '--site', site, '--portals', 'selected']);
-    if (namespace === 'lense')
-      workflows['dev:pick'] = { args: [...common(sites), '--pick', '--portals', 'selected'], background: false };
+      add(siteWorkflowName(product, site), ['--site', site, '--portals', 'selected'], [site], site);
+    if (namespace === 'lense') {
+      const args = [...commandStart(namespace, config, browser), '--profile', profile];
+      workflows['dev:pick'] = { args: [...args, '--pick', '--portals', 'selected'], background: false };
+    }
   }
   return workflows;
 }
@@ -90,7 +129,13 @@ export function developmentWorkflows({
  * One editor task for each Mirage startup profile; the profile chooses its own preset and preset mode. A profile whose
  * task would have the name of another development task, such as `debug`, is named `<site>:profile:<profile>`.
  */
-export function startupProfileWorkflows({ sites, browser, config = './paqvilo.config.yml', startupProfiles = {} }) {
+export function startupProfileWorkflows({
+  sites,
+  browser,
+  config = './paqvilo.config.yml',
+  startupProfiles = {},
+  projectBrowsers = {},
+}) {
   const { product, namespace, profile } = PRODUCTS[1];
   const taken = developmentWorkflows({ sites });
   const taskName = (site, id) => {
@@ -103,9 +148,8 @@ export function startupProfileWorkflows({ sites, browser, config = './paqvilo.co
         taskName(site, id),
         {
           args: [
-            ...commandStart(namespace, config, browser),
-            '--browser-profile',
-            profile,
+            ...commandStart(namespace, config, browser, projectBrowsers[site]),
+            ...profileArguments('--browser-profile', profile, projectBrowsers[site]),
             '--site',
             site,
             '--profile',
@@ -121,16 +165,15 @@ export function startupProfileWorkflows({ sites, browser, config = './paqvilo.co
 }
 
 /** The editor task of a standalone Mirage project file in the project folder. */
-export const standaloneWorkflow = ({ file, browser }) => ({
+export const standaloneWorkflow = ({ file, browser, own }) => ({
   args: [
     'mirage',
     'dev',
     '--project',
     '${workspaceFolder}/' + file,
-    '--headed',
-    ...(browser === undefined ? [] : ['--browser', browser]),
-    '--browser-profile',
-    PRODUCTS[1].profile,
+    ...headedOption(own),
+    ...browserOption(browser, own),
+    ...profileArguments('--browser-profile', PRODUCTS[1].profile, own),
   ],
   background: true,
 });
@@ -146,11 +189,19 @@ export function generatedDevelopmentScripts(scripts = {}, sites = [], configs = 
   // A command of either form was generated: startup profiles may have been declared or removed since.
   const profiled = Object.fromEntries(all.map((site) => [site, ['any']]));
   const generated = new Set();
+  // Likewise a project file may have gained or lost its browser settings.
+  const selections = [{}, { profile: 'any' }, { cdpUrl: 'any' }];
+  const owned = selections
+    .flatMap((selection) => [selection, { ...selection, headless: true }])
+    .map((own) => Object.fromEntries(all.map((site) => [site, own])));
   for (const browser of [undefined, 'msedge', 'chrome', 'chromium'])
     for (const config of configs) {
       if (scriptArgument(config) === null) continue;
       for (const startupProfiles of [{}, profiled])
-        addGenerated(generated, scripts, developmentWorkflows({ sites: all, browser, config, startupProfiles }));
+        for (const projectBrowsers of owned) {
+          const options = { sites: all, browser, config, startupProfiles, projectBrowsers };
+          addGenerated(generated, scripts, developmentWorkflows(options));
+        }
     }
   return generated;
 }
@@ -167,6 +218,9 @@ function addGenerated(generated, scripts, workflows) {
 
 function updateReason(custom, current, proposed) {
   if (custom) return 'Project-authored shortcut differs; retain it or reconcile manually.';
+  const namesProfile = (command) => / --(?:browser-)?profile /.test(command);
+  if (namesProfile(current) && !namesProfile(proposed))
+    return 'The project file names the browser profile, which the profile option of the shortcut replaces.';
   if (proposed.includes(' --browser-profile ') && !current.includes(' --browser-profile '))
     return 'Generated shortcut passes --profile mirage, which names a startup profile on a site with mirage.profiles.';
   return 'Generated shortcut pins an earlier browser/configuration choice.';
@@ -209,8 +263,11 @@ export function developmentScriptDrift({
   portalSites = sites,
   config = './paqvilo.config.yml',
   startupProfiles = {},
+  projectBrowsers = {},
+  defaultSite,
 }) {
-  const workflows = developmentWorkflows({ sites, portalSites, config, startupProfiles });
+  const options = { sites, portalSites, config, startupProfiles, projectBrowsers, defaultSite };
+  const workflows = developmentWorkflows(options);
   const generated = generatedDevelopmentScripts(scripts, sites, ['./paqvilo.config.yml', config]),
     changes = [];
   if (scriptArgument(config) === null) return manualConfigDrift(workflows, scripts, generated);
