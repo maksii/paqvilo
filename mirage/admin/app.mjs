@@ -5876,7 +5876,10 @@ async function saveRecord(path, context, draft) {
     await request(target, { method: 'PATCH', body: JSON.stringify(patch), headers: { 'X-Sim-Record-Base': baseline } });
   } catch (error) {
     if (error.status !== 409 || error.details?.error?.code !== 'RecordConflict') throw error;
-    const latest = await request(target);
+    const latest = await request(target).catch((error_) => {
+      if (error_.status === 404) return null;
+      throw error_;
+    });
     if (!latest)
       throw new Error('This record no longer exists. Copy your draft before closing the editor.', { cause: error });
     const { keys, fields } = conflictingFields(context, latest, patch);
