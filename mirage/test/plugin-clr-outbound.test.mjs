@@ -230,13 +230,14 @@ test(
       assert.equal(created.status, 201);
       const { secret, systemuserid } = await created.json();
       const { origin, tenantId } = app.dataverse;
-      const serviceApp = await service(t, { api: { origin, tenantId }, appId, secret });
+      const serviceApp = await service(t, { api: { origin, tenantId }, appId, secret, afterCommit: mode === 0 });
       const call = await clientCredentialsCall(app.dataverse, appId, secret);
       const done = once(serviceApp.worker, 'message', { signal: t.signal });
       const results = await Promise.all(
         [1, 2].map((i) => call('POST', 'fx_widgets', { fx_title: 'callback ' + serviceApp.origin + 'work/' + i })),
       );
       for (const response of results) assert.equal(response.status, 204, await response.text());
+      if (mode === 0) serviceApp.worker.postMessage('committed');
       const [outcomes] = await done;
       assert.deepEqual(outcomes, [204, 204]);
       const rows = app.store.snapshot().tables.fx_widget;
