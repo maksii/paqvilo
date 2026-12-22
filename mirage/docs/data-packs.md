@@ -286,14 +286,21 @@ profiles:
   `PORT`, `MIRAGE_*`, `PAQVILO_*` and process loader settings. Names are checked for conflicts ignoring case.
   If a forwarded value changes, stop and restart Mirage. The launcher compares a digest of those values
   before reusing a running instance. It leaves them out of the session record.
-- Mirage discards companion output by default. For local troubleshooting, `captureStderr: true` includes up to
+- Mirage discards companion output by default. To keep it, set `logFile: true` on the service. Mirage then writes its
+  standard output and error to `mirage/companions/<site>/<name>.log` in the state directory (`.paqvilo`). A relative path
+  that ends in `.log` selects another file there. Each start begins a new file, and a file that reaches 10 MB starts
+  again. `mirage start` and `mirage status` print the path, and `--json` has it in `startupPreset.companionLogs`.
+  Declared and forwarded values, runtime credentials and common credential patterns are masked. The addresses and
+  IDs that Mirage assigns stay readable. A service may still print other private data, so check a log before you share it.
+- For startup troubleshooting, `captureStderr: true` includes up to
   five final stderr lines (1,000 characters total) from the failing service in the startup error and startup log.
   Mirage masks declared and forwarded values, runtime credentials and common credential patterns. The service
   may still print other private data, so enable capture only for a trusted service with safe diagnostics.
   Standard output stays private. Capture stops once the group is ready.
 - After all services are ready, Mirage applies the service variables, rule flags and [operation modes](operations.md)
   together using the administration validators and one runtime reload. Unknown definitions, rule IDs and
-  unavailable operation modes fail startup. Service overrides take precedence for their lifetime. Administration edits
+  unavailable operation modes fail startup. For an unknown rule ID or operation key, the error names the service, the
+  key and close matches. Service overrides take precedence for their lifetime. Administration edits
   to controlled values or replacement of a controlled operations map or outbound policy return HTTP 409.
   Reset, import, presets and scenario switches also return HTTP 409 if they would change a controlled setting.
   Checkpoints and state exports retain the earlier values and unrelated edits. Shutdown or startup failure stops owned children.
@@ -305,6 +312,8 @@ profiles:
   its private marker matches the record. Otherwise it leaves the group running and reports it.
 - `stdin: pipe` lets a service end by itself when the runtime is killed: its standard input stays open, without data,
   until the runtime has ended. The default is `stdin: ignore`.
+- If your own code calls `createSimulator`, pass `stateDir` (for example `.paqvilo`) to record the service processes and
+  to allow `logFile`. `mirage serve`, `start` and `dev` always pass it.
 
 ## Additive dataset fragments
 

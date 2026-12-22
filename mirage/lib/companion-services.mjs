@@ -2,6 +2,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { companionEnvironment } from './companion-environment.mjs';
 import { captureCompanionStderr } from './companion-stderr.mjs';
+import { companionLogs } from './companion-log.mjs';
 import { pluginOutboundSettings } from './config-keys.mjs';
 import { companionCredentials, secretMarker } from './companion-credentials.mjs';
 import os from 'node:os';
@@ -77,6 +78,13 @@ function resolveTemplate(value, urls, name, identity) {
   return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, resolve(entry)]));
 }
 
+// Service names are unique within a site, so the default path names both.
+function logPathOf({ name, logFile }, { site }) {
+  if (logFile !== true) return logFile;
+  const folder = site ? [site.replace(/[^\w.-]/g, '_')] : [];
+  return path.join('mirage', 'companions', ...folder, name + '.log');
+}
+
 function serviceApp(service, urls, owner, context, revocations, plan) {
   const { devServer, name } = service;
   const url = urls.get(name);
@@ -110,7 +118,13 @@ function serviceApp(service, urls, owner, context, revocations, plan) {
     MIRAGE_TENANT_ID: context.dataverse?.tenantId ?? '',
     ...credentials,
   };
-  return { ...service, localAppUrl: url.href, devServer: { ...devServer, env } };
+  return {
+    ...service,
+    owner,
+    localAppUrl: url.href,
+    devServer: { ...devServer, env },
+    ...(service.logFile && { logPath: logPathOf(service, owner) }),
+  };
 }
 
 // The organization has one ordered outbound policy. Resolve canonical URL prefixes before launching
@@ -162,7 +176,7 @@ export async function startCompanions(services, context) {
     revocations = [];
   const controller = new AbortController();
   const cancel = () => controller.abort();
-  let supervisor, detach, closing;
+  let supervisor, detach, closing, logs;
   const close = () =>
     (closing ??= (async () => {
       try {
@@ -185,12 +199,14 @@ export async function startCompanions(services, context) {
       // Services of a killed runtime can still hold a fixed port of this group.
       if (context.stateDir) await endLeftoverGroups(context.stateDir);
       plan = await prepare(services, reservations, context, controller.signal, revocations);
+      logs = companionLogs(plan.apps, context.portals ?? [context], context.stateDir);
       supervisor = await startCodeAppDevServers(plan.apps, {
         reuse: false,
         signal: controller.signal,
         inheritedEnv: Object.fromEntries(Object.entries(process.env).filter(([key]) => inherited.test(key))),
         releaseReservation: (app) => app.reservation?.launch(),
         output: null,
+        captureOutput: logs.capture,
         groups: context.stateDir ? childGroupRecorder(context.stateDir) : undefined,
         captureStderr: (app, stream) => captureCompanionStderr(app, stream, plan.apps, context.portals ?? [context]),
         onFailure: unexpectedExit,
@@ -202,9 +218,20 @@ export async function startCompanions(services, context) {
     controller.signal.throwIfAborted();
     detach = await context.attach(plan);
     controller.signal.throwIfAborted();
-    return { close };
+    return {
+      close,
+      /** The log files of the services that belong to one portal, by service name. */
+      logFiles: (owner) =>
+        Object.fromEntries(
+          plan.apps
+            .filter((app) => app.owner === owner && app.logPath)
+            .map((app) => [app.name, path.resolve(context.stateDir, app.logPath)]),
+        ),
+    };
   } catch (error) {
     await close();
+    // Each child closes its own file; this releases the ones of services that never started.
+    logs?.close();
     throw error;
   } finally {
     releaseSignals();

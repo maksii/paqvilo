@@ -29,7 +29,7 @@ import { withMirageDebugOutput } from '../mirage-debug-output-scope.mjs';
 import { guardShutdownSignals, onShutdownSignals } from '../signal-forwarding.mjs';
 import { watchRuntimeGone } from '../runtime-liveness.mjs';
 import { childGroupRecorder, endLeftoverGroups } from '../child-groups.mjs';
-import { describeMirage, identifyMirage, imageName, printable } from '../mirage-identity.mjs';
+import { companionLogLines, describeMirage, identifyMirage, imageName, printable } from '../mirage-identity.mjs';
 // Every identity read of a recorded PID is awaited, so a start keeps its heartbeat and cancellation responsive.
 import {
   endRecordedWindowsProcess,
@@ -3980,6 +3980,7 @@ function printPortalStartSummaries(summary) {
       console.log(
         `mirage   ${item.site.padEnd(8)} ${item.url}  (${status}, pid ${item.pid})  admin ${item.adminUrl}  live writes ${item.liveWrites ?? 'not reported'}`,
       );
+      for (const line of companionLogLines(item.startupPreset)) console.log(`service     ${line}`);
     }
   }
 }
@@ -4600,6 +4601,7 @@ function printSessions(sessions) {
     console.log(
       `    preset ${session.runtime.startupPreset.name}: ${session.runtime.startupPreset.applied ? 'applied at startup' : 'kept existing state'} (${session.runtime.startupPreset.mode})`,
     );
+  for (const line of companionLogLines(session.runtime?.startupPreset)) console.log(`    ${line}`);
   if (session.runtime?.platformStyles) printPlatformStyles(session.runtime.platformStyles);
 }
 
@@ -4627,6 +4629,8 @@ function printStartedPortals(value) {
   for (const portal of value.portals) {
     console.log(startedPortalSummary(portal));
     if (portal.sourceSelection) console.log(launchedSources(portal));
+    for (const line of companionLogLines(portal.startupPreset ?? portal.runtime?.startupPreset))
+      console.log(`    ${line}`);
   }
   // A hint of one readable command per runtime continues under the first.
   if (value.stop) console.log(`Stop:      ${value.stop.replaceAll('\n', '\n           ')}`);
@@ -4717,6 +4721,7 @@ function printStartedSession(value) {
     console.log(
       `Preset:    ${value.runtime.startupPreset.name} (${value.runtime.startupPreset.mode}; ${value.runtime.startupPreset.applied ? 'applied at startup' : 'kept existing state'})`,
     );
+  for (const line of companionLogLines(value.runtime?.startupPreset)) console.log(`Service:   ${line}`);
   if (value.launch?.project) {
     const portal = value.launch.portal ? ' (portal ' + value.launch.portal + ')' : '';
     console.log(`Project:   ${value.launch.project}${portal}`);
@@ -4954,6 +4959,7 @@ function validateAllowedOptions(args, action, allowedOptions) {
       console.log(
         `preset      ${session.runtime.startupPreset.name} (${session.runtime.startupPreset.mode}; ${session.runtime.startupPreset.applied ? 'applied at startup' : 'kept existing state'})`,
       );
+    for (const line of companionLogLines(session.runtime?.startupPreset)) console.log(`service     ${line}`);
     if (launch.project) {
       const portal = launch.portal ? ' (portal ' + launch.portal + ')' : '';
       console.log(`project     ${launch.project}${portal}`);

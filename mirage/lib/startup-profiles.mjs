@@ -2,6 +2,7 @@
 // This parser runs when reading a catalogue. It never loads a pack or starts a process.
 import path from 'node:path';
 import { codeAppSettings } from './code-app-settings.mjs';
+import { companionLogFile } from './companion-log.mjs';
 import { personaStartPath } from './persona-path.mjs';
 
 const id = (value) => typeof value === 'string' && /^[a-z0-9][a-z0-9._-]*$/i.test(value);
@@ -127,6 +128,7 @@ function serviceOverrides(entry, field, outbound) {
   );
   return {
     ...companionProcessOptions(entry, field),
+    logFile: companionLogFile(entry.logFile, field + '.logFile'),
     entraAuthority,
     clientId,
     admin,
@@ -149,6 +151,7 @@ export function companions(services, at, base, outbound) {
       'passEnv',
       'captureStderr',
       'stdin',
+      'logFile',
       'timeoutMs',
       'readinessUrl',
       'readinessPath',

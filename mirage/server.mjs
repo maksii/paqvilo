@@ -11061,6 +11061,7 @@ export async function createSimulator(options) {
     await externalSignIn.start({ host });
     const companionPortal = {
       services: startupProfile?.companionServices ?? [],
+      site: setup?.site,
       portal: localOrigin,
       admin: adminOrigin,
       csrf: adminToken,

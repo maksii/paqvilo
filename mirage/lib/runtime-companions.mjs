@@ -46,6 +46,8 @@ export async function launchRuntimeCompanions(
   for (const entry of portals) {
     if (portals.length > 1) entry.startupPreset.organizationCompanions ??= 'ready';
     if (entry.services.length) entry.startupPreset.companionServices ??= 'ready';
+    const logs = companions.logFiles(entry);
+    if (Object.keys(logs).length) entry.startupPreset.companionLogs = logs;
   }
   return companions;
 }
