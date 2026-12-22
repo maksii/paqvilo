@@ -831,12 +831,26 @@ object to restore it, `{"pluginOutbound":{"rewrites":[]}}` to clear all rewrites
 startup settings. These changes last until shutdown. Mirage excludes `DOTNET_STARTUP_HOOKS` and HTTP proxy overrides
 from its internal SDK and compiler commands. Plug-in worker processes still inherit the caller's environment.
 
-Modern .NET applies the policy when the HTTP handler starts a request. Windows .NET Framework applies it through
-the default proxy decision. Windows bypasses this decision for addresses it identifies as loopback, including
-the host name `loopback`. For a mapped request on Framework the original `Uri` instance can reflect the new
-destination. Use a new URI for each request. These hooks cover the standard transports of trusted code.
-Custom proxies, replacement handlers, disabled proxy use on Framework and raw sockets can bypass them. Use OS-level
-network isolation when required.
+Modern .NET applies the policy when the HTTP handler starts a request, whatever proxy the plug-in sets.
+
+Windows .NET Framework applies it in two places:
+
+- The default proxy decision checks the destination and applies the rewrites. For a mapped request the original `Uri`
+  instance can reflect the new destination. Use a new URI for each request.
+- The connection of every `HttpClient`, `HttpWebRequest` and `WebClient` request is checked before a name is resolved. This
+  covers a plug-in that sets its own proxy or none (`UseProxy = false`, `Proxy = null`).
+
+These cases differ on Framework when the plug-in does not use the default proxy:
+
+- Rewrites do not apply. A mapped request without a proxy is refused.
+- With a custom proxy the check sees the address of the proxy. A proxy on another host is refused, and the diagnostic
+  names the proxy. A proxy on loopback is allowed, and Mirage does not see where it forwards the request.
+- The diagnostic names the scheme and host without the path.
+
+Framework allows every address it identifies as loopback, including the host name `loopback`.
+
+These checks cover the standard transports of trusted code. Raw sockets and handlers with their own transport, such as
+`WinHttpHandler`, are not checked. Use OS-level network isolation when required.
 
 A companion service can use the same check and rewrites with [`outbound: loopback-only`](data-packs.md#outbound-guard).
 

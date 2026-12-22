@@ -15,7 +15,7 @@ import { holdLoopbackPort } from '../lib/loopback-port.mjs';
 import { createSimulator } from '../server.mjs';
 import { isAlive } from '../../lense/process-identity.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
-import { CLR_SKIP, clrSdk, compileClr } from './fixtures/clr-sdk.mjs';
+import { CLR_FRAMEWORK, CLR_SKIP, clrSdk, compileClr } from './fixtures/clr-sdk.mjs';
 import { clientCredentialsCall } from './support/web-api.mjs';
 import { assemblyXml, disableSteps, pluginFixture, pluginId, stepXml } from './plugin-fixture.mjs';
 
@@ -209,6 +209,103 @@ test(
     }
   },
 );
+
+// Requests that never ask the process's default proxy. The custom proxy is skipped for local addresses.
+const ownProxySource = `using System;
+using System.Net;
+using System.Net.Http;
+using Microsoft.Xrm.Sdk;
+[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+namespace Invented.WidgetRules {
+ public sealed class Validate : IPlugin {
+  public void Execute(IServiceProvider services) {
+   var context = (IPluginExecutionContext)services.GetService(typeof(IPluginExecutionContext));
+   var target = (Entity)context.InputParameters["Target"];
+   var parts = ((string)target["fx_title"]).Split(' ');
+   if (parts[0] == "shared") { target["fx_note"] = SendShared(new Uri(parts[1])); return; }
+   // Changing the settings of a host sends nothing.
+   ServicePointManager.FindServicePoint(new Uri("http://example.invalid/")).ConnectionLeaseTimeout = 60000;
+   target["fx_note"] = Send(parts[0], parts[1] == "custom" ? new WebProxy("http://proxy.invalid:8080/", true) : null, parts[2]);
+  }
+  // The default proxy hook rewrites the Uri instance of its request, which the host's ServicePoint may hold as well.
+  static string SendShared(Uri uri) {
+   var text = uri.OriginalString;
+   var point = ServicePointManager.FindServicePoint(uri);
+   using (var response = WebRequest.Create(uri).GetResponse()) { }
+   try { return Send("HttpWebRequest", null, text); }
+   catch (InvalidOperationException) { return "refused"; }
+   finally { GC.KeepAlive(point); }
+  }
+  static string Send(string transport, IWebProxy proxy, string url) {
+   if (transport == "HttpClient") {
+    using (var handler = new HttpClientHandler()) {
+     if (proxy == null) handler.UseProxy = false; else handler.Proxy = proxy;
+     using (var client = new HttpClient(handler)) return client.GetStringAsync(url).GetAwaiter().GetResult();
+    }
+   }
+   if (transport == "WebClient") {
+    using (var client = new WebClient()) { client.Proxy = proxy; return client.DownloadString(url); }
+   }
+   var request = (HttpWebRequest)WebRequest.Create(url);
+   request.Proxy = proxy;
+   using (var response = request.GetResponse())
+   using (var reader = new System.IO.StreamReader(response.GetResponseStream())) return reader.ReadToEnd();
+  }
+ }
+}`;
+
+test('a plug-in that sets its own proxy or none still reaches loopback only', { skip: CLR_SKIP }, async (t) => {
+  const fixture = await uploadedPlugin(t, ownProxySource);
+  const { origin } = await service(t);
+  const app = await createSimulator({ ...fixture, pluginOutbound: policy(origin) });
+  ownedFixture(t).add(() => app.close());
+  // Answers the status, the text the plug-in read and the refusals this request added.
+  const send = async (...title) => {
+    const denied = () => app.state().diagnostics.filter((note) => note.code === 'PLUGIN_CLR_OUTBOUND_DENIED');
+    const before = denied().length;
+    const response = await fetch(app.url + '/_api/fx_widgets', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', __RequestVerificationToken: app.csrf },
+      body: JSON.stringify({ fx_title: title.join(' ') }),
+    });
+    await response.text();
+    const note = response.status === 204 ? app.store.snapshot().tables.fx_widget.at(-1).fx_note : null;
+    return { status: response.status, note, denied: denied().slice(before) };
+  };
+  const received = { status: 204, note: 'Form received', denied: [] };
+  for (const transport of ['HttpClient', 'HttpWebRequest', 'WebClient']) {
+    for (const proxy of ['none', 'custom']) {
+      const name = transport + ' ' + proxy;
+      // .NET Framework sees the host of the connection, which is the proxy when there is one.
+      let host = /http:\/\/example\.invalid\/x/;
+      if (CLR_FRAMEWORK) host = proxy === 'custom' ? /http:\/\/proxy\.invalid:8080\// : /http:\/\/example\.invalid\//;
+      assert.deepEqual(await send(transport, proxy, origin + 'local'), received, name);
+      // The second request to a refused host is refused too.
+      for (const url of ['http://example.invalid/x?secret=hidden', 'http://example.invalid/x', origin + 'redirect']) {
+        const refused = await send(transport, proxy, url);
+        assert.equal(refused.status, 400, name + ' ' + url);
+        assert.ok(refused.denied.length > 0, name + ' ' + url + ' leaves a diagnostic');
+        for (const { message, stepId } of refused.denied) {
+          assert.equal(stepId, pluginId(3));
+          assert.match(message, /permits loopback only/);
+          assert.match(message, host);
+          assert.doesNotMatch(message, /hidden/);
+        }
+      }
+      assert.deepEqual(await send(transport, proxy, origin + 'local'), received, name + ' after the refusals');
+    }
+    // A rewrite needs the default proxy on .NET Framework. Without it the request must not leave the computer.
+    const mapped = await send(transport, 'none', from + 'mapped');
+    if (CLR_FRAMEWORK) {
+      assert.equal(mapped.status, 400, transport);
+      assert.match(mapped.denied.at(-1)?.message ?? '', /https:\/\/identity\.invalid\//);
+    } else assert.deepEqual(mapped, received, transport);
+  }
+  const shared = await send('shared', from + 'shared');
+  assert.equal(shared.status, 204);
+  assert.equal(shared.note, CLR_FRAMEWORK ? 'refused' : 'Form received');
+  assert.equal(shared.denied.length, CLR_FRAMEWORK ? 1 : 0);
+});
 
 // @test-kind contract: a separate service acknowledges the CLR step before it needs the simulator's HTTP listeners.
 test(
