@@ -994,6 +994,11 @@ const HELP = {
       'messaging.<id>.kind is local-queue, servicebus-emulator or pack:<packId>/<name>; endpoints map service endpoints to <provider>/<entity>.',
     doc: `${MESSAGING}#configuration-keys`,
   },
+  'setup.providers.azureEndpoints': {
+    intro:
+      'azureEndpoints: true opens loopback Blob, Queue, Table and Service Bus endpoints for Azure SDK clients; the keys are generated locally and never shown.',
+    doc: 'mirage/docs/azure-sdk-endpoints.md',
+  },
   'setup.providers.connections': {
     intro: 'connections.<id> names connector, provider, principal and settings; entries never hold credentials.',
     doc: `${OPS}#connections-and-connectors`,

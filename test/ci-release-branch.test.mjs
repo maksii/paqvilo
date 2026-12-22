@@ -34,6 +34,7 @@ test('standalone SDK fixture updates retain their audits and Mirage gate without
   for (const file of [
     'mirage/test-sdk/tds/package-lock.json',
     'mirage/test-sdk/serviceclient/Gate/packages.lock.json',
+    'mirage/test-sdk/azure-clients/Gate/packages.lock.json',
     'mirage/test-sdk/python-dataverse/requirements.lock.txt',
   ]) {
     const scope = classifyCheckout([file]);

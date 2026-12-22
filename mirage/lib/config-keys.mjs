@@ -214,14 +214,22 @@ function lazy(key, module, shape = 'object') {
   };
 }
 
+// true, false or an object: its parser refuses anything else, so no shape is checked while that parser is missing.
+function azureEndpointsParse(value, label) {
+  if (value === undefined) return {};
+  return { azureEndpoints: (parsers.get('providers.azureEndpoints') ?? structuredClone)(value, label) };
+}
+
 // `providers` combines the storage router and the messaging/outbox contracts.
 function providersParse(value, label, base, diagnostics) {
   if (value == null) return value;
   if (!isPlainObject(value)) throw new Error(`${label} must be an object`);
   for (const member of Object.keys(value))
-    if (!['storage', 'routes', 'messaging', 'outbox'].includes(member))
-      throw new Error(`Unknown ${label} key '${member}'; expected storage, routes, messaging or outbox`);
-  const { storage, routes, messaging, outbox } = value;
+    if (!['storage', 'routes', 'messaging', 'outbox', 'azureEndpoints'].includes(member))
+      throw new Error(
+        `Unknown ${label} key '${member}'; expected storage, routes, messaging, outbox or azureEndpoints`,
+      );
+  const { storage, routes, messaging, outbox, azureEndpoints } = value;
   const stored =
     storage === undefined && routes === undefined
       ? {}
@@ -242,6 +250,7 @@ function providersParse(value, label, base, diagnostics) {
     ...(outbox !== undefined
       ? { outbox: lazy('providers.outbox', 'outbox.mjs')(outbox, `${label}.outbox`, base, diagnostics) }
       : {}),
+    ...azureEndpointsParse(azureEndpoints, `${label}.azureEndpoints`),
   };
 }
 
@@ -669,8 +678,9 @@ export const MIRAGE_SETTINGS = Object.freeze({
     option: 'providers',
     identity: true,
     pending: 'storage-provider.mjs, message-bus.mjs, outbox.mjs',
-    contract: 'mirage/docs/storage-providers.md, mirage/docs/messaging-and-outbox.md',
-    doc: 'Storage routes, messaging providers and the outbox.',
+    contract:
+      'mirage/docs/storage-providers.md, mirage/docs/messaging-and-outbox.md, mirage/docs/azure-sdk-endpoints.md',
+    doc: 'Storage routes, messaging providers, the outbox and the Azure SDK endpoints.',
     parse: providersParse,
   },
   canvas: {

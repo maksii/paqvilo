@@ -136,7 +136,7 @@ const MIRAGE = {
     kind: 'object',
     stage: 8,
     example:
-      'providers:\n  storage:\n    invented-disk:\n      kind: local-disk\n  routes:\n    dataverseFiles: invented-disk\n    annotations: invented-disk\n  messaging:\n    invented-bus:\n      kind: local-queue\n    endpoints:\n      x-invented-endpoint: invented-bus/x_invented_queue\n  outbox:\n    kind: local\n',
+      'providers:\n  storage:\n    invented-disk:\n      kind: local-disk\n  routes:\n    dataverseFiles: invented-disk\n    annotations: invented-disk\n  messaging:\n    invented-bus:\n      kind: local-queue\n    endpoints:\n      x-invented-endpoint: invented-bus/x_invented_queue\n  outbox:\n    kind: local\n  azureEndpoints: true\n',
   },
   canvas: { kind: 'object', stage: 3, example: 'canvas:\n  enabled: true\n  sources:\n    - ./canvas/x_invented\n' },
   pcf: {

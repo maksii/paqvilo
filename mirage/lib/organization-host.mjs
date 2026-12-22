@@ -36,7 +36,13 @@ import { azureTableConnectors } from './connector-azure-tables.mjs';
 import { azureBlobConnectors } from './connector-azure-blob.mjs';
 import { connectorOf, createConnectorRuntime, DATAVERSE_CONNECTOR } from './connector-runtime.mjs';
 import { createHostFlowRuns } from './flow-runs.mjs';
-import { assertProvider, createStorageRouter, preflightProvider, storageSettings } from './storage-provider.mjs';
+import {
+  assertProvider,
+  createStorageRouter,
+  guardProvider,
+  preflightProvider,
+  storageSettings,
+} from './storage-provider.mjs';
 import { createLocalDiskStorage } from './storage-local-disk.mjs';
 import { createMemoryStorage } from './storage-memory.mjs';
 import {
@@ -47,7 +53,11 @@ import {
   QUEUE_MESSAGE_TABLE,
   DEAD_LETTER_SUFFIX,
 } from './message-bus.mjs';
+import { messagingTopology } from './messaging-topology.mjs';
 import { createAzuriteStorage } from './storage-azurite.mjs';
+import { azureEndpointSettings } from './azure-endpoint-settings.mjs';
+import { createAzureEndpoints } from './azure-endpoints.mjs';
+import { createServiceBusBroker } from './service-bus-broker.mjs';
 import { createOutbox, OUTBOX_TABLE } from './outbox.mjs';
 import { createSecretResolver } from './secret-resolver.mjs';
 import { createServiceFixtureRegistry } from './service-fixtures.mjs';
@@ -297,8 +307,38 @@ function buildProviders(
     diagnostic,
   });
   const bus = buses.local;
+  // The in-process broker over the local bus: named entities, consumers and the Service Bus endpoint.
+  const broker = createServiceBusBroker({
+    bus,
+    entities: Object.entries(messagingConfig).flatMap(([id, entry]) =>
+      entry.kind === 'local-queue' ? mappedEntities(messagingConfig, id) : [],
+    ),
+    onError: (error, entity) =>
+      diagnostic({
+        code: 'MESSAGE_RECEIVE_FAILED',
+        severity: 'error',
+        entity,
+        message: `Receiving from '${entity}' failed: ${error?.code ?? error?.name ?? 'unknown error'}.`,
+      }),
+  });
+  created.push({ name: 'messaging/broker', item: broker });
+  const endpointConfig = azureEndpointSettings(config.providers?.azureEndpoints);
+  const azureEndpoints =
+    endpointConfig &&
+    createAzureEndpoints({
+      settings: endpointConfig,
+      connections: config.connections,
+      store,
+      providerOf: storageProviderOf(instances, () => store?.counters ?? null),
+      broker,
+      now,
+      stateDirectory,
+      diagnostic,
+    });
+  if (azureEndpoints) created.push({ name: 'azure-endpoints', item: azureEndpoints });
   const messaging = Object.freeze({
     bus,
+    broker,
     buses: Object.freeze(buses),
     settings: messagingConfig,
     get organizationUri() {
@@ -326,6 +366,7 @@ function buildProviders(
   const providers = Object.freeze({
     storage,
     messaging,
+    azureEndpoints,
     outbox,
     connectors,
     // The secret spans go to the host's trace store (store.traces is set once the host composes, so read per call).
@@ -339,6 +380,17 @@ function buildProviders(
   });
   lifecycles.set(providers, { created, storage: storageConfig });
   return providers;
+}
+
+// Guarded providers by id, one wrapper each.
+function storageProviderOf(instances, counters) {
+  const guarded = new Map();
+  return (id) => {
+    if (!Object.hasOwn(instances, id))
+      throw new Error(`providers.azureEndpoints.storage.provider names unknown storage id '${id}'`);
+    if (!guarded.has(id)) guarded.set(id, guardProvider(instances[id], { counters }));
+    return guarded.get(id);
+  };
 }
 
 /* NOSONAR: single-pass routine, splitting it would change shared state */ function buildStorageInstances({
@@ -410,9 +462,11 @@ function buildMessageBuses({
   created,
   diagnostic,
 }) {
+  const topology = messagingTopology(messagingConfig);
   const localBus = (id, entry) =>
     createLocalMessageBus({
       store,
+      topology,
       clock: { now },
       ids,
       retry: entry.retry,
@@ -810,6 +864,7 @@ export function providerDescriptors(providers) {
           buses: Object.keys(providers.messaging.buses ?? {}),
         }
       : null,
+    azureEndpoints: providers.azureEndpoints ? safe(() => providers.azureEndpoints.describe()) : null,
     outbox: providers.outbox?.descriptor ?? null,
     connectors: providers.connectors ? safe(() => providers.connectors.providers()) : null,
     secrets: providers.secrets ? { keys: providers.secrets.keys().length } : null,
@@ -1862,6 +1917,7 @@ function hostLifecycle(c) {
     close: () =>
       (c.closing ??= (async () => {
         c.closeSteps ??= [
+          () => providers.azureEndpoints?.close(), // no client request reaches a closing store
           () => c.backend?.close(),
           () => releaseHostRuntimes(c),
           () => c.flowRuns.close(),
@@ -2374,6 +2430,7 @@ function addMessagingRecords(records, providers) {
 
 function addOtherProviderRecords(records, providers) {
   if (providers.outbox?.descriptor) records.push({ ...providers.outbox.descriptor, kind: 'provider' });
+  if (providers.azureEndpoints) records.push(providers.azureEndpoints.descriptor);
   if (providers.powerFx?.describe) records.push(providers.powerFx.describe());
   if (providers.localServices?.describe) records.push(...providers.localServices.describe());
 }
@@ -2800,6 +2857,7 @@ function messageTopology(rows, clock, providers, config, node, edge) {
     let state = 'active';
     if (dead) state = 'deadLettered';
     else if (row.locktoken != null && row.lockeduntil > at) state = 'locked';
+    else if (row.deferred) state = 'deferred';
     else if (row.visibleat > at) state = 'scheduled';
     const stats = (messageStats[dead ? entity.slice(0, -DEAD_LETTER_SUFFIX.length) : entity] ??= {
       active: 0,
@@ -2807,8 +2865,8 @@ function messageTopology(rows, clock, providers, config, node, edge) {
       scheduled: 0,
       deadLettered: 0,
     });
-    stats[state] += 1;
-    messages[state] += 1;
+    stats[state] = (stats[state] ?? 0) + 1;
+    messages[state] = (messages[state] ?? 0) + 1;
   }
   addMessagingTopology(providers, config, messageStats, node, edge);
   messages.entities = Object.keys(messageStats).length;
