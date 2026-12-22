@@ -1,12 +1,10 @@
 // The Blob service REST operations the Azure SDKs use for containers, block blobs and index tags, over azure-blob-store.mjs.
 // https://learn.microsoft.com/rest/api/storageservices/blob-service-rest-api
 import { createHash } from 'node:crypto';
-import { validateHeaderValue } from 'node:http';
 import { AzureStorageError } from './azure-storage-errors.mjs';
 import {
   bodyOf,
   decodeXml,
-  headerText,
   integerParameter,
   metadataHeaders,
   metadataOf,
@@ -16,6 +14,7 @@ import {
   xmlValues,
 } from './azure-storage-http.mjs';
 import { releaseBody } from './storage-provider.mjs';
+import { BLOB_LINK_HEADER_REFUSED, blobLinkHeader } from './response-headers.mjs';
 import { validBlobContainer } from './storage-settings.mjs';
 
 const MAX_BLOCKS = 50_000;
@@ -49,14 +48,12 @@ const REFUSED_HEADERS = {
 };
 const fail = (...args) => new AzureStorageError(...args);
 const unsupported = (what) => fail('NotImplemented', `${what} are not simulated by the local Blob endpoint.`);
-/** A response header that a download link sets (rscc, rscd, rsce, rscl, rsct). A line break could add a header of its own. */
-function overrideText(name, value) {
-  try {
-    validateHeaderValue(name, headerText(value));
-  } catch {
-    throw fail('InvalidQueryParameterValue', `The value for ${name} contains a control character.`);
-  }
-  return value;
+/** A response header that a download link sets: parameter is rscc, rscd, rsce, rscl or rsct. */
+function overrideText(parameter, value) {
+  const sent = blobLinkHeader(value);
+  if (sent !== null) return sent;
+  const elements = { QueryParameterName: parameter, Reason: BLOB_LINK_HEADER_REFUSED };
+  throw Object.assign(fail('InvalidQueryParameterValue'), { elements });
 }
 const httpDate = (iso) => new Date(iso).toUTCString();
 
@@ -451,7 +448,7 @@ export function blobRoutes({ blobs, origin }) {
       ['content-language', 'rscl'],
       ['content-type', 'rsct'],
     ])
-      if (query.get(override)) reply[name] = overrideText(name, query.get(override));
+      if (query.get(override)) reply[name] = overrideText(override, query.get(override));
     reply['content-length'] = range ? range.end - range.start + 1 : blob.size;
     if (req.method === 'HEAD') return { status: 200, headers: { ...reply, 'content-length': blob.size } };
     const checked = range !== null && headers['x-ms-range-get-content-md5'] === 'true';

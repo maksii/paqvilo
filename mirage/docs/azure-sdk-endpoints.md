@@ -118,6 +118,11 @@ Every field it names must be equal, including letter case. A topic drops a messa
 - Queue message text keeps its carriage returns, except for Azure clients for Node.js, which read them as line feeds.
   Azure itself was not compared, and an XML parser can read CR LF as LF. Send the text as base64 when its exact bytes
   matter.
+- A download link sets response headers with `rscd`, `rsct`, `rscc`, `rsce` and `rscl`. As in Azure, each UTF-16 unit of
+  the value is cut to its low byte, so `ł` in a file name arrives as `B`. A value that then holds a control character
+  other than a tab answers 400 `InvalidQueryParameterValue`, as for `ć`. Give a name outside Latin-1 percent-encoded in
+  `filename*`:
+  `attachment; filename="order.txt"; filename*=UTF-8''zam%C3%B3wienie%20%C5%82.txt`. Azure was recorded for `rscd` only.
 - A blob name cannot have empty, `.` or `..` segments.
 - Tags are searchable at once. In Azure the index follows a moment later.
 - A deleted container, queue or table can be created again at once. Azure refuses this for a while.

@@ -26,7 +26,10 @@ async function folder(t) {
   ownedFixture(t).remove(() => removeFixtureDirectory(directory));
   return directory;
 }
-/** Follows every file handle that is opened from now on. The returned function resolves once all of them are closed. */
+/**
+ * Follows every file handle that is opened from now on. The returned function resolves once all of them are closed;
+ * opened: false says that the request must not have opened any.
+ */
 function followHandles(t) {
   const handles = [],
     open = fs.open;
@@ -35,8 +38,8 @@ function followHandles(t) {
     handles.push(handle);
     return handle;
   });
-  return async () => {
-    assert.ok(handles.length, 'the request opened a file');
+  return async ({ opened = true } = {}) => {
+    assert.equal(handles.length > 0, opened, opened ? 'the request opened a file' : 'the request opened no file');
     const guard = Date.now() + 10_000;
     while (handles.some(({ fd }) => fd !== -1) && Date.now() < guard) await delay(5);
     assert.deepEqual(
@@ -79,10 +82,11 @@ test('a blob download whose header cannot be written leaves no open file', async
   assert.equal((await blob('GET', '/docs/report.pdf')).status, 500);
   entry.metadata = {};
   assert.equal((await blob('GET', '/docs/report.pdf')).bytes.length, 5 * MB, 'the endpoint keeps serving');
-  // A header that the link sets is checked before the blob is opened. A name in any language is sent.
+  // A header that the link sets is checked before the blob is opened. Azure cuts a letter to its low byte.
   const link = (name) => blob('GET', `/docs/report.pdf?rscd=${encodeURIComponent(`attachment; filename="${name}"`)}`);
   assert.equal((await link('a\nb.pdf')).status, 400);
-  assert.equal((await link('Żółć.pdf')).bytes.length, 5 * MB);
+  assert.equal((await link('Żółć.pdf')).status, 400, 'the low byte of ć is a control character');
+  assert.equal((await link('Żółw.pdf')).bytes.length, 5 * MB);
   await closed();
 });
 
@@ -220,11 +224,18 @@ test('a portal download whose client left before the first read leaves no open f
 });
 
 test('a stored content type that is no header value leaves no open file, streamed or through the read URL', async (t) => {
-  for (const sas of ['false', 'true']) {
-    const { get, address } = await portalFiles(t, { type: 'text/plain; name="Żółć"', sas });
+  // The read URL cuts each letter to its low byte, as Azure does, and refuses a control character before it opens the blob.
+  for (const [sas, name, served, opened] of [
+    ['false', 'Żółć', false, true],
+    ['true', 'Żółć', false, false],
+    ['true', 'Żółw', true, true],
+  ]) {
+    const { get, address } = await portalFiles(t, { type: `text/plain; name="${name}"`, sas });
     const closed = followHandles(t);
-    assert.notEqual((await get(address)).status, 200);
-    await closed();
+    const { status } = await get(address);
+    assert.equal(status === 200, served, `${sas} ${name}: ${status}`);
+    if (!opened) assert.equal(status, 400);
+    await closed({ opened });
     t.mock.restoreAll();
   }
 });

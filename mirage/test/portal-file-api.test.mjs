@@ -640,6 +640,37 @@ test('download redirects to a ten-minute read URL that answers the file with its
   await expectError(await owner.download(pending, 'annotation', { follow: false }), 'FU00012');
 });
 
+// @test-kind observation+unproven: a blob link sends the low byte of each UTF-16 unit and keeps filename*=UTF-8'' (Azure Blob, rscd, recorded 2026-12-22, two runs); rsct is assumed to follow the same rule
+test('the read URL carries a name outside Latin-1 in filename*, and sends its headers as Azure does', async (t) => {
+  const sim = await fileApiFixture(t);
+  const owner = browser(sim, OWNER);
+  const encoded = { 'x-ms-file-name': encodeURIComponent('Żółć.txt'), 'x-ms-file-name-encoding': 'uri-component' };
+  const token = await started(owner, { name: null, extra: encoded });
+  const block = `/_api/file/UploadBlock/blob?offset=0&fileSize=10&chunkSize=10&token=${token}`;
+  assert.equal((await owner.send('PUT', block, { body: '0123456789', extra: encoded })).status, 204);
+  const { location, query } = await readUrlOf(owner, token);
+  const disposition = `attachment; filename="____.txt"; filename*=UTF-8''%C5%BB%C3%B3%C5%82%C4%87.txt`;
+  assert.equal(query.get('rscd'), disposition);
+  const read = await owner.send('GET', location);
+  assert.deepEqual([read.status, read.headers.get('content-disposition')], [200, disposition]);
+  assert.equal(await read.text(), '0123456789');
+
+  // The type comes from the note's placeholder, which imported data can hold in any form.
+  const key = new URL(location, 'http://invented.localhost').pathname.replace('/_api/file/sas/', '');
+  const typed = async (type) => {
+    const placeholder = { Name: 'Żółć.txt', Type: type, Size: 10, Url: key };
+    note(sim, token).documentbody = Buffer.from(JSON.stringify(placeholder)).toString('base64');
+    return owner.send('GET', (await readUrlOf(owner, token)).location);
+  };
+  assert.equal((await typed('text/x-ł')).headers.get('content-type'), 'text/x-B');
+  const refused = await typed('text/x-ć');
+  assert.match(
+    await refused.clone().text(),
+    /<QueryParameterName>rsct<\/QueryParameterName><Reason>HTTP query parameter values contain invalid characters<\/Reason><\/Error>$/,
+  );
+  await expectBlobError(refused, 400, 'InvalidQueryParameterValue');
+});
+
 // @test-kind compatibility+security: Azure Get Blob Properties answers HEAD on a blob URL with Get Blob's headers and no body (https://learn.microsoft.com/rest/api/storageservices/get-blob-properties); the read URL keeps its signature, expiry and browser binding on HEAD, and an error is the same status and x-ms-error-code without a body
 test('the read URL answers HEAD with the blob headers and no body, under the same checks', async (t) => {
   const clock = fixedClock(Date.parse('2026-11-26T10:00:00Z'));
