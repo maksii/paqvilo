@@ -8,8 +8,9 @@ import path from 'node:path';
 import { createModelDrivenMetadataIndex } from '../../lense/model-driven-metadata.mjs';
 import { createCommittedMetadata } from '../lib/dataverse-solution-metadata.mjs';
 import { sourceFingerprint } from '../lib/evidence.mjs';
-import { buildPortalSourceIndex } from '../lib/portal-source-index.mjs';
+import { buildPortalSourceIndex, buildPortalSourceIndexInSteps } from '../lib/portal-source-index.mjs';
 import { SourceBytes, sourceDirectoryDigest } from '../lib/solution-cache.mjs';
+import { SourceChanges } from '../lib/source-changes.mjs';
 import { SourceIndexCache } from '../lib/source-index-cache.mjs';
 import { settleFileTimes } from './support/file-times.mjs';
 
@@ -174,4 +175,92 @@ test('overlapping passes over kept files neither see nor lose what the other one
   late.remember(file, 'ref', 'late');
   late.finish();
   assert.equal(early.recall(file, 'ref'), 'early');
+});
+
+test('a pass relies on kept files only while every change since the last complete pass is known', () => {
+  const root = path.resolve('/contoso/portal'),
+    file = path.join(root, 'a.html'),
+    built = path.join(root, 'bin', 'b.html');
+  const changes = new SourceChanges(root),
+    reader = changes.reader();
+  const listing = [file];
+  const relies = (pass) => [pass.unchanged(file, 'stamp'), pass.sameListing(listing), pass.stillAbsent(file)];
+  const pass = (succeeded = true) => {
+    const started = reader.begin(),
+      result = relies(started);
+    started.end(succeeded);
+    return result;
+  };
+  const nothing = [false, false, false],
+    everything = [true, true, true];
+  pass();
+  assert.deepEqual(pass(), nothing, 'no watcher');
+  changes.listen((name) => name.includes(`${path.sep}bin${path.sep}`));
+  assert.deepEqual(pass(), nothing, 'the first pass after the watcher is ready');
+  assert.deepEqual(pass(), everything);
+
+  changes.note('change', file.toUpperCase().replace(root.toUpperCase(), root));
+  assert.deepEqual(pass(), [false, true, true], 'the changed file, in another case');
+  assert.deepEqual(pass(), everything);
+  for (const [event, name] of [
+    ['add', file],
+    ['unlink', file],
+    ['unlinkDir', root],
+    ['change', path.resolve('/contoso/other/a.html')],
+  ]) {
+    changes.note(event, name);
+    assert.deepEqual(pass(), nothing, `${event} ${name}`);
+    assert.deepEqual(pass(), everything);
+  }
+  for (let index = 0; index < 200; index++) changes.note('change', path.join(root, `${index}.html`));
+  assert.deepEqual(pass(), nothing, 'more changes than a watcher reports reliably');
+
+  assert.deepEqual(pass(false), everything);
+  assert.deepEqual(pass(), nothing, 'after a failed pass');
+  reader.begin();
+  assert.deepEqual(pass(), nothing, 'after a pass that never ended');
+  assert.deepEqual(pass(), everything);
+
+  const [first, second] = [reader.begin(), reader.begin()];
+  assert.deepEqual(relies(second), nothing, 'beside another pass');
+  second.end(true);
+  first.end(true);
+  assert.deepEqual(pass(), nothing, 'the first of two passes ended last');
+  const during = reader.begin();
+  changes.unknown();
+  during.end(true);
+  assert.deepEqual(pass(), nothing, 'an unknown change during the pass');
+
+  const last = reader.begin();
+  assert.equal(last.unchanged(built, 'stamp'), false, 'a file the watcher does not report');
+  assert.equal(last.sameListing([file, built]), false);
+  assert.equal(last.unchanged(path.resolve('/contoso/other.html'), 'stamp'), false, 'a file outside the folder');
+});
+
+test('an index build gives other work a turn after each record, however many there are', async (t) => {
+  // Each look at the clock is a full slice later.
+  let now = 0;
+  t.mock.method(performance, 'now', () => (now += 1000));
+  const turns = async (count) => {
+    const portal = {
+      sourceDir: null,
+      website: {},
+      pages: [],
+      templates: {},
+      snippets: {},
+      records: Array.from({ length: count }, (_, index) => ({ kind: 'webpage', id: `page-${index}`, title: 'x' })),
+    };
+    let seen = 0,
+      running = true;
+    const turn = () => {
+      seen++;
+      if (running) setImmediate(turn);
+    };
+    setImmediate(turn);
+    await buildPortalSourceIndexInSteps({ portal, metadata: solutionMetadata() });
+    running = false;
+    return seen;
+  };
+  assert.ok((await turns(20)) >= 20);
+  assert.ok((await turns(200)) >= 200);
 });

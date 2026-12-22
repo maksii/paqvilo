@@ -15,6 +15,32 @@ export const DATASET_ERRORS = Object.freeze({
 export const datasetError = (code, message, details) =>
   Object.assign(new Error(message), { code, ...(details ? { details } : {}) });
 
+// Stored rows are plain data. A function, a symbol or a live object has no copy.
+function assertCopyable(value, path) {
+  try {
+    structuredClone(value);
+  } catch (error) {
+    const inner = value && typeof value === 'object' ? Object.entries(value) : [];
+    for (const [key, child] of inner)
+      assertCopyable(child, Array.isArray(value) ? `${path}[${key}]` : `${path}${path && '.'}${key}`);
+    throw Object.assign(
+      datasetError(DATASET_ERRORS.invalid, `Dataset value ${path} is not plain data (${error.message}).`, { path }),
+      { cause: error },
+    );
+  }
+}
+
+/** Run a merge of `fragment`; a value of it that cannot be copied is named by its path. */
+export function withCopyableFragment(fragment, run) {
+  try {
+    return run();
+  } catch (error) {
+    // Looked for only now: a merge that succeeds has copied every value.
+    if (error?.name === 'DataCloneError') assertCopyable(fragment, '');
+    throw error;
+  }
+}
+
 /** Run a merge; an error without a code of its own (a malformed fragment) gets DATASET_INVALID. */
 export function withDatasetCode(run) {
   try {

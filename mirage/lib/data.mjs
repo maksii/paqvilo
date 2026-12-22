@@ -2090,6 +2090,8 @@ export class DataStore {
   #startup = null;
   #startupUnsaved = false;
   #startupDelta = null;
+  // Tables whose rows changed in memory only (transact `derivedTables`): the file still has other rows at their positions.
+  #unsavedTables = new Set();
   #compaction = null;
   #compacting = null;
   #compactionTimer = null;
@@ -2552,6 +2554,12 @@ export class DataStore {
       yield* sectionDelta(entry.key, before, value, this.storage.sections);
     }
   }
+  /** `operations` with the tables that an earlier commit left unsaved written whole, as `state` holds them now. */
+  async *#withUnsavedTables(operations, state) {
+    const unsaved = [...this.#unsavedTables].filter((table) => Object.hasOwn(state.tables, table));
+    yield* journalEntries(unsaved.map((table) => ({ op: 'replace-table', table, rows: state.tables[table] })));
+    for await (const entry of operations) if (!unsaved.includes(entry.table)) yield entry;
+  }
   /** The journal operations of the commit in progress, or null when it writes a checkpoint. */
   #journalOperations(state) {
     if (!this.storage.journal || !this.storage.canAppend(state)) return null;
@@ -2658,9 +2666,11 @@ export class DataStore {
 
         await this.storage.assertUnchanged();
         this.deltaTables = null;
-        const operations = checkpoint ? null : this.#journalOperations(selectedState);
+        const changes = checkpoint ? null : this.#journalOperations(selectedState),
+          operations = changes && this.#withUnsavedTables(changes, selectedState);
         // A journal that may not grow further asks for a checkpoint (StateStorage#limitBytes).
         if (operations && (await this.storage.appendChanges(operations, { state: selectedState })) !== false) {
+          this.#unsavedTables.clear();
           this.persistedDigest = this.storage.digest;
           this.recordSave(performance.now() - saveStarted, 'journal');
           return;
@@ -2673,6 +2683,7 @@ export class DataStore {
         await rename(temp, this.file);
         syncDirectory(dirname(this.file));
         await this.storage.checkpointCommitted(prepared);
+        this.#unsavedTables.clear();
         this.persistedDigest = this.storage.digest;
         if (compaction) this.lastCompaction = { durationMs: performance.now() - saveStarted };
         else this.recordSave(performance.now() - saveStarted, 'checkpoint');
@@ -3377,6 +3388,9 @@ export class DataStore {
    * must not ask for it. Without it a plain transaction copies the whole state first, as it always did.
    * `checkpoint: true` is for one that replaces the state: the commit writes the new state whole, so the file does not
    * keep the replaced rows.
+   * `derivedTables` (a Set, with `incremental`) names tables whose rows every start derives from the sources again: a
+   * commit that wrote rows of these tables only does not save. The next save writes such a table whole, because the
+   * journal addresses rows by position.
    * `concurrentReads: true` is for an isolated transaction that takes long (a source reload): readOperation answers from
    * the committed state meanwhile instead of waiting behind it.
    */
@@ -3396,6 +3410,7 @@ export class DataStore {
       concurrentReads = false,
       deferSave = false,
       checkpoint = false,
+      derivedTables = null,
       [callbackQueue]: owner = this,
     } = {},
   ) {
@@ -3541,20 +3556,8 @@ export class DataStore {
               (boundary.backup !== null && !unchangedSince(this.state, boundary.backup))
             ) {
               frame.committing = true;
-              const commit = this.traceCommit();
-              try {
-                await this.save();
-              } catch (error) {
-                commit?.fail(error);
-                throw error;
-              }
-              commit?.end({
-                attributes: {
-                  eventsStaged: this.committedEventCandidates.length,
-                  saveMs: this.lastSave?.durationMs ?? null,
-                  saveMode: this.lastSave?.mode ?? null,
-                },
-              });
+              const unsaved = derivedTables && !staged.length && !boundary.independentCommit;
+              if (!unsaved || !this.#leaveUnsaved(derivedTables, rowTransaction)) await this.#saveCommit();
               // A journaled commit names the tables it wrote; a tracked one the tables that differ from its backup.
               let changed = null;
               if (rowTransaction && !rowTransaction.promoted && !isolated) changed = rowTransaction.touchedTables();
@@ -3657,6 +3660,30 @@ export class DataStore {
     };
     run.then(settled, settled);
     return run;
+  }
+  async #saveCommit() {
+    const commit = this.traceCommit();
+    try {
+      await this.save();
+    } catch (error) {
+      commit?.fail(error);
+      throw error;
+    }
+    commit?.end({
+      attributes: {
+        eventsStaged: this.committedEventCandidates.length,
+        saveMs: this.lastSave?.durationMs ?? null,
+        saveMode: this.lastSave?.mode ?? null,
+      },
+    });
+  }
+  /** Notes the written tables for the next save. False when the transaction wrote anything but rows of `derivedTables`. */
+  #leaveUnsaved(derivedTables, transaction) {
+    if (!transaction || transaction.promoted) return false;
+    const written = transaction.touchedTables();
+    if (!written.isSubsetOf(derivedTables)) return false;
+    for (const table of written) this.#unsavedTables.add(table);
+    return true;
   }
   // What a rolled-back transaction keeps is journaled as the difference from the durable state, never as the row journal
   // of the transaction itself: that one holds the aborted writes.

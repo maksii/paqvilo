@@ -530,18 +530,18 @@ learn its version.
 
 Selecting or merging a dataset fails before any data changes. `error.code` identifies the cause:
 
-| Code                         | Meaning                                                                                                           |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `DATASET_PACK_UNKNOWN`       | The named pack is not registered. The message lists the registered packs.                                         |
-| `DATASET_SLICE_UNKNOWN`      | No pack, or not the named pack, provides the slice. The message lists the slices and profiles on offer.           |
-| `DATASET_PROFILE_UNKNOWN`    | The pack's `profiles` do not include the requested profile. The message lists them.                               |
-| `DATASET_PACK_AMBIGUOUS`     | Several packs provide the slice. Name one in the startup profile.                                                 |
-| `DATASET_KEY_MISSING`        | A row has no primary key. The message gives its position in the supplied rows, counted from 0.                    |
-| `DATASET_LOOKUP_UNRESOLVED`  | A lookup has no target row. The message prints `table(id).field -> target(value)` and the row position.           |
-| `DATASET_SCHEMA_VIOLATION`   | A value does not match the imported columns or choices. The message gives the first row of each problem.          |
-| `DATASET_SLICE_CONFLICT`     | The slice ID was already used by another pack or website, or two of its permissions share an ID.                  |
-| `DATASET_MEMBERSHIP_INVALID` | `personaRoles` is malformed, or names a contact that is missing or inactive.                                      |
-| `DATASET_INVALID`            | Any other malformed fragment, such as an invalid rule or mapping. Checks with a code of their own keep that code. |
+| Code                         | Meaning                                                                                                                                                                                                              |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DATASET_PACK_UNKNOWN`       | The named pack is not registered. The message lists the registered packs.                                                                                                                                            |
+| `DATASET_SLICE_UNKNOWN`      | No pack, or not the named pack, provides the slice. The message lists the slices and profiles on offer.                                                                                                              |
+| `DATASET_PROFILE_UNKNOWN`    | The pack's `profiles` do not include the requested profile. The message lists them.                                                                                                                                  |
+| `DATASET_PACK_AMBIGUOUS`     | Several packs provide the slice. Name one in the startup profile.                                                                                                                                                    |
+| `DATASET_KEY_MISSING`        | A row has no primary key. The message gives its position in the supplied rows, counted from 0.                                                                                                                       |
+| `DATASET_LOOKUP_UNRESOLVED`  | A lookup has no target row. The message prints `table(id).field -> target(value)` and the row position.                                                                                                              |
+| `DATASET_SCHEMA_VIOLATION`   | A value does not match the imported columns or choices. The message gives the first row of each problem.                                                                                                             |
+| `DATASET_SLICE_CONFLICT`     | The slice ID was already used by another pack or website, or two of its permissions share an ID.                                                                                                                     |
+| `DATASET_MEMBERSHIP_INVALID` | `personaRoles` is malformed, or names a contact that is missing or inactive.                                                                                                                                         |
+| `DATASET_INVALID`            | Any other malformed fragment or `mergeDataset()` argument, such as an invalid rule, an unknown option or a function in a row (`error.details.path` names the value). Checks with a code of their own keep that code. |
 
 ## Dataset permissions
 

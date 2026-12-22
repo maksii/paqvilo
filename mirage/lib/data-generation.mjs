@@ -14,7 +14,7 @@ import { assertDatasetProfile, datasetApplied, datasetVersion, startupDataset } 
 import { finishRecordSources } from './record-sources.mjs';
 import { sliceDrift, sliceOptions, sliceRecorder } from './dataset-receipt.mjs';
 import { restoreReferencedRows, restoreRulePosition, retireDataset } from './dataset-refresh.mjs';
-import { DATASET_ERRORS, datasetError, nameList, withDatasetCode } from './dataset-error.mjs';
+import { DATASET_ERRORS, datasetError, nameList, withCopyableFragment, withDatasetCode } from './dataset-error.mjs';
 import { assertOfflineState } from './offline-state.mjs';
 import { discoverPacks, presetLibrary } from './preset-registry.mjs';
 import { resolvePreset } from './presets.mjs';
@@ -434,7 +434,8 @@ function assertDatasetSchema(result, fragment) {
  * Merge a pack dataset fragment (and its base preset, when named) into a copy
  * of `state`. Returns { state, report }.
  */
-const mergeDatasetState = (...args) => withDatasetCode(() => mergeFragment(...args));
+const mergeDatasetState = (state, fragment, ...rest) =>
+  withDatasetCode(() => withCopyableFragment(fragment, () => mergeFragment(state, fragment, ...rest)));
 
 function mergeFragment(state, fragment, options = {}, copy = clone, captureSeeds) {
   validateMerge(state, fragment, options);
@@ -630,21 +631,22 @@ function updateSliceMappings(state, mappings = {}, introduced) {
   }
 }
 
-export function mergeDataset(
-  state = requiredArgument('mergeDataset(state, fragment, options)', 'a Mirage state object'),
-  fragment = requiredArgument('mergeDataset(state, fragment, options)', 'a dataset fragment'),
-  options,
-) {
-  assertKnownOptions('mergeDataset(state, fragment, options)', options, [
-    'basePreset',
-    'packId',
-    'sliceId',
-    'materializePersonaMemberships',
-    'portal',
-    'additivePermissions',
-    'patchRows',
-    'groupMetadata',
-  ]);
+export function mergeDataset(state, fragment, options) {
+  const call = 'mergeDataset(state, fragment, options)';
+  withDatasetCode(() => {
+    if (state === undefined) requiredArgument(call, 'a Mirage state object');
+    if (fragment === undefined) requiredArgument(call, 'a dataset fragment');
+    assertKnownOptions(call, options, [
+      'basePreset',
+      'packId',
+      'sliceId',
+      'materializePersonaMemberships',
+      'portal',
+      'additivePermissions',
+      'patchRows',
+      'groupMetadata',
+    ]);
+  });
   return mergeDatasetState(state, fragment, options);
 }
 

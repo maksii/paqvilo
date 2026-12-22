@@ -57,8 +57,17 @@ metadata and packs supply project behaviour. State writes follow the
 
 - When only files of the portal export (or of the active profile's `pages` section) changed, a portal reload is a
   **content reload**: Mirage imports the changed files, updates the pages, templates, snippets, settings and web files,
-  and keeps the Solutions, the permissions and the stored rows. It reads no Solution file. It saves the state only when
-  the export gained or lost a record. Its result is the same as that of a full reload.
+  and keeps the Solutions, the permissions and the stored rows. It reads no Solution file and saves no state. Its
+  result is the same as that of a full reload.
+- The rows of the portal tables (`adx_webtemplate`, `adx_contentsnippet` and others) follow the export in memory, also
+  when it gained or lost a record. Every start derives them from the export again, so nothing is lost when the process
+  is killed. The next write of anything else saves them too. Until then the state file, and a copy of it, holds the
+  rows of the last save. What a visitor changes in these tables is saved by that change and stays.
+- A content reload looks at the files the watcher reported. It compares every file of the export after an added,
+  removed or renamed file, after more than 50 changes at once, and for the first reload after a start.
+  `POST /_sim/api/reload` always does. The watcher does not report files in `bin`, `obj` and `node_modules` folders of
+  the export: a reload compares the ones it knows each time, and finds such a folder that is new when it compares every
+  file.
 - Every other change gets a **full reload**: a Solution, plug-in or control file; a website, language, web role, table or
   column permission, access rule or publishing state; a `Webapi/<table>/enabled` setting; a change of the data presets;
   and any change that Mirage cannot prove to concern pages only. `POST /_sim/api/reload` always uses the full reload.
