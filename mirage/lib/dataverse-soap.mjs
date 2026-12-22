@@ -7,7 +7,7 @@ import { DataError } from './data-error.mjs';
 import { bypassStepIds as parseBypassStepIds } from './plugin-bypass.mjs';
 import { assertPluginMessageAdmission } from './plugin-message-admission.mjs';
 import { runEntryMessage, sdkRequestContract } from './plugin-platform-messages.mjs';
-import { retrievePrincipalAccess } from './dataverse-principal-access.mjs';
+import { emptyTarget, retrievePrincipalAccess } from './dataverse-principal-access.mjs';
 
 // The service's own built-in messages without a plug-in pipeline (record messages run theirs in the record handlers).
 const SOAP_UNPIPELINED = new Set([
@@ -883,8 +883,7 @@ async function deleteRows(s, references) {
 }
 
 async function principalAccessReply(s, target, principal) {
-  // Recorded 2026-12-22.
-  if (!idOf(s.api, target)) throw invalid(`objectId=Guid.Empty for entity=${target.logicalName}`);
+  if (!idOf(s.api, target)) throw emptyTarget(target.logicalName);
   if (!['systemuser', 'team', 'organization'].includes(principal.logicalName))
     throw invalid('RetrievePrincipalAccess requires a Principal that is a user, a team or the organization.');
   const rights = await retrievePrincipalAccess(s.api, {
@@ -1788,7 +1787,7 @@ async function runEach(s, items, { continueOnError, transaction }) {
     try {
       // An ExecuteMultipleRequest cannot invoke another; that item faults and the batch goes on as ContinueOnError says.
       rejectNestedMultiple(request, transaction);
-      outcomes.push({ index, response: await runRequest(s, request, index) });
+      outcomes.push({ index, response: await runRequest(s, request, index), untyped: request.untyped });
     } catch (error) {
       if (transaction) throwTransactionFailure(error, index);
       // Without ContinueOnError processing stops at the faulted item, which is still returned.
@@ -1844,6 +1843,11 @@ function signed(hex) {
   return value >= 0x80000000 ? value - 0x100000000 : value;
 }
 
+// The type of one response of a batch. A request without a class of its own is answered with the declared
+// OrganizationResponse, which names no type (recorded 2026-12-22).
+const itemType = ({ response, untyped }) =>
+  untyped ? '' : ` i:type="${prefixOf(response.namespace)}:${response.responseType}"`;
+
 // ExecuteMultipleResponseItem is xrm/2012: its members (Fault, RequestIndex, Response) are in that namespace too.
 function multipleItem(o) {
   if (o.error) {
@@ -1856,16 +1860,18 @@ function multipleItem(o) {
   const r = o.response;
   return (
     `<l:ExecuteMultipleResponseItem><l:Fault i:nil="true"/><l:RequestIndex>${o.index}</l:RequestIndex>` +
-    `<l:Response i:type="${prefixOf(r.namespace)}:${r.responseType}"><a:ResponseName>${esc(r.name)}</a:ResponseName>` +
+    `<l:Response${itemType(o)}><a:ResponseName>${esc(r.name)}</a:ResponseName>` +
     `<a:Results>${resultsXml(r.results)}</a:Results></l:Response></l:ExecuteMultipleResponseItem>`
   );
 }
 
+// The items of an OrganizationResponseCollection are named in its own namespace, xrm/7.1 (recorded 2026-12-22, and the
+// SDK's data contract for every type of response): in another one a client reads an empty collection.
 function transactionItem(o) {
   const r = o.response;
   return (
-    `<a:OrganizationResponse i:type="${prefixOf(r.namespace)}:${r.responseType}"><a:ResponseName>${esc(r.name)}</a:ResponseName>` +
-    `<a:Results>${resultsXml(r.results)}</a:Results></a:OrganizationResponse>`
+    `<o:OrganizationResponse${itemType(o)}><a:ResponseName>${esc(r.name)}</a:ResponseName>` +
+    `<a:Results>${resultsXml(r.results)}</a:Results></o:OrganizationResponse>`
   );
 }
 

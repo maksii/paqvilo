@@ -20,6 +20,8 @@ const variants = {
   negative: 'count="-1"',
   malformed: 'count="abc"',
 };
+// Liquid that prints a value as JSON: Power Pages has no filter for it.
+const jsonValue = (path, mark = '') => `{% if ${path} == nil %}null{% else %}${mark}{{ ${path} }}${mark}{% endif %}`;
 const id = (n) => `11111111-1111-4111-8111-${String(n).padStart(12, '0')}`;
 
 async function startInventory(t, { count = 3, deny = false, observed, distinct = false } = {}) {
@@ -30,7 +32,7 @@ async function startInventory(t, { count = 3, deny = false, observed, distinct =
     .join('');
   const attributes = `{% capture attributes %}{% case request.params.variant %}${cases}{% endcase %}{% endcapture %}`;
   const continuation = `{% if request.params.cookie %} paging-cookie="{{ request.params.cookie | escape }}" page="2"{% endif %}`;
-  const result = `{"totalCount":{{ widgets.results.entities.size | json }},"moreRecords":{{ widgets.results.more_records | json }},"totalRecordCount":{{ widgets.results.total_record_count | json }},"limitExceeded":{{ widgets.results.total_record_count_limit_exceeded | json }},"cookie":"{{ widgets.results.paging_cookie | url_encode }}","firstId":{{ widgets.results.entities.first.x_itemid | json }},"hasZeroCount":{% if widgets.xml contains 'count="0"' %}true{% else %}false{% endif %},"hasTop":{% if widgets.xml contains 'top=' %}true{% else %}false{% endif %},"granted":{{ widgets.permission_granted | json }}}`;
+  const result = `{"totalCount":{{ widgets.results.entities.size }},"moreRecords":{{ widgets.results.more_records }},"totalRecordCount":${jsonValue('widgets.results.total_record_count')},"limitExceeded":${jsonValue('widgets.results.total_record_count_limit_exceeded')},"cookie":"{{ widgets.results.paging_cookie | url_encode }}","firstId":${jsonValue('widgets.results.entities.first.x_itemid', '"')},"hasZeroCount":{% if widgets.xml contains 'count="0"' %}true{% else %}false{% endif %},"hasTop":{% if widgets.xml contains 'top=' %}true{% else %}false{% endif %},"granted":{{ widgets.permission_granted }}}`;
   const distinctAttribute = distinct ? ' distinct="true"' : '';
   const source = `${attributes}{% fetchxml widgets %}${fetchXml(`${distinctAttribute}{{ attributes }}${continuation}`)}{% endfetchxml %}{% if request.params.mode == 'preview' %}"{{ widgets.xml | url_encode }}"{% else %}${result}{% endif %}`;
   const files = monitorPortal({ name: 'Inventory', fields: 'x_itemid', source });

@@ -157,6 +157,22 @@ test('the Mirage reports print errors first and their summaries keep the exit co
   assert.equal(JSON.parse(preflight.stdout).summary.blocking, 0);
 });
 
+// @test-kind tooling: the inventory names each use of the json and percent filters, which Power Pages does not have, and says what to write instead
+test('the Liquid inventory points at templates that build JSON with a filter', async (t) => {
+  const { run, write } = portalWithFindings(t);
+  write(
+    'portal/web-pages/home/Home.webpage.copy.html',
+    "\n{{ 'x' | json }}{{ 'x' | invented_filter }}{{ 1 | percent }}\n",
+  );
+  const { stdout } = await run('mirage', 'liquid-inventory', '--portal', 'portal');
+  assert.match(stdout, /Unknown filter .*: json x1 \(\S.*:2\)\. Power Pages has no json filter: write quotation marks/);
+  assert.match(
+    stdout,
+    /Unknown filter .*: percent x1 \(\S.*:2\)\. Power Pages has no percent filter: write format: 'P0'/,
+  );
+  assert.match(stdout, /Unknown filter .*: invented_filter x1 \(\S.*:2\)$/m);
+});
+
 test('the summary of many sites stays below 50 KB, lists errors of several sites and counts what it leaves out', () => {
   const sites = Array.from({ length: 400 }, (_, index) => ({ site: `contoso-${index}`, failing: index % 2 === 1 }));
   const findingsOf = ({ failing }) =>

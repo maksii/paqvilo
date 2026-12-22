@@ -2,12 +2,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { emptyState } from '../lib/data.mjs';
+import { parseXml } from '../lib/dataverse-soap-xml.mjs';
 import { jsonRequests, signedInDataverse } from './support/signed-in-dataverse.mjs';
 
 const APP = '10000000-0000-4000-8000-0000000000f1';
 const SECRET = 'PAQVILO_SOAP_BULK_TEST_SECRET';
 const KNOWN = '20000000-0000-4000-8000-0000000000f1';
 const NEW = '20000000-0000-4000-8000-0000000000f2';
+const EMPTY = '00000000-0000-0000-0000-000000000000';
+const V2012 = 'http://schemas.microsoft.com/xrm/2012/Contracts';
+const V71 = 'http://schemas.microsoft.com/xrm/7.1/Contracts';
 
 function fixtureState() {
   const state = emptyState();
@@ -44,7 +48,7 @@ const keys = (pairs) =>
     .map(([key, value]) => pair(key, str(value), 'o'))
     .join('')}</a:KeyAttributes>`;
 const reference = (table, id, key) =>
-  `<a:Id>${id ?? '00000000-0000-0000-0000-000000000000'}</a:Id>${key ? keys(key) : ''}<a:LogicalName>${table}</a:LogicalName>`;
+  `<a:Id>${id ?? EMPTY}</a:Id>${key ? keys(key) : ''}<a:LogicalName>${table}</a:LogicalName>`;
 const entity = (table, { id, key, ...columns }) =>
   `<a:Entity><a:Attributes>${Object.entries(columns)
     .map(([name, value]) => pair(name, str(value)))
@@ -293,4 +297,108 @@ test('RetrievePrincipalAccess of an empty record id names the table', async (t) 
   });
   assert.equal(answer.status, 500, answer.text);
   assert.match(answer.text, />objectId=Guid\.Empty for entity=z_item</);
+});
+
+// @test-kind observation: recorded live 2026-12-22: RetrievePrincipalAccess over the Web API answers an empty record id with 400 0x80040203 and an unknown one with 404 0x80040217
+test('RetrievePrincipalAccess over the Web API names the table of an empty and of an unknown record id', async (t) => {
+  const { web, execute } = await start(t);
+  const me = (await web('GET', 'WhoAmI')).json;
+  const access = async (id) => {
+    const call = `systemusers(${me.UserId})/Microsoft.Dynamics.CRM.RetrievePrincipalAccess(Target=@t)?@t={'@odata.id':'z_items(${id})'}`;
+    const { status, json } = await web('GET', call);
+    return [status, json.error.code, json.error.message];
+  };
+  assert.deepEqual(await access(EMPTY), [400, '0x80040203', 'objectId=Guid.Empty for entity=z_item']);
+  const unknown = `Entity 'z_item' With Id = ${NEW} Does Not Exist`;
+  assert.deepEqual(await access(NEW), [404, '0x80040217', unknown]);
+  const overSoap = await execute('RetrievePrincipalAccess', {
+    Target: single('z_item', NEW),
+    Principal: single('systemuser', me.UserId),
+  });
+  assert.equal(errorCode(overSoap.text), -2147220969);
+  assert.ok(overSoap.text.includes(`>${unknown}<`), overSoap.text);
+});
+
+const batchOf = (requests, type = 'OrganizationRequest') =>
+  `<b:value xmlns:l="${V2012}" i:type="l:OrganizationRequestCollection">${requests
+    .map(
+      ([name, parameters]) =>
+        `<l:OrganizationRequest${type === 'OrganizationRequest' ? '' : ` i:type="a:${name}Request"`}><a:Parameters>${Object.entries(
+          parameters,
+        )
+          .map(([key, value]) => pair(key, value))
+          .join('')}</a:Parameters><a:RequestName>${name}</a:RequestName></l:OrganizationRequest>`,
+    )
+    .join('')}</b:value>`;
+const SETTINGS = `<b:value xmlns:l="${V2012}" i:type="l:ExecuteMultipleSettings"><l:ContinueOnError>true</l:ContinueOnError><l:ReturnResponses>true</l:ReturnResponses></b:value>`;
+const RETURN = '<b:value i:type="c:boolean">true</b:value>';
+const createOf = (title) => ['CreateMultiple', { Targets: entities('z_item', [{ z_title: title }]) }];
+const failing = (userId) => [
+  'RetrievePrincipalAccess',
+  { Target: single('z_item'), Principal: single('systemuser', userId) },
+];
+/** The elements of an answer as [namespace, name, type attribute], in document order. */
+const elements = (xml) => {
+  const found = [];
+  const visit = (node) => {
+    found.push([node.ns, node.name, node.attrs.find((attribute) => attribute.name === 'type')?.value ?? null]);
+    node.children.forEach(visit);
+  };
+  visit(parseXml(xml));
+  return found;
+};
+const named = (xml, name) => elements(xml).filter((element) => element[1] === name);
+
+// @test-kind observation: recorded live 2026-12-22: in ExecuteMultiple a plain OrganizationRequest is answered by a Response without a type, in the 2012 contracts, beside a nil Fault and its RequestIndex; a failing one with ContinueOnError sets IsFaulted and carries its fault in its item
+test('ExecuteMultiple answers plain requests without a type and a failing one in its item', async (t) => {
+  const { web, execute, titles } = await start(t);
+  const me = (await web('GET', 'WhoAmI')).json;
+  const run = (requests) => execute('ExecuteMultiple', { Requests: batchOf(requests), Settings: SETTINGS });
+  const good = await run([createOf('one'), createOf('two')]);
+  assert.equal(good.status, 200, good.text);
+  assert.deepEqual(named(good.text, 'Response'), Array(2).fill([V2012, 'Response', null]));
+  assert.match(
+    good.text,
+    /<l:ExecuteMultipleResponseItem><l:Fault i:nil="true"\/><l:RequestIndex>0<\/l:RequestIndex><l:Response><a:ResponseName>CreateMultiple<\/a:ResponseName><a:Results>/,
+  );
+  assert.match(good.text, /<b:key>IsFaulted<\/b:key><b:value i:type="c:boolean">false</);
+  const mixed = await run([createOf('three'), failing(me.UserId), createOf('four')]);
+  assert.equal(mixed.status, 200, mixed.text);
+  assert.match(mixed.text, /<b:key>IsFaulted<\/b:key><b:value i:type="c:boolean">true</);
+  assert.match(
+    mixed.text,
+    /<l:Fault><a:ErrorCode>-2147220989<\/a:ErrorCode>.*?>objectId=Guid\.Empty for entity=z_item<.*?<\/l:Fault><l:RequestIndex>1</,
+  );
+  assert.deepEqual(titles('z_item'), ['one', 'two', 'three', 'four']);
+});
+
+// @test-kind observation: recorded live 2026-12-22: in ExecuteTransaction a plain OrganizationRequest is answered by an OrganizationResponse without a type, in the 7.1 contracts; a failing one answers 500 with an ExecuteTransactionFault and its code
+test('ExecuteTransaction answers plain requests without a type and a failing one with its fault', async (t) => {
+  const { web, execute, titles } = await start(t);
+  const me = (await web('GET', 'WhoAmI')).json;
+  const run = (requests) => execute('ExecuteTransaction', { Requests: batchOf(requests), ReturnResponses: RETURN });
+  const good = await run([createOf('one'), createOf('two')]);
+  assert.equal(good.status, 200, good.text);
+  assert.deepEqual(named(good.text, 'OrganizationResponse'), Array(2).fill([V71, 'OrganizationResponse', null]));
+  assert.match(good.text, /<o:OrganizationResponse><a:ResponseName>CreateMultiple<\/a:ResponseName><a:Results>/);
+  const bad = await run([createOf('three'), failing(me.UserId)]);
+  assert.equal(bad.status, 500, bad.text);
+  assert.match(
+    bad.text,
+    /<OrganizationServiceFault [^>]*xmlns:o="[^"]*7\.1\/Contracts" i:type="o:ExecuteTransactionFault">/,
+  );
+  assert.equal(errorCode(bad.text), -2147220989);
+  assert.deepEqual(titles('z_item'), ['one', 'two'], 'the transaction kept nothing');
+});
+
+// @test-kind contract: the SDK's OrganizationResponseCollection names its items in the 7.1 contracts whatever their type, and a client reads no item of another namespace; a typed request keeps its response type
+test('typed requests in a batch keep their response type', async (t) => {
+  const { execute } = await start(t);
+  const requests = batchOf([createOf('one')], 'typed');
+  const multiple = await execute('ExecuteMultiple', { Requests: requests, Settings: SETTINGS });
+  assert.deepEqual(named(multiple.text, 'Response'), [[V2012, 'Response', 'a:CreateMultipleResponse']]);
+  const transaction = await execute('ExecuteTransaction', { Requests: requests, ReturnResponses: RETURN });
+  assert.deepEqual(named(transaction.text, 'OrganizationResponse'), [
+    [V71, 'OrganizationResponse', 'a:CreateMultipleResponse'],
+  ]);
 });

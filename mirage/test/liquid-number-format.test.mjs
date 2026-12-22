@@ -6,6 +6,8 @@ import { createFilters } from '../lib/liquid-filters.mjs';
 import { NetDecimal } from '../lib/liquid-dotnet.mjs';
 import { formatNetNumber, numberCulture } from '../lib/liquid-number-format.mjs';
 import { createPortalRenderer } from '../lib/liquid.mjs';
+import { drainFixture } from '../testing/owned-fixture.mjs';
+import { monitorPortal, monitorState, startMonitorRuntime } from './support/monitor-runtime.mjs';
 
 const NBSP = '\u00a0';
 const filters = createFilters({});
@@ -64,8 +66,125 @@ test('standard formats follow System.Decimal, which refuses D, X and R', async (
   assert.equal(await render("{{ 5 | format: 'D3' }}"), 'Liquid error: Format specifier was invalid.');
 });
 
-// @test-kind unproven: the culture data is the .NET Framework recording of the Dataverse plug-in sandbox (mirage/lib/clr-sandbox-cultures.json); no portal recording has a culture argument
-test('format, decimals and currency write numbers in the culture of their argument', async () => {
+/** Rows of [output expression, recorded text], with the text Mirage prints in place of the recorded one. */
+const printed = async (rows, options) => {
+  const renderer = createPortalRenderer({ templates: {}, pages: [], snippets: {}, settings: {} }, options);
+  const results = [];
+  for (const [source] of rows) results.push([source, await renderer.renderString(`{{ ${source} }}`)]);
+  return results;
+};
+
+// @test-kind observation: recorded on an English Power Pages site, 2026-12-22, two runs: percent formats without a culture, in de-DE and in fr-FR, with an ordinary space before the sign where there is one
+test('a percent format has no space in English and an ordinary one in German and French', async () => {
+  const rows = [
+    ["0.5 | format: 'P'", '50.00%'],
+    ["0.5 | format: 'P0'", '50%'],
+    ["0.5 | format: 'P1'", '50.0%'],
+    ["0.5 | format: '#0.##%'", '50%'],
+    ["-1234.567 | format: 'P'", '-123,456.70%'],
+    ["'0.5' | format: 'P'", '50.00%'],
+    ["0.5 | format: 'P', 'de-DE'", '50,00 %'],
+    ["-1234.567 | format: 'P', 'de-DE'", '-123.456,70 %'],
+    ["0.5 | format: 'P', 'fr-FR'", '50,00 %'],
+    ["-1234.567 | format: 'P', 'fr-FR'", `-123${NBSP}456,70 %`],
+    ["0.5 | format: '#0.##%', 'de-DE'", '50%'],
+    ["0.5 | format: '#0.##%', 'fr-FR'", '50%'],
+  ];
+  assert.deepEqual(await printed(rows), rows);
+});
+
+// @test-kind observation: recorded on an English Power Pages site, 2026-12-22, two runs: optional digits, the scaling comma, D and D3, and N with a precision of two and of three digits
+test('optional digits, a scaling comma, D and a precision of three digits print as a portal prints them', async () => {
+  const refused = 'Liquid error: Format specifier was invalid.';
+  const rows = [
+    ["0 | format: '#'", ''],
+    ["0.4 | format: '#'", ''],
+    ["0.5 | format: '#.##'", '.5'],
+    ["-0.5 | format: '#.##'", '-.5'],
+    ["0 | format: '#.##'", ''],
+    ["12345 | format: '0,'", '12'],
+    ["499 | format: '0,'", '0'],
+    ["12500 | format: '0,'", '13'],
+    ["13500 | format: '0,'", '14'],
+    ["5 | format: 'D'", refused],
+    ["5 | format: 'D3'", refused],
+    ["1.5 | format: 'D'", refused],
+    ["1.5 | format: 'D3'", refused],
+    ["1.5 | format: 'N99'", `1.5${'0'.repeat(98)}`],
+    ["1.5 | format: 'N100'", 'N102'],
+    ["1 | format: 'N100'", 'N101'],
+  ];
+  assert.deepEqual(await printed(rows), rows);
+});
+
+// @test-kind observation: recorded on an English Power Pages site whose base currency is not the dollar, 2026-12-22, two runs: format C by culture, and the text for an unknown culture
+test('a currency format follows the culture argument, and an unknown culture is refused', async () => {
+  const rows = [
+    ["1234567.89 | format: 'C'", '$1,234,567.89'],
+    ["-1234.57 | format: 'C'", '($1,234.57)'],
+    ["1234567.89 | format: 'C', 'en-US'", '$1,234,567.89'],
+    ["-1234.57 | format: 'C', 'en-US'", '($1,234.57)'],
+    ["1234567.89 | format: 'C', 'de-DE'", '1.234.567,89 €'],
+    ["-1234.57 | format: 'C', 'de-DE'", '-1.234,57 €'],
+    ["1234567.89 | format: 'C', 'fr-FR'", `1${NBSP}234${NBSP}567,89 €`],
+    [
+      "0.5 | format: 'P', 'nowhere'",
+      'Liquid error: Culture is not supported.\r\nParameter name: name\r\nnowhere is an invalid culture identifier.',
+    ],
+  ];
+  assert.deepEqual(await printed(rows, { baseCurrencySymbol: () => '€' }), rows);
+});
+
+// @test-kind observation: recorded on an English Power Pages site, 2026-12-22: there is no percent filter, currency takes no culture alone, and base_currency ignores its argument
+test('percent does nothing, currency needs a record and a column, and base_currency ignores its argument', async () => {
+  const missing = (name) =>
+    `Liquid syntax error: Error - Filter 'currency' does not have a default value for '${name}' and no value was supplied`;
+  const rows = [
+    ['0.5 | percent', '0.5'],
+    ["0.5 | percent: 'de-DE'", '0.5'],
+    ["5 | currency: 'de-DE'", missing('attribute')],
+    ['5 | currency', missing('record')],
+    ['1234.5 | base_currency', '$1,234.50'],
+  ];
+  assert.deepEqual(await printed(rows), rows);
+  const euro = ['N0', 'C3', 'P0', 'anything'].flatMap((argument) => [
+    [`1234.567 | base_currency: '${argument}'`, '€1,234.57'],
+    [`-1234.567 | base_currency: '${argument}'`, '(€1,234.57)'],
+  ]);
+  assert.deepEqual(await printed(euro, { baseCurrencySymbol: () => '€' }), euro);
+});
+
+// @test-kind observation: recorded on an English Power Pages site, 2026-12-22, two runs: a page with the syntax error of currency still answers 200
+test('a page with a currency filter without a column prints the syntax error and answers 200', async (t) => {
+  const closers = [];
+  t.after(() => drainFixture(closers));
+  const files = monitorPortal({ name: 'Money', source: "[{{ 5 | currency: 'de-DE' }}]" });
+  const { sim } = await startMonitorRuntime(closers, { prefix: 'liquid-currency-', files, state: monitorState() });
+  const response = await fetch(`${sim.url}/`);
+  assert.equal(response.status, 200);
+  assert.match(
+    await response.text(),
+    /\[Liquid syntax error: Error - Filter 'currency' does not have a default value for 'attribute' and no value was supplied\]/,
+  );
+});
+
+// @test-kind contract: a served page takes the symbol of base_currency from the local organization's base currency
+test('base_currency on a page prints the symbol of the local base currency', async (t) => {
+  const closers = [];
+  t.after(() => drainFixture(closers));
+  const files = monitorPortal({ name: 'Money', source: "[{{ -1234.5 | base_currency: 'N0' }}]" });
+  const { sim } = await startMonitorRuntime(closers, {
+    prefix: 'liquid-base-currency-',
+    files,
+    state: monitorState(),
+    dataverse: { currencyCode: 'EUR', currencySymbol: '€' },
+  });
+  const page = await (await fetch(`${sim.url}/`)).text();
+  assert.match(page, /\[\(€1,234\.50\)\]/);
+});
+
+// @test-kind unproven: the culture data is the .NET Framework recording of the Dataverse plug-in sandbox (mirage/lib/clr-sandbox-cultures.json); a portal recording covers only P and C in de-DE and fr-FR
+test('format and decimals write numbers in the culture of their argument', async () => {
   assert.equal(filters.format(1234.5, 'N2', 'de-DE'), '1.234,50');
   assert.equal(filters.format(1234.5, 'N2', 'DE-de'), '1.234,50', 'a culture name has no case');
   assert.equal(filters.format(1234.5, '#,##0.0', 'de-DE'), '1.234,5');
@@ -81,19 +200,16 @@ test('format, decimals and currency write numbers in the culture of their argume
     ['de', '1.234,50 €', '-1.234,50 €'],
     ['ja-JP', '¥1,235', '-¥1,235'],
   ]) {
-    assert.equal(filters.currency(1234.5, culture), positive, culture);
-    assert.equal(filters.currency(-1234.5, culture), negative, culture);
+    assert.equal(filters.format(1234.5, 'C', culture), positive, culture);
+    assert.equal(filters.format(-1234.5, 'C', culture), negative, culture);
   }
   assert.equal(
-    filters.currency(NetDecimal.parse('12345678901234567890.12'), 'de-DE'),
+    filters.format(NetDecimal.parse('12345678901234567890.12'), 'C', 'de-DE'),
     '12.345.678.901.234.567.890,12 €',
     'every digit of a large decimal stays',
   );
-  // Every culture the portal has resources for that the filter took before is still taken.
-  for (const culture of ['sr-Cyrl-CS', 'sr-Latn-CS']) {
-    assert.match(filters.currency(1234.5, culture), /1\.234,50/);
-    assert.equal(filters.format(1234.5, 'N2', culture), '1.234,50');
-  }
+  // The portal has resources for these cultures; the recording has only their successors.
+  for (const culture of ['sr-Cyrl-CS', 'sr-Latn-CS']) assert.equal(filters.format(1234.5, 'N2', culture), '1.234,50');
   assert.equal(
     await render(
       "{{ 1234.5 | format: 'N2', 'de-DE' }}|{{ 1234.5 | decimals: 1, 'de-DE' }}|{{ 1234.5 | format: 'N2', '' }}",
@@ -102,7 +218,7 @@ test('format, decimals and currency write numbers in the culture of their argume
   );
 });
 
-// @test-kind unproven: every culture's number formats as the plug-in sandbox recorded them; en-US keeps the texts the filters wrote before
+// @test-kind unproven: every culture's number formats as the plug-in sandbox recorded them; an unknown name gives the recorded portal text
 test('every recorded culture formats, and an unknown one is refused by each filter that takes a culture', () => {
   const recorded = JSON.parse(fs.readFileSync(new URL('../lib/clr-sandbox-cultures.json', import.meta.url), 'utf8'));
   for (const name of Object.keys(recorded.cultures)) {
@@ -114,13 +230,13 @@ test('every recorded culture formats, and an unknown one is refused by each filt
     () => filters.format(5, 'N2', 'xx-XX'),
     () => filters.decimals(5, 2, 'xx-XX'),
     () => filters.max_decimals(5, 2, 'xx-XX'),
-    () => filters.currency(5, 'xx-XX'),
   ])
     assert.throws(
       call,
       (error) =>
         error.netType === 'System.Globalization.CultureNotFoundException' &&
-        error.message === 'Culture is not supported.\r\nParameter name: name\r\nActual value was xx-XX.',
+        error.message ===
+          'Culture is not supported.\r\nParameter name: name\r\nxx-XX is an invalid culture identifier.',
     );
 });
 

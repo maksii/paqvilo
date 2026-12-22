@@ -84,17 +84,44 @@ or `html_safe_escape` to keep safe formatting in untrusted HTML: it parses again
 and URI-scheme allowlist, removes executable markup and unsafe styles, and may normalize malformed markup and void-tag
 spacing.
 
-**Numbers in a culture.** `format`, `decimals`, `max_decimals` and the culture form of `currency` (not registered with
-`liquidFilterRegistration: observed`) take a culture name, such as `{{ 1234.5 | format: 'N2', 'de-DE' }}` (`1.234,50`).
-Separators, group sizes, patterns, symbols and default decimals are those of the .NET Framework, recorded in the
-Dataverse plug-in sandbox. No portal recording covers a culture argument. Without one, numbers use en-US. An unknown
-name gives `Culture is not supported.` `format` follows `decimal.ToString`: the standard formats `C`, `E`, `F`, `G`, `N`
-and `P`, and custom formats with zero padding (`00000`), sections, `%`, scaling commas and literal text. `D`, `X` and `R`
-are not formats of a decimal and give `Format specifier was invalid.`; write `000` instead of `D3`. `max_decimals`
-follows the published portal source, which removes zeros only when the text holds a `.`, the en-US separator: in de-DE
-`1234.5` gives `1.234,5`, and `1.5` keeps `1,50`.
+**Numbers in a culture.** `format`, `decimals` and `max_decimals` take a culture name, such as
+`{{ 1234.5 | format: 'N2', 'de-DE' }}` (`1.234,50`). Separators, group sizes, patterns, symbols and default decimals are
+those of the .NET Framework, recorded in the Dataverse plug-in sandbox. A portal recording of 2026-12-22 covers `P` and
+`C` in de-DE and fr-FR. Without a culture, numbers use en-US, with the dollar sign, and `P` has no space: `50.00%`. An
+unknown name gives `Culture is not supported.` `format` follows `decimal.ToString`: the standard formats `C`, `E`, `F`,
+`G`, `N` and `P`, and custom formats with zero padding (`00000`), sections, `%`, scaling commas and literal text. `D`,
+`X` and `R` are not formats of a decimal and give `Format specifier was invalid.`; write `000` instead of `D3`.
+A precision has at most two digits: `N100` is a custom format, and `1.5` prints `N102`. `#` prints nothing for `0`, and
+`0,` divides by 1000 and rounds: `12500` prints `13`.
+`max_decimals` follows the published portal source, which removes zeros only when the text holds a `.`, the en-US
+separator: in de-DE `1234.5` gives `1.234,5`, and `1.5` keeps `1,50`.
+
+**Currency and percent**, recorded on 2026-12-22:
+
+- `currency` needs a record and a column. `{{ 5 | currency }}` and `{{ 5 | currency: 'de-DE' }}` print a
+  `Liquid syntax error` that names the missing parameter. Write `{{ 5 | format: 'C', 'de-DE' }}` for a culture. What
+  `currency` prints with a record and a column was not recorded.
+- `base_currency` prints the symbol of the organization's base currency in the English format, `€1,234.50` or
+  `(€1,234.50)`. It ignores its argument.
+- There is no `percent` filter: the number stays as it is. Write `{{ 0.5 | format: 'P0' }}`.
 
 `group_by` and `uniq` compare as .NET `object.Equals` does: `5` and `5.0` are different values, `5.0` and `5.00` are not.
+
+### The json filter
+
+Power Pages has no `json` filter. Liquid hands on the input of a filter it does not know, so `{{ x | json }}` prints what
+`{{ x }}` prints: a text without quotation marks or escapes, `[key, value]` for an entry, the members of a list without
+commas, and nothing for a missing value. This was recorded on 2026-11-08 and 2026-12-22, for literals,
+captures, numbers, booleans, lists, record columns and request text. No setting brings the quotation marks back.
+
+A template that builds JSON or JavaScript has to write the marks and the escapes itself:
+
+```liquid
+{% if row.x_name %}"{{ row.x_name | replace: '\\', '\\' | replace: '"', '\"' }}"{% else %}null{% endif %}
+```
+
+The first text of `replace` is a regular expression, so `'\\'` finds one backslash there. A line break needs an escape too.
+`paqvilo mirage liquid-inventory --portal <export>` lists the templates that use `json`, as an unknown filter, and a rendered page reports `liquid-unknown-filter`.
 
 ### Text from the request and the user
 
@@ -129,9 +156,7 @@ after an `assign` with a filter, and as an `include` parameter. So `a&b` and `a"
 can change the query. Add `escape` there too: `{{ '%' | append: params.q | escape }}` finds its rows. A value used directly,
 and a plain `assign`, are encoded.
 
-`json` adds no quotation marks around a text of the request or of `user`, in every form of the table, also after an
-`assign`. So `var q = {{ params.q | json }};` is no JavaScript string. A text in a list or an object keeps its marks, and so
-do a literal and a record column.
+`json` follows the table too, because it [does nothing](#the-json-filter).
 
 Some forms differ from the rule:
 
@@ -156,12 +181,12 @@ Some forms differ from the rule:
 
 `{{ params.q | size }}` counts the encoded text: `&quot;` is six characters.
 
-Items of `request.params` have no key and no value: `{{ p[0] }}`, `{{ p.key }}` and `{{ p }}` print nothing in a loop, nor does
-`{{ p | json }}` for the first item, and `tablerow` answers "The given key was not present in the dictionary.". Read a
+Items of `request.params` have no key and no value: `{{ p[0] }}`, `{{ p.key }}`, `{{ p }}` and `{{ p | json }}` print nothing
+in a loop, and `tablerow` answers "The given key was not present in the dictionary.". Read a
 parameter by its name.
 
-`{{ request.params | json }}` differs on purpose. A hosted site prints its server variables too, the visitor's cookies among
-them. Mirage prints the query and form values only. No output of the whole collection, no loop and no count shows a cookie.
+`{{ request.params }}`, with or without `json`, differs on purpose. A hosted site prints its server variables too, the
+visitor's cookies among them. Mirage prints the query and form values only. No output of the whole collection, no loop and no count shows a cookie.
 A page can read a cookie by its name, `{{ request.params.theme }}`, but never one of Mirage's own. Do not print the whole
 collection on a page.
 
@@ -171,7 +196,6 @@ These forms are not recorded. Mirage prints them encoded:
   `assign … | url_decode | split`; `user` text and
   `request.url` as a filter argument, after an `assign` with a filter and as an `include` parameter; and an assigned `user`
   text that holds both `&` and a quote, `<` or `>`;
-- `{{ p | json }}` for the second and later items `p` of a loop over `request.params`;
 - `url_decode` in an output over a `user` text after another filter, and over `request.query`, `request.path_and_query` or
   `request.raw_url` when markup would appear;
 - a `<` in `request.url` as an argument, and a quote, `<` or `>` in it as a parameter or in an `assign` with a filter: it
@@ -220,7 +244,7 @@ default.
 | `liquidDecimalStringMultiply`   | `dotliquid`  | `convert`: string inputs, including string site settings, are converted before multiplying by a decimal                                                                                                                                                                        |
 | `liquidTimesDispatch`           | `dotliquid`  | `observed`: captured `times` errors for an integer input with a string operand and for string-array inputs; a decimal input converts a numeric string operand                                                                                                                  |
 | `liquidFilterErrors`            | `dotliquid`  | `observed`: captured overload, array batch/order and arithmetic error messages; floating-point division by zero keeps its numeric type                                                                                                                                         |
-| `liquidFilterRegistration`      | `dotliquid`  | `observed`: captured filter registration and currency signature; unknown filters still pass through                                                                                                                                                                            |
+| `liquidFilterRegistration`      | `dotliquid`  | `observed`: captured filter registration: no `sort_natural`, and `slice` names its missing parameter; unknown filters still pass through                                                                                                                                       |
 | `liquidHtmlVoidSerialization`   | `dotliquid`  | `html`: parser-based void-element serialization for sanitized HTML and generated line breaks                                                                                                                                                                                   |
 | `liquidHtmlSafeInput`           | `excluded`   | `observed`: sanitized `input` elements keep `type`, `value` and `disabled`; executable attributes and unsafe schemes stay excluded                                                                                                                                             |
 | `liquidPathAndQueryFragment`    | `uri`        | `query`: captured fragment handling by `path_and_query`                                                                                                                                                                                                                        |

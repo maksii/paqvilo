@@ -123,7 +123,13 @@ Then check the lists below for what your project uses.
   argument, after an `assign` with a filter and as an `include` parameter: `a&b` breaks such a query, and a visitor can change
   it. Add `escape` there too. See
   [Text from the request and the user](../mirage/docs/liquid-parity.md#text-from-the-request-and-the-user).
-- `json` prints a text of the request or of `user` without quotation marks, also after an `assign`, as a hosted site does.
+- The Liquid filter `json` does nothing, as on a hosted site: no quotation marks, no escapes, no commas in a list, and
+  nothing for a missing value. In a template that builds JSON or JavaScript with it, write the marks and the escapes
+  yourself. `paqvilo mirage liquid-inventory --portal <export>` lists the uses. See
+  [The json filter](../mirage/docs/liquid-parity.md#the-json-filter).
+- The Liquid filter `currency` takes no culture alone and answers a `Liquid syntax error`, as a hosted site does. Write
+  `format: 'C', 'de-DE'` instead of `currency: 'de-DE'`. `format: 'P'` prints `50.00%` without a space, and
+  `base_currency` uses the symbol of the base currency. There is no `percent` filter: write `format: 'P0'`.
 - After a plain `assign`, a value equals only its encoded text (`'a&amp;b'`). Compare `request.params.x` directly, or
   compare the encoded text.
 - A loop over `request.params` prints no names and no values. Read each parameter by its name. `request.params | json` no
@@ -331,7 +337,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - The local [managed identity](../mirage/docs/dataverse-api.md#managed-identity-and-federated-credentials) issues
   tokens for registered applications.
 - SOAP runs `CreateMultiple`, `UpsertMultiple`, `DeleteMultiple` and `RetrievePrincipalAccess`, and accepts a base
-  `OrganizationRequest` and `SdkClientVersion` in any letter case.
+  `OrganizationRequest` and `SdkClientVersion` in any letter case. An SDK client now reads the responses of an
+  `ExecuteTransaction` with `ReturnResponses`; before, its collection was empty.
 - An SDK `EntityReference` with another table's name is accepted where the relationship has one possible target.
   `UpdateMultiple` works on rows that store `{ value, label }` choices.
 - The error of a FetchXML join that passes the local row limit names the link and the `FetchJoinRowLimit` setting.

@@ -294,15 +294,10 @@ export class RequestFilters {
     this.#asSent = isParameterText(source) && (assigning || Boolean(source.request.asSent));
   }
 
-  /** Whether json writes a text without quotation marks, as recorded for every form of request and `user` text. */
-  get unquotedJson() {
-    return this.#requestText;
-  }
-
   #input(name) {
     if (!this.#untouched) return this.value;
     if (name === 'url_decode' && this.#form === 'assigned') return textFor(this.read, name);
-    // Recorded: json writes a stored text as it is, but encoded when it holds a less-than sign.
+    // Recorded: json, which Power Pages does not have, hands on a stored text encoded when it holds a less-than sign.
     if (name === 'json' && this.#form === 'assigned user' && isText(this.value) && this.value.includes('<'))
       return htmlEncode(this.value);
     return this.value;
@@ -332,7 +327,8 @@ export class RequestFilters {
     if (Array.isArray(value)) this.#rememberList(value, input, twin);
     this.value = value;
     this.#safe = twin && isText(value) ? this.#safeResult(name, value, twin) : safeValue({ value, request: null });
-    if (value !== input || (known && name !== 'default')) this.#untouched = false;
+    // json hands on its input too, but url_decode after it was not recorded, so its result stays encoded there.
+    if (value !== input || name === 'json' || (known && name !== 'default')) this.#untouched = false;
   }
 
   /** The result of a filter that decodes, without markup where none was recorded. */
@@ -356,9 +352,8 @@ export class RequestFilters {
     const taken = Array.isArray(input) ? [encodedList ? 'same' : 'plain'] : [textKind(input, this.#safe)];
     for (const [index, value] of values.entries()) taken.push(textKind(value, safeValues[index]));
     if (taken.every((kind) => kind === 'same' || kind === 'both')) return { same: true };
-    // Liquid in the text can change variables, so it is rendered once. json adds quotes of its own to a list or an object.
-    if (name === 'liquid' || (name !== 'json' && !taken.includes('same') && !taken.includes('mixed')))
-      return { plain: true };
+    // Liquid in the text can change variables, so it is rendered once.
+    if (name === 'liquid' || (!taken.includes('same') && !taken.includes('mixed'))) return { plain: true };
     try {
       return { value: await invoke(this.#safe, safeValues) };
     } catch {

@@ -801,6 +801,12 @@ const FINDING_KINDS = {
   undefinedObject: ['hint', 'LIQUID_OBJECT_UNDEFINED'],
 };
 const PRINTED_SYNTAX_ERRORS = 20;
+/** What to do about a filter that templates use although Power Pages does not have it. */
+const UNKNOWN_FILTER_ADVICE = new Map([
+  ['json', '. Power Pages has no json filter: write quotation marks and escapes in the template'],
+  ['percent', ". Power Pages has no percent filter: write format: 'P0'"],
+]);
+const unknownFilterAdvice = (name) => UNKNOWN_FILTER_ADVICE.get(name) ?? '';
 
 /** The findings of an inventory; those about a name carry the first place that uses it. */
 function inventoryFindings(report) {
@@ -808,10 +814,10 @@ function inventoryFindings(report) {
     const [severity, code] = FINDING_KINDS[kind];
     return { severity, code, message, source, line };
   };
-  const named = (kind, names, entries, text) =>
+  const named = (kind, names, entries, text, advice = () => '') =>
     names.map((name) => {
       const entry = entries.find((item) => item.name === name);
-      return finding(kind, `${text}: ${name} x${entry.count}`, entry.examples[0]);
+      return finding(kind, `${text}: ${name} x${entry.count}${advice(name)}`, entry.examples[0]);
     });
   return sortFindings([
     ...report.syntaxErrors.map((error) => finding('syntaxError', error.message, error)),
@@ -820,7 +826,7 @@ function inventoryFindings(report) {
       finding('unsupported', `Unsupported ${entry.kind}: ${entry.name} x${entry.count}`, entry.examples[0]),
     ),
     ...named('missingInclude', report.missingIncludes, report.includes, 'Missing include'),
-    ...named('unknownFilter', report.unknownFilters, report.filters, 'Unknown filter'),
+    ...named('unknownFilter', report.unknownFilters, report.filters, 'Unknown filter', unknownFilterAdvice),
     ...named('undefinedObject', report.undefinedObjects, report.objects, 'Undefined root'),
   ]);
 }
@@ -856,7 +862,9 @@ function findingLines(report) {
   if (missingIncludes.length) lines.push(`Missing includes: ${missingIncludes.join(', ')}`);
   for (const name of unknownFilters) {
     const entry = report.filters.find((filter) => filter.name === name);
-    lines.push(`Unknown filter (input returned unchanged on both platforms): ${usesText(entry)}`);
+    lines.push(
+      `Unknown filter (input returned unchanged on both platforms): ${usesText(entry)}${unknownFilterAdvice(name)}`,
+    );
   }
   if (undefinedObjects.length) lines.push(`Undefined roots (nil on both platforms): ${undefinedObjects.join(', ')}`);
   return lines;
