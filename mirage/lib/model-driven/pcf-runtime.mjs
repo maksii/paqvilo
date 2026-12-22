@@ -1,4 +1,4 @@
-import { isDateOnlyFormat } from '../date-only-format.mjs';
+import { clientDate, storedDate } from '../date-only-format.mjs';
 // Trusted, exported standard field components. This adapter deliberately has no
 // native credentials or remote service fallback; unsupported APIs fail visibly.
 const loaded = new Map();
@@ -16,30 +16,6 @@ const scalarType = (type) =>
   /* NOSONAR */ /^(?:SingleLine\.(?:Text|TextArea|Email|Phone|URL|Ticker)|Multiple|Whole\.(?:None|Duration|TimeZone|Language)|Decimal|FP|Currency|Enum|OptionSet|TwoOptions|DateAndTime\.(?:DateAndTime|DateOnly))$/i.test(
     type ?? '',
   );
-const dateOnly = (field) => isDateOnlyFormat(field?.format) || field?.dateTimeBehavior === 'DateOnly';
-const pad = (value) => String(value).padStart(2, '0');
-const wallDate = (date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-function rawDate(source, field) {
-  // The native field host gives date-only/independent components wall-clock
-  // Dates. Parsing midnight as UTC shifts a reused date-only component west of UTC.
-  if (
-    typeof source === 'string' &&
-    /^\d{4}-\d{2}-\d{2}/.test(source) &&
-    (dateOnly(field) || field?.dateTimeBehavior === 'TimeZoneIndependent')
-  ) {
-    const [year, month, day, hour = 0, minute = 0, second = 0] = source.match(/\d+/g).map(Number);
-    return new Date(
-      year,
-      month - 1,
-      day,
-      dateOnly(field) ? 0 : hour,
-      dateOnly(field) ? 0 : minute,
-      dateOnly(field) ? 0 : second,
-    );
-  }
-  return new Date(source);
-}
-
 /** The documented context when no staff session is known (the session request failed): no user, no roles,
  * English (1033), UTC, no currency and no formatting info. A known session always supplies its server-built context. */
 export const ANONYMOUS_STAFF_CONTEXT = Object.freeze({
@@ -185,12 +161,9 @@ function typedBoolean(value, property) {
 }
 
 function typedDate(value, property, field) {
-  const date = value instanceof Date ? value : new Date(value);
+  const date = clientDate(value, field);
   if (!Number.isFinite(date.getTime())) throw new Error(`PCF output ${property.name} must be a valid date.`);
-  if (dateOnly(field)) return value instanceof Date ? wallDate(date) : String(value).slice(0, 10);
-  if (field?.dateTimeBehavior === 'TimeZoneIndependent' && value instanceof Date)
-    return `${wallDate(date)}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${String(date.getMilliseconds()).padStart(3, '0')}Z`;
-  return date.toISOString();
+  return storedDate(date, field);
 }
 
 function typedText(value, property, field) {
@@ -473,7 +446,7 @@ function refreshPcfParameter(context, property, bindings, field, value, options,
   else source = link?.value ?? property.defaultValue ?? property['default-value'] ?? null;
   const propertyType = property.ofType ?? property['of-type'] ?? '';
   source = normalizePcfInput(source, link, property, propertyType);
-  const raw = /DateAndTime/i.test(propertyType) && source != null ? rawDate(source, field) : source;
+  const raw = /DateAndTime/i.test(propertyType) && source != null ? clientDate(source, field) : source;
   context.parameters[property.name] = {
     raw,
     formatted: formatPcfInput(source, propertyType, field),
@@ -943,7 +916,7 @@ export function renderCanvasPcfControl(definition, initialProperties, options = 
     for (const property of properties) {
       const field = fieldFor(property);
       const value = inputValue(property, field);
-      const raw = value != null && field.type === 'date' ? rawDate(value, field) : value;
+      const raw = value != null && field.type === 'date' ? clientDate(value, field) : value;
       next[property.name] = {
         raw,
         formatted: value == null || objectProperty(property) ? '' : String(value),
@@ -1118,7 +1091,7 @@ export function createDatasetHost({
         name: row[`${name}@OData.Community.Display.V1.FormattedValue`] ?? raw.name ?? '',
         etn: row[`${name}@Microsoft.Dynamics.CRM.lookuplogicalname`] ?? raw.entity ?? field.targets?.[0],
       };
-    if (field?.type === 'date') return new Date(raw);
+    if (field?.type === 'date') return clientDate(raw, field);
     return raw;
   };
   const columnOf = (field, name, order) => ({

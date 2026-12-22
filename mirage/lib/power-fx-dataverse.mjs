@@ -30,6 +30,7 @@ import {
   toText,
 } from './power-fx.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
+import { identifyRow } from './power-fx-rows.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { organizationPrincipalContext } from './dataverse-principal-context.mjs';
 import { portalLanguage } from './portal-languages.mjs';
@@ -195,7 +196,8 @@ export function dataverseHost(
     }
     Object.defineProperty(record, ALIASES, { value: aliasesOf(logical) });
     Object.defineProperty(record, ROW, { value: { table: mapping.logicalName, id: row[mapping.idColumn] ?? null } });
-    return record;
+    const id = row[mapping.idColumn];
+    return isBlank(id) ? record : identifyRow(record, `${mapping.logicalName}:${String(id).toLowerCase()}`);
   }
   function typed(logical, key, value) {
     if (isBlank(value)) return null;

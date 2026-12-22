@@ -90,6 +90,8 @@ Every client object is bounded: reading a member that is not listed below throws
   `attribute.getOptions()` keeps returning the source options. Changes survive tab re-rendering. They apply to the
   calling control, and to every control of the column when a PCF control binds it. Calling them on a read-only text
   control throws the unsupported-API error.
+- `getValue` of a date-only or time-zone-independent column answers a `Date` whose local parts are the stored day and
+  clock; `setValue` stores the local parts of the `Date` it gets. A user-local column is an instant both ways.
 - `formSelector.items.get(id)` accepts GUIDs regardless of casing and braces. Switching forms from a script is not
   supported (`item.navigate` throws).
 - `data.entity.isValid()` checks visible, enabled controls against their source-derived constraints (requiredness,
@@ -107,8 +109,13 @@ Every client object is bounded: reading a member that is not listed below throws
 | `data.entity.save('saveandnew')`   | 59                             | Returns nothing; saves, then opens a blank create form                |
 
 - A refused save rejects with `{ errorCode, code, message, title }`: 2200000005 when OnSave prevents it, 2200000007
-  when a required column is empty, 2200000003 when another save is in flight (the first one still resolves). The form
+  when a visible, enabled required column is empty, 2200000003 when another save is in flight (the first one still resolves). The form
   stays dirty.
+- An empty required column on another visible tab refuses the save too, and the form opens that tab at the field. A
+  required column that is hidden, disabled or not on the form does not refuse it, and `Xrm.WebApi` writes do not check
+  the business requirement level; an explicit null in a system-required column is refused everywhere.
+- `Xrm.WebApi.updateRecord` and `deleteRecord` write to whatever version is stored; only the open form refuses a row
+  that changed since it was loaded.
 - A save the staff user cannot make, or one whose changes cannot be carried locally, rejects with an `Error` whose
   `code` is `SaveDenied` or `SaveUnsupported`. A failed server write rejects.
 - After `saveandnew`, the old context keeps answering with its record ID, form type 2 and saved values, refuses every

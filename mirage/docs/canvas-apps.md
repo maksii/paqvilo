@@ -43,21 +43,28 @@ colours. The Source column and the player's origin line name each app's source.
 
 ## Supported local behaviour
 
-| Area             | Coverage                                                                                                                                                                  | Limits                                                                                                          |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| Controls         | Labels, text input, buttons, drop-downs, searchable multi-select ComboBox, check boxes, toggles, date picker, slider, radio, number input, progress/spinner, shapes/icons | Modern and version-specific properties and theme defaults are approximations                                    |
-| Galleries/layout | Row scope, selection, `AllItemsCount`, paging beyond the first 50 rows, auto-layout in gallery templates, horizontal/vertical containers, fill/align/padding/gap          | `AllItems` materializes the bounded source; no native virtualization; wrapped auto-layout sizing is approximate |
-| State/navigation | Global and screen state, collections, `Navigate`/`Back`, history, screen context and lifecycle, `Reset`; approximate Fade/Cover/UnCover with reduced-motion support       | Not every native event order or timing                                                                          |
-| Forms            | Edit/display forms and cards, binding, validation, submit and reset                                                                                                       | Presentation approximates native forms                                                                          |
-| Timers           | Start, AutoStart, Reset, Repeat, AutoPause, `Value`/`Running`, start/end events, deterministic `tick` actions                                                             | Web Locks elect one visible tab's clock; not a real-time scheduler                                              |
-| Media            | Exported images, audio and video, media state and events; playback survives redraw where the browser has `Element.moveBefore`                                             | Browser codecs and autoplay rules                                                                               |
-| Add picture      | PNG/JPEG/GIF/WebP up to 1 MiB with MIME and signature checks, `Media`, OnChange/Reset; local `FileName` output                                                            | No generic attachments, cloud upload, camera or device APIs; `FileName` is not a documented native contract     |
-| HTML/icons       | Allowlisted markup, typography and local images; text glyph icons                                                                                                         | Links inert; scripts, iframes and external media removed; no arbitrary HTML/CSS                                 |
+| Area             | Coverage                                                                                                                                                                  | Limits                                                                                                                                                    |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Controls         | Labels, text input, buttons, drop-downs, searchable multi-select ComboBox, check boxes, toggles, date picker, slider, radio, number input, progress/spinner, shapes/icons | Modern and version-specific properties and theme defaults are approximations                                                                              |
+| Galleries/layout | Row scope, selection, `AllItemsCount`, paging beyond the first 50 rows, auto-layout in gallery templates, horizontal/vertical containers, fill/align/padding/gap          | `AllItems` materializes the bounded source; no native virtualization; wrapped auto-layout sizing is approximate; a gallery inside a gallery is not hosted |
+| State/navigation | Global and screen state, collections, `Navigate`/`Back`, history, screen context and lifecycle, `Reset`; approximate Fade/Cover/UnCover with reduced-motion support       | Not every native event order or timing                                                                                                                    |
+| Forms            | Edit/display forms and cards, binding, validation, submit and reset                                                                                                       | Presentation approximates native forms                                                                                                                    |
+| Timers           | Start, AutoStart, Reset, Repeat, AutoPause, `Value`/`Running`, start/end events, deterministic `tick` actions                                                             | Web Locks elect one visible tab's clock; not a real-time scheduler                                                                                        |
+| Media            | Exported images, audio and video, media state and events; playback survives redraw where the browser has `Element.moveBefore`                                             | Browser codecs and autoplay rules                                                                                                                         |
+| Add picture      | PNG/JPEG/GIF/WebP up to 1 MiB with MIME and signature checks, `Media`, OnChange/Reset; local `FileName` output                                                            | No generic attachments, cloud upload, camera or device APIs; `FileName` is not a documented native contract                                               |
+| HTML/icons       | Allowlisted markup, typography and local images; text glyph icons                                                                                                         | Links inert; scripts, iframes and external media removed; no arbitrary HTML/CSS                                                                           |
 
 - OnSelect runs on buttons, gallery rows and selectable labels, images and icons. Input runs OnChange; Boolean
   changes also run OnCheck/OnUncheck once. ComboBox supports `SearchText`, `SelectedItems` and authored display labels.
   Invalid or disabled interactions are refused. Unknown control types are `CanvasControlUnsupported` gaps. Omitted
   properties use the local catalogue's defaults.
+- **Gallery rows.** Input, ticks and the selection belong to the row's record: they follow it when rows are removed,
+  sorted or filtered, and end with it when a collection is built anew. A row written out in the formula
+  (`Table({...}, {...})`) or counted by `Sequence` keeps them when the formula answers other values in it. `AllItems`
+  and `Selected` reach the controls of each row (`Filter(Gallery1.AllItems, CheckBox1.Value)`). `Select(Parent)`
+  selects the calling row and runs the gallery's OnSelect; `Select(Gallery1, 2, Button1)` names a row, from 1, and a
+  control in it. A gallery inside a gallery is listed as not hosted, with its reason.
+- **Date picker.** `SelectedDate` is a date value, as `Date()` gives one, and saves as the picked day.
 - **Text input timing** follows `TriggerOutput`. By default (classic `DelayOutput` false, modern `Keypress`) each
   keystroke updates `Text`. `Delayed` (or `DelayOutput` true) sends the value 500 ms after the last keystroke;
   `FocusOut` sends nothing while typing. A commit (Enter or leaving the field) sends the value and runs OnChange once
@@ -112,6 +119,8 @@ are incomplete. Admission runs code you chose to trust; it does not prove native
   comment-only formulas evaluate blank; invalid formulas error.
 - Table sources bind only to configured local providers under the caller's permissions. A declared but unavailable
   table reports `CANVAS_DATASOURCE_UNAVAILABLE`; no provider is invented. Collections from legacy source stay local.
+- A write to a table and `Refresh` make properties over that table read again, connector calls included.
+- A session keeps the latest 200 notifications, launches, errors and log entries.
 - `UpdateIf` changes collections or caller-secured tables. `Errors(source[, record])` lists the caller's tracked write
   failures; a successful write or `Refresh` clears them, and providers without error tracking refuse.
 - Exported logical-to-display field aliases work in formulas and writes. Exact exported option-set roots and labels
@@ -170,7 +179,12 @@ Functions, low-code plug-ins and Canvas apps use.
 
 - An unknown function answers 400 `PowerFxFunctionUnsupported`; connector functions are not part of the engine.
 - `Now`, `Today` and date parts use the host time zone (UTC by default); `UTCNow` and `UTCToday` use UTC. Adding a
-  number to a date/time adds wall-clock days, as `DateAdd(..., TimeUnit.Days)` does, across daylight-saving changes.
+  number to a date/time adds wall-clock days, as `DateAdd(..., TimeUnit.Days)` does, across daylight-saving changes. A
+  time added to or taken from a date gives a date/time; two dates cannot be added (`DateDiff` or `-` compares them).
+- `Text` reads date placeholders in either case (`YYYY`, `HH`), `ss.000` as a fraction of a second and a number under
+  a date format as Unix milliseconds. A language tag (`[$-fr-FR]`) names the language whose separators the format uses.
+- A collection is a value: a variable set to it keeps its rows when the collection changes later. `Patch` and `Remove`
+  over tables read every argument before the first write.
 - Numeric overflow, an invalid date (`DateValue("2023-02-30")`) and a failed `ForAll` element are error values that
   `IfError` handles.
 

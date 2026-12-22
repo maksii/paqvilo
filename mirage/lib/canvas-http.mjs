@@ -280,7 +280,10 @@ function appView(app, snapshot, token) {
     .map((screen) => `<option${screen.current ? ' selected' : ''}>${escapeHtml(screen.name)}</option>`)
     .join('');
   const unsupportedItems = snapshot.unsupported
-    .map((item) => `<li>${escapeHtml(item.screen)}.${escapeHtml(item.name)}: ${escapeHtml(item.control)}</li>`)
+    .map(
+      ({ screen, name, control, reason }) =>
+        `<li>${escapeHtml(screen)}.${escapeHtml(name)}: ${escapeHtml(control)}${reason ? escapeHtml('. ' + reason) : ''}</li>`,
+    )
     .join('');
   return (
     `<h1>${escapeHtml(snapshot.name)}</h1>` +
