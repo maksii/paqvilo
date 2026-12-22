@@ -316,6 +316,8 @@ async function truncateOwn(file, handle, owned, bytes) {
   return true;
 }
 
+const copyOf = (names) => names && new Set(names);
+
 // Follows an operation the file takes: `tables` holds the names of the tables in it, or is null while they are not known.
 function followTable(tables, { op, table }) {
   if (table === undefined) return;
@@ -747,7 +749,7 @@ export class StateStorage {
     const handle = await open(this.file, 'r+');
     const { committedBytes: previousBytes, sections } = this,
       sectionEntries = [],
-      tables = this.tables && new Set(this.tables);
+      tables = copyOf(this.tables);
     let result,
       owned,
       failure,
