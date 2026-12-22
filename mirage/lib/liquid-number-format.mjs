@@ -3,7 +3,7 @@
 // Framework 4.8). A portal wrote the same for P and C in de-DE and fr-FR, and en-US without the space before the percent
 // sign that the plug-in sandbox writes (recorded 2026-12-22); other cultures were not recorded on a portal.
 import { readFileSync } from 'node:fs';
-import { LiquidError, NetDecimal } from './liquid-dotnet.mjs';
+import { INVARIANT_DATE_FORMATS, LiquidError, NetDecimal } from './liquid-dotnet.mjs';
 
 const LIST_SEPARATOR = '\u001f';
 const groupSizes = (text) => text.split(LIST_SEPARATOR).map(Number);
@@ -37,11 +37,16 @@ function recordedCultures() {
   }
   return recording;
 }
-function readCulture(name) {
+// The recorded properties of a culture as a function of their name, null for an unknown one.
+function recordedRow(name) {
   const { values, columns, rows } = recordedCultures();
   const row = rows.get(SUCCESSORS.get(name) ?? name);
+  return row ? (property) => values[row[property === 'calendar' ? 1 : columns.get(property)]] : null;
+}
+function readCulture(name) {
+  const row = recordedRow(name);
   if (!row) return null;
-  const read = (property) => values[row[columns.get(`nf.${property}`)]];
+  const read = (property) => row(`nf.${property}`);
   const part = (prefix, positive, symbol) => ({
     digits: Number(read(`${prefix}DecimalDigits`)),
     decimal: read(`${prefix}DecimalSeparator`),
@@ -67,14 +72,66 @@ export function numberCulture(name) {
   if (!cultures.has(key)) {
     const culture = readCulture(key);
     // An unknown name is not kept: a page can compute any number of them.
-    if (!culture)
-      throw new LiquidError(
-        `Culture is not supported.\r\nParameter name: name\r\n${name} is an invalid culture identifier.`,
-        'System.Globalization.CultureNotFoundException',
-      );
+    if (!culture) throw unknownCulture(name);
     cultures.set(key, culture);
   }
   return cultures.get(key);
+}
+const unknownCulture = (name) =>
+  new LiquidError(
+    `Culture is not supported.\r\nParameter name: name\r\n${name} is an invalid culture identifier.`,
+    'System.Globalization.CultureNotFoundException',
+  );
+
+const dateCultures = new Map();
+/** The date and time formats of a culture name (any case), as formatNetDate takes them; an unknown name is refused. */
+export function dateCulture(name) {
+  const key = String(name).toLowerCase();
+  if (!dateCultures.has(key)) {
+    const read = recordedRow(key);
+    if (!read) throw unknownCulture(name);
+    dateCultures.set(key, readDateCulture(read));
+  }
+  return dateCultures.get(key);
+}
+function readDateCulture(read) {
+  const names = (property) => read(`df.${property}`).split(LIST_SEPARATOR),
+    date = read('df.ShortDatePattern'),
+    longDate = read('df.LongDatePattern'),
+    time = read('df.ShortTimePattern'),
+    longTime = read('df.LongTimePattern'),
+    monthDay = read('df.MonthDayPattern'),
+    yearMonth = read('df.YearMonthPattern'),
+    full = read('df.FullDateTimePattern');
+  return {
+    calendar: read('calendar'),
+    days: names('DayNames'),
+    shortDays: names('AbbreviatedDayNames'),
+    months: names('MonthNames'),
+    shortMonths: names('AbbreviatedMonthNames'),
+    genitiveMonths: names('MonthGenitiveNames'),
+    shortGenitiveMonths: names('AbbreviatedMonthGenitiveNames'),
+    am: read('df.AMDesignator'),
+    pm: read('df.PMDesignator'),
+    dateSeparator: read('df.DateSeparator'),
+    timeSeparator: read('df.TimeSeparator'),
+    patterns: {
+      ...INVARIANT_DATE_FORMATS,
+      d: date,
+      D: longDate,
+      f: `${longDate} ${time}`,
+      F: full,
+      g: `${date} ${time}`,
+      G: `${date} ${longTime}`,
+      m: monthDay,
+      M: monthDay,
+      t: time,
+      T: longTime,
+      U: full,
+      y: yearMonth,
+      Y: yearMonth,
+    },
+  };
 }
 
 const invalidSpecifier = () => new LiquidError('Format specifier was invalid.', 'System.FormatException');

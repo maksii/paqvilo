@@ -71,8 +71,8 @@ function send(res, status, value, headers = {}) {
 // The answer of a flow's Response action: its status, its content type and x-* headers, and its body as the flow set it (text as
 // it is, a content object as its bytes, anything else as JSON). Only those headers reach the simulator origin (never x-sim*, the
 // root's x-trace-id, cookies, redirects or a content policy), and the policy set here keeps a page the flow answers from
-// running script on that origin; a browser runs nothing from JSON, which needs none. text/plain for text without a content
-// type is assumed.
+// running script on that origin; a browser runs nothing from JSON, which needs none. Text without a content type is text/plain,
+// whatever it looks like; an answer without a body, or with null, is empty and names no type of its own.
 const FORWARDED = /^(?:content-type|x-.*)$/i,
   RESERVED = /^x-(?:sim|trace-id$)/i,
   // One media type only: a browser takes the last type of a list.
@@ -83,9 +83,10 @@ function flowAnswer(response) {
     if (FORWARDED.test(name) && !RESERVED.test(name)) headers[name.toLowerCase()] = value;
   const value = response.body ?? null,
     content = isContentObject(value) ? decodeContent(value) : null;
-  let bytes = value,
+  let bytes = value ?? undefined,
     type = content?.type;
   if (content) bytes = content.bytes;
+  else if (value === null) type = undefined;
   else if (typeof value === 'string') type = 'text/plain; charset=utf-8';
   else {
     bytes = stringifyExactJson(value);
@@ -95,10 +96,10 @@ function flowAnswer(response) {
   return {
     headers: {
       ...headers,
-      'content-type': type,
+      ...(type ? { 'content-type': type } : {}),
       'cache-control': 'no-store',
       'x-content-type-options': 'nosniff',
-      ...(JSON_TYPE.test(type) ? {} : { 'content-security-policy': 'sandbox' }),
+      ...(JSON_TYPE.test(type ?? '') ? {} : { 'content-security-policy': 'sandbox' }),
     },
     bytes,
   };

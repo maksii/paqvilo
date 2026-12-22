@@ -17,9 +17,13 @@ import {
   HTTP_AUTHENTICATION_TYPES,
 } from './connector-runtime.mjs';
 import { FLOW_ACTIONS, CONTROL_ACTIONS, flowValueText } from './flow-actions.mjs';
-import { FLOW_EXPRESSION_ARITY } from './flow-expression-functions.mjs';
+import { COLLECTION_FUNCTIONS } from './flow-collection-functions.mjs';
+import { CONTENT_FUNCTIONS, flowText, formValue, formValues, multipartBody } from './flow-content-functions.mjs';
+import { DATE_FUNCTIONS, evaluateDateFunction, waitDue } from './flow-dates.mjs';
+import { FLOW_EXPRESSION_ARITY, LOCALLY_UNAVAILABLE_FUNCTIONS } from './flow-expression-functions.mjs';
+import { NUMBER_FUNCTIONS, decimalArithmetic, floatDecimals, isDecimalResult } from './flow-number-functions.mjs';
 import { flowTicks } from './flow-ticks.mjs';
-import { LiquidError, formatNetDate, parseNetDate } from './liquid-dotnet.mjs';
+import { TIME_FUNCTIONS } from './flow-time-functions.mjs';
 import { MAX_TIMER_DELAY, systemClock, systemIds } from './runtime-clock.mjs';
 import { inspectSchema, validateFlowInput } from './flow-input-schema.mjs';
 export { validateFlowInput } from './flow-input-schema.mjs';
@@ -82,9 +86,6 @@ class FlowSuspended extends Error {
     this.wait = wait;
   }
 }
-// Wait action delay (Workflow Definition Language Wait: inputs.interval { count, unit } or inputs.until.timestamp). Month is a
-// calendar month (waitDue).
-const UNIT_MS = { Second: 1000, Minute: 60000, Hour: 3600000, Day: 86400000, Week: 604800000 };
 // Without an explicit connector runtime only the built-in Dataverse provider is routed, synchronously.
 const legacyRuntime = createConnectorRuntime();
 // The connector call an action or trigger makes, or null for built-in actions.
@@ -589,7 +590,8 @@ const UNSUPPORTED_FUNCTION = 'Unsupported local flow function: ';
 // The same refusal as fail(), with the function name carried on the error for the action inspection.
 const unsupportedFunction = (name) => {
   try {
-    fail(UNSUPPORTED_FUNCTION + name);
+    const reason = own(LOCALLY_UNAVAILABLE_FUNCTIONS, name.toLowerCase());
+    fail(UNSUPPORTED_FUNCTION + name + (reason ? '. ' + LOCALLY_UNAVAILABLE_FUNCTIONS[name.toLowerCase()] : ''));
   } catch (error) {
     error.unsupportedFunction = name;
     throw error;
@@ -678,6 +680,8 @@ function evaluateArithmeticOperand(node, n, state) {
     kind: integer ? 'integer' : 'float',
   };
 }
+// The functions whose number is a Float, also when it is a whole one.
+const FLOAT_FUNCTIONS = new Set(['float', 'decimal', 'pow']);
 // Evaluates a numeric operand once and returns its value with the Integer or Float kind taken from that evaluation.
 function evaluateOperand(node, state) {
   if (node.kind === 'literal') return { value: node.value, kind: literalNumericKind(node) };
@@ -689,7 +693,7 @@ function evaluateOperand(node, state) {
   if (ARITHMETIC_FUNCTIONS.has(n)) return evaluateArithmeticOperand(node, n, state);
   if (n === 'variables') return evaluateVariableOperand(node, state);
   const value = evaluate(node, state);
-  return { value, kind: n === 'float' ? 'float' : numericValueKind(value) };
+  return { value, kind: FLOAT_FUNCTIONS.has(n) ? 'float' : numericValueKind(value) };
 }
 // Inspect only expression syntax, never evaluate values or access a runtime identity.
 // A dynamic variable name or malformed expression makes its read set unknown.
@@ -1291,12 +1295,13 @@ export function parseFlowExpression(source) {
   };
   const parsePrimary = () => {
     if (source[i] === "'") return parseString();
-    const token = /^(?:-?\d+(?:\.\d+)?|[a-zA-Z_]\w*)/.exec(source.slice(i));
+    const rest = source.slice(i),
+      token = /^-?(?=\.?\d)\d*(?:\.\d+)?/.exec(rest) ?? /^[a-zA-Z_]\w*/.exec(rest);
     if (!token) fail('Unsupported flow expression syntax.');
     i += token[0].length;
     ws();
     if (source[i] === '(') return { kind: 'call', name: token[0], args: parseArguments() };
-    if (/^-?\d/.test(token[0]))
+    if (/^-?\.?\d/.test(token[0]))
       return {
         kind: 'literal',
         value: token[0].includes('.') ? Number(token[0]) : exactNumeric(token[0], 'Int64'),
@@ -1561,29 +1566,22 @@ function evaluateArithmetic(n, a, name, integer) {
   requireNumericArguments(a, name);
   if (['div', 'mod'].includes(n) && compareNumeric(a[1], 0) === 0)
     fail('Division by zero.', 400, 'LocalFlowExpression');
+  if (a.some(isDecimalResult)) return decimalArithmetic(n, a);
   if (a.some(isExactNumeric)) return evaluateExactArithmetic(n, a, integer);
   return evaluatePlainArithmetic(n, a, integer);
 }
-/* NOSONAR: mixed return values are part of the contract */ function evaluateNumericConversion(n, a) {
-  const raw = isExactNumeric(a[0]) ? a[0].value : a[0];
-  if (
-    (typeof raw !== 'string' && typeof raw !== 'number') ||
-    (typeof raw === 'string' && (!raw.trim() || (n === 'int' && !/^[-+]?\d+$/.test(raw))))
-  )
+function evaluateInt(value) {
+  const raw = isExactNumeric(value) ? value.value : value;
+  if (typeof raw !== 'number' && (typeof raw !== 'string' || !/^[-+]?\d+$/.test(raw)))
     fail('Invalid numeric conversion.', 400, 'LocalFlowExpression');
-  if (n === 'int') {
-    const exact = exactNumeric(typeof raw === 'string' ? raw.trim() : raw, 'Int64');
-    if (
-      decimalParts(exact).scale ||
-      compareNumeric(exact, '-9223372036854775808') < 0 ||
-      compareNumeric(exact, '9223372036854775807') > 0
-    )
-      fail('Integer conversion exceeds Int64.', 400, 'LocalFlowExpression');
-    return exact;
-  }
-  const value = Number(raw);
-  if (!Number.isFinite(value)) fail('Invalid numeric conversion.', 400, 'LocalFlowExpression');
-  return value;
+  const exact = exactNumeric(raw, 'Int64');
+  if (
+    decimalParts(exact).scale ||
+    compareNumeric(exact, '-9223372036854775808') < 0 ||
+    compareNumeric(exact, '9223372036854775807') > 0
+  )
+    fail('Integer conversion exceeds Int64.', 400, 'LocalFlowExpression');
+  return exact;
 }
 function evaluateBooleanFunction(n, a) {
   if (n === 'and' || n === 'or') {
@@ -1612,8 +1610,8 @@ function evaluateComparison(n, a, name) {
   if (n === 'less') return compared < 0;
   return compared <= 0;
 }
-// concat() reads null as empty text, as string() and an interpolation do (assumed: the function reference does not say).
-const concatFlowValues = (values) => values.map(flowValueText).join('');
+// concat() reads null as empty text, as string() and an interpolation do.
+const concatFlowValues = (values) => values.map(flowText).join('');
 function evaluateFlowCollection(n, a) {
   if (n === 'length') {
     if (typeof a[0] !== 'string' && !Array.isArray(a[0]))
@@ -1715,208 +1713,28 @@ function evaluateCollectionFunction(n, a, node) {
       return undefined;
   }
 }
-// Workflow date and time functions. The clock and id source are the run's (store.clock and store.ids), so a fixed store gives
-// the same timestamps and GUIDs on every run. A timestamp is a date with its sub-millisecond ticks (__netTicks, set by parseNetDate).
-const TICKS_PER_MS = 10000n;
-const TICK_SPANS = new Map([
-  ['adddays', 864000000000n],
-  ['addhours', 36000000000n],
-  ['addminutes', 600000000n],
-  ['addseconds', 10000000n],
-]);
-const TIME_UNIT_TICKS = new Map([
-  ['second', 10000000n],
-  ['minute', 600000000n],
-  ['hour', 36000000000n],
-  ['day', 864000000000n],
-  ['week', 6048000000000n],
-]);
-const START_RESETS = { hour: { minute: 0 }, day: { hour: 0, minute: 0 }, month: { day: 1, hour: 0, minute: 0 } };
-const GUID_FORMATS = new Set(['N', 'D', 'B', 'P', 'X']);
-const DATE_FUNCTIONS = new Set([
-  ...TICK_SPANS.keys(),
-  'utcnow',
-  'formatdatetime',
-  'addtotime',
-  'subtractfromtime',
-  'startofday',
-  'startofhour',
-  'startofmonth',
-  'dayofweek',
-  'dayofmonth',
-  'dayofyear',
-  'guid',
-]);
-// A time without a date would read the wall clock, so it is refused as a timestamp.
-const TIME_ONLY = /^\d{1,2}:\d{2}(?::\d{2})?\s*(?:[AaPp][Mm]?)?$/;
-function utcParts(date) {
-  return {
-    year: date.getUTCFullYear(),
-    month: date.getUTCMonth(),
-    day: date.getUTCDate(),
-    hour: date.getUTCHours(),
-    minute: date.getUTCMinutes(),
-    second: date.getUTCSeconds(),
-    ms: date.getUTCMilliseconds(),
-    ticks: date.__netTicks ?? 0,
-  };
+// iterationIndexes(loop): the index (from 0, assumed) of the current iteration of an enclosing Until loop.
+function iterationIndex(name, state) {
+  if (!own(state.indexes, name))
+    fail('iterationIndexes() requires the name of an enclosing Until loop.', 400, 'LocalFlowExpression');
+  return state.indexes[name];
 }
-// A result date lies in years 0001 to 9999, as .NET's DateTime does. An invalid date has a NaN year and fails here too.
-function resultDate(date) {
-  const year = date.getUTCFullYear(),
-    inRange = Number.isInteger(year) && year >= 1 && year <= 9999;
-  if (!inRange) fail('The result is outside the supported date range.', 400, 'LocalFlowExpression');
-  return date;
-}
-function dateFromParts(parts) {
-  const date = new Date(0);
-  date.setUTCFullYear(parts.year, parts.month, parts.day);
-  date.setUTCHours(parts.hour, parts.minute, parts.second, parts.ms);
-  date.__netTicks = parts.ticks;
-  return resultDate(date);
-}
-function dateFromTicks(total) {
-  const ticks = ((total % TICKS_PER_MS) + TICKS_PER_MS) % TICKS_PER_MS,
-    date = resultDate(new Date(Number((total - ticks) / TICKS_PER_MS)));
-  date.__netTicks = Number(ticks);
-  return date;
-}
-function dateTicks(date) {
-  return BigInt(date.getTime()) * TICKS_PER_MS + BigInt(date.__netTicks ?? 0);
-}
-function flowTimestamp(value) {
-  const date = typeof value === 'string' && !TIME_ONLY.test(value.trim()) ? parseNetDate(value) : null;
-  if (!date) fail('The timestamp is not a valid date and time.', 400, 'LocalFlowExpression');
-  return date;
-}
-function wholeInterval(value) {
-  if (!Number.isSafeInteger(value)) fail('The interval must be a whole number.', 400, 'LocalFlowExpression');
-  return value;
-}
-function daysInMonth(year, month) {
-  const last = new Date(0);
-  last.setUTCFullYear(year, month + 1, 0);
-  return last.getUTCDate();
-}
-// The month moves by whole months and the day is clamped to the last day of the target month, as DateTime.AddMonths does.
-function addCalendarMonths(date, months) {
-  const parts = utcParts(date),
-    index = parts.year * 12 + parts.month + months,
-    year = Math.floor(index / 12),
-    month = index - year * 12;
-  return dateFromParts({ ...parts, year, month, day: Math.min(parts.day, daysInMonth(year, month)) });
-}
-function addTimeUnit(date, interval, unit) {
-  const name = String(unit).toLowerCase();
-  if (TIME_UNIT_TICKS.has(name)) return dateFromTicks(dateTicks(date) + BigInt(interval) * TIME_UNIT_TICKS.get(name));
-  if (name === 'month') return addCalendarMonths(date, interval);
-  if (name === 'year') return addCalendarMonths(date, interval * 12);
-  return fail('Unsupported time unit: ' + String(unit) + '.', 400, 'LocalFlowExpression');
-}
-// The instant a Wait action ends, in ms. A timestamp without a zone is read as UTC, as the date functions read it, never in
-// the machine's zone (assumed: the documented form ends in Z).
-function waitDue(inputs, now) {
-  const timestamp = inputs?.until?.timestamp,
-    { count, unit } = inputs?.interval ?? {},
-    amount = Number(count);
-  let due = Number.NaN;
-  if (timestamp != null) {
-    if (typeof timestamp === 'string' && !TIME_ONLY.test(timestamp.trim()))
-      due = parseNetDate(timestamp)?.getTime() ?? Number.NaN;
-  } else if (unit === 'Month') {
-    if (Number.isSafeInteger(amount) && amount >= 0) due = addCalendarMonths(new Date(now), amount).getTime();
-  } else if (Number.isFinite(amount) && amount >= 0) due = now + amount * UNIT_MS[unit];
-  const date = new Date(due);
-  if (Number.isNaN(date.getTime()))
-    fail(
-      'A Wait action needs interval { count, unit: Second|Minute|Hour|Day|Week|Month } (whole months) or until.timestamp.',
-      400,
-      'LocalFlowExpression',
-    );
-  return date.toISOString();
-}
-function startOf(date, unit) {
-  return dateFromParts({ ...utcParts(date), second: 0, ms: 0, ticks: 0, ...START_RESETS[unit] });
-}
-function dayOfYear(date) {
-  const january = new Date(0);
-  january.setUTCFullYear(date.getUTCFullYear(), 0, 1);
-  return Math.round((startOf(date, 'day').getTime() - january.getTime()) / 86400000) + 1;
-}
-// Formats with the "o" default. Only the en-us locale is supported, since the formatter uses its English names.
-function formatTimestamp(date, format, locale) {
-  if (locale !== undefined && String(locale).toLowerCase() !== 'en-us')
-    fail('Only the en-us locale is supported.', 501, 'LocalFlowUnsupported');
-  try {
-    return formatNetDate(date, format ?? 'o');
-  } catch (error) {
-    if (error instanceof LiquidError)
-      fail('The format is not a valid date and time format.', 400, 'LocalFlowExpression');
-    throw error;
-  }
-}
-function guidText(id, format = 'D') {
-  const spec = String(format).toUpperCase();
-  if (!GUID_FORMATS.has(spec)) fail('The GUID format must be N, D, B, P or X.', 400, 'LocalFlowExpression');
-  const hex = String(id).replaceAll('-', '').toLowerCase(),
-    dashed = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
-  if (spec === 'N') return hex;
-  if (spec === 'B') return '{' + dashed + '}';
-  if (spec === 'P') return '(' + dashed + ')';
-  if (spec === 'X') {
-    const bytes = Array.from({ length: 8 }, (_, i) => '0x' + hex.slice(16 + 2 * i, 18 + 2 * i)).join(',');
-    return `{0x${hex.slice(0, 8)},0x${hex.slice(8, 12)},0x${hex.slice(12, 16)},{${bytes}}}`;
-  }
-  return dashed;
-}
-// A volatile draw (utcNow, guid) of a tracked run takes the next value of the run's tape when an earlier attempt recorded one, and
-// otherwise draws and records it. The key is the action's path (its loop iteration included), the draw kind and the draw's index
-// within that action, so an action that a resume replays from its journal evaluates nothing and cannot shift another action's draws.
-function volatileDraw(state, kind, fresh) {
-  const draws = state.draws;
-  if (!draws?.tape) return fresh();
-  const key = `${draws.at}|${kind}|${draws.next++}`;
-  if (!Object.hasOwn(draws.tape, key)) draws.tape[key] = fresh();
-  return draws.tape[key];
-}
-function evaluateDateFunction(n, a, state) {
-  if (TICK_SPANS.has(n))
-    return formatTimestamp(
-      dateFromTicks(dateTicks(flowTimestamp(a[0])) + BigInt(wholeInterval(a[1])) * TICK_SPANS.get(n)),
-      a[2],
-    );
-  switch (n) {
-    case 'utcnow':
-      return formatTimestamp(
-        dateFromTicks(
-          BigInt(volatileDraw(state, 'utcnow', () => Math.trunc(Number((state.clock ?? systemClock).now())))) *
-            TICKS_PER_MS,
-        ),
-        a[0],
-      );
-    case 'formatdatetime':
-      return formatTimestamp(flowTimestamp(a[0]), a[1], a[2]);
-    case 'addtotime':
-      return formatTimestamp(addTimeUnit(flowTimestamp(a[0]), wholeInterval(a[1]), a[2]), a[3]);
-    case 'subtractfromtime':
-      return formatTimestamp(addTimeUnit(flowTimestamp(a[0]), -wholeInterval(a[1]), a[2]), a[3]);
-    case 'startofday':
-    case 'startofhour':
-    case 'startofmonth':
-      return formatTimestamp(startOf(flowTimestamp(a[0]), n.slice(7)), a[1]);
-    case 'dayofweek':
-      return flowTimestamp(a[0]).getUTCDay();
-    case 'dayofmonth':
-      return flowTimestamp(a[0]).getUTCDate();
-    case 'dayofyear':
-      return dayOfYear(flowTimestamp(a[0]));
-    default:
-      return guidText(
-        volatileDraw(state, 'guid', () => (state.ids ?? systemIds).uuid()),
-        a[0],
-      );
-  }
-}
+const bodyOf = (name, state) => evaluateVariableFunction('body', [name], state);
+/** The functions that compute a value from their evaluated arguments, by their lower-case name. */
+const VALUE_FUNCTIONS = {
+  ...COLLECTION_FUNCTIONS,
+  ...CONTENT_FUNCTIONS,
+  ...NUMBER_FUNCTIONS,
+  ...TIME_FUNCTIONS,
+  formdatavalue: ([name, key], state) => formValue(bodyOf(name, state), key),
+  formdatamultivalues: ([name, key], state) => formValues(bodyOf(name, state), key),
+  multipartbody: ([name, index], state) => multipartBody(bodyOf(name, state), index),
+  triggerformdatavalue: ([key], state) => formValue(state.input, key),
+  triggerformdatamultivalues: ([key], state) => formValues(state.input, key),
+  triggermultipartbody: ([index], state) => multipartBody(state.input, index),
+  iterationindexes: ([name], state) => iterationIndex(name, state),
+};
+const VALUE_FUNCTION_TOOLS = Object.freeze({ sameValue: (a, b) => sameJsonValue(a, b) });
 function evaluate(node, state) {
   if (node.kind === 'literal') return node.value;
   if (node.kind === 'property') return evaluateProperty(node, state);
@@ -1924,6 +1742,7 @@ function evaluate(node, state) {
   if (ARITHMETIC_FUNCTIONS.has(n)) return evaluateArithmeticOperand(node, n, state).value;
   const a = node.args.map((arg) => evaluate(arg, state));
   if (DATE_FUNCTIONS.has(n)) return evaluateDateFunction(n, a, state);
+  if (own(VALUE_FUNCTIONS, n)) return VALUE_FUNCTIONS[n](a, state, VALUE_FUNCTION_TOOLS);
   switch (n) {
     case 'ticks':
       return flowTicks(a[0]);
@@ -1931,6 +1750,8 @@ function evaluate(node, state) {
       return state.input;
     case 'triggeroutputs':
       return { body: state.input };
+    case 'trigger':
+      return { name: state.flow?.trigger ?? null, outputs: { body: state.input } };
     case 'variables':
       return flowVariable(a[0], state).value;
     case 'parameters':
@@ -1961,16 +1782,9 @@ function evaluate(node, state) {
     case 'lessorequals':
       return evaluateComparison(n, a, node.name);
     case 'string':
-      return flowValueText(a[0]);
+      return flowText(a[0]);
     case 'int':
-    case 'float':
-      return evaluateNumericConversion(n, a);
-    case 'json':
-      try {
-        return parseExactJson(a[0]);
-      } catch {
-        return fail('Invalid JSON expression value.', 400, 'LocalFlowExpression');
-      }
+      return evaluateInt(a[0]);
     case 'length':
     case 'empty':
     case 'contains':
@@ -1990,14 +1804,6 @@ function evaluate(node, state) {
       return evaluateCollectionFunction(n, a, node);
     case 'createarray':
       return a;
-    case 'base64tostring':
-    case 'decodebase64':
-    case 'uricomponenttostring':
-    case 'decodeuricomponent':
-      return evaluateDecode(n, a[0], node.name);
-    case 'encodeuricomponent':
-    case 'uricomponent':
-      return encodeFlowComponent(a[0], node.name);
     case 'union':
       return evaluateUnion(a);
     case 'workflow':
@@ -2007,26 +1813,6 @@ function evaluate(node, state) {
     default:
       unsupportedFunction(node.name);
   }
-}
-// base64ToString (decodeBase64 is its deprecated name): the UTF-8 text of base64 (whitespace ignored, padded to a multiple
-// of 4 characters, as .NET Convert.FromBase64String). decodeUriComponent decodes as .NET UrlDecode does: a plus is a space,
-// each run of %XX escapes is read as UTF-8 with U+FFFD for an invalid sequence, and a % that starts no escape stays.
-const BASE64 = /^(?:[A-Za-z\d+/]{4})*(?:[A-Za-z\d+/]{2}==|[A-Za-z\d+/]{3}=)?$/;
-function evaluateDecode(n, text, name) {
-  if (typeof text !== 'string') fail(name + '() requires a string.', 400, 'LocalFlowExpression');
-  if (n === 'decodeuricomponent' || n === 'uricomponenttostring')
-    return text
-      .replaceAll('+', ' ')
-      .replace(/(?:%[\da-f]{2})+/gi, (run) => Buffer.from(run.replaceAll('%', ''), 'hex').toString('utf8'));
-  const compact = text.replace(/\s+/g, '');
-  if (!BASE64.test(compact)) fail(name + '() requires a valid base64 string.', 400, 'LocalFlowExpression');
-  return Buffer.from(compact, 'base64').toString('utf8');
-}
-// Local URI component contract uses RFC 3986 unreserved characters and UTF-8 escapes.
-function encodeFlowComponent(text, name) {
-  if (typeof text !== 'string' || !text.isWellFormed())
-    fail(name + '() requires a well-formed string.', 400, 'LocalFlowExpression');
-  return encodeURIComponent(text).replace(/[!'()*]/g, (char) => '%' + char.codePointAt(0).toString(16).toUpperCase());
 }
 // Equality of two JSON values for union(): same type and the same members, exact numbers compared by value.
 function sameJsonValue(a, b) {
@@ -2109,6 +1895,7 @@ function flowIdentity(definition, context, store, correlationId) {
     displayName: context.flow?.name ?? null,
     runId: context.runId ?? correlationId,
     environmentName: store?.state?.dataverse?.environmentId ?? 'local',
+    trigger: Object.keys(definition?.triggers ?? {})[0] ?? null,
     scopes,
     timings: /\bresult\s*\(/i.test(JSON.stringify(definition?.actions ?? {})) ? new WeakMap() : null,
   };
@@ -2164,7 +1951,7 @@ function evaluateScopeResult(name, state) {
         times = flow.timings.get(entry) ?? {},
         skipped = entry.status === 'Skipped',
         failure = entry.error ?? (['Failed', 'TimedOut'].includes(entry.status) ? entry.outputs?.error : null),
-        template = failure?.code === 'LocalFlowExpression',
+        template = ['LocalFlowExpression', 'InvalidTemplate'].includes(failure?.code),
         local = skipped ? skippedResultError(child, action, state.results) : failure,
         error = template ? { code: 'InvalidTemplate', message: failure.message } : local,
         secure = action.runtimeConfiguration?.secureData?.properties?.includes('outputs');
@@ -2214,8 +2001,7 @@ function resolveFlowInterpolation(value, state) {
     if (end === value.length) fail('Unterminated interpolated flow expression.');
     result += value.slice(cursor, start);
     const answer = evaluate(parseFlowExpression(value.slice(start + 2, end)), state);
-    if (typeof answer === 'string') result += answer;
-    else if (answer != null) result += stringifyExactJson(answer);
+    result += flowText(answer);
     cursor = end + 1;
   }
   return result;
@@ -2231,7 +2017,10 @@ export function resolveFlowValue(value, state) {
     );
   if (typeof value !== 'string' || (!value.startsWith('@') && !value.includes('@{'))) return value;
   if (value.startsWith('@@')) return value.slice(1);
-  if (value.startsWith('@') && !value.startsWith('@{')) return evaluate(parseFlowExpression(value.slice(1)), state);
+  if (value.startsWith('@') && !value.startsWith('@{')) {
+    const answer = evaluate(parseFlowExpression(value.slice(1)), state);
+    return /\bdecimal\s*\(/i.test(value) ? floatDecimals(answer) : answer;
+  }
   return resolveFlowInterpolation(value, state);
 }
 // A skipped leaf inherits its predecessor's completion status. A successful
@@ -2619,8 +2408,9 @@ export function executeFlowDefinition({
   // Every frame (the run, a Scope or condition branch, a loop iteration) has its foreach items and loop indexes; an iteration
   // has its own action results layered over its parent's. A waiting action suspends anywhere in a tracked run: its journal key
   // names the iteration, so the resume replays the earlier iterations and continues at the waiting one.
-  const root = { items: [], loops: [], results: state.results },
-    scope = (frame) => (frame === root ? state : { ...state, items: frame.items, results: frame.results });
+  const root = { items: [], loops: [], indexes: {}, results: state.results },
+    scope = (frame) =>
+      frame === root ? state : { ...state, items: frame.items, indexes: frame.indexes, results: frame.results };
   const atOf = (key, frame) =>
     frame.loops.some((i) => i > 0) ? key + '#' + frame.loops.map((i) => i + 1).join('.') : key;
   const canSuspend = () => Boolean(context.runId),
@@ -2632,10 +2422,10 @@ export function executeFlowDefinition({
   // call (an approval) is made twice; built-in actions of other branches keep running (a Response answers before the run waits).
   const mayWait = (action) =>
     Boolean(connectorCall(action)) || ['Wait', 'ChangeSet'].includes(action.type) || own(packActions, action.type);
-  const delay = (inputs) => ({
+  const delay = (inputs, name) => ({
     kind: 'delay',
     id: store?.ids?.uuid?.() ?? randomUUID(),
-    until: waitDue(inputs, runClock()),
+    until: waitDue(inputs, runClock(), name),
   });
   const packActions = runtime.flowActions?.() ?? {};
   // The data operations of an action (Select, Query, Join, Table, ParseJson) draw through the action's draw context (volatileDraw).
@@ -2893,6 +2683,7 @@ export function executeFlowDefinition({
     const iteration = (i, value) => ({
       items: value === undefined ? frame.items : [...frame.items, { name, value }],
       loops: [...frame.loops, i],
+      indexes: value === undefined ? { ...frame.indexes, [name]: i } : frame.indexes,
       results: Object.create(frame.results),
     });
     try {
@@ -3012,7 +2803,9 @@ export function executeFlowDefinition({
             const answer = resolve(action.inputs ?? {}),
               code = Number(answer.statusCode ?? 200);
             if (!responseStatus(code) || response) fail('Invalid or duplicate flow response.');
-            const body = own(answer, 'body') ? answer.body : {},
+            // A Response without a body is empty; the answer that Power Pages gives for one is not recorded and stays an object.
+            const noBody = trigger.kind === 'powerpages' ? {} : null,
+              body = own(answer, 'body') ? answer.body : noBody,
               headers = answer.headers;
             if (
               headers !== undefined &&
@@ -3092,7 +2885,7 @@ export function executeFlowDefinition({
             }));
             break;
           case 'Wait': {
-            const wait = delay(resolve(action.inputs));
+            const wait = delay(resolve(action.inputs), name);
             if (!canSuspend())
               fail(
                 'A Wait action needs a flow run that can suspend; mock or disable this action.',

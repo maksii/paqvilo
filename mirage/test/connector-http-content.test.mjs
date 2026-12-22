@@ -7,7 +7,7 @@ import { connectionSettings, createConnectorRuntime } from '../lib/connector-run
 import { createFlowRunStore } from '../lib/flow-runs.mjs';
 import { createTraceStore } from '../lib/trace-store.mjs';
 import { parseExactJson, stringifyExactJson } from '../lib/exact-numeric.mjs';
-import { inspectFlowDefinition, runTrackedFlow } from '../lib/flow-runtime.mjs';
+import { executeFlowDefinition, inspectFlowDefinition, runTrackedFlow } from '../lib/flow-runtime.mjs';
 import { customConnectorsOf } from '../lib/custom-connector.mjs';
 import { inventoryEntry, mergeInventory } from '../lib/solution-inventory.mjs';
 import { serveHandler } from './support/route-server.mjs';
@@ -65,8 +65,6 @@ test('an answer that is neither JSON nor text is a content object, and that obje
     '/image': { type: 'image/png', body: FILE },
     '/empty': { type: 'application/pdf', body: '' },
     '/plain': { type: 'text/plain; charset=utf-8', body: 'caf\u00e9' },
-    '/xml': { type: 'application/atom+xml', body: '<a/>' },
-    '/form': { type: 'application/x-www-form-urlencoded', body: 'a=1' },
     '/untyped': { body: 'text' },
     '/problem': { type: 'application/problem+json', body: '{"a":1}' },
   };
@@ -78,8 +76,6 @@ test('an answer that is neither JSON nor text is a content object, and that obje
   for (const [path, body] of [
     ['/empty', null],
     ['/plain', 'caf\u00e9'],
-    ['/xml', '<a/>'],
-    ['/form', 'a=1'],
     ['/untyped', 'text'],
     ['/problem', { a: 1 }],
   ])
@@ -101,6 +97,170 @@ test('an answer that is neither JSON nor text is a content object, and that obje
     code: 'ProviderFailed',
     message: /not valid base64/,
   });
+});
+
+// Two parts, the second one twice under one name.
+const MULTIPART = [
+  '--x_boundary',
+  'Content-Disposition: form-data; name="note"',
+  'Content-Type: text/plain',
+  '',
+  'first',
+  '--x_boundary',
+  'Content-Disposition: form-data; name="file"; filename="a.bin"',
+  'Content-Type: application/octet-stream',
+  '',
+  'second',
+  '--x_boundary--',
+  '',
+].join('\r\n');
+const wrapped = (type, text) => ({ '$content-type': type, $content: Buffer.from(text).toString('base64') });
+const CONTENT = {
+  xmlText: ['text/xml', '<a>1</a>'],
+  html: ['text/html; charset=utf-8', '<p>1</p>'],
+  json: ['application/json', '{"a":[1]}'],
+  xml: ['application/xml; charset=utf-8', '<a><b>1</b></a>'],
+  binary: ['application/octet-stream', 'bytes'],
+  form: ['application/x-www-form-urlencoded', 'a=1&b=x+y%26&a=3'],
+  multipart: ['multipart/form-data; boundary="x_boundary"', MULTIPART],
+};
+// results(t, inputs) runs a flow that reads every content type with an Http action of its name, then composes the inputs.
+async function results(t, inputs) {
+  const { origin } = await service(t, (url) => {
+    const [type, body] = CONTENT[url.slice(1)];
+    return { type, body };
+  });
+  const names = Object.keys(CONTENT),
+    http = (name, index) => ({
+      type: 'Http',
+      runAfter: index ? { [names[index - 1]]: ['Succeeded'] } : {},
+      inputs: { method: 'GET', uri: `${origin}/${name}` },
+    }),
+    compose = Object.fromEntries(
+      Object.entries(inputs).map(([name, value]) => [
+        'Use_' + name,
+        { type: 'Compose', runAfter: { [names.at(-1)]: ['Succeeded'] }, inputs: value },
+      ]),
+    ),
+    definition = {
+      triggers: { manual: { type: 'Request', kind: 'Button' } },
+      actions: { ...Object.fromEntries(names.map((name, index) => [name, http(name, index)])), ...compose },
+    };
+  const answer = await executeFlowDefinition({
+    definition,
+    input: {},
+    connectors: createConnectorRuntime({}),
+    context: { background: true },
+  });
+  return (name) => answer.actions['Use_' + name];
+}
+
+// @test-kind observation: recorded 2026-12-22, two runs of a cloud flow that calls an invented service with an Http action.
+test('body() of an Http action is text, JSON or wrapped content by the type of the answer', async (t) => {
+  const names = Object.keys(CONTENT),
+    use = await results(t, Object.fromEntries(names.map((name) => [name, `@body('${name}')`])));
+  const [disposition, file] = ['form-data; name="note"', 'form-data; name="file"; filename="a.bin"'];
+  for (const [name, expected] of Object.entries({
+    xmlText: CONTENT.xmlText[1],
+    html: CONTENT.html[1],
+    json: { a: [1] },
+    xml: wrapped(...CONTENT.xml),
+    binary: wrapped(...CONTENT.binary),
+    form: {
+      ...wrapped(...CONTENT.form),
+      $formdata: [
+        { key: 'a', value: '1' },
+        { key: 'b', value: 'x y&' },
+        { key: 'a', value: '3' },
+      ],
+    },
+    multipart: {
+      ...wrapped(...CONTENT.multipart),
+      $multipart: [
+        {
+          headers: { 'Content-Disposition': disposition, 'Content-Type': 'text/plain' },
+          body: wrapped('text/plain', 'first'),
+        },
+        {
+          headers: { 'Content-Disposition': file, 'Content-Type': 'application/octet-stream' },
+          body: wrapped('application/octet-stream', 'second'),
+        },
+      ],
+    },
+  }))
+    assert.deepEqual(use(name).outputs, expected, name);
+});
+
+// @test-kind observation: recorded 2026-12-22, two runs of a cloud flow that computes with the wrapped answers of an Http action.
+test('string, concat, an interpolation, json, xpath and the form functions read wrapped content', async (t) => {
+  const use = await results(t, {
+    string: "@string(body('binary'))",
+    concat: "@concat('<', body('form'), '>')",
+    interpolated: "x @{body('xml')}",
+    json: "@json(body('xml'))",
+    xpath: "@xpath(xml(body('xml')), 'string(/a/b)')",
+    values: "@formDataMultiValues('form', 'a')",
+    single: "@formDataValue('form', 'b')",
+    part: "@formDataValue('multipart', 'file')",
+    parts: "@formDataMultiValues('multipart', 'note')",
+  });
+  for (const [name, expected] of Object.entries({
+    string: 'bytes',
+    concat: '<a=1&b=x+y%26&a=3>',
+    interpolated: 'x <a><b>1</b></a>',
+    json: { a: { b: '1' } },
+    xpath: '1',
+    values: ['1', '3'],
+    single: 'x y&',
+    part: wrapped('application/octet-stream', 'second'),
+    parts: [wrapped('text/plain', 'first')],
+  }))
+    assert.deepEqual(use(name).outputs, expected, name);
+});
+
+// @test-kind observation: recorded 2026-12-22, two runs of a cloud flow: length() of a wrapped body fails with InvalidTemplate, and formDataValue() of a repeated field fails with the message asserted here.
+test('length() of wrapped content and formDataValue() of a repeated field fail', async (t) => {
+  for (const [expression, message] of [
+    ["@length(body('xml'))", /length\(\) requires a string or array/],
+    ["@formDataValue('form', 'a')", /^There are more than one items matching the field name 'a'\.$/],
+  ]) {
+    const { origin } = await service(t, (url) => {
+      const [type, body] = CONTENT[url.slice(1)];
+      return { type, body };
+    });
+    const get = (name) => ({ type: 'Http', runAfter: {}, inputs: { method: 'GET', uri: `${origin}/${name}` } });
+    const answer = await executeFlowDefinition({
+      definition: {
+        triggers: { manual: { type: 'Request', kind: 'Button' } },
+        actions: {
+          xml: get('xml'),
+          form: get('form'),
+          Try: {
+            type: 'Scope',
+            runAfter: { xml: ['Succeeded'], form: ['Succeeded'] },
+            actions: { Use: { type: 'Compose', runAfter: {}, inputs: expression } },
+          },
+          Catch: { type: 'Compose', runAfter: { Try: ['Failed'] }, inputs: "@result('Try')" },
+        },
+      },
+      input: {},
+      connectors: createConnectorRuntime({}),
+      context: { background: true },
+    });
+    const [failed] = answer.actions.Catch.outputs;
+    assert.deepEqual([failed.status, failed.error.code], ['Failed', 'InvalidTemplate']);
+    assert.match(failed.error.message, message);
+  }
+});
+
+// @test-kind contract: a code app reads XML and form data as text, and a flow gets every content type but text and JSON wrapped (Microsoft Learn, "Handle content types in Azure Logic Apps").
+test('XML and form data stay text for a code app and are wrapped for a flow', async (t) => {
+  const { origin } = await service(t, (url) =>
+    url === '/atom' ? { type: 'application/atom+xml', body: '<a/>' } : { type: CONTENT.form[0], body: 'a=1' },
+  );
+  const read = async (path, caller) => (await send({ method: 'GET', uri: origin + path }, { caller })).body;
+  assert.deepEqual([await read('/atom', 'code-app'), await read('/form', 'code-app')], ['<a/>', 'a=1']);
+  assert.deepEqual(await read('/atom', 'flow'), wrapped('application/atom+xml', '<a/>'));
 });
 
 const basic = (user, password) => 'Basic ' + Buffer.from(`${user}:${password}`, 'utf8').toString('base64');

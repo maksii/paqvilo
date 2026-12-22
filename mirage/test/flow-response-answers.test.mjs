@@ -79,10 +79,26 @@ for (const signed of [true, false])
     }
   });
 
-// @test-kind unproven: text without a content type is taken as text/plain; no recorded answer shows the hosted type.
-test('a Response with text and no content type answers text/plain', async (t) => {
-  const got = await (await host(t))({ statusCode: 200, body: 'invented' });
-  assert.deepEqual([got.type, got.bytes.toString()], ['text/plain; charset=utf-8', 'invented']);
+// @test-kind observation: recorded 2026-12-22, two runs of a cloud flow whose Response sets no Content-Type.
+test('the content type of a Response without one follows the kind of its body', async (t) => {
+  const answer = await host(t),
+    text = 'text/plain; charset=utf-8',
+    json = 'application/json; charset=utf-8';
+  for (const [inputs, type, bytes] of [
+    [{ body: 'invented' }, text, 'invented'],
+    [{ body: '<a>1</a>' }, text, '<a>1</a>'],
+    [{ body: '{"a": 1}' }, text, '{"a": 1}'],
+    [{ body: { a: 1 } }, json, '{"a":1}'],
+    [{ body: [1, 2] }, json, '[1,2]'],
+    [{ body: 5 }, json, '5'],
+    [{ body: false }, json, 'false'],
+    [{ body: null }, null, ''],
+    [{}, null, ''],
+    [{ headers: { 'Content-Type': 'text/plain' }, body: '{"a": 1}' }, 'text/plain', '{"a": 1}'],
+  ]) {
+    const got = await answer({ statusCode: 200, ...inputs });
+    assert.deepEqual([got.type, got.bytes.toString()], [type, bytes], JSON.stringify(inputs));
+  }
 });
 
 test('a Response with status 204 has no body', async (t) => {

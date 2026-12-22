@@ -224,7 +224,37 @@ test('a retried Until iteration leaves the failure of another action as the fail
   );
 });
 
-test('a Wait until a timestamp without a zone is UTC, whatever the zone of the machine', () => {
+const NOT_UTC =
+  "The 'timestamp' value of the 'Wait' action 'until' inputs must be specified in UTC using the round-trip date/time pattern " +
+  "(for example, '2015-10-22T10:00:00Z'). For details please review the Standard Date and Time Format Strings of the .Net " +
+  'framework.';
+// @test-kind observation: recorded 2026-12-22, two runs of a cloud flow with Delay until: only a time that ends in Z is taken; the action of any other text fails at run time, also for a past time.
+test('a Wait until a time takes only a time in UTC that ends in Z', async (t) => {
+  const begin = async (timestamp) => {
+    const { runs, begin } = await unit(t, { [FLOW]: flow({ D: wait({ until: { timestamp } }) }) });
+    const { runId } = await begin();
+    return runs.get(runId);
+  };
+  assert.equal((await begin('2026-07-01T08:00:00Z')).wait.until, '2026-07-01T08:00:00.000Z');
+  for (const timestamp of ['2026-07-01T08:00:00', '2026-07-01T08:00:00+02:00', '2026-07-01', '2020-07-01T08:00:00'])
+    await assert.rejects(
+      begin(timestamp),
+      ({ message, failedAction }) => message.endsWith(NOT_UTC) && failedAction.code === 'BadRequest',
+      timestamp,
+    );
+  await assert.rejects(
+    begin('tomorrow'),
+    ({ message, failedAction }) =>
+      failedAction.code === 'InvalidTemplate' &&
+      message.endsWith(
+        "Unable to process template language expressions in action 'D' inputs at line '0' and column '0': 'The string " +
+          "'tomorrow' was not recognized as a valid DateTime. There is an unknown word starting at index '0'.'.",
+      ),
+  );
+});
+
+// @test-kind observation: recorded 2026-12-22, two runs of a cloud flow with Delay until: a time without a zone or with an offset is refused.
+test('a Wait until a time reads its timestamp the same in every zone of the machine', () => {
   // The zone of the process is read once, so each zone runs in a process of its own.
   const lib = (file) => JSON.stringify(new URL('../lib/' + file, import.meta.url).href);
   const script = `
@@ -240,8 +270,12 @@ test('a Wait until a timestamp without a zone is UTC, whatever the zone of the m
         triggers: { daily: { type: 'Recurrence', recurrence: { frequency: 'Day', interval: 1 } } },
         actions: { Pause: { type: 'Wait', runAfter: {}, inputs: { until: { timestamp } } } },
       };
-      const { runId } = await runTrackedFlow({ runs, processId: '${FLOW}', definition, input: {}, store });
-      due.push(runs.get(runId).wait.until);
+      try {
+        const { runId } = await runTrackedFlow({ runs, processId: '${FLOW}', definition, input: {}, store });
+        due.push(runs.get(runId).wait.until);
+      } catch (error) {
+        due.push(error.failedAction.code);
+      }
     }
     runs.close();
     scheduler.close();
@@ -255,10 +289,20 @@ test('a Wait until a timestamp without a zone is UTC, whatever the zone of the m
     });
     assert.deepEqual(
       JSON.parse(child.stdout || 'null'),
-      ['2026-07-01T08:00:00.000Z', '2026-07-01T08:00:00.000Z', '2026-07-01T06:00:00.000Z'],
+      ['BadRequest', '2026-07-01T08:00:00.000Z', 'BadRequest'],
       TZ + ' ' + child.stderr,
     );
   }
+});
+
+// @test-kind observation: recorded 2026-12-22, two runs of a cloud flow with Delay until: a past time that ends in Z succeeds at once.
+test('a Wait until a past time that ends in Z succeeds at once', async (t) => {
+  const { runs, scheduler, begin } = await unit(t, {
+    [FLOW]: flow({ D: wait({ until: { timestamp: '2020-07-01T08:00:00Z' } }) }),
+  });
+  const { runId } = await begin();
+  await scheduler.advance(0);
+  assert.equal(runs.get(runId).status, 'Succeeded');
 });
 
 const months = (count) => wait({ interval: { count, unit: 'Month' } });
@@ -287,13 +331,13 @@ test('a Wait of months resumes on its day and an invalid one names the units', a
     { interval: { count: -1, unit: 'Month' } },
     { interval: { count: 1e12, unit: 'Day' } },
     { interval: { count: 1, unit: 'Year' } },
-    { until: { timestamp: 'tomorrow' } },
-    { until: { timestamp: '08:00' } },
     { until: { timestamp: 5 } },
   ]) {
     const failing = await unit(t, { [FLOW]: flow({ Pause: wait(inputs) }) });
     await assert.rejects(failing.begin(), /Second\|Minute\|Hour\|Day\|Week\|Month/, JSON.stringify(inputs));
   }
+  const timeOnly = await unit(t, { [FLOW]: flow({ Pause: wait({ until: { timestamp: '08:00' } }) }) });
+  await assert.rejects(timeOnly.begin(), /must be specified in UTC/);
   const late = await unit(t, { [FLOW]: flow({ Pause: months(1e12) }) });
   await assert.rejects(late.begin(), /outside the supported date range/);
 });
@@ -355,7 +399,7 @@ test('null or a number in place of a condition stays refused', () => {
     );
 });
 
-// @test-kind unproven: the function reference does not say how concat() joins null; empty text follows string() and interpolation.
+// @test-kind observation: recorded 2026-12-22, two runs of a cloud flow: concat('a', null, 'b') = 'ab', concat(null) = '' and concat('a', 5, 'b') = 'a5b'.
 test('concat reads null as empty text at the top level only', async () => {
   const answer = await execute({
     Join: {
@@ -363,6 +407,8 @@ test('concat reads null as empty text at the top level only', async () => {
       runAfter: {},
       inputs: {
         plain: "@concat('a', null, 'b')",
+        only: '@concat(null)',
+        mixed: "@concat('a', 5, 'b')",
         missing: "@concat('Hello ', json('{}')?['x_name'])",
         nested: `@concat('v=', json('{"x":null}'))`,
         number: "@concat(1, '-', 2)",
@@ -371,6 +417,8 @@ test('concat reads null as empty text at the top level only', async () => {
   });
   assert.deepEqual(answer.actions.Join.outputs, {
     plain: 'ab',
+    only: '',
+    mixed: 'a5b',
     missing: 'Hello ',
     nested: 'v={"x":null}',
     number: '1-2',
