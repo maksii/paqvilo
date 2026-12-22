@@ -583,7 +583,12 @@ test('a failed role sync fails closed until the next successful sync', async (t)
       scope: 'global',
     });
   });
+  // The failure is no change of the stored data; the counts of the administration state follow it all the same.
+  const counted = async () =>
+    (await (await fixture.call('GET', '/_sim/api/state?summary=1')).json()).status.permissionModel.visibleCounts.x_item;
+  assert.equal(await counted(), 2);
   assert.equal(await fixture.ids('/_api/x_items?$select=x_name'), 403);
+  assert.equal(await counted(), 0);
   assert.ok(sim.state().diagnostics.some((item) => item.code === 'PORTAL_AUTHORIZATION_SYNC_FAILED'));
   await sim.store.transact(() => {
     sim.store.state.tables.businessunit.push(...units);

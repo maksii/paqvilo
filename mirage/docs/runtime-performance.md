@@ -47,6 +47,16 @@ Audit and trace text is redacted before truncation. A bounded message or an extr
 with a much longer input string. Mirage copies truncated text, extracted entity names and ordinary URL parameter
 values so retained entries can release the discarded input.
 
+## Page rendering and visitor counts
+
+A render reads web roles and page access rules once for its visitor and decides each page once, so navigation costs the
+same with few or many source records. An `include` finds its web template by name in one lookup. Both follow the loaded
+portal: a reload, an override, or another visitor or role decides the next request.
+
+The administration state counts the rows each table shows the session's visitor. Mirage keeps the counts until the data,
+the grants, the visitor or the loaded portal changes. A Custom Access grant can compare with the current time, so with
+one every state request counts again.
+
 ## Model-driven catalogue
 
 The model-driven shell requests `/_apps/api/index` (apps, navigation, table identities), then

@@ -242,6 +242,7 @@ import { captureObservedSnippetComposition } from './lib/observed-snippet-compos
 import { captureObservedStylesheets, resolveObservedStylesheet } from './lib/observed-stylesheets.mjs';
 import { resolveRichTextConfiguration, richTextConfigurationStatus } from './lib/richtext-config.mjs';
 import { pageAccess, visitorAccess } from './lib/page-access.mjs';
+import { createVisibleCounter } from './lib/visible-counts.mjs';
 import { answerPageCors } from './lib/page-cors.mjs';
 import {
   CODE_SITE_MISSING_FILE_DOCUMENT,
@@ -3982,14 +3983,14 @@ async function startSimulator(options) {
       route: '/_sim/api/portal-snippets',
     },
   });
+  const visibleCounter = createVisibleCounter(store);
   const describeState = (state, { summary }) => {
     const cfg = config();
     const identityModel = buildPermissionModel(portal, state, {
       relationships: solutionData.relationships,
     });
     const permissionModel = appliedPermissionModel;
-    const effectiveIdentity = currentIdentity(),
-      visibleCounts = {};
+    const effectiveIdentity = currentIdentity();
     // The counts belong to the principal of the request's session (the signed-in visitor), else the configured persona; a /_sim
     // request carries no visitor identity of its own (requestAuth), so the session's is resolved here.
     const session = trace.getStore()?.auth?.session;
@@ -3997,15 +3998,13 @@ async function startSimulator(options) {
       session && config().mode !== 'live'
         ? trace.run({ ...trace.getStore(), auth: { session, identity: sessionIdentity(session) } }, currentIdentity)
         : effectiveIdentity;
-    for (const entity of Object.keys(summary ? state.tableCounts : (state.tables ?? {}))) {
-      try {
-        // Through the visitor's enhanced-authorization mapping, previewed when no portal request has made it yet (/_sim never
-        // provisions it: portal-authorization.mjs filterRules).
-        visibleCounts[entity] = store.rowCount(entity, { ...countIdentity, mappingPreview: true });
-      } catch (err) {
-        visibleCounts[entity] = `Unavailable: ${err.code ?? err.message}`;
-      }
-    }
+    // Through the visitor's enhanced-authorization mapping, previewed when no portal request has made it yet (/_sim never
+    // provisions it: portal-authorization.mjs filterRules).
+    const visibleCounts = visibleCounter(
+      Object.keys(summary ? state.tableCounts : (state.tables ?? {})),
+      { ...countIdentity, mappingPreview: true },
+      [portal, portal.records, permissionModel, revision],
+    );
     const configurations = experimentPresets(state, sourcePortal, packConfigurations.presets);
     const availablePresets = runtimePresets(configurations);
     const readableBy = visitorAccess(portal, effectiveIdentity, { now: store.clock.now() });
