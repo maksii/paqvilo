@@ -211,7 +211,8 @@ test('a money value without a currency needs no Append on the currency the platf
   assert.ok(row?.transactioncurrencyid, 'the platform stamped a currency');
 });
 
-test('observed by-name navigation listing refuses a polymorphic target navigation enabled only by its column', async (t) => {
+// @test-kind observation: dec17-portal by-name listing on the site that observes it; without the setting recorded 2026-12-22, two runs: a written property is compared with Webapi/<table>/fields by the name as sent, else 403 90040101
+test('a bind of a polymorphic target navigation needs its own name in the list, with and without the observed setting', async (t) => {
   const initial = () => {
     const value = state();
     value.mappings.x_card.fields.x_holder = { dataverseType: 'customer', targets: ['x_board'] };
@@ -234,9 +235,20 @@ test('observed by-name navigation listing refuses a polymorphic target navigatio
   const refused = await byName('/_api/x_cards', { method: 'POST', body });
   assert.equal(refused.status, 403, JSON.stringify(refused.json));
   assert.equal(error(refused).message, 'Attribute x_holder_x_board in table x_card is not enabled for Web Api.');
-  // By default the lookup column enables the navigation.
   const byColumn = await startPortalSite(t, { settings, initial: initial(), name: 'navigation-by-column' });
-  const created = await byColumn('/_api/x_cards', { method: 'POST', body });
+  const unlisted = await byColumn('/_api/x_cards', { method: 'POST', body });
+  assert.equal(unlisted.status, 403, JSON.stringify(unlisted.json));
+  assert.equal(error(unlisted).message, 'Attribute x_holder_x_board in table x_card is not enabled for Web Api.');
+  assert.equal(
+    byColumn.rows('x_card').some((row) => row.x_name === 'Held'),
+    false,
+  );
+  const listed = await startPortalSite(t, {
+    settings: { ...settings, 'Webapi/x_card/fields': 'x_name,x_holder_x_board' },
+    initial: initial(),
+    name: 'navigation-listed',
+  });
+  const created = await listed('/_api/x_cards', { method: 'POST', body });
   assert.equal(created.status, 204, JSON.stringify(created.json));
 });
 

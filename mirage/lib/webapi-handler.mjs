@@ -671,7 +671,7 @@ function permissionErrorResponse({ internal, details, respond, selfNnPermissionE
     return respond(
       403,
       '90040106',
-      `You don't have permission to associate or disassociate table ${table} to ${details.related ?? ''}`,
+      `You don’t have permission to associate or disassociate table ${table} to ${details.related ?? ''}`,
       plain,
     );
   // Read denial: 403 90040120, also for FetchXML link-entity tables.
@@ -4074,6 +4074,9 @@ function unsetLookup(t, rel) {
   return emptyColumnOfWritableRow(t, rel.from);
 }
 
+// A $ref names its navigation in the path: the column list still enables it by its lookup column (webapi-policy.mjs).
+const REFERENCE_WRITE = { reference: true };
+
 // Some portals accept a collection DELETE through its underlying lookup even when
 // POST requires a listed navigation. Preserve both endpoint field and column checks.
 // The association pipeline still checks table permissions and relationship membership.
@@ -4093,7 +4096,7 @@ function assertReferenceWrite(t, rel) {
     // The observed $id form advanced the child ETag even after a prior unlink.
     return { touchNullLookup: t.target.targetKey == null && t.url.searchParams.has('$id') };
   }
-  t.policy.assertWrite({ [`${t.target.segment}@odata.bind`]: null }, 'update');
+  t.policy.assertWrite({ [`${t.target.segment}@odata.bind`]: null }, 'update', REFERENCE_WRITE);
 }
 
 // The body of a $ref write, read as the portal reads it (dec17-portal spare-more2 and r2-probe-window, runs a and b): an
@@ -4123,7 +4126,7 @@ async function addReference(t, id, referenced) {
   store.authorizedAssociation(mapping.logicalName, id, navigation, targetId, t.deps.identity, {
     portalRequest: true,
   });
-  policy.assertWrite({ [`${navigation}@odata.bind`]: null }, 'update');
+  policy.assertWrite({ [`${navigation}@odata.bind`]: null }, 'update', REFERENCE_WRITE);
   await portalWrite(t, () => portalAssociation(t, mapping, id, navigation, targetId, true));
   return sendNoContent(t);
 }
@@ -4137,7 +4140,11 @@ async function setSingleReference(t, id, single, referenced, targetMapping) {
   // The lookup decides the table the ID is read in, as for a bind; the link only has to name an existing set (recorded live
   // 2026-12-22, two runs: another set with an ID of the lookup's table 204, with an ID of its own 404, an unknown set 400).
   const ref = referenced(body['@odata.id'], '@odata.id', true);
-  const prepared = policy.prepareWrite({ [`${navigation}@odata.bind`]: `/${ref.set}(${ref.id})` }, 'update');
+  const prepared = policy.prepareWrite(
+    { [`${navigation}@odata.bind`]: `/${ref.set}(${ref.id})` },
+    'update',
+    REFERENCE_WRITE,
+  );
   try {
     await portalWrite(t, () => portalUpdate(t, mapping, id, prepared, { coerce: false }));
   } catch (error) {
@@ -4156,7 +4163,7 @@ async function removeSingleReference(t, id, rel) {
   if (target.targetKey != null)
     throw badRequest('A single-valued navigation reference is removed without a key.', 'InvalidLookup', '0x0');
   if (unsetLookup(t, rel)) return sendNoContent(t);
-  const prepared = policy.prepareWrite({ [`${navigation}@odata.bind`]: null }, 'update');
+  const prepared = policy.prepareWrite({ [`${navigation}@odata.bind`]: null }, 'update', REFERENCE_WRITE);
   await portalWrite(t, () => portalUpdate(t, mapping, id, prepared, { coerce: false }));
   return sendNoContent(t);
 }
@@ -4166,7 +4173,7 @@ async function reference(t) {
   const rel = mapping.relationships?.[navigation];
   // A PATCH of a navigation's $ref is checked as a write of that navigation first (dec17-portal spare-more2 a and b
   // method-matrix-405:patch-ref: 403 90040101 naming the unlisted navigation).
-  if (method === 'PATCH' && rel) policy.assertWrite({ [`${navigation}@odata.bind`]: null }, 'update');
+  if (method === 'PATCH' && rel) policy.assertWrite({ [`${navigation}@odata.bind`]: null }, 'update', REFERENCE_WRITE);
   if (!['POST', 'PUT', 'DELETE'].includes(method)) throw methodNotAllowed(method, '$ref');
   if (method !== 'DELETE') await assertReferenceBody(t);
   const options = assertReferenceWrite(t, rel);
@@ -4192,7 +4199,7 @@ async function reference(t) {
     if (!anySet && referencedMapping.logicalName !== targetMapping.logicalName) {
       // The navigation's field check comes before the target's table (dec17-portal spare-more2 a and b
       // ref-post-wrong-target-table: 403 90040101 naming the unlisted navigation).
-      policy.assertWrite({ [`${navigation}@odata.bind`]: null }, 'update');
+      policy.assertWrite({ [`${navigation}@odata.bind`]: null }, 'update', REFERENCE_WRITE);
       throw badRequest('Relationship target entity does not match its mapping.', 'InvalidLookup');
     }
     return { set: ref.set, id: locate(t, targetMapping, ref.id).id };
@@ -4221,6 +4228,6 @@ function assertMembershipRemoval(t, { mapping, id, rel, navigation, targetId }) 
     associationOnly: true,
   });
   if (!membershipLinked(t.store, id, rel, targetId)) return false;
-  t.policy.assertWrite({ [`${navigation}@odata.bind`]: null }, 'update');
+  t.policy.assertWrite({ [`${navigation}@odata.bind`]: null }, 'update', REFERENCE_WRITE);
   return true;
 }

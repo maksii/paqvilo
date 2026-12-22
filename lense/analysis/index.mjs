@@ -2,7 +2,7 @@ import { assertKnownOptions } from '../../mirage/lib/known-options.mjs';
 import { createHash } from 'node:crypto';
 import { collectAnalysisInputs, ANALYSIS_LIMITS } from './inventory.mjs';
 import { LIMIT_REASONS } from './limits.mjs';
-import { recordRules, analyzeRecords } from './record-rules.mjs';
+import { recordRules, analyzeRecords, analyzeWebApiFieldCase } from './record-rules.mjs';
 import { contentRules, analyzeContent } from './content-rules.mjs';
 import { outputCacheRules, analyzeOutputCache } from './output-cache-rules.mjs';
 import { analysisSources } from './sources.mjs';
@@ -170,6 +170,7 @@ export function analyzeProject(
   for (const source of input.syntax) emit(sourceRule.id, source);
   for (const source of input.incomplete) emit(payloadRule.id, source);
   analyzeRecords(input.records, emit);
+  analyzeWebApiFieldCase(input.records, input.units, input.inputs, emit);
   analyzeOutputCache(input.records, input.units, input.inputs, emit);
   input.skipped.push(...analyzeContent(input.units, emit));
   const adapters = [

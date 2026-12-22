@@ -26,6 +26,18 @@ export const recordRules = [
     references: [webApiReference],
   },
   {
+    id: 'PP-API-005',
+    title: 'Web API field listed in another letter case',
+    severity: 'warning',
+    category: 'reliability',
+    confidence: 'medium',
+    message:
+      'A Web API field list names a navigation property that the site code binds only in another letter case. The portal compares the list case-sensitively with the name as sent and refuses the write with 403 90040101.',
+    remediation:
+      'List the navigation property exactly as the code sends it before @odata.bind, beside the column names that reads use.',
+    references: [webApiReference],
+  },
+  {
     id: 'PP-API-001',
     title: 'Unsupported wildcard Web API fields',
     severity: 'error',
@@ -396,6 +408,67 @@ function analyzeSettings(records, emit) {
 function roleIdentity(record) {
   const id = record.id || record.fields.id || record.fields.webroleid;
   return textValue(id).toLowerCase() || `${record.file}:${record.line}:${record.column}`;
+}
+
+const BOUND_NAVIGATION = /(?<!\w)([A-Za-z_]\w*)@odata\.bind\b/g;
+
+/** The navigation properties each source root's page code sets through @odata.bind. */
+function boundNavigations(units, inputs) {
+  const roots = new Map(inputs.map((input) => [input.file, input.rootId ?? 'source']));
+  const bound = new Map();
+  for (const unit of units) {
+    const names = new Set([...String(unit.text).matchAll(BOUND_NAVIGATION)].map(([, name]) => name));
+    if (!names.size) continue;
+    const root = roots.get(unit.file) ?? 'source';
+    bound.set(root, new Set([...(bound.get(root) ?? []), ...names]));
+  }
+  return bound;
+}
+
+/**
+ * A field list that names a bound navigation only in another letter case. The code does not say which table it writes, so a
+ * name that any list of the site holds exactly is left alone, and so is a site with a list this export cannot resolve.
+ */
+export function analyzeWebApiFieldCase(records, units, inputs, emit) {
+  const bound = boundNavigations(units, inputs);
+  if (!bound.size) return;
+  const active = records.filter((record) => record.kind === 'sitesetting' && isActive(record));
+  for (const siteRecords of groupsBySite(active)) {
+    const names = bound.get(siteRecords[0].rootId ?? 'source');
+    // A table that takes its columns from a view does not read its list.
+    const fromView = new Set(
+      siteRecords
+        .filter((record) => booleanValue(record.fields.value) === true)
+        .map((record) =>
+          /^webapi\/([^/]+)\/usefieldsfromview$/i.exec(textValue(record.fields.name))?.[1].toLowerCase(),
+        ),
+    );
+    const lists = siteRecords.filter((record) => {
+      const table = /^webapi\/([^/]+)\/fields$/i.exec(textValue(record.fields.name))?.[1];
+      return table && !fromView.has(table.toLowerCase());
+    });
+    if (!names || lists.some((record) => unresolvedSetting('', record))) continue;
+    const listed = lists.map((record) => ({
+      record,
+      tokens: textValue(record.fields.value)
+        .split(',')
+        .map((token) => token.trim()),
+    }));
+    const exact = new Set(listed.flatMap(({ tokens }) => tokens));
+    if (exact.has('*')) continue;
+    const missing = new Map([...names].filter((name) => !exact.has(name)).map((name) => [name.toLowerCase(), name]));
+    for (const { record, tokens } of listed) {
+      const pairs = tokens.filter((token) => missing.has(token.toLowerCase()));
+      if (pairs.length)
+        emit(
+          'PP-API-005',
+          record,
+          'value',
+          undefined,
+          pairs.map((token) => `Listed: ${token}; sent: ${missing.get(token.toLowerCase())}.`).join(' '),
+        );
+    }
+  }
 }
 
 function analyzeRoles(records, emit) {

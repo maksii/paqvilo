@@ -467,8 +467,13 @@ test('@odata.bind accepts only the exact navigation property name', async (t) =>
       method: 'POST',
       body: { name: 'Wrong case', [`${name}@odata.bind`]: `/new_producttypes(${G(21)})` },
     });
-    assert.deepEqual([rejected.status, rejected.body.error.code], [400, '9004010A'], name);
-    assert.equal(rejected.headers.get('x-sim-error-code'), 'UndeclaredNavigationProperty');
+    // The field list is compared first and case-sensitively: it holds only the first name (recorded 2026-12-22, two runs).
+    const [status, code, cause] =
+      name === 'new_producttype'
+        ? [400, '9004010A', 'UndeclaredNavigationProperty']
+        : [403, '90040101', 'WebApiFieldNotEnabled'];
+    assert.deepEqual([rejected.status, rejected.body.error.code], [status, code], name);
+    assert.equal(rejected.headers.get('x-sim-error-code'), cause);
   }
   assert.equal(
     app.store.snapshot().tables.account.some((row) => row.name === 'Wrong case'),

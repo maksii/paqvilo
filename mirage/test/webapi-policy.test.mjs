@@ -528,7 +528,14 @@ test('plain field lists expose only metadata-proven lookup aliases and empty pro
       $filter: '_companyid_value eq abcdefab-cdef-abcd-abcd-abcdefabcdef',
     }),
   );
-  policy.assertWrite({ 'company@odata.bind': '/accounts(company)' });
+  // A bind needs its navigation in the list under the name as sent; the column alone does not enable it (recorded
+  // 2026-12-22, two runs: with only x_region listed, x_Region@odata.bind answered 403 90040101).
+  assert.throws(
+    () => policy.assertWrite({ 'company@odata.bind': '/accounts(company)' }),
+    (error) => error.code === 'WebApiFieldNotEnabled' && error.status === 403,
+  );
+  const listed = { ...portal, settings: { ...portal.settings, 'Webapi/contact/fields': 'fullname,companyid,company' } };
+  webApiPolicy(listed, store, 'contact').assertWrite({ 'company@odata.bind': '/accounts(company)' });
   // The write allow-list is checked before unknown attributes reach Dataverse.
   assert.throws(
     () =>
@@ -572,7 +579,10 @@ test('plain field lists expose only metadata-proven lookup aliases and empty pro
   restricted.assert('fullname');
   restricted.assertWrite({ fullname: 'changed' });
   assert.throws(
-    () => restricted.assertWrite({ 'company@odata.bind': '/accounts(company)' }),
+    () =>
+      webApiPolicy({ ...portal, settings: listed.settings }, store, 'contact').assertWrite({
+        'company@odata.bind': '/accounts(company)',
+      }),
     (error) => error.code === 'WebApiColumnPermissionDenied',
   );
   assert.deepEqual(
@@ -1107,7 +1117,10 @@ test('observed explicit lookup wire fields separate OData admission from logical
   ])
     assert.throws(() => policy.assertQuery(new URLSearchParams(query)), denied);
   policy.assertQuery(new URLSearchParams({ $select: 'fullname', $expand: 'company($select=name)' }));
-  policy.assertWrite({ 'company@odata.bind': '/accounts(company)' }, 'update');
+  // The list holds companyid only: a bind needs the navigation name itself (recorded 2026-12-22, two runs).
+  assert.throws(() => policy.assertWrite({ 'company@odata.bind': '/accounts(company)' }, 'update'), denied);
+  const bindable = { ...portal, settings: { ...portal.settings, 'Webapi/contact/fields': 'fullname,company' } };
+  webApiPolicy(bindable, store, 'contact').assertWrite({ 'company@odata.bind': '/accounts(company)' }, 'update');
   webApiFetchPolicy(
     portal,
     store,

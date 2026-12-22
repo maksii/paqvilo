@@ -20,6 +20,20 @@ const SHARED_KINDS = new Set(['customer', 'owner', 'partylist']);
 // Names that stand for the rows of several tables.
 const SHARED_TARGETS = new Set(['activitypointer', 'owner', 'principal']);
 
+/** Whether a relationship leads to one table: an owner is a user or a team, whichever the link names. */
+export const leadsToOneTable = (rel) => Boolean(rel?.entity) && !['owner', 'principal'].includes(rel.entity);
+/**
+ * The relationships a portal write's binds are checked against. An export names the owner's navigation after its column or
+ * leads it to the owner table, so an ownerid bind is checked as a lookup of the user or team it names.
+ */
+export function withOwnerNavigation(relationships, input, row, identity) {
+  if (identity?.dataverse || input['ownerid@odata.bind'] === undefined || leadsToOneTable(relationships.ownerid))
+    return relationships;
+  const others = Object.entries(relationships).filter(([, rel]) => rel.from !== 'ownerid' || leadsToOneTable(rel));
+  const entity = row.ownerid?.logical_name ?? 'systemuser';
+  return { ...Object.fromEntries(others), ownerid: { entity, from: 'ownerid', many: false } };
+}
+
 const resolved = (store, name) => {
   try {
     return store.resolveMapping(name);
