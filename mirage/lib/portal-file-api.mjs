@@ -36,6 +36,7 @@ import { portalRecordWrites } from './form-service.mjs';
 import { readRawBody } from './http-body.mjs';
 import { platformErrorDocument } from './page-error-presentation.mjs';
 import { siteSetting } from './redirects.mjs';
+import { releaseBody } from './storage-provider.mjs';
 import { validBlobContainer } from './storage-settings.mjs';
 import { contentDisposition, siteHeaders } from './response-headers.mjs';
 import { assertAntiForgeryToken, correlationHeaders, webApiErrorResponse } from './webapi-handler.mjs';
@@ -652,6 +653,7 @@ async function download(route, res, deps) {
     return;
   }
   const chunk = downloadChunkBytes(deps);
+  const disposition = contentDisposition('attachment', name);
   let object;
   try {
     object = await storage.get(key, { range: { start: 0, end: chunk - 1 } });
@@ -661,14 +663,24 @@ async function download(route, res, deps) {
     if (error?.code !== 'InvalidRange') throw error;
     object = await storage.get(key);
   }
-  res.writeHead(200, {
+  const headers = {
     ...apiHeaders(deps.portal),
     'content-type': type || object.contentType || 'application/octet-stream',
-    'content-disposition': contentDisposition('attachment', name),
+    'content-disposition': disposition,
     ...(Number.isSafeInteger(object.size) ? { 'content-length': String(object.size) } : {}),
-  });
-  // pipeline honours backpressure and, when the client goes away, stops reading and releases the provider stream.
-  await pipeline(chunkedBlob(storage, key, object, chunk), res);
+  };
+  await sendBlob(res, 200, headers, object, chunkedBlob(storage, key, object, chunk));
+}
+
+// pipeline honours backpressure and, when the client goes away, stops reading and releases the provider stream. A header
+// that Node refuses, or a client that left before the first read, leaves the object's body unread.
+async function sendBlob(res, status, headers, object, content = object.body) {
+  try {
+    res.writeHead(status, headers);
+    await pipeline(content, res);
+  } finally {
+    releaseBody(object.body);
+  }
 }
 
 // The blob in DownloadChunkSizeInKB reads; each later read must see the first one's ETag and size, so a blob replaced
@@ -678,7 +690,10 @@ async function* chunkedBlob(storage, key, first, chunk) {
   const size = first.size;
   for (let start = (first.range?.end ?? size - 1) + 1; start < size; start += chunk) {
     const next = await storage.get(key, { range: { start, end: Math.min(start + chunk, size) - 1 } });
-    if (next.etag !== first.etag || next.size !== size) throw new Error('The blob changed during the download.');
+    if (next.etag !== first.etag || next.size !== size) {
+      releaseBody(next.body);
+      throw new Error('The blob changed during the download.');
+    }
     yield* next.body;
   }
 }
@@ -855,7 +870,7 @@ async function blobRead(blobPath, req, res, url, deps, { head = false } = {}) {
   const object = await blobObject(storage, blobPath, { head, range });
   const partial = Boolean(range && object.range);
   const length = partial ? object.range.end - object.range.start + 1 : object.size;
-  res.writeHead(partial ? 206 : 200, {
+  const headers = {
     'content-type': fields.rsct || object.contentType || 'application/octet-stream',
     'content-disposition': fields.rscd || 'attachment',
     'x-content-type-options': 'nosniff',
@@ -866,9 +881,9 @@ async function blobRead(blobPath, req, res, url, deps, { head = false } = {}) {
     ...(object.lastModified ? { 'last-modified': new Date(object.lastModified).toUTCString() } : {}),
     ...(Number.isSafeInteger(length) ? { 'content-length': String(length) } : {}),
     ...(partial ? { 'content-range': `bytes ${object.range.start}-${object.range.end}/${object.size}` } : {}),
-  });
-  if (head) res.end();
-  else await pipeline(object.body, res);
+  };
+  if (head) res.writeHead(200, headers).end();
+  else await sendBlob(res, partial ? 206 : 200, headers, object);
 }
 
 async function remove(route, res, deps) {

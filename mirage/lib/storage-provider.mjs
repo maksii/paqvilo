@@ -196,6 +196,18 @@ export async function preflightProvider(
   }
 }
 
+/**
+ * Gives up the body of a get() that will not be read to its end. An open file or connection stays behind an unread body, and
+ * Node ends the process when it collects an open file handle. Takes every form a provider returns; harmless once it is read.
+ */
+export function releaseBody(body) {
+  // A Node stream, a web stream or a generator.
+  const stop = body?.destroy ?? body?.cancel ?? body?.return;
+  if (typeof stop !== 'function') return;
+  body.on?.('error', () => {});
+  (async () => stop.call(body))().catch(() => {});
+}
+
 const UNAVAILABLE = new Set([
   'ECONNREFUSED',
   'ECONNRESET',

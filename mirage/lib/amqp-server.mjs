@@ -26,6 +26,7 @@ const SESSION_WINDOW = 5000; // transfer frames a peer may send before the next 
 const LINK_CREDIT = 1000; // messages a sending peer may have in progress on one link
 const MAX_CONNECTIONS = 512;
 const MIN_HEARTBEAT_MS = 500;
+const LINGER_MS = 2000; // how long a peer may keep its own side open once this side has ended
 
 export const ACCEPTED = described(CODE.accepted, []);
 const rejected = (error) => described(CODE.rejected, [errorValue(error)]);
@@ -273,7 +274,10 @@ class Connection {
     socket.setNoDelay(true);
     socket.on('data', (chunk) => this.read(chunk));
     socket.on('error', () => {});
-    socket.on('close', () => this.ended());
+    socket.on('close', () => {
+      clearTimeout(this.linger);
+      this.ended();
+    });
   }
   send(bytes) {
     if (!this.closed) this.socket.write(bytes);
@@ -286,11 +290,18 @@ class Connection {
     this.sessions.clear();
     this.server.connections.delete(this);
   }
+  /** Ends this side after the bytes written so far. The peer still receives them, but cannot keep the socket open for long. */
+  finish(bytes) {
+    this.socket.end(bytes);
+    this.linger = setTimeout(() => this.socket.destroy(), LINGER_MS);
+    this.linger.unref();
+    this.ended();
+  }
   /** Ends the connection with an AMQP close; a peer that is not past SASL only sees the socket close. */
   fail(error) {
+    if (this.closed) return;
     if (this.phase === 'open') this.send(frame(0, 0, described(CODE.close, [errorValue(error)])));
-    this.socket.end();
-    this.ended();
+    this.finish();
   }
   read(chunk) {
     if (this.closed) return;
@@ -317,8 +328,7 @@ class Connection {
     this.input = this.input.subarray(8);
     // SASL comes first; the AMQP layer opens only on a connection it accepted.
     if (!header.equals(this.identity ? AMQP_HEADER : SASL_HEADER)) {
-      this.socket.end(this.identity ? AMQP_HEADER : SASL_HEADER); // the version this side speaks (transport 2.2)
-      this.ended();
+      this.finish(this.identity ? AMQP_HEADER : SASL_HEADER); // the version this side speaks (transport 2.2)
       return false;
     }
     this.send(header);
@@ -333,10 +343,7 @@ class Connection {
     this.identity = this.server.authenticate(String(mechanism), response ?? Buffer.alloc(0));
     this.send(frame(1, 0, described(CODE.saslOutcome, [ubyte(this.identity ? 0 : 1)])));
     if (this.identity) this.phase = 'header';
-    else {
-      this.socket.end();
-      this.ended();
-    }
+    else this.finish();
   }
   open([, , maxFrame, , idleTimeout]) {
     this.maxFrame = Math.min(MAX_FRAME, Math.max(maxFrame ?? MAX_FRAME, 1024));
@@ -351,8 +358,7 @@ class Connection {
     if (descriptor === CODE.open) return this.open(value);
     if (descriptor === CODE.close) {
       this.send(frame(0, 0, described(CODE.close, [])));
-      this.socket.end();
-      return this.ended();
+      return this.finish();
     }
     if (descriptor === CODE.begin) {
       this.sessions.set(channel, new Session(this, channel, value));
@@ -386,7 +392,12 @@ class Connection {
  */
 export async function listenAmqp({ host = '127.0.0.1', port = 0, mechanisms, authenticate, attach }) {
   const state = { id: `paqvilo-${randomUUID()}`, mechanisms, authenticate, attach, connections: new Set() };
-  const server = net.createServer((socket) => state.connections.add(new Connection(state, socket)));
+  const sockets = new Set(); // until they have closed, which is later than their connection's end
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    state.connections.add(new Connection(state, socket));
+  });
   server.maxConnections = MAX_CONNECTIONS;
   await new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -396,10 +407,10 @@ export async function listenAmqp({ host = '127.0.0.1', port = 0, mechanisms, aut
     port: server.address().port,
     async close() {
       const closed = new Promise((resolve) => server.close(resolve));
-      for (const connection of state.connections) {
+      for (const connection of state.connections)
         connection.fail(new ServiceBusError('Closing', 'The local runtime is closing.'));
-        connection.socket.destroySoon();
-      }
+      // Each has ended its side: it goes once its last frame is written, at the latest after LINGER_MS.
+      for (const socket of sockets) socket.destroySoon();
       await closed;
     },
   };

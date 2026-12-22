@@ -84,3 +84,49 @@ test('queues list in pages, keep metadata and share their messages with flows', 
   assert.equal((await queue('DELETE', '/orders')).status, 204);
   assert.equal((await queue('GET', '/orders?comp=metadata')).status, 404);
 });
+
+test('a request that changes nothing in a queue commits nothing', async (t) => {
+  const clock = fixedClock();
+  const { queue, store } = await startEndpoints(t, { clock });
+  const create = () => queue('PUT', '/orders', { headers: { 'x-ms-meta-owner': 'Contoso' } });
+  const receive = (query = '') => queue('GET', `/orders/messages${query}`);
+  assert.equal((await create()).status, 201);
+  const unchanged = async (run) => {
+    const revision = store.dataRevision();
+    const reply = await run();
+    assert.equal(store.dataRevision(), revision);
+    return reply;
+  };
+  const empty = async () => assert.match((await unchanged(receive)).text, /<QueueMessagesList \/>/);
+  await empty();
+  assert.equal((await unchanged(create)).status, 204);
+  assert.equal((await unchanged(() => queue('DELETE', '/orders/messages'))).status, 204);
+  for (const [query, expected] of [
+    ['?numofmessages=33', [400, 'OutOfRangeQueryParameterValue']],
+    ['?visibilitytimeout=0', [400, 'OutOfRangeQueryParameterValue']],
+  ]) {
+    const refused = await unchanged(() => receive(query));
+    assert.deepEqual([refused.status, code(refused)], expected);
+  }
+  const missing = await unchanged(() => queue('GET', '/none/messages'));
+  assert.deepEqual([missing.status, code(missing)], [404, 'QueueNotFound']);
+
+  await queue('POST', '/orders/messages?messagettl=60', message('x'));
+  assert.equal(value(await receive('?visibilitytimeout=30'), 'DequeueCount'), '1');
+  await empty(); // the message is hidden
+  clock.advance(31_000);
+  assert.equal(value(await receive('?visibilitytimeout=60'), 'DequeueCount'), '2', 'it is visible again');
+  await empty();
+  clock.advance(31_000);
+  assert.match((await receive()).text, /<QueueMessagesList \/>/);
+  assert.deepEqual(Object.values(store.state.simulator.azureQueues), [[]], 'the expired message left the state');
+  await empty();
+});
+
+test('two receivers of one message never both get it', async (t) => {
+  const { queue } = await startEndpoints(t);
+  await queue('PUT', '/orders');
+  await queue('POST', '/orders/messages', message('x'));
+  const replies = await Promise.all(Array.from({ length: 6 }, () => queue('GET', '/orders/messages')));
+  assert.equal(replies.filter((reply) => value(reply, 'MessageText') === 'x').length, 1);
+});

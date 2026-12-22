@@ -6,6 +6,7 @@ import {
   addMessage,
   heldMessage,
   liveMessages,
+  receivable,
   takeMessages,
   updateMessage,
   WEEK_SECONDS,
@@ -114,15 +115,22 @@ export function queueRoutes({ store, origin }) {
   }
   const create = (_request, key, req) => {
     const metadata = metadataOf(req);
-    return change((queues, all) => {
-      if (Object.hasOwn(queues, key)) {
-        if (!isDeepStrictEqual({ ...all[key] }, metadata)) throw fail('QueueAlreadyExists');
-        return { status: 204 };
-      }
-      queues[key] = [];
-      all[key] = metadata;
-      return { status: 201 };
-    });
+    const held = (queues, all) => {
+      if (!Object.hasOwn(queues, key)) return null;
+      if (!isDeepStrictEqual({ ...all[key] }, metadata)) throw fail('QueueAlreadyExists');
+      return { status: 204 };
+    };
+    // Clients repeat this before they send; a queue that is there is not written again.
+    return (
+      held(stateOf('azureQueues'), stateOf('azureQueueMetadata')) ??
+      change((queues, all) => {
+        const found = held(queues, all);
+        if (found) return found;
+        queues[key] = [];
+        all[key] = metadata;
+        return { status: 201 };
+      })
+    );
   };
   const remove = (_request, key) =>
     change((queues, all) => {
@@ -171,6 +179,8 @@ export function queueRoutes({ store, origin }) {
       );
     }
     const visibilitySeconds = seconds(query, 'visibilitytimeout', 30, 1);
+    // An idle worker polls all the time: only a receive that changes something is a commit.
+    if (!receivable(existing(stateOf('azureQueues'), key), store.clock.now())) return messageList(200, []);
     return withMessages(key, (messages, now) =>
       messageList(
         200,
@@ -181,10 +191,12 @@ export function queueRoutes({ store, origin }) {
     );
   }
   const clear = (_request, key) =>
-    withMessages(key, (messages) => {
-      messages.length = 0;
-      return { status: 204 };
-    });
+    existing(stateOf('azureQueues'), key).length
+      ? withMessages(key, (messages) => {
+          messages.length = 0;
+          return { status: 204 };
+        })
+      : { status: 204 };
   const removeMessage = ({ query, path }, key) =>
     withMessages(key, (messages) => {
       messages.splice(indexOfHeld(messages, path[2], query.get('popreceipt')), 1);

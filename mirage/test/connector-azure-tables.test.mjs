@@ -203,3 +203,21 @@ test('provider requires explicit local settings and rejects credentials, bad tab
   assert.throws(() => connectionSettings({ c: { ...c, settings: { ...c.settings, auth: { token: 'env:UNUSED' } } } }));
   assert.throws(() => connectionSettings({ c: connection(tableName, 'https://test.invalid') }));
 });
+
+test('reads commit nothing', async (t) => {
+  const { store, call } = await fixture(t);
+  const revision = store.dataRevision();
+  assert.deepEqual((await call('GetTables')).body.value, []);
+  assert.equal(store.dataRevision(), revision);
+  await call('CreateTable');
+  await call('CreateEntity', { entity });
+  const written = store.dataRevision();
+  assert.equal((await call('GetTables')).body.value.length, 1);
+  assert.equal((await call('GetTable')).body.TableName, tableName);
+  assert.equal((await call('GetEntities')).body.value.length, 1);
+  const found = await call('GetEntity', keys);
+  assert.equal(found.body.State, 'open');
+  found.body.State = 'changed by the caller';
+  assert.equal((await call('GetEntity', keys)).body.State, 'open');
+  assert.equal(store.dataRevision(), written);
+});

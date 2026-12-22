@@ -281,6 +281,9 @@ export function createLocalMessageBus({
       },
       { incremental: true, nested },
     );
+  // In order with the writes, but no commit.
+  const read = (fn, nested) =>
+    store.transact(fn, { nested, skipSaveIfUnchanged: true, cloneResult: false, lazyReadSnapshot: true });
   const lockMsOf = (entity) => topology.policyOf(entity)?.lockDurationMs ?? lockDurationMs;
   const indexOf = (rows, rowId) => rows.findIndex((row) => row[ID] === rowId);
   // ponytail: every operation scans the table (O(messages)); index by entity if queues grow past a few thousand rows.
@@ -445,6 +448,9 @@ export function createLocalMessageBus({
   }
   // Whether a sweep of the entity would change this row now.
   const sweepable = (row, at) => (row.locktoken == null ? expired(row, at) : row.lockeduntil <= at);
+  // Whether a receive on the entity would change anything now: ready(), or a deferred message that has expired. Reads only.
+  const receivable = (entity) =>
+    bus.ready(entity) || rowsOf().some((row) => row.entity === mainEntity(entity) && sweepable(row, now()));
   // amend(row) returns column values a settlement changes with it (an AMQP client's propertiesToModify).
   function amended(rows, row, amend) {
     if (!amend) return row;
@@ -466,9 +472,10 @@ export function createLocalMessageBus({
     ready(entity) {
       const at = now(),
         main = mainEntity(entity),
-        topic = topology.policyOf(entity)?.topic;
+        topic = topology.policyOf(main)?.topic;
       return rowsOf().some((row) => {
         if (main !== entity && row.entity === main) return sweepable(row, at);
+        // Also for a dead-letter queue: a message that comes due and has expired goes from the topic straight into it.
         if (row.entity !== entity) return row.entity === topic && row.locktoken == null && row.visibleat <= at;
         return row.locktoken == null ? !row.deferred && row.visibleat <= at : row.lockeduntil <= at;
       });
@@ -507,12 +514,15 @@ export function createLocalMessageBus({
         throw new DataError('waitMs cannot be combined with nested', 400, 'InvalidRequest');
       const deadline = Date.now() + Math.max(0, Number(waitMs) || 0);
       for (;;) {
-        const received = await write((rows) => {
-          const at = now();
-          return dueRows(rows, entity, at)
-            .slice(0, maxMessages)
-            .map((row) => take(rows, row, at, { mode, amqp }));
-        }, nested);
+        // Only a receive that changes something is a commit: a waiting one looks many times.
+        const received = (await read(() => receivable(entity), nested))
+          ? await write((rows) => {
+              const at = now();
+              return dueRows(rows, entity, at)
+                .slice(0, maxMessages)
+                .map((row) => take(rows, row, at, { mode, amqp }));
+            }, nested)
+          : [];
         // ponytail: a waiting receive polls every 20 ms of real time; add send-side wake-ups if receivers wait on hot paths.
         if (received.length || Date.now() >= deadline) return received;
         await new Promise((resolve) => setTimeout(resolve, Math.min(20, deadline - Date.now())));
