@@ -8,6 +8,7 @@ import {
 import { approximateFormSchema, approximateAdvancedFormSchema } from './form-schema-fallback.mjs';
 import { DataError } from './data.mjs';
 import { activityTables } from './portal-timeline.mjs';
+import { isElastic } from './dataverse-elastic.mjs';
 import { isSecuredField } from './dataverse-fls.mjs';
 import { portalField } from './importer.mjs';
 import { formMetadataApplies } from './portal-field.mjs';
@@ -26,6 +27,7 @@ import {
   nativeDateOnly,
   dateFormatMessage,
   resolveFormRecord,
+  shownLookupValue,
   formRichTextField,
 } from './platform.mjs';
 import { dateTimeBehavior, isDateOnlyField, parseDateValue } from './dataverse-values.mjs';
@@ -1226,6 +1228,7 @@ async function formSaveRecord(kind, readProvider, entity, mapping, recordId, ide
 }
 
 const APPROPRIATE_PERMISSIONS = "You don't have the appropriate permissions.";
+const EVENT_VALIDATION = 'Invalid postback or callback argument. Event validation is enabled.';
 /**
  * A Dynamics 365 message action (Calculate Value, Create Order, Create Invoice, Generate Quote): the legacy service
  * checks Update on the record and Create on the new record's table, then runs the messages in order, each as its own
@@ -1510,15 +1513,15 @@ function lookupBindingId(value) {
   }
 }
 
-// A custom picker may offer a different set of rows. Resolve the target and the allowed views from the
-// exported form, not from a posted view identifier. A modal can also offer the form's other enabled views.
-async function submittedLookupInView(
-  field,
-  value,
-  { target, mapping, store, metadata, identity, website, readProvider },
-) {
-  if (!field.lookupView && !metadata?.views?.length) return true;
-  const recordId = value?.id ?? value?.value ?? value;
+// A record id compares equal in any case, with or without braces; every other value compares as its text.
+const comparable = (value) => {
+  const raw = String(scalar(value));
+  return /^\{?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}?$/i.test(raw) ? canonical(raw) : raw;
+};
+
+// The table and id of the record a posted lookup names, or null when the sources do not say which table the lookup holds.
+// Of a polymorphic lookup it is the table the post names: only that table's permissions count.
+function postedLookupRecord(field, value, { target, mapping, store }) {
   let entity = target ?? value?.logical_name;
   if (!entity) {
     const relations = Object.values(mapping.relationships ?? {}).filter(
@@ -1527,19 +1530,79 @@ async function submittedLookupInView(
     entity =
       relations.length > 1 ? store.bareLookupHolder(relations, { [field.name]: value })?.entity : relations[0]?.entity;
   }
-  if (!entity) return true;
-  entity = canonical(entity);
-  const view = formLookupView(field, entity, metadata);
-  if (!view?.fetchXml) return true;
-  const others = field.lookupStyle === 'dropdown' ? [] : (field.lookupOtherViews ?? []);
-  const { idColumn } = store.resolveMapping(entity);
-  for (const candidate of [view, ...others]) {
-    if (candidate.entity !== entity || !candidate.fetchXml) continue;
-    if (await lookupViewContains(candidate, { entity, idColumn, recordId, identity, website, readProvider }))
-      return true;
-  }
-  return false;
+  return entity ? { entity: canonical(entity), id: value?.id ?? value?.value ?? value } : null;
 }
+
+const refusedRead = (error) => Number(error?.status ?? error?.statusCode) === 403;
+
+/**
+ * Whether a drop-down lookup offers the posted record: a row the visitor may read of its view (of its table when no view
+ * is known), or the record the form shows before an edit. The view comes from the exported form, never from the post.
+ */
+async function offersLookupOption(field, posted, { metadata, store, identity, website, readProvider, shown }) {
+  const { entity, id } = posted;
+  const view = formLookupView(field, entity, metadata);
+  try {
+    const listed = view?.fetchXml
+      ? await lookupViewContains(view, {
+          entity,
+          idColumn: store.resolveMapping(entity).idColumn,
+          recordId: id,
+          identity,
+          website,
+          readProvider,
+        })
+      : await readProvider.get(entity, id, identity, { skipPluginRead: true });
+    if (listed) return true;
+  } catch (error) {
+    // The form renders no options of a table the visitor may not read.
+    if (!refusedRead(error)) throw error;
+  }
+  const value = await shown();
+  return (
+    !empty(scalar(value)) && comparable(value) === comparable(id) && canonical(value.logical_name ?? entity) === entity
+  );
+}
+
+/**
+ * The records the posted lookups name, read with the visitor's table permissions before the write. A lookup's view is
+ * not consulted (recorded 2026-12-22 on insert and edit): a readable record outside it is saved. One unreadable record
+ * brings the form back with a single summary entry, and an id without a row fails the request.
+ */
+async function requirePostedLookups(posted, { store, identity, readProvider }) {
+  let missing = null;
+  for (const lookup of posted) if (await isMissing(lookup, { store, identity, readProvider })) missing ??= lookup;
+  if (missing)
+    fail(
+      `Entity '${missing.entity}' With Id = ${canonical(missing.id)} Does Not Exist`,
+      500,
+      'FormLookupRecordNotFound',
+    );
+}
+
+async function isMissing({ entity, id }, { store, identity, readProvider }) {
+  try {
+    if (await readProvider.get(entity, id, identity, { skipPluginRead: true })) return false;
+  } catch (error) {
+    if (refusedRead(error))
+      throw new DataError(APPROPRIATE_PERMISSIONS, 403, 'PermissionDenied', {
+        ...error.details,
+        validationErrors: [{ code: 'PermissionDenied', message: APPROPRIATE_PERMISSIONS }],
+      });
+    if (Number(error?.status) !== 404) throw error;
+    // A connected portal's Web API also answers 404 for a table it does not expose: its own save decides.
+    if (error.code === 'LIVE_BRIDGE') return false;
+  }
+  // An elastic row is found only with its partition, which the lookup does not post.
+  return !isElastic(store.resolveMapping(entity));
+}
+
+/** The Basic or Advanced Form metadata row of one attribute. */
+const attributeMetadata = (formMetadata, name) =>
+  formMetadata.find(
+    (row) =>
+      Number(portalField(row, 'type') ?? 100000000) === 100000000 && portalField(row, 'attributelogicalname') === name,
+  );
 
 // A save updates the record that the form's record source names; a posted recordId may only repeat that record.
 // A record reached through the current contact or an associated record is never replaced by a posted recordId.
@@ -2251,11 +2314,7 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
         !(field.name === 'ownerid' && portalField(definition.metadata ?? {}, 'showownerfields', false) === false),
     )
     .map((field) => {
-      const metadata = formMetadata.find(
-        (row) =>
-          Number(portalField(row, 'type') ?? 100000000) === 100000000 &&
-          portalField(row, 'attributelogicalname') === field.name,
-      );
+      const metadata = attributeMetadata(formMetadata, field.name);
       const immutable = create ? field.validForCreate === false : field.validForUpdate === false;
       return {
         // A FormXml-only rich text editor binding is a plain textarea without code component metadata (platform.mjs).
@@ -2310,10 +2369,6 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
   const current = create ? {} : await formSaveRecord(kind, readProvider, schema.entity, mapping, recordId, identity);
   if (!current)
     fail(`Entity '${schema.entity}' With Id = ${canonical(recordId)} Does Not Exist`, 404, 'FormRecordNotFound');
-  const comparable = (value) => {
-    const raw = String(scalar(value));
-    return /^\{?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}?$/i.test(raw) ? canonical(raw) : raw;
-  };
   // A secured column the form read masked or null (column security of the reader, data.mjs get) and posted back unchanged
   // is no change: writing it would replace the stored value with its mask or with null.
   if (!create) {
@@ -2461,6 +2516,7 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
   const validationErrors = [];
   const invalid = (field, code, message) => validationErrors.push({ field: field.name, code, message });
   let choiceRefusal = null;
+  const postedLookups = new Map();
   for (const field of effectiveFields) {
     const key = canonical(field.name),
       hasChange = Object.hasOwn(changed, key),
@@ -2477,35 +2533,55 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
         : removals.has(field.name) || (empty(scalar(value)) && !uploads.has(field.name));
     if (field.required && !field.hidden && !field.readOnly && requiredEmpty && refusesEmptyRequired(field))
       invalid(field, 'FormFieldRequired', field.requiredMessage || `${field.label} is a required field.`);
+    // An unchanged lookup of an edit form is not checked: it is not written either.
+    if (
+      hasChange &&
+      !field.readOnly &&
+      !assigned.has(key) &&
+      !empty(scalar(value)) &&
+      nativeControlKind(field) === 'lookup' &&
+      (create || comparable(current[field.name]) !== comparable(value))
+    ) {
+      const posted = postedLookupRecord(field, value, { target: lookupTargets.get(key), mapping, store });
+      // ASP.NET event validation covers a rendered list; a hidden lookup posts hidden inputs, like a dialog's.
+      if (
+        posted &&
+        field.lookupStyle === 'dropdown' &&
+        !field.hidden &&
+        !(await offersLookupOption(field, posted, {
+          metadata,
+          store,
+          identity,
+          website: portal.website,
+          readProvider,
+          shown: () =>
+            shownLookupValue(field, {
+              record: current,
+              insert: create,
+              row: attributeMetadata(formMetadata, field.name),
+              params: query,
+              componentMetadata,
+              fields: effectiveFields,
+              mapping,
+              store,
+              readProvider,
+              identity,
+              now: now(),
+            }),
+        }))
+      )
+        fail(EVENT_VALIDATION, 500, 'FormEventValidationInvalid');
+      if (posted) postedLookups.set(key, posted);
+    }
     // Native format CustomValidators are server-side, unlike the Web API's
     // JSON type checks. Validate before invoking either local or live providers.
     // Preserve a malformed numeric textbox as text so it cannot become JSON null.
     if (hasChange && !empty(value) && !field.hidden && !field.readOnly) {
       const control = nativeControlKind(field);
-      if (
-        control === 'lookup' &&
-        !assigned.has(key) &&
-        !empty(scalar(value)) &&
-        (create || comparable(current[field.name]) !== comparable(value)) &&
-        !(await submittedLookupInView(field, value, {
-          target: lookupTargets.get(key),
-          mapping,
-          store,
-          metadata,
-          identity,
-          website: portal.website,
-          readProvider,
-        }))
-      )
-        invalid(
-          field,
-          'FormLookupOutsideView',
-          field.validationMessage || `Choose a record from the ${field.label} lookup.`,
-        );
       // Native lists validate posted values against the exported options, before
       // invoking Dataverse. The Web API may accept unlisted integer values.
       if (control === 'picklist' && !acceptsFormChoice(field, value))
-        fail('Invalid postback or callback argument. Event validation is enabled.', 500, 'FormEventValidationInvalid');
+        fail(EVENT_VALIDATION, 500, 'FormEventValidationInvalid');
       // A choices control posts its selection in a hidden input: Dataverse refuses a value outside the column's options
       // once the form's validators pass, and sends no message to the pipeline (hosted F2: no Update reached stage 10).
       const rejectedChoice = control === 'multiselect' ? rejectedFormChoices(field, value) : null;
@@ -2667,6 +2743,7 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
         // The parent of the reference is the column's one value: a value the form posted for the same lookup, for another
         // table of a polymorphic one included, would reach the create beside it.
         deleteColumnValues(values, mapping, canonical(lookup[1].from));
+        postedLookups.delete(canonical(lookup[1].from));
         values[`${lookup[0]}@odata.bind`] =
           `/${store.resolveMapping(reference.entity).entitySet}(${encodeURIComponent(reference.id)})`;
         continue;
@@ -2836,6 +2913,7 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
         delete values[key];
     }
   }
+  await requirePostedLookups(postedLookups.values(), { store, identity, readProvider });
   // The record, its reference associations and its notes are written as one unit: a failure
   // in any of them (a table permission, a plugin, the provider) leaves none of them saved.
   // A directly unresolved source edge can be rejected before any write. Branches

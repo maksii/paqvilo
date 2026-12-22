@@ -54,6 +54,19 @@ function argumentOf(node) {
   };
 }
 
+const named = (node, name) => node.children.filter((item) => localName(item.name) === name);
+const argumentsOf = (root) =>
+  named(root, 'Members')
+    .flatMap((members) => named(members, 'Property'))
+    .map(argumentOf)
+    .filter(Boolean);
+
+/** The input arguments of a parsed action that name a row, which its steps read as InputEntities("<argument>#<table>"). */
+export const rowArgumentsOf = (root) =>
+  argumentsOf(root)
+    .filter(({ input, spec }) => input && spec.type === ARGUMENT_TYPES.get('EntityReference'))
+    .map(({ spec }) => spec.uniquename);
+
 function signatureOf(xaml) {
   if (typeof xaml !== 'string' || !xaml.trim() || xaml.length > XAML_LIMIT) return EMPTY;
   let root;
@@ -62,11 +75,7 @@ function signatureOf(xaml) {
   } catch {
     return EMPTY;
   }
-  const named = (node, name) => node.children.filter((item) => localName(item.name) === name);
-  const found = named(root, 'Members')
-    .flatMap((members) => named(members, 'Property'))
-    .map(argumentOf)
-    .filter(Boolean);
+  const found = argumentsOf(root);
   return {
     requestParameters: found.filter((item) => item.input).map((item) => item.spec),
     responseProperties: found.filter((item) => !item.input).map((item) => item.spec),

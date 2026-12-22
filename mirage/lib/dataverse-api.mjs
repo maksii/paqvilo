@@ -1522,6 +1522,15 @@ function relationshipSegment(
   return single(projected(found), `${path}/$entity`, type, false);
 }
 
+// Full metadata links each nested item to its entity set; the service fails where the model names none.
+const unknownEntitySet = (details = {}) =>
+  new DataError(
+    "Unable to cast object of type 'Microsoft.OData.Edm.EdmUnknownEntitySet' to type 'Microsoft.OData.Edm.IEdmEntitySet'.",
+    500,
+    'InternalError',
+    { innerCode: '0x0', ...details },
+  );
+
 // Each expanded navigation's $select names properties of the navigation's type.
 function checkExpandedSelects(expandItems, cast) {
   for (const option of expandItems) {
@@ -1575,12 +1584,7 @@ function attributesSegment({
   if (segmentKey != null && !item) throw missingMember('Attributes', segmentKey, key, cast);
   // The service cannot write the links of a global choice below a column (live open29 full.030).
   if (full && expand.includes('GlobalOptionSet'))
-    throw new DataError(
-      "Unable to cast object of type 'Microsoft.OData.Edm.EdmUnknownEntitySet' to type 'Microsoft.OData.Edm.IEdmEntitySet'.",
-      500,
-      'InternalError',
-      { innerCode: '0x0', nosniff: false, repeatRequestId: false, unmetered: true },
-    );
+    throw unknownEntitySet({ nosniff: false, repeatRequestId: false, unmetered: true });
   const shape = (item) => shapeAttribute(metadata, item, select, expand, expandItems);
   if (segmentKey != null) {
     const type = cast ?? crmTypeName(item);
@@ -2954,6 +2958,8 @@ async function runOperation(d, op, route, paramsText, common, target) {
     async () => (await runInBackground(d.api, call, op)) ?? (await op.handle(call)),
   );
   if (!result) return { status: 204 };
+  // A row below another output of a custom API or a process action (recorded 2026-12-22). The operation has run by then.
+  if (result.nestsRow && fullMetadata(call)) throw unknownEntitySet();
   const jsonBody = result.body !== null && typeof result.body === 'object' && !Buffer.isBuffer(result.body);
   if (!jsonBody) return result;
   // Native operation responses are application/json; odata.metadata=minimal with no charset.

@@ -647,8 +647,14 @@
           validator.removeAttribute('style');
         }
       }
-      const item = document.createElement('li'),
-        link = document.createElement('a');
+      const item = document.createElement('li');
+      list.append(item);
+      // An entry of the save itself, not of a field, has no link (lib/platform.mjs validationSummaryItem).
+      if (!error.field) {
+        item.textContent = error.message;
+        continue;
+      }
+      const link = document.createElement('a');
       link.href = '#' + error.field + '_label';
       link.setAttribute(
         'onclick',
@@ -657,7 +663,6 @@
       link.setAttribute('referencecontrolid', error.field);
       link.textContent = `${error.message} `;
       item.append(link);
-      list.append(item);
     }
     summary.append(list);
     summary.removeAttribute('role');

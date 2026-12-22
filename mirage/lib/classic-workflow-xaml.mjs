@@ -21,9 +21,12 @@
 //       values" / "is not matched to a value in ... a list"; an empty operand matches no listed value, as for NotEqual)
 //     EvaluateLogicalCondition And / Or, ConvertCrmXrmTypes
 //   GetEntityProperty / SetEntityProperty on InputEntities("primaryEntity"), InputEntities("related_<lookup>#<table>")
-//     (the N:1 row the primary row's lookup names, read once) or CreatedEntities("<key>")
+//     (the N:1 row the primary row's lookup names, read once), InputEntities("<argument>#<table>") (the row an input
+//     argument of a process action names, read once) or CreatedEntities("<key>")
 //   Assign of CreatedEntities("<key>") = New Entity("<table>"), of an entity's .Id from another entity's .Id or Guid.Empty,
 //     and of one entity variable to another
+//   Assign of an output argument of a process action from a variable, with the cast the designer writes for its type
+//     (OUTPUT_CAST): text by ToString(), a row reference by DirectCast (recorded 2026-12-22)
 //   UpdateEntity and CreateEntity of a CreatedEntities entity (the attributes SetEntityProperty set), SetState with literal
 //     State and Status OptionSetValues, TerminateWorkflow with InvalidPluginExecutionException(OperationStatus.Succeeded or
 //     Canceled, <variable>) as Stop workflow with its status and message
@@ -50,6 +53,7 @@
 // case. A run's writes go through the host (dataverse-workflows.mjs: the records pipeline as the run-as user).
 // A run that fails at a step with options.suspendOnFailure answers { status: 'failed', error, logs, snapshot } instead of
 // throwing; its snapshot resumes at the failing step.
+import { rowArgumentsOf } from './custom-process-actions.mjs';
 import { awaitPluginIo, drivePluginIo } from './plugin-io.mjs';
 import { parseSolutionXml } from './solution-xml.mjs';
 import { cloneStateData } from './state-clone.mjs';
@@ -68,6 +72,10 @@ const NEW_ENTITY = /^\[New Entity\("([a-z_][a-z0-9_]{0,127})"\)\]$/i;
 const OR_MAX =
   /^\[Microsoft\.VisualBasic\.IIf\(Microsoft\.VisualBasic\.IsNothing\(([A-Za-z_]\w{0,127})\), DateTime\.MaxValue, ([A-Za-z_]\w{0,127})\)\]$/;
 const PAST_DUE = /^\[DateTime\.UtcNow >= DirectCast\(([A-Za-z_]\w{0,127}), System\.DateTime\)\.ToUniversalTime\(\)\]$/;
+// The designer's "Assign value to output argument": the text of a variable, or the variable cast to the argument's type.
+const OUTPUT_TEXT = /^\[([A-Za-z_]\w{0,127})\.ToString\(\)\]$/;
+const OUTPUT_CAST =
+  /^\[(?:(?:CBool|CInt|CDate)\(([A-Za-z_]\w{0,127})\)|DirectCast\(([A-Za-z_]\w{0,127}), ?(?:System\.Decimal|Microsoft\.Xrm\.Sdk\.EntityReference)\))\]$/;
 const DATE_MIN_VALUE = '0001-01-01T00:00:00.000Z';
 const DATE_MAX_VALUE = '9999-12-31T23:59:59.999Z';
 const TIME_SPAN_PARTS = ['Years', 'Months', 'Days', 'Hours', 'Minutes'];
@@ -86,6 +94,7 @@ const CHILD_PARAMETERS_DEFAULT = '[New Dictionary(Of System.String, System.Objec
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T[\d:.]{5,16}(?:Z|[+-]\d{2}:\d{2})$/;
 const RELATED = /^related_([a-z0-9_]{1,128})#([a-z0-9_]{1,128})$/i;
+const ARGUMENT_ROW = /^([A-Za-z_]\w{0,127})#(\w{1,128})$/;
 const KEYWORDS = new Set(['True', 'False', 'Nothing']);
 const CONDITIONS = new Set([
   'Equal',
@@ -123,8 +132,15 @@ class Unsupported extends Error {}
 // What one parse collects besides the steps: GUID literals by variable (an EntityReference may take its id from one), the
 // lookup literals activation checks (with the designer steps around each, innermost first), the names of the open
 // designer steps, and the forms the Web API refuses although they run (Postpone, an unpreserved RetrieveCurrentTime).
+// rowArguments are the input arguments of a process action that name a row.
 let context = null;
-const newContext = () => ({ guids: new Map(), references: [], ancestors: [], webApi: [] });
+const newContext = (root) => ({
+  guids: new Map(),
+  references: [],
+  ancestors: [],
+  webApi: [],
+  rowArguments: new Set(rowArgumentsOf(root)),
+});
 const unsupported = (message) => {
   throw new Unsupported(message);
 };
@@ -191,6 +207,8 @@ function entityRefOf(text, where, { id = false } = {}) {
   if (!match || Boolean(match[3]) !== id)
     unsupported(`${where} is not ${id ? "an entity's Id" : 'an entity'} reference of the supported subset.`);
   const scope = match[1] === 'InputEntities' ? 'input' : 'created';
+  const argument = scope === 'input' && ARGUMENT_ROW.exec(match[2])?.[1];
+  if (context?.rowArguments.has(argument)) return { scope, key: match[2], argument };
   if (scope === 'input' && match[2] !== 'primaryEntity' && !RELATED.test(match[2]))
     unsupported(
       `${where} reads InputEntities("${match[2]}"), which is neither the primary entity nor a related entity.`,
@@ -684,7 +702,10 @@ function compileSequence(node, depth) {
     if (localName(child.name) === 'Sequence.Variables') variables.push(...variablesOf(child));
     else body.push(child);
   }
-  return { kind: 'sequence', variables, steps: compileSteps(body, depth + 1) };
+  const steps = compileSteps(body, depth + 1);
+  // The designer states the type of an output it assigns in a variable no step reads; an argument may have its name.
+  const used = variables.filter(({ name }) => name !== 'TypeName' || usesVariable({ steps }, name));
+  return { kind: 'sequence', variables: used, steps };
 }
 
 function compileGet(node) {
@@ -722,6 +743,15 @@ function compileAssign(node) {
   if (orMax && target && orMax[1] === target && orMax[2] === target) return { kind: 'orMax', variable: target };
   const pastDue = PAST_DUE.exec(value);
   if (pastDue && target) return { kind: 'pastDue', due: pastDue[1], result: target };
+  const text = OUTPUT_TEXT.exec(value);
+  const cast = OUTPUT_CAST.exec(value);
+  if (text || cast)
+    return {
+      kind: 'output',
+      variable: text?.[1] ?? cast[1] ?? cast[2],
+      text: Boolean(text),
+      result: variableName(to, 'Assign To'),
+    };
   const created = NEW_ENTITY.exec(value);
   if (created) return { kind: 'new', to: entityRefOf(to, 'Assign To'), table: created[1].toLowerCase() };
   if (to.endsWith('.Id]'))
@@ -951,7 +981,7 @@ export function parseClassicWorkflow(xaml) {
   try {
     const root = parseSolutionXml(xaml.replace(/^\uFEFF/, ''));
     countElements(root);
-    context = newContext();
+    context = newContext(root);
     context.ancestors.push('WorkflowStep0');
     const body = workflowBody(root);
     // mxswa:Workflow.Variables declares the workflow's own variables (summary-F6 OPS-01d).
@@ -1062,15 +1092,18 @@ function scopeOf(state, ref) {
   return ref.scope === 'input' ? state.input : state.created;
 }
 
-// A related entity (related_<lookup>#<table>) is the row the primary row's lookup names, read when first referenced.
+// A related entity (related_<lookup>#<table>) is the row the primary row's lookup names, and <argument>#<table> the row
+// an argument names; each is read when first referenced. An argument that names no row that exists fails the run
+// (recorded 2026-12-22).
 function* resolveEntity(state, ref) {
   const scope = scopeOf(state, ref);
   if (scope.has(ref.key)) return scope.get(ref.key);
   if (ref.scope === 'created') return null;
-  const [, lookup, table] = RELATED.exec(ref.key);
+  const [, lookup, table] = (ref.argument ? ARGUMENT_ROW : RELATED).exec(ref.key);
   const primary = state.input.get('primaryEntity');
-  const id = idOfValue(primary?.attributes?.[lookup.toLowerCase()]);
+  const id = idOfValue(ref.argument ? state.vars.get(ref.argument) : primary?.attributes?.[lookup.toLowerCase()]);
   const row = id ? yield* awaitPluginIo(state.host.read(table.toLowerCase(), id)) : null;
+  if (ref.argument && id && !row) fail(`Entity '${table.toLowerCase()}' With Id = ${id} Does Not Exist`);
   const entity = row ? entityOf(table.toLowerCase(), id, row) : null;
   scope.set(ref.key, entity);
   return entity;
@@ -1450,6 +1483,15 @@ const STEPS = new Map([
         step.result,
         step.sources.map((name) => (empty(state.vars.get(name)) ? '' : textOf(state.vars.get(name)))).join(''),
       ),
+  ],
+  [
+    'output',
+    // The text of nothing fails the run with the message of .NET (recorded 2026-12-22); a cast of nothing sets nothing.
+    (state, step) => {
+      const value = state.vars.get(step.variable) ?? null;
+      if (step.text && value === null) fail('Object reference not set to an instance of an object.');
+      state.vars.set(step.result, step.text ? textOf(value) : clone(value));
+    },
   ],
   ['now', (state, step) => state.vars.set(step.result, new Date(state.host.now()).toISOString())],
   // The designer's Timeout wait: an unset due time never comes; the condition holds once the clock reaches the due time,

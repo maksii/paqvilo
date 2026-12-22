@@ -160,7 +160,8 @@ trace annotations. Without it, the custom API name stands in.
 `ctx` has `name`, `inputs` (typed by parameter, `undefined` when absent), `target` (`{ logicalName, id, row }` for a
 bound call), `caller`, `origin`, `version`, `api` and `trace(text)`, which records a plug-in trace line (as
 `ITracingService.Trace` does). The handler runs after parameter checks, as one store transaction. Its `outputs` fill the
-response properties by name; an output left out is the native default.
+response properties by name; an output left out is the native default. State a row reference as `{ id, logical_name }`;
+callers get [the Web API's form](../mirage/docs/dataverse-api.md#custom-apis).
 
 - Throw `{ pluginFault: 'InvalidPluginExecutionException', message, errorCode? }` for a plug-in fault: 400 `0x80040265`
   with its message. A named `errorCode` such as `0x8004F001` is not the top-level code: native carries it in

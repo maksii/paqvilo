@@ -939,10 +939,13 @@ guard (`0x8004419a`) is a separate local contract and not ownership proof.
   none. The designer steps in the XAML are the main operation. They run as the calling user, inside the transaction,
   when every step is in the interpreted subset of classic workflows and none waits; steps read and set the arguments by
   name. An `EntityReference` argument takes the row as the Web API names it (`@odata.type` with its key column or an
-  alternate key, or `@odata.id`) and answers `@odata.type` with the key column. When one step is outside the subset, such
-  as the designer's Assign Value step, no step runs and the call reports
-  `CUSTOM_PROCESS_ACTION_STEPS_SKIPPED` with the reason. The same holds for a step that uses an `Entity` or
-  `EntityCollection` argument, and for a custom workflow activity in an unbound action. A pack `customApis` handler of the
+  alternate key, or `@odata.id`) and answers as described in [Custom APIs](dataverse-api.md#custom-apis). The
+  designer's Assign Value step sets an output of the types `EntityReference`, `String`, `Boolean`, `Integer`,
+  `DateTime` and `Decimal`, from an argument, a literal or a column of the row an `EntityReference` argument names. A
+  text output without a text answers 400 `0x80040265` "Object reference not set to an instance of an object.", and an
+  input row that does not exist "Entity 'x_item' With Id = <id> Does Not Exist". When one step is outside the subset, no
+  step runs and the call reports `CUSTOM_PROCESS_ACTION_STEPS_SKIPPED` with the reason. The same holds for a step that
+  uses an `Entity` or `EntityCollection` argument, and for a custom workflow activity in an unbound action. A pack `customApis` handler of the
   message name replaces the main operation. An SDK call that runs synchronously, such as one from a plug-in on a
   synchronous SDK write, runs the steps too. It leaves them out, with the same diagnostic, when a step sends an e-mail or
   starts a real-time child workflow that a pack handler runs, because those cannot finish before the call returns. An

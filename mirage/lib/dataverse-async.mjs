@@ -671,7 +671,7 @@ function finishBulkDeleteSpan(span, done) {
 async function invokeOutcome(op, call, decimals) {
   try {
     const result = await op.handle(call);
-    const output = { ...result?.body };
+    const output = { ...(result?.backgroundOutputs ?? result?.body) };
     delete output['@odata.context'];
     // An output the operation left unset is null on the monitor, not the Web API's default (live cov9-cross
     // cross.background-status-monitor-get: StringsReply null).
