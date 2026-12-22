@@ -58,7 +58,16 @@ const filterPaths = (text, options = EXTENDED) => expressionPaths(parseODataExpr
 const selectPaths = (text) => (parseSelect(text) ?? []).map((name) => [name]);
 const orderPaths = (text) => parseOrderBy(text, EXTENDED).map((spec) => spec.path);
 
-/** The checks of one store: `body(entity, data)`, `query(entity, params)` and `sort(entity, name, order)`. */
+// The options of a record list, and those of an OData or FetchXML query of the same rows (admin-routes.mjs RECORD_QUERY).
+const PAGING = new Set(['page', 'pageSize', 'search']);
+const SEARCH_OPTIONS = new Set(['focus', 'partitionid']);
+const LIST_OPTIONS = new Set([...PAGING, ...SEARCH_OPTIONS, 'sort', 'order']);
+const QUERY_OPTION = /^(?:[$@]|fetchxml$)/i;
+
+/** Whether the parameters of a record list ask for a page of it. */
+export const asksForPage = (params) => [...PAGING].some((name) => params.has(name));
+
+/** The checks of one store: `body(entity, data)`, `query(entity, params)` and `list(entity, params)`. */
 export function createRecordChecks(store) {
   const isColumn = (mapping, name) =>
     OWN_COLUMN.test(name) ||
@@ -160,11 +169,29 @@ export function createRecordChecks(store) {
           parsed('$expand', () => parseExpand(params.get('$expand'))),
         );
     },
-    /** Refuses a paged list's unknown sort column or direction. */
-    sort(entity, name, order) {
-      if (name) column(store.resolveMapping(entity), name, 'sort');
+    /**
+     * Refuses what a record list, paged or not, cannot apply: an unknown sort column or direction, an option of the list
+     * beside an OData option or FetchXML, which orders and pages by itself, and an option that only a search reads.
+     */
+    list(entity, params) {
+      // An empty option says nothing, but an empty `page` still asks for the paged list.
+      const given = [...params].filter(([name, value]) => value || PAGING.has(name)).map(([name]) => name);
+      const own = given.find((name) => LIST_OPTIONS.has(name));
+      const query = given.find((name) => QUERY_OPTION.test(name));
+      if (own && query)
+        throw refuse(
+          `${own} cannot be combined with ${query}. A query orders with $orderby and pages with $top and $skip, or does both in its FetchXML.`,
+          own,
+          'InvalidQueryParameter',
+        );
+      const unread = params.get('search') ? undefined : given.find((name) => SEARCH_OPTIONS.has(name));
+      if (unread) throw refuse(`${unread} is read together with search only.`, unread, 'InvalidQueryParameter');
+      const order = params.get('order');
       if (order && !['asc', 'desc'].includes(order))
         throw refuse('order must be asc or desc.', 'order', 'InvalidQueryParameter');
+      const sort = params.get('sort');
+      if (order && !sort) throw refuse('order is read together with sort only.', 'order', 'InvalidQueryParameter');
+      if (sort) column(store.resolveMapping(entity), sort, 'sort');
     },
   };
 }

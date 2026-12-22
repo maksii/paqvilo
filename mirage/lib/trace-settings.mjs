@@ -6,7 +6,8 @@ const RANGES = {
   spansPerTrace: [50, 20_000, 2000],
   payloadBytes: [256, 1_048_576, 16_384],
 };
-const KEYS = new Set(['level', ...Object.keys(RANGES), 'persist']);
+export const TRACE_SETTING_NAMES = Object.freeze(['level', ...Object.keys(RANGES), 'persist']);
+const KEYS = new Set(TRACE_SETTING_NAMES);
 // A refused value is named the way the trace filters name theirs: ` (got "…")`.
 const got = (value) => ` (got ${JSON.stringify(String(value))})`;
 

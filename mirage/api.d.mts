@@ -288,21 +288,76 @@ export interface SignInOptions {
   browserSession?: boolean;
 }
 
-export type TraceFilters = JsonObject;
+/** The filters of a trace query (docs/design/tracing.md). An empty value filters nothing. */
+export interface TraceFilters {
+  /** A full trace ID, or its first 8 or more characters. */
+  traceId?: string | null;
+  /** One result, or several as a comma list. */
+  result?: string | null;
+  kind?: string | null;
+  module?: string | null;
+  operation?: string | null;
+  /** A logical or entity set name. `table` is another name of this filter. */
+  entity?: string | null;
+  table?: string | null;
+  recordId?: string | null;
+  status?: string | null;
+  host?: string | null;
+  actorKind?: string | null;
+  actorId?: string | null;
+  sessionKey?: string | null;
+  visitorId?: string | null;
+  portal?: string | null;
+  auditId?: string | null;
+  search?: string | null;
+  /** An ISO date-time or epoch milliseconds. */
+  from?: string | number | Date | null;
+  to?: string | number | Date | null;
+  parentSpanId?: string | null;
+  depth?: number | string | null;
+  minDurationMs?: number | string | null;
+  hasErrors?: boolean | string | null;
+  sort?: string | null;
+  order?: 'asc' | 'desc' | (string & {}) | null;
+  page?: number | string | null;
+  pageSize?: number | string | null;
+  /** The most traces of an export. */
+  limit?: number | string | null;
+  /** The width of a statistics bucket. */
+  bucketMs?: number | string | null;
+}
+/** `mirage.trace`: the settings of the trace store. */
+export interface TraceSettings {
+  level?: 'off' | 'summary' | 'full';
+  traces?: number;
+  spansPerTrace?: number;
+  payloadBytes?: number;
+  persist?: boolean;
+}
 /** `simulator.trace`: the methods of the trace store (docs/design/tracing.md). */
 export interface TraceMethods {
-  query(filters?: TraceFilters): JsonObject;
-  spans(filters?: TraceFilters): JsonObject;
+  query(filters?: TraceFilters | URLSearchParams): JsonObject;
+  spans(filters?: TraceFilters | URLSearchParams): JsonObject;
   tree(traceId: string): JsonObject | null;
   span(spanId: string): JsonObject | null;
   ancestry(spanId: string): JsonObject[];
-  stats(filters?: TraceFilters): JsonObject;
-  export(filters?: TraceFilters): unknown;
+  stats(filters?: TraceFilters | URLSearchParams): JsonObject;
+  export(filters?: TraceFilters | URLSearchParams): unknown;
   clear(): unknown;
   settings(): JsonObject;
-  configure(settings: JsonObject): JsonObject;
+  configure(settings: TraceSettings): JsonObject;
   status(): JsonObject;
-  subscribe(listener: (event: JsonObject) => void, options?: JsonObject): () => void;
+  subscribe(
+    listener: (event: JsonObject) => void,
+    options?: {
+      /** `false` leaves the captured input and output out. */
+      payloads?: boolean;
+      /** `trace.flush()` waits for it. */
+      flush?: (() => Promise<unknown>) | null;
+      events?: string | string[] | null;
+      traceId?: string | null;
+    },
+  ): () => void;
   flush(): Promise<unknown>;
 }
 
@@ -469,9 +524,27 @@ export class DataStore {
   save(options?: { checkpoint?: boolean }): Promise<unknown>;
   /** Runs `change` as one atomic change of the state. */
   transact<T>(change: (state: RuntimeState) => T | Promise<T>, options?: JsonObject): Promise<T>;
-  readOperation<T>(read: () => T | Promise<T>, options?: { allowPluginCallback?: boolean }): Promise<T>;
-  replaceState(state: JsonObject, options?: JsonObject): Promise<unknown>;
-  applyPreset(name: string, options?: JsonObject): Promise<unknown>;
+  readOperation<T>(
+    read: () => T | Promise<T>,
+    options?: { allowPluginCallback?: boolean; duringCommit?: boolean },
+  ): Promise<T>;
+  replaceState(
+    state: JsonObject,
+    options?: {
+      /** The replacement is refused unless this is still the state: a snapshot as JSON, its digest or the revision. */
+      expectedSnapshot?: string;
+      expectedDigest?: string;
+      expectedRevision?: number;
+      returnSnapshot?: boolean;
+      cloneInput?: boolean;
+      skipSaveIfUnchanged?: boolean;
+      nested?: boolean;
+    },
+  ): Promise<unknown>;
+  applyPreset(
+    name: string,
+    options?: { generatedPresets?: PresetLibrary; returnSnapshot?: boolean; startup?: boolean },
+  ): Promise<unknown>;
   get(entity: string, id: string, identity?: RecordIdentity, options?: JsonObject): JsonObject;
   query(
     entity: string,

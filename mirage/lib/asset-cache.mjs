@@ -570,8 +570,9 @@ export class AssetCache {
    * until publication succeeds. Failed captures never replace active bytes. */
   /* NOSONAR: preserve asynchronous lifecycle and concurrent operation ordering */ async transaction(
     fn,
-    { accept = () => true, publish } = {},
+    { accept = () => true, publish, ...unknown } = {},
   ) {
+    assertKnownOptions('cache.transaction(capture, options)', unknown, ['accept', 'publish']);
     if (this.staging) {
       const result = await fn(this);
       if (accept(result)) await publish?.(result);
@@ -646,7 +647,11 @@ export class AssetCache {
     this.queue = run.catch(() => {});
     return run;
   }
-  async capture(paths, bridge, { observedAspNetScripts, expectedContentType } = {}) {
+  async capture(paths, bridge, { observedAspNetScripts, expectedContentType, ...unknown } = {}) {
+    assertKnownOptions('cache.capture(paths, bridge, options)', unknown, [
+      'observedAspNetScripts',
+      'expectedContentType',
+    ]);
     if (!Array.isArray(paths) || !paths.length || paths.length > 100)
       throw fail('Provide between 1 and 100 static asset paths.');
     const origin = safeOrigin(bridge?.origin);
@@ -778,7 +783,8 @@ export class AssetCache {
     this.queue = run.catch(() => {});
     return run;
   }
-  async captureOfficeFonts(urls, { portalOrigin = this.origin } = {}) {
+  async captureOfficeFonts(urls, { portalOrigin = this.origin, ...unknown } = {}) {
+    assertKnownOptions('cache.captureOfficeFonts(urls, options)', unknown, ['portalOrigin']);
     if (!Array.isArray(urls) || urls.length > 200) throw fail('Provide up to 200 observed Office font URLs.');
     const captured = [],
       failures = [];
@@ -814,7 +820,8 @@ export class AssetCache {
     }
     return { captured, failures };
   }
-  /* NOSONAR */ async capturePublic(paths, { portalOrigin = this.origin, recursive = true } = {}) {
+  /* NOSONAR */ async capturePublic(paths, { portalOrigin = this.origin, recursive = true, ...unknown } = {}) {
+    assertKnownOptions('cache.capturePublic(paths, options)', unknown, ['portalOrigin', 'recursive']);
     const origin = safeOrigin(portalOrigin);
     for (const value of paths ?? [])
       if (!assetPath(value).key.startsWith('/resource/powerappsportal/'))
@@ -906,8 +913,9 @@ export class AssetCache {
    */
   async capturePublicAlias(
     { sourcePath, targetPath, requiredCodepoints = [] } = {},
-    { portalOrigin = this.origin } = {},
+    { portalOrigin = this.origin, ...unknown } = {},
   ) {
+    assertKnownOptions('cache.capturePublicAlias(alias, options)', unknown, ['portalOrigin']);
     if (sourcePath !== crmFontSource || !crmFontTargets.has(targetPath))
       throw fail('Only the observed CRM MDL2 native font path can use a public fallback.', 400, 'ASSET_FONT_ALIAS');
     if (
@@ -962,7 +970,8 @@ export class AssetCache {
       return report;
     }
   }
-  async get(value, { origin = this.origin } = {}) {
+  async get(value, { origin = this.origin, ...unknown } = {}) {
+    assertKnownOptions('cache.get(path, options)', unknown, ['origin']);
     validateLivePath(value);
     if (!origin) return null;
     const parsed = new URL(value, 'https://local.invalid');

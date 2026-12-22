@@ -12,6 +12,7 @@ import { observeReadAborts, oneProofPerRecord, reconcileIntentionalReadAbort } f
 import { classifyNativeNetworkFailures } from './native-network-baseline.mjs';
 import { cancelNavigationRequests } from './navigation-cancellations.mjs';
 import { awaitNetworkQuiet, frameState } from './navigation-settle.mjs';
+import { answerBy } from './page-watch.mjs';
 import {
   localQuickViewUrl,
   observedQuickViewDocument,
@@ -31,6 +32,8 @@ const ABORTED = 'net::ERR_ABORTED';
 const SAME_EVENT_MS = 250;
 const MAX_SOURCE_ABORTS = 1000;
 const PROOF_INTERVAL_MS = 750;
+// How long a question to the page may take. A page whose script never ends does not answer at all.
+const ANSWER_MS = 5000;
 
 /** The request, response and error lists every page observation keeps. */
 export const observedLists = () => ({
@@ -448,19 +451,29 @@ async function attach(state) {
   await state.holds?.attach(state);
 }
 
-async function detach(state) {
+/** Removes everything attach() added; false when the page did not answer within `ms` and keeps its page scripts. */
+async function detach(state, ms) {
   for (const [emitter, event, handler] of state.listeners.splice(0)) emitter.off(event, handler);
-  await state.stopDocuments?.();
-  for (const disposable of state.disposables.splice(0)) await disposable?.dispose?.().catch(() => {});
-  await state.policyObserver?.dispose();
-  await state.cdp?.detach().catch(() => {});
+  const removeScripts = async () => {
+    await state.stopDocuments?.();
+    for (const disposable of state.disposables.splice(0)) await disposable?.dispose?.().catch(() => {});
+  };
+  const endSessions = async () => {
+    await state.policyObserver?.dispose();
+    await state.cdp?.detach().catch(() => {});
+  };
+  const deadline = Date.now() + ms;
+  await answerBy(removeScripts(), deadline);
+  // Also for a page that keeps its scripts: the browser ends the session as soon as the page answers.
+  return !(await answerBy(endSessions(), deadline)).late;
 }
 
 // ---- settling
 
 // Every task (and, in a visible document, animation frame) the page had queued has run. A hidden document runs no
-// animation frames, so it waits for a task only. `until` bounds the turn: a page that never answers ends at it. A new
-// window that only saved a file never gets a document: it has no address, runs nothing and would never answer.
+// animation frames, so it waits for a task only. `until` bounds the turn: a page that never answers ends at it, with
+// false. A new window that only saved a file never gets a document: it has no address, runs nothing and would never
+// answer.
 function pageTurn({ page }, until = Infinity) {
   if (page.url() === '') return Promise.resolve();
   const turn = page.evaluate(
@@ -475,7 +488,7 @@ function pageTurn({ page }, until = Infinity) {
   let timer;
   return Promise.race([
     turn,
-    new Promise((resolve) => (timer = setTimeout(resolve, Math.max(0, until - Date.now())))),
+    new Promise((resolve) => (timer = setTimeout(() => resolve(false), Math.max(0, until - Date.now())))),
   ]).finally(() => clearTimeout(timer));
 }
 
@@ -499,7 +512,7 @@ async function quiet(state, deadline) {
     }
     if (Date.now() >= deadline) return !activeRequests(state).length;
     const count = state.pending.size;
-    await pageTurn(state, deadline).catch(() => {});
+    if ((await pageTurn(state, deadline).catch(() => {})) === false) return false;
     if (state.pending.size === count && !activeRequests(state).length) return true;
   }
 }
@@ -534,7 +547,8 @@ async function reconcilePending(state) {
     // A page the project owns can close at any time; its reads then stay unexplained.
     if (!state.opened) throw error;
   });
-  const tree = await unlessCrashed(state, answer);
+  // The answer comes from the page, which may be busy: the next check asks again.
+  const { value: tree } = await answerBy(unlessCrashed(state, answer), Date.now() + ANSWER_MS);
   if (!tree) return;
   const currentFrames = flattenFrameTree(tree.frameTree);
   observation.finalFrameTree = currentFrames.map(({ id, parentId, loaderId }) => ({ id, parentId, loaderId }));
@@ -823,7 +837,9 @@ export function createPageObserver(
     quiet: (deadline) => quiet(state, deadline),
     loadQuiet: (timeout) => loadQuiet(state, timeout),
     reconcilePending: () => reconcilePending(state),
-    responsesRead: () => Promise.allSettled(state.responseObservations),
+    /** Waits for the error bodies the page received; one that a stopped page never hands over is left out. */
+    responsesRead: (deadline = Date.now() + ANSWER_MS) =>
+      answerBy(Promise.allSettled(state.responseObservations), deadline),
     /** Resolves the policy queries of the current document before the next action can replace it. */
     policyReport: () => state.policyObserver?.report(),
     classify: (target, rules) => classify(state, target, rules),
@@ -836,6 +852,7 @@ export function createPageObserver(
       frameEvents: state.frameEvents,
     }),
     disposePolicyObserver: () => state.policyObserver?.dispose(),
-    detach: () => unlessCrashed(state, detach(state)),
+    /** Ends the observation; resolves with false when the page did not answer within `ms`. */
+    detach: (ms = ANSWER_MS) => unlessCrashed(state, detach(state, ms)),
   };
 }

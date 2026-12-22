@@ -98,6 +98,29 @@ function portalRoute(origin, route) {
   return url.href;
 }
 
+/** What a visitor of a given runtime takes. */
+export const VISITOR_OPTIONS = Object.freeze(['contactId', 'roles', 'id', 'timeoutMs', 'signal']);
+
+// The options of fetch, with those that Node.js adds.
+const FETCH_OPTIONS = [
+  'method',
+  'headers',
+  'body',
+  'signal',
+  'redirect',
+  'cache',
+  'credentials',
+  'integrity',
+  'keepalive',
+  'mode',
+  'priority',
+  'referrer',
+  'referrerPolicy',
+  'window',
+  'duplex',
+  'dispatcher',
+];
+
 /** A cookie-isolated HTTP visitor for an existing loopback Mirage runtime.
  * Membership roles remain source-derived unless explicitly overridden. The
  * private cookie is never returned in session descriptions or matrix reports.
@@ -243,7 +266,8 @@ export async function createPortalSession(
           active--;
         });
     },
-    async witness({ tables } = {}) {
+    async witness({ tables, ...extra } = {}) {
+      assertKnownOptions('session.witness(options)', extra, ['tables']);
       check();
       if (changing) throw failure("This visitor's identity change is still pending.", 'PortalSessionBusy', 409);
       active++;
@@ -255,17 +279,20 @@ export async function createPortalSession(
         active--;
       }
     },
-    signIn: (nextContactId, { roles: nextRoles } = {}) =>
-      change(() =>
+    async signIn(nextContactId, { roles: nextRoles, ...extra } = {}) {
+      assertKnownOptions('session.signIn(contactId, options)', extra, ['roles']);
+      return change(() =>
         administration('/session/sign-in', {
           method: 'POST',
           body: { contactId: nextContactId, ...(nextRoles !== undefined ? { roles: nextRoles } : {}) },
         }),
-      ),
+      );
+    },
     signOut: () => change(() => administration('/session/sign-out', { method: 'POST', body: {} })),
     setRoles: (nextRoles) =>
       change(() => administration('/session/roles', { method: 'POST', body: { roles: nextRoles } })),
     async request(route, init = {}) {
+      assertKnownOptions('session.request(route, init)', init, FETCH_OPTIONS);
       check();
       if (changing) throw failure("This visitor's identity change is still pending.", 'PortalSessionBusy', 409);
       const url = portalRoute(origin, route),
@@ -284,7 +311,9 @@ export async function createPortalSession(
         active--;
       }
     },
-    async json(route, { body, ...init } = {}) {
+    async json(route, options = {}) {
+      assertKnownOptions('session.json(route, init)', options, FETCH_OPTIONS);
+      const { body, ...init } = options;
       const headers = new Headers(init.headers);
       if (body !== undefined) headers.set('content-type', 'application/json');
       const method = String(init.method ?? 'GET').toUpperCase();

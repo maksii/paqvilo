@@ -19,12 +19,12 @@ const RECORD_QUERY = [
   number('page', 'Page of the paged list, from 1; a page past the end answers the last one.'),
   number('pageSize', 'Rows per page of the paged list, 1 to 100 (default 25).'),
   text('search', 'Text the paged list searches in every value.'),
-  text('focus', '`id`: answer the page that holds the record whose id is `search`.'),
-  text('partitionid', 'Partition of an elastic table row.'),
-  text('sort', 'Column the paged list sorts by.'),
-  text('order', '`asc` or `desc`.'),
+  text('focus', '`id`: answer the page that holds the record whose id is `search`; only together with `search`.'),
+  text('partitionid', 'Partition of the row that `focus` finds in an elastic table; only together with `search`.'),
+  text('sort', 'Column to sort by, in the paged and in the complete list; not together with an OData option.'),
+  text('order', '`asc` (default) or `desc`; only together with `sort`.'),
   ...['$filter', '$select', '$expand', '$orderby', '$top', '$skip', '$count', '$apply'].map((name) =>
-    text(name, 'OData query option.'),
+    text(name, 'OData query option; not together with an option of the list above.'),
   ),
   text('fetchXml', 'FetchXML query.'),
   text('fetchxml', 'FetchXML query.'),
@@ -59,7 +59,6 @@ const PREFLIGHT = [flag('strict', 'Treat warnings as failures.'), 'scenario', 'r
 
 /** An operation; writes need the administration token unless `token: false`, and take a JSON object when `body` is set. */
 const op = (summary, options = {}) => ({ summary, ...options });
-const strict = (summary, query, options = {}) => op(summary, { ...options, query, strict: true });
 const body = (summary, options = {}) => op(summary, { body: true, ...options });
 const created = (summary, options = {}) => body(summary, { status: 201, ...options });
 const removed = (summary, options = {}) => op(summary, { status: 204, ...options });
@@ -77,24 +76,24 @@ const portalValue = (path, what) => [
     },
   ],
 ];
-const collection = (path, what, { query, patch = 'Change the entry `id` names' } = {}) => [
+const collection = (path, what, { patch = 'Change the entry `id` names' } = {}) => [
   [
     path,
     PORTAL,
     {
-      GET: op(what, query && { query, strict: true }),
-      POST: created('Add an entry', query && { query, strict: true }),
-      PATCH: body(patch, query && { query, strict: true }),
+      GET: op(what),
+      POST: created('Add an entry'),
+      PATCH: body(patch),
     },
   ],
   [
     `${path}/{id}`,
     PORTAL,
     {
-      GET: op('One entry', query && { query, strict: true }),
-      POST: created('Add an entry with this id', query && { query, strict: true }),
-      PATCH: body('Change the entry; `$remove` lists the properties to take away', query && { query, strict: true }),
-      DELETE: op('Remove the entry', query && { query, strict: true }),
+      GET: op('One entry'),
+      POST: created('Add an entry with this id'),
+      PATCH: body('Change the entry; `$remove` lists the properties to take away'),
+      DELETE: op('Remove the entry'),
     },
   ],
 ];
@@ -155,17 +154,17 @@ const ROUTES = [
     '/records/{table}',
     BOTH,
     {
-      GET: strict('Rows of a table', RECORD_QUERY, { aliases: true }),
-      POST: strict('Create a row', [], { body: true, status: 201 }),
+      GET: op('Rows of a table', { query: RECORD_QUERY, aliases: true }),
+      POST: created('Create a row'),
     },
   ],
   [
     '/records/{table}/{id}',
     BOTH,
     {
-      GET: strict('One row', PARTITION),
-      PATCH: strict('Change a row', PARTITION, { body: true }),
-      DELETE: strict('Delete a row', PARTITION, { status: 204 }),
+      GET: op('One row', { query: PARTITION }),
+      PATCH: body('Change a row', { query: PARTITION }),
+      DELETE: removed('Delete a row', { query: PARTITION }),
     },
   ],
 
@@ -254,20 +253,20 @@ const ROUTES = [
   ['/connections/{id}/authorize', BOTH, { POST: op('Start the sign-in of a connection', { status: 202 }) }],
   ['/connections/{id}/authorization', BOTH, { GET: op('Sign-in state of a connection') }],
 
-  ['/trace', BOTH, { GET: strict('Traces', TRACE_QUERY) }],
-  ['/trace/spans', BOTH, { GET: strict('Spans', TRACE_QUERY) }],
-  ['/trace/stats', BOTH, { GET: strict('Trace statistics', TRACE_QUERY) }],
-  ['/trace/export', BOTH, { GET: strict('Trace export', [...TRACE_QUERY, TRACE_FORMAT]) }],
-  ['/trace/settings', BOTH, { GET: strict('Trace settings', []), PUT: strict('Change them', [], { body: true }) }],
-  ['/trace/clear', BOTH, { POST: strict('Drop the retained traces', []) }],
-  ['/trace/flush', BOTH, { POST: strict('Write pending traces', []) }],
-  ['/trace/span/{spanId}', BOTH, { GET: strict('One span', []) }],
-  ['/trace/id/{traceId}', BOTH, { GET: strict('The span tree of one trace', [TRACE_FORMAT]) }],
-  ['/trace/{traceId}', BOTH, { GET: strict('The span tree of one trace', [TRACE_FORMAT]) }],
+  ['/trace', BOTH, { GET: op('Traces', { query: TRACE_QUERY }) }],
+  ['/trace/spans', BOTH, { GET: op('Spans', { query: TRACE_QUERY }) }],
+  ['/trace/stats', BOTH, { GET: op('Trace statistics', { query: TRACE_QUERY }) }],
+  ['/trace/export', BOTH, { GET: op('Trace export', { query: [...TRACE_QUERY, TRACE_FORMAT] }) }],
+  ['/trace/settings', BOTH, { GET: op('Trace settings'), PUT: body('Change them') }],
+  ['/trace/clear', BOTH, { POST: op('Drop the retained traces') }],
+  ['/trace/flush', BOTH, { POST: op('Write pending traces') }],
+  ['/trace/span/{spanId}', BOTH, { GET: op('One span') }],
+  ['/trace/id/{traceId}', BOTH, { GET: op('The span tree of one trace', { query: [TRACE_FORMAT] }) }],
+  ['/trace/{traceId}', BOTH, { GET: op('The span tree of one trace', { query: [TRACE_FORMAT] }) }],
 
-  ['/audit', PORTAL, { GET: strict('Audit log', AUDIT_QUERY) }],
-  ['/audit/export', PORTAL, { GET: strict('Audit log as one JSON document', AUDIT_QUERY) }],
-  ['/audit/clear', PORTAL, { POST: strict('Clear the audit log', []) }],
+  ['/audit', PORTAL, { GET: op('Audit log', { query: AUDIT_QUERY }) }],
+  ['/audit/export', PORTAL, { GET: op('Audit log as one JSON document', { query: AUDIT_QUERY }) }],
+  ['/audit/clear', PORTAL, { POST: op('Clear the audit log') }],
   [
     '/logs',
     PORTAL,
@@ -332,7 +331,7 @@ const ROUTES = [
       ),
     ),
   ]),
-  ...collection('/permissions', 'Table permissions', { query: [] }),
+  ...collection('/permissions', 'Table permissions'),
   ...collection('/endpoints', 'Local endpoints'),
   ['/datasets', BOTH, { GET: op('Startup datasets in the state, preset rules and open drift findings') }],
   ['/datasets/{id}/refresh', BOTH, { POST: op('Replace what differs from the current version of a dataset') }],
@@ -417,6 +416,9 @@ export const allowedMethods = (route) =>
 
 /** Whether an operation needs the administration token: every write, unless it says otherwise. */
 export const needsToken = (method, operation) => operation.token ?? method !== 'GET';
+/** The names a client may send in the query of `GET <path>` (a path of the registry); an OData alias (`@name`) is not listed. */
+export const queryNames = (path) =>
+  queryParameters(ADMIN_ROUTES.find((route) => route.path === path).methods.GET).map(({ name }) => name);
 /** The query parameters of an operation as { name, type, description }. */
 export const queryParameters = (operation) =>
   (operation.query ?? []).map((entry) =>

@@ -165,6 +165,116 @@ export const CALLS = {
     'retrieveFetchXml(client, options)': (api, options) => api.retrieveFetchXml(untouched, options),
   },
 };
+/**
+ * By declared type and call: how to call the methods of a returned object with nothing but `options` left open. `type` is
+ * the declared type of the argument, for the type declaration tests; the entries of `Without` take no options object.
+ */
+export const HANDLES = {
+  'Mirage.PowerPagesSimulator': {
+    'simulator.state(options)': ['state', (simulator, options) => simulator.state(options)],
+    'simulator.preflight(request)': ['preflight', (simulator, options) => simulator.preflight(options)],
+    'simulator.reload(options)': ['reload', (simulator, options) => simulator.reload(options)],
+    'simulator.signIn(contactId, options)': ['signIn', (simulator, options) => simulator.signIn('invented', options)],
+  },
+  'Mirage.StandaloneSimulator': {
+    'simulator.state(options)': ['state', (simulator, options) => simulator.state(options)],
+    'simulator.preflight(request)': ['preflight', (simulator, options) => simulator.preflight(options)],
+    'simulator.reload(options)': ['reload', (simulator, options) => simulator.reload(options)],
+    'simulator.status(options)': ['status', (simulator, options) => simulator.status(options)],
+  },
+  'Mirage.TraceMethods': {
+    'simulator.trace.query(filters)': ['query', (trace, options) => trace.query(options)],
+    'simulator.trace.spans(filters)': ['spans', (trace, options) => trace.spans(options)],
+    'simulator.trace.stats(filters)': ['stats', (trace, options) => trace.stats(options)],
+    'simulator.trace.export(filters)': ['export', (trace, options) => trace.export(options)],
+    'simulator.trace.subscribe(listener, options)': [
+      'subscribe',
+      (trace, options) => trace.subscribe(() => {}, options)?.(),
+    ],
+  },
+  'Mirage.DataStore': {
+    'store.init(options)': ['init', (store, options) => store.init(options)],
+    'store.save(options)': ['save', (store, options) => store.save(options)],
+    'store.readOperation(read, options)': ['readOperation', (store, options) => store.readOperation(() => 1, options)],
+    'store.replaceState(state, options)': [
+      'replaceState',
+      (store, options) => store.replaceState(store.snapshot(), options),
+    ],
+    'store.applyPreset(name, options)': ['applyPreset', (store, options) => store.applyPreset('invented', options)],
+  },
+  'Mirage.Scheduler': {
+    'scheduler.schedule(task, delayMs, options)': [
+      'schedule',
+      (scheduler, options) => scheduler.schedule(() => {}, 0, options),
+    ],
+  },
+  'Testing.RuntimeClient': {
+    'runtime.createSession(options)': ['createSession', (runtime, options) => runtime.createSession(options)],
+    'runtime.personas(options)': ['personas', (runtime, options) => runtime.personas(options)],
+    'runtime.savePersonaCatalog(catalog, options)': [
+      'savePersonaCatalog',
+      (runtime, options) => runtime.savePersonaCatalog({}, options),
+    ],
+    'runtime.resetPersonaCatalog(options)': [
+      'resetPersonaCatalog',
+      (runtime, options) => runtime.resetPersonaCatalog(options),
+    ],
+    'runtime.launchPersona(options)': ['launchPersona', (runtime, options) => runtime.launchPersona(options)],
+    'runtime.state(options)': ['state', (runtime, options) => runtime.state(options)],
+    'runtime.witness(options)': ['witness', (runtime, options) => runtime.witness(options)],
+    'runtime.audit(filters)': ['audit', (runtime, options) => runtime.audit(options)],
+    'runtime.exportAudit(filters)': ['exportAudit', (runtime, options) => runtime.exportAudit(options)],
+    'runtime.diagnostics(filters)': ['diagnostics', (runtime, options) => runtime.diagnostics(options)],
+    'runtime.logs(options)': ['logs', (runtime, options) => runtime.logs(options)],
+    'runtime.exportBundle(filters)': ['exportBundle', (runtime, options) => runtime.exportBundle(options)],
+    'runtime.signIn(context, options)': [
+      'signIn',
+      (runtime, options) =>
+        runtime.signIn(null, { ...options, ...('contactId' in options && { contactId: 'invented' }) }),
+    ],
+    'runtime.records(table, query)': ['records', (runtime, options) => runtime.records('x_item', options)],
+    'runtime.setOperations(operations, options)': [
+      'setOperations',
+      (runtime, options) => runtime.setOperations({}, options),
+    ],
+    'runtime.captureShell(path, options)': ['captureShell', (runtime, options) => runtime.captureShell('/', options)],
+  },
+  'Testing.RemoteTraceMethods': {
+    'runtime.trace.query(filters)': ['query', (trace, options) => trace.query(options)],
+    'runtime.trace.spans(filters)': ['spans', (trace, options) => trace.spans(options)],
+    'runtime.trace.stats(filters)': ['stats', (trace, options) => trace.stats(options)],
+    'runtime.trace.export(filters)': ['export', (trace, options) => trace.export(options)],
+    'runtime.trace.configure(partial)': ['configure', (trace, options) => trace.configure(options)],
+    'runtime.trace.subscribe(listener, options)': [
+      'subscribe',
+      (trace, options) => trace.subscribe(() => {}, options)(),
+    ],
+  },
+  'Testing.PortalSession': {
+    'session.witness(options)': ['witness', (session, options) => session.witness(options)],
+    'session.signIn(contactId, options)': ['signIn', (session, options) => session.signIn('invented', options)],
+    'session.request(route, init)': ['request', (session, options) => session.request('/', options)],
+    'session.json(route, init)': ['json', (session, options) => session.json('/', options)],
+  },
+  'Acceptance.AssetCache': {
+    'cache.transaction(capture, options)': ['transaction', (cache, options) => cache.transaction(() => ({}), options)],
+    'cache.capture(paths, bridge, options)': ['capture', (cache, options) => cache.capture([], untouched, options)],
+    'cache.captureOfficeFonts(urls, options)': [
+      'captureOfficeFonts',
+      (cache, options) => cache.captureOfficeFonts([], options),
+    ],
+    'cache.capturePublic(paths, options)': ['capturePublic', (cache, options) => cache.capturePublic([], options)],
+    'cache.capturePublicAlias(alias, options)': [
+      'capturePublicAlias',
+      (cache, options) => cache.capturePublicAlias({}, options),
+    ],
+    'cache.get(path, options)': ['get', (cache, options) => cache.get('/invented.css', options)],
+  },
+  'Dataverse.DataverseClient': {
+    'client.request(relative, options)': ['request', (client, options) => client.request('x_items', options)],
+  },
+};
+
 /** The catalogue functions read the working folder: an empty one, not the folder the tests run in. */
 const inFolder = (options, dir) => ({ ...options, cwd: dir });
 

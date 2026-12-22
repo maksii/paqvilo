@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import { ITEM_ENTITY } from '../mirage/test/support/simulation-pack-fixture.mjs';
 import { optionLists } from './option-lists.mjs';
-import { CALLS, emptyFolder } from './public-calls.mjs';
+import { CALLS, emptyFolder, HANDLES } from './public-calls.mjs';
 import { withoutToolkitEnvironment } from './fixture.mjs';
 import { tsc } from './tsc.mjs';
 import { describeType, FITS } from './type-descriptions.mjs';
@@ -93,6 +93,33 @@ for (const [entry, calls] of Object.entries(CALLS))
     const { status, output } = await check(t, [COMPARE, ...lines].join('\n'));
     assert.equal(status, 0, output);
   });
+
+test('the declared options of the methods of returned objects are the accepted ones', async (t) => {
+  const lists = await optionLists();
+  const lines = [
+    "import type * as Mirage from 'paqvilo/mirage';",
+    "import type * as Testing from 'paqvilo/mirage/testing';",
+    "import type * as Acceptance from 'paqvilo/mirage/acceptance';",
+    "import type * as Dataverse from 'paqvilo/dataverse';",
+    // The names that are written down: filters may also be a parsed query, and an OData alias has a name of its own.
+    'type Names<T> = Exclude<Keys<Exclude<NonNullable<T>, URLSearchParams>>, `@${string}`>;',
+    'type First<F> = F extends { (options: infer A): any; (options?: infer B): any } ? A | B : never;',
+  ];
+  for (const [type, calls] of Object.entries(HANDLES))
+    for (const [call, [method]] of Object.entries(calls)) {
+      const accepted = union(lists.get(call).accepted);
+      const index = call.split(', ').length - 1;
+      const declared =
+        method === 'createSession' ? `First<${type}['${method}']>` : `Parameters<${type}['${method}']>[${index}]`;
+      const at = `${type} ${call}`;
+      lines.push(
+        `export const missing${lines.length}: { '${at}': Missing<${accepted}, Names<${declared}>> } = { '${at}': true };`,
+        `export const invented${lines.length}: { '${at}': Invented<${accepted}, Names<${declared}>> } = { '${at}': true };`,
+      );
+    }
+  const { status, output } = await check(t, [COMPARE, ...lines].join('\n'));
+  assert.equal(status, 0, output);
+});
 
 /** One runtime of each kind, without a portal export of a real site. */
 async function runtimes(t) {
@@ -389,6 +416,72 @@ test('a strict consumer compiles without implicit any, and a misspelt option doe
     cwd: root,
   });
   assert.equal(status, 0, output);
+});
+
+const PLAYWRIGHT = path.join(root, 'node_modules/playwright-core');
+/**
+ * Compiles the Playwright consumer in a folder with the package, and with `playwright-core` as `types(text)` makes it of
+ * the pinned declarations. A member that has another name makes a class of its own, as another version does.
+ */
+async function checkPlaywrightConsumer(t, types, source) {
+  const dir = await emptyFolder(t);
+  const copy = path.join(dir, 'node_modules/playwright-core');
+  fs.mkdirSync(path.join(copy, 'types'), { recursive: true });
+  for (const name of ['index.js', 'index.mjs', 'index.d.ts', 'types/protocol.d.ts', 'types/structs.d.ts'])
+    fs.copyFileSync(path.join(PLAYWRIGHT, name), path.join(copy, name));
+  // TypeScript reads two packages of the same name and version once: the copy has a version of its own.
+  const manifest = JSON.parse(fs.readFileSync(path.join(PLAYWRIGHT, 'package.json'), 'utf8'));
+  fs.writeFileSync(path.join(copy, 'package.json'), JSON.stringify({ ...manifest, version: '0.0.0-invented' }));
+  const text = fs.readFileSync(path.join(PLAYWRIGHT, 'types/types.d.ts'), 'utf8');
+  fs.writeFileSync(path.join(copy, 'types/types.d.ts'), types(text));
+  fs.symlinkSync(root, path.join(dir, 'node_modules', pkg.name), 'junction');
+  fs.writeFileSync(path.join(dir, 'package.json'), '{ "type": "module" }');
+  fs.writeFileSync(path.join(dir, 'consumer.mts'), source);
+  return tsc([...FLAGS, '--skipLibCheck', 'consumer.mts'], { cwd: dir });
+}
+const CLASSES = ['Browser', 'BrowserContext', 'Frame', 'Locator', 'Page', 'APIRequestContext', 'CDPSession'];
+/** Another member in every class, and one of the pinned version less. */
+const otherVersion = (text) =>
+  CLASSES.reduce((types, name) => {
+    const start = `export interface ${name} {`;
+    assert.ok(types.includes(start), start);
+    return types.replace(start, `${start}\n  xInvented(): Promise<void>;`);
+  }, text)
+    .replaceAll('\n  bringToFront(', '\n  xBringToFront(')
+    .replaceAll('\n  clearPermissions(', '\n  xClearPermissions(')
+    .replaceAll('\n  isDetached(', '\n  xIsDetached(')
+    .replaceAll('\n  blur(', '\n  xBlur(');
+
+test('a project with another Playwright version passes its own objects to every function that takes them', async (t) => {
+  const source = fs.readFileSync(path.join(root, 'test/fixtures/playwright-consumer.mts'), 'utf8');
+  const pinned = await checkPlaywrightConsumer(t, (text) => text, source);
+  assert.equal(pinned.status, 0, pinned.output);
+  const other = await checkPlaywrightConsumer(t, otherVersion, source);
+  assert.equal(other.status, 0, other.output);
+  // The invented version is another one: neither side of the pinned classes takes its objects.
+  const pinnedTypes = JSON.stringify(path.join(PLAYWRIGHT, 'types/types.js').replaceAll(path.sep, '/'));
+  const names = ['BrowserContext', 'Frame', 'Locator', 'Page'];
+  const { status, output } = await checkPlaywrightConsumer(
+    t,
+    otherVersion,
+    [
+      "import type * as Own from 'playwright-core';",
+      `import type * as Pinned from ${pinnedTypes};`,
+      ...names.flatMap((name) => [
+        `export const from${name}: Own.${name} extends Pinned.${name} ? true : false = false;`,
+        `export const to${name}: Pinned.${name} extends Own.${name} ? true : false = false;`,
+      ]),
+    ].join('\n'),
+  );
+  assert.equal(status, 0, output);
+});
+
+test('the declarations need no type package and no skipLibCheck, except those of Code Apps', () => {
+  const files = entries
+    .filter((entry) => !/\/code-apps(?:\/vite)?$/.test(entry))
+    .map((entry) => pkg.exports[`.${entry.slice(pkg.name.length)}`].types.slice('./'.length));
+  assert.ok(files.length > 6 && files.some((file) => file.includes('acceptance')));
+  assert.deepEqual(tsc([...FLAGS, ...files], { cwd: root }), { status: 0, output: '' });
 });
 
 // `skipLibCheck` hides an error inside a declaration file, and turns a type it cannot resolve into any.

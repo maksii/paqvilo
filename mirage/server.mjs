@@ -22,7 +22,7 @@ import {
   adminEndpointNotFound,
 } from './lib/runtime-admin.mjs';
 import { createDiagnosticLog, withSeverity } from './lib/runtime-diagnostics.mjs';
-import { adminRefusal, adminVerdict, answerCode, createAdminApi } from './lib/admin-api.mjs';
+import { adminRefusal, adminVerdict, answerCode, createAdminApi, isAdminApi } from './lib/admin-api.mjs';
 import { hostnameOf } from './lib/dataverse-webhooks.mjs';
 import { createDashboardRoutes, routes as DASHBOARD_ROUTES } from './lib/sim-dashboard-routes.mjs';
 import { createPackRoutes, routes as PACK_ROUTES } from './lib/sim-pack-routes.mjs';
@@ -32,6 +32,8 @@ import {
   createEnvironmentRoutes,
   environmentVariableTable as sharedEnvironmentVariableTable,
   applyEnvironmentOverrides,
+  NO_DEPLOYMENT_PROFILES,
+  profilesUnavailable,
   routes as ENVIRONMENT_ROUTES,
 } from './lib/sim-environment-routes.mjs';
 import { docsLinks } from './lib/docs-links.mjs';
@@ -385,11 +387,11 @@ import {
   hostSurfaces,
   graphBindings,
   simApiRoutes,
-  traceMethods,
   modelDrivenAppsOf,
   appTraceSurface,
   staffActor,
 } from './lib/organization-host.mjs';
+import { handleMethods, traceMethods } from './lib/simulator-handle.mjs';
 import { createCanvasHandler } from './lib/canvas-http.mjs';
 import { createCanvasRuntime } from './lib/canvas-runtime.mjs';
 import { canvasPcfApps, PORTAL_PCF, servePcfResource } from './lib/canvas-pcf.mjs';
@@ -6191,6 +6193,9 @@ async function startSimulator(options) {
         await saveEdit((state) => applyEnvironmentOverrides(store, state, values));
       },
       selectProfile: async (body) => {
+        // Removing a pin (null, or a null profile) stays possible: a kept state can still name a profile that is gone.
+        if (body !== null && body.profile !== null && !Object.keys(profileConfig.profiles).length)
+          throw profilesUnavailable(NO_DEPLOYMENT_PROFILES);
         profileSelection(profileConfig, body);
         await saveEdit((state) => deploymentPin.write(state.simulator, body));
         return deploymentProfilesSummary(profileConfig, activeProfiles);
@@ -6855,13 +6860,9 @@ async function startSimulator(options) {
         if (Array.isArray(scenarios) && !Array.isArray(next.simulator.scenarios))
           next.simulator.scenarios = structuredClone(scenarios);
         validateConfig(next.simulator);
-        // As in /reset: an imported state may lack the Dataverse section, and the security rows must be re-seeded.
-        const complete = async () => {
-          store.state.dataverse ??= { applications: [] };
-          store.state.dataverse.applications ??= [];
-          await organization.seedAgain();
-        };
-        await saveState(next, { owned: true, complete: dataverse ? complete : null });
+        // As in /reset: an imported state may lack the Dataverse section or a part of it, whether the Dataverse API is on
+        // or not, and the security rows must be seeded again.
+        await saveState(next, { owned: true, complete: organization?.seedAgain });
         const storageRouting = organization?.api.storageRouting;
         if (dataverse) await organization.expireChanges();
         else await storageRouting?.verify();
@@ -7653,7 +7654,7 @@ async function startSimulator(options) {
     if (req.method !== 'POST' || !['/sign-in', '/sign-out', '/roles', '/portal-ticket'].includes(relative))
       throw error('Unknown session endpoint.', 404);
     if (!sameToken(req.headers['x-sim-csrf'], adminToken)) throw error('Missing simulator CSRF token.', 403);
-    const body = await jsonBody(req);
+    const body = await jsonObjectBody(req);
     // A manual web-role override for this browser's signed-in session ({ roles: null } clears
     // it); it never creates a session.
     if (relative === '/roles') return sessionRolesResponse(res, auth, body);
@@ -11139,9 +11140,10 @@ async function startSimulator(options) {
   };
   // A request that takes a JSON error envelope: the portal and administration APIs, native form posts, a pack endpoint,
   // and any request whose Accept names JSON and not HTML (a script's fetch, a client library).
+  const adminRequest = (req) => req.url.startsWith('/__sim/api') || isAdminApi(req);
   const jsonErrorRequest = (req, pathname) =>
     req.url.startsWith('/_api/') ||
-    req.url.startsWith('/__sim/api') ||
+    adminRequest(req) ||
     req.url.startsWith('/__sim/forms/') ||
     isPackEndpoint(pathname) ||
     (/\bapplication\/(?:[\w.+-]*\+)?json\b/i.test(req.headers.accept ?? '') &&
@@ -11167,8 +11169,7 @@ async function startSimulator(options) {
             message: requestErrorMessage(err),
             // The admin API's error shape names the refused query parameter (sim-administration.md); so does the local
             // sign-in shortcut's (`persona`).
-            ...((req.url.startsWith('/__sim/api') || /^\/__?sim\/sign-in(?:\?|$)/.test(req.url)) &&
-            typeof err.parameter === 'string'
+            ...((adminRequest(req) || /^\/__?sim\/sign-in(?:\?|$)/.test(req.url)) && typeof err.parameter === 'string'
               ? { parameter: err.parameter }
               : {}),
             ...(req.url.startsWith('/__sim/forms/') && Array.isArray(err.details?.validationErrors)
@@ -12476,12 +12477,10 @@ async function startSimulator(options) {
           }
         : null;
     },
-    state: exposedState,
+    ...handleMethods({ state: exposedState, preflight, reload: ({ settle } = {}) => reload({ settle }) }),
     // The administration token (x-sim-csrf on /_sim); constant for the life of the server. The portal's page token is portalToken.
     csrf: adminToken,
     portalToken: csrf,
-    // The preflight report of this running simulator (GET /_sim/api/preflight): { scenario, strict }.
-    preflight,
     // Resolves once every committed-event job (asynchronous plug-in steps, web hooks, row-triggered flows, due scheduled
     // jobs) has run: the durable job queue runs on the scheduler, so awaiting the store queue alone is not enough.
     settle: () => organizationHost.settle(),
@@ -12496,8 +12495,9 @@ async function startSimulator(options) {
     // { cookieHeader: "paqvilo-mirage-auth-<port>=…" for a Cookie request header, identity }.
     // browserSession: true issues the session as a browser sign-in (lifetime, security stamp) with its Set-Cookie
     // header in setCookie; without it the cookie value is a programmatic session for tools and tests.
-    signIn: (contactId, { browserSession = false, ...options } = {}) => {
-      const session = signInSession(contactId, options);
+    signIn: (contactId, { browserSession = false, roles, ...unknown } = {}) => {
+      assertKnownOptions('simulator.signIn(contactId, options)', unknown, ['roles', 'browserSession']);
+      const session = signInSession(contactId, { roles });
       if (browserSession) {
         const setCookie = authSessions.cookie(session);
         return { cookieHeader: cookieRequestHeader(setCookie), setCookie, identity: describeSession(session) };
@@ -12509,7 +12509,6 @@ async function startSimulator(options) {
     },
     // The trace store's read and settings methods (docs/design/tracing.md), as the testing client exposes them.
     trace: traceMethods(traces),
-    reload: ({ settle } = {}) => reload({ settle }),
     close,
   };
   if (portalGroup)

@@ -1,6 +1,7 @@
 import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { observeDocumentCommits } from './document-commits.mjs';
+import { UNANSWERED } from './page-watch.mjs';
 import { simulatorBackgroundRequest } from './simulator-background-requests.mjs';
 
 const defaultClock = {
@@ -9,6 +10,10 @@ const defaultClock = {
   clearTimeout: (timer) => clearTimeout(timer),
 };
 
+// A page whose script never ends answers nothing: how long its attachment and dispose() wait for it.
+const ATTACH_MS = 15_000;
+const DISPOSE_MS = 3000;
+const SETTLE_OPTIONS = ['timeout', 'quietMs', 'pollMs'];
 const read = (method) => method === 'GET' || method === 'HEAD';
 const safeUrl = (value) => {
   try {
@@ -129,14 +134,22 @@ export async function observePageLifecycle(
     disposed = true;
     for (const [event, handler] of listeners) page.off(event, handler);
     stopDocuments?.();
-    if (cdp) await cdp.detach().catch(() => {});
+    if (cdp) await withinDeadline(endSession(), clock, clock.now() + DISPOSE_MS);
   };
-  try {
+  const endSession = () => cdp.detach().catch(() => {});
+  const attach = async () => {
     cdp = await page.context().newCDPSession(page);
-    stopDocuments = await observeDocumentCommits(page, cdp, {
+    // An answer after dispose() leaves nothing behind.
+    if (disposed) return endSession();
+    const stop = await observeDocumentCommits(page, cdp, {
       document: (frame, token) => documents.set(frame, token),
       commit: (frame, token) => retire(frame, token, 'document-replaced'),
     });
+    if (disposed) stop();
+    else stopDocuments = stop;
+  };
+  try {
+    if ((await withinDeadline(attach(), clock, clock.now() + ATTACH_MS)).timedOut) throw new Error(UNANSWERED);
   } catch (error) {
     await dispose();
     throw error;
@@ -159,7 +172,8 @@ export async function observePageLifecycle(
       ),
     };
   };
-  const settle = async ({ timeout = 5000, quietMs = 100, pollMs = 25 } = {}) => {
+  const settle = async ({ timeout = 5000, quietMs = 100, pollMs = 25, ...extra } = {}) => {
+    assertKnownOptions('observer.settle(options)', extra, SETTLE_OPTIONS);
     if (![timeout, quietMs, pollMs].every(Number.isFinite) || timeout < 0 || quietMs < 0 || pollMs <= 0)
       throw new Error('Settling requires non-negative finite timeout/quietMs and positive pollMs.');
     const started = clock.now(),
@@ -217,7 +231,9 @@ export async function observeContextLifecycle(
     if (disposed) return;
     disposed = true;
     context.off('page', attach);
-    await Promise.allSettled([...pages.values()].map(async (pending) => (await pending).dispose()));
+    const ended = Promise.allSettled([...pages.values()].map(async (pending) => (await pending).dispose()));
+    // The attachment of a page that answers nothing may never end; attach() disposes it when it does.
+    await withinDeadline(ended, clock, clock.now() + DISPOSE_MS);
   };
   try {
     await ready();
@@ -227,7 +243,8 @@ export async function observeContextLifecycle(
   }
   return {
     ready,
-    /* NOSONAR */ async settle({ timeout = 5000, quietMs = 100, pollMs = 25 } = {}) {
+    /* NOSONAR */ async settle({ timeout = 5000, quietMs = 100, pollMs = 25, ...extra } = {}) {
+      assertKnownOptions('observer.settle(options)', extra, SETTLE_OPTIONS);
       if (![timeout, quietMs, pollMs].every(Number.isFinite) || timeout < 0 || quietMs < 0 || pollMs <= 0)
         throw new Error('Settling requires non-negative finite timeout/quietMs and positive pollMs.');
       const started = clock.now(),

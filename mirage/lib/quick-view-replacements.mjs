@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { sameSendReceipt } from './intentional-abort.mjs';
+import { answerBy } from './page-watch.mjs';
 
 const quickPath = /^\/_portal\/quickform-template-path\/[0-9a-f-]{36}\/?$/i;
 const compatPath = '/xrm-adx/js/crmentityformview.js';
@@ -33,6 +34,9 @@ export function quickViewRefreshCaller(initiator, origin) {
   return startup ? scriptId : null;
 }
 
+// How long the browser gets to name the scripts of the page.
+const ANSWER_MS = 5000;
+
 /** Attribute startup frames to the executable compatibility asset installed with the runner. */
 export function observeQuickViewCompatibility(cdp, origin) {
   const scripts = new Map();
@@ -62,7 +66,8 @@ export function observeQuickViewCompatibility(cdp, origin) {
         .catch(() => null);
     },
     async verify(rows) {
-      const digest = await ready;
+      // A page whose script never ends does not answer: its replacements stay unproven.
+      const { value: digest } = await answerBy(Promise.resolve(ready), Date.now() + ANSWER_MS);
       if (!digest) return;
       for (const row of rows) if (scripts.get(row.quickViewScriptId) === digest) row.quickViewRefresh = digest;
     },

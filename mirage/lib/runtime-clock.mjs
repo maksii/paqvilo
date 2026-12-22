@@ -238,7 +238,8 @@ export function createScheduler({ clock = systemClock, manual = false, faults = 
     clock,
     // continuation: false marks a task the scheduling task never awaits (a durable wake-up such as the next committed-job
     // tick or a suspended flow run's wait timer), so it never makes that task count as blocked.
-    schedule(task, delayMs = 0, { name = null, continuation = true } = {}) {
+    schedule(task, delayMs = 0, { name = null, continuation = true, ...extra } = {}) {
+      assertKnownOptions('scheduler.schedule(task, delayMs, options)', extra, ['name', 'continuation']);
       if (typeof task !== 'function') throw new TypeError('A scheduled task must be a function.');
       if (closed) return null;
       const delay = Math.max(0, Number(delayMs) || 0),

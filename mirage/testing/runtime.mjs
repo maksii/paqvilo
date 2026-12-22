@@ -1,12 +1,23 @@
+import { queryNames } from '../lib/admin-routes.mjs';
 import { assertKnownOptions } from '../lib/known-options.mjs';
 import { sourceBinding } from '../lib/source-state.mjs';
 import { requiredArgument } from '../lib/required-argument.mjs';
 import path from 'node:path';
 import { cookieJar } from './cookie-jar.mjs';
-import { createPortalSession } from './sessions.mjs';
-import { createPersonaSession } from './personas.mjs';
+import { VISITOR_OPTIONS, createPortalSession } from './sessions.mjs';
+import { LAUNCH_NAMES, createPersonaSession } from './personas.mjs';
 import { eventLineParts } from './event-line.mjs';
 import { CONNECTION_LOST, runtimeFailure } from './transport-failure.mjs';
+import { TRACE_SETTING_NAMES } from '../lib/trace-settings.mjs';
+
+// A handle method that sends its options as the query of a route takes the names this route declares.
+const AUDIT_FILTERS = queryNames('/audit');
+const TRACE_FILTERS = queryNames('/trace');
+const TRACE_EXPORT_FILTERS = queryNames('/trace/export');
+const BUNDLE_FILTERS = queryNames('/activity/export');
+const DIAGNOSTIC_FILTERS = queryNames('/diagnostics');
+const LOG_FILTERS = queryNames('/logs');
+const RECORD_FILTERS = queryNames('/records/{table}');
 
 function requestError(status, value, label = 'Local runtime request') {
   const detail = value?.error?.message ?? value?.message ?? (typeof value?.error === 'string' ? value.error : '');
@@ -56,17 +67,21 @@ const unretained = (error) => {
   throw error;
 };
 
-// Query strings for the audit routes: an array traceId is the comma list the route takes; undefined and null are left out.
-const auditQueryOf = (filters = {}) =>
+// The filters of an object, or of the parsed query of an address.
+const filterEntries = (filters) => (filters instanceof URLSearchParams ? [...filters] : Object.entries(filters));
+// A caller names the aliases of an OData query itself (`@contact`).
+const withoutAliases = (query) => Object.fromEntries(filterEntries(query).filter(([name]) => !name.startsWith('@')));
+// Query strings for the audit, log and record routes: an array is the comma list; undefined and null are left out.
+const listQueryOf = (filters = {}) =>
   new URLSearchParams(
-    Object.entries(filters)
+    filterEntries(filters)
       .filter(([, value]) => value !== undefined && value !== null)
       .map(([key, value]) => [key, Array.isArray(value) ? value.join(',') : String(value)]),
   );
 // Query strings for the trace routes: a Date keeps its milliseconds (toISOString); undefined and null are left out.
 const traceQuery = (filters = {}) => {
   const query = new URLSearchParams();
-  for (const [key, value] of filters instanceof URLSearchParams ? filters : Object.entries(filters))
+  for (const [key, value] of filterEntries(filters))
     if (value !== undefined && value !== null)
       query.set(key, value instanceof Date ? value.toISOString() : String(value));
   return query.size ? `?${query}` : '';
@@ -351,8 +366,14 @@ export async function connectRuntime({
   const traceSpan = (spanId = requiredArgument('runtime.trace.span(spanId)', 'a span id')) =>
     request(`/trace/span/${encodeURIComponent(spanId)}`).catch(unretained);
   const trace = Object.freeze({
-    query: (filters) => request(`/trace${traceQuery(filters)}`),
-    spans: (filters) => request(`/trace/spans${traceQuery(filters)}`),
+    async query(filters) {
+      assertKnownOptions('runtime.trace.query(filters)', filters, TRACE_FILTERS);
+      return request(`/trace${traceQuery(filters)}`);
+    },
+    async spans(filters) {
+      assertKnownOptions('runtime.trace.spans(filters)', filters, TRACE_FILTERS);
+      return request(`/trace/spans${traceQuery(filters)}`);
+    },
     tree: traceTree,
     span: traceSpan,
     // The retained spans from the trace root down to spanId (inclusive); [] when the span is not retained.
@@ -365,9 +386,13 @@ export async function connectRuntime({
       for (let record = byId.get(spanId); record; record = byId.get(record.parentSpanId)) chain.unshift(record);
       return chain;
     },
-    stats: (filters) => request(`/trace/stats${traceQuery(filters)}`),
+    async stats(filters) {
+      assertKnownOptions('runtime.trace.stats(filters)', filters, TRACE_FILTERS);
+      return request(`/trace/stats${traceQuery(filters)}`);
+    },
     // format json (the default) and otlp answer the parsed document; ndjson answers the { trace, spans } lines.
-    async export(filters = {}) {
+    async export(filters) {
+      assertKnownOptions('runtime.trace.export(filters)', filters, TRACE_EXPORT_FILTERS);
       const query = traceQuery(filters);
       const url = `${origin}/_sim/api/trace/export${query}`;
       const response = await reach(url, {
@@ -385,7 +410,10 @@ export async function connectRuntime({
     },
     settings: async () => (await request('/trace/settings')).settings,
     status: async () => (await request('/trace/settings')).status,
-    configure: async (partial) => (await request('/trace/settings', { method: 'PUT', body: partial })).settings,
+    async configure(partial) {
+      assertKnownOptions('runtime.trace.configure(partial)', partial, TRACE_SETTING_NAMES);
+      return (await request('/trace/settings', { method: 'PUT', body: partial })).settings;
+    },
     clear: () => request('/trace/clear', { method: 'POST', body: {} }),
     // Resolves with status() once the runtime wrote every queued persisted line and handed its SSE frames to the sockets.
     flush: () => request('/trace/flush', { method: 'POST', body: {} }),
@@ -393,7 +421,8 @@ export async function connectRuntime({
     // 'span-start', 'span-end' and 'trace-end' frames (only the `events` types and only trace `traceId` when given; the
     // runtime filters them). Returns unsubscribe(); unsubscribe.closed resolves when the stream ends (unsubscribe, signal
     // or runtime shutdown) and rejects only when the stream cannot be opened.
-    subscribe(listener, { signal, events, traceId } = {}) {
+    subscribe(listener, { signal, events, traceId, ...unknown } = {}) {
+      assertKnownOptions('runtime.trace.subscribe(listener, options)', unknown, ['signal', 'events', 'traceId']);
       if (typeof listener !== 'function')
         requiredArgument('runtime.trace.subscribe(listener, options)', 'a listener function');
       const controller = new AbortController();
@@ -443,22 +472,33 @@ export async function connectRuntime({
   return Object.freeze({
     origin,
     transportDiagnostics: () => structuredClone(transportDiagnostics),
-    createSession: (options = {}) => {
+    // The origin and fetchImpl of a visitor are those of this handle.
+    async createSession(options = {}) {
+      assertKnownOptions('runtime.createSession(options)', options, [...VISITOR_OPTIONS, ...LAUNCH_NAMES]);
       // Sessions accept 0 to 300000 ms; a connection outside that range leaves the session at its own default.
       const session = { ...(timeoutMs <= 300000 ? { timeoutMs } : {}), ...options, origin, fetchImpl };
       return options.personaKey || options.scenario ? createPersonaSession(session) : createPortalSession(session);
     },
     // allGroups includes the groups that the runtime's startup profile hides from its pickers.
-    personas: ({ allGroups = false } = {}) => request('/personas' + (allGroups ? '?personaGroups=all' : '')),
-    savePersonaCatalog: (catalog, { expectedDigest } = {}) =>
-      request('/persona-catalog', { method: 'PUT', body: { catalog, expectedDigest } }),
-    resetPersonaCatalog: ({ expectedDigest } = {}) =>
-      request('/persona-catalog', { method: 'DELETE', body: { expectedDigest } }),
+    async personas({ allGroups = false, ...unknown } = {}) {
+      assertKnownOptions('runtime.personas(options)', unknown, ['allGroups']);
+      return request('/personas' + (allGroups ? '?personaGroups=all' : ''));
+    },
+    async savePersonaCatalog(catalog, { expectedDigest, ...unknown } = {}) {
+      assertKnownOptions('runtime.savePersonaCatalog(catalog, options)', unknown, ['expectedDigest']);
+      return request('/persona-catalog', { method: 'PUT', body: { catalog, expectedDigest } });
+    },
+    async resetPersonaCatalog({ expectedDigest, ...unknown } = {}) {
+      assertKnownOptions('runtime.resetPersonaCatalog(options)', unknown, ['expectedDigest']);
+      return request('/persona-catalog', { method: 'DELETE', body: { expectedDigest } });
+    },
     personaRuntimes: () => request('/persona-runtimes'),
     stopPersonaRuntime: (id = requiredArgument('runtime.stopPersonaRuntime(id)', 'a persona runtime id')) =>
       request('/persona-runtimes/' + encodeURIComponent(id), { method: 'DELETE' }),
-    launchPersona: (options = requiredArgument('runtime.launchPersona(options)', 'the persona launch options')) =>
-      request('/personas/launch', { method: 'POST', body: options }),
+    async launchPersona(options = requiredArgument('runtime.launchPersona(options)', 'the persona launch options')) {
+      assertKnownOptions('runtime.launchPersona(options)', options, LAUNCH_NAMES);
+      return request('/personas/launch', { method: 'POST', body: options });
+    },
     status: () => request('/status'),
     // Which Mirage answers at the origin (GET /.well-known/paqvilo, mirage/docs/runtime-identity.md): read each time,
     // so a restarted runtime shows its new instance.
@@ -470,22 +510,40 @@ export async function connectRuntime({
         code: identityFailureCode(answer),
       });
     },
-    state: ({ summary = false } = {}) => request(`/state${summary ? '?summary=1' : ''}`),
-    witness: ({ tables } = {}) =>
-      request(`/verification-witness?tables=${encodeURIComponent(Array.isArray(tables) ? tables.join(',') : '')}`),
+    async state({ summary = false, ...unknown } = {}) {
+      assertKnownOptions('runtime.state(options)', unknown, ['summary']);
+      return request(`/state${summary ? '?summary=1' : ''}`);
+    },
+    async witness({ tables, ...unknown } = {}) {
+      assertKnownOptions('runtime.witness(options)', unknown, ['tables']);
+      const names = Array.isArray(tables) ? tables.join(',') : '';
+      return request(`/verification-witness?tables=${encodeURIComponent(names)}`);
+    },
     // traceId may be one id, a comma list or an array (at most 200).
-    audit: (filters = {}) => request(`/audit?${auditQueryOf(filters)}`),
-    exportAudit: (filters = {}) => request(`/audit/export?${auditQueryOf(filters)}`),
+    async audit(filters) {
+      assertKnownOptions('runtime.audit(filters)', filters, AUDIT_FILTERS);
+      return request(`/audit?${listQueryOf(filters)}`);
+    },
+    async exportAudit(filters) {
+      assertKnownOptions('runtime.exportAudit(filters)', filters, AUDIT_FILTERS);
+      return request(`/audit/export?${listQueryOf(filters)}`);
+    },
     trace,
-    diagnostics: (filters = {}) => request(`/diagnostics${traceQuery(filters)}`),
+    async diagnostics(filters) {
+      assertKnownOptions('runtime.diagnostics(filters)', filters, DIAGNOSTIC_FILTERS);
+      return request(`/diagnostics${traceQuery(filters)}`);
+    },
     // The runtime log stream's retained lines (GET /_sim/api/logs): { items, latestSequence, oldestSequence, retained,
     // dropped, retain, more }; type may be a list.
-    logs: ({ since, limit, type, traceId } = {}) =>
-      request(`/logs${traceQuery({ since, limit, type: Array.isArray(type) ? type.join(',') : type, traceId })}`),
+    async logs(options = {}) {
+      assertKnownOptions('runtime.logs(options)', options, LOG_FILTERS);
+      return request(`/logs?${listQueryOf(options)}`);
+    },
     // The activity export bundle (GET /_sim/api/activity/export?format=bundle): its documents in order, each with `kind`
     // (bundle, activity | otlp, audit, log, finding, evidence, end). filters: any trace filter, traces (ndjson | otlp), limit.
     async exportBundle(filters = {}) {
-      const url = `${origin}/_sim/api/activity/export${traceQuery({ ...filters, format: 'bundle' })}`;
+      assertKnownOptions('runtime.exportBundle(filters)', filters, BUNDLE_FILTERS);
+      const url = `${origin}/_sim/api/activity/export${traceQuery({ ...Object.fromEntries(filterEntries(filters)), format: 'bundle' })}`;
       const response = await reach(url, { headers: cookieHeaders(url), redirect: 'error' });
       const text = await bodyOf(response, 'text');
       if (!response.ok) throw requestError(response.status, /^\s*\{/.test(text) ? JSON.parse(text) : null);
@@ -514,7 +572,8 @@ export async function connectRuntime({
       configurationRequest(`/experiments/${encodeURIComponent(id)}/apply`, { method: 'POST', body: {} }),
     deleteExperiment: (id = requiredArgument('runtime.deleteExperiment(id)', 'an experiment id')) =>
       request(`/experiments/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-    async signIn(context = null, { contactId, roles, configuredPersona = false } = {}) {
+    async signIn(context = null, { contactId, roles, configuredPersona = false, ...unknown } = {}) {
+      assertKnownOptions('runtime.signIn(context, options)', unknown, ['contactId', 'roles', 'configuredPersona']);
       // Without configuredPersona the contact is an argument: a missing one is refused before any request.
       if (!configuredPersona && (typeof contactId !== 'string' || !contactId.trim()))
         requiredArgument(
@@ -543,8 +602,10 @@ export async function connectRuntime({
       if (!context) return request('/session/sign-out', { method: 'POST', body: {} });
       return contextWrite(context, '/session/sign-out', {}, 'Local sign-out');
     },
-    records: (table = requiredArgument('runtime.records(table, query)', 'a table logical name'), query = {}) =>
-      request(`/records/${encodeURIComponent(table)}?${new URLSearchParams(query)}`),
+    async records(table = requiredArgument('runtime.records(table, query)', 'a table logical name'), query = {}) {
+      assertKnownOptions('runtime.records(table, query)', query && withoutAliases(query), RECORD_FILTERS);
+      return request(`/records/${encodeURIComponent(table)}?${listQueryOf(query)}`);
+    },
     setSnippet: (name = requiredArgument('runtime.setSnippet(name, value)', 'a content snippet name'), value) =>
       setPortalValue('portal-snippets', name, value),
     operations: async () => (await request('/operations')).items,
@@ -553,23 +614,27 @@ export async function connectRuntime({
       patch = requiredArgument('runtime.setOperation(key, patch)', 'an override, or null to reset it'),
     ) => changeOperations({ operations: { [key]: patch } }),
     // A map of overrides by operation key; `uploadedAssemblies` chooses the mode of every uploaded-assembly step.
-    setOperations: (operations, { uploadedAssemblies } = {}) =>
-      changeOperations({ operations: operations ?? undefined, uploadedAssemblies }),
+    async setOperations(operations, { uploadedAssemblies, ...unknown } = {}) {
+      assertKnownOptions('runtime.setOperations(operations, options)', unknown, ['uploadedAssemblies']);
+      return changeOperations({ operations: operations ?? undefined, uploadedAssemblies });
+    },
     plugins: () => request('/plugins'),
     setPluginRules: (rules = requiredArgument('runtime.setPluginRules(rules)', 'a map of rule ID to true or false')) =>
       request('/plugins', { method: 'PATCH', body: { rules } }),
     liveConnect: (cdpUrl = requiredArgument('runtime.liveConnect(cdpUrl)', 'a loopback browser debugging URL')) =>
       request('/live/connect', { method: 'POST', body: { cdpUrl } }),
     liveDisconnect: () => request('/live/disconnect', { method: 'POST', body: {} }),
-    captureShell: (
+    async captureShell(
       path = requiredArgument('runtime.captureShell(path, options)', 'a portal-relative path'),
-      options = {},
-    ) =>
-      request('/assets/capture-shell', {
+      { richText, timeoutMs: captureTimeoutMs = 0, ...unknown } = {},
+    ) {
+      assertKnownOptions('runtime.captureShell(path, options)', unknown, ['richText', 'timeoutMs']);
+      return request('/assets/capture-shell', {
         method: 'POST',
-        body: { path, ...(options.richText === false ? { richText: false } : {}) },
+        body: { path, ...(richText === false ? { richText: false } : {}) },
         captureReport: true,
-        timeoutMs: options.timeoutMs ?? 0,
-      }),
+        timeoutMs: captureTimeoutMs ?? 0,
+      });
+    },
   });
 }

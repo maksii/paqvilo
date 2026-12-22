@@ -1,7 +1,16 @@
 // Type declarations of `paqvilo/mirage/testing` (docs/public-api.md). test/public-types.test.mjs compares them with the
 // exports, the accepted option names and the members of the clients.
-import type { Browser, BrowserContext, BrowserContextOptions } from 'playwright-core';
-import type { Clock, IdSource, JsonObject, PowerPagesSimulator, Scheduler, SessionDescription } from './api.mjs';
+import type { BrowserLike, RequestContextLike } from './browser-types.mjs';
+import type {
+  Clock,
+  IdSource,
+  JsonObject,
+  PowerPagesSimulator,
+  Scheduler,
+  SessionDescription,
+  TraceFilters,
+  TraceSettings,
+} from './api.mjs';
 
 type Fetch = typeof globalThis.fetch;
 
@@ -13,24 +22,76 @@ export function signInHeaders(
 ): { cookie: string };
 /** Signs a Playwright browser context in. */
 export function signInContext(
-  context: Pick<BrowserContext, 'request'>,
+  context: RequestContextLike,
   simulator: Pick<PowerPagesSimulator, 'url' | 'state'>,
   contactId: string,
   options?: { roles?: string[] },
 ): Promise<SessionDescription>;
 
+/** Filters of the request audit. An empty value filters nothing. */
+export interface AuditFilters {
+  kind?: string;
+  provider?: string;
+  /** One outcome, or several as a comma list. */
+  outcome?: string;
+  status?: string | number;
+  method?: string;
+  correlationId?: string;
+  /** One ID, a comma list or an array of at most 200. */
+  traceId?: string | string[];
+  visitorId?: string;
+  sessionKey?: string;
+  contactId?: string;
+  path?: string;
+  entity?: string;
+  table?: string;
+  search?: string;
+  from?: string | number;
+  to?: string | number;
+  afterSequence?: number | string;
+  throughSequence?: number | string;
+  page?: number | string;
+  pageSize?: number | string;
+}
+export interface TraceExportFilters extends TraceFilters {
+  format?: 'json' | 'ndjson' | 'otlp' | (string & {});
+}
+/** The query of a record list: OData options, FetchXML, or the options of the administration's own list. */
+export interface RecordQuery {
+  $filter?: string;
+  $select?: string;
+  $expand?: string;
+  $orderby?: string;
+  $top?: string | number;
+  $skip?: string | number;
+  $count?: string | boolean;
+  $apply?: string;
+  fetchXml?: string;
+  fetchxml?: string;
+  /** With `page`, `pageSize` or `search` the answer is one page. These options do not go together with a query. */
+  page?: string | number;
+  pageSize?: string | number;
+  search?: string;
+  focus?: 'id' | (string & {});
+  partitionid?: string;
+  sort?: string;
+  order?: 'asc' | 'desc' | (string & {});
+  /** A parameter alias of an OData option. */
+  [alias: `@${string}`]: string;
+}
+
 /** Trace methods of a running runtime. They read `/_sim/api/trace`. */
 export interface RemoteTraceMethods {
-  query(filters?: JsonObject): Promise<JsonObject>;
-  spans(filters?: JsonObject): Promise<JsonObject>;
+  query(filters?: TraceFilters | URLSearchParams): Promise<JsonObject>;
+  spans(filters?: TraceFilters | URLSearchParams): Promise<JsonObject>;
   tree(traceId: string): Promise<JsonObject | null>;
   span(spanId: string): Promise<JsonObject | null>;
   ancestry(spanId: string): Promise<JsonObject[]>;
-  stats(filters?: JsonObject): Promise<JsonObject>;
-  export(filters?: JsonObject): Promise<unknown>;
+  stats(filters?: TraceFilters | URLSearchParams): Promise<JsonObject>;
+  export(filters?: TraceExportFilters | URLSearchParams): Promise<unknown>;
   settings(): Promise<JsonObject>;
   status(): Promise<JsonObject>;
-  configure(settings: JsonObject): Promise<JsonObject>;
+  configure(settings: TraceSettings): Promise<JsonObject>;
   clear(): Promise<unknown>;
   flush(): Promise<unknown>;
   /** Returns the function that ends the stream; its `closed` resolves when the stream has ended. */
@@ -55,17 +116,32 @@ export interface RuntimeClient {
   resetPersonaCatalog(options?: { expectedDigest?: string }): Promise<JsonObject>;
   personaRuntimes(): Promise<any>;
   stopPersonaRuntime(id: string): Promise<any>;
-  launchPersona(options: JsonObject): Promise<JsonObject>;
+  launchPersona(options: {
+    /** Pass `personaKey` or `scenario`. */
+    personaKey?: string;
+    scenario?: string;
+    instanceKey?: string;
+    returnUrl?: string;
+  }): Promise<JsonObject>;
   status(): Promise<JsonObject>;
   identity(): Promise<JsonObject>;
   state(options?: { summary?: boolean }): Promise<JsonObject>;
   witness(options: { tables: string[] }): Promise<VerificationWitness>;
-  audit(filters?: JsonObject): Promise<any>;
-  exportAudit(filters?: JsonObject): Promise<any>;
+  audit(filters?: AuditFilters | URLSearchParams): Promise<any>;
+  exportAudit(filters?: AuditFilters | URLSearchParams): Promise<any>;
   readonly trace: RemoteTraceMethods;
-  diagnostics(filters?: JsonObject): Promise<any>;
-  logs(options?: { since?: number; limit?: number; type?: string | string[]; traceId?: string }): Promise<JsonObject>;
-  exportBundle(filters?: JsonObject): Promise<JsonObject[]>;
+  diagnostics(filters?: { traceId?: string }): Promise<any>;
+  /** The retained log lines after sequence `since` or before sequence `before`, else the newest ones. */
+  logs(options?: {
+    since?: number;
+    before?: number;
+    limit?: number;
+    type?: string | string[];
+    traceId?: string;
+  }): Promise<JsonObject>;
+  exportBundle(
+    filters?: TraceFilters & { format?: 'bundle'; traces?: 'ndjson' | 'otlp' | (string & {}) },
+  ): Promise<JsonObject[]>;
   platformSettings(): Promise<any>;
   setPlatformSettings(overrides: JsonObject): Promise<any>;
   resetPlatformSetting(key: string): Promise<any>;
@@ -80,15 +156,15 @@ export interface RuntimeClient {
   deleteExperiment(id: string): Promise<any>;
   /** Signs a browser context in, or this client when `context` is null. */
   signIn(
-    context: Pick<BrowserContext, 'request'>,
+    context: RequestContextLike,
     options?: { contactId?: string; roles?: string[]; configuredPersona?: boolean },
   ): Promise<SessionDescription>;
   signIn(
     context?: null,
     options?: { contactId?: string; roles?: string[]; configuredPersona?: boolean },
   ): Promise<{ cookie: string }>;
-  signOut(context?: Pick<BrowserContext, 'request'> | null): Promise<any>;
-  records(table: string, query?: Record<string, string>): Promise<any>;
+  signOut(context?: RequestContextLike | null): Promise<any>;
+  records(table: string, query?: RecordQuery | URLSearchParams): Promise<any>;
   operations(): Promise<JsonObject[]>;
   /** Null resets the operation. */
   setOperation(key: string, patch: JsonObject | null): Promise<any>;
@@ -129,6 +205,8 @@ export interface PortalSessionOptions {
   /** Ends the requests of the visitor. */
   signal?: AbortSignal;
 }
+/** What `fetch` takes, with the options that Node.js adds. */
+export type FetchOptions = RequestInit & { duplex?: 'half'; dispatcher?: unknown };
 /** One HTTP visitor with its own cookies. */
 export interface PortalSession {
   readonly id: string;
@@ -139,10 +217,10 @@ export interface PortalSession {
   signOut(): Promise<SessionDescription>;
   setRoles(roles: string[]): Promise<SessionDescription>;
   /** Requests a portal-relative path. Redirects are not followed. */
-  request(route: string, init?: RequestInit): Promise<Response>;
+  request(route: string, init?: FetchOptions): Promise<Response>;
   json(
     route: string,
-    init?: Omit<RequestInit, 'body'> & { body?: unknown },
+    init?: Omit<FetchOptions, 'body'> & { body?: unknown },
   ): Promise<{ status: number; traceId: string | null; auditId: string | null; body: any }>;
   close(): void;
   toJSON(): { id: string; origin: string };
@@ -171,10 +249,16 @@ export interface PersonaSession extends PortalSession {
 }
 export function createPersonaSession(options: PersonaSessionOptions): Promise<PersonaSession>;
 /** A new browser context that is signed in as the persona. The caller closes it. */
-export function createPersonaBrowserContext(
-  browser: Pick<Browser, 'newContext'>,
-  options: PersonaLaunchOptions & { browserOptions?: BrowserContextOptions },
-): Promise<{ context: BrowserContext; origin: string; startPath: string; url: string; persona: JsonObject }>;
+export function createPersonaBrowserContext<Browser extends BrowserLike>(
+  browser: Browser,
+  options: PersonaLaunchOptions & { browserOptions?: Parameters<Browser['newContext']>[0] },
+): Promise<{
+  context: Awaited<ReturnType<Browser['newContext']>>;
+  origin: string;
+  startPath: string;
+  url: string;
+  persona: JsonObject;
+}>;
 
 export interface MatrixCell<Value = unknown> {
   index: number;

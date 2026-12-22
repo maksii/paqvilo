@@ -131,8 +131,8 @@ export async function optionLists() {
     });
     for (const [{ arguments: values }, ancestors] of checks) {
       const call = callText(module, values[0], ancestors);
-      // The entries of additionalPortals have a call text of their own.
-      if (call === undefined) continue;
+      // The entries of additionalPortals have a call text of their own; the check of a parity plan names no call.
+      if (!call?.includes('(')) continue;
       const { declaration, index, rest } = checkedParameter(ancestors, values[1].name ?? values[1].left?.name);
       const read = namesRead(module, declaration, index);
       for (const [reader, name] of READERS[call] ?? []) {

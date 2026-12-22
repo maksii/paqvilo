@@ -173,10 +173,15 @@ function decodeSchemaName(name) {
   }
 }
 
+export const NO_DEPLOYMENT_PROFILES = 'No deploymentProfiles are configured for this runtime.';
+/** The 501 of a host that cannot select a deployment profile, with its reason. */
+export const profilesUnavailable = (reason = 'This host does not switch deployment profiles.') =>
+  fail(reason, 501, 'NotImplemented');
+
 /**
- * environment: { definitions(), profiles(), setOverrides(values), selectProfile?(body) â†’ summary,
- * selectProfileUnsupported?() â†’ the reason a host without selectProfile gives, extra?() â†’ host fields of GET /environment }.
- * profiles() may answer { supported: false, reason }; a missing selectProfile answers 501 { supported: false, reason }.
+ * environment: { definitions(), profiles(), setOverrides(values), selectProfile?(body) → summary,
+ * selectProfileUnsupported?() → the reason a host without selectProfile gives, extra?() → host fields of GET /environment }.
+ * profiles() may answer { supported: false, reason }; a missing selectProfile answers 501 `NotImplemented`.
  * Errors are thrown with { status, code } for the host's error handler. Resolves true when it answered.
  */
 export function createEnvironmentRoutes({
@@ -206,11 +211,7 @@ export function createEnvironmentRoutes({
     if (relative === '/environment/profiles' && method === 'PUT') {
       if (!environment.selectProfile) {
         // Why this host cannot switch: its own reason, never the profile summary.
-        json(res, 501, {
-          supported: false,
-          reason: environment.selectProfileUnsupported?.() ?? 'This host does not switch deployment profiles.',
-        });
-        return true;
+        throw profilesUnavailable(environment.selectProfileUnsupported?.());
       }
       await changeWithBody(
         change,

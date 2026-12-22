@@ -67,6 +67,8 @@ const CLIENT_OPTIONS = [
   'sleep',
 ];
 
+const REQUEST_OPTIONS = ['method', 'body', 'solution', 'prefer', 'ifMatch', 'ifNoneMatch', 'mergeLabels', 'signal'];
+
 export class DataverseClient {
   constructor(
     {
@@ -112,6 +114,7 @@ export class DataverseClient {
 
   // Only reads are retried: a throttled or unavailable mutation may already have been applied.
   async request(relative, options = {}) {
+    assertKnownOptions('client.request(relative, options)', options, REQUEST_OPTIONS);
     const method = options.method ?? 'GET',
       signal = options.signal ?? this.signal;
     for (let attempt = 0; ; attempt++) {

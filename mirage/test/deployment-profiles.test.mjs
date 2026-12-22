@@ -737,11 +737,12 @@ test('a standalone profile switch is refused with its own reason when profiles a
       });
       const body = await response.json();
       assert.equal(response.status, 501);
-      assert.equal(body.supported, false);
-      assert.equal(
-        body.reason,
-        `The standalone host does not switch deployment profiles while it runs: ${where} and restart.`,
-      );
+      assert.deepEqual(body, {
+        error: {
+          code: 'NotImplemented',
+          message: `The standalone host does not switch deployment profiles while it runs: ${where} and restart.`,
+        },
+      });
     } finally {
       await app.close();
     }

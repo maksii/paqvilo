@@ -421,10 +421,10 @@ parameters `?strict` (`/preflight`), `?summary` (`/state`, `/status`), and `?ful
 `false` or `0` (empty or absent is false); any other value answers 400 `InvalidQueryParameter`, a write before it
 changes anything. `/outbox?summary` and `/messages?max` (an integer from 1) are checked in the same way.
 
-The record, permission, audit and trace routes refuse input they do not know with 400 and its `parameter`:
+Every route refuses a query parameter that [its row](#every-route) and the OpenAPI document do not list (`?pagesize=5`)
+with 400 `InvalidQueryParameter`; an OData parameter alias (`@name`) is accepted on `/records/<table>`. The record,
+permission, audit and trace routes also refuse these with 400 and the `parameter`:
 
-- A query parameter the route does not read (`?pagesize=5`): `InvalidQueryParameter`. An OData parameter alias (`@name`)
-  is accepted on `/records/<table>`.
 - A number that is not an integer in range: `page` from 1, `pageSize` 1 to 100 (1 to 200 for traces), `$top` and `$skip`
   from 0. A page past the end still answers the last one. The exports check `page` and `pageSize` too, but always write
   every match.
@@ -436,6 +436,10 @@ The record, permission, audit and trace routes refuse input they do not know wit
   table mapping. This is also the way for a custom table that a Solution exports only in part: a column outside that part
   is refused. A custom table without any column metadata accepts every column.
 - A table permission whose `entity` is neither a table of the runtime nor `*`: `UnknownEntity`.
+- An option that a record list cannot apply: `InvalidQueryParameter`. `sort` and `order` (`asc` or `desc`) order the
+  complete list (`value`) as they order the paged one (`items`, with `page`, `pageSize` or `search`). `order` needs
+  `sort`; `focus` and `partitionid` need `search`. None of these options goes together with an OData option or FetchXML:
+  use `$orderby`, `$top` and `$skip` there.
 
 A record that does not exist answers 404 `NotFound`.
 
@@ -1259,10 +1263,10 @@ an override, so a Solution reload keeps it. A Secret definition accepts a Key Va
 shows a value. `PUT /_sim/api/environment/profiles` selects a deployment profile on the Power Pages host. The standalone
 host loads `deploymentProfiles` too (see [standalone organization](standalone-organization.md#shared-composition)): its
 `profileSelection` summarizes the active profile, or answers `{ "supported": false, "reason": "…" }` when none is
-configured; its `PUT /environment/profiles` answers 501 `{ "supported": false, "reason": "…" }`. With profiles
-configured the reason names where to set the default profile (the catalogue site's `mirage.deploymentProfiles.default`,
-or the project file's `deploymentProfiles.default`) before a restart; without them it is
-`No deploymentProfiles are configured for this runtime.`. Its `live` field says the live bridge belongs to the Power
+configured. Its `PUT /environment/profiles` answers 501 `NotImplemented` with the reason as the `message`: with profiles
+configured, where to set the default profile (the catalogue site's `mirage.deploymentProfiles.default`, or the project
+file's `deploymentProfiles.default`) before a restart; without them
+`No deploymentProfiles are configured for this runtime.`, which the Power Pages host answers in the same way. Its `live` field says the live bridge belongs to the Power
 Pages host. The standalone `GET /_sim/api/diagnostics` and `status.diagnostics` carry `byCode`.
 
 Use `PATCH /_sim/api/environment/variables` with the same `x-sim-csrf` header to set and clear several overrides together

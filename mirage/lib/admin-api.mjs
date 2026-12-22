@@ -38,7 +38,8 @@ function adminErrorCode(code, status) {
     .join('');
 }
 
-const isAdminApi = (req) => {
+/** Whether a request is for the administration API, whose refusals are all JSON. */
+export const isAdminApi = (req) => {
   const [path] = String(req.url ?? '').split('?');
   return API.test(path) || OPENAPI.test(path);
 };
@@ -64,10 +65,6 @@ const refuse = (status, message, details = {}) =>
   Object.assign(new Error(message), { status, code: genericCode(status), ...details });
 
 function checkQuery(method, operation, params) {
-  // The flags of a write only shape its answer, so a wrong one is refused before anything changes.
-  if (method !== 'GET')
-    for (const { name, type } of queryParameters(operation)) if (type === 'boolean') queryFlag(params, name);
-  if (!operation.strict) return;
   const known = new Set(queryParameters(operation).map(({ name }) => name));
   for (const name of params.keys())
     if (!known.has(name) && !(operation.aliases && name.startsWith('@')))
@@ -75,6 +72,9 @@ function checkQuery(method, operation, params) {
         code: 'InvalidQueryParameter',
         parameter: name,
       });
+  // The flags of a write only shape its answer, so a wrong one is refused before anything changes.
+  if (method !== 'GET')
+    for (const { name, type } of queryParameters(operation)) if (type === 'boolean') queryFlag(params, name);
 }
 
 const hasBody = (req) => Number(req.headers['content-length'] ?? 0) > 0 || req.headers['transfer-encoding'] != null;
@@ -102,22 +102,21 @@ export async function readAdminBody(req) {
 }
 
 /**
- * The gate of one host: `admit(req, res, url)` reads a HEAD as its GET, answers the OpenAPI document (true), lets a known route with an accepted
- * method, query and body type through (false), and throws the 404, 405 (with `Allow`), 415 or 400 refusal of any other
- * administration request. `tokens()` lists the administration tokens a write may carry: one without them is left to the
+ * The gate of one host: `admit(req, res, url)` reads a HEAD as its GET, answers the OpenAPI document at both of its
+ * addresses (true), lets a known route with an accepted method, query and body type through (false), and throws the 404,
+ * 405 (with `Allow`), 415 or 400 refusal of any other administration request. A query parameter that the registry does
+ * not list for the operation is refused before the handler runs. `tokens()` lists the administration tokens a write may carry: one without them is left to the
  * handler, which refuses it (403) before anything is said about its body. Paths outside /_sim/api are not its concern.
  */
 export function createAdminApi({ host, version, json, tokens, localAccounts = false }) {
   const routes = hostRoutes(host, { localAccounts });
   const admit = (req, res, url) => {
-    if (API.test(url.pathname) || OPENAPI.test(url.pathname)) mirrorHead(req);
-    if (OPENAPI.test(url.pathname) && req.method === 'GET') {
-      json(res, 200, openApiDocument(routes, { version, host }));
-      return true;
-    }
+    const document = OPENAPI.test(url.pathname);
     const prefix = API.exec(url.pathname);
-    if (!prefix) return false;
-    const route = matchRoute(routes, url.pathname.slice(prefix[0].length));
+    if (!prefix && !document) return false;
+    mirrorHead(req);
+    // Both addresses of the document are the one route of the registry.
+    const route = matchRoute(routes, document ? '/openapi.json' : url.pathname.slice(prefix[0].length));
     if (!route) throw adminEndpointNotFound();
     // A signed callback URL accepts what its trigger accepts: the flow routes check it.
     if (route.methods['*']) return false;
@@ -133,7 +132,8 @@ export function createAdminApi({ host, version, json, tokens, localAccounts = fa
     if (hasBody(req) && !JSON_CONTENT.test(req.headers['content-type'] ?? ''))
       throw refuse(415, 'Send the request body as application/json.');
     checkQuery(req.method, operation, url.searchParams);
-    return false;
+    if (document) json(res, 200, openApiDocument(routes, { version, host }));
+    return document;
   };
   return { admit, routes };
 }

@@ -988,24 +988,6 @@ export async function activeDeploymentProfile({
 
 /** Status `routes`: the /_sim/api prefixes of the routers a host mounts (each router's `routes` export), in mounting order, unique. */
 export const simApiRoutes = (...lists) => [...new Set(lists.flat())];
-// The public trace-store methods an in-process runtime exposes as `simulator.trace` (docs/design/tracing.md).
-const TRACE_METHODS = [
-  'query',
-  'spans',
-  'tree',
-  'span',
-  'ancestry',
-  'stats',
-  'export',
-  'clear',
-  'settings',
-  'configure',
-  'status',
-  'subscribe',
-  'flush',
-];
-export const traceMethods = (traces) =>
-  Object.freeze(Object.fromEntries(TRACE_METHODS.map((name) => [name, traces[name]])));
 
 /**
  * The trace host and module of an app surface path (D-R3-3): `/_apps/canvas*` and `/_apps/api/canvas/*` are canvas apps,

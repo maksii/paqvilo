@@ -181,7 +181,7 @@ the answer is 403. Clients submit only registered profile ids and section flags,
 another key answers 400 `InvalidDeploymentProfile`. A successful `PUT` answers the new `profileSelection` (`profile`,
 `enabled`, `sources`, `pinned`, `counts`, `diagnostics`, ...); it shows paths and counts, never file values. The
 [standalone runtime](standalone-organization.md) (`--runtime model-driven` or `dataverse-api`) answers this `PUT` with
-501 `{ "supported": false, "reason": "…" }`.
+501 `NotImplemented` and the reason; so does a Power Pages runtime without `deploymentProfiles`.
 
 - Precedence: exported source → selected profile → project `environmentVariables` → manual local overrides. Manual
   overrides survive a profile switch; rows seeded by a disabled or replaced profile section are removed.
