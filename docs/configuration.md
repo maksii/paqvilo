@@ -374,8 +374,9 @@ source folder of a catalogue site must exist beforehand; a project's sources can
 fails, nothing starts and the error shows the end of its output. The whole output is in the startup log that the error
 names. The commands do not count against `startupTimeout`. `mirage serve` does not run them.
 
-`nodeHeapMb` is the old space limit of the runtime process that `mirage start`, `dev` and `serve` start. Without it
-Node's own limit applies, or the one in `NODE_OPTIONS`:
+`nodeHeapMb` is the old space limit of the runtime process that `mirage start`, `dev` and `serve` start. Size it from the
+[table sizes](../mirage/docs/runtime-performance.md#table-sizes-and-heap) of your data. Without it Node's own limit
+applies, or the one in `NODE_OPTIONS`:
 
 ```sh
 NODE_OPTIONS=--max-old-space-size=8192 npx paqvilo mirage start

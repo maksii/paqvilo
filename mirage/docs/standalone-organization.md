@@ -60,6 +60,9 @@ A catalogue site whose `mirage.runtime.kind` is `model-driven` or `dataverse-api
 `solutionRoots` and `dataPacks`; without `--config`, `--site` and `--project` it starts an empty organization that
 belongs to the folder ([which runtimes status and stop select](toolkit-integration.md#which-runtimes-status-and-stop-select)).
 
+`mirage bootstrap-report` and `mirage preflight` accept the same project file or catalogue site
+([bootstrap report](bootstrap-and-sources.md#bootstrap-report)).
+
 A version 1 project file with an unknown key still loads; `inspect` and the runtime's diagnostics report
 `PROJECT_CONFIG_KEY_UNKNOWN` (`Unknown project configuration key '<key>' is ignored.`).
 

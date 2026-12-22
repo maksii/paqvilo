@@ -15,6 +15,12 @@ variables and permission relationships. Roots are a set layered in dependency or
 doctor reports disagreement. Source caches are keyed by physical file properties and implementation fingerprints; local
 state and source provenance remain distinct.
 
+Every selected root must be readable. `createSimulator()`, `mirage serve` and `mirage start` refuse a root that does not
+exist or is no Solution input and name its path; `importSolutionData()` rejects with the same code
+(`SOLUTION_ROOT_READ_FAILED` or `SOLUTION_ROOT_UNSUPPORTED`). `importSolutionData(roots, { allowUnreadableRoots: true })`
+imports the other roots and lists the finding in `diagnostics`, as `bootstrap-report`, `webapi-inventory` and
+[preflight](capabilities-and-preflight.md), where it blocks, do.
+
 `importSolutionData()` (also its `schema`) and `importSolutionMetadata()` expose `contentFingerprint`, a SHA-256 of
 selected layer order, exported logical Solution name/version, normalized relative filenames and file byte hashes,
 qualified by LCID. The files are the scanned metadata documents plus every file below the top-level `Workflows`,
@@ -43,7 +49,7 @@ metadata and packs supply project behaviour. State writes follow the
   compared with the last accepted scan. A new error (for example `SOLUTION_ROOT_READ_FAILED` for a root renamed during a
   checkout, or `SOLUTION_XML_INVALID`) rejects it with 409 `SOURCE_RELOAD_REJECTED`: portal, metadata, environment
   variables and registrations stay as they were, the watcher records `RELOAD_FAILED`, and the rejected scan never
-  becomes the baseline. An error already present at startup does not block later reloads.
+  becomes the baseline. An error already present at startup (invalid XML, for example) does not block later reloads.
 - A change reported while a reload reads the sources gets a reload of its own, also when the first one failed (a
   checkout that was still writing).
 - The portal source is whatever is on disk, so a reload that loses records is accepted. When a whole kind of portal
@@ -56,6 +62,21 @@ Project files declare portals, Solutions, reference origins and explicit pack mo
 with evidence supply behaviour that cannot be exported, such as a deployment-specific login path or response header. Do
 not use customer names as runtime selectors. Inspect `inspect`, `bootstrap-report` and `portal-matrix` JSON for imported
 components, unresolved tables/fields and missing sources.
+
+## Bootstrap report
+
+`mirage bootstrap-report` reads the selected sources without starting a runtime. It accepts a portal, a project file and
+a catalogue site. A `dataverse-api` or `model-driven` project or site gets the same report without the portal sections:
+Solution layers, tables, relationships, environment variables, plug-in assemblies and steps,
+[table sizes](runtime-performance.md#table-sizes-and-heap) and findings.
+
+- `pluginSteps` lists each registered step with the status and message [preflight](capabilities-and-preflight.md) gives
+  it; the text names every step that does not run. The verdict takes uploaded assemblies, data-pack handlers and web
+  hooks into account, so `PLUGIN_STEP_UNSUPPORTED` in the report, `inspect` and the runtime's diagnostics names only steps
+  no configuration of this runtime can run. When a pack cannot be loaded the report says so
+  (`PLUGIN_STEP_HANDLERS_UNRESOLVED`) and judges the steps from the Solution files.
+- `diagnostics` lists a finding once. `origin` names the stage that found it: `portal`, `solution`, `metadata` or
+  `bootstrap`, or `configuration` for a standalone project or profile file.
 
 ## Solution inventory
 

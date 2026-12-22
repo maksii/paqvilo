@@ -191,7 +191,8 @@ module is discovered implicitly.
 - A pack activates only when `matches({ portal })` accepts the export.
 - `importSolutionData()` returns `contentFingerprint` (relocation-stable; see
   [sources and bootstrap](../mirage/docs/bootstrap-and-sources.md)) beside the location-bound
-  `fingerprint`. Neither identifies deployed state.
+  `fingerprint`. Neither identifies deployed state. It rejects when a root cannot be read;
+  `{ allowUnreadableRoots: true }` reports the root in `diagnostics` instead.
 
 `createSimulator({ preset, presetMode: 'bootstrap', stateFile })` applies the preset only when the state
 file does not exist (default `always`); status and startup JSON report `startupPreset: { name, mode,

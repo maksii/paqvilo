@@ -564,8 +564,11 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   column's `MaxSizeInKB`: a project mapping's `MaxSizeInKB`, the value a metadata POST or PUT stored, or the exported
   `MaxValue` of a Solution file or image column; without one, the file and image defaults apply. An upload over it
   answers 400 ("Attachment file size is too big." for a file; "Error occured when processing image. Reason: File size
-  is too big. …" for an image), for a single `PATCH` and for each `UploadBlock` alike. An image whose blob is missing
-  reads null and records `STORAGE_OBJECT_MISSING` (see [storage providers](storage-providers.md#routing)).
+  is too big. …" for an image). A single `PATCH` is checked when it is sent. A chunked upload is checked at
+  `CommitFileBlocksUpload`, so `UploadBlock` accepts blocks that exceed the column's limit together. Each `UploadBlock`
+  has its own limit of 4 MB. Only note and email attachments are also checked against the organization's attachment
+  limit as each block arrives. An image whose blob is missing reads null and records `STORAGE_OBJECT_MISSING` (see
+  [storage providers](storage-providers.md#routing)).
 
 ### Solutions
 

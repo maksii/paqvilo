@@ -109,6 +109,7 @@ the registration replaces the exported bytes for type checks, preflight and `clr
 `.dll`; Mirage reports `PLUGIN_ASSEMBLY_CONTENT_LOCAL_BUILD` with its SHA-256 and the registered types it adds. A
 mismatched or unreadable build is `PLUGIN_ASSEMBLY_BUILD_INVALID` and the exported file is used; a missing build is not
 reported. Builds are read at source import: restart or reload after rebuilding.
+The bootstrap report and preflight warn when the folder itself does not exist (`PLUGIN_ASSEMBLY_BUILDS_UNAVAILABLE`).
 
 For a timestamp check at import or reload, set `pluginAssemblySources` to a single folder or a non-empty list.
 String paths resolve from the catalogue or project that declares them. In a catalogue, use
@@ -133,7 +134,9 @@ An inherited catalogue setting retains its catalogue anchors. In a standalone pr
 resolve relative to the project folder.
 
 Mirage compares every accepted local DLL with the newest `.cs` file across all listed folders. A newer source
-produces one `PLUGIN_ASSEMBLY_BUILD_STALE` warning per affected DLL. The bootstrap report names the source and DLL.
+produces one `PLUGIN_ASSEMBLY_BUILD_STALE` warning per affected DLL. The bootstrap report and
+[preflight](capabilities-and-preflight.md) name the source and DLL; preflight's exit code changes only with `--strict`
+or a scenario that needs a step of that assembly.
 Its JSON diagnostics include `sourceRoot`, `sourceFile` and `file` (the DLL). Rebuild locally and reload Mirage to
 refresh the check. Mirage keeps the current DLL active and runs no build commands.
 
