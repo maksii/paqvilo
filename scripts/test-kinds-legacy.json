@@ -604,7 +604,6 @@
   "test/public-api.test.mjs",
   "test/response-proof-queue.test.mjs",
   "test/runtime-performance-options.test.mjs",
-  "test/runtime-shutdown-contract.test.mjs",
   "test/runtime-sources.test.mjs",
   "test/script-source-evidence.test.mjs",
   "test/sdk-preparation.test.mjs",
