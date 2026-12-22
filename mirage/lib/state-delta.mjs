@@ -57,30 +57,51 @@ function changedRange(before, after) {
   return { start, endBefore, endAfter };
 }
 
-/** Row operations that turn `before` into `after`, or null when rows were reordered. */
+/** The indexes of a longest run of `positions` that rises already. */
+function risingIndexes(positions) {
+  const ends = [], // ends[n]: the index that ends the lowest run of n + 1 positions
+    previous = [];
+  for (const [index, position] of positions.entries()) {
+    let low = 0,
+      high = ends.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (positions[ends[middle]] < position) low = middle + 1;
+      else high = middle;
+    }
+    previous.push(ends[low - 1]);
+    ends[low] = index;
+  }
+  const rising = new Set();
+  for (let index = ends.at(-1); index !== undefined; index = previous[index]) rising.add(index);
+  return rising;
+}
+
+/** Row operations that turn `before` into `after`. A row that moved is deleted and inserted at its new place. */
 function rowEntries(table, before, after, idColumn) {
   if (before.length === after.length && sameKeys(before, after, idColumn)) return editedRows(table, before, after);
   const { start, endBefore, endAfter } = changedRange(before, after),
-    keep = new Set(after.slice(start, endAfter).map((row) => row?.[idColumn])),
+    places = new Map(),
     entries = [],
+    // The rows of both tables between the common ends, by primary key: their index before and after.
     kept = [];
-  // The rows between the common ends, matched in order by primary key.
-  for (let index = endBefore - 1; index >= start; index--)
-    if (keep.has(before[index]?.[idColumn])) kept.push(before[index]);
-    else entries.push({ op: 'delete', table, index });
-  kept.reverse();
-  let next = 0;
-  for (let index = start; index < endAfter; index++) {
-    const row = after[index],
-      previous = kept[next],
-      key = previous?.[idColumn];
-    if (key === undefined || key !== row?.[idColumn]) entries.push({ op: 'insert', table, index, row });
-    else {
-      if (!equal(previous, row)) entries.push({ op: 'set', table, index, row });
-      next++;
-    }
+  for (let index = start; index < endAfter; index++) places.set(after[index]?.[idColumn], index);
+  places.delete(undefined);
+  for (let index = start; index < endBefore; index++) {
+    const place = places.get(before[index]?.[idColumn]);
+    if (place !== undefined) kept.push([index, place]);
   }
-  return next === kept.length ? entries : null;
+  const rising = risingIndexes(kept.map(([, place]) => place)),
+    stays = new Map(kept.filter((_, index) => rising.has(index)).map(([index, place]) => [place, index])),
+    staying = new Set(stays.values());
+  for (let index = endBefore - 1; index >= start; index--)
+    if (!staying.has(index)) entries.push({ op: 'delete', table, index });
+  for (let index = start; index < endAfter; index++) {
+    const row = after[index];
+    if (!stays.has(index)) entries.push({ op: 'insert', table, index, row });
+    else if (!equal(before[stays.get(index)], row)) entries.push({ op: 'set', table, index, row });
+  }
+  return entries;
 }
 
 /** The change of one table, or null when it is equal. A rewritten table keeps its rows, not an operation per row. */
@@ -89,7 +110,6 @@ function tableDelta(table, before, after, idColumn) {
   if (!Array.isArray(before)) return whole;
   if (pagedRecordsOf(before) || pagedRecordsOf(after)) return equal(before, after) ? null : whole;
   const entries = rowEntries(table, before, after, idColumn);
-  if (!entries) return whole;
   if (!entries.length) return null;
   return entries.length > after.length ? whole : { op: 'rows', table, entries };
 }

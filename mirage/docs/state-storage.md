@@ -165,11 +165,14 @@ answers 409 `StateConflict` when these changed during each of three tries.
 A reset builds the state that a new start makes: the imported sources, the startup preset and the
 [datasets of the startup profile](data-packs.md#startup-profiles). It keeps saved scenarios, Dataverse registrations and
 users. The previous state stays in memory until the new one is saved. Both share their text, and only the startup preset's
-body is made, so a reset fits the heap that the start needs. A preset with a `createOwned()` factory makes its rows again,
-which needs room for a second set of them; [paged records](#paged-record-storage) keep those rows out of the heap.
+body is made, so a reset fits the heap of the [sizing rule](runtime-performance.md#table-sizes-and-heap); a large state
+needs more than for its start. A preset with a `createOwned()` factory makes its rows again, which needs room for a second
+set of them; [paged records](#paged-record-storage) keep those rows out of the heap.
+The solutions, workflows and other rows that the sources define are written again as well.
 
 A change in a large section (`mappings`, `dataverse`, ...) writes the members that changed. A section or member below
-4 KiB is written whole, and so is one whose members were reordered.
+4 KiB is written whole, and so is one whose members were reordered. A table row that moved is written as a deletion and
+an insertion.
 
 ### How the journal stays small
 

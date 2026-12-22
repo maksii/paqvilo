@@ -10,7 +10,7 @@ import { parseDuplicateRuleXml } from './dataverse-duplicates.mjs';
 import { solutionLayerFiles } from './solution-content-fingerprint.mjs';
 import { readSolutionWorkflows, workflowExtension } from './dataverse-workflows.mjs';
 import { solutionPluginExtension } from './dataverse-plugin-registration.mjs';
-import { addonHandlerExtension } from './dataverse-addon-common.mjs';
+import { addonHandlerExtension, withUnchangedMetadata } from './dataverse-addon-common.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { parseSolutionXml, descendants, child, childText } from './solution-xml.mjs';
 import { uuidV5 } from './dataverse-security.mjs';
@@ -22,6 +22,15 @@ const idKey = (value) =>
   String(value ?? '')
     .replace(/[{}]/g, '')
     .toLowerCase();
+
+// One row per id: the later layer's row wins, as for tables.
+const layered = (rows) =>
+  Object.fromEntries(
+    Object.entries(rows).map(([logical, list]) => [
+      logical,
+      [...new Map(list.map((row) => [idKey(row[`${logical}id`]), row])).values()],
+    ]),
+  );
 
 function seedLogicalRows(store, seeded, logical, rows) {
   // An explicitly declared normalized schema snapshot owns the entire operation table, including an empty array representing deletion.
@@ -129,7 +138,7 @@ function readSolutionCatalogs(layers, customapis, { folderFiles, text, diagnosti
   for (const files of folderFiles(layers, /^assets$/i))
     for (const file of files.filter((item) => /^[^/]+\/catalogassignments\.xml$/i.test(item.name)))
       appendCatalogAssignmentFile(file, context);
-  return rows;
+  return layered(rows);
 }
 
 /**
@@ -178,27 +187,33 @@ export async function sourceOrganizationExtensions({
       .filter((file) => /\.xml$/i.test(file.name))
       .map((file) => ({ path: file.name.slice(file.name.indexOf('/') + 1), text: text(file) }));
   const readSolutionCustomApis = (layers) => {
-    const fxexpression = folderFiles(layers, /^fxexpressions$/i).flatMap(
-      (files) => parseFxExpressionFiles(relative(files)).fxexpression,
-    );
+    const { fxexpression } = layered({
+      fxexpression: folderFiles(layers, /^fxexpressions$/i).flatMap(
+        (files) => parseFxExpressionFiles(relative(files)).fxexpression,
+      ),
+    });
     const rows = { fxexpression, customapi: [], customapirequestparameter: [], customapiresponseproperty: [] };
     for (const files of folderFiles(layers, /^customapis$/i)) {
       const parsed = parseCustomApiFiles(relative(files), { fxexpressions: fxexpression });
       for (const logical of Object.keys(parsed)) rows[logical].push(...parsed[logical]);
     }
-    return rows;
+    return layered(rows);
   };
-  // Duplicate rules of the Solution sources: duplicaterules/<rule>/duplicaterule.xml at each layer's root.
+  // Duplicate rules of the Solution sources: duplicaterules/<rule>/duplicaterule.xml at each layer's root. A rule's file holds
+  // all its conditions, so the later layer's file replaces the rule with its conditions.
   const readSolutionDuplicateRules = (layers) => {
-    const rows = { duplicaterule: [], duplicaterulecondition: [] };
+    const rules = new Map();
     for (const files of folderFiles(layers, /^duplicaterules$/i)) {
       for (const file of files.filter((item) => /^[^/]+\/[^/]+\/duplicaterule\.xml$/i.test(item.name))) {
         const parsed = parseDuplicateRuleXml(text(file));
-        rows.duplicaterule.push(parsed.duplicaterule);
-        rows.duplicaterulecondition.push(...parsed.duplicaterulecondition);
+        rules.set(parsed.duplicaterule.duplicateruleid, parsed);
       }
     }
-    return rows;
+    const parsed = [...rules.values()];
+    return {
+      duplicaterule: parsed.map((rule) => rule.duplicaterule),
+      duplicaterulecondition: parsed.flatMap((rule) => rule.duplicaterulecondition),
+    };
   };
   // Catalogs and catalog assignments of the Solution sources ("When an action is performed" lists the actions of a Catalog and a
   // Category): catalogs/<uniquename>/catalog.xml and the catalogassignments.xml file of the Assets folder
@@ -226,10 +241,12 @@ export async function sourceOrganizationExtensions({
     const { store } = api,
       seeded = seededOf(store),
       changes = {};
-    for (const [logical, rows] of Object.entries(solutionRows)) {
-      const counts = seedLogicalRows(store, seeded, logical, rows);
-      if (counts !== null) changes[logical] = counts;
-    }
+    withUnchangedMetadata(api, () => {
+      for (const [logical, rows] of Object.entries(solutionRows)) {
+        const counts = seedLogicalRows(store, seeded, logical, rows);
+        if (counts !== null) changes[logical] = counts;
+      }
+    });
     return changes;
   };
   // Seeds the customapi tables (dataverseOnly mappings) and the Solution's custom API and duplicate rule rows. install and reset both run it:

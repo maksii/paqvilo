@@ -18,6 +18,7 @@ import { clockFunction, stampMs, systemClock, systemIds } from './runtime-clock.
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { DataError } from './data-error.mjs';
+import { withUnchangedMetadata } from './dataverse-addon-common.mjs';
 import { createPayloadReader } from './dataverse-payload-reader.mjs';
 import { invokeTrustedHandler } from './trusted-handler-invocation.mjs';
 import { descendants, parseSolutionXml } from './solution-xml.mjs';
@@ -35,7 +36,7 @@ import { portalCallerUserId } from './plugin-portal-caller.mjs';
 import { organizationPrincipalContext } from './dataverse-principal-context.mjs';
 import { solutionLayerFiles } from './solution-content-fingerprint.mjs';
 import { processActionMessage } from './custom-process-actions.mjs';
-import { syncProcessActionMessages } from './dataverse-plugin-registration.mjs';
+import { seedLaterMessages, syncProcessActionMessages } from './dataverse-plugin-registration.mjs';
 import { contextUrl, dataverseError } from './dataverse-odata.mjs';
 import { ownerColumns, uuidV5 } from './dataverse-security.mjs';
 import { committedJobs, encodeEvent, liveJob, stageCommittedJobs, traceJob } from './committed-work.mjs';
@@ -244,21 +245,33 @@ function workflowFacts(files, publisherPrefix) {
   return facts;
 }
 
+// What a later layer's definition can lack although an earlier layer has it: its XAML or JSON file, and the message name that
+// needs a publisher prefix.
+const OUTSIDE_DEFINITION = ['xaml', 'clientdata', 'messageName'];
+function laterFact(earlier, later) {
+  const missing = OUTSIDE_DEFINITION.filter(
+    (key) => (later[key] ?? null) === null && (earlier?.[key] ?? null) !== null,
+  );
+  return missing.length ? { ...later, ...Object.fromEntries(missing.map((key) => [key, earlier[key]])) } : later;
+}
+
 /**
- * The workflow facts of the Solution sources: every Workflows/*.data.xml with a WorkflowId, its XAML (classic) or JSON
- * (cloud flow) text. The folder name matches without case, in a directory or a Solution ZIP layer (solutionLayerFiles).
- * Facts are plain values; seedWorkflows turns them into rows.
+ * The workflow facts of the Solution sources, one per WorkflowId: every Workflows/*.data.xml with a WorkflowId, its XAML
+ * (classic) or JSON (cloud flow) text. The later layer's definition wins, as for tables. The folder name matches without
+ * case, in a directory or a Solution ZIP layer (solutionLayerFiles). Facts are plain values; seedWorkflows turns them into
+ * rows.
  */
 export async function readSolutionWorkflows(layers = [], { diagnostic = () => {} } = {}) {
-  const facts = [];
+  const facts = new Map();
   for (const layer of layers) {
     if (!layer.dir) continue;
     const files = workflowFiles(layer, diagnostic);
     if (files) {
-      for (const fact of workflowFacts(files, layer.publisherPrefix)) facts.push(fact);
+      for (const fact of workflowFacts(files, layer.publisherPrefix))
+        facts.set(fact.id, laterFact(facts.get(fact.id), fact));
     }
   }
-  return facts;
+  return [...facts.values()];
 }
 
 // The definition row and, when activated, its activation row (type 2, parentworkflowid = the definition).
@@ -2013,12 +2026,11 @@ export function workflowExtension(config = {}) {
     return facts;
   };
   const factsOf = (store, facts = solutionFacts()) => withInvitationProcesses(store, facts);
-  // Workflow rows change no column metadata: one metadata projection serves every row the seed removes and inserts.
-  const seedRows = (api, facts) =>
-    (api.readMetadata ?? ((fn) => fn()))(() => seedWorkflows(api.store, indexBypass(api, facts)));
+  const seedRows = (api, facts) => withUnchangedMetadata(api, () => seedWorkflows(api.store, indexBypass(api, facts)));
   const seed = (api) =>
     api.store.transact(() => {
       seedRows(api, factsOf(api.store));
+      seedLaterMessages(api);
       syncProcessActionMessages(api);
     });
   return {

@@ -23,13 +23,15 @@ export async function generatedProject(t, solution) {
     'adx_name: Contoso\nadx_websiteid: 11111111-1111-4111-8111-111111111111\n',
   );
   await writeGeneratedSolution(solutionRoot, solution);
-  const shared = { solutionRoots: [solutionRoot], projectRoot: root, stateFile, persistence, dataverse };
+  const solutionRoots = [solutionRoot];
+  const shared = { solutionRoots, projectRoot: root, stateFile, persistence, dataverse };
   const own = (runtime) => {
     ownedFixture(t).add(() => runtime.close());
     return runtime;
   };
   return {
     solutionRoot,
+    solutionRoots,
     portal,
     stateFile,
     startPortal: async () => own(await createSimulator({ ...shared, sourceDir: portal, port: 0, watch: false })),

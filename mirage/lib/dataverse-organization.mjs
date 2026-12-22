@@ -560,6 +560,8 @@ async function composeOrganizationRuntime({
   const seedAgain = async () => {
     await registerApplications();
     await store.transact(() => composeInternalTables(store), { cloneResult: false });
+    // As at a start: the extensions derive the ids of their rows from the organization row.
+    await seedSecurity();
     api.diagnostic.hold();
     try {
       for (const extension of extensions) await extension.reset?.(api);

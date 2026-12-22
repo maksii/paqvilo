@@ -665,19 +665,24 @@ export function createSolutionMetadataOverlay({ appsOf = () => [], parseDocument
       return epoch && !epoch.closed && epoch.resolved ? epoch.token : null;
     },
     withReadEpoch: (fn, options = {}) => {
-      const { valid = () => true, revision } = options;
+      const { valid = () => true, revision, unchanged = false } = options;
       const inherited = readEpoch.getStore();
-      if (inherited && !inherited.closed && !Object.keys(options).length) return fn();
+      if (inherited && !inherited.closed && (inherited.unchanged || !Object.keys(options).length)) return fn();
       const parent = inherited && !inherited.closed ? inherited : null;
       // Explicit nested boundaries may narrow validity or change the revision
       // source. Never let an outer snapshot bypass either restriction, or reuse
       // its pre-boundary projection after an inner write.
       if (parent) parent.resolved = false;
-      const epoch = {
-        resolved: false,
-        valid: () => (!parent || parent.valid()) && valid(),
-        revision: parent?.revision || revision ? () => JSON.stringify([parent?.revision?.(), revision?.()]) : undefined,
-      };
+      // `unchanged`: fn may write rows, and writes no form, view, mapping or solution component. Its one projection then
+      // serves every row, also inside the epoch of a request, which ends with the first write of a transaction.
+      const epoch = unchanged
+        ? { resolved: false, unchanged, valid: () => true }
+        : {
+            resolved: false,
+            valid: () => (!parent || parent.valid()) && valid(),
+            revision:
+              parent?.revision || revision ? () => JSON.stringify([parent?.revision?.(), revision?.()]) : undefined,
+          };
       const close = () => {
         epoch.closed = true;
         epoch.value = undefined;

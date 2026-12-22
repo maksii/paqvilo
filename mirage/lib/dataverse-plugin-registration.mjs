@@ -5,6 +5,7 @@ import { organizationRecord } from './organization-context.mjs';
 // the documented errors. A row runs nothing by itself: overlayRegisteredSteps decides which steps join the pipeline. Seeding is insert-or-replace
 // by id, so reseeding is idempotent and the Solution's rows win on reseed.
 import { DataError } from './data-error.mjs';
+import { withUnchangedMetadata } from './dataverse-addon-common.mjs';
 import { ownershipTypeName, uuidV5 } from './dataverse-security.mjs';
 import { standardTableDef } from './dataverse-standard.mjs';
 import { customMessageRows, processActionRows } from './custom-process-actions.mjs';
@@ -812,9 +813,10 @@ function upsert(store, logical, idColumn, rows, { fresh = false } = {}) {
 }
 
 // Seeds sdkmessage and sdkmessagefilter, then the Solution rows when given. Runs inside a store transaction.
-function seed(api, plugins = null) {
+const seed = (api, plugins = null) => withUnchangedMetadata(api, () => seedRegistrations(api, plugins));
+function seedRegistrations(api, plugins) {
   const { store } = api;
-  const org = organizationOf(store) || String(api.settings?.organizationId ?? '').toLowerCase(); // reset runs before the organization row is re-seeded
+  const org = organizationOf(store) || String(api.settings?.organizationId ?? '').toLowerCase();
   const stepMessages = (plugins?.steps ?? []).map((step) => step.message).filter(Boolean);
   const names = [...(api.registry?.names?.() ?? []).map(requestMessage), ...stepMessages];
   const availability = plugins ? sourceAvailability(plugins) : (store.state.dataverse?.pluginSourceAvailability ?? {});
@@ -1613,6 +1615,18 @@ export function syncProcessActionMessages(api) {
   const remembered = new Set(api.store.state.dataverse?.customApiMessages ?? []);
   if (processActionRows(api.store).some((row) => !remembered.has(row.uniquename)) || hasUnsteppedKeptName(api.store))
     syncCustomApiMessages(api);
+}
+
+/** Writes the messages of the operations that an extension registered after the messages were seeded. */
+export function seedLaterMessages(api) {
+  const { store } = api,
+    lower = (name) => String(name ?? '').toLowerCase(),
+    listed = new Set((store.state.tables.sdkmessage ?? []).map((row) => lower(row.name))),
+    names = (api.registry?.names?.() ?? []).map(requestMessage).filter((name) => !listed.has(lower(name)));
+  if (!listed.size || !names.length) return;
+  const availability = store.state.dataverse?.pluginSourceAvailability ?? {},
+    rows = messageRows(store, organizationOf(store), names, availability).filter((row) => names.includes(row.name));
+  upsert(store, 'sdkmessage', 'sdkmessageid', rows, { fresh: true });
 }
 
 // Registered by dataverse-extensions.mjs. Seeds the messages and filters; the hooks validate the seven registration tables.
