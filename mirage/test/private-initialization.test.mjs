@@ -124,7 +124,7 @@ test('journal initialization persists only changed sections/tables and keeps all
     throw new Error('Unexpected full checkpoint');
   };
   store.storage.appendChanges = async (entries) => {
-    const operations = [...entries];
+    const operations = await Array.fromAsync(entries);
     observed.push(...operations);
     return append(operations);
   };
@@ -160,7 +160,7 @@ test('journal initialization records row-level changes of a large plain table an
   const append = store.storage.appendChanges.bind(store.storage);
   let observed;
   store.storage.appendChanges = async (entries, options) => {
-    observed = [...entries];
+    observed = await Array.fromAsync(entries);
     return append(observed, options);
   };
   const stage = async (change) => {
