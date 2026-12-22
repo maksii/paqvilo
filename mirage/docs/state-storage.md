@@ -105,6 +105,12 @@ A journaled difference compares the tables and sections the transaction took wit
 that differ. Its size does not depend on unrelated rows. The transaction copies a table or mapping when it first takes
 it, never the whole state.
 
+A reset (`POST /_sim/api/reset`) and a state import are one transaction: the new rows, the Dataverse registrations and the
+security rows reach readers and the state file together, in one checkpoint. One that fails, or a process killed meanwhile,
+leaves the previous state. A reset needs little more memory than the running state, because it copies the seeded state
+once and shares its text, and it does not load the bodies of presets. The previous state stays in memory until the new one
+is saved.
+
 A change in a large section (`mappings`, `dataverse`, ...) writes the members that changed. A section or member below
 4 KiB is written whole, and so is one whose members were reordered.
 

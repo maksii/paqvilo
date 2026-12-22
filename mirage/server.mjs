@@ -147,7 +147,8 @@ import {
   withPlatformTags,
 } from './lib/render-provenance.mjs';
 import { assetKind } from './lib/asset-type.mjs';
-import { builtinPresets, listPresets, listRuntimePresets } from './lib/presets.mjs';
+import { builtinPresets, compactBuiltinPresets, listPresets, listRuntimePresets } from './lib/presets.mjs';
+import { copyStateGraph } from './lib/state-clone.mjs';
 import {
   applyPortalOverrides,
   bindPortalEnvironment,
@@ -1716,11 +1717,11 @@ async function startSimulator(options) {
   // Every replacement keeps solution-derived mappings, column metadata and seeded rows current.
   const replaceCompiledState = async (
     state,
-    { expectedRevision = store.snapshotRevision(state) ?? store.revision, nested = false } = {},
+    { expectedRevision = store.snapshotRevision(state) ?? store.revision, nested = false, owned = false } = {},
   ) => {
     const candidate = compilePermissions(
       applySolutions(state, {
-        owned: store.isInitializing() || store.snapshotRevision(state) !== undefined,
+        owned: owned || store.isInitializing() || store.snapshotRevision(state) !== undefined,
       }),
     );
     const publishModel = preparePermissionViews(candidate);
@@ -4135,8 +4136,9 @@ async function startSimulator(options) {
   // `rebase` (a configuration change) applies the change again to the live state at commit time: the configured state
   // is taken, compiled and replaced in one store transaction, which asynchronous jobs queue with, so a job that commits
   // while the change prepares keeps its rows and neither side conflicts. Without it the replacement expects the
-  // snapshot's revision and refuses (409) a state that changed meanwhile.
-  const persistStateCore = async (state, { reload = true, rebase = null, stampSeededRows } = {}) => {
+  // snapshot's revision and refuses (409) a state that changed meanwhile. `complete()` adds to the replaced state in the
+  // same commit. `owned`: nothing else refers to any part of `state`, so it is taken without a copy.
+  const persistStateCore = async (state, { reload = true, rebase = null, complete = null, owned = false } = {}) => {
     // Keep the snapshot's original revision across source/profile I/O. SDK
     // transactions can commit outside the host mutation queue during that work.
     const expectedRevision = store.snapshotRevision(state) ?? store.revision;
@@ -4194,17 +4196,17 @@ async function startSimulator(options) {
           },
           { cloneResult: false, lazyReadSnapshot: true },
         );
-      else if (stampSeededRows)
-        // Both operations join this isolated transaction. Neither the replacement nor its
-        // Dataverse ownership stamps may reach readers or project DATA on their own.
+      else if (complete)
+        // Both operations join this isolated transaction. Neither the replacement nor what completes it (Dataverse
+        // ownership stamps, seeded organization rows) may reach readers, project DATA or the state file on their own.
         await store.transact(
           async () => {
-            await replaceCompiledState(state, { expectedRevision });
-            await stampSeededRows();
+            await replaceCompiledState(state, { expectedRevision, owned });
+            await complete();
           },
-          { isolated: true, cloneResult: false },
+          { isolated: true, cloneResult: false, checkpoint: owned },
         );
-      else await replaceCompiledState(state, { expectedRevision });
+      else await replaceCompiledState(state, { expectedRevision, owned });
     } catch (cause) {
       ({
         portal,
@@ -4359,7 +4361,7 @@ async function startSimulator(options) {
     // A preset's table mappings are declared schema, accepted at every simulation level (lib/simulation-persistence.mjs).
     // On a running organization the preset's rows get the creator and owner a create records, in the same preset
     // application (at startup, the organization's security seeding does this once it exists).
-    const commit = () => saveState(state, { stampSeededRows: organization?.stampSeededRows });
+    const commit = () => saveState(state, { complete: organization?.stampSeededRows });
     await (storageAdapter ? storageAdapter.presetApplication(commit) : commit());
     lastAppliedPreset = { id: name, via, ...(linked ? { configurationPreset: linked } : {}) };
     return returnState ? exposedState() : undefined;
@@ -6354,15 +6356,17 @@ async function startSimulator(options) {
           endpoints: [],
           ...next.simulator,
         };
-        if (Array.isArray(scenarios) && !Array.isArray(next.simulator.scenarios)) next.simulator.scenarios = scenarios;
+        if (Array.isArray(scenarios) && !Array.isArray(next.simulator.scenarios))
+          next.simulator.scenarios = structuredClone(scenarios);
         validateConfig(next.simulator);
-        await saveState(next);
         // As in /reset: an imported state may lack the Dataverse section, and the security rows must be re-seeded.
-        if (dataverse) {
+        const complete = async () => {
           store.state.dataverse ??= { applications: [] };
           store.state.dataverse.applications ??= [];
-          await organization.reseed();
-        }
+          await organization.seedAgain();
+        };
+        await saveState(next, { owned: true, complete: dataverse ? complete : null });
+        if (dataverse) await organization.expireChanges();
         return json(res, 200, { imported: true, revision, tableCounts: store.summary().tableCounts });
       });
     const platformState = () => store.snapshot({ sections: ['simulator', 'settings'], tables: ['organization'] });
@@ -6745,24 +6749,26 @@ async function startSimulator(options) {
     }
     if (relative === '/reset' && method === 'POST')
       return change(async () => {
-        // replaceCompiledState applies the current Solution data to the replacement.
-        const next = structuredClone(seededInitialState());
+        // replaceCompiledState applies the current Solution data to the replacement. Generated presets are only named: a
+        // copy that reads them would make the body of every one.
+        const seed = seededInitialState();
+        const next = copyStateGraph({ ...seed, presets: compactBuiltinPresets(seed.presets ?? {}, generatedPresets) });
         // A data reset keeps no multistep form progress.
         delete next.portalFormSessions;
         // Saved scenario definitions are workspace tooling and survive a reset.
         const scenarios = config().scenarios;
-        if (Array.isArray(scenarios)) next.simulator = { ...next.simulator, scenarios };
+        if (Array.isArray(scenarios)) next.simulator = { ...next.simulator, scenarios: structuredClone(scenarios) };
         // Dataverse registrations survive a reset. Application users are created by the admin API, not by the settings,
-        // so their rows and role links are carried over too; reseed() then restores the settings-level security rows.
+        // so their rows and role links are carried over too; seedAgain() then restores the settings-level security rows.
         if (store.state.dataverse) {
-          next.dataverse = store.state.dataverse;
+          next.dataverse = copyStateGraph(store.state.dataverse);
           for (const table of ['systemuser', 'systemuserroles'])
-            if (store.state.tables?.[table]) next.tables[table] = store.state.tables[table];
+            if (store.state.tables?.[table]) next.tables[table] = copyStateGraph(store.state.tables[table]);
         }
-        await saveState(next);
+        await saveState(next, { owned: true, complete: organization?.seedAgain });
         localCaptcha?.clear();
         localAccounts.clear();
-        await organization?.reseed();
+        await organization?.expireChanges();
         await organizationHost.providers.azureEndpoints?.reset();
         void stateResponse(req, res, stateReceipt());
       });

@@ -177,6 +177,15 @@ const stateTables = (value) => {
   return false;
 };
 
+/**
+ * A private copy of a state, or a part of one, that shares the text of its source whatever its size. Native cloning, which
+ * cloneStateData uses for smaller states, copies every string as well.
+ */
+export const copyStateGraph = (value) =>
+  recordTablesCreated && (pagedRecordsOf(value) || stateTables(value))
+    ? cloneRecordGraph(value, { forkTables: true })
+    : copyPlainGraph(untracked(value));
+
 // Native cloning is fast for small values. Large JSON state/metadata needs no
 // duplicated scalar strings or deserialized wire buffer. Record proxies are not
 // structured-cloneable: a graph holding one elsewhere is detected by that clone
