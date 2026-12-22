@@ -28,6 +28,7 @@ import { requiredArgument } from './required-argument.mjs';
 import { validatePagesProfile } from './deployment-profiles.mjs';
 import { isPagesModule, pagesModulePatches } from './pages-profile-module.mjs';
 import { PortalSourceCache } from './portal-source-cache.mjs';
+import { DamagedRecords, reportRulesWithoutPage } from './protective-records.mjs';
 const sourceRevisionOf = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
 
 const execFileAsync = promisify(execFile);
@@ -517,12 +518,12 @@ function enhancedWebsiteRecord(site) {
   };
 }
 
-function enhancedLanguageRecord(language, file, diagnostics) {
+function enhancedLanguageRecord(language, file, damaged) {
   let content = {};
   try {
     content = JSON.parse(childText(language, 'content') || '{}');
   } catch (error) {
-    diagnostics.push({ code: 'invalid-enhanced-content', file, message: error.message });
+    damaged.file('websitelanguage', 'invalid-enhanced-content', file, error);
   }
   const name = childText(language, 'name');
   const displayName = childText(language, 'displayname');
@@ -570,20 +571,20 @@ async function readEnhancedSites(metadata, contents, siteIds, diagnostics) {
 }
 
 // Collects the site IDs and the language records of the powerpagesitelanguages.xml files.
-async function readEnhancedSiteLanguages(metadata, contents, siteIds, records, diagnostics) {
+async function readEnhancedSiteLanguages(metadata, contents, siteIds, records, damaged) {
   for (const file of metadata.filter((name) => /(?:^|[\\/])powerpagesitelanguages\.xml$/i.test(name))) {
     try {
       for (const language of enhancedPortalRecords(await read(file, contents), 'powerpagesitelanguage')) {
         siteIds.push(enhancedSiteLookup(language));
-        records.push(enhancedLanguageRecord(language, file, diagnostics));
+        records.push(enhancedLanguageRecord(language, file, damaged));
       }
     } catch (error) {
-      diagnostics.push({ code: 'invalid-enhanced-content', file, message: error.message });
+      damaged.file('websitelanguage', 'invalid-enhanced-content', file, error);
     }
   }
 }
 
-async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, records, diagnostics) {
+async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, records, diagnostics, damaged) {
   // Site metadata is read only where Lense reads it: Assets/ (or the root) of each folder that holds
   // powerpagecomponents/, which may sit below sourceDir. Files arrive in name order.
   const roots = [
@@ -599,7 +600,7 @@ async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, rec
   const ignored = candidates.filter((file) => !metadata.includes(file));
   reportIgnoredSiteMetadata(sourceDir, ignored, metadata.length, diagnostics);
   const website = await readEnhancedSites(metadata, contents, siteIds, diagnostics);
-  await readEnhancedSiteLanguages(metadata, contents, siteIds, records, diagnostics);
+  await readEnhancedSiteLanguages(metadata, contents, siteIds, records, damaged);
   return website ?? {};
 }
 
@@ -824,6 +825,7 @@ function effectiveProfileChanges(changes, profile) {
   const enhanced = files.some((f) => path.basename(f) === 'powerpagecomponent.xml');
   const records = [];
   const diagnostics = [...layoutNotes];
+  const damaged = new DamagedRecords(diagnostics);
   const codeSite = await readCodeSite(sourceDir, diagnostics);
   let website = compiledOnly && codeSite?.siteName ? { name: codeSite.siteName } : {};
   // The data model: the enhanced layout is the enhanced data model; a YAML layout uses the
@@ -868,14 +870,10 @@ function effectiveProfileChanges(changes, profile) {
         siteIds.push(...component.ids);
         if (component.record) records.push(component.record);
       } catch (error) {
-        diagnostics.push({
-          code: 'invalid-enhanced-content',
-          file,
-          message: error.message,
-        });
+        damaged.component(file, xml, error);
       }
     }
-    website = await readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, records, diagnostics);
+    website = await readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, records, diagnostics, damaged);
     assertSingleEnhancedSite(sourceDir, siteIds);
   } else {
     for (const file of files.filter((f) => /\.ya?ml$/i.test(f) && !/[\\/]deployment-profiles[\\/]/i.test(f))) {
@@ -891,6 +889,7 @@ function effectiveProfileChanges(changes, profile) {
         // Every row of a multi-record file shares the file's revision.
         const { rows, duplicateKeys, sourceRevision } = derive(file, text, 'rows', () => yamlSourceRows(text, file));
         diagnostics.push(...duplicateKeys);
+        damaged.rows(kind, file, rows);
         for (const row of rows) {
           if (!row || typeof row !== 'object') continue;
           const record = {
@@ -910,14 +909,12 @@ function effectiveProfileChanges(changes, profile) {
           if (kind === 'website') website = record;
         }
       } catch (error) {
-        diagnostics.push({
-          code: 'invalid-yaml',
-          file,
-          message: error.message,
-        });
+        damaged.file(kind, 'invalid-yaml', file, error);
       }
     }
   }
+  damaged.assertNoneProtective();
+  reportRulesWithoutPage(records, field, diagnostics);
   // NOSONAR: keep deduplication and profile reads on their original await boundaries.
   // A record exported twice with identical content is one record (the first copy).
   // Differing copies of one record ID are resolved deterministically: the copy whose file
@@ -1075,8 +1072,10 @@ function effectiveProfileChanges(changes, profile) {
     listId: id(field(record, 'entitylistid', field(record, 'entitylist'))),
   });
   const pages = [];
+  // The language content pages of each root page, in export order.
+  const copiesOf = Map.groupBy(rawPages, (record) => id(field(record, 'rootwebpageid')));
   for (const r of roots) {
-    const copies = rawPages.filter((c) => id(field(c, 'rootwebpageid')) === r.id);
+    const copies = copiesOf.get(r.id) ?? [];
     const copy =
       copies.find((c) => id(field(c, 'webpagelanguageid')) === language) ??
       copies.find((c) => /en-US/i.test(c._file)) ??

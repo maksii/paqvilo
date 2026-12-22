@@ -99,6 +99,18 @@ function addImportedPermission(record, { ensure, roles, permissions, importDiagn
     });
 }
 
+const activePermissions = (portal) =>
+  portal.records.filter((r) => r.kind === 'tablepermission' && Number(field(r, 'statecode', 0)) !== 1);
+const roleNames = (portal) => new Map(portal.records.filter((r) => r.kind === 'webrole').map((r) => [r.id, r.name]));
+
+/** The local copies of the exported table permissions, as a new state gets them. */
+export function importedPermissions(portal) {
+  const permissions = [];
+  const context = { ensure: () => {}, roles: roleNames(portal), permissions, importDiagnostics: [] };
+  for (const record of activePermissions(portal)) addImportedPermission(record, context);
+  return permissions;
+}
+
 /**
  * Export metadata supplies permissions; table identities come from imported solution
  * layers (`metadata` = importSolutionData result) when available, otherwise from the
@@ -113,12 +125,10 @@ export function initialState(
   const tables = {};
   const permissions = [];
   const importDiagnostics = [];
-  const roles = new Map(portal.records.filter((r) => r.kind === 'webrole').map((r) => [r.id, r.name]));
+  const roles = roleNames(portal);
   const missing = new Set();
   const ensure = (entity) => ensureImportedTable(entity, { mappings, tables, metadata, missing });
-  for (const record of portal.records.filter(
-    (r) => r.kind === 'tablepermission' && Number(field(r, 'statecode', 0)) !== 1,
-  )) {
+  for (const record of activePermissions(portal)) {
     addImportedPermission(record, { ensure, roles, permissions, importDiagnostics });
   }
   for (const template of new Set(Object.values(portal.templates)))

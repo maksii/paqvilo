@@ -3,7 +3,11 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import chokidar from 'chokidar';
-import { watchFiles } from '../../lense/watch-files.mjs';
+import { watchFiles, watchPaths } from '../../lense/watch-files.mjs';
+import { watchReplacedRoots } from './replaced-roots.mjs';
+
+// These watches stay with a folder that was replaced, so the roots are compared as well.
+const watchPortably = (roots, options) => watchReplacedRoots(roots, (paths) => watchPaths(paths, options));
 
 /** The source watcher of both hosts. `since` and `previous` as for watchFiles(), which finds the changes that were not
  * reported. `platform` and `watchFolder` (fs.watch) are for tests. */
@@ -12,11 +16,8 @@ export function watchSources(
   options = {},
   { since, previous, platform = process.platform, watchFolder = watch } = {},
 ) {
-  return watchFiles(roots, options, {
-    since,
-    previous,
-    ...(platform === 'win32' ? { create: (...watched) => watchWindowsSources(...watched, watchFolder) } : {}),
-  });
+  const create = platform === 'win32' ? (...watched) => watchWindowsSources(...watched, watchFolder) : watchPortably;
+  return watchFiles(roots, options, { since, previous, create });
 }
 
 /** Windows directory notifications are recursive in the OS. Avoid installing

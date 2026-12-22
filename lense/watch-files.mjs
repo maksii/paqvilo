@@ -97,6 +97,9 @@ function watchesChanged(except, sharedStream) {
   if (sharedStream) for (const later of live) if (later !== except) later();
 }
 
+/** The watcher underneath wherever the operating system reports no whole folder tree: chokidar. */
+export const watchPaths = (paths, options) => chokidar.watch(paths, watchOptions(paths, options));
+
 /**
  * chokidar.watch(roots, options) that also emits `all` for a change that was not reported (see above); `check()` does
  * the comparison at once. A file is announced once, whichever way it was noticed.
@@ -115,10 +118,7 @@ export function watchFiles(
   { since, previous, create, checkDelay = CHECK_DELAY_MS, sharedStream = process.platform === 'darwin' } = {},
 ) {
   const watched = [roots].flat().filter(Boolean);
-  const inner = (create ?? ((paths, settings) => chokidar.watch(paths, watchOptions(paths, settings))))(
-    watched,
-    options,
-  );
+  const inner = (create ?? watchPaths)(watched, options);
   const events = new EventEmitter();
   const before = previous?.[STATE];
   // `known`: the stamp of each file as its reader was last told, or found it. A replaced watcher hands it over.

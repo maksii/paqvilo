@@ -88,10 +88,25 @@ const XML_LIMIT = 128 * 1024 * 1024;
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'bin', 'obj', '.paqvilo']);
 // Directories of an unpacked solution tree that carry table metadata.
 // Inventory folders (solution-inventory.mjs) are listed, not imported.
-const TREE_DIRS = new RegExp(
-  `^(?:appmodules|appmodulesitemaps|sitemaps|workflows|entities|formulas|entityrelationships|other|optionsets|environmentvariabledefinitions|pluginassemblies|plugintypes|sdkmessageprocessingsteps|sdkmessages|webresources|${INVENTORY_TREE_DIRS.join('|')})$`,
-  'i',
-);
+export const SOLUTION_TREE_FOLDER_NAMES = Object.freeze([
+  'appmodules',
+  'appmodulesitemaps',
+  'sitemaps',
+  'workflows',
+  'entities',
+  'formulas',
+  'entityrelationships',
+  'other',
+  'optionsets',
+  'environmentvariabledefinitions',
+  'pluginassemblies',
+  'plugintypes',
+  'sdkmessageprocessingsteps',
+  'sdkmessages',
+  'webresources',
+  ...INVENTORY_TREE_DIRS,
+]);
+const TREE_DIRS = new RegExp(`^(?:${SOLUTION_TREE_FOLDER_NAMES.join('|')})$`, 'i');
 // Every standard Dataverse table owns these columns; a definition that exports its
 // primary key and all of them is a full table export rather than a column patch.
 const STANDARD_COLUMNS = ['createdon', 'createdby', 'modifiedon', 'modifiedby', 'statecode', 'statuscode'];
@@ -396,15 +411,20 @@ async function yamlSolutionFacts(manifest, diagnostics = []) {
 
 // The component paths a YAML solution's solutioncomponents.yml lists (`- Path: entities/x_item`, or `'@path': /entities/x_item` as
 // Dataverse Git integration writes it), lower case, without slashes
-// at the ends; empty when the file is absent.
+// at the ends; empty when the file is absent. A file that cannot be used is an error: without it, the solution would hold
+// the components of every other solution in the repository.
 async function yamlComponentPaths(manifest) {
+  const source = path.join(path.dirname(manifest.file), 'solutioncomponents.yml');
   let document;
   try {
-    document = YAML.parse(await fs.readFile(path.join(path.dirname(manifest.file), 'solutioncomponents.yml'), 'utf8'), {
-      maxAliasCount: 100,
+    document = YAML.parse(await fs.readFile(source, 'utf8'), { maxAliasCount: 100 });
+    if (!document || typeof document !== 'object') throw new Error('The file holds no list of component paths.');
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    const message = error.message.split('\n')[0];
+    throw new DataError(`${source} cannot be used: ${message}`, 409, 'SOLUTION_YAML_INVALID', {
+      diagnostics: [{ code: 'SOLUTION_YAML_INVALID', severity: 'error', source, message }],
     });
-  } catch {
-    return [];
   }
   const paths = [];
   const visit = (value, depth = 0) => {
@@ -419,7 +439,10 @@ async function yamlComponentPaths(manifest) {
   return paths.filter(Boolean);
 }
 
-/** Whether a YAML solution ({ file }) holds a repository path (lower case, relative to the repository). */
+/**
+ * Whether a YAML solution ({ file }) holds a repository path (lower case, relative to the repository). A list that cannot
+ * be used is SOLUTION_YAML_INVALID.
+ */
 export async function yamlMembership(solution) {
   const paths = await yamlComponentPaths(solution);
   // A listed path names a component folder or a component file without its extension (optionsets/x_status).
@@ -1223,7 +1246,10 @@ function xmlZipEntry(bytes, member, classified) {
         // "solutioncomponents.yml in each solution controls which component paths belong to that solution"); a solution
         // without that list holds every component folder.
         for (const solution of tree.solutions) {
-          const member = await yamlMembership(solution);
+          const member = await yamlMembership(solution).catch((error) => {
+            diagnostics.push(...error.details.diagnostics);
+            return () => false;
+          });
           input.trees.push(layers.length);
           layers.push({
             inputIndex,
@@ -1908,6 +1934,20 @@ const SIMPLE_TYPES = {
   owner: 'lookup',
 };
 
+// Metadata without a Solution folder structure (an unzipped Solution, an empty root): the top-level folders it was read
+// from, for the source watcher. Undefined for an unpacked Solution, whose folders are known.
+const looseFolders = (layer) =>
+  layer.loose
+    ? [
+        ...new Set(
+          layer.files
+            .map((file) => path.relative(layer.dir, file.path).split(path.sep))
+            .filter((parts) => parts.length > 1)
+            .map(([folder]) => folder),
+        ),
+      ]
+    : undefined;
+
 /** Combine ordered layers: later layers replace earlier column definitions and table properties they export. */
 // The modules whose code builds a schema from scanned facts: a stored schema is reused only by the same code.
 const SCHEMA_BUILDERS = [
@@ -2094,6 +2134,7 @@ function compileSolutionSchema(scan, { lcid }) {
         dir: layer.dir,
         type: layer.type,
         format: layer.format,
+        looseFolders: looseFolders(layer),
         manifestFile: layer.format === 'yaml' ? layer.manifestFile : undefined,
         solution: layer.name,
         // The manifest's identity, for the solution and publisher rows a loaded organization lists.

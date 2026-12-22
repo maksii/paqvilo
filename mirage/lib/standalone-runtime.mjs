@@ -1575,7 +1575,7 @@ function profileDefaultLocation({ setup, project }) {
       if (watcher && watchedSourceSignature !== sourceSignature()) await restartWatcher();
     }
     const sourceSignature = () =>
-      JSON.stringify((sources.solutionData.layers ?? []).map((layer) => [layer.type, layer.dir]));
+      JSON.stringify((sources.solutionData.layers ?? []).map((layer) => [layer.type, layer.dir, layer.looseFolders]));
     // Shared by a watcher and the one that replaces it: a reload the first one asked for still runs.
     let reloadTimer;
     async function restartWatcher() {
