@@ -233,7 +233,8 @@ platform's 10 GB (`FU00006`).
 
 Downloads follow `DownloadViaSASUri` (default true). The download route answers 302 to a read URL that stands in for the
 Azure blob SAS URL: `/_api/file/sas/<container>/<annotationid>/<name>` on the portal origin, with the service SAS query
-names `se` (expiry), `sp=r`, `sr=b`, `rscd` and `rsct` (the file name and type) and `sig`. It expires after
+names `se` (expiry), `sp=r`, `sr=b`, `rscd` and `rsct` (the file name and type) and `sig`. A name
+outside ASCII is in `rscd` as `filename*=UTF-8''`, because Azure cuts raw letters to one byte. It expires after
 `DownloadSASUriExpiryTimeSpan`, a .NET TimeSpan (`[d.]hh:mm[:ss]` or whole days, default `00:10:00`); a value that is
 not a positive span keeps the default and records `FILE_API_SETTING_INVALID`, and a longer one than 7 days is held at
 7 days. The read URL answers as Azure Get Blob does: 200, or 206 with `Content-Range` for a `Range` or `x-ms-range` of

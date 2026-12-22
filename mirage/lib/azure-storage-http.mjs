@@ -105,7 +105,7 @@ async function stream(res, body) {
  * A header value Node can send: it writes one byte per character, so a text with a character above U+00FF goes out as UTF-8.
  * Other text, in Latin-1 or already encoded, keeps its bytes.
  */
-export const headerText = (value) =>
+const headerText = (value) =>
   /[\u0100-\uffff]/.test(String(value)) ? Buffer.from(String(value), 'utf8').toString('latin1') : value;
 // Released Azure clients for Node.js do not decode character references (azure-sdk-for-js issue 40799): the text would hold
 // `&#xD;` itself. They get the raw character, which they read as a line feed.
@@ -181,8 +181,9 @@ export async function listenStorage({ service, accounts, key, host = '127.0.0.1'
 }
 
 /** An error of the Blob and Queue services: the code is a header too, and the reason phrase is the message. */
-export const xmlError = ({ code, message }, requestId) => {
+export const xmlError = ({ code, message, elements = {} }, requestId) => {
   const details = `${message}\nRequestId:${requestId}\nTime:${new Date().toISOString()}`;
-  const { headers, body } = xmlReply(0, xml('Error', [xml('Code', code), xml('Message', details)]));
+  const more = Object.entries(elements).map(([name, text]) => xml(name, text));
+  const { headers, body } = xmlReply(0, xml('Error', [xml('Code', code), xml('Message', details), ...more]));
   return { headers: { ...headers, 'x-ms-error-code': code }, body: `\uFEFF${body}`, reason: message };
 };

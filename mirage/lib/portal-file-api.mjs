@@ -38,7 +38,7 @@ import { platformErrorDocument } from './page-error-presentation.mjs';
 import { siteSetting } from './redirects.mjs';
 import { releaseBody } from './storage-provider.mjs';
 import { validBlobContainer } from './storage-settings.mjs';
-import { contentDisposition, siteHeaders } from './response-headers.mjs';
+import { BLOB_LINK_HEADER_REFUSED, blobLinkHeader, contentDisposition, siteHeaders } from './response-headers.mjs';
 import { assertAntiForgeryToken, correlationHeaders, webApiErrorResponse } from './webapi-handler.mjs';
 
 const MB = 1024 * 1024;
@@ -785,9 +785,17 @@ const AUTHENTICATION_FAILED =
 const BLOB_MESSAGES = new Map([
   ['AuthenticationFailed', AUTHENTICATION_FAILED],
   ['BlobNotFound', 'The specified blob does not exist.'],
+  ['InvalidQueryParameterValue', 'Value for one of the query parameters specified in the request URI is invalid.'],
   ['InvalidRange', 'The range specified is invalid for the current size of the resource.'],
 ]);
 const BLOB_DETAILS = ['Signature did not match.', 'Signature not valid in the specified time frame.'];
+
+const REFUSED_PARAMETERS = new Map(
+  ['rscd', 'rsct'].map((name) => [
+    name,
+    `<QueryParameterName>${name}</QueryParameterName><Reason>${BLOB_LINK_HEADER_REFUSED}</Reason>`,
+  ]),
+);
 
 // Azure's error body: <Error><Code/><Message/></Error> with RequestId and Time lines, and the code in x-ms-error-code.
 // A HEAD answers the same status and headers without the body (the error code is in x-ms-error-code).
@@ -796,7 +804,9 @@ function blobError(res, cause, { head = false } = {}) {
   const code = BLOB_MESSAGES.has(cause.code) ? cause.code : 'InternalError';
   const message = BLOB_MESSAGES.get(code) ?? 'Server encountered an internal error. Please try again after some time.';
   const known = BLOB_DETAILS.find((text) => text === cause.details.detail);
-  const detail = known ? `<AuthenticationErrorDetail>${known}</AuthenticationErrorDetail>` : '';
+  const detail = known
+    ? `<AuthenticationErrorDetail>${known}</AuthenticationErrorDetail>`
+    : (REFUSED_PARAMETERS.get(cause.details.parameter) ?? '');
   const body = `<?xml version="1.0" encoding="utf-8"?><Error><Code>${code}</Code><Message>${message}\nRequestId:${requestId}\nTime:${new Date().toISOString()}</Message>${detail}</Error>`;
   res.writeHead(code === 'InternalError' ? 500 : cause.status, {
     'content-type': 'application/xml',
@@ -844,6 +854,13 @@ function readUrlFields(blobPath, url, deps, container) {
   return fields;
 }
 
+// The type and name that the read URL gives, as Azure sends them.
+function readUrlHeader(fields, parameter) {
+  const sent = blobLinkHeader(fields[parameter]);
+  if (sent === null) throw blobFailure(400, 'InvalidQueryParameterValue', BLOB_LINK_HEADER_REFUSED, { parameter });
+  return sent;
+}
+
 // The blob (Get Blob, or its properties alone for a HEAD), with Azure's BlobNotFound and InvalidRange.
 async function blobObject(storage, blobPath, { head, range }) {
   try {
@@ -866,13 +883,15 @@ async function blobObject(storage, blobPath, { head, range }) {
 async function blobRead(blobPath, req, res, url, deps, { head = false } = {}) {
   const { container, storage } = azureStorage(deps);
   const fields = readUrlFields(blobPath, url, deps, container);
+  const type = readUrlHeader(fields, 'rsct'),
+    disposition = readUrlHeader(fields, 'rscd');
   const range = head ? null : blobRange(req);
   const object = await blobObject(storage, blobPath, { head, range });
   const partial = Boolean(range && object.range);
   const length = partial ? object.range.end - object.range.start + 1 : object.size;
   const headers = {
-    'content-type': fields.rsct || object.contentType || 'application/octet-stream',
-    'content-disposition': fields.rscd || 'attachment',
+    'content-type': type || object.contentType || 'application/octet-stream',
+    'content-disposition': disposition || 'attachment',
     'x-content-type-options': 'nosniff',
     'accept-ranges': 'bytes',
     'x-ms-blob-type': 'BlockBlob',

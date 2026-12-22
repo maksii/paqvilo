@@ -293,41 +293,75 @@ test('requests without a valid signature are refused and never show the expected
   }
 });
 
-// Azure's answer to a value outside ASCII is not known. The local endpoint sends what Node can carry: Latin-1 as before, anything else as UTF-8.
-test('a download link can name the file in any language, and cannot add a header line', async (t) => {
+/** open(overrides, method): the blob "a" with the text "content", through a download link that sets these headers. */
+async function downloadLink(t) {
   const { blob, account, endpoints } = await withContainer(t);
-  await blob('PUT', '/orders/a', { headers: text, body: 'content' });
+  assert.equal((await blob('PUT', '/orders/a', { headers: text, body: 'content' })).status, 201);
   const key = accountKey(endpoints);
-  const open = (overrides, method = 'GET') =>
+  return (overrides, method = 'GET') =>
     blob(method, `/orders/a?${serviceSas({ account, key }, 'r', { overrides })}`, { authorization: null });
-  const bytes = (value) => Buffer.from(value, 'latin1');
-  for (const method of ['GET', 'HEAD']) {
-    const polish = await open({ rscd: 'attachment; filename=Za\u017c\u00f3\u0142\u0107.txt' }, method);
-    assert.equal(polish.status, 200, method);
-    assert.equal(
-      bytes(polish.headers['content-disposition']).toString('utf8'),
-      'attachment; filename=Za\u017c\u00f3\u0142\u0107.txt',
+}
+const errorElement = (reply, name) => names(reply.text, name)[0];
+
+// @test-kind observation+security: Azure Blob, rscd of a service SAS, recorded 2026-12-22, two runs; a value can never add a header line
+test('the file name of a download link is sent as the low byte of each UTF-16 unit', async (t) => {
+  const open = await downloadLink(t);
+  for (const [value, sent] of [
+    ['attachment; filename=Za\u017c\u00f3\u0142.txt', 'attachment; filename=Za|\u00f3B.txt'],
+    ['attachment; filename=caf\u00e9.txt', 'attachment; filename=caf\u00e9.txt'],
+    ['attachment; filename=\u0109a.txt', 'attachment; filename=\ta.txt'],
+    ['attachment; filename=%C5%82.txt', 'attachment; filename=%C5%82.txt'],
+    ["attachment; filename*=UTF-8''%C5%82.txt", "attachment; filename*=UTF-8''%C5%82.txt"],
+    [undefined, undefined],
+  ])
+    for (const method of ['GET', 'HEAD']) {
+      const reply = await open(value === undefined ? {} : { rscd: value }, method);
+      assert.deepEqual([reply.status, reply.headers['content-disposition']], [200, sent], `${method} ${value}`);
+    }
+  // The low bytes of U+0107, U+010A, U+017F and of the second half of a surrogate pair are control characters.
+  for (const value of [
+    'attachment; filename=Za\u017c\u00f3\u0142\u0107.txt',
+    'a\u010ax-injected: 1',
+    '\u017f',
+    '\u{1f600}',
+    'a\r\nx-injected: 1',
+    'a\nb',
+    'a\0b',
+    'a\u007fb',
+    '\u0142\u0007',
+  ]) {
+    const refused = await open({ rscd: value });
+    assert.deepEqual([refused.status, code(refused)], [400, 'InvalidQueryParameterValue'], JSON.stringify(value));
+    assert.deepEqual(
+      ['Code', 'QueryParameterName', 'Reason'].map((name) => errorElement(refused, name)),
+      ['InvalidQueryParameterValue', 'rscd', 'HTTP query parameter values contain invalid characters'],
     );
+    const head = await open({ rscd: value }, 'HEAD');
+    assert.deepEqual([head.status, code(head), head.text], [400, 'InvalidQueryParameterValue', '']);
+    for (const { headers } of [refused, head])
+      assert.deepEqual([headers['x-injected'], headers['content-disposition']], [undefined, undefined]);
   }
-  const others = await open({
+});
+
+// @test-kind unproven: only rscd is recorded; the other headers of a download link are assumed to follow the same rule
+test('the other headers of a download link follow the rule of the file name', async (t) => {
+  const open = await downloadLink(t);
+  const { headers } = await open({
     rscc: 'no-store',
     rscd: "attachment; filename*=UTF-8''%C5%82.txt",
     rsce: 'identity',
     rscl: 'pl',
     rsct: 'text/x-\u0142',
   });
-  const { headers } = others;
   assert.deepEqual(
     ['cache-control', 'content-disposition', 'content-encoding', 'content-language'].map((name) => headers[name]),
     ['no-store', "attachment; filename*=UTF-8''%C5%82.txt", 'identity', 'pl'],
   );
-  assert.equal(bytes(headers['content-type']).toString('utf8'), 'text/x-\u0142');
-  const latin = await open({ rscd: 'attachment; filename=caf\u00e9.txt' });
-  assert.equal(latin.headers['content-disposition'], 'attachment; filename=caf\u00e9.txt');
-  for (const value of ['a\r\nx-injected: 1', 'a\nb', 'a\0b', '\u0142\u0007']) {
-    const refused = await open({ rscd: value });
+  assert.equal(headers['content-type'], 'text/x-B');
+  for (const parameter of ['rscc', 'rsce', 'rscl', 'rsct']) {
+    const refused = await open({ [parameter]: 'a\u0107' });
     assert.deepEqual([refused.status, code(refused)], [400, 'InvalidQueryParameterValue']);
-    assert.equal(refused.headers['x-injected'], undefined);
+    assert.equal(errorElement(refused, 'QueryParameterName'), parameter);
   }
 });
 

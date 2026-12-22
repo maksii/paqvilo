@@ -108,11 +108,15 @@ export class AzureStorageError extends Error {
   }
 }
 
-/** { status, code, message } for any error; one that is not in the table keeps its detail out of the reply. */
+/**
+ * { status, code, message, elements } for any error; one that is not in the table keeps its detail out of the reply.
+ * elements: what the XML body of a Blob or Queue error says beside the code and the message, by element name.
+ */
 export function storageFailureOf(error) {
   const code = error instanceof ProviderError ? PROVIDER[error.code] : error?.code;
   if (!Object.hasOwn(FAILURES, code ?? ''))
     return { status: 500, code: 'InternalError', message: FAILURES.InternalError[1] };
   const [status, message, wireCode = code] = FAILURES[code];
-  return { status, code: wireCode, message: error instanceof AzureStorageError ? error.message : message };
+  if (!(error instanceof AzureStorageError)) return { status, code: wireCode, message };
+  return { status, code: wireCode, message: error.message, elements: error.elements };
 }
