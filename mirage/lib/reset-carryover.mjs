@@ -2,6 +2,9 @@ import { createHash } from 'node:crypto';
 import { copyStateGraph } from './state-clone.mjs';
 import { jsonChunks } from './state-stream.mjs';
 
+// Parts that say which solution rows were written before. A reset removes those rows and seeds them again, which it would
+// not do for a solution that is known already: its row then counts as deleted by the user.
+const SOLUTION_ROW_NOTES = new Set(['sourceSolutions', 'solutionComponents']);
 // Application users are created by the administration API and the Organization Web API, not by the settings.
 const USER_TABLES = ['systemuser', 'systemuserroles'];
 // Parts of `dataverse` that describe ordinary rows, which a reset replaces. A write of such a row changes them.
@@ -17,7 +20,9 @@ function carriedSections(state) {
   const scenarios = state.simulator?.scenarios;
   if (Array.isArray(scenarios)) sections.simulator = { scenarios };
   if (!state.dataverse) return sections;
-  sections.dataverse = state.dataverse;
+  sections.dataverse = Object.fromEntries(
+    Object.entries(state.dataverse).filter(([name]) => !SOLUTION_ROW_NOTES.has(name)),
+  );
   // Without its mapping a preset does not know the table as the organization's, and drops the rows.
   for (const section of ['mappings', 'tables']) {
     sections[section] = {};

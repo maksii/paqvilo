@@ -10,7 +10,7 @@ import { parseDuplicateRuleXml } from './dataverse-duplicates.mjs';
 import { solutionLayerFiles } from './solution-content-fingerprint.mjs';
 import { readSolutionWorkflows, workflowExtension } from './dataverse-workflows.mjs';
 import { solutionPluginExtension } from './dataverse-plugin-registration.mjs';
-import { addonHandlerExtension } from './dataverse-addon-common.mjs';
+import { addonHandlerExtension, withUnchangedMetadata } from './dataverse-addon-common.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { parseSolutionXml, descendants, child, childText } from './solution-xml.mjs';
 import { uuidV5 } from './dataverse-security.mjs';
@@ -241,10 +241,12 @@ export async function sourceOrganizationExtensions({
     const { store } = api,
       seeded = seededOf(store),
       changes = {};
-    for (const [logical, rows] of Object.entries(solutionRows)) {
-      const counts = seedLogicalRows(store, seeded, logical, rows);
-      if (counts !== null) changes[logical] = counts;
-    }
+    withUnchangedMetadata(api, () => {
+      for (const [logical, rows] of Object.entries(solutionRows)) {
+        const counts = seedLogicalRows(store, seeded, logical, rows);
+        if (counts !== null) changes[logical] = counts;
+      }
+    });
     return changes;
   };
   // Seeds the customapi tables (dataverseOnly mappings) and the Solution's custom API and duplicate rule rows. install and reset both run it:

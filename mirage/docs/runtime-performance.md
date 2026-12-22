@@ -61,9 +61,12 @@ heap limit in MB = 512 + 4 x inMemoryBytes in MB
 ```
 
 A runtime that has just started needs less: about 75 MB, plus 0.9 to 1.3 times `inMemoryBytes` in a measurement with 30
-generated tables of 27 columns and 126,000 to 252,000 rows. The factor of four leaves room for query indexes, private copies of a transaction and
-tables with many short values. Node's own default is usually about 4 GB, so the rule matters above roughly 900 MB of
-in-memory rows, on a machine with little memory, or when several runtimes share one process.
+generated tables of 27 columns and 126,000 to 252,000 rows. Solutions add their metadata: with 30 layers, 540 tables,
+5,250 forms and views and 2,200 workflows, `inMemoryBytes` was 173 MB, the heap 445 to 480 MB after a start and up to
+820 MB during a reset; with 435,000 rows instead of 126,000 it was 890 MB and 1,820 MB. The factor of four leaves room for
+query indexes, private copies of a transaction and tables with many short values. Node's own default is usually about
+4 GB, so the rule matters above roughly 900 MB of in-memory rows, on a machine with little memory, or when several
+runtimes share one process.
 
 - Set `mirage.nodeHeapMb` in the catalogue or project, or pass `--node-heap MB` to `mirage start`, `dev` or `serve`
   ([start commands and limits](../../docs/configuration.md#start-commands-and-limits)).

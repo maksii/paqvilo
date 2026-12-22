@@ -126,6 +126,36 @@ test('a reset returns the seeded rows, copies the seed and lets later writes com
   assert.deepEqual(names(await readStateFile(stateFile)), ['After the reset', 'Added']);
 });
 
+test('a reset with a Dataverse API holds the Solution and security rows a new start makes', async (t) => {
+  const project = await generatedProject(t, { workflows: 6 });
+  const runtime = await project.startPortal();
+  const { store } = runtime;
+  // A component row gets a new id each time it is written.
+  const keys = {
+    workflow: 'workflowid',
+    solution: 'solutionid',
+    publisher: 'publisherid',
+    solutioncomponent: 'objectid',
+    systemform: 'formid',
+    systemuser: 'systemuserid',
+    calendar: 'calendarid',
+    calendarrule: 'calendarruleid',
+    role: 'roleid',
+    sdkmessage: 'sdkmessageid',
+  };
+  const rows = (state) =>
+    Object.fromEntries(Object.entries(keys).map(([table, id]) => [table, state.tables[table].map((row) => row[id])]));
+  const started = rows(store.state);
+  for (const [table, ids] of Object.entries(started)) assert.ok(ids.length, table);
+  await store.transact(() => {
+    for (const table of ['workflow', 'solution', 'calendarrule']) store.state.tables[table].length = 0;
+  });
+  assert.equal((await resetOf(runtime)).status, 200);
+  assert.deepEqual(rows(store.state), started);
+  await settled(runtime);
+  assert.deepEqual(rows(await readStateFile(project.stateFile)), started);
+});
+
 test('a reset with a Dataverse API is one save, and one that fails leaves the state as it was', async (t) => {
   const project = await generatedProject(t);
   const runtime = await project.startPortal();
@@ -150,7 +180,7 @@ test('a reset with a Dataverse API is one save, and one that fails leaves the st
   // The security rows are seeded last, after the replacement and the tables of every extension.
   const { tableRows } = store;
   store.tableRows = function (table, ...rest) {
-    if (table === 'organization' && !this.tableRowsRefused) {
+    if (table === 'organization' && this.state.tables.workflow?.length && !this.tableRowsRefused) {
       this.tableRowsRefused = true;
       throw new Error('Invented seeding failure');
     }

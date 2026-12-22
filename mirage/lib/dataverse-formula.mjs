@@ -36,7 +36,7 @@ import { createPowerFxEvaluator } from './canvas-power-fx.mjs';
 import { dataverseHost } from './power-fx-dataverse.mjs';
 import { isExactNumeric, roundNumeric } from './exact-numeric.mjs';
 import { packCheck, registerPackExport } from './pack-exports.mjs';
-import { onceReporter, packOverrides } from './dataverse-addon-common.mjs';
+import { onceReporter, packOverrides, withUnchangedMetadata } from './dataverse-addon-common.mjs';
 import { isSecuredField } from './dataverse-fls.mjs';
 import { parse } from './power-fx.mjs';
 import { checkFormulaColumn } from './power-fx-formula-columns.mjs';
@@ -351,7 +351,7 @@ function install(api, options = {}) {
     },
   };
   api.store.setComputedColumns('dataverse-formula', state.provider);
-  (api.readMetadata ?? ((fn) => fn()))(() => reportSecuredInputs(api, state));
+  withUnchangedMetadata(api, () => reportSecuredInputs(api, state));
   api.recordHooks.add('beforeWrite', (c, mapping, { operation, data }) => {
     if (operation === 'delete' || !data) return;
     const formulas = formulaColumnsOf(api, mapping.logicalName);
@@ -416,7 +416,7 @@ function reset(api) {
   state.reporter.clear();
   state.checks.clear();
   if (state.provider) api.store.setComputedColumns('dataverse-formula', state.provider);
-  reportSecuredInputs(api, state);
+  withUnchangedMetadata(api, () => reportSecuredInputs(api, state));
 }
 
 /**

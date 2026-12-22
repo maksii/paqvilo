@@ -271,3 +271,9 @@ export function onceReporter(diagnostic = null) {
     },
   };
 }
+
+/**
+ * Runs `fn`, which writes rows but no form, view, mapping or solution component, with one reading of the metadata
+ * (withReadEpoch in dataverse-solution-metadata.mjs). Each row written alone would compare every form and view again.
+ */
+export const withUnchangedMetadata = (api, fn) => (api.readMetadata ? api.readMetadata(fn, { unchanged: true }) : fn());

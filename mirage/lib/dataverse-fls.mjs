@@ -3,7 +3,7 @@
 import { DataError } from './data-error.mjs';
 import { metadataComponentId, unreadableField } from './dataverse-metadata.mjs';
 import { organizationRecord } from './organization-context.mjs';
-import { onceReporter } from './dataverse-addon-common.mjs';
+import { onceReporter, withUnchangedMetadata } from './dataverse-addon-common.mjs';
 import { fieldKind } from './dataverse-values.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
 import { immutableColumnRights } from './field-rights.mjs';
@@ -754,7 +754,7 @@ export const fieldSecurity = {
       organizationId: () => organizationRecord(store)?.organizationid,
       diagnostic: api.diagnostic ?? null,
     });
-    (api.readMetadata ?? ((fn) => fn()))(() => fls.assertSecurable());
+    withUnchangedMetadata(api, () => fls.assertSecurable());
     api.fieldSecurity = {
       mask: fls.mask,
       maskAll: fls.maskAll,

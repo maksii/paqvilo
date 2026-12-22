@@ -61,14 +61,16 @@ const seen = (sim) => {
   };
 };
 
-async function fixture(t, initial) {
+async function fixture(t, initial, later) {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'source-reload-'));
   ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
   const solution = path.join(root, 'solution');
   await write(solution, initial);
+  const second = path.join(root, 'solution-later');
+  if (later) await write(second, later);
   const options = {
     runtime: { kind: 'dataverse-api' },
-    solutionRoots: [solution],
+    solutionRoots: later ? [solution, second] : [solution],
     projectRoot: root,
     port: 0,
     watch: false,
@@ -122,6 +124,32 @@ test('reload removes them (definition and activation) exactly as a restart does'
   assert.equal(refreshed.changes.customapi.removed, 1);
   await sim.close();
   assert.deepEqual(seen(await start()), reloaded);
+});
+
+test('a component that two layers hold is one row of the later layer, and an unchanged reload writes none', async (t) => {
+  const again = Object.fromEntries(
+    ['customapis/x_Echo/customapi.xml', 'duplicaterules/x_rule/duplicaterule.xml'].map((name) => [
+      name,
+      EXTRA[name].replace('<name>x_Echo<', '<name>Later echo<').replace('Invented widget rule', 'Later widget rule'),
+    ]),
+  );
+  const manifest = BASE['Other/Solution.xml'].replace('InventedReload', 'InventedReloadLater');
+  const { start } = await fixture(t, { ...BASE, ...EXTRA }, { 'Other/Solution.xml': manifest, ...again });
+  const sim = await start();
+  const names = () => ['customapi', 'duplicaterule'].map((table) => sim.store.state.tables[table].map((r) => r.name));
+  assert.deepEqual(names(), [['Later echo'], ['Later widget rule']]);
+  const written = [];
+  const { insertRow } = sim.store;
+  sim.store.insertRow = function (table, ...rest) {
+    written.push(table);
+    return insertRow.call(this, table, ...rest);
+  };
+  await sim.reload();
+  assert.deepEqual(names(), [['Later echo'], ['Later widget rule']]);
+  assert.deepEqual(
+    written.filter((table) => table === 'customapi' || table === 'duplicaterule'),
+    [],
+  );
 });
 
 test('a failed reload leaves the previous registrations', async (t) => {

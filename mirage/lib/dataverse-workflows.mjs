@@ -18,6 +18,7 @@ import { clockFunction, stampMs, systemClock, systemIds } from './runtime-clock.
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { DataError } from './data-error.mjs';
+import { withUnchangedMetadata } from './dataverse-addon-common.mjs';
 import { createPayloadReader } from './dataverse-payload-reader.mjs';
 import { invokeTrustedHandler } from './trusted-handler-invocation.mjs';
 import { descendants, parseSolutionXml } from './solution-xml.mjs';
@@ -35,7 +36,7 @@ import { portalCallerUserId } from './plugin-portal-caller.mjs';
 import { organizationPrincipalContext } from './dataverse-principal-context.mjs';
 import { solutionLayerFiles } from './solution-content-fingerprint.mjs';
 import { processActionMessage } from './custom-process-actions.mjs';
-import { syncProcessActionMessages } from './dataverse-plugin-registration.mjs';
+import { seedLaterMessages, syncProcessActionMessages } from './dataverse-plugin-registration.mjs';
 import { contextUrl, dataverseError } from './dataverse-odata.mjs';
 import { ownerColumns, uuidV5 } from './dataverse-security.mjs';
 import { committedJobs, encodeEvent, liveJob, stageCommittedJobs, traceJob } from './committed-work.mjs';
@@ -2025,12 +2026,11 @@ export function workflowExtension(config = {}) {
     return facts;
   };
   const factsOf = (store, facts = solutionFacts()) => withInvitationProcesses(store, facts);
-  // Workflow rows change no column metadata: one metadata projection serves every row the seed removes and inserts.
-  const seedRows = (api, facts) =>
-    (api.readMetadata ?? ((fn) => fn()))(() => seedWorkflows(api.store, indexBypass(api, facts)));
+  const seedRows = (api, facts) => withUnchangedMetadata(api, () => seedWorkflows(api.store, indexBypass(api, facts)));
   const seed = (api) =>
     api.store.transact(() => {
       seedRows(api, factsOf(api.store));
+      seedLaterMessages(api);
       syncProcessActionMessages(api);
     });
   return {

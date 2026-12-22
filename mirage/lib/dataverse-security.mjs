@@ -706,15 +706,28 @@ function addUser(store, organizationId, id, fields, roles) {
 // an inner calendar of one 24-hour available span (a recorded user calendar, read with GETs of calendars and their rules).
 const ALL_DAYS = 'FREQ=WEEKLY;INTERVAL=1;BYDAY=SU,MO,TU,WE,TH,FR,SA';
 const CALENDAR_GROUP = 'FC5769FC-4DE9-445d-8F4E-6E9869E60857';
+const calendarIdOf = (userId) => uuidV5(userId, 'calendar');
 function userCalendar(store, organizationId, userId) {
   const user = rowOf(store, 'systemuser', userId);
-  if (!user || user.calendarid) return;
+  if (user && !user.calendarid) writeCalendar(store, organizationId, user);
+}
+// A reset keeps the users and removes their calendars, which are written again.
+function restoreUserCalendars(store, organizationId) {
+  const present = new Set(rowsOf(store, 'calendar').map((row) => key(row.calendarid)));
+  for (const user of rowsOf(store, 'systemuser')) {
+    const named = refId(user.calendarid);
+    if (named && !present.has(key(named)) && sameId(named, calendarIdOf(user.systemuserid)))
+      writeCalendar(store, organizationId, user);
+  }
+}
+function writeCalendar(store, organizationId, user) {
+  const userId = user.systemuserid;
   const ref = (logical, id) => ({ id, logical_name: logical, name: '' });
   const scope = {
     businessunitid: ref('businessunit', rootId(organizationId)),
     organizationid: ref('organization', organizationId),
   };
-  const outer = uuidV5(userId, 'calendar'),
+  const outer = calendarIdOf(userId),
     inner = uuidV5(userId, 'calendar:inner');
   const calendars = rowsOf(store, 'calendar'),
     rules = rowsOf(store, 'calendarrule');
@@ -1232,6 +1245,7 @@ function seedSecurity(store, settings, schema) {
   for (const app of settings.applications ?? []) userIds[app.appId] = applicationUser(store, settings, app);
   for (const user of settings.users ?? [])
     userIds[interactiveObjectId(settings, user)] = interactiveUser(store, settings, user);
+  restoreUserCalendars(store, org);
   return { organizationId: org, rootBusinessUnitId: root, systemUserId, roleIds, userIds };
 }
 
