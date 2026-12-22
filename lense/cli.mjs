@@ -301,10 +301,6 @@ try {
   for (const option of Object.keys(values))
     if (!allowed[command].includes(option))
       throw Object.assign(new Error(`--${option} is not supported by ${command}`), { code: 'unsupported_option' });
-  for (const [option, value] of Object.entries(values)) {
-    if (!['search', 'port'].includes(option) && (Array.isArray(value) ? value.includes('') : value === ''))
-      throw new Error(`--${option} must not be empty`);
-  }
   if (values.portals !== undefined && !['selected', 'all'].includes(values.portals))
     throw new Error('--portals must be selected or all');
   if (values.scope !== undefined && !['all', 'changed'].includes(values.scope))

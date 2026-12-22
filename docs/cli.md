@@ -166,8 +166,15 @@ On a Node.js version older than 26.13.1, every command prints the found and the 
 ## Defaults and validation
 
 - Lense settings resolve from explicit flags, shell `PAQVILO_*`, `.env`, `paqvilo.config.local.yml`, then the catalogue
-  ([precedence](configuration.md#personal-settings-and-worktrees)). Empty option values are rejected rather than falling
-  back to a default; an empty resource search means no filter.
+  ([precedence](configuration.md#personal-settings-and-worktrees)). Every command rejects an empty or blank option value
+  (`--source ""`, as a script with an unset variable passes) rather than falling back to a default. The one exception is
+  an empty resource search, which means no filter.
+- `mirage inspect` checks the startup preset and the same settings as `mirage preflight` (observed behaviour, data packs,
+  operation modes, connections) and fails with the same message. It reads the Solutions a start would use, from
+  `--solution-root`, the catalogue or discovery, and reports them in `solutionLayers`, `solutionData`,
+  `solutionMetadata` and `diagnostics`.
+- `--state FILE` is used as given by `mirage start` and `mirage serve`. Only a `mirage serve --project` that runs several
+  portals at once gives each its own folder: `DIR/FILE` becomes `DIR/<portal>/FILE`.
 - Argument mistakes are rejected before source reads or startup where the command can check them independently; Mirage
   `data --rows` and `--count` are checked even when the selected catalogue or project is missing.
 - `resources`: 100 results at offset 0 by default; `--limit` is 1–500.

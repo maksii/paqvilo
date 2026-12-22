@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 import { constants, cpSync } from 'node:fs';
 import { assertScaffoldPath, prepareScaffoldDirectory } from '../scaffold.mjs';
 import { endOnLostReader, forwardTerminationSignals } from '../signal-forwarding.mjs';
-import { parseOptions } from '../cli-options.mjs';
+import { DEMO_OPTIONS, parseOptions } from '../cli-options.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const STARTER = path.join(ROOT, 'examples/project');
@@ -214,11 +214,6 @@ async function reuseExistingDemo(target, existing) {
 }
 
 function validateDemoOptions(values) {
-  for (const [key, value] of Object.entries(values)) {
-    const entries = Array.isArray(value) ? value : [value];
-    if (entries.some((item) => typeof item === 'string' && !item.trim()))
-      throw new Error(`--${key} must not be empty or whitespace`);
-  }
   if (values.browser && !['msedge', 'chrome', 'chromium'].includes(values.browser))
     throw new Error('--browser must be msedge, chrome or chromium');
   if (
@@ -230,24 +225,7 @@ function validateDemoOptions(values) {
     throw new Error('--scaffold cannot be combined with browser, headless or debug-port options');
 }
 
-// Repeated string options keep their last value. parseOptions refuses repeats unless an option is `multiple`.
-const lastValue = (value) => (Array.isArray(value) ? value.at(-1) : value);
-
-export function parseDemoOptions(args) {
-  const { values, positionals } = parseOptions({
-    args,
-    options: {
-      dir: { type: 'string', multiple: true },
-      browser: { type: 'string', multiple: true },
-      headless: { type: 'boolean' },
-      'debug-port': { type: 'string', multiple: true },
-      scaffold: { type: 'boolean' },
-      help: { type: 'boolean', short: 'h' },
-    },
-  });
-  const chosen = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, lastValue(value)]));
-  return { values: { dir: './paqvilo-example', ...chosen }, positionals };
-}
+export const parseDemoOptions = (args) => parseOptions({ args, options: DEMO_OPTIONS });
 
 // Every demo start resets the data to the sample; the catalogue's bootstrap mode keeps state for `npm run dev`.
 const DEMO_PRESET_ARGUMENTS = Object.freeze(['--preset', 'example-demo', '--preset-mode', 'always']);

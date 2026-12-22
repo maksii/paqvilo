@@ -147,7 +147,7 @@ import {
   withPlatformTags,
 } from './lib/render-provenance.mjs';
 import { assetKind } from './lib/asset-type.mjs';
-import { builtinPresets, listPresets, listRuntimePresets } from './lib/presets.mjs';
+import { builtinPresets, listPresets, listRuntimePresets, presetChoices } from './lib/presets.mjs';
 import {
   applyPortalOverrides,
   bindPortalEnvironment,
@@ -4324,6 +4324,12 @@ async function startSimulator(options) {
     { applyConfiguration = false, returnState = true, via = 'manual' } = {},
   ) => {
     const preset = resolvePreset(store.state, name, generatedPresets, store.recordContext());
+    // Before the start completes there is no /_sim/ to list the presets.
+    if (!preset && via === 'startup')
+      throw error(
+        `Preset '${name}' not found. ${presetChoices(name, { state: store.state, library: generatedPresets })}`,
+        404,
+      );
     if (!preset) throw presetNotFound(name);
     const replaced = ['mappings', 'tables', 'permissions', 'plugins', 'settings'].filter(
       (key) => preset[key] !== undefined,

@@ -32,11 +32,6 @@ export async function runSetup(args) {
     console.log(SETUP_HELP);
     return 0;
   }
-  for (const [key, value] of Object.entries(values)) {
-    const entries = Array.isArray(value) ? value : [value];
-    if (entries.some((item) => typeof item === 'string' && !item.trim()))
-      throw new Error(`--${key} must not be empty or whitespace`);
-  }
   if (values.config && values.project)
     throw new Error(
       `--config ${values.config} and --project ${values.project} are alternatives; select one: --config for a catalogue or --project for a standalone Mirage project.`,

@@ -177,7 +177,7 @@ test('Dataverse diagnostics use the requested stream and retain the JSON error p
   assert.equal(commonJson.stderr, '');
   assert.match(JSON.parse(commonJson.stdout).error.message, /--connection/);
   const blank = run('export', '--connection', 'missing.json', '--solution', '', '--out', 'out.zip', '--json');
-  assert.match(JSON.parse(blank.stdout).error.message, /--solution required/);
+  assert.match(JSON.parse(blank.stdout).error.message, /--solution must not be empty/);
   const terminator = run('plan', '--', '--json');
   assert.equal(terminator.status, 1);
   assert.equal(terminator.stdout, '');

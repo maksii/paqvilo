@@ -1433,6 +1433,7 @@ export async function bootstrapProject(project, { lcid = project.lcid ?? 1033, c
       observed: source.observed,
       pluginAssemblyBuilds: project.pluginAssemblyBuilds ?? null,
       pluginAssemblySources: project.pluginAssemblySources ?? null,
+      selectedPluginRoot: project.selectedPluginRoot ?? null,
     });
     const solutionData = await importSolutionData(roots, { scan, schema, sideHashes, lcid });
     portals.push({ ...source, portal, metadata, solutionData, activeProfiles });

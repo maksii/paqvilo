@@ -3,6 +3,7 @@
 // description (organization-host.mjs composeHostDescription) and asks it, so offline and live preflight share one
 // composition. The report names requirements by id and status only: secrets, connection ids and other configured values
 // are never printed.
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { simulationSettings } from './simulation-settings.mjs';
 import { globMatcher } from './capability-registry.mjs';
@@ -405,7 +406,34 @@ async function savedFindings({ stateFile, preset, presetMode, startupProfile, pa
   });
 }
 
-async function composePreflight({
+/** The preset a start applies to a fresh state: null for one that only the saved state has. An unknown preset is refused. */
+async function freshPreset(preset, { stateFile, portal, metadata, packs }) {
+  if (!preset) return null;
+  const [{ presetLibrary, presetDescriptor }, { presetChoices }] = await Promise.all([
+    import('./preset-registry.mjs'),
+    import('./presets.mjs'),
+  ]);
+  const library = presetLibrary({ portal, metadata, packs });
+  if (presetDescriptor(library, preset)) return preset;
+  const state = await savedPresets(stateFile);
+  if (Object.hasOwn(state.presets ?? {}, preset)) return null;
+  throw new Error(`Unknown preset '${preset}'. ${presetChoices(preset, { state, library })}`);
+}
+
+async function savedPresets(stateFile) {
+  if (!stateFile || !existsSync(stateFile)) return {};
+  const { StateStorage } = await import('./state-storage.mjs');
+  return new StateStorage(stateFile).load({ sections: ['presets'] });
+}
+
+/** Refuses the settings that preflight and a start with the same options refuse. */
+export async function checkConfiguration(options) {
+  const { description } = await describeConfiguration(options);
+  await description.close();
+}
+
+/** Loads the sources and composes the listener-free host of a configuration; the caller closes the description. */
+async function describeConfiguration({
   runtime,
   simulation,
   solutionRoots = [],
@@ -433,16 +461,12 @@ async function composePreflight({
   pluginAssemblyBuilds = null,
   pluginAssemblySources = null,
   selectedPluginRoot = null,
-  pluginSandboxAssemblies = null,
   projectRoot = process.cwd(),
-  scenario = null,
-  strict = false,
   env = process.env,
   initial = null,
   preset = null,
   observed = null,
   stateFile = null,
-  presetMode,
   startupProfile = null,
 }) {
   // The observed settings are validated as the running host validates them (server.mjs), before any source read:
@@ -453,13 +477,11 @@ async function composePreflight({
     catalogue,
     { discoverPacks },
     { composeHostDescription, activeDeploymentProfile },
-    { readSandboxAssemblies },
   ] = await Promise.all([
     import('./solution-runtime-source.mjs'),
     import('./operation-catalogue.mjs'),
     import('./preset-registry.mjs'),
     import('./organization-host.mjs'),
-    import('./plugin-uploaded.mjs'),
   ]);
   const sources = await loadOrganizationSources({
     analysisLimits,
@@ -499,7 +521,7 @@ async function composePreflight({
     simulation: simulationSettings(simulation),
     projectRoot,
     env,
-    preset,
+    preset: await freshPreset(preset, { stateFile, portal, metadata: sources.solutionData, packs }),
     config: {
       connections,
       secrets,
@@ -516,6 +538,24 @@ async function composePreflight({
       profileOperations: startupProfile?.operations,
     },
   });
+  return { description, sources, packs, portal };
+}
+
+async function composePreflight(options) {
+  const {
+    projectRoot = process.cwd(),
+    scenario = null,
+    strict = false,
+    env = process.env,
+    preset = null,
+    presetMode,
+    startupProfile = null,
+    stateFile = null,
+    pluginSandboxAssemblies = null,
+    simulation,
+  } = options;
+  const { readSandboxAssemblies } = await import('./plugin-uploaded.mjs');
+  const { description, sources, packs, portal } = await describeConfiguration(options);
   try {
     // The pluginSandboxAssemblies folder is read as the running host reads it at start (organization-host.mjs).
     const sandbox = pluginSandboxAssemblies

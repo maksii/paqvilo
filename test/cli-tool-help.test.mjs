@@ -114,7 +114,7 @@ test('shared parsing preserves operational defaults, repeated values, empty-valu
   assert.equal(parseToolArgs('acceptance', []).output, '.paqvilo/simulator/acceptance/evidence');
   assert.equal(parseToolArgs('acceptance', []).strict, false);
   assert.deepEqual(parseToolArgs('parity-suite', ['--pack', 'one', '--pack', 'two']).pack, ['one', 'two']);
-  assert.equal(parseToolArgs('parity-suite', ['--label', '']).label, '');
+  assert.throws(() => parseToolArgs('parity-suite', ['--label', '']), /nonempty/);
   assert.throws(() => parseToolArgs('liquid-inventory', ['--portal=']), /nonempty/);
   assert.throws(() => parseToolArgs('capture-shell', ['--', '--help']), /Unexpected argument/);
   assert.throws(() => parseToolHelp('trace', ['--', '--help']), /Unexpected positional/);

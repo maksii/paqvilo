@@ -16,3 +16,16 @@ export function closeMatches(name, names) {
     .slice(0, 3)
     .map(({ candidate }) => candidate);
 }
+
+const MAX_LISTED = 20;
+
+/** What to use instead of the unknown `name`: its close matches, then the `label` (a plural) there are. */
+export function nameChoices(name, names, label) {
+  const known = [...new Set(names)];
+  if (!known.length) return `No ${label} are configured.`;
+  const matches = closeMatches(name, known);
+  const rest = known.length - MAX_LISTED;
+  const listed = known.slice(0, MAX_LISTED).join(', ') + (rest > 0 ? ` and ${rest} more` : '');
+  const close = matches.length ? `Close matches: ${matches.join(', ')}. ` : '';
+  return `${close}Available ${label}: ${listed}.`;
+}

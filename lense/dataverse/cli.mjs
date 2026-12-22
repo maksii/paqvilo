@@ -161,9 +161,6 @@ function selectedFileOption(failed, values) {
   for (const key of contract.required) {
     if (!values[key]?.trim()) throw new Error(`--${key} required for dataverse ${command}`);
   }
-  for (const key of contract.allowed) {
-    if (typeof values[key] === 'string' && !values[key].trim()) throw new Error(`--${key} must not be empty`);
-  }
   // Match exportSolution's identifier contract before loading credentials or contacting Dataverse.
   if (command === 'export' && !/^[a-z][a-z0-9_]*$/i.test(values.solution)) throw new Error('Invalid solution name.');
   if (command === 'register' && values.environment !== undefined) {

@@ -134,7 +134,6 @@ if (['lense', 'mirage'].includes(product) && args.length === 1 && ['--version', 
         const { paqviloCommand } = await import('../lense/command-hint.mjs');
         throw new Error(`doctor requires --setup. Run ${paqviloCommand(['doctor', '--help'])} for options.`);
       }
-      if (values.config !== undefined && !values.config.trim()) throw new Error('--config requires a non-empty value');
       let browser = values.browser;
       let unreadable;
       if (browser !== undefined && !['msedge', 'chrome', 'chromium'].includes(browser))

@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { seedPresetBody } from './solution-schema.mjs';
 import { validatePersonaCatalog } from './persona-catalog.mjs';
 import { cloneStateData } from './state-clone.mjs';
+import { nameChoices } from './close-matches.mjs';
 import {
   LAZY_PRESET,
   OWNED_PRESET,
@@ -245,6 +246,14 @@ export function listPresets({ state = {}, library = {} } = {}) {
     };
   });
 }
+
+/** The presets to choose instead of the unknown `name`. */
+export const presetChoices = (name, sources) =>
+  nameChoices(
+    name,
+    listPresets(sources).map(({ id }) => id),
+    'presets',
+  );
 
 // UI metadata only. Never hydrate a lazy pack just to explain whether an entry or its optional
 // linked configuration can be selected. Standalone hosts have no configuration experiments.

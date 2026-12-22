@@ -11,8 +11,6 @@ const catalogue = {
   env: string('ID'),
   repo: string('DIR'),
 };
-// These tools historically reject empty strings; the other operational parsers accept them.
-const NONEMPTY_VALUES = new Set(['liquid-inventory', 'webapi-inventory', 'render-sweep', 'portal-matrix', 'trace']);
 /** The public help and parsers share these option tables. */
 const TOOL_SCHEMAS = {
   'bootstrap-report': {
@@ -389,14 +387,6 @@ export function parseToolCommand(name, args, { allowPositionals = false, help = 
   }
   const parsed = parseRaw({ args, options, tokens: true, allowPositionals });
   if (!help) assertSourceProfileFlags(parsed.values);
-  for (const token of parsed.tokens)
-    if (
-      NONEMPTY_VALUES.has(name) &&
-      token.kind === 'option' &&
-      options[token.name].type === 'string' &&
-      token.value === ''
-    )
-      throw new Error(`--${token.name} requires a nonempty value`);
   return parsed;
 }
 

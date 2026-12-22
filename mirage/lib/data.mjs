@@ -26,7 +26,13 @@ import {
 } from './native-form-association.mjs';
 import { recordPresetRules } from './pack-rules.mjs';
 import { ruleApplies } from './rule-switches.mjs';
-import { builtinPresets, resolvePreset, compactBuiltinPresets, applyPresetSections } from './presets.mjs';
+import {
+  builtinPresets,
+  resolvePreset,
+  compactBuiltinPresets,
+  applyPresetSections,
+  presetChoices,
+} from './presets.mjs';
 // Preset functions live in presets.mjs; these re-exports keep existing imports working.
 export { resolvePreset, compactBuiltinPresets };
 import { expressionOperator } from './extensions.mjs';
@@ -9077,7 +9083,11 @@ export class DataStore {
   /** startup: the tables a declared pack DATA file owns keep the file's rows (pack DATA is authoritative at startup). */
   async applyPreset(name, { generatedPresets = this.presetLibrary, returnSnapshot = true, startup = false } = {}) {
     const preset = resolvePreset(this.state, name, generatedPresets, this.recordContext());
-    if (!preset) throw new DataError(`Unknown preset ${name}`, 404);
+    if (!preset)
+      throw new DataError(
+        `Unknown preset ${name}. ${presetChoices(name, { state: this.state, library: generatedPresets })}`,
+        404,
+      );
     if (preset.personaCatalog !== undefined) validatePersonaCatalog(preset.personaCatalog, `Preset ${name}`);
     const owned = startup ? this.storageAdapter?.dataOwned : null;
     const transaction = () =>
