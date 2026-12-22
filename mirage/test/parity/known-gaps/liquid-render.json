@@ -1,1 +1,65 @@
-{}
+{
+  "upstream-number-formats#base-neg-#,##0.000": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-neg-C0": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-neg-C3": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-neg-N0": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-neg-P0": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-neg-anything": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-neg-none": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-pos-#,##0.000": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-pos-C0": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-pos-C3": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-pos-N0": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-pos-P0": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-pos-anything": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-pos-none": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-string-#,##0.000": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-string-C0": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-string-C3": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-string-N0": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-string-P0": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-string-anything": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-string-none": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  }
+}

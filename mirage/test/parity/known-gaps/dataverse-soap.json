@@ -1,1 +1,19 @@
-{}
+{
+  "upstream-closed-email#sent:send": {
+    "/result": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/after/0/body/subject": "SendEmail adds a tracking token to the subject of the email; Mirage leaves the subject as it is (recorded 2026-12-22, two runs).",
+    "/after/0/body/isunsafe": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs).",
+    "/after/0/body/safedescription": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs)."
+  },
+  "upstream-closed-email#sent:subject": {
+    "/after/0/body/subject": "SendEmail adds a tracking token to the subject of the email; Mirage leaves the subject as it is (recorded 2026-12-22, two runs).",
+    "/after/0/body/isunsafe": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs).",
+    "/after/0/body/safedescription": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs)."
+  },
+  "upstream-nested-messages#transaction-fault": {
+    "/fault/type": "The organization service answers RetrieveVersion, and ExecuteMultiple and ExecuteTransaction that hold plain requests, over SOAP; Mirage answers that the message is not simulated (recorded 2026-12-22, two runs)."
+  },
+  "upstream-upsert-identities#unknown-id-and-key": {
+    "/fault/message": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs)."
+  }
+}

@@ -1,0 +1,587 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "portal-form-postback",
+  "suite": "upstream-lookup-view",
+  "oracle": {
+    "kind": "native",
+    "name": "Power Pages site and its Dataverse organization",
+    "version": "9.8.9.29",
+    "scope": "Insert and edit postbacks of a basic form whose lookup uses a view that lists only some parents, as a dialog and as a drop-down, with the id of a listed parent, of one the view leaves out, of one the visitor may not read and of none: the answer and the row it left. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-lookup-view-a",
+      "sha256": "6f91b027ca845f68e81aad705e5f17b681266b84e3fabc023489b3b4147bf16d",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-lookup-view-b",
+      "sha256": "0ae0eda0fa1e442bf06fb1ae3177731d652297ddeac9f5742ad0c0517deea104",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "edit:dialog:listed",
+      "input": {
+        "page": "/ctso-up-child-edit-dialog/",
+        "query": {
+          "id": "c5c5c5c5-0000-4000-8000-000000000041"
+        },
+        "fields": {
+          "ctso_name": "edit dialog listed x",
+          "ctso_parent_name": "Invented",
+          "ctso_parent": "c5c5c5c5-0000-4000-8000-000000000031",
+          "ctso_parent_entityname": "ctso_upparent"
+        },
+        "action": "UpdateButton",
+        "readBack": {
+          "table": "ctso_upchild",
+          "match": {
+            "ctso_upchildid": "c5c5c5c5-0000-4000-8000-000000000041"
+          },
+          "columns": ["ctso_name", "ctso_parent"]
+        },
+        "family": "lookup"
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Child Edit Dialog saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_name": "edit dialog listed x",
+            "ctso_parent": "c5c5c5c5-0000-4000-8000-000000000031"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "edit:dialog:missing",
+      "input": {
+        "page": "/ctso-up-child-edit-dialog/",
+        "query": {
+          "id": "c5c5c5c5-0000-4000-8000-000000000041"
+        },
+        "fields": {
+          "ctso_name": "edit dialog missing x",
+          "ctso_parent_name": "Invented",
+          "ctso_parent": "c5c5c5c5-0000-4000-8000-000000000999",
+          "ctso_parent_entityname": "ctso_upparent"
+        },
+        "action": "UpdateButton",
+        "readBack": {
+          "table": "ctso_upchild",
+          "match": {
+            "ctso_upchildid": "c5c5c5c5-0000-4000-8000-000000000041"
+          },
+          "columns": ["ctso_name", "ctso_parent"]
+        },
+        "family": "lookup"
+      },
+      "output": {
+        "status": 500,
+        "redirect": null,
+        "message": null,
+        "validation": [],
+        "rows": [
+          {
+            "ctso_name": "K1",
+            "ctso_parent": "c5c5c5c5-0000-4000-8000-000000000032"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "edit:dialog:outside",
+      "input": {
+        "page": "/ctso-up-child-edit-dialog/",
+        "query": {
+          "id": "c5c5c5c5-0000-4000-8000-000000000041"
+        },
+        "fields": {
+          "ctso_name": "edit dialog outside x",
+          "ctso_parent_name": "Invented",
+          "ctso_parent": "c5c5c5c5-0000-4000-8000-000000000035",
+          "ctso_parent_entityname": "ctso_upparent"
+        },
+        "action": "UpdateButton",
+        "readBack": {
+          "table": "ctso_upchild",
+          "match": {
+            "ctso_upchildid": "c5c5c5c5-0000-4000-8000-000000000041"
+          },
+          "columns": ["ctso_name", "ctso_parent"]
+        },
+        "family": "lookup"
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Child Edit Dialog saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_name": "edit dialog outside x",
+            "ctso_parent": "c5c5c5c5-0000-4000-8000-000000000035"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "edit:dialog:unreadable",
+      "input": {
+        "page": "/ctso-up-child-edit-dialog/",
+        "query": {
+          "id": "c5c5c5c5-0000-4000-8000-000000000041"
+        },
+        "fields": {
+          "ctso_name": "edit dialog unreadable x",
+          "ctso_parent_name": "Invented",
+          "ctso_parent": "c5c5c5c5-0000-4000-8000-000000000034",
+          "ctso_parent_entityname": "ctso_upparent"
+        },
+        "action": "UpdateButton",
+        "readBack": {
+          "table": "ctso_upchild",
+          "match": {
+            "ctso_upchildid": "c5c5c5c5-0000-4000-8000-000000000041"
+          },
+          "columns": ["ctso_name", "ctso_parent"]
+        },
+        "family": "lookup"
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": null,
+        "validation": ["You don't have the appropriate permissions."],
+        "rows": [
+          {
+            "ctso_name": "K1",
+            "ctso_parent": "c5c5c5c5-0000-4000-8000-000000000032"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "edit:dropdown:listed",
+      "input": {
+        "page": "/ctso-up-child-edit-dropdown/",
+        "query": {
+          "id": "c5c5c5c5-0000-4000-8000-000000000041"
+        },
+        "fields": {
+          "ctso_name": "edit dropdown listed x",
+          "ctso_parent": "c5c5c5c5-0000-4000-8000-000000000031",
+          "ctso_parent_entityname": "ctso_upparent"
+        },
+        "action": "UpdateButton",
+        "readBack": {
+          "table": "ctso_upchild",
+          "match": {
+            "ctso_upchildid": "c5c5c5c5-0000-4000-8000-000000000041"
+          },
+          "columns": ["ctso_name", "ctso_parent"]
+        },
+        "family": "lookup"
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Child Edit Dropdown saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_name": "edit dropdown listed x",
+            "ctso_parent": "c5c5c5c5-0000-4000-8000-000000000031"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "edit:dropdown:missing",
+      "input": {
+        "page": "/ctso-up-child-edit-dropdown/",
+        "query": {
+          "id": "c5c5c5c5-0000-4000-8000-000000000041"
+        },
+        "fields": {
+          "ctso_name": "edit dropdown missing x",
+          "ctso_parent": "c5c5c5c5-0000-4000-8000-000000000999",
+          "ctso_parent_entityname": "ctso_upparent"
+        },
+        "action": "UpdateButton",
+        "readBack": {
+          "table": "ctso_upchild",
+          "match": {
+            "ctso_upchildid": "c5c5c5c5-0000-4000-8000-000000000041"
+          },
+          "columns": ["ctso_name", "ctso_parent"]
+        },
+        "family": "lookup"
+      },
+      "output": {
+        "status": 500,
+        "redirect": null,
+        "message": null,
+        "validation": [],
+        "rows": [
+          {
+            "ctso_name": "K1",
+            "ctso_parent": "c5c5c5c5-0000-4000-8000-000000000032"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "edit:dropdown:outside",
+      "input": {
+        "page": "/ctso-up-child-edit-dropdown/",
+        "query": {
+          "id": "c5c5c5c5-0000-4000-8000-000000000041"
+        },
+        "fields": {
+          "ctso_name": "edit dropdown outside x",
+          "ctso_parent": "c5c5c5c5-0000-4000-8000-000000000035",
+          "ctso_parent_entityname": "ctso_upparent"
+        },
+        "action": "UpdateButton",
+        "readBack": {
+          "table": "ctso_upchild",
+          "match": {
+            "ctso_upchildid": "c5c5c5c5-0000-4000-8000-000000000041"
+          },
+          "columns": ["ctso_name", "ctso_parent"]
+        },
+        "family": "lookup"
+      },
+      "output": {
+        "status": 500,
+        "redirect": null,
+        "message": null,
+        "validation": [],
+        "rows": [
+          {
+            "ctso_name": "K1",
+            "ctso_parent": "c5c5c5c5-0000-4000-8000-000000000032"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "edit:dropdown:unreadable",
+      "input": {
+        "page": "/ctso-up-child-edit-dropdown/",
+        "query": {
+          "id": "c5c5c5c5-0000-4000-8000-000000000041"
+        },
+        "fields": {
+          "ctso_name": "edit dropdown unreadable x",
+          "ctso_parent": "c5c5c5c5-0000-4000-8000-000000000034",
+          "ctso_parent_entityname": "ctso_upparent"
+        },
+        "action": "UpdateButton",
+        "readBack": {
+          "table": "ctso_upchild",
+          "match": {
+            "ctso_upchildid": "c5c5c5c5-0000-4000-8000-000000000041"
+          },
+          "columns": ["ctso_name", "ctso_parent"]
+        },
+        "family": "lookup"
+      },
+      "output": {
+        "status": 500,
+        "redirect": null,
+        "message": null,
+        "validation": [],
+        "rows": [
+          {
+            "ctso_name": "K1",
+            "ctso_parent": "c5c5c5c5-0000-4000-8000-000000000032"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "insert:dialog:listed",
+      "input": {
+        "page": "/ctso-up-child-dialog/",
+        "query": {},
+        "fields": {
+          "ctso_name": "insert dialog listed x",
+          "ctso_parent_name": "Invented",
+          "ctso_parent": "c5c5c5c5-0000-4000-8000-000000000031",
+          "ctso_parent_entityname": "ctso_upparent"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upchild",
+          "match": {
+            "ctso_name": "insert dialog listed x"
+          },
+          "columns": ["ctso_name", "ctso_parent"]
+        },
+        "family": "lookup"
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Child Dialog saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_name": "insert dialog listed x",
+            "ctso_parent": "c5c5c5c5-0000-4000-8000-000000000031"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "insert:dialog:missing",
+      "input": {
+        "page": "/ctso-up-child-dialog/",
+        "query": {},
+        "fields": {
+          "ctso_name": "insert dialog missing x",
+          "ctso_parent_name": "Invented",
+          "ctso_parent": "c5c5c5c5-0000-4000-8000-000000000999",
+          "ctso_parent_entityname": "ctso_upparent"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upchild",
+          "match": {
+            "ctso_name": "insert dialog missing x"
+          },
+          "columns": ["ctso_name", "ctso_parent"]
+        },
+        "family": "lookup"
+      },
+      "output": {
+        "status": 500,
+        "redirect": null,
+        "message": null,
+        "validation": [],
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "insert:dialog:outside",
+      "input": {
+        "page": "/ctso-up-child-dialog/",
+        "query": {},
+        "fields": {
+          "ctso_name": "insert dialog outside x",
+          "ctso_parent_name": "Invented",
+          "ctso_parent": "c5c5c5c5-0000-4000-8000-000000000035",
+          "ctso_parent_entityname": "ctso_upparent"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upchild",
+          "match": {
+            "ctso_name": "insert dialog outside x"
+          },
+          "columns": ["ctso_name", "ctso_parent"]
+        },
+        "family": "lookup"
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Child Dialog saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_name": "insert dialog outside x",
+            "ctso_parent": "c5c5c5c5-0000-4000-8000-000000000035"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "insert:dialog:unreadable",
+      "input": {
+        "page": "/ctso-up-child-dialog/",
+        "query": {},
+        "fields": {
+          "ctso_name": "insert dialog unreadable x",
+          "ctso_parent_name": "Invented",
+          "ctso_parent": "c5c5c5c5-0000-4000-8000-000000000034",
+          "ctso_parent_entityname": "ctso_upparent"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upchild",
+          "match": {
+            "ctso_name": "insert dialog unreadable x"
+          },
+          "columns": ["ctso_name", "ctso_parent"]
+        },
+        "family": "lookup"
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": null,
+        "validation": ["You don't have the appropriate permissions."],
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "insert:dropdown:listed",
+      "input": {
+        "page": "/ctso-up-child-dropdown/",
+        "query": {},
+        "fields": {
+          "ctso_name": "insert dropdown listed x",
+          "ctso_parent": "c5c5c5c5-0000-4000-8000-000000000031",
+          "ctso_parent_entityname": "ctso_upparent"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upchild",
+          "match": {
+            "ctso_name": "insert dropdown listed x"
+          },
+          "columns": ["ctso_name", "ctso_parent"]
+        },
+        "family": "lookup"
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Child Dropdown saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_name": "insert dropdown listed x",
+            "ctso_parent": "c5c5c5c5-0000-4000-8000-000000000031"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "insert:dropdown:missing",
+      "input": {
+        "page": "/ctso-up-child-dropdown/",
+        "query": {},
+        "fields": {
+          "ctso_name": "insert dropdown missing x",
+          "ctso_parent": "c5c5c5c5-0000-4000-8000-000000000999",
+          "ctso_parent_entityname": "ctso_upparent"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upchild",
+          "match": {
+            "ctso_name": "insert dropdown missing x"
+          },
+          "columns": ["ctso_name", "ctso_parent"]
+        },
+        "family": "lookup"
+      },
+      "output": {
+        "status": 500,
+        "redirect": null,
+        "message": null,
+        "validation": [],
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "insert:dropdown:outside",
+      "input": {
+        "page": "/ctso-up-child-dropdown/",
+        "query": {},
+        "fields": {
+          "ctso_name": "insert dropdown outside x",
+          "ctso_parent": "c5c5c5c5-0000-4000-8000-000000000035",
+          "ctso_parent_entityname": "ctso_upparent"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upchild",
+          "match": {
+            "ctso_name": "insert dropdown outside x"
+          },
+          "columns": ["ctso_name", "ctso_parent"]
+        },
+        "family": "lookup"
+      },
+      "output": {
+        "status": 500,
+        "redirect": null,
+        "message": null,
+        "validation": [],
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "insert:dropdown:unreadable",
+      "input": {
+        "page": "/ctso-up-child-dropdown/",
+        "query": {},
+        "fields": {
+          "ctso_name": "insert dropdown unreadable x",
+          "ctso_parent": "c5c5c5c5-0000-4000-8000-000000000034",
+          "ctso_parent_entityname": "ctso_upparent"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upchild",
+          "match": {
+            "ctso_name": "insert dropdown unreadable x"
+          },
+          "columns": ["ctso_name", "ctso_parent"]
+        },
+        "family": "lookup"
+      },
+      "output": {
+        "status": 500,
+        "redirect": null,
+        "message": null,
+        "validation": [],
+        "rows": []
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

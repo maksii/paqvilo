@@ -1,0 +1,212 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "dataverse-webapi",
+  "suite": "upstream-reference-outputs",
+  "oracle": {
+    "kind": "native",
+    "name": "Power Pages site and its Dataverse organization",
+    "version": "9.8.9.29",
+    "scope": "A custom API whose only output is an EntityReference, with and without a declared table, and one with a text beside it, called with the id of a row, of none and with a null reference, with the annotations preference and with full and no metadata. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-reference-outputs-a",
+      "sha256": "09386f4531567686a1de43ac0cf3063a19e4baadadd751ecaf8e8b7b7354cb61",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-reference-outputs-b",
+      "sha256": "237e9a7a78eb2910719572c5452280aac964506b5511656937b76c993ae666a1",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "one",
+      "input": {
+        "lane": "reference",
+        "api": "ctso_RefOne",
+        "id": "c5c5c5c5-0000-4000-8000-000000000071",
+        "headers": {}
+      },
+      "output": {
+        "status": 200,
+        "body": {
+          "@odata.context": "<service root>/$metadata#ctso_upstates/$entity",
+          "ctso_upstateid": "c5c5c5c5-0000-4000-8000-000000000071"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "one-annotations",
+      "input": {
+        "lane": "reference",
+        "api": "ctso_RefOne",
+        "id": "c5c5c5c5-0000-4000-8000-000000000071",
+        "headers": {
+          "prefer": "odata.include-annotations=\"*\""
+        }
+      },
+      "output": {
+        "status": 200,
+        "body": {
+          "@odata.context": "<service root>/$metadata#ctso_upstates/$entity",
+          "ctso_upstateid": "c5c5c5c5-0000-4000-8000-000000000071"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "one-metadata-full",
+      "input": {
+        "lane": "reference",
+        "api": "ctso_RefOne",
+        "id": "c5c5c5c5-0000-4000-8000-000000000071",
+        "headers": {
+          "accept": "application/json;odata.metadata=full"
+        }
+      },
+      "output": {
+        "status": 200,
+        "body": {
+          "@odata.context": "<service root>/$metadata#ctso_upstates/$entity",
+          "@odata.type": "#Microsoft.Dynamics.CRM.ctso_upstate",
+          "@odata.id": "ctso_upstates(c5c5c5c5-0000-4000-8000-000000000071)",
+          "@odata.editLink": "ctso_upstates(c5c5c5c5-0000-4000-8000-000000000071)/Microsoft.Dynamics.CRM.ctso_upstate",
+          "ctso_upstateid@odata.type": "#Guid",
+          "ctso_upstateid": "c5c5c5c5-0000-4000-8000-000000000071"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "one-metadata-none",
+      "input": {
+        "lane": "reference",
+        "api": "ctso_RefOne",
+        "id": "c5c5c5c5-0000-4000-8000-000000000071",
+        "headers": {
+          "accept": "application/json;odata.metadata=none"
+        }
+      },
+      "output": {
+        "status": 200,
+        "body": {
+          "ctso_upstateid": "c5c5c5c5-0000-4000-8000-000000000071"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "one-null",
+      "input": {
+        "lane": "reference",
+        "api": "ctso_RefOne",
+        "id": "00000000-0000-0000-0000-000000000000",
+        "headers": {}
+      },
+      "output": {
+        "status": 204,
+        "body": null
+      },
+      "volatile": []
+    },
+    {
+      "id": "one-row-does-not-exist",
+      "input": {
+        "lane": "reference",
+        "api": "ctso_RefOne",
+        "id": "c5c5c5c5-0000-4000-8000-000000000072",
+        "headers": {}
+      },
+      "output": {
+        "status": 200,
+        "body": {
+          "@odata.context": "<service root>/$metadata#ctso_upstates/$entity",
+          "ctso_upstateid": "c5c5c5c5-0000-4000-8000-000000000072"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "two",
+      "input": {
+        "lane": "reference",
+        "api": "ctso_RefTwo",
+        "id": "c5c5c5c5-0000-4000-8000-000000000071",
+        "headers": {}
+      },
+      "output": {
+        "status": 200,
+        "body": {
+          "@odata.context": "<service root>/$metadata#Microsoft.Dynamics.CRM.ctso_RefTwoResponse",
+          "Text": "hello",
+          "Row": {
+            "ctso_upstateid": "c5c5c5c5-0000-4000-8000-000000000071"
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "two-annotations",
+      "input": {
+        "lane": "reference",
+        "api": "ctso_RefTwo",
+        "id": "c5c5c5c5-0000-4000-8000-000000000071",
+        "headers": {
+          "prefer": "odata.include-annotations=\"*\""
+        }
+      },
+      "output": {
+        "status": 200,
+        "body": {
+          "@odata.context": "<service root>/$metadata#Microsoft.Dynamics.CRM.ctso_RefTwoResponse",
+          "Text": "hello",
+          "Row": {
+            "ctso_upstateid": "c5c5c5c5-0000-4000-8000-000000000071"
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "two-null",
+      "input": {
+        "lane": "reference",
+        "api": "ctso_RefTwo",
+        "id": "00000000-0000-0000-0000-000000000000",
+        "headers": {}
+      },
+      "output": {
+        "status": 200,
+        "body": {
+          "@odata.context": "<service root>/$metadata#Microsoft.Dynamics.CRM.ctso_RefTwoResponse",
+          "Text": "hello",
+          "Row": null
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "without-a-declared-table",
+      "input": {
+        "lane": "reference",
+        "api": "ctso_RefOpen",
+        "id": "c5c5c5c5-0000-4000-8000-000000000071",
+        "headers": {}
+      },
+      "output": {
+        "status": 200,
+        "body": {
+          "@odata.context": "<service root>/$metadata#ctso_upstates/$entity",
+          "@odata.type": "#Microsoft.Dynamics.CRM.ctso_upstate",
+          "ctso_upstateid": "c5c5c5c5-0000-4000-8000-000000000071"
+        }
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

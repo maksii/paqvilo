@@ -16,6 +16,13 @@
 //   { lane: 'message', method, path, body }         one unbound or bound message of the Dataverse Web API
 //   { lane: 'soap', request, envelope, rows, table } one SOAP Execute over the named rows -> its result or fault, and
 //                                                  after a delete the names of the rows left
+//   { lane: 'nested', envelope }                     one SOAP Execute that holds other requests -> its result, or its fault
+//                                                  with the position of the request that failed
+//   { lane: 'access', path }                        RetrievePrincipalAccess of the Dataverse Web API -> rights or error
+//   { lane: 'reference', api, id, headers }         a custom API that answers a reference to that row -> the JSON answer
+//   { lane: 'sequence', before, request, after }    requests that set the stage, the request of the case and reads after
+//                                                  it, each of the Dataverse Web API or a SOAP envelope -> its answer and
+//                                                  theirs; <id 1> is the first id the service made in the answers so far
 //   { lane: 'request', method, path, body, signedIn } one page request -> status, and what kind of error page it is
 // A case may name the parent and child tables' permissions (`family`), the visitor's web roles (`roles`) and the rows of
 // the later recording (`named`).
@@ -23,7 +30,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { xmlInfoset } from './adapters/xml-infoset.mjs';
-import { openUpstreamSite, upstreamId } from './upstream-fixture-site.mjs';
+import { openUpstreamSite, registerReferenceApis, upstreamId } from './upstream-fixture-site.mjs';
 
 /**
  * The labelled parts a recorded page printed (`A[…] B[…]`, `ROWS[…] XML[…]`) and, as `text`, what it printed before
@@ -263,9 +270,89 @@ export function projectSoap(status, xml) {
   const [envelope] = xmlInfoset(xml).children;
   return { status, result: envelope.children[0].children[0] };
 }
+/**
+ * A SOAP answer whose result holds other answers. A fault keeps its type, code, message and the index of the request
+ * that failed; a fault inside a result keeps its code and message (the rest names servers, times and call stacks), and
+ * the organization's version number, which every service update changes, is written as 9.2.
+ */
+export function projectNested(status, xml) {
+  const answer = projectSoap(status, reducedFaults(xml));
+  if (!/<(?:\w+:)?OrganizationServiceFault[\s>]/.test(xml)) return answer;
+  return {
+    status,
+    fault: {
+      type: /<OrganizationServiceFault[^>]*\si:type="([^"]*)"/.exec(xml)?.[1] ?? null,
+      code: Number(/<ErrorCode>(-?\d+)</.exec(xml)?.[1]),
+      message: /<Message>([^<]*)</.exec(xml)?.[1] ?? null,
+      index: Number(/FaultedRequestIndex>(\d+)</.exec(xml)?.[1] ?? NaN),
+    },
+  };
+}
+const reducedFaults = (xml) =>
+  xml.replace(/>\d+\.\d+\.\d+\.\d+</g, '>9.2<').replace(/<(\w+:)Fault>([\s\S]*?)<\/\1Fault>/g, (_, prefix, body) => {
+    const kept = ['ErrorCode', 'Message'].map(
+      (name) => new RegExp(`<(?:\\w+:)?${name}>[^<]*</(?:\\w+:)?${name}>`).exec(body)?.[0] ?? '',
+    );
+    return `<${prefix}Fault>${kept.join('')}</${prefix}Fault>`;
+  });
+/** A whole JSON answer, with the address of the service left out. */
+export const projectAnswer = (status, text) => ({
+  status,
+  body: text ? JSON.parse(text.replaceAll(/https?:\/\/[^/"]+\/api\/data\/v9\.2\//g, '<service root>/')) : null,
+});
+/** The rights one principal has on a row, or the error. */
+export const projectAccess = (status, body) => ({ ...projectWrite(status, body), rights: body?.AccessRights ?? null });
 /** A page answer: its status and, when it failed, its type, title and whether it is the site's own page. */
 export const projectRequest = (status, contentType, html) =>
   status === 500 ? { status, contentType, title: /<title>([^<]*)/i.exec(html)?.[1].trim() ?? null } : { status };
+// The time a service stamped and the number in an email's tracking token differ in every run.
+const unstamped = (value) =>
+  JSON.parse(
+    JSON.stringify(value)
+      .replace(/"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z"/g, '"<time>"')
+      .replace(/CRM:\d{7}/g, 'CRM:<number>'),
+  );
+const withoutAnnotations = (value) => {
+  if (Array.isArray(value)) return value.map(withoutAnnotations);
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([name]) => !name.includes('@'))
+      .map(([name, item]) => [name, withoutAnnotations(item)]),
+  );
+};
+/**
+ * One answer of a sequence: its error, or its body without annotations; a download's body is its text. Of the rows of an
+ * answer a step may compare some columns (`columns`), the names of all (`names`) or their number (`count`).
+ */
+export function projectStep({ envelope, columns, names, count }, status, text) {
+  if (envelope) return unstamped(projectSoap(status, text));
+  let body = text || null;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    // An empty answer or the text of a file.
+  }
+  if (body?.error) return { ...projectWrite(status, body), body: null };
+  body = withoutAnnotations(body);
+  if (columns)
+    body.value = body.value.map((row) =>
+      Object.fromEntries(Object.entries(row).filter(([name]) => columns.includes(name))),
+    );
+  if (names) body.value = body.value.map((row) => Object.keys(row).sort());
+  if (count) body = { rows: body.value.length };
+  return { status, error: null, body: unstamped(body) };
+}
+const IDS = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g;
+/** Names the ids the service made <id 1>, <id 2>, … as they appear; `made` keeps them for the sequence. */
+export const nameIds = (value, made) =>
+  JSON.parse(
+    JSON.stringify(value).replace(IDS, (id) => {
+      if (/^(?:c5c5c5c5|00000000)-/.test(id)) return id;
+      if (!made.includes(id)) made.push(id);
+      return `<id ${made.indexOf(id) + 1}>`;
+    }),
+  );
 export const projectChild = (body) => ({
   name: body.ctso_name,
   code: body.ctso_code,
@@ -325,6 +412,60 @@ Object.assign(lanes, {
       for (const id of input.ids ?? []) await site.organization('DELETE', `${set}(${id})`);
     }
   },
+  async nested(site, input) {
+    const { status, text } = await site.soap(input.envelope);
+    return projectNested(status, text);
+  },
+  async sequence(site, input) {
+    const made = [];
+    let deltaLink;
+    const fill = (text) =>
+      text
+        .replaceAll('<administrator>', site.administrator())
+        .replaceAll('<now>', new Date().toISOString())
+        .replaceAll('<delta link>', deltaLink)
+        .replace(/<id (\d+)>/g, (_, n) => made[n - 1]);
+    const send = async (step) => {
+      const { method, path: target, body, file, headers } = step;
+      const { status, text } = step.envelope
+        ? await site.soap(fill(step.envelope))
+        : await site.organization(method, fill(target), {
+            ...(body ? { body: JSON.parse(fill(JSON.stringify(body))) } : {}),
+            ...(file ? { rawBody: file.text } : {}),
+            headers: file
+              ? { 'content-type': 'application/octet-stream', 'x-ms-file-name': file.name }
+              : (headers ?? {}),
+          });
+      deltaLink = /"@odata\.deltaLink":"[^"]*\/v9\.2\/([^"]*)"/.exec(text)?.[1] ?? deltaLink;
+      return nameIds(projectStep(step, status, text), made);
+    };
+    for (const step of input.before) {
+      const { status, error } = await send(step);
+      if (status >= 400) throw new Error(`${step.method} ${step.path} answered HTTP ${status}: ${error.message}`);
+    }
+    const answer = await send(input.request);
+    // A job the request queued has run.
+    await site.app.settle();
+    const after = [];
+    for (const step of input.after) after.push(await send(step));
+    return { ...answer, after };
+  },
+  async access(site, input) {
+    const { status, body } = await site.organization(
+      'GET',
+      input.path.replace('<administrator>', site.administrator()),
+    );
+    return projectAccess(status, body);
+  },
+  async reference(site, input) {
+    site.references ??= registerReferenceApis(site.organization);
+    await site.references;
+    const { status, text } = await site.organization('POST', input.api, {
+      body: { Id: input.id },
+      headers: { prefer: '', ...input.headers },
+    });
+    return projectAnswer(status, text);
+  },
   async request(site, input) {
     const response = await fetch(site.app.url + input.path, {
       method: input.method,
@@ -346,11 +487,12 @@ export function openUpstreamReplay() {
   return {
     async run(input) {
       const { observed, settings = {}, family, roles, named } = input;
-      const key = JSON.stringify([observed, settings, family, roles, named]);
+      const references = input.lane === 'reference';
+      const key = JSON.stringify([observed, settings, family, roles, named, references]);
       if (!sites.has(key)) {
         // The recorded pages of these suites; each case writes its own template into its page.
         const pages = Object.fromEntries(RECORDED_PAGES.map((name) => [name, '']));
-        sites.set(key, await openUpstreamSite({ observed, settings, pages, family, roles, named }));
+        sites.set(key, await openUpstreamSite({ observed, settings, pages, family, roles, named, references }));
       }
       return lanes[input.lane](sites.get(key), input);
     },
@@ -374,4 +516,6 @@ const RECORDED_PAGES = [
   'ctso-up-text',
   'ctso-up-unclosed',
   'ctso-up-more',
+  'ctso-up-last',
+  'ctso-up-formats',
 ];

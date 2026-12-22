@@ -14,7 +14,7 @@
 // redirect's target (site path or external origin and path, query values with record ids replaced), the form's message
 // panel (kind and text), the validation summary entries and, with files, the attachments the created record lists.
 // `readBack` ({ table, match, columns }) adds the rows the post left: the recorded columns of the table's rows whose
-// `match` columns hold the posted values.
+// `match` columns hold the posted values. `family` names the table permissions of an upstream page.
 import os from 'node:os';
 import path from 'node:path';
 import { parse } from 'parse5';
@@ -257,14 +257,14 @@ function readRows(app, { table, match, columns }) {
     .map((row) => Object.fromEntries(columns.map((column) => [column, value(row, column)])));
 }
 
-export default async function run({ page, query = {}, fields, action, files = null, readBack = null }) {
+export default async function run({ page, query = {}, fields, action, files = null, readBack = null, family }) {
   const sourceDir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mirage-replay-form-postback-'));
   let app;
   try {
     const site = siteOf(page);
     const fixtureValue = fixtureValueOf(site);
     await site.write(sourceDir);
-    app = await createSimulator(site.options(sourceDir));
+    app = await createSimulator(family ? site.options(sourceDir, undefined, family) : site.options(sourceDir));
     const send = cookieJar(signInHeaders(app, site.contact, { roles: site.roles }).cookie);
     const address = new URL(page, app.url);
     for (const [key, value] of Object.entries(query)) address.searchParams.set(key, fixtureValue(value));
