@@ -1504,8 +1504,9 @@ function upsertPublisher(store, info) {
   const publisherRows = store.state.tables.publisher;
   let publisher = publisherRows.find((p) => lower(p.uniquename) === lower(info.publisher.uniqueName));
   if (!publisher && info.publisher.uniqueName) {
-    publisher = { publisherid: randomUUID(), uniquename: info.publisher.uniqueName };
-    publisherRows.push(publisher);
+    publisherRows.push({ publisherid: randomUUID(), uniquename: info.publisher.uniqueName });
+    // The stored row, which the values below go to: a paged table keeps a copy of what it takes.
+    publisher = publisherRows.at(-1);
   }
   if (publisher) {
     Object.assign(publisher, {
@@ -1532,8 +1533,8 @@ function recordSolution(api, archive, members) {
   const solutions = store.state.tables.solution;
   let row = solutions.find((s) => lower(s.uniquename) === lower(info.uniqueName));
   if (!row) {
-    row = { solutionid: randomUUID(), uniquename: info.uniqueName, installedon: stamp(api) };
-    solutions.push(row);
+    solutions.push({ solutionid: randomUUID(), uniquename: info.uniqueName, installedon: stamp(api) });
+    row = solutions.at(-1); // the stored row, as for the publisher
   }
   Object.assign(row, {
     friendlyname: info.friendlyName ?? info.uniqueName,
@@ -1586,8 +1587,8 @@ function writeJob(api, { jobId, archive, log, error, progress }) {
   const now = stamp(api);
   let row = rows.find((r) => sameGuid(r.importjobid, jobId));
   if (!row) {
-    row = { importjobid: jobId, startedon: now, createdon: now };
-    rows.push(row);
+    rows.push({ importjobid: jobId, startedon: now, createdon: now });
+    row = rows.at(-1); // the stored row, as for the publisher
   }
   Object.assign(row, {
     modifiedon: now,
