@@ -590,6 +590,11 @@ the same content share it; changed content is prepared again; a deleted step, as
 removes the directory. Only the stored bytes (with the package's assemblies) and the SDK are loaded, and every run
 re-checks the prepared files' hashes.
 
+A stop removes the directories of its runtime. A killed runtime leaves them, and the next start removes them. An
+`owner-<tag>.json` file beside them records the host, PID and start time of their process, so the directories of a running
+one stay. A directory of an older Mirage has no such record. It is removed once it is a week old and older than the last
+start of the computer.
+
 `Microsoft.Xrm.Sdk.dll` is found through `PAQVILO_XRM_SDK` (a path; a missing file fails rather than falling back), then
 the newest `microsoft.crmsdk.coreassemblies/<version>/lib/net462` in the NuGet packages folder (`NUGET_PACKAGES`, else
 `~/.nuget/packages`), then the toolkit checkout's `.paqvilo/ci/sdk-reference/reference/lib/net462` (restored by

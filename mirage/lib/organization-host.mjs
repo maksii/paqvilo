@@ -10,7 +10,9 @@ import {
   sharedClrRuntimePreparer,
   releaseClrRuntime,
   settleClrReleases,
+  canonicalClrDirectory,
 } from './plugin-clr.mjs';
+import { sweepClrDirectories } from './clr-cache-owner.mjs';
 import { readSandboxAssemblies, releaseStaleUploadedRuntimes, releaseUploadedRuntime } from './plugin-uploaded.mjs';
 import { overlayRegisteredSteps } from './dataverse-plugin-registration.mjs';
 import { bulkMessageAvailabilityRecord } from './bulk-message-availability.mjs';
@@ -1767,6 +1769,26 @@ function sandboxAssemblies(c) {
   return sandbox;
 }
 
+// The project's folder of prepared CLR assemblies and their running copies (plugin-clr.mjs).
+const uploadedClrFolder = (c) => path.join(c.projectRoot ?? process.cwd(), '.paqvilo', 'plugin-assemblies');
+
+/** Removes the CLR folders that killed runtimes left in the cache folders this host uses. Never rejects. */
+async function sweepClrFolders(c) {
+  const roots = [uploadedClrFolder(c), ...[...c.descriptors.values()].map((descriptor) => descriptor.cacheRoot)];
+  for (const root of new Set(roots.filter(Boolean).map((folder) => path.resolve(folder)))) {
+    // A folder that does not exist yet, or one reached through a link, has nothing this host may remove.
+    const canonical = await canonicalClrDirectory(root).catch(() => null);
+    if (!canonical) continue;
+    const { held } = await sweepClrDirectories(canonical);
+    if (held.length)
+      c.diagnostic({
+        code: 'PLUGIN_CLR_CLEANUP_HELD',
+        severity: 'info',
+        message: `${held.length} CLR folder(s) of an ended runtime are still held by another process. The next start removes them.`,
+      });
+  }
+}
+
 /** Step 4: the lifecycle methods: backend, extensions, canvas sources, source refresh, organization, API, overrides, close. */
 function hostLifecycle(c) {
   const { store, handlers, providers, diagnostic, runtimes } = c;
@@ -1776,6 +1798,8 @@ function hostLifecycle(c) {
   const ready = () => runsAttached && Boolean(c.backend);
   const lifecycle = {
     async createBackend() {
+      // Beside the start, which does not wait for it; close() does.
+      c.clrSweep ??= sweepClrFolders(c);
       c.backend = await createOrganizationBackend({
         store,
         items: c.pluginSteps,
@@ -1786,7 +1810,7 @@ function hostLifecycle(c) {
         // Registered uploaded assemblies are prepared under the project's ignored .paqvilo cache (plugin-uploaded.mjs), with
         // the pluginSandboxAssemblies folder read once here: a changed folder applies on the next start.
         clrUploads: {
-          cacheRoot: path.join(c.projectRoot ?? process.cwd(), '.paqvilo', 'plugin-assemblies'),
+          cacheRoot: uploadedClrFolder(c),
           ...(c.config.pluginSandboxAssemblies ? { sandbox: sandboxAssemblies(c) } : {}),
         },
         operations: c.operations,
@@ -1972,6 +1996,7 @@ function hostLifecycle(c) {
       (c.closing ??= (async () => {
         c.closeSteps ??= [
           () => providers.azureEndpoints?.close(), // no client request reaches a closing store
+          () => c.clrSweep,
           () => c.backend?.close(),
           () => releaseHostRuntimes(c),
           () => c.flowRuns.close(),

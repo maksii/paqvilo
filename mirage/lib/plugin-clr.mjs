@@ -43,6 +43,7 @@ import {
 import { buildClrCompatAssemblies, CLR_COMPAT_ASSEMBLIES } from './clr-compat.mjs';
 import { systemLink } from './system-link.mjs';
 import { compileCached, compileCacheKey, compilerIdentity } from './compile-cache.mjs';
+import { makeClrDirectory, releaseClrDirectory } from './clr-cache-owner.mjs';
 import {
   localOrganizationService,
   validateServiceProfile,
@@ -523,6 +524,7 @@ function removeClrSnapshot(directory, files) {
     }
     syncFs.rmdirSync(directory);
   });
+  releaseClrDirectory(directory);
 }
 /** A trusted project descriptor names its original assembly on disk; its bytes are read and checked here. Registered
  * uploaded assembly bytes take the synchronous route instead (plugin-uploaded.mjs, buildClrRuntime). */
@@ -838,7 +840,7 @@ export function buildClrRuntime(descriptor, { assembly, sdk, dependencies = [], 
     ];
   const source = readClrFileSync(hostSource),
     signature = sha(Buffer.concat([source, ...originals.map((f) => f.bytes)]));
-  const directory = syncFs.mkdtempSync(path.join(cacheParent, 'clr-' + signature + '-'));
+  const directory = makeClrDirectory(cacheParent, `clr-${signature.slice(0, 32)}-`);
   try {
     const files = snapshotClrOriginals(directory, originals, nameOf);
     const executable = path.join(directory, 'paqvilo-plugin-host.exe'),
@@ -920,6 +922,7 @@ export function buildClrRuntime(descriptor, { assembly, sdk, dependencies = [], 
     if (relative && !relative.startsWith('..') && !path.isAbsolute(relative))
       try {
         syncFs.rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 });
+        releaseClrDirectory(directory);
       } catch {
         /* The preparation failure stays the reported error. */
       }
@@ -2410,7 +2413,7 @@ function* clrSteps(runtime, input, options) {
   // execution (an on-access scan) on every call. The plug-in assembly loads from the call's snapshot. The SDK, which the
   // host itself loads from that runtime directory before any plug-in, is not copied; dependencies are, as a dependency
   // whose runtime file no longer matches the plug-in's reference binds from the copy beside the plug-in.
-  const directory = syncFs.mkdtempSync(path.join(path.dirname(runtime.directory), 'clr-run-')),
+  const directory = makeClrDirectory(path.dirname(runtime.directory), 'clr-run-'),
     snapshot = {
       directory,
       executable: runtime.executable,
@@ -2587,6 +2590,7 @@ function startRelease(runtime, { liveRuntimes, diagnostic, closeHostPool, remove
   const removal = removeReleasedDirectory(directory, { remove: removeDirectory, now, held }).then(
     () => {
       releasedDirectories.delete(directory);
+      releaseClrDirectory(directory);
     },
     (error) =>
       reportSafely(diagnostic, {
@@ -2699,7 +2703,7 @@ function* executePooledClr(runtime, input, options, verified) {
       const idle = [...pooledHosts.values()].find((host) => !host.active);
       if (idle) stopClrHost(idle, options.diagnostic);
     }
-    const directory = syncFs.mkdtempSync(path.join(path.dirname(runtime.directory), 'clr-pool-'));
+    const directory = makeClrDirectory(path.dirname(runtime.directory), 'clr-pool-');
     const snapshot = {
       directory,
       executable: path.join(directory, path.basename(runtime.executable)),
