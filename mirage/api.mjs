@@ -5,6 +5,7 @@ export { readStateFile } from './lib/state-storage.mjs';
 export { initialState } from './lib/bootstrap.mjs';
 export { discoverSolutionRoots, resolveSolutionRoots } from './lib/solution-roots.mjs';
 export { importSolutionData, applySolutionData } from './lib/solution-data.mjs';
+export { readSolutionPluginAssemblies } from './lib/solution-metadata.mjs';
 export { migrateScenarioState } from './lib/state-migration.mjs';
 export { discoverPacks, loadPack, presetLibrary } from './lib/preset-registry.mjs';
 export { createMirageContext } from './lib/mirage-context.mjs';

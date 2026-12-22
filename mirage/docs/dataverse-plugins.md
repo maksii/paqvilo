@@ -107,8 +107,8 @@ file, relative to that file) to the folder of your local builds, trusted like da
 `<registered assembly name>.dll` there whose name, version and public key token (when the registration names one) match
 the registration replaces the exported bytes for type checks, preflight and `clr` runs, also when the export has no
 `.dll`; Mirage reports `PLUGIN_ASSEMBLY_CONTENT_LOCAL_BUILD` with its SHA-256 and the registered types it adds. A
-mismatched or unreadable build is `PLUGIN_ASSEMBLY_BUILD_INVALID` and the exported file is used; a missing build is not
-reported. Builds are read at source import: restart or reload after rebuilding.
+mismatched or unreadable build is `PLUGIN_ASSEMBLY_BUILD_INVALID` and the exported file is used. A registered assembly
+without a file there is `PLUGIN_ASSEMBLY_BUILD_MISSING`, one warning each, and also keeps the exported file. Builds are read at source import: restart or reload after rebuilding.
 
 For a timestamp check at import or reload, set `pluginAssemblySources` to a single folder or a non-empty list.
 String paths resolve from the catalogue or project that declares them. In a catalogue, use
