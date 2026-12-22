@@ -9,6 +9,8 @@ import { parseSetting } from '../mirage/lib/config-keys.mjs';
 import { startCompanions } from '../mirage/lib/companion-services.mjs';
 import { captureCompanionStderr } from '../mirage/lib/companion-stderr.mjs';
 import { makeTemporaryDirectory, ownedFixture, removeFixtureDirectory } from '../mirage/testing/owned-fixture.mjs';
+import { companionEnvironment } from '../mirage/lib/companion-environment.mjs';
+import { tempDir } from './fixture.mjs';
 import { workspace } from './mirage-stop-workspace.mjs';
 
 const worker = { name: 'worker', command: [process.execPath, 'start.mjs'], port: 0 };
@@ -163,6 +165,18 @@ test(
     assert.deepEqual(valuesOf('MIRAGE_CSRF'), ['issued'], 'the names Mirage supplies stay its own');
   },
 );
+
+// @test-kind contract: passEnv reads the companion's .env as its editor saved it, or refuses the file by name
+test('passEnv reads a .env with a byte order mark and refuses one saved as UTF-16', async (t) => {
+  const dir = await tempDir('paqvilo-companion-env-');
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const service = { name: 'worker', dir, command: worker.command, passEnv: ['CTSO_FIRST', 'CTSO_KEY'], devServer: {} };
+  const file = path.join(dir, '.env');
+  await fs.writeFile(file, '\uFEFFCTSO_FIRST=one\nCTSO_KEY="line\\nbreak"\n');
+  assert.deepEqual({ ...companionEnvironment(service) }, { CTSO_FIRST: 'one', CTSO_KEY: 'line\nbreak' });
+  await fs.writeFile(file, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('CTSO_FIRST=one', 'utf16le')]));
+  assert.throws(() => companionEnvironment(service), { message: `${file} is saved as UTF-16. Save it as UTF-8.` });
+});
 
 const script = `
 import fs from 'node:fs';

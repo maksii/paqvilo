@@ -10,6 +10,7 @@ import {
   tableFields,
   fieldDefinition,
   classifySolutionPath,
+  parseSchemaDocument,
 } from '../lib/solution-schema.mjs';
 import { importSolutionData, applySolutionData, solutionSeedRows, sourceRecordId } from '../lib/solution-data.mjs';
 import { pluralizeEntitySetName, standardTable } from '../lib/solution-standard.mjs';
@@ -594,6 +595,24 @@ test('environment variables import definitions and values into documented tables
     ['sample_Flag'],
   );
   assert.deepEqual(state.tables.environmentvariablevalue, [{ environmentvariablevalueid: 'local', value: 'kept' }]);
+});
+
+test('Solution JSON with a byte order mark gives the facts of the same file without it; UTF-16 is refused by name', () => {
+  const variable = { kind: 'envvalue', envDir: 'sample_ServiceUrl', path: 'environmentvariablevalues.json' };
+  const value = '{"environmentvariablevalues":{"environmentvariablevalue":{"value":"https://service.example"}}}';
+  const connector = { kind: 'inventory', component: 'connector', path: 'Connectors/sample_api_openapidefinition.json' };
+  const openApi = '{"swagger":"2.0","host":"api.example","paths":{"/items":{"get":{"operationId":"ListItems"}}}}';
+  for (const [text, info] of [
+    [value, variable],
+    [openApi, connector],
+  ])
+    assert.deepEqual(parseSchemaDocument('\uFEFF' + text, info), parseSchemaDocument(text, info), info.path);
+  assert.equal(parseSchemaDocument('\uFEFF' + value, variable).envValues[0].value, 'https://service.example');
+  assert.match(JSON.stringify(parseSchemaDocument('\uFEFF' + openApi, connector)), /ListItems/);
+  const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(value, 'utf16le')]).toString('utf8');
+  assert.throws(() => parseSchemaDocument(utf16, variable), {
+    message: 'environmentvariablevalues.json is saved as UTF-16. Save it as UTF-8.',
+  });
 });
 
 test('Web API tables receive complete column metadata on their mapping; user mappings stay untouched', async (t) => {

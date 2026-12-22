@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { jsonErrorLocation } from '../mirage/lib/json-diagnostics.mjs';
 
 // The legacy Windows resolver walks every path component with synchronous lstat.
 // Native resolution keeps the same canonical-path boundary without that walk.
@@ -24,6 +25,36 @@ const settled = (result) => {
 function checkSize(stat, maxBytes) {
   if (!stat.isFile() || stat.size > maxBytes || !Number.isSafeInteger(Number(stat.size)))
     throw new Error('Local file is not regular or exceeds its read limit');
+}
+
+/** Editors write a UTF-8 byte order mark; it is not content, and parsers refuse it or read it into the first name. */
+export function stripByteOrderMark(text) {
+  return text.startsWith(String.fromCodePoint(0xfeff)) ? text.slice(1) : text;
+}
+
+/**
+ * The content of a file a person saves, given its bytes decoded as UTF-8: the text without its byte order mark. UTF-16,
+ * which Windows PowerShell 5.1 writes for `>`, is refused by name: its mark decodes to two replacement characters and
+ * its text to NUL characters.
+ */
+export function savedText(text, file) {
+  if (text.startsWith('\uFFFD\uFFFD') && (text.length === 2 || text.includes('\0')))
+    throw new Error(`${file} is saved as UTF-16. Save it as UTF-8.`);
+  return stripByteOrderMark(text);
+}
+
+/** The package.json of `directory`. A refusal names the file and the position, never the content. */
+export function readPackageManifest(directory) {
+  const file = path.join(directory, 'package.json');
+  const text = savedText(fs.readFileSync(file, 'utf8'), file);
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    const { line, column } = jsonErrorLocation(text);
+    // eslint-disable-next-line preserve-caught-error -- The parser's message quotes the content of the file.
+    throw new Error(`${file} is not valid JSON (line ${line}, column ${column}). Fix the file.`);
+  }
 }
 
 /** Read one validated file descriptor, bounded even if a writer grows the file.

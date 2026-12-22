@@ -140,6 +140,49 @@ test('.env chooses site and environment', async () => {
   assert.equal(cfg.site.markup.baseline, 'origin/beta');
 });
 
+// Windows PowerShell 5.1 writes UTF-16 for `>` and a byte order mark for `-Encoding utf8`.
+const utf16 = (text) => Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]);
+
+test('.env is read without a byte order mark, and one saved as UTF-16 is refused by its name', async () => {
+  const lines = 'PAQVILO_ENV=test\r\nPAQVILO_BROWSER=chrome\r\n';
+  const settings = (text) => loadCatalogue({ config }, {}, text && ((file) => (file.endsWith('.env') ? text : null)));
+  write('.env', lines);
+  const expected = settings().settings.values;
+  assert.deepEqual(expected, { PAQVILO_ENV: 'test', PAQVILO_BROWSER: 'chrome' });
+  write('.env', '\uFEFF' + lines);
+  assert.deepEqual(settings().settings.values, expected);
+  assert.deepEqual(settings('\uFEFF' + lines).settings.values, expected, 'a supplied reader answers decoded text');
+  assert.equal((await load()).envName, 'test');
+  const refused = {
+    code: 'configuration_error',
+    message: `${path.join(dir, '.env')} is saved as UTF-16. Save it as UTF-8.`,
+  };
+  for (const bytes of [utf16(lines), utf16(lines).swap16(), utf16('')]) {
+    write('.env', bytes);
+    assert.throws(() => settings(), refused);
+    assert.throws(() => settings(bytes.toString('utf8')), refused);
+  }
+});
+
+test('a Windows path in double quotes in .env keeps a part that starts with n', () => {
+  const paths = {
+    PAQVILO_REPO: String.raw`D:\new checkout\exports`,
+    PAQVILO_EDITOR: String.raw`C:\Program Files\Contoso\new editor\notes.exe`,
+    PAQVILO_ALPHA_SOURCE: String.raw`D:\exports\new portal`,
+  };
+  const read = (quote) => {
+    write(
+      '.env',
+      Object.entries(paths)
+        .map(([key, value]) => `${key}=${quote}${value}${quote}\n`)
+        .join(''),
+    );
+    return loadCatalogue({ config }, {}).settings.values;
+  };
+  assert.deepEqual(read("'"), paths);
+  assert.deepEqual(read('"'), paths);
+});
+
 test('precedence: command line > shell > .env > catalogue', async () => {
   write('.env', 'PAQVILO_ENV=test\nPAQVILO_SCOPE=all\n');
   assert.equal((await load()).envName, 'test');

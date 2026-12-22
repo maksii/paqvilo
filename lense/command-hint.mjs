@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readPackageManifest } from './local-file.mjs';
 
 const TOOL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const realpath = (file) => {
@@ -19,10 +20,9 @@ const realpath = (file) => {
  */
 function nearestPackage(directory) {
   for (let dir = path.resolve(directory); ; dir = path.dirname(dir)) {
-    const file = path.join(dir, 'package.json');
-    if (fs.existsSync(file))
+    if (fs.existsSync(path.join(dir, 'package.json')))
       try {
-        return { dir, manifest: JSON.parse(fs.readFileSync(file, 'utf8')) };
+        return { dir, manifest: readPackageManifest(dir) };
       } catch {
         return null;
       }

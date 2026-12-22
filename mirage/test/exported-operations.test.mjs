@@ -94,6 +94,36 @@ test('a flow definition that is not valid JSON or XML is refused by its file nam
   assert.equal(invalidXml.message, `Flow definition ${data} is not valid XML: One complete XML root is required`);
 });
 
+// @test-kind contract: a flow file an editor saved with a byte order mark imports as without it; UTF-16 is refused by name
+test('a flow definition with a byte order mark imports as without it, and one saved as UTF-16 is refused by name', async (t) => {
+  const { dir } = await source(t, '');
+  await fs.mkdir(path.join(dir, 'Workflows'));
+  await fs.mkdir(path.join(dir, 'modernflows', 'invented'), { recursive: true });
+  const classic = path.join(dir, 'Workflows', 'Invented.json'),
+    relative = 'modernflows/invented/flow.json',
+    modern = path.join(dir, relative);
+  await fs.writeFile(classic + '.data.xml', `<Workflow WorkflowId="{${role}}"/>`);
+  const text = JSON.stringify({
+    workflowid: role,
+    properties: { definition: { triggers: { manual: { type: 'Request' } }, actions: {} } },
+  });
+  for (const [file, layer] of [
+    [classic, { dir }],
+    [modern, { dir, format: 'yaml', files: [{ path: modern, relative }] }],
+  ]) {
+    await fs.writeFile(file, text);
+    const plain = await importOperationWorkflows([layer]);
+    assert.equal(plain.size, 1);
+    await fs.writeFile(file, '\uFEFF' + text);
+    assert.deepEqual(await importOperationWorkflows([layer]), plain, relative);
+    await fs.rm(file);
+  }
+  await fs.writeFile(classic, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]));
+  await assert.rejects(importOperationWorkflows([{ dir }]), {
+    message: `${classic} is saved as UTF-16. Save it as UTF-8.`,
+  });
+});
+
 test('exported server connector writes exact raw literals and returns raw-number JSON without internal tags', async (t) => {
   const { record } = await source(
     t,

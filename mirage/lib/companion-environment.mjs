@@ -3,10 +3,12 @@ import path from 'node:path';
 import { parseEnv } from 'node:util';
 import { environmentValue } from '../../lense/environment-names.mjs';
 import { companionProcessOptions } from './startup-profiles.mjs';
+import { savedText } from '../../lense/local-file.mjs';
 
 function localEnvironment(dir) {
+  const file = path.join(dir, '.env');
   try {
-    return parseEnv(fs.readFileSync(path.join(dir, '.env'), 'utf8'));
+    return parseEnv(savedText(fs.readFileSync(file, 'utf8'), file));
   } catch (error) {
     if (error.code === 'ENOENT') return {};
     throw error;

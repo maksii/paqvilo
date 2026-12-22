@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { DEV_PROBLEM_MATCHER, STANDALONE_PROBLEM_MATCHER } from './dev-messages.mjs';
 import { assertScaffoldPath } from './scaffold.mjs';
+import { readPackageManifest } from './local-file.mjs';
 import { catalogueFolders, loadCatalogue, resolveMirageConfig } from './config.mjs';
 import { resolveCatalogue } from './resolved-catalogue.mjs';
 import { loadProjectConfig } from '../mirage/lib/project-config.mjs';
@@ -226,7 +227,7 @@ async function standaloneProjectFiles(target) {
   { config, workspaceOnly = false, processEnv = process.env } = {},
 ) {
   const target = await assertScaffoldPath(directory, { directory: true });
-  const manifest = JSON.parse(await fs.readFile(path.join(target, 'package.json'), 'utf8'));
+  const manifest = readPackageManifest(target);
   const { scaffolded, name } = editorProject(manifest, target, workspaceOnly);
   const configFile = path.resolve(target, config ?? 'paqvilo.config.yml');
   const relativeConfig = path.relative(target, configFile).split(path.sep).join('/');

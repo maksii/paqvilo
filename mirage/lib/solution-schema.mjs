@@ -19,6 +19,7 @@ import { metadataNumeric } from './exact-numeric.mjs';
 import { parseSolutionXml, descendants, child, childText, labelsOf, pickLabel, serializeXml } from './solution-xml.mjs';
 import { classifyYamlPath, yamlNode, yamlEntityNode, yamlComponentNode, YAML_ROOTS } from './solution-yaml.mjs';
 import { parseAnalysisLimits } from '../../lense/analysis/limits.mjs';
+import { savedText, stripByteOrderMark } from '../../lense/local-file.mjs';
 import { SolutionFileCache, fileStamp, mapLimit } from './solution-cache.mjs';
 import { parsePluginDocument } from './exported-plugins.mjs';
 import { hasStepConstructorSettings, copyStepConstructorSettings } from './plugin-constructor-configuration.mjs';
@@ -55,7 +56,7 @@ import {
 } from './solution-standard.mjs';
 
 /** Bump when parsed facts change shape so cached results are never reused. */
-export const SCHEMA_PARSER_ID = 'schema@29';
+export const SCHEMA_PARSER_ID = 'schema@30';
 // Cache JSON and shared structuredClone results deliberately contain no
 // constructor text. Rehydrate just that execution input from the local source;
 // public facts and their cached metadata remain unchanged.
@@ -988,6 +989,8 @@ function envValueFacts(text, kind, envDir) {
 
 /** Parse one solution document into schema facts. */
 export function parseSchemaDocument(text, info = {}) {
+  // Every reader below takes the content alone; the JSON of a connector or an environment variable value needs it.
+  if (typeof text === 'string') text = stripByteOrderMark(text);
   const facts = { entities: [], relationships: [], optionSets: [], envDefinitions: [], envValues: [] };
   if (info.kind === 'formula') {
     facts.formulaDefinitions = parseSolutionFormulaDocument(text, info);
@@ -1013,7 +1016,7 @@ export function parseSchemaDocument(text, info = {}) {
     return facts;
   }
   if (info.kind === 'envvalue') {
-    facts.envValues = envValueFacts(text, info.kind, info.envDir);
+    facts.envValues = envValueFacts(savedText(text, info.path ?? info.name), info.kind, info.envDir);
     return facts;
   }
   if (/<!DOCTYPE|<!ENTITY/i.test(text)) throw new Error('XML external declarations are not supported');

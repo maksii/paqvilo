@@ -18,6 +18,7 @@ import { parseEnv } from 'node:util';
 import YAML from 'yaml';
 import { resolveLocalOverrides } from '../mirage/lib/local-overrides.mjs';
 import { detectFormat, portalSourceDir, unsupportedSourceLayout } from './portal-model.mjs';
+import { savedText } from './local-file.mjs';
 import { validateDebuggerMode } from './browser-profile.mjs';
 import { paqviloCommand } from './command-hint.mjs';
 import { selectProfile, sourceProfileName } from './source-profiles.mjs';
@@ -234,10 +235,19 @@ const TOOL_VARIABLES = new Set([
   'PAQVILO_CONTAINER_RELAY_LOG',
 ]);
 
+function readEnvFile(file, readText) {
+  const text = readText?.(file) ?? fs.readFileSync(file, 'utf8');
+  try {
+    return parseEnv(savedText(text, file));
+  } catch (error) {
+    throw configurationError(error.message);
+  }
+}
+
 /** The .env next to the config file, with the shell's PAQVILO_* variables laid over it. */
 export function readEnvSettings(configDir, processEnv = process.env, readText) {
   const file = path.join(configDir, '.env');
-  const fromFile = fs.existsSync(file) ? parseEnv(readText?.(file) ?? fs.readFileSync(file, 'utf8')) : {};
+  const fromFile = fs.existsSync(file) ? readEnvFile(file, readText) : {};
   const out = {};
   const origin = {};
   for (const [source, vars] of [
@@ -249,9 +259,11 @@ export function readEnvSettings(configDir, processEnv = process.env, readText) {
       if (TOOL_VARIABLES.has(key)) continue;
       // Profile identity/path spelling is significant. In particular, trimming a quoted
       // directory ending in a space could silently select a different existing profile.
-      out[key] = ['PAQVILO_PROFILE', 'PAQVILO_USER_DATA_DIR', 'PAQVILO_PROFILE_DIRECTORY'].includes(key)
+      const text = ['PAQVILO_PROFILE', 'PAQVILO_USER_DATA_DIR', 'PAQVILO_PROFILE_DIRECTORY'].includes(key)
         ? String(value)
         : String(value).trim();
+      // In double quotes .env reads \n as a line break. No setting holds one: it is a path such as "D:\new site".
+      out[key] = source === '.env' ? text.replaceAll('\n', String.raw`\n`) : text;
       origin[key] = source;
     }
   }

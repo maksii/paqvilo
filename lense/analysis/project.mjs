@@ -3,9 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
 import { loadCatalogue } from '../config.mjs';
-import { readLocalFileSync } from '../local-file.mjs';
+import { readLocalFileSync, stripByteOrderMark } from '../local-file.mjs';
 import { portalSourceDir } from '../portal-model.mjs';
-import { ANALYSIS_LIMITS, stripByteOrderMark } from './inventory.mjs';
+import { ANALYSIS_LIMITS } from './inventory.mjs';
 import { ANALYSIS_LIMIT_MAXIMUMS } from './limits.mjs';
 
 function readMetadata(file) {

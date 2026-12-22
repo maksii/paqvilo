@@ -11,7 +11,7 @@ import {
 } from './config.mjs';
 import { hasSourceProfiles, reportEnvironments } from './source-reports.mjs';
 import YAML from 'yaml';
-import { readLocalFileSync } from './local-file.mjs';
+import { readLocalFileSync, readPackageManifest } from './local-file.mjs';
 import { detectSourceDialect } from '../mirage/lib/source-dialect.mjs';
 import { discoverSolutionTrees } from '../mirage/lib/solution-schema.mjs';
 import { developmentScriptDrift, catalogueStartupProfiles } from './project-workflows.mjs';
@@ -100,7 +100,7 @@ export function scaffoldMarkers(directory) {
 
 export function scaffoldWarning(directory, cwd = process.cwd()) {
   try {
-    const manifest = JSON.parse(fs.readFileSync(path.join(directory, 'package.json'), 'utf8'));
+    const manifest = readPackageManifest(directory);
     if (manifest.paqvilo?.scaffold && scaffoldMarkers(directory).length) {
       const here = path.relative(cwd, directory) === '';
       const check = paqviloCommand(['init', '--check'], {
@@ -410,7 +410,7 @@ export function inspectProjectAdoption(directory, { config = 'paqvilo.config.yml
   const add = (code, file, action) => diagnostics.push({ code, file, action });
   let manifest;
   try {
-    manifest = JSON.parse(fs.readFileSync(path.join(target, 'package.json'), 'utf8'));
+    manifest = readPackageManifest(target);
     if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest))
       throw new Error('Invalid package manifest');
   } catch {

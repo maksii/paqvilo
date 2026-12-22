@@ -1,3 +1,4 @@
+// @test-kind contract: JSON syntax locations name a line and column, never content, alike in the export lint and in profile loading.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -87,4 +88,16 @@ test('export-wide lint and selected profile loading agree on JSON syntax locatio
     root,
   );
   assert.equal((await loadDeploymentProfiles(valid)).profile, 'dev');
+});
+
+test('the export lint accepts a JSON profile with a byte order mark and locates an error after it', async (t) => {
+  const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'profile-json-mark-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, 'deployment-profiles', 'dev.json');
+  await fs.mkdir(path.dirname(file));
+  await fs.writeFile(file, '\uFEFF{"adx_contentsnippet":[]}');
+  assert.deepEqual(inspectExportProfiles(root), []);
+  await fs.writeFile(file, '\uFEFF{"adx_contentsnippet":}');
+  const [{ code, line, column }] = inspectExportProfiles(root);
+  assert.deepEqual({ code, line, column }, { code: 'JSON_SYNTAX_ERROR', line: 1, column: 23 });
 });

@@ -109,6 +109,32 @@ test('use, list and unknown selections print commands that exist in the project'
   );
 });
 
+test('use replaces the first setting of a .env with a byte order mark and leaves a UTF-16 file as it is', async (t) => {
+  const cwd = project(t);
+  const file = path.join(cwd, '.env');
+  const text = 'PAQVILO_ENV=other\r\nCTSO_NOTE=invented\r\n';
+  write(file, '\uFEFF' + text);
+  const used = await run(t, cwd, 'lense', 'use', 'example', 'local');
+  assert.equal(used.status, 0, used.stderr);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'PAQVILO_ENV=local\r\nCTSO_NOTE=invented\r\nPAQVILO_SITE=example\r\n');
+  const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]);
+  write(file, utf16);
+  const refused = await run(t, cwd, 'lense', 'use', 'example', 'local');
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /\.env is saved as UTF-16\. Save it as UTF-8\./);
+  assert.deepEqual(fs.readFileSync(file), utf16);
+});
+
+test('a package.json with a byte order mark counts as the project package', (t) => {
+  const cwd = project(t, { list: 'paqvilo lense list' });
+  const file = path.join(cwd, 'package.json');
+  write(file, '\uFEFF' + fs.readFileSync(file, 'utf8'));
+  assert.equal(paqviloCommand(['lense', 'list'], { script: 'list', cwd }), 'npm run list');
+  assert.deepEqual(paqviloPrefix(cwd), ['npx', '--no-install', 'paqvilo']);
+  write(file, '{ "name": ');
+  assert.deepEqual(paqviloPrefix(cwd), ['npx', 'paqvilo'], 'a package that does not parse gives no hint of its own');
+});
+
 test('argument errors are one clean line without a setup hint; --version prints the toolkit version', async (t) => {
   const cwd = project(t);
   for (const args of [

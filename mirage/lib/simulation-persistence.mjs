@@ -14,6 +14,7 @@ import { INTERNAL_TABLES } from './dataverse-organization.mjs';
 import { WEBAPI_UNSUPPORTED_TABLES, POWER_PAGES_TABLES } from './webapi-policy.mjs';
 import { packJournalOf, publishTransactionalFiles, recoverTransactionalFiles } from './transactional-files.mjs';
 import { cloneStateData } from './state-clone.mjs';
+import { savedText } from '../../lense/local-file.mjs';
 
 // Platform infrastructure belongs to the private runtime, independently of the
 // business dataset. These are platform contracts, never project table prefixes.
@@ -479,8 +480,9 @@ function changedRows(active, sourcePublication, baselineRows, rows) {
       state = cloneStateData(state);
       for (const entry of descriptors) {
         const raw = await io.readFile(entry.file);
+        const text = savedText(raw.toString('utf8'), entry.file);
         try {
-          entry.document = JSON.parse(raw.toString('utf8'));
+          entry.document = JSON.parse(text);
         } catch {
           throw fail(`Pack DATA file is not valid JSON: ${entry.file}.`);
         }

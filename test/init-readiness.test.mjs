@@ -319,6 +319,19 @@ test('adoption diagnoses missing wiring read-only and leaves unrelated existing 
     assert.deepEqual(await fs.readFile(path.join(directory, file)), before[index], file);
 });
 
+test('a package.json with a byte order mark gives the same adoption report as without', async (t) => {
+  const { directory } = await fixture(t);
+  const body = JSON.stringify({ name: 'invented', private: true, scripts: { build: 'echo keep' } });
+  await write(directory, 'package.json', body);
+  const plain = inspectProjectAdoption(directory, { config: configFile, processEnv: {} });
+  assert.equal(
+    plain.diagnostics.some((item) => item.code === 'PACKAGE_MANIFEST_INVALID'),
+    false,
+  );
+  await write(directory, 'package.json', '\uFEFF' + body);
+  assert.deepEqual(inspectProjectAdoption(directory, { config: configFile, processEnv: {} }), plain);
+});
+
 test('custom development scripts remain advisory when required wiring is present', async (t) => {
   const { directory } = await fixture(t);
   const manifest = JSON.parse(await fs.readFile(path.join(directory, 'package.json'), 'utf8'));

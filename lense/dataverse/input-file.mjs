@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import { jsonErrorPosition, withoutContent } from '../../mirage/lib/path-options.mjs';
+import { savedText } from '../local-file.mjs';
 
 /** A failed read can omit error.path even for a directory. Only direct CLI inputs have an option. */
 export async function readInputFile(file, option = null) {
@@ -14,7 +15,7 @@ export async function readInputFile(file, option = null) {
 
 /** The JSON of an input file. A refusal names the option, the file and the position, never the content: it may be a credential. */
 export async function readInputJson(file, option) {
-  const text = await readInputFile(file, option);
+  const text = savedText(await readInputFile(file, option), file);
   try {
     return JSON.parse(text);
   } catch (error) {

@@ -1,5 +1,6 @@
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { savedText } from '../../lense/local-file.mjs';
 
 const lineColumn = (text, index) => {
   const before = text.slice(0, index).split('\n');
@@ -56,6 +57,7 @@ export async function readJsonOption(option, file) {
       cause: error,
     });
   }
+  text = savedText(text, resolved);
   try {
     return JSON.parse(text);
   } catch (error) {
