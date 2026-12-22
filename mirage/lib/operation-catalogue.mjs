@@ -152,6 +152,7 @@ function flowContract(workflow, steps = {}, { connectors, principal } = {}) {
   return {
     ...contract,
     trigger,
+    ...(principal?.unresolved ? { identityError: principal.unresolved } : {}),
     activation: workflow?.activation ?? null,
     supported: trigger.supported && contract.supported && (trigger.kind !== 'dataverse' || workflow?.active === true),
     inputSchema: triggers.find((trigger) => trigger.type === 'Request')?.inputs?.schema ?? null,

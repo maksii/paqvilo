@@ -1,6 +1,12 @@
 import { personaHtml as h, renderPersonaPicker } from './persona-picker-view.mjs';
 import { mountPersonaPicker, rememberPersona, setPersonaFilterParams } from './persona-picker.mjs';
-import { foldPersonaText, personaFilters, personaRowKey } from './persona-search.mjs';
+import {
+  foldPersonaText,
+  personaFilters,
+  personaRowKey,
+  setAllPersonaGroups,
+  showsAllPersonaGroups,
+} from './persona-search.mjs';
 
 const hashParams = () => new URLSearchParams(location.hash.split('?')[1] ?? '');
 function updatePickerRoute(update) {
@@ -8,6 +14,27 @@ function updatePickerRoute(update) {
   const params = hashParams();
   update(params);
   history.replaceState(history.state, '', path + (params.size ? '?' + params : ''));
+}
+
+/**
+ * The persona report of the current route. A link to a persona that the startup profile hides loads all groups, so the
+ * linked persona can be selected.
+ */
+export async function loadPersonaReport(request) {
+  const params = hashParams();
+  const all = () => request('/personas?' + setAllPersonaGroups(new URLSearchParams(), true));
+  if (showsAllPersonaGroups(params)) return all();
+  const report = await request('/personas');
+  const linked = params.get('persona');
+  const listed = () => [...report.personas, ...report.other].some((persona) => personaRowKey(persona) === linked);
+  return linked && report.groupFilter && !listed() ? all() : report;
+}
+
+// Turning the switch over drops the linked persona, which would otherwise load all groups again.
+function groupSwitchRoute(report) {
+  const params = setAllPersonaGroups(hashParams(), !report.groupFilter?.showingAll);
+  params.delete('persona');
+  return location.hash.split('?')[0] + '?' + params;
 }
 
 const chooseLazily = (condition, yes, no) => {
@@ -29,7 +56,7 @@ export function personaSessionPanel(report, session, selectedKey) {
       : entries.find((p) => personaRowKey(p) === linkedKey);
   const key = selected ? personaRowKey(selected) : '';
   const signedIn = session?.signedIn ? 'Signed in as ' + h(session.name ?? session.contactId) : 'Signed out';
-  return `<section id="persona-session-panel" class="panel"><h2>This browser’s portal session</h2><p>${signedIn} · ${h((session?.roles ?? []).join(', ') || 'No web roles')}</p><p class="muted">Choose a persona to sign in as its contact. A persona with a context opens in a separate local runtime with its own data and session.</p>${linkedKey && !selected ? '<p class="notice">The linked persona is unavailable. Choose a persona below.</p>' : ''}<div class="toolbar persona-launchbar"><span data-persona-launch-summary>Selected: ${h(selected?.label ?? selected?.name ?? 'None')}</span><button id="persona-launch" type="button" class="button primary" data-persona-launch="${h(key)}"${selected ? '' : ' disabled'}>${h(launchLabel(report, selected))}</button>${session?.signedIn ? '<button class="button" data-action="session-sign-out">Sign out</button>' : ''}</div>${renderPersonaPicker(report, { id: 'browser-persona-picker', enhanced: true, collapsed: true, selectedKey: key })}</section>`;
+  return `<section id="persona-session-panel" class="panel"><h2>This browser’s portal session</h2><p>${signedIn} · ${h((session?.roles ?? []).join(', ') || 'No web roles')}</p><p class="muted">Choose a persona to sign in as its contact. A persona with a context opens in a separate local runtime with its own data and session.</p>${linkedKey && !selected ? '<p class="notice">The linked persona is unavailable. Choose a persona below.</p>' : ''}<div class="toolbar persona-launchbar"><span data-persona-launch-summary>Selected: ${h(selected?.label ?? selected?.name ?? 'None')}</span><button id="persona-launch" type="button" class="button primary" data-persona-launch="${h(key)}"${selected ? '' : ' disabled'}>${h(launchLabel(report, selected))}</button>${session?.signedIn ? '<button class="button" data-action="session-sign-out">Sign out</button>' : ''}</div>${renderPersonaPicker(report, { id: 'browser-persona-picker', enhanced: true, collapsed: true, selectedKey: key, groupSwitchUrl: groupSwitchRoute(report) })}</section>`;
 }
 
 function launchLabel(report, persona) {

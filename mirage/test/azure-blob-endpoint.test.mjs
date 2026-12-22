@@ -1,0 +1,225 @@
+// @test-kind contract: the local Blob endpoint's REST contract (https://learn.microsoft.com/rest/api/storageservices/blob-service-rest-api) over synthetic data shared with the flow Blob connector.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { startEndpoints, signText } from './support/azure-endpoints.mjs';
+
+const text = { 'x-ms-blob-type': 'BlockBlob', 'content-type': 'text/plain' };
+const code = (reply) => reply.headers['x-ms-error-code'];
+const names = (xml, element) => [...xml.matchAll(new RegExp(`<${element}>([^<]*)</${element}>`, 'g'))].map((m) => m[1]);
+async function withContainer(t, options) {
+  const fixture = await startEndpoints(t, options);
+  assert.equal((await fixture.blob('PUT', '/orders?restype=container')).status, 201);
+  return fixture;
+}
+
+test('a tagged blob uploads, downloads, lists and is found by its tags', async (t) => {
+  const { blob } = await withContainer(t);
+  const put = await blob('PUT', '/orders/2026/one%20a.txt', {
+    headers: { ...text, 'x-ms-tags': 'state=open&area=north%20east', 'x-ms-meta-Owner': 'Contoso' },
+    body: 'first order',
+  });
+  assert.equal(put.status, 201);
+  assert.equal(put.headers['content-md5'], createHash('md5').update('first order').digest('base64'));
+  await blob('PUT', '/orders/two.txt', { headers: { ...text, 'x-ms-tags': 'state=closed' }, body: 'second' });
+
+  const got = await blob('GET', '/orders/2026/one%20a.txt');
+  assert.deepEqual([got.status, got.text, got.headers['content-type']], [200, 'first order', 'text/plain']);
+  assert.deepEqual([got.headers.etag, got.headers['x-ms-tag-count']], [put.headers.etag, '2']);
+  assert.equal(got.headers['x-ms-meta-owner'], 'Contoso');
+  const head = await blob('HEAD', '/orders/2026/one%20a.txt');
+  assert.deepEqual([head.status, head.text, head.headers['content-length']], [200, '', '11']);
+
+  const list = await blob('GET', '/orders?restype=container&comp=list&delimiter=/');
+  assert.deepEqual(names(list.text, 'Name'), ['2026/', 'two.txt']);
+  const first = await blob('GET', '/orders?restype=container&comp=list&maxresults=1&include=tags');
+  assert.deepEqual(names(first.text, 'Name'), ['2026/one a.txt']);
+  assert.deepEqual(names(first.text, 'Value'), ['open', 'north east']);
+  const [marker] = names(first.text, 'NextMarker');
+  const second = await blob('GET', `/orders?restype=container&comp=list&maxresults=1&marker=${marker}`);
+  assert.deepEqual(names(second.text, 'Name'), ['two.txt']);
+  assert.equal(names(second.text, 'NextMarker').length, 0);
+
+  const where = encodeURIComponent(`@container='orders' AND "state" >= 'open'`);
+  const found = await blob('GET', `/?comp=blobs&where=${where}`);
+  assert.deepEqual(names(found.text, 'Name'), ['2026/one a.txt']);
+  assert.deepEqual(names(found.text, 'Key'), ['state'], 'a result shows only the tags the expression names');
+});
+
+// @test-kind observation: statuses, error codes and body format recorded from Azure Blob Storage with its .NET client on 2026-12-22.
+test('conflicts, conditions, ranges and missing resources answer as the service does', async (t) => {
+  const { blob } = await withContainer(t);
+  const again = await blob('PUT', '/orders?restype=container');
+  assert.deepEqual([again.status, code(again)], [409, 'ContainerAlreadyExists']);
+  assert.equal(again.reason, 'The specified container already exists.');
+  assert.match(
+    again.text,
+    /^\uFEFF<\?xml [^>]*\?><Error><Code>ContainerAlreadyExists<\/Code><Message>The specified container already exists\.\nRequestId:[\da-f-]{36}\nTime:[^<]+<\/Message><\/Error>$/,
+  );
+  const { etag } = (await blob('PUT', '/orders/a', { headers: text, body: 'hello' })).headers;
+  const upload = (headers, name = 'a') =>
+    blob('PUT', `/orders/${name}`, { headers: { ...text, ...headers }, body: 'x' });
+  const cases = [
+    [upload({ 'if-none-match': '*' }), 409, 'BlobAlreadyExists'],
+    [upload({ 'if-match': '"0x0"' }), 412, 'ConditionNotMet'],
+    [upload({ 'if-match': '*' }, 'none'), 412, 'ConditionNotMet'],
+    [blob('GET', '/orders/a', { headers: { 'if-none-match': etag } }), 304, 'ConditionNotMet'],
+    [blob('HEAD', '/orders/none'), 404, 'BlobNotFound'],
+    [blob('DELETE', '/orders/none'), 404, 'BlobNotFound'],
+    [blob('GET', '/none/a'), 404, 'ContainerNotFound'],
+  ];
+  for (const [reply, status, expected] of cases) {
+    const answer = await reply;
+    assert.deepEqual([answer.status, code(answer)], [status, expected]);
+  }
+  const range = await blob('GET', '/orders/a', { headers: { 'x-ms-range': 'bytes=1-3' } });
+  assert.deepEqual([range.status, range.text, range.headers['content-range']], [206, 'ell', 'bytes 1-3/5']);
+  const past = await blob('GET', '/orders/a', { headers: { 'x-ms-range': 'bytes=9-' } });
+  assert.deepEqual([past.status, code(past), past.headers['content-range']], [416, 'InvalidRange', 'bytes */5']);
+  assert.equal((await blob('DELETE', '/orders/a')).status, 202);
+  assert.equal((await blob('DELETE', '/orders?restype=container')).status, 202);
+});
+
+// @test-kind observation: index tag rules recorded from Azure Blob Storage with its .NET client on 2026-12-22.
+test('index tags replace each other, keep the ETag and act as conditions', async (t) => {
+  const { blob } = await withContainer(t);
+  const { etag } = (await blob('PUT', '/orders/a', { headers: { ...text, 'x-ms-tags': 'state=open&n=1' }, body: 'x' }))
+    .headers;
+  const tags = (pairs) =>
+    `<Tags><TagSet>${pairs.map(([k, v]) => `<Tag><Key>${k}</Key><Value>${v}</Value></Tag>`).join('')}</TagSet></Tags>`;
+  const set = (pairs, headers = {}) => blob('PUT', '/orders/a?comp=tags', { headers, body: tags(pairs) });
+  assert.equal((await set([['state', 'closed']])).status, 204);
+  assert.deepEqual(names((await blob('GET', '/orders/a?comp=tags')).text, 'Key'), ['state']);
+  assert.equal((await blob('HEAD', '/orders/a')).headers.etag, etag);
+
+  const unmet = { 'x-ms-if-tags': `"state" = 'open'` };
+  for (const reply of [
+    blob('GET', '/orders/a', { headers: unmet }),
+    blob('HEAD', '/orders/a', { headers: unmet }),
+    blob('PUT', '/orders/a', { headers: { ...text, ...unmet }, body: 'y' }),
+    blob('GET', '/orders/a?comp=tags', { headers: unmet }),
+    set([], unmet),
+    blob('DELETE', '/orders/a', { headers: unmet }),
+  ]) {
+    const answer = await reply;
+    assert.deepEqual([answer.status, code(answer)], [412, 'ConditionNotMet']);
+  }
+  const met = { 'x-ms-if-tags': `("state" <> 'open' AND "state" >= 'c') OR "n" = '9'` };
+  assert.equal((await blob('GET', '/orders/a', { headers: met })).status, 200);
+
+  const many = await set(Array.from({ length: 11 }, (_, n) => [`k${n}`, 'v']));
+  assert.deepEqual([many.status, code(many)], [400, 'TagsTooLarge']);
+  const bad = await set([['state', 'a,b']]);
+  assert.deepEqual([bad.status, code(bad)], [400, 'InvalidTag']);
+  const expression = await blob('GET', `/?comp=blobs&where=${encodeURIComponent('state is open')}`);
+  assert.deepEqual([expression.status, code(expression)], [400, 'InvalidQueryParameterValue']);
+  await blob('PUT', '/orders/a', { headers: text, body: 'z' });
+  assert.deepEqual(names((await blob('GET', '/orders/a?comp=tags')).text, 'Key'), [], 'an overwrite removes the tags');
+});
+
+test('staged blocks become the blob in the order of the committed list', async (t) => {
+  const { blob } = await withContainer(t);
+  const id = (n) => Buffer.from(`block-${n}`).toString('base64');
+  for (const n of [1, 2, 3])
+    await blob('PUT', `/orders/big?comp=block&blockid=${encodeURIComponent(id(n))}`, { body: `part${n};` });
+  assert.equal((await blob('GET', '/orders/big')).status, 404, 'a staged block is no blob yet');
+  const commit = (ids) =>
+    blob('PUT', '/orders/big?comp=blocklist', {
+      body: `<?xml version="1.0"?><BlockList>${ids.map((n) => `<Latest>${id(n)}</Latest>`).join('')}</BlockList>`,
+    });
+  assert.equal((await commit([2, 1])).status, 201);
+  assert.equal((await blob('GET', '/orders/big')).text, 'part2;part1;');
+  const missing = await commit([3]);
+  assert.deepEqual([missing.status, code(missing)], [400, 'InvalidBlockList'], 'a commit discards the other blocks');
+  assert.equal((await commit([1])).status, 201, 'a committed block can be committed again');
+  assert.equal((await blob('GET', '/orders/big')).text, 'part1;');
+});
+
+test('a flow and the endpoint see the same blobs', async (t) => {
+  const connectorId = 'shared_azureblob';
+  const parameters = { account: 'contosofiles', container: 'orders', storage: 'local' };
+  const { blob, account, providers } = await startEndpoints(t, {
+    connections: { [connectorId]: { provider: 'azure-blob', connector: connectorId, settings: { parameters } } },
+  });
+  assert.equal(account, 'contosofiles', 'the only connected account is the default one');
+  const { connectors } = providers;
+  const invoke = (operationId, fields) =>
+    connectors.invoke({
+      connectorId,
+      operationId,
+      connection: connectors.resolve({ connectorId, connectionId: connectorId }),
+      parameters: { dataset: 'contosofiles', ...fields },
+    });
+  await invoke('CreateFile_V2', { folderPath: '/orders', name: 'flow.txt', body: 'from a flow' });
+  assert.equal((await blob('GET', '/orders/flow.txt')).text, 'from a flow');
+  await blob('PUT', '/orders/sdk.txt', { headers: text, body: 'from a client' });
+  const read = await invoke('GetFileContentByPath_V2', { path: '/orders/sdk.txt' });
+  assert.match(JSON.stringify(read), new RegExp(Buffer.from('from a client').toString('base64')));
+});
+
+test('unsupported features are refused instead of ignored', async (t) => {
+  const { blob } = await withContainer(t);
+  for (const [method, path, headers] of [
+    ['PUT', '/orders/a', { ...text, 'x-ms-lease-id': 'x' }],
+    ['PUT', '/orders/a', { ...text, 'x-ms-copy-source': 'http://127.0.0.1/x' }],
+    ['PUT', '/orders/a?comp=appendblock', {}],
+    ['GET', '/orders/a?snapshot=2026-01-01T00:00:00Z', {}],
+  ]) {
+    const reply = await blob(method, path, { headers });
+    assert.deepEqual([reply.status, code(reply)], [501, 'NotImplemented'], `${method} ${path}`);
+  }
+  const dots = await blob('PUT', '/orders/a%2F..%2F..%2Fescape', { headers: text, body: 'x' });
+  assert.equal(dots.status, 400, 'a dot segment never reaches the store');
+});
+
+// @test-kind security: every request needs a valid signature of the endpoint's own key, within its scope and time.
+test('requests without a valid signature are refused and never show the expected one', async (t) => {
+  const { blob, account, endpoints } = await withContainer(t);
+  await blob('PUT', '/orders/a', { headers: text, body: 'secret text' });
+  const key = /AccountKey=([^;]+)/.exec(endpoints.connectionStrings().storage)[1];
+  const wrong = Buffer.alloc(64, 1).toString('base64');
+  for (const [options, status, expected] of [
+    [{ authorization: null }, 401, 'NoAuthenticationInformation'],
+    [{ authorization: `SharedKey ${account}:${wrong}` }, 403, 'AuthenticationFailed'],
+    [{ authorization: 'Bearer invented' }, 403, 'AuthenticationFailed'],
+    [{ headers: { 'x-ms-date': new Date(Date.now() - 3_600_000).toUTCString() } }, 403, 'AuthenticationFailed'],
+  ]) {
+    const reply = await blob('GET', '/orders/a', options);
+    assert.deepEqual([reply.status, code(reply)], [status, expected]);
+    assert.ok(!reply.text.includes(key) && !reply.text.includes('secret text'));
+  }
+  const sas = (permissions, { blobName = 'a', expiry = Date.now() + 60_000 } = {}) => {
+    const se = new Date(expiry).toISOString().replace(/\.\d+Z$/, 'Z');
+    const signed = [
+      permissions,
+      '',
+      se,
+      `/blob/${account}/orders/${blobName}`,
+      '',
+      '',
+      '',
+      '2021-12-02',
+      'b',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+    ];
+    const sig = signText(key, signed.join('\n'));
+    return `sp=${permissions}&se=${encodeURIComponent(se)}&sv=2021-12-02&sr=b&sig=${encodeURIComponent(sig)}`;
+  };
+  const read = (query, method = 'GET', path = '/orders/a') => blob(method, `${path}?${query}`, { authorization: null });
+  assert.equal((await read(sas('r'))).text, 'secret text');
+  for (const [reply, expected] of [
+    [read(sas('r'), 'DELETE'), 'AuthorizationPermissionMismatch'],
+    [read(sas('r'), 'GET', '/orders/b'), 'AuthenticationFailed'],
+    [read(sas('r', { expiry: Date.now() - 1000 })), 'AuthenticationFailed'],
+    [read(sas('r').replace('sp=r', 'sp=rd')), 'AuthenticationFailed'],
+  ]) {
+    const answer = await reply;
+    assert.deepEqual([answer.status, code(answer)], [403, expected]);
+  }
+});

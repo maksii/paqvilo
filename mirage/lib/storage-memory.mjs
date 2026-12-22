@@ -110,6 +110,13 @@ export function createMemoryStorage({ id = 'memory', clock = systemClock, ids = 
       }
       return { ...meta(key, o), body: body(), range: range ? { start, end } : null };
     },
+    // The whole object for a caller that cannot await (a plug-in handler's SDK call).
+    readSync(key) {
+      alive();
+      const o = objects.get(key);
+      if (!o) throw fail('NotFound', 'The object does not exist.');
+      return Buffer.from(o.bytes);
+    },
     // Readiness (provider contract preflight()): in process, ready while open.
     async preflight() {
       return closed ? { ready: false, reason: 'The provider is closed.' } : { ready: true };

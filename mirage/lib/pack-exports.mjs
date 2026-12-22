@@ -4,6 +4,7 @@
 import { requiredArgument } from './required-argument.mjs';
 import { validateEndpoints } from './extensions.mjs';
 import { choiceMessage } from './runtime-config.mjs';
+import { operationKey, operationMap } from './startup-profiles.mjs';
 
 const GUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const isMap = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -96,6 +97,17 @@ export const PACK_EXPORTS = {
           (key, entry) => Boolean(canonicalGuid(key).trim()) && isMap(entry),
           'flowIdentities must map flow IDs or names to explicit trusted descriptors',
         )(value, packId);
+    },
+  }),
+  // The local mode of exported operations when neither the state, the startup profile nor the site names one.
+  operationDefaults: row({
+    key: operationKey,
+    check: (value, packId) => {
+      try {
+        operationMap(value, 'operationDefaults');
+      } catch (error) {
+        fail(packId, error.message);
+      }
     },
   }),
   pluginSteps: row({

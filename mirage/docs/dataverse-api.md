@@ -1073,15 +1073,16 @@ of Microsoft's samples under `.paqvilo/sdk-gates/`), and `npm run ci:sdk` runs a
 missing; full validation runs it. `npm run test:sdk` runs the gates directly and skips one whose
 client is not prepared.
 
-| Gate               | Client                                                    | Exercises                                                                                                                       |
-| ------------------ | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `toolkit-client`   | `paqvilo/dataverse` `DataverseClient` and the data loader | `WhoAmI`, metadata reads, stable-GUID upsert, lookup binds, `$ref`, FetchXML paging                                             |
-| `dynamics-web-api` | `dynamics-web-api` with `@azure/msal-node`                | client credentials over http and TLS, CRUD, query options, paging, alternate keys, `$batch`, error codes                        |
-| `python-dataverse` | Microsoft `PowerPlatform-Dataverse-Client` with `msal`    | TLS `base_url`, picklist labels through `EntityDefinitions`, CRUD, `CreateMultiple`, `$batch`, error details                    |
-| `webapi-samples`   | Microsoft `PowerApps-Samples` WebAPIService (C#)          | Microsoft's request shapes for CRUD, `RetrieveMultiple` and `$batch`                                                            |
-| `serviceclient`    | `Microsoft.PowerPlatform.Dataverse.Client` (C#)           | port 80 or `http_proxy`, SOAP CRUD, `QueryExpression`, FetchXML, `ExecuteMultiple`, `ExecuteTransaction`, impersonation, faults |
-| `cert-auth`        | `@azure/msal-node` and `Microsoft.Identity.Client` (C#)   | certificate client authentication over the TLS authority                                                                        |
-| `tds`              | `tedious` (Node)                                          | FEDAUTH login, `SELECT`, `JOIN`, `GROUP BY`, `UNION`, security trimming, refused `INSERT`                                       |
+| Gate               | Client                                                                                                   | Exercises                                                                                                                       |
+| ------------------ | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `toolkit-client`   | `paqvilo/dataverse` `DataverseClient` and the data loader                                                | `WhoAmI`, metadata reads, stable-GUID upsert, lookup binds, `$ref`, FetchXML paging                                             |
+| `dynamics-web-api` | `dynamics-web-api` with `@azure/msal-node`                                                               | client credentials over http and TLS, CRUD, query options, paging, alternate keys, `$batch`, error codes                        |
+| `python-dataverse` | Microsoft `PowerPlatform-Dataverse-Client` with `msal`                                                   | TLS `base_url`, picklist labels through `EntityDefinitions`, CRUD, `CreateMultiple`, `$batch`, error details                    |
+| `webapi-samples`   | Microsoft `PowerApps-Samples` WebAPIService (C#)                                                         | Microsoft's request shapes for CRUD, `RetrieveMultiple` and `$batch`                                                            |
+| `serviceclient`    | `Microsoft.PowerPlatform.Dataverse.Client` (C#)                                                          | port 80 or `http_proxy`, SOAP CRUD, `QueryExpression`, FetchXML, `ExecuteMultiple`, `ExecuteTransaction`, impersonation, faults |
+| `azure-clients`    | `Azure.Storage.Blobs`, `Azure.Storage.Queues`, `Azure.Data.Tables` and `Azure.Messaging.ServiceBus` (C#) | the [Azure SDK endpoints](azure-sdk-endpoints.md), including a restart                                                          |
+| `cert-auth`        | `@azure/msal-node` and `Microsoft.Identity.Client` (C#)                                                  | certificate client authentication over the TLS authority                                                                        |
+| `tds`              | `tedious` (Node)                                                                                         | FEDAUTH login, `SELECT`, `JOIN`, `GROUP BY`, `UNION`, security trimming, refused `INSERT`                                       |
 
 A passing gate shows that the client authenticates and receives the documented shapes, not that every live environment
 behaves identically.

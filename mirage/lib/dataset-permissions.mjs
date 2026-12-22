@@ -1,3 +1,5 @@
+import { DATASET_ERRORS, datasetError } from './dataset-error.mjs';
+
 // Keep the original grants apart from the compiled permission list. A reload can rebuild that
 // list from exports, and a shared organization compiles it independently for each website.
 const key = (value) =>
@@ -13,19 +15,28 @@ const website = (portal) => {
 export function assertDatasetPermissionWebsite(state, dataset, portal) {
   const saved = state.datasetPermissions?.[dataset.id];
   if (dataset.additivePermissions && !Array.isArray(saved?.permissions))
-    throw new Error('Dataset ' + dataset.id + ' was applied without additive permissions. Use a distinct slice ID.');
+    throw datasetError(
+      DATASET_ERRORS.conflict,
+      'Dataset ' + dataset.id + ' was applied without additive permissions. Use a distinct slice ID.',
+    );
   // An empty receipt records the opt-in, but there are no website grants to isolate.
   if (!saved?.permissions?.length) return;
   if (saved?.websiteId && saved.websiteId !== website(portal))
-    throw new Error('Dataset ' + dataset.id + ' grants permissions to another website. Use a distinct slice ID.');
+    throw datasetError(
+      DATASET_ERRORS.conflict,
+      'Dataset ' + dataset.id + ' grants permissions to another website. Use a distinct slice ID.',
+    );
   if (dataset.additivePermissions && saved?.websiteId === '' && website(portal))
-    throw new Error('Dataset ' + dataset.id + ' has no saved website binding. Use a distinct slice ID.');
+    throw datasetError(
+      DATASET_ERRORS.conflict,
+      'Dataset ' + dataset.id + ' has no saved website binding. Use a distinct slice ID.',
+    );
 }
 
 export const isDatasetPermission = (rule) => rule?.provenance?.type === 'dataset-slice';
 
 function registerPermissionId(existing, id) {
-  if (existing.has(id)) throw new Error('Duplicate additive dataset permission ID: ' + id);
+  if (existing.has(id)) throw datasetError(DATASET_ERRORS.conflict, 'Duplicate additive dataset permission ID: ' + id);
   existing.add(id);
 }
 

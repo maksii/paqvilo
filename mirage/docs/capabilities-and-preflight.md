@@ -85,7 +85,9 @@ npx --no-install paqvilo mirage preflight --config ./paqvilo.config.yml --site p
 npx --no-install paqvilo mirage preflight --source ./portal-export --solution-root ./solutions/Core --json
 ```
 
-The command resolves inputs like `serve`, loads the sources once and starts no listener. `composeHostDescription()`
+The command resolves inputs like `serve`, loads the sources once and starts no listener. With `--profile` it uses the
+settings of that startup profile, `nodeHeapMb` included. It runs no
+[`preStart` command](../../docs/configuration.md#start-commands-and-limits): create generated sources first. `composeHostDescription()`
 composes the host over an in-memory store exactly as a running host of that configuration does, so its records match
 `GET /_sim/api/preflight` of that host. Differences: operation modes are the source defaults (no `/_sim/` overrides).
 The startup preset (`--preset`, else the site's `mirage.preset`) is applied first, so rows it seeds resolve as on a
@@ -234,6 +236,8 @@ the source diagnostic); `canvas:rendering` (`CANVAS_RENDERING_BASELINE`, level `
 every app is readable and every control renders locally.
 
 An unreachable local service declared `required: true` is `blocking` in every mode, even outside a scenario's scope.
+So is `state:pack-rules`, a saved state with a rule that the loaded packs cannot run. Other differences between the state
+and the packs are `diagnostics` ([changed packs and kept state](data-packs.md#changed-packs-and-kept-state)).
 Any other requirement is `blocking` only when it is in scope, not satisfied, and a scenario or `--strict` asks for
 blocking. Without a scenario every requirement is in scope; with one, unused unsupported features do not block.
 `diagnostics` holds pack export diagnostics, `CAPABILITY_REQUIRES_UNREGISTERED`, deployment-profile diagnostics, the

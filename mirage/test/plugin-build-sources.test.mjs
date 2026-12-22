@@ -1,0 +1,324 @@
+// @test-kind contract: pluginAssemblySources maps C# sources to local plug-in builds by project and compares timestamps or content
+// Invented projects: A and B are plug-ins, Shared is referenced by both, A.Tests only tests A.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { importSolutionMetadata } from '../lib/solution-metadata.mjs';
+import { clrToolchain } from '../lib/clr-toolchain.mjs';
+import { dotnetBuildInputs, dotnetCompile } from '../lib/clr-dotnet.mjs';
+import { parseSetting, resolveCatalogueSettings, runtimeOptions } from '../lib/config-keys.mjs';
+import { COMMAND_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
+import { buildAssembly } from './clr-assembly-fixture.mjs';
+import { pluginId } from './plugin-fixture.mjs';
+import { sourceFixture } from './fixtures/source-site.mjs';
+
+const ASSEMBLIES = ['Contoso.A', 'Contoso.B'];
+const PLUGIN_FILES = {
+  'src/A/A.csproj':
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><AssemblyName>Contoso.A</AssemblyName></PropertyGroup>' +
+    '<ItemGroup><ProjectReference Include="..\\Shared\\Shared.csproj" /></ItemGroup></Project>',
+  'src/A/Plugin.cs': 'namespace Contoso.A { public class Plugin { public int Run() { return 1; } } }\n',
+  // The file name is the assembly name of a project that sets none.
+  'src/B/Contoso.B.csproj':
+    '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><ProjectReference Include="$(MSBuildThisFileDirectory)../Middle/Middle.csproj" /></ItemGroup></Project>',
+  'src/B/Plugin.cs': 'namespace Contoso.B { public class Plugin { public int Run() { return 2; } } }\n',
+  'src/Middle/Middle.csproj':
+    '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><ProjectReference Include="../Shared/Shared.csproj" /></ItemGroup></Project>',
+  'src/Middle/Middle.cs': 'namespace Contoso { public class Middle { public int Run() { return 3; } } }\n',
+  'src/Shared/Shared.csproj': '<Project Sdk="Microsoft.NET.Sdk" />',
+  'src/Shared/Rules.cs': 'namespace Contoso { public class Rules { public int Run() { return 4; } } }\n',
+  'src/A/A.Tests/A.Tests.csproj':
+    '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><ProjectReference Include="../A.csproj" /></ItemGroup></Project>',
+  'src/A/A.Tests/PluginTests.cs': 'public class PluginTests { }\n',
+};
+const registrations = Object.fromEntries(
+  ASSEMBLIES.map((name, index) => [
+    `solution/PluginAssemblies/${name}/${name}.xml`,
+    `<PluginAssembly PluginAssemblyId="{${pluginId(index + 1)}}"><Name>${name}</Name><IsolationMode>2</IsolationMode><SourceType>0</SourceType></PluginAssembly>`,
+  ]),
+);
+const day = (n) => new Date(2020, 0, n);
+
+/** The sources date from day 1 and the builds from day 2, unless `builds` is false. */
+async function project(t, { files = {}, builds = true } = {}) {
+  const { root } = await sourceFixture(t, {
+    prefix: 'plugin-build-sources-',
+    files: {
+      'solution/Other/Solution.xml':
+        '<ImportExportXml><SolutionManifest><UniqueName>Contoso</UniqueName></SolutionManifest></ImportExportXml>',
+      ...registrations,
+      ...PLUGIN_FILES,
+      ...files,
+    },
+  });
+  const at = (name) => path.join(root, name);
+  for (const name of fs.readdirSync(at('src'), { recursive: true })) {
+    if (/\.(?:cs|csproj)$/.test(name)) fs.utimesSync(at(path.join('src', name)), day(1), day(1));
+  }
+  fs.mkdirSync(at('builds'));
+  if (builds)
+    for (const name of ASSEMBLIES) {
+      fs.writeFileSync(at(`builds/${name}.dll`), buildAssembly({ name, typeRefs: ['System.Object'], typeDefs: [] }));
+      fs.utimesSync(at(`builds/${name}.dll`), day(2), day(2));
+    }
+  const diagnostics = async (pluginAssemblySources = at('src')) =>
+    (await importSolutionMetadata([at('solution')], { pluginAssemblyBuilds: at('builds'), pluginAssemblySources }))
+      .plugins.diagnostics;
+  const stale = async (sources) =>
+    (await diagnostics(sources))
+      .filter(({ code }) => code === 'PLUGIN_ASSEMBLY_BUILD_STALE')
+      .map((note) => [path.basename(note.file), slashes(path.relative(root, note.sourceFile)), note.reason]);
+  const edit = (name, date = 3) => fs.utimesSync(at(name), day(date), day(date));
+  return { root, at, diagnostics, stale, edit };
+}
+const slashes = (file) => file.replaceAll('\\', '/');
+
+test('an edited source warns only for the assemblies its project is built into', async (t) => {
+  const { at, stale, edit, diagnostics } = await project(t);
+  assert.deepEqual(await stale(), []);
+  edit('src/A/Plugin.cs');
+  assert.deepEqual(await stale(), [['Contoso.A.dll', 'src/A/Plugin.cs', 'newer']]);
+  const [note] = (await diagnostics()).filter(({ code }) => code === 'PLUGIN_ASSEMBLY_BUILD_STALE');
+  assert.equal(note.project, at('src/A/A.csproj'));
+  assert.equal(note.sourceRoot, at('src/A'));
+  // A test project below the plug-in folder belongs to no registered assembly.
+  edit('src/A/Plugin.cs', 1);
+  edit('src/A/A.Tests/PluginTests.cs');
+  assert.deepEqual(await stale(), []);
+});
+
+test('an edited shared project warns for every assembly that references it, also through another project', async (t) => {
+  const { at, stale, edit } = await project(t);
+  edit('src/Shared/Rules.cs');
+  const both = ASSEMBLIES.map((name) => [`${name}.dll`, 'src/Shared/Rules.cs', 'newer']);
+  assert.deepEqual(await stale(), both);
+  // The reference is followed outside the configured folders.
+  assert.deepEqual(await stale([at('src/A'), at('src/B')]), both);
+});
+
+test('files a project links from elsewhere belong to it', async (t) => {
+  const { stale, edit } = await project(t, {
+    files: {
+      'src/A/A.csproj':
+        '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><AssemblyName>Contoso.A</AssemblyName></PropertyGroup><ItemGroup>' +
+        '<Compile Include="*.cs" /><Compile Include="..\\Linked\\One.cs;..\\Pattern\\**\\*.cs" /></ItemGroup><Import Project="..\\Common\\Common.projitems" Label="Shared" /></Project>',
+      'src/Linked/One.cs': '// one\n',
+      'src/Linked/Other.cs': '// other\n',
+      'src/Pattern/deep/Two.cs': '// two\n',
+      'src/Common/Common.projitems': '<Project />',
+      'src/Common/Three.cs': '// three\n',
+    },
+  });
+  for (const name of ['Linked/One.cs', 'Pattern/deep/Two.cs', 'Common/Three.cs']) {
+    edit(`src/${name}`);
+    assert.deepEqual(await stale(), [['Contoso.A.dll', `src/${name}`, 'newer']]);
+    edit(`src/${name}`, 1);
+  }
+  edit('src/Linked/Other.cs');
+  assert.deepEqual(await stale(), []);
+});
+
+test('an excluded folder never makes a build stale', async (t) => {
+  // Without projects every folder is one build unit, so a test folder counts unless it is excluded.
+  const { at, stale, edit } = await project(t);
+  for (const name of Object.keys(PLUGIN_FILES).filter((file) => file.endsWith('.csproj'))) fs.rmSync(at(name));
+  edit('src/A/A.Tests/PluginTests.cs');
+  const file = 'src/A/A.Tests/PluginTests.cs';
+  assert.deepEqual(
+    await stale(),
+    ASSEMBLIES.map((name) => [`${name}.dll`, file, 'newer']),
+  );
+  assert.deepEqual(await stale({ folders: at('src'), exclude: at('src/A/A.Tests') }), []);
+  assert.deepEqual(await stale({ folders: [at('src')], exclude: [at('src/A/A.Tests')] }), []);
+  edit('src/A/Plugin.cs', 4);
+  assert.equal((await stale({ folders: at('src'), exclude: at('src/A/A.Tests') })).length, 2);
+});
+
+test('an excluded folder is skipped inside a mapped project too', async (t) => {
+  const { at, stale, edit } = await project(t, { files: { 'src/A/Samples/Sample.cs': '// sample\n' } });
+  edit('src/A/Samples/Sample.cs');
+  assert.deepEqual(await stale(), [['Contoso.A.dll', 'src/A/Samples/Sample.cs', 'newer']]);
+  assert.deepEqual(await stale({ folders: at('src'), exclude: at('src/A/Samples') }), []);
+});
+
+test('an assembly without a project, or with one that cannot be followed, compares every folder', async (t) => {
+  const { at, stale, edit, diagnostics } = await project(t);
+  fs.rmSync(at('src/B/Contoso.B.csproj'));
+  edit('src/A/Plugin.cs');
+  assert.deepEqual(
+    await stale(),
+    ASSEMBLIES.map((name) => [`${name}.dll`, 'src/A/Plugin.cs', 'newer']),
+  );
+  edit('src/A/Plugin.cs', 1);
+  edit('src/B/Plugin.cs');
+  fs.writeFileSync(
+    at('src/A/A.csproj'),
+    '<Project><PropertyGroup><AssemblyName>Contoso.A</AssemblyName></PropertyGroup><ItemGroup><ProjectReference Include="$(SharedRoot)/Shared.csproj" /></ItemGroup></Project>',
+  );
+  assert.deepEqual(
+    await stale(),
+    ASSEMBLIES.map((name) => [`${name}.dll`, 'src/B/Plugin.cs', 'newer']),
+  );
+  fs.writeFileSync(
+    at('src/A/A.csproj'),
+    '<Project><PropertyGroup><AssemblyName>Contoso.A</AssemblyName></PropertyGroup><ItemGroup><ProjectReference Include="../Gone/Gone.csproj" /></ItemGroup></Project>',
+  );
+  assert.equal((await stale()).length, 2);
+  const notes = (await diagnostics()).filter(({ code }) => code === 'PLUGIN_ASSEMBLY_SOURCES_UNAVAILABLE');
+  assert.equal(notes.length, 1);
+  assert.match(notes[0].message, /Gone\.csproj/);
+});
+
+test('the object form of pluginAssemblySources resolves and validates its folders', () => {
+  const configDir = path.resolve('project/config'),
+    sourceRoot = path.resolve('project/checkout');
+  const value = {
+    folders: ['src', { sourceRoot: 'plugins' }],
+    exclude: { sourceRoot: 'plugins/tests' },
+    compare: 'content',
+  };
+  const catalogue = resolveCatalogueSettings({ pluginAssemblySources: value }, { configDir, sourceRoot });
+  const expected = {
+    folders: [path.join(configDir, 'src'), path.join(sourceRoot, 'plugins')],
+    exclude: path.join(sourceRoot, 'plugins/tests'),
+    compare: 'content',
+  };
+  assert.deepEqual(runtimeOptions({ catalogue }).pluginAssemblySources, expected);
+  assert.deepEqual(parseSetting('pluginAssemblySources', expected), expected);
+  for (const invalid of [
+    { exclude: 'src' },
+    { folders: [] },
+    { folders: 'src', exclude: [] },
+    { folders: 'src', exclude: [1] },
+    { folders: 'src', compare: 'size' },
+    { folders: 'src', other: true },
+  ])
+    assert.throws(
+      () => parseSetting('pluginAssemblySources', invalid),
+      /pluginAssemblySources/,
+      JSON.stringify(invalid),
+    );
+});
+
+// ---- Content: real builds with portable PDBs ----------------------------------------------------------------------------
+
+const toolchain = clrToolchain();
+const NO_COMPILER = toolchain?.kind !== 'dotnet' && 'portable PDBs need a .NET SDK compiler';
+/** Compiles every .cs file of `folder` into `out`, as a build of that checkout does. */
+function compile(folder, out, flags = ['/debug:portable']) {
+  const sources = fs.readdirSync(folder).filter((name) => name.endsWith('.cs'));
+  const built = dotnetCompile(toolchain, dotnetBuildInputs(toolchain), {
+    out,
+    target: 'library',
+    sources: [...flags, '/deterministic+', ...sources.map((name) => path.join(folder, name))],
+    run: spawnSync,
+    timeout: COMMAND_HANG_GUARD_MS,
+  });
+  assert.equal(built.status, 0, built.stdout + built.stderr);
+}
+const contentProject = async (t, { files, flags } = {}) => {
+  const fixture = await project(t, { files, builds: false });
+  const { at } = fixture;
+  const sources = { folders: at('src'), compare: 'content' };
+  const build = (from = at('src'), options = flags) => {
+    compile(path.join(from, 'A'), at('builds/Contoso.A.dll'), options);
+    compile(path.join(from, 'B'), at('builds/Contoso.B.dll'), options);
+    compile(path.join(from, 'Shared'), at('builds/Shared.dll'), options);
+    compile(path.join(from, 'Middle'), at('builds/Middle.dll'), options);
+  };
+  const unavailable = async () =>
+    (await fixture.diagnostics(sources))
+      .filter(({ code }) => code === 'PLUGIN_ASSEMBLY_SOURCE_HASHES_UNAVAILABLE')
+      .map(({ message }) => message);
+  return { ...fixture, build, unavailable, stale: () => fixture.stale(sources), staleByTime: () => fixture.stale() };
+};
+const replace = (file, from, to) => fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replaceAll(from, to));
+
+test(
+  'content comparison finds a newer build of another checkout and ignores new timestamps',
+  { skip: NO_COMPILER },
+  async (t) => {
+    const { root, at, build, stale, staleByTime, unavailable, edit } = await contentProject(t);
+    const other = path.join(root, 'other-checkout');
+    fs.cpSync(at('src'), other, { recursive: true });
+    replace(path.join(other, 'A/Plugin.cs'), 'return 1', 'return 10');
+    build(other);
+    assert.deepEqual(await staleByTime(), [], 'the build is newer than every source');
+    assert.deepEqual(await stale(), [['Contoso.A.dll', 'src/A/Plugin.cs', 'changed']]);
+    build();
+    assert.deepEqual(await stale(), []);
+    // A checkout or a touch changes the time only, and Git may convert line endings.
+    replace(at('src/A/Plugin.cs'), '\n', '\r\n');
+    fs.utimesSync(at('src/A/Plugin.cs'), new Date(Date.now() + 60_000), new Date(Date.now() + 60_000));
+    assert.equal((await staleByTime()).length, 1);
+    assert.deepEqual(await stale(), []);
+    assert.deepEqual(await unavailable(), []);
+    edit('src/A/Plugin.cs', 1);
+  },
+);
+
+test('content comparison covers shared projects, removed and added files', { skip: NO_COMPILER }, async (t) => {
+  const { at, build, stale } = await contentProject(t, {
+    files: { 'src/A/Old.cs': 'namespace Contoso.A { public class Old { public int Run() { return 5; } } }\n' },
+  });
+  build();
+  assert.deepEqual(await stale(), []);
+  replace(at('src/Shared/Rules.cs'), 'return 4', 'return 40');
+  assert.deepEqual(
+    await stale(),
+    ASSEMBLIES.map((name) => [`${name}.dll`, 'src/Shared/Rules.cs', 'changed']),
+  );
+  replace(at('src/Shared/Rules.cs'), 'return 40', 'return 4');
+  fs.renameSync(at('src/A/Old.cs'), at('src/A/New.cs'));
+  assert.deepEqual(await stale(), [['Contoso.A.dll', 'src/A/Old.cs', 'removed']]);
+  build();
+  // A file the build does not name is compared by time.
+  fs.writeFileSync(at('src/A/Added.cs'), '// no code\n');
+  fs.utimesSync(at('src/A/Added.cs'), day(1), day(1));
+  assert.deepEqual(await stale(), []);
+  const later = new Date(Date.now() + 60_000);
+  fs.utimesSync(at('src/A/Added.cs'), later, later);
+  assert.deepEqual(await stale(), [['Contoso.A.dll', 'src/A/Added.cs', 'newer']]);
+});
+
+test('content comparison reads embedded PDBs, mapped paths and SHA-1 documents', { skip: NO_COMPILER }, async (t) => {
+  for (const flags of [
+    ['/debug:embedded'],
+    ['/debug:portable', '/checksumalgorithm:SHA1'],
+    ['/debug:portable', '/pathmap:@root@=/_/'],
+  ]) {
+    const { root, at, build, stale, unavailable } = await contentProject(t);
+    build(
+      at('src'),
+      flags.map((flag) => flag.replace('@root@', root + path.sep)),
+    );
+    assert.deepEqual(await stale(), [], flags.join(' '));
+    replace(at('src/B/Plugin.cs'), 'return 2', 'return 20');
+    assert.deepEqual(await stale(), [['Contoso.B.dll', 'src/B/Plugin.cs', 'changed']], flags.join(' '));
+    assert.deepEqual(await unavailable(), []);
+  }
+});
+
+test(
+  'content comparison falls back to timestamps, with a warning, without a matching PDB or project',
+  { skip: NO_COMPILER },
+  async (t) => {
+    const { at, build, stale, unavailable } = await contentProject(t);
+    build();
+    // The PDB of another build beside the DLL.
+    fs.copyFileSync(at('builds/Contoso.B.pdb'), at('builds/Contoso.A.pdb'));
+    assert.deepEqual(await unavailable(), [
+      `Cannot compare the sources of ${at('builds/Contoso.A.dll')} by content: no matching portable PDB for Contoso.A. Mirage compares timestamps instead.`,
+    ]);
+    fs.writeFileSync(at('builds/Contoso.A.pdb'), 'Microsoft C/C++ MSF 7.00\r\n');
+    assert.equal((await unavailable()).length, 1);
+    assert.deepEqual(await stale(), []);
+    const later = new Date(Date.now() + 60_000);
+    fs.utimesSync(at('src/A/Plugin.cs'), later, later);
+    assert.deepEqual(await stale(), [['Contoso.A.dll', 'src/A/Plugin.cs', 'newer']]);
+    fs.rmSync(at('src/A/A.csproj'));
+    assert.match((await unavailable()).join('\n'), /no project builds Contoso\.A/);
+  },
+);

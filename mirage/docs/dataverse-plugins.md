@@ -107,10 +107,10 @@ file, relative to that file) to the folder of your local builds, trusted like da
 `<registered assembly name>.dll` there whose name, version and public key token (when the registration names one) match
 the registration replaces the exported bytes for type checks, preflight and `clr` runs, also when the export has no
 `.dll`; Mirage reports `PLUGIN_ASSEMBLY_CONTENT_LOCAL_BUILD` with its SHA-256 and the registered types it adds. A
-mismatched or unreadable build is `PLUGIN_ASSEMBLY_BUILD_INVALID` and the exported file is used; a missing build is not
-reported. Builds are read at source import: restart or reload after rebuilding.
+mismatched or unreadable build is `PLUGIN_ASSEMBLY_BUILD_INVALID` and the exported file is used. A registered assembly
+without a file there is `PLUGIN_ASSEMBLY_BUILD_MISSING`, one warning each, and also keeps the exported file. Builds are read at source import: restart or reload after rebuilding.
 
-For a timestamp check at import or reload, set `pluginAssemblySources` to a single folder or a non-empty list.
+To check for outdated builds at import or reload, set `pluginAssemblySources` to a single folder or a non-empty list.
 String paths resolve from the catalogue or project that declares them. In a catalogue, use
 `{ sourceRoot: <relative path> }` to follow the selected checkout. For example, a shared build can include
 a fixed folder and two repositories beside the portal checkout.
@@ -132,10 +132,38 @@ This lets parallel checkouts keep the same sibling layout. Source entries do not
 An inherited catalogue setting retains its catalogue anchors. In a standalone project file itself, both forms
 resolve relative to the project folder.
 
-Mirage compares every accepted local DLL with the newest `.cs` file across all listed folders. A newer source
-produces one `PLUGIN_ASSEMBLY_BUILD_STALE` warning per affected DLL. The bootstrap report names the source and DLL.
-Its JSON diagnostics include `sourceRoot`, `sourceFile` and `file` (the DLL). Rebuild locally and reload Mirage to
-refresh the check. Mirage keeps the current DLL active and runs no build commands.
+Mirage maps sources to assemblies by project. It takes the `.csproj` files in the listed folders whose `AssemblyName`
+(default: the file name) is the registered assembly, and follows their `ProjectReference` entries, also outside the
+listed folders. The `.cs` files in those project folders, linked `Compile` files and imported `.projitems` folders belong
+to the assembly. A nested folder with its own project belongs to that project. So an edited plug-in project warns for its
+own DLL, and an edited shared project for every DLL that references it. Mirage only reads the project files: it applies
+no conditions, `Compile Remove` entries or `Directory.Build.props`.
+
+Without a matching project, or when a reference uses another MSBuild property or names a missing project, Mirage compares
+that DLL with every listed folder.
+
+Use the object form to leave folders out or to compare content:
+
+```yaml
+pluginAssemblySources:
+  folders:
+    - ./shared/Plugins
+    - { sourceRoot: ../SolutionA/src }
+  exclude: { sourceRoot: ../SolutionA/src/Samples }
+  compare: content
+```
+
+`folders` and `exclude` accept the same paths as the short form. `compare: time` (the default) warns when a source is newer
+than the DLL. `compare: content` compares the hash of each source with the one in the portable PDB of the build, embedded or
+beside the DLL. It also finds a newer DLL that was built from another checkout, and a source that was removed since. A new
+timestamp or other line endings alone do not warn. For a referenced project, put its DLL and PDB in the builds folder too.
+Mirage compares timestamps for a source the PDB does not name. Without a matching portable PDB or project it does so for
+the whole project, and reports `PLUGIN_ASSEMBLY_SOURCE_HASHES_UNAVAILABLE`.
+
+An affected DLL gets one `PLUGIN_ASSEMBLY_BUILD_STALE` warning. The bootstrap report names the source and DLL. Its JSON
+diagnostics include `sourceRoot`, `sourceFile`, `file` (the DLL), `reason` (`newer`, `changed` or `removed`) and `project`
+when one matched. Rebuild locally and reload Mirage to refresh the check. Mirage keeps the current DLL active and runs no
+build commands.
 
 Mirage skips links, hidden directories, `bin`, `obj` and `node_modules`. A read failure or more than 100,000
 entries in a folder tree produces `PLUGIN_ASSEMBLY_SOURCES_UNAVAILABLE` for that root. The other roots are still
@@ -260,7 +288,7 @@ differ from native. Stage 30 is the main operation, not a general extensibility 
 | Merge                                                                                                    | SDK and Web API Merge on a mergeable table run the Merge pipeline around its Updates in one transaction: the subordinate is deactivated, then marked merged, and the target is written only when it gains values. On a table without a Merge filter SDK Merge fails with `0x80040800`.                                                                                      |
 | DeleteMultiple (standard table)                                                                          | PreValidation of the bulk step and of each target's Delete, then 405 `0x8004023b`.                                                                                                                                                                                                                                                                                          |
 | Create or Update writing money                                                                           | Runs `RetrieveExchangeRate` at internal stage 25 as SYSTEM (PreOperation, PostOperation and asynchronous steps, never PreValidation), between the Create's PreOperation and main operation. Natively a CreateMultiple runs it once; locally each target's Create does. Currency-only writes run none.                                                                       |
-| Custom APIs                                                                                              | Stages 10/20/40 around the main operation, subject to the API's processing-step policy (None, Async Only, Sync and Async).                                                                                                                                                                                                                                                  |
+| Custom APIs, custom process actions                                                                      | Stages 10/20/40 around the main operation, subject to the API's processing-step policy (None, Async Only, Sync and Async).                                                                                                                                                                                                                                                  |
 | Other Web API actions and functions (and SOAP requests relayed to them)                                  | A generic pipeline: the Target row (else bound table, else `none`) as primary entity, inputs converted without parameter metadata (GUID text as Guid, typed objects as EntityReference or Entity), response properties as outputs. A local model. PublishXml and PublishAllXml (Web API and SDK) run the steps registered on their sdkmessages, `Publish` and `PublishAll`. |
 | SOAP WhoAmI, RetrieveVersion, RetrieveCurrentOrganization, ExecuteMultiple, ExecuteTransaction, metadata | No pipeline. An enabled step on them (an unfiltered step, or one from a Solution) stops the request before any effect with `LocalPluginUnsupported`, a SOAP fault naming the step.                                                                                                                                                                                          |
 
@@ -379,6 +407,13 @@ dictionaries and `OrganizationRequest`/`Response` keep their SDK types; unknown 
 `mapping.sdkRowVersionColumn` exposes a source row version as `Entity.RowVersion`. Ambiguous duplicate tuples fail with
 `LocalPluginValueAmbiguous`; accessor or prototype edits of JavaScript invocation state fail with
 `LocalPluginStateMutationUnsupported`.
+
+**Table names of references.** When a lookup has one target table, or a relationship is many-to-many, Mirage looks the ID up
+in that table and ignores the table name of the `EntityReference`, as Dataverse does. The value reads back with the real
+table. This covers Create, Update, CreateMultiple, UpdateMultiple, Associate and Disassociate from CLR plug-ins, JavaScript
+handlers and the SOAP endpoint. A name that is no table fails with `0x80041102`; an ID the real table does not have fails with
+`0x80040217` and names the real table. Lookups to several tables (Customer, Owner, regarding and other polymorphic lookups)
+and one-to-many associations use the name.
 
 **Portal context.** An explicit trusted portal transport supplies `IsPortalsClientCall` and `PortalsContactId` from the
 active local Contact; nested SDK operations clear both. A portal call (basic and multistep form writes, multistep
@@ -542,8 +577,9 @@ catalogue's `mirage` section or the project file ([configuration](../../docs/con
 as placeholders in every state, `/_sim/api/operations` reports them with `defaultMode: "placeholder"` and
 `defaultModeSource: "uploadedAssemblies"`, and a `/_sim/` choice still selects `clr` for one step. Pack handlers and
 web hooks keep their precedence; preflight names the setting as each step's `resolution.modeSource` (`runtime state`
-once a `/_sim/` choice replaces it). A custom API main operation on such bytes answers as a custom API without a
-plug-in type: its registered steps run and it returns no output values of its own.
+once a `/_sim/` choice replaces it). To model only some steps, set their
+[default mode](operations.md#default-modes) to `placeholder` instead. A custom API main operation on such bytes answers
+as a custom API without a plug-in type: its registered steps run and it returns no output values of its own.
 
 On first run Mirage writes the stored bytes, with the package's other `lib/` assemblies of the same target framework,
 into an owned directory under the project's ignored `.paqvilo/plugin-assemblies`, and compiles the host there. Steps on
@@ -753,6 +789,23 @@ The first matching external HTTP(S) prefix wins. Use a trailing slash for each p
 fragments. The destination must be loopback. In this example a POST to `/tenant/oauth2/v2.0/token` keeps its path,
 query and form body. The stand-in receives request credentials, so use only local test credentials.
 
+A destination that starts with `${origin}/` names the runtime's own origin, also when `port: 0` assigns it. A plug-in can
+then call a [pack endpoint](data-packs.md#endpoints-operators-and-shell-conventions) of the same runtime:
+
+```yaml
+pluginOutbound:
+  rewrites:
+    - from: https://functions.invalid/
+      to: ${origin}/__sim/hook/
+environmentVariables:
+  contoso_ServiceUrl: ${origin}/__sim/hook/
+```
+
+`environmentVariables` of the project, of `createSimulator` and of a persona context accept `${origin}` anywhere in a
+value. Mirage resolves it at each start, before it writes the variable rows. Portals that share an organization use the
+first portal's origin. A persona instance uses its own. In a companion service, `${origin}` names
+[the service](data-packs.md#companion-services) instead.
+
 With the Organization Web API enabled, `entraAuthority: local` adds a final rewrite from
 `https://login.microsoftonline.com/` to the current local authority, including its assigned port. Use the local
 tenant ID and development credentials. Explicit rewrites take precedence.
@@ -760,11 +813,11 @@ tenant ID and development credentials. Explicit rewrites take precedence.
 To attach a service after startup, read `config.pluginOutbound` from `GET /_sim/api/state?summary=1`, then send
 `PATCH /_sim/api/config` with the administration CSRF header and JSON such as
 `{"pluginOutbound":{"mode":"loopback","rewrites":[{"from":"https://identity.invalid/","to":"http://127.0.0.1:8181/"}]}}`.
-This replaces the entire policy for subsequent invocations, including pooled workers. Invalid targets return HTTP 400
-and leave the prior policy intact. Send the previous object to restore it, `{"pluginOutbound":{"rewrites":[]}}`
-to clear all rewrites or `{"pluginOutbound":null}` to restore startup settings. These changes last until shutdown.
-Mirage excludes `DOTNET_STARTUP_HOOKS` and HTTP proxy overrides from its internal SDK and compiler commands.
-Plug-in worker processes still inherit the caller's environment.
+This replaces the entire policy for subsequent invocations, including pooled workers. `${origin}/` works here too, and
+the state shows the resolved URL. Invalid targets return HTTP 400 and leave the prior policy intact. Send the previous
+object to restore it, `{"pluginOutbound":{"rewrites":[]}}` to clear all rewrites or `{"pluginOutbound":null}` to restore
+startup settings. These changes last until shutdown. Mirage excludes `DOTNET_STARTUP_HOOKS` and HTTP proxy overrides
+from its internal SDK and compiler commands. Plug-in worker processes still inherit the caller's environment.
 
 Modern .NET applies the policy when the HTTP handler starts a request. Windows .NET Framework applies it through
 the default proxy decision. Windows bypasses this decision for addresses it identifies as loopback, including
@@ -800,6 +853,13 @@ guard (`0x8004419a`) is a separate local contract and not ownership proof.
   returns default outputs. A JavaScript main operation, provider or Power Fx adapter that answers a promise works for
   Web API and SOAP calls, but a synchronous SDK call from a plug-in refuses it with 501
   `SdkAsyncPreOperationUnsupported`.
+- **Custom process actions.** An activated workflow definition of category 3 is a message named
+  `<publisher prefix>_<UniqueName>`. It is bound to its `PrimaryEntity`, or unbound for `none`, and runs stages 10/20/40
+  and asynchronous steps for Web API calls, the flow actions `PerformBoundAction` and `PerformUnboundAction`, SOAP and
+  the SDK `Execute`. Its parameters and response properties are the arguments declared in its XAML; without XAML it has
+  none. The designer steps in the XAML are not run: a call reports `CUSTOM_PROCESS_ACTION_STEPS_SKIPPED`, and a pack
+  `customApis` handler of the message name can supply the main operation. A draft or unknown action answers 404
+  `0x80060888`.
 - **Dataverse Functions.** A custom API whose `fxexpressionid` names an `fxexpression` row evaluates its expression with
   the core Power Fx engine ([Power Fx](canvas-apps.md#power-fx)); inputs are named values and the result record fills
   the response. It reads and writes tables (`Filter`, `LookUp`, `Collect`, `Patch`, `Remove`, `CountRows`, `Sort`) as
@@ -835,7 +895,7 @@ and SDK savepoint rollbacks; nothing else does. If saving the trace also fails, 
 
 | Area                    | Implemented locally                                                                                           | Limits                                                                                                                                    |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| Registration            | Solution discovery, mutable rows, packages, runtime custom API messages, native validation codes              | Standard tables without a recorded filter set use the custom-table template; secure configuration of imported steps is null               |
+| Registration            | Solution discovery, mutable rows, packages, custom API and process action messages, native validation codes   | Standard tables without a recorded filter set use the custom-table template; secure configuration of imported steps is null               |
 | Write and read pipeline | Stages 10/20/40, internal stages 25 and 50 where recorded, bulk lanes, named messages                         | Unexported platform handlers and unrecorded internal stages are absent; permission-query rewriting is a local model                       |
 | Context                 | Typed inputs, outputs, shared variables, images, formatted values, complete ParentContext, Depth, correlation | Locally generated ids and timestamps differ; image attribute order follows the stored row; equal-rank order follows step id               |
 | SDK                     | CRUD, reads, relationships, bulk, typed queries, ExecuteMultiple/Transaction, metadata reads, custom APIs     | Unsupported messages, query facets and value types fail with `LocalPluginSdkUnsupported`; fault codes without a capture use the Web API's |
@@ -951,15 +1011,21 @@ saved row; Delete patches are refused. Completed or timed-out handler continuati
 A handler writes other rows through `service`, an organization service running as the step's `UserId` (its impersonating
 user, else the calling user), or `organizationService(userId)` (`null` is SYSTEM): `create(table, values)` answers the
 new id, `update(table, id, values)`, `remove(table, id)`, `retrieve(table, id)` answers the row and `fetch(fetchXml)`
-the rows. Values are store records (a lookup is `{ id, logical_name }`). Each call is one SDK request, as from a CLR
+the rows. Values are store records (a lookup is `{ id, logical_name }`). File and image columns have their own calls:
+`uploadFile(table, id, column, fileName, bytes, { contentType })` stores a Buffer or `Uint8Array`, `downloadFile(table,
+id, column)` answers `{ fileName, contentType, bytes }` or `null` for an empty column, and `deleteFile(table, id,
+column)` clears it. The Web API then reads the file as usual (`<column>/$value`, `<column>_name`). An upload passes the
+checks of a Web API upload: size, blocked extension, image format, table privilege and column security. The bytes move
+to the [storage provider](storage-providers.md) after the commit. A download of bytes that a provider without `readSync`
+holds (Azurite, or a pack provider) fails with `SdkFileDownloadUnsupported`. Each call is one SDK request, as from a CLR
 plug-in: the run-as user's security roles authorize it (`0x80040220` without the privilege; SYSTEM is not checked), and
 it runs the record pipeline, including declarative rules, synchronous steps and asynchronous jobs one level deeper. A
 synchronous handler's writes join the triggering transaction and roll back with it. An asynchronous handler runs from
-its System Job after the triggering write has committed, outside any transaction: each request stands alone, and a
-throw fails the job while the triggering row and completed requests stay. The job waits `asyncStartDelayMs`; tests
-drive it with a manual scheduler (`runDue()`, `advance(ms)`) and `settle()`. The service needs an organization and is
-closed once the handler returns (`LocalPluginExecutionExpired`). A portal request's steps and jobs run as the site's
-host application user (created before the first portal write, see Portal context), so `service` writes as that user.
+its System Job after the triggering write has committed, outside any transaction: each request stands alone, and a throw
+fails the job while the triggering row and completed requests stay. The job waits `asyncStartDelayMs`; tests drive it
+with a manual scheduler (`runDue()`, `advance(ms)`) and `settle()`. The service needs an organization and is closed once
+the handler returns (`LocalPluginExecutionExpired`). A portal request's steps and jobs run as the site's host
+application user (created before the first portal write, see Portal context), so `service` writes as that user.
 
 An asynchronous handler also receives `defer(delayMs, data)` (0 to 600000 ms, at most 10 per run) to model work an
 external service finishes after the step, such as a copy that completes a minute later. Each call stages another job of

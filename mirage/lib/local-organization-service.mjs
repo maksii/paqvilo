@@ -8,6 +8,7 @@ import { isElastic, recordKey } from './dataverse-elastic.mjs';
 import { odataToSdkQuery } from './plugin-query.mjs';
 import { sdkQueryParameters } from './plugin-clr.mjs';
 import { pluginStoreScope } from './plugin-execution-lifetime.mjs';
+import { assertParentCustomer, lookupReferenceTable, missingLookup } from './reference-target.mjs';
 
 const fail = (message, code = 'LocalOrganizationServiceUnsupported', status = 501) => {
   throw new DataError(message, status, code);
@@ -50,8 +51,11 @@ const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const own = (o, k) => o != null && Object.hasOwn(o, k);
 const RESERVED_NAMES = new Set(['constructor', 'prototype', '__proto__']);
 
-function validateGraphReference(key, value, values, { store, localIdentity, authorize }) {
+function validateGraphReference(key, value, entity, values, { store, localIdentity, authorize }) {
+  const mapping = store.resolveMapping(entity);
+  value.logical_name = lookupReferenceTable(store, mapping, key, value.logical_name);
   const target = store.resolveMapping(value.logical_name);
+  assertParentCustomer(mapping, key, target.logicalName);
   const partition = value.partitionid ?? values[`${key}pid`];
   const reference = storeKeyOf(store, value.logical_name, value, partition);
   const found = store.get(value.logical_name, reference, localIdentity, { skipPluginRead: true });
@@ -70,7 +74,7 @@ function validateGraphReference(key, value, values, { store, localIdentity, auth
     values[`${key}pid`] = null;
     return;
   }
-  fail('Record not found.', 'NotFound', 404);
+  throw missingLookup(mapping, key, target, value.id ?? reference);
 }
 
 /* NOSONAR: single-pass routine, splitting it would change shared state */ function validateGraphValue(
@@ -90,7 +94,7 @@ function validateGraphReference(key, value, values, { store, localIdentity, auth
     return;
   }
   if (value && typeof value === 'object' && value.logical_name && (value.id || value.keyAttributes)) {
-    validateGraphReference(key, value, values, { store, localIdentity, authorize });
+    validateGraphReference(key, value, entity, values, { store, localIdentity, authorize });
     return;
   }
   if (Array.isArray(value) && isChoiceList(entity, key)) {
@@ -321,6 +325,7 @@ function assertBulkAvailable(store, profile, entity, operation) {
 
 /** Explicit local backend grants are independent of portal roles. No default system user. */
 export function validateServiceProfile(profile) {
+  if (profile?.unresolved) fail(profile.unresolved, 'LocalBackendIdentityRequired', 409);
   if (!profile || !uuid.test(profile.userId ?? '') || !evidenced(profile.evidence) || !Array.isArray(profile.grants))
     fail(
       'A project-supplied backend user ID, evidence and explicit grants are required.',
@@ -955,10 +960,10 @@ export function localOrganizationService(store, profile, records, { diagnostic =
                 : records.createInternal(context(), entity, values, { ...options, writeOptions, postWriteEffects }),
             )
         : undefined;
-      const authorizeRow = (op, row, previous) => {
+      const authorizeRow = (op, row, previous, written) => {
         if (previous) authorize(entity, op, previous);
         authorize(entity, op, row);
-        writeGraph(row, entity);
+        writeGraph(written, entity);
       };
       const execute = awaitIo ? executeBulkRecordsAsync : executeBulkRecords;
       const savepoint = awaitIo ? (run) => store.sdkMutationAsync(run) : (run) => store.sdkMutation(run);
@@ -987,6 +992,19 @@ export function localOrganizationService(store, profile, records, { diagnostic =
           authorize: authorizeRow,
         }),
       );
+    },
+    /** Uploads, downloads or deletes the content of a file or image column (dataverse-files.mjs fileContentSyncInternal). */
+    file(operation, entity, id, column, content = {}) {
+      if (!records?.fileContentSyncInternal)
+        fail('File columns need an organization file store.', 'LocalPluginSdkUnsupported', 501);
+      const row = store.get(entity, id, localIdentity, { skipPluginRead: true });
+      if (!row) notFound(store, entity, id);
+      authorize(entity, operation === 'download' ? 'read' : 'update', row);
+      // Column security is checked for a Dataverse user, as the roles above are; SYSTEM and an explicit grant pass it.
+      const user = profile.dataverseSecurity;
+      const c = { ...context(), ...(user && user !== 'system' ? { user } : { authorized: true }) };
+      const run = () => records.fileContentSyncInternal(c, { ...content, operation, entity, id, column });
+      return operation === 'download' ? run() : store.sdkMutation(run);
     },
     executeMessageSync: (name, target, parameters) => executeMessage(name, target, parameters, false),
     executeMessageAsync: (name, target, parameters) => executeMessage(name, target, parameters, true),
@@ -1021,6 +1039,7 @@ export function localOrganizationService(store, profile, records, { diagnostic =
       'associateAsync',
       'disassociateAsync',
       'bulk',
+      'file',
       'executeMessageSync',
       'executeMessageAsync',
       'messageUpdate',

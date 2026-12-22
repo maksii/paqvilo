@@ -2,7 +2,7 @@
 // Layout: objects/<sha256> (immutable bytes), index.json (key → entry), staging/<sha256(key)>/<sha256(blockId)>, tmp/.
 // Every path is derived from hex digests or generated ids and checked against the root before use.
 import fs from 'node:fs/promises';
-import { constants } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { ProviderError, STORAGE_OPERATIONS, validateKey } from './storage-provider.mjs';
@@ -284,6 +284,23 @@ export function createLocalDiskStorage({
         range: range ? { start, end } : null,
         contentLength: entry.size === 0 ? 0 : end - start + 1,
       };
+    },
+
+    // The whole object for a caller that cannot await (a plug-in handler's SDK call).
+    readSync(key) {
+      key = validateKey(key, id);
+      if (closed || !index) throw error('Unavailable', `Storage provider '${id}' is not open.`);
+      const entry = index.get(key);
+      if (!entry) throw error('NotFound', 'Storage object does not exist.');
+      const file = objectFile(entry.sha256),
+        handle = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      try {
+        if (!fstatSync(handle).isFile() || lstatSync(file).isSymbolicLink())
+          throw error('Unavailable', 'Storage object is not a regular file.', 'PROVIDER_OBJECT_INVALID');
+        return readFileSync(handle);
+      } finally {
+        closeSync(handle);
+      }
     },
 
     async head(key) {

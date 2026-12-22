@@ -1,11 +1,10 @@
 // Explicit organization-local action provider for https://learn.microsoft.com/en-us/connectors/azurequeues/.
 // Queue Storage hides received messages. Unlike Service Bus, the last receipt still works after
 // the visibility timeout until another receive replaces it, the message expires or it is deleted.
-import { createHash } from 'node:crypto';
+import { addMessage, heldMessage, liveMessages, takeMessages, WEEK_SECONDS } from './azure-queue-store.mjs';
 import { validateQueueConnection } from './connection-settings.mjs';
 import { DataError } from './data-error.mjs';
 
-const weekSeconds = 7 * 24 * 60 * 60;
 const fields = new Map([
   ['PutQueue', ['queueName']],
   ['ListQueues', []],
@@ -15,7 +14,6 @@ const fields = new Map([
 ]);
 const operations = [...fields.keys()].flatMap((name) => [name, name + '_V2']);
 const invalid = () => new DataError('Invalid Azure Queues action parameters.');
-const digest = (value) => createHash('sha256').update(value).digest('hex');
 const date = (ms) => new Date(ms).toUTCString();
 
 function actionName(binding, operationId, p) {
@@ -41,41 +39,27 @@ function positive(value, maximum) {
 
 function putMessage(messages, message, now, ids) {
   if (typeof message !== 'string' || message.length === 0 || !message.isWellFormed()) throw invalid();
-  if (Buffer.byteLength(message) > 64 * 1024)
-    throw new DataError('A queue message cannot exceed 64 KiB.', 400, 'MessageTooLarge');
-  messages.push({ id: ids.uuid(), text: message, inserted: now, expires: now + weekSeconds * 1000, visible: now });
+  addMessage(messages, { text: message, now, ids });
   return { statusCode: 201, body: null };
 }
 
 function receive(messages, { numofmessages = 1, visibilitytimeout = 30 }, now, ids) {
   const count = positive(numofmessages, 32);
-  const timeout = positive(visibilitytimeout, weekSeconds);
-  const rows = [];
-  for (const row of messages) {
-    if (row.visible > now) continue;
-    const receipt = ids.uuid();
-    row.receiptDigest = digest(receipt);
-    row.visible = now + timeout * 1000;
-    rows.push({
-      MessageId: row.id,
-      InsertionTime: date(row.inserted),
-      ExpirationTime: date(row.expires),
-      PopReceipt: receipt,
-      TimeNextVisible: date(row.visible),
-      MessageText: row.text,
-    });
-    if (rows.length === count) break;
-  }
+  const visibilitySeconds = positive(visibilitytimeout, WEEK_SECONDS);
+  const rows = takeMessages(messages, { count, visibilitySeconds, now, ids }).map(({ row, receipt }) => ({
+    MessageId: row.id,
+    InsertionTime: date(row.inserted),
+    ExpirationTime: date(row.expires),
+    PopReceipt: receipt,
+    TimeNextVisible: date(row.visible),
+    MessageText: row.text,
+  }));
   return { statusCode: 200, body: { QueueMessagesList: { QueueMessage: rows } } };
 }
 
 function remove(messages, { messageId, popreceipt }) {
   if (typeof messageId !== 'string' || !messageId || typeof popreceipt !== 'string' || !popreceipt) throw invalid();
-  const index = messages.findIndex((row) => row.id === messageId);
-  if (index === -1) throw new DataError('Queue message not found.', 404, 'MessageNotFound');
-  if (messages[index].receiptDigest !== digest(popreceipt))
-    throw new DataError('A current pop receipt is required.', 400, 'PopReceiptMismatch');
-  messages.splice(index, 1);
+  messages.splice(heldMessage(messages, messageId, popreceipt), 1);
   return { statusCode: 204, body: null };
 }
 
@@ -90,8 +74,7 @@ function act(store, { key, queue }, name, p) {
   }
   if (!existing) throw new DataError('Queue not found.', 404, 'QueueNotFound');
   const now = store.clock.now();
-  const messages = existing.filter((row) => row.expires > now);
-  queues[key] = messages;
+  const messages = (queues[key] = liveMessages(existing, now));
   switch (name) {
     case 'PutMessage':
       return putMessage(messages, p.message, now, store.ids);

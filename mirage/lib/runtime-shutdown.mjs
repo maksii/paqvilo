@@ -9,7 +9,9 @@ export function registerRuntimeShutdown({
   input = owner.stdin,
   exit = (code) => owner.exit(code),
 }) {
-  let stopping, release;
+  let stopping,
+    release,
+    exiting = false;
   const dispose = () => {
     release();
     input?.removeListener('data', data);
@@ -36,17 +38,26 @@ export function registerRuntimeShutdown({
         if (closeError) throw closeError;
       });
       // A repeated signal (Ctrl+C in a terminal, forwarded once more by the launcher) must not end the process while it
-      // still cleans up, so the signals stay handled until the runtime has closed.
-      void stopping.then(release, release);
+      // still cleans up, so the signals stay handled until the runtime has closed. When this module also ends the
+      // process they stay handled to its last moment: a copy that arrives while it exits would change the exit status.
+      const releaseUnlessExiting = () => {
+        if (!exiting) release();
+      };
+      void stopping.then(releaseUnlessExiting, releaseUnlessExiting);
     }
     return stopping;
   };
+  const finish = (code) => {
+    exit(code);
+    release();
+  };
   const requested = () => {
+    exiting = true;
     stop().then(
-      () => exit(0),
+      () => finish(0),
       (error) => {
         owner.stderr?.write(`${error.message}\n`);
-        exit(1);
+        finish(1);
       },
     );
   };

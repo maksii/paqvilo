@@ -948,6 +948,12 @@ reports `matched: null` with `matchReason: "no portal context"`. `library` lists
 `null`) and `source`; `failed` lists modules that did not load. The route is read-only: `HEAD` answers like `GET`
 without a body, other methods answer 405 with `Allow: GET, HEAD`. Register or change packs in `/_setup/` and restart.
 
+`GET /_sim/api/datasets` lists the startup datasets in the state (`id`, `pack`, `version`, `drift`), the receipt of the
+preset `rules` and every open `drift` finding. `GET /_sim/api/pack-rules` returns only the rules part.
+`POST /_sim/api/datasets/<id>/refresh` and `POST /_sim/api/pack-rules/refresh` replace what differs, need the
+`x-sim-csrf` header and return `refreshed` with the same lists. See
+[changed packs and kept state](data-packs.md#changed-packs-and-kept-state).
+
 ## Environment administration on both hosts
 
 `GET /_sim/api/environment`, `PUT /_sim/api/environment/variables/<schemaName>` (`{ "value": "text" }`, or `null` to

@@ -44,6 +44,7 @@ import { queryExpressionXml, recordCountsXml, resultsetXml, rolePrivilegesXml } 
 import { managedPropertyName, relationshipsOf } from './dataverse-standard.mjs';
 import { resultsOf } from './dataverse-soap-registry.mjs';
 import { associationRequestBinding } from './plugin-association.mjs';
+import { assertParentCustomer, lookupReferenceTable } from './reference-target.mjs';
 import { captureSdkResponseAsync } from './plugin-response.mjs';
 import { soapSdkResults } from './dataverse-soap-sdk-values.mjs';
 import { withPluginRequestTag } from './plugin-request-tag.mjs';
@@ -406,6 +407,7 @@ async function web(
       bypassCustomAsync: s.bypassCustomAsync === true,
       bypassStepIds: s.bypassStepIds ?? [],
       systemParameters: s.systemParameters,
+      sdkReferences: true,
       sdkQuery,
       sdkColumns,
       sdkTarget,
@@ -449,14 +451,21 @@ async function captureSoapResponse(s, operation, entity, execute) {
 }
 
 // Lookup columns are set through their navigation (the relationship whose lookup is the column).
-function lookupNav(store, mapping, attribute) {
+// A lookup to several tables has a navigation for each: the one to `table` is taken.
+function lookupNav(store, mapping, attribute, table) {
   const relationships = relationshipsOf(store, mapping.logicalName, mapping.relationships);
   if (relationships[attribute]?.many === false) return attribute;
-  return (
-    Object.keys(relationships).find(
-      (nav) => relationships[nav].many === false && relationships[nav].from === attribute,
-    ) ?? attribute
+  const navigations = Object.keys(relationships).filter(
+    (nav) => relationships[nav].many === false && relationships[nav].from === attribute,
   );
+  return navigations.find((nav) => relationships[nav].entity === table) ?? navigations[0] ?? attribute;
+}
+
+/** The table a lookup reference is looked up in, with the navigation to it. */
+function lookupReference(s, mapping, name, reference) {
+  const table = lookupReferenceTable(s.api.store, mapping, name, reference.logicalName);
+  assertParentCustomer(mapping, name, mappingOf(s.api, table).logicalName);
+  return { table, nav: lookupNav(s.api.store, mapping, name, table) };
 }
 
 // A decimal or Money lexeme is parsed as the Web API parses its JSON number: no digit goes through Number.
@@ -508,14 +517,17 @@ function attributesJson(s, entity) {
 }
 
 function writeAttributeJson(s, entity, mapping, out, name, value) {
-  const nav = lookupNav(s.api.store, mapping, name);
+  const { store } = s.api;
   if (value?.type === 'EntityReference') {
-    if (value.id == null && !value.keyAttributes?.size) out[`${nav}@odata.bind`] = null;
+    if (value.id == null && !value.keyAttributes?.size) out[`${lookupNav(store, mapping, name)}@odata.bind`] = null;
     else if (!value.logicalName) throw invalid(`The lookup ${name} names no entity.`, '0x80048d19');
-    else out[`${nav}@odata.bind`] = `/${setOf(s.api, value.logicalName)}(${recordKey(s.api, value, 'lookup')})`;
+    else {
+      const { table, nav } = lookupReference(s, mapping, name, value);
+      out[`${nav}@odata.bind`] = `/${setOf(s.api, table)}(${recordKey(s.api, value, 'lookup')})`;
+    }
   } else if (value == null) {
-    const lookup = fieldKind(s.api.store.fieldDefinition(entity.logicalName, name, s.api.metadataFields)) === 'lookup';
-    if (lookup) out[`${nav}@odata.bind`] = null;
+    const lookup = fieldKind(store.fieldDefinition(entity.logicalName, name, s.api.metadataFields)) === 'lookup';
+    if (lookup) out[`${lookupNav(store, mapping, name)}@odata.bind`] = null;
     else out[name] = null;
   } else out[name] = jsonValue(value, name);
 }
@@ -832,7 +844,7 @@ async function relate(s, target, relationship, related, remove) {
       binding.navigation,
       binding.related.values.map((ref) => ref.id),
       {
-        associationParameters: parameters,
+        associationParameters: { ...parameters, RelatedEntities: binding.related },
         writeOptions: { sdkResponseToken, ...(s.partitionId == null ? {} : { partitionId: s.partitionId }) },
       },
     );

@@ -1,6 +1,7 @@
 // Administration and temporary companion rule flags share the same validation and inverse.
 import { randomUUID } from 'node:crypto';
 import { stateDigest } from './state-stream.mjs';
+import { chooseRules, ruleChosen } from './rule-switches.mjs';
 
 export function assertConfigurationIdentifier(key, error) {
   if (typeof key !== 'string' || !key.trim() || ['__proto__', 'prototype', 'constructor'].includes(key))
@@ -27,7 +28,8 @@ function restoreRuleFlags(targets, originals) {
 }
 // Keep one inverse in the same transaction so a restart can restore omitted flags too.
 // A later edit of a targeted rule invalidates that inverse.
-export function editRuleBatch(state, patch, error) {
+// `choose`: the flags are the administrator's choice, which wins over the switches of a startup profile.
+export function editRuleBatch(state, patch, error, { choose = false } = {}) {
   if (Object.keys(patch).length !== 1) throw error('Send only rules or a batch ID to undo.');
   const undo = Object.hasOwn(patch, 'undo');
   if (undo && (typeof patch.undo !== 'string' || !patch.undo.trim())) throw error('Expected a batch ID to undo.');
@@ -38,6 +40,7 @@ export function editRuleBatch(state, patch, error) {
   if (undo) {
     if (digest() !== state.pluginBatchUndo.digest) throw error('A rule in this batch has changed.', 409);
     restoreRuleFlags(targets, rules);
+    chooseRules(state, state.pluginBatchUndo.chosen ?? [], false);
     delete state.pluginBatchUndo;
     return { undone: patch.undo };
   }
@@ -46,6 +49,8 @@ export function editRuleBatch(state, patch, error) {
   );
   for (const rule of targets) rule.enabled = rules[rule.id];
   const batchId = randomUUID();
-  state.pluginBatchUndo = { id: batchId, rules: previous, digest: digest() };
+  const chosen = choose ? targets.map((rule) => rule.id).filter((id) => !ruleChosen(state, id)) : [];
+  if (chosen.length) chooseRules(state, chosen);
+  state.pluginBatchUndo = { id: batchId, rules: previous, digest: digest(), ...(chosen.length && { chosen }) };
   return { batchId };
 }

@@ -322,6 +322,11 @@ const HELP = {
       'One row per registered pack: whether it matched this portal and what it adds. Details lists its exports, presets, persona catalogue counts, DATA files and PACK_EXPORT_* diagnostics.',
     doc: `${PACKS}#recognized-exports`,
   },
+  'packs.state': {
+    intro:
+      'The startup datasets and preset rules that this state keeps. Rules follow the loaded pack unless you edited them. Data stays as it was applied: a changed version or option is shown here until you refresh the dataset. A refresh replaces the dataset with what the running pack provides; restart first after editing a pack file.',
+    doc: `${PACKS}#changed-packs-and-kept-state`,
+  },
   'packs.presets': {
     intro:
       'Every data preset this runtime can apply, with where it comes from: a pack, a built-in generic preset (empty-local, open-sandbox, strict-permissions, contact-demo) or one saved in this runtime. Apply them under Plugins & presets; applying changes local data.',
@@ -993,6 +998,11 @@ const HELP = {
     intro:
       'messaging.<id>.kind is local-queue, servicebus-emulator or pack:<packId>/<name>; endpoints map service endpoints to <provider>/<entity>.',
     doc: `${MESSAGING}#configuration-keys`,
+  },
+  'setup.providers.azureEndpoints': {
+    intro:
+      'azureEndpoints: true opens loopback Blob, Queue, Table and Service Bus endpoints for Azure SDK clients; the keys are generated locally and never shown.',
+    doc: 'mirage/docs/azure-sdk-endpoints.md',
   },
   'setup.providers.connections': {
     intro: 'connections.<id> names connector, provider, principal and settings; entries never hold credentials.',

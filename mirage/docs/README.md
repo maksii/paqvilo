@@ -65,6 +65,7 @@ separate project, with evidence under ignored `.paqvilo/`.
   hierarchy, transitions, cascades, virtual providers, business process flows.
 - [Operations](operations.md): exported server logic, cloud flow triggers and actions, connectors and local mocks.
 - [Messaging and outbox](messaging-and-outbox.md): local queues, dead-letter, email and Teams outbox.
+- [Azure SDK endpoints](azure-sdk-endpoints.md): Blob, Queue, Table and Service Bus on loopback for unmodified clients.
 - [Service fixtures](service-fixtures.md): disabled-by-default services (Power BI, AI Builder, Copilot, Dynamics).
 - [Model-driven apps](model-driven-apps.md), [client API](model-driven-client-api.md),
   [customizations](model-driven-customizations.md), [web resource lint](model-driven-web-resource-lint.md).

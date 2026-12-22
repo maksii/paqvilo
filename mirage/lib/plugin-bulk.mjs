@@ -436,7 +436,8 @@ function prepareBulkTargets(
     if (update && !before) fail('Bulk target record not found.', 'NotFound', 404);
     const input = sdkValueToRecord(target);
     if (!duplicate) {
-      authorize(single, update ? { ...before, ...input } : input, before);
+      // Grants see the whole row; only the submitted values are a write (a stored one may be a shape no Target carries).
+      authorize(single, update ? { ...before, ...input } : input, before, input);
       writeIndexes.push(targets.length);
     }
     previous.push(before);
@@ -485,7 +486,7 @@ function prepareAuthorizedBulkWrite(
   if (update) delete values[primary];
   const current = update ? store.get(entity, target.id, identity, { skipPluginRead: true }) : null;
   if (update && !current) fail('Bulk target was removed during PreOperation.', 'NotFound', 404);
-  authorize(single, update ? { ...current, ...values } : values, current);
+  authorize(single, update ? { ...current, ...values } : values, current, values);
   return { index, target, values };
 }
 
