@@ -650,15 +650,24 @@ link) writes that span again. Lines are built after the response, never fail a r
 runtime without a state folder (memory-only, `--simulation dry-run`) accepts `persist: true`, writes nothing and reports
 `lastError: 'NoStateDirectory'`. Files are never read back on restart.
 
+On macOS and Linux only the account that runs Mirage can read the folder and its files (modes `0700` and `0600`). The first
+write after an update also sets these modes on an existing `traces/` folder and on the file of that day; files of earlier
+days keep their mode inside the private folder.
+
 ## Privacy and redaction
 
 - Inputs and outputs are captured only at `full`, always redacted. Values under credential-named keys (password, secret,
   token, authorization, authentication, cookie, credential, API key, signature, connection string, SAS, account,
   subscription, private and function keys, invitation codes) and the `value` of a `{ key, value }` pair with such a key
   become `[redacted]`. `secretName` names a Key Vault secret, never its value, and stays readable.
-- In text, `Bearer`, `Basic`, `Digest` and `SharedAccessSignature` credentials, `name=value` credentials, `code`, `sig`
-  and invitation query parameters and secret-named FetchXML conditions are masked, at every level (attribute strings and
-  event messages included).
+- In text, `Bearer`, `Basic`, `Digest` and `SharedAccessSignature` credentials, `name=value` and JSON credentials
+  (`{ key, value }` and `{ name, value }` pairs included), the user name and password of a URL, `code`, `sig` and
+  invitation query parameters (also of a URL inside a query value) and secret-named FetchXML conditions are masked, at
+  every level (attribute strings and event messages included).
+- In XML and HTML text, SOAP bodies included, the tags stay and these values are masked: the content of an element whose
+  name ends with a credential name (`<ClientSecret>`), the `<value>` after a `<key>` or `<name>` element that holds such a
+  name or inside a tag with such a `key` or `name` (`<setting name="Password"><value>`), and the `value` attribute of a
+  tag with such a name, `key` or `name`. The labels of a resource file (`<data name="Password"><value>`) stay readable.
 - File and binary columns are summarized as `{ bytes, mimetype, filename, sha256 }`: a `documentbody`, binary data, a
   data URL or base64 under `body` or an image key, and any data URL or base64 longer than 1 KB.
 - Secret values, bearer tokens, cookies, a sign-in's token request and sealed flow payloads are never stored. Live

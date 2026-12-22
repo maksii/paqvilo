@@ -264,6 +264,12 @@ function capture(thunk, limit) {
   }
 }
 
+// A mode given at creation leaves a folder or file of an earlier version as it was. A file system without modes, or an
+// owner that is another account, still gets its traces.
+async function keepPrivate(file, mode) {
+  if (process.platform !== 'win32') await fs.chmod(file, mode).catch(() => {});
+}
+
 function flat(attributes) {
   const result = {};
   if (!attributes || typeof attributes !== 'object') return result;
@@ -959,11 +965,14 @@ export function createTraceStore({
           complete: trace.running === 0,
         })}\n`;
         return (async () => {
+          const file = path.join(folder, `${at.slice(0, 10)}.ndjson`);
           if (!directories.has(folder)) {
-            await fs.mkdir(folder, { recursive: true });
+            await fs.mkdir(folder, { recursive: true, mode: 0o700 });
+            await keepPrivate(folder, 0o700);
+            await keepPrivate(file, 0o600);
             directories.add(folder);
           }
-          await fs.appendFile(path.join(folder, `${at.slice(0, 10)}.ndjson`), line);
+          await fs.appendFile(file, line, { mode: 0o600 });
           persistence.written++;
         })();
       })

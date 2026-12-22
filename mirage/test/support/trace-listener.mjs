@@ -13,9 +13,9 @@ export const MISSING_ID = '7a3c0000-0000-4000-8000-0000000000ff';
 const SECRET_VARIABLE = 'PAQVILO_TRACE_LISTENER_SECRET';
 const SECRET = 'invented-trace-listener-secret-5c2e';
 
-// options: level (the trace level), traces (a trace store or stand-in to use instead of a new one), tls ({ key, cert } for
-// the TDS endpoint), tds (the TDS endpoint on).
-export async function startListener({ level = 'full', traces, tls = null, tds = false } = {}) {
+// options: level (the trace level), stateDirectory (persist the traces there), traces (a trace store or stand-in to use
+// instead of a new one), tls ({ key, cert } for the TDS endpoint), tds (the TDS endpoint on).
+export async function startListener({ level = 'full', stateDirectory = null, traces, tls = null, tds = false } = {}) {
   process.env[SECRET_VARIABLE] = SECRET;
   const state = emptyState();
   state.mappings.fx_widget = {
@@ -28,7 +28,7 @@ export async function startListener({ level = 'full', traces, tls = null, tds = 
   };
   state.tables.fx_widget = [];
   const store = await new DataStore({ state }).init();
-  store.traces = createTraceStore({ settings: { level } });
+  store.traces = createTraceStore({ settings: { level, persist: stateDirectory !== null }, stateDirectory });
   const settings = dataverseSettings({
     enabled: true,
     organizationId: ORGANIZATION_ID,

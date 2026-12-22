@@ -314,4 +314,5 @@ separators, ends in `authvalue`, `connectionstring`, `password`, `pwd`, `secret`
 `subscriptionkey`, or contains `functionskey`, has its value replaced with `[redacted]`, as does the `value` of a
 `{ key, value }` pair whose `key` is credential-named. The bare field `key` and `sharedaccesskeyname` never match.
 Free-text fields (`body`, `subject`, `message`, `description`, `reason` and similar) are also masked for embedded
-connection strings and credential headers.
+connection strings, credential headers and the other credentials that [traces mask in
+text](tracing.md#privacy-and-redaction).
