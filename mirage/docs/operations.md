@@ -637,8 +637,9 @@ action unsupported.
 ### Dataverse provider
 
 Each request uses the registered `flowIdentities` backend profile, else the principal of its bound connection.
-Local users selected by `objectId` use the organization's roles and row access checks for trigger reads and
-record actions. Pack principals use their explicit backend grants;
+Local users selected by `objectId` use the organization's roles and row access checks for trigger reads, record
+and file actions, and bound and unbound actions: a bound action needs read access to its row, and a custom API with an
+`executeprivilegename` needs that privilege. Pack principals use their explicit backend grants;
 [preflight](capabilities-and-preflight.md#flow-grants) lists the grants a flow needs.
 
 - `CreateRecord` (Add a new row), `UpdateRecord` (Upsert: updates the row with that id or creates it with that id),

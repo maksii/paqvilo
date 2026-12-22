@@ -101,13 +101,7 @@ import { portalSourceLoss } from './lib/portal-source-loss.mjs';
 import { PortalSourceCache } from './lib/portal-source-cache.mjs';
 import { SourceChanges } from './lib/source-changes.mjs';
 import { SourceIndexCache } from './lib/source-index-cache.mjs';
-import {
-  changedProjections,
-  contentReloadMetadata,
-  isWithin,
-  onlyPortalPaths,
-  webApiTablesOf,
-} from './lib/portal-content-reload.mjs';
+import { changedProjections, contentReloadMetadata, isWithin, onlyPortalPaths } from './lib/portal-content-reload.mjs';
 import {
   createSolutionFingerprint,
   createSourcePublication,
@@ -1870,8 +1864,6 @@ async function startSimulator(options) {
   };
   let fingerprint = await calculateFingerprint(sourceDigest);
   let appliedPermissionModel;
-  const webApiTables = () => webApiTablesOf(sources().portal);
-  portalGroup?.apiTables.push(webApiTables);
   portalGroup?.profiles.push(() => sources().activeProfiles);
   const solutionBindings = (state) => {
     const bindings = portalGroup ? sharedProfileBindings(portalGroup.profiles) : sources().activeProfiles;
@@ -1893,11 +1885,13 @@ async function startSimulator(options) {
       }),
     };
   };
+  // The organization behind the site knows the columns of every Solution table, as a standalone one does: plug-ins, flows,
+  // staff apps and the Organization Web API use tables whose portal Web API is off.
   const applySolutions = (state, { owned = false } = {}) =>
     applySolutionData(state, sources().solutionData, {
       owned,
       presetLibrary: sources().generatedPresets,
-      webApiTables: portalGroup ? portalGroup.apiTables.flatMap((tables) => tables()) : webApiTables(),
+      webApiTables: Object.keys(sources().solutionData.mappings),
       ...solutionBindings(state),
     });
   const startPermissionIds = new Set(importedPermissions(portal).map((rule) => rule.id));

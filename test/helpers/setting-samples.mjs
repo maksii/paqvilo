@@ -9,7 +9,7 @@ const HASH = 'a'.repeat(64);
 const every = (names, value) => Object.fromEntries(names.map((name) => [name, value]));
 const rewrites = [{ from: 'https://relay.example.test/', to: 'http://127.0.0.1:8181/' }];
 const retry = { maxAttempts: 2, backoffMs: [10], deadLetter: true };
-const receive = { maxDeliveryCount: 5, lockDurationMs: 5000, deadLetterOnExpiration: true };
+const receive = { maxDeliveryCount: 5, lockDurationMs: 5000, deadLetterOnExpiration: true, requiresSession: true };
 
 const companionServices = [
   {
@@ -232,7 +232,19 @@ const providers = {
               ...receive,
               filters: [
                 {
-                  ...every(['to', 'label', 'correlationId', 'messageId', 'replyTo', 'contentType'], 'sample'),
+                  ...every(
+                    [
+                      'to',
+                      'label',
+                      'correlationId',
+                      'messageId',
+                      'replyTo',
+                      'contentType',
+                      'sessionId',
+                      'replyToSessionId',
+                    ],
+                    'sample',
+                  ),
                   properties: { region: 'north' },
                 },
               ],

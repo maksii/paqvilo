@@ -24,11 +24,12 @@ const sym = typed('symbol'),
   ubyte = typed('ubyte'),
   ushort = typed('ushort'),
   int = typed('int'),
+  double = typed('double'), // also for a whole number, which is a long otherwise
   uuid = typed('uuid'),
   // Items of one AMQP type (symbols, bigints, Dates or uuids), and bytes that are already an encoded value.
   array = typed('array'),
   encoded = typed('encoded');
-export { sym, uint, ulong, ubyte, ushort, int, uuid, array, encoded };
+export { sym, uint, ulong, ubyte, ushort, int, double, uuid, array, encoded };
 /** A described value; descriptor is a numeric code (encoded as ulong) or a symbol name. */
 export class Described {
   constructor(descriptor, value) {
@@ -86,6 +87,8 @@ function encodeTyped(type, value) {
       return fixed(0x60, 2, (b) => b.writeUInt16BE(value, 1));
     case 'int':
       return fixed(0x71, 4, (b) => b.writeInt32BE(value, 1));
+    case 'double':
+      return fixed(0x82, 8, (b) => b.writeDoubleBE(value, 1));
     case 'uuid':
       return Buffer.concat([bytes(0x98), Buffer.from(value.replaceAll('-', ''), 'hex')]);
     case 'array':

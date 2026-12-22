@@ -18,13 +18,13 @@ import {
 import { ACCEPTED, listenAmqp } from './amqp-server.mjs';
 import { failureOf, ServiceBusError } from './service-bus-errors.mjs';
 import { amqpMessage, amendProperties, busMessage, rawEntries } from './service-bus-message.mjs';
+import { sessionLost, sessionOperations, sessionReply, sessionRequest } from './service-bus-sessions.mjs';
 
 export const SERVICE_BUS_KEY_NAME = 'RootManageSharedAccessKey';
 // The standard tier's limit; the SDK sizes its batches by the max-message-size of the link.
 const MAX_MESSAGE_SIZE = 256 * 1024;
 const MAX_REQUEST_SIZE = 1024 * 1024; // a management request may carry a batch of scheduled messages
 const BATCH_FORMAT = 0x80013700; // one transfer whose data sections each hold a message
-const SESSION_FILTER = 'com.microsoft:session-filter';
 const CBS = '$cbs';
 const MANAGEMENT = '/$management';
 /** A management operation of this endpoint only: whether the entities named in the request have work left, in one reading. */
@@ -113,6 +113,22 @@ function lockTag(token) {
   ]);
 }
 
+/** The lock token of a session that this connection holds. */
+function lockOf(identity, { entity }, sessionId) {
+  for (const session of identity.sessions)
+    if (session.entity === entity && session.sessionId === sessionId) return session.lockToken;
+  throw sessionLost();
+}
+/** The newest link for a reply-to. A request that nobody could answer is refused before it changes anything. */
+function replyReceiver(identity, replyTo) {
+  const open = [...identity.replies].reverse(),
+    wanted = replyTo == null ? null : String(replyTo);
+  const receiver = open.find(({ target }) => target === wanted) ?? open.find(({ name }) => name === wanted);
+  if (wanted === null || !receiver)
+    throw invalid('The reply-to of the request is neither the target address nor the name of a receiver link.');
+  return receiver;
+}
+
 /**
  * Starts the endpoint. broker: createServiceBusBroker(...). key: the shared access key of RootManageSharedAccessKey. clock: the
  * bus clock; a client sees lock and schedule times on its own (wall) clock.
@@ -131,7 +147,7 @@ export async function startServiceBusEndpoint({ broker, key, clock = { now: Date
     // Both sign in without a claim; each entity then needs a token through $cbs.
     return mechanism === 'MSSBCBS' || mechanism === 'ANONYMOUS' ? newIdentity([]) : null;
   }
-  const newIdentity = (grants) => ({ grants, replies: new Map() });
+  const newIdentity = (grants) => ({ grants, replies: new Set(), sessions: new Set() });
 
   function authorize(identity, path) {
     const target = resourcePath(path);
@@ -139,20 +155,31 @@ export async function startServiceBusEndpoint({ broker, key, clock = { now: Date
       throw unauthorized('Unauthorized access. A token for this entity is required ($cbs put-token).');
   }
 
-  function attach({ connection, sending, settled, source, target, filters, coordinator }) {
+  function attach(request) {
+    const { connection, name, sending, settled, source, target, coordinator } = request;
     if (coordinator) throw unsupported('transactions');
     const { identity } = connection;
     const address = String((sending ? target : source) ?? '');
     const lower = resourcePath(address);
-    if (lower === CBS || lower.endsWith(MANAGEMENT)) return requestLink({ identity, address: lower, sending, target });
+    if (lower === CBS || lower.endsWith(MANAGEMENT))
+      return requestLink({ identity, address: lower, sending, names: [target, name] });
     const entity = resolved(identity, address);
     if (sending) return senderLink(entity);
-    if (filters.includes(SESSION_FILTER)) throw unsupported('sessions');
+    if (entity.kind === 'topic')
+      throw new ServiceBusError('NotAllowed', 'Receive from a subscription of the topic, not from the topic itself.');
+    const session = sessionRequest(request);
+    if (session) return sessionLink(identity, entity, { ...request, ...session });
+    if (entity.sessions)
+      throw new ServiceBusError(
+        'NotAllowed',
+        'The entity requires sessions, so a receiver without a session cannot be created on it.',
+      );
     return receiverLink(entity, settled);
   }
-  function resolved(identity, address) {
+  /** The entity at an address the connection has a token for; a token for `<entity>/$management` is enough to manage it. */
+  function resolved(identity, address, { managing = false } = {}) {
     const path = pathOf(address);
-    authorize(identity, path);
+    authorize(identity, managing ? path + MANAGEMENT : path);
     const entity = broker.resolve(path);
     if (!entity) throw missing(path);
     return entity;
@@ -180,9 +207,7 @@ export async function startServiceBusEndpoint({ broker, key, clock = { now: Date
 
   // --- Receiving
   const outgoing = (message, earlierDeliveries) => amqpMessage(message, { wireTime, earlierDeliveries });
-  function receiverLink(entity, settled) {
-    if (entity.kind === 'topic')
-      throw new ServiceBusError('NotAllowed', 'Receive from a subscription of the topic, not from the topic itself.');
+  function receiverLink(entity, settled, session = null) {
     let link = null,
       consumer = null;
     return {
@@ -193,6 +218,8 @@ export async function startServiceBusEndpoint({ broker, key, clock = { now: Date
         consumer = broker.consume(entity.entity, {
           mode: settled ? 'receiveAndDelete' : 'peekLock',
           amqp: true,
+          session,
+          onLost: () => link.fail(sessionLost()),
           wants: () => link.credit,
           deliver(message) {
             const tag = message.lockToken ? lockTag(message.lockToken) : Buffer.from(String(message.sequenceNumber));
@@ -205,13 +232,43 @@ export async function startServiceBusEndpoint({ broker, key, clock = { now: Date
         if (drain) await consumer.settled();
       },
       async settle(lockToken, state, rawState) {
+        if (session && !bus.holdsSession(session.lockToken)) throw sessionLost();
         await settleDelivery(lockToken, state, rawState);
         // The outcome comes back, except that a client takes a rejected one as a failure to settle.
         return state.descriptor === CODE.rejected ? ACCEPTED : encoded(rawState);
       },
-      close: () => void consumer?.close(),
+      close: async () => consumer?.close(),
     };
   }
+  // The lock belongs to the link. When the link ends, the session is free again once its settlements are stored.
+  async function sessionLink(identity, entity, { sessionId, waitMs, settled, signal, rawSource }) {
+    const session = await broker.acceptSession(entity.entity, { sessionId, waitMs, signal });
+    if (!session) return null; // the peer has gone
+    const held = { ...session, entity: entity.entity };
+    identity.sessions.add(held);
+    const receiver = receiverLink(entity, settled, session);
+    return {
+      ...receiver,
+      ...sessionReply({
+        rawSource,
+        sessionId: session.sessionId,
+        lockedUntil: wireTime(Date.parse(session.lockedUntil)),
+      }),
+      close(settling) {
+        identity.sessions.delete(held);
+        const ending = endSession(receiver, session, settling).finally(() => sessionsEnding.delete(ending));
+        sessionsEnding.add(ending);
+      },
+    };
+  }
+  const sessionsEnding = new Set(); // the runtime closes its store after them
+  async function endSession(receiver, session, settling) {
+    await Promise.allSettled([receiver.close(), settling]);
+    await broker.releaseSession(session.lockToken);
+  }
+  // A request about messages names their session; without one it is about an entity, or a queue, that has none.
+  const sessionLock = (identity, entity, body) =>
+    body['session-id'] == null ? null : lockOf(identity, entity, body['session-id']);
   const changes = (map) => ({ amend: amendProperties(map && decode(map)[0] ? rawEntries(map) : []) });
   // How the SDK settles: accepted completes, rejected dead-letters, modified abandons or (undeliverable-here) defers.
   async function settleDelivery(lockToken, { descriptor, value }, rawState) {
@@ -240,43 +297,46 @@ export async function startServiceBusEndpoint({ broker, key, clock = { now: Date
   }
 
   // --- Requests ($cbs and <entity>/$management): the client attaches a sender for requests and a receiver for replies.
-  function requestLink({ identity, address, sending, target }) {
+  // A request's reply-to is the target address of that receiver, or the name of its link where the client gives it no address.
+  function requestLink({ identity, address, sending, names }) {
     if (!sending) {
       const waiting = [];
       let link = null;
       const flush = () => {
         while (waiting.length && link.credit > 0) link.send(waiting.shift(), { tag: Buffer.from('reply') });
       };
-      const reply = (payload) => {
-        waiting.push(payload);
-        flush();
+      const [target, name] = names;
+      const receiver = {
+        target,
+        name,
+        reply(payload) {
+          waiting.push(payload);
+          flush();
+        },
       };
-      const name = String(target);
       return {
         settled: true,
         attached(value) {
           link = value;
-          identity.replies.set(name, reply);
+          identity.replies.add(receiver);
         },
         credit: flush,
-        close() {
-          if (identity.replies.get(name) === reply) identity.replies.delete(name);
-        },
+        close: () => void identity.replies.delete(receiver),
       };
     }
     return {
       maxMessageSize: MAX_REQUEST_SIZE,
       async receive(payload) {
         const request = requestOf(payload);
+        const receiver = replyReceiver(identity, request.replyTo);
         const answer =
           address === CBS
             ? putToken(identity, request)
             : await manage(identity, address.slice(0, -MANAGEMENT.length), request);
-        identity.replies.get(String(request.replyTo))?.(encodeReply(request, answer));
+        receiver.reply(encodeReply(request, answer));
       },
     };
   }
-
   function putToken(identity, { operation, properties, body }) {
     try {
       if (operation !== 'put-token') throw invalid('Unsupported operation.');
@@ -311,8 +371,11 @@ export async function startServiceBusEndpoint({ broker, key, clock = { now: Date
     try {
       const operation = Object.hasOwn(OPERATIONS, request.operation) ? OPERATIONS[request.operation] : null;
       if (!operation) throw unsupported(request.operation);
-      const body = await operation(resolved(identity, path), request.body ?? {}, { ...request, identity });
-      return answer(200, body);
+      const body = await operation(resolved(identity, path, { managing: true }), request.body ?? {}, {
+        ...request,
+        identity,
+      });
+      return body === null ? answer(204, null, 'No Content') : answer(200, body);
     } catch (error) {
       const { status, condition, message } = failureOf(error);
       return answer(status, null, message, sym(condition));
@@ -332,6 +395,7 @@ export async function startServiceBusEndpoint({ broker, key, clock = { now: Date
     };
   }
   const OPERATIONS = {
+    ...sessionOperations({ bus, clock, lockOf, wireTime, busTime }),
     [ENTITY_STATE]: async (_entity, body, { identity }) => {
       const entities = list(body.entities).map((name) => resolved(identity, String(name)));
       return { idle: broker.idle(entities.map(({ entity }) => entity)), entities: entities.map(entityState) };
@@ -345,6 +409,7 @@ export async function startServiceBusEndpoint({ broker, key, clock = { now: Date
     'com.microsoft:peek-message': async (entity, body) => {
       if (bus.ready(entity.entity)) await bus.refresh(entity.entity);
       const found = bus.peek(entity.entity, {
+        sessionId: body['session-id'] ?? null,
         fromSequenceNumber: Number(body['from-sequence-number'] ?? 0),
         max: Math.min(body['message-count'] ?? 1, 250),
         amqp: true,
@@ -363,9 +428,14 @@ export async function startServiceBusEndpoint({ broker, key, clock = { now: Date
       await bus.cancelScheduled(entity.name, list(body['sequence-numbers']));
       return {};
     },
-    'com.microsoft:receive-by-sequence-number': async (entity, body) => {
+    'com.microsoft:receive-by-sequence-number': async (entity, body, { identity }) => {
       const mode = body['receiver-settle-mode'] === 0 ? 'receiveAndDelete' : 'peekLock';
-      const found = await bus.receiveDeferred(entity.entity, list(body['sequence-numbers']), { mode, amqp: true });
+      const session = sessionLock(identity, entity, body);
+      const found = await bus.receiveDeferred(entity.entity, list(body['sequence-numbers']), {
+        mode,
+        amqp: true,
+        session,
+      });
       return {
         messages: found.map((item) => ({
           message: outgoing(item, item.deliveryCount - 1),
@@ -373,7 +443,9 @@ export async function startServiceBusEndpoint({ broker, key, clock = { now: Date
         })),
       };
     },
-    'com.microsoft:update-disposition': async (_entity, body, { rawBody }) => {
+    'com.microsoft:update-disposition': async (entity, body, { rawBody, identity }) => {
+      const session = sessionLock(identity, entity, body);
+      if (session && !bus.holdsSession(session)) throw sessionLost();
       const map = rawEntries(rawBody).find(([name]) => name === 'properties-to-modify')?.[2];
       const options = changes(map);
       const settle = {
@@ -400,7 +472,13 @@ export async function startServiceBusEndpoint({ broker, key, clock = { now: Date
     authenticate,
     attach,
   });
-  return { port: listener.port, close: () => listener.close() };
+  return {
+    port: listener.port,
+    async close() {
+      await listener.close();
+      await Promise.all(sessionsEnding);
+    },
+  };
 }
 
 function requestOf(payload) {

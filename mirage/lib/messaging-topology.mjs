@@ -1,6 +1,7 @@
 // The queues, topics and subscriptions that providers.messaging declares, as the local message bus and the Service Bus
 // endpoint read them. A subscription is the entity `<topic>/subscriptions/<name>`; a message sent to its topic is copied
-// into each subscription with a matching filter.
+// into each subscription with a matching rule (service-bus-rules.mjs).
+import { declaredRules } from './service-bus-rules.mjs';
 
 const EMPTY = Object.freeze({ queues: {}, topics: {} });
 
@@ -15,7 +16,7 @@ export function messagingTopology(settings = {}) {
     for (const [name, topic] of Object.entries(declared)) {
       const subscriptions = Object.entries(topic.subscriptions).map(([id, subscription]) => ({
         entity: `${name}/subscriptions/${id}`,
-        filters: subscription.filters ?? null,
+        rules: declaredRules(subscription.filters ?? null),
       }));
       topics.set(name, { duplicateDetection: topic.duplicateDetection === true, subscriptions });
       for (const [id, subscription] of Object.entries(topic.subscriptions))
@@ -28,17 +29,9 @@ export function messagingTopology(settings = {}) {
     topics,
     /** The declared spelling of a name, which Service Bus compares without case; an undeclared name as it is. */
     nameOf: (entity) => spelling.get(entity.toLowerCase()) ?? entity,
-    /** { maxDeliveryCount, lockDurationMs?, deadLetterOnExpiration?, duplicateDetection?, topic? } of a declared queue or subscription, else null. */
+    /** { maxDeliveryCount, lockDurationMs?, deadLetterOnExpiration?, duplicateDetection?, requiresSession?, topic? } of a declared queue or subscription, else null. */
     policyOf: (entity) => policies.get(entity) ?? null,
     /** Declared queue, topic and subscription names. */
     names: () => declared,
   };
 }
-
-const matches = ({ properties = {}, ...fields }, message) =>
-  Object.entries(fields).every(([name, value]) => message[name] === value) &&
-  Object.entries(properties).every(([name, value]) => message.properties?.[name] === value);
-
-/** The subscriptions of a declared topic that take a message: every one without filters, else those with one that matches. */
-export const matchingSubscriptions = (topic, message) =>
-  topic.subscriptions.filter(({ filters }) => !filters || filters.some((filter) => matches(filter, message)));

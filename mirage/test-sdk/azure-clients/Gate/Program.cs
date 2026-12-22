@@ -7,6 +7,7 @@ using Azure;
 using Azure.Data.Tables;
 using Azure.Data.Tables.Sas;
 using Azure.Messaging.ServiceBus;
+using Azure.Messaging.ServiceBus.Administration;
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
 using Azure.Storage.Blobs.Specialized;
@@ -687,6 +688,75 @@ await Step("bus.processor", async () =>
     await done.Task.WaitAsync(wait);
     await processor.StopProcessingAsync();
     Same(10, seen.Distinct().Count(), "each message once");
+});
+
+await Step("bus.sessions", async () =>
+{
+    await using var sender = bus.CreateSender("steps");
+    var refused = false;
+    try { await sender.SendMessageAsync(new ServiceBusMessage("no session")); }
+    catch (InvalidOperationException) { refused = true; }
+    Check(refused, "a message needs a session");
+    await sender.SendMessagesAsync([
+        new ServiceBusMessage("a1") { SessionId = "a" }, new ServiceBusMessage("b1") { SessionId = "b" }, new ServiceBusMessage("a2") { SessionId = "a" },
+    ]);
+    await using (var a = await bus.AcceptNextSessionAsync("steps"))
+    {
+        Same("a", a.SessionId, "the session with the oldest message");
+        Check(a.SessionLockedUntil > DateTimeOffset.UtcNow && a.SessionLockedUntil < DateTimeOffset.UtcNow.AddMinutes(6), "session lock");
+        Same(ServiceBusFailureReason.SessionCannotBeLocked, await Failure(() => bus.AcceptSessionAsync("steps", "a")), "a locked session");
+        await a.SetSessionStateAsync(BinaryData.FromString("step 1"));
+        Same("step 1", (await a.GetSessionStateAsync()).ToString(), "state");
+        await a.RenewSessionLockAsync();
+        foreach (var body in new[] { "a1", "a2" })
+        {
+            var got = await a.ReceiveMessageAsync(wait);
+            Same($"{body}|a", $"{got.Body}|{got.SessionId}", "order in the session");
+            await a.CompleteMessageAsync(got);
+        }
+        Check(await a.ReceiveMessageAsync(brief) is null, "another session's message stays away");
+    }
+    await using (var again = await bus.AcceptSessionAsync("steps", "a"))
+    {
+        Same("step 1", (await again.GetSessionStateAsync()).ToString(), "the state outlives the lock");
+        await again.SetSessionStateAsync(null);
+    }
+    await using var processor = bus.CreateSessionProcessor("steps");
+    var done = new TaskCompletionSource<string>();
+    processor.ProcessMessageAsync += args => { done.TrySetResult($"{args.Message.Body}|{args.SessionId}"); return Task.CompletedTask; };
+    processor.ProcessErrorAsync += args => { done.TrySetException(args.Exception); return Task.CompletedTask; };
+    await processor.StartProcessingAsync();
+    Same("b1|b", await done.Task.WaitAsync(wait), "session processor");
+    await processor.StopProcessingAsync();
+});
+
+await Step("bus.rules", async () =>
+{
+    await using var sender = bus.CreateSender("news");
+    await using var receiver = bus.CreateReceiver("news", "all", new ServiceBusReceiverOptions { ReceiveMode = ServiceBusReceiveMode.ReceiveAndDelete });
+    await using var rules = bus.CreateRuleManager("news", "all");
+    async Task<string> Names()
+    {
+        var names = new List<string>();
+        await foreach (var rule in rules.GetRulesAsync()) names.Add($"{rule.Name}:{rule.Filter.GetType().Name}:{(rule.Action as SqlRuleAction)?.SqlExpression}");
+        return string.Join(",", names);
+    }
+    Same("$Default:TrueRuleFilter:", await Names(), "the default rule");
+    await rules.DeleteRuleAsync("$Default");
+    await rules.CreateRuleAsync(new CreateRuleOptions("big", new SqlRuleFilter("quantity > 10 AND sys.Label = 'order'")) { Action = new SqlRuleAction("SET priority = 'high'") });
+    await rules.CreateRuleAsync("east", new CorrelationRuleFilter { To = "east", ApplicationProperties = { ["kind"] = 1 } });
+    Same("big:SqlRuleFilter:SET priority = 'high',east:CorrelationRuleFilter:", await Names(), "the new rules");
+    Same(ServiceBusFailureReason.MessagingEntityAlreadyExists, await Failure(() => rules.CreateRuleAsync("east", new TrueRuleFilter())), "a taken name");
+    Same(ServiceBusFailureReason.MessagingEntityNotFound, await Failure(() => rules.DeleteRuleAsync("none")), "an unknown rule");
+    await sender.SendMessagesAsync([
+        new ServiceBusMessage("small") { Subject = "order", ApplicationProperties = { ["quantity"] = 1 } },
+        new ServiceBusMessage("big") { Subject = "order", ApplicationProperties = { ["quantity"] = 11 } },
+        new ServiceBusMessage("east") { To = "east", ApplicationProperties = { ["kind"] = 1 } },
+    ]);
+    var big = await receiver.ReceiveMessageAsync(wait);
+    Same("big|high", $"{big.Body}|{big.ApplicationProperties["priority"]}", "SQL filter and action");
+    Same("east", (await receiver.ReceiveMessageAsync(wait)).Body.ToString(), "correlation filter");
+    Check(await receiver.ReceiveMessageAsync(brief) is null, "no rule takes the small order");
 });
 
 await Step("bus.refusals", async () =>

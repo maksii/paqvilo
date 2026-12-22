@@ -77,16 +77,21 @@ keeps the keys. A runtime without a state file keeps data and keys in memory.
 
 ## What works
 
-| Service     | Supported                                                                                                                                                                                                                                                                             |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Blob        | Containers: create, exists, properties, metadata, list, delete. Block blobs: upload, staged blocks, ranged download, properties, HTTP headers, metadata, list with prefix and delimiter, delete. Index tags: on upload, set, get, find, and as a condition. ETag and date conditions. |
-| Queue       | Queues: create, metadata, list, delete. Messages: send, peek, receive, update, delete, clear, visibility timeout and time to live.                                                                                                                                                    |
-| Table       | Tables: create, list, delete. Entities: insert, merge, replace, upsert, delete, get, `$filter`, `$select`, `$top`, continuation and entity group transactions.                                                                                                                        |
-| Service Bus | Queues, topics, subscriptions with correlation filters and dead-letter queues. Send, batch, schedule, cancel, peek, peek-lock, receive-and-delete, prefetch, complete, abandon, defer, dead-letter, lock renewal, time to live, duplicate detection and the SDK's processor.          |
-| Sign-in     | Storage: Shared Key, account SAS and service SAS. Service Bus: SAS tokens through `$cbs` and SASL PLAIN.                                                                                                                                                                              |
+| Service     | Supported                                                                                                                                                                                                                                                                               |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Blob        | Containers: create, exists, properties, metadata, list, delete. Block blobs: upload, staged blocks, ranged download, properties, HTTP headers, metadata, list with prefix and delimiter, delete. Index tags: on upload, set, get, find, and as a condition. ETag and date conditions.   |
+| Queue       | Queues: create, metadata, list, delete. Messages: send, peek, receive, update, delete, clear, visibility timeout and time to live.                                                                                                                                                      |
+| Table       | Tables: create, list, delete. Entities: insert, merge, replace, upsert, delete, get, `$filter`, `$select`, `$top`, continuation and entity group transactions.                                                                                                                          |
+| Service Bus | Queues, topics, subscriptions with rules, sessions and dead-letter queues. Send, batch, schedule, cancel, peek, peek-lock, receive-and-delete, prefetch, complete, abandon, defer, dead-letter, lock renewal, time to live, duplicate detection, session state and the SDK's processor. |
+| Sign-in     | Storage: Shared Key, account SAS and service SAS. Service Bus: SAS tokens through `$cbs` and SASL PLAIN.                                                                                                                                                                                |
 
 Status codes, error codes, dead-letter reasons and lock rules follow results recorded from Azure with the .NET clients on
-22 December 2026. The recording covers the cases in the tests, not every request.
+22 December 2026. The recording covers the cases in the tests, not every request. Sessions and rules follow Microsoft's
+documentation and were not compared with Azure.
+
+The clients for Node.js work too: `@azure/service-bus`, `@azure/storage-blob`, `@azure/storage-queue` and
+`@azure/data-tables`. Create the storage clients with `fromConnectionString()`. `TableClient` and `TableServiceClient`
+also need `{ allowInsecureConnection: true }`, because the endpoint uses HTTP.
 
 ## Service Bus entities
 
@@ -100,19 +105,47 @@ queue that `providers.messaging.endpoints` maps or that already holds messages.
 | `lockDurationMs`                                      | 1000–300000. Default: the provider's `lockDurationMs`, 60 s.                                                 |
 | `deadLetterOnExpiration`                              | `true` moves expired messages to the dead-letter queue. Otherwise they are removed.                          |
 | `duplicateDetection`                                  | On a queue or topic. `true` drops a message whose ID the entity already holds.                               |
+| `requiresSession`                                     | On a queue or subscription. `true` delivers messages by [session](#sessions).                                |
 | `filters`                                             | 1–100 correlation filters on a subscription. One match is enough. Without filters it receives every message. |
 
-A filter compares `to`, `label` (the subject), `correlationId`, `messageId`, `replyTo`, `contentType` and `properties`.
-Every field it names must be equal, including letter case. A topic drops a message that no subscription matches.
+A filter compares `to`, `label` (the subject), `correlationId`, `messageId`, `replyTo`, `contentType`, `sessionId`,
+`replyToSessionId` and `properties`. Every field it names must be equal, including letter case. A topic drops a message
+that no subscription matches.
+
+### Rules
+
+An SDK client can list, add and remove the rules of a subscription, for example with `CreateRuleManager`
+([topic filters](https://learn.microsoft.com/azure/service-bus-messaging/topic-filters)):
+
+- A rule has a correlation filter, a [SQL filter](https://learn.microsoft.com/azure/service-bus-messaging/service-bus-messaging-sql-filter)
+  or a true or false filter, and optionally a
+  [SQL action](https://learn.microsoft.com/azure/service-bus-messaging/service-bus-messaging-sql-rule-action).
+- The declared filters are the rules `filter-1`, `filter-2` and so on. A subscription without filters has the rule `$Default`.
+- The first change through a client replaces the declared filters of that subscription. **Reset** or a change of the
+  declaration brings them back.
+- Each matching rule with an action gives the subscription its own copy of the message with the property `RuleName`.
+- A message for which a filter cannot be evaluated, for example text compared with a number, goes to the dead-letter
+  queue of the subscription.
+
+### Sessions
+
+With `requiresSession: true` only one receiver at a time gets the messages that share a `SessionId`, in their order
+([message sessions](https://learn.microsoft.com/azure/service-bus-messaging/message-sessions)):
+
+- Accept one session by its ID, or the next one that has messages and no receiver.
+- The lock belongs to the session and lasts `lockDurationMs`. Renew it for the session, not for a message.
+- Session state survives until you clear it, also after a restart.
+- A send without a `SessionId` to such a queue is refused. A subscription moves its copy to its dead-letter queue.
+- A receiver without a session is refused, and so is a session receiver on an entity without `requiresSession`.
 
 ## Limits
 
-- Not simulated for storage: leases, snapshots, versions, soft delete, copy, append and page blobs, public access,
-  stored access policies, user delegation SAS, table SAS with key ranges, Entra sign-in and secondary endpoints. A
-  request for one of them is refused.
-- Not simulated for Service Bus: sessions, transactions, SQL filters and rule management, auto-forwarding, partitioned
-  entities, the administration client, AMQP over WebSockets, TLS and Entra sign-in. A message can have up to 256 KiB.
-  A session receiver and a transaction are refused with `amqp:not-implemented` and a message that names the feature.
+- Not simulated for storage: leases, snapshots, versions, soft delete, copy, append and page blobs, blob batches, public
+  access, stored access policies, changes of service properties, user delegation SAS, table SAS with key ranges, Entra
+  sign-in and secondary endpoints. A request for one of them is refused.
+- Not simulated for Service Bus: transactions, auto-forwarding, partitioned entities, the administration client, AMQP
+  over WebSockets, TLS and Entra sign-in. A message can have up to 256 KiB. A transaction is refused with
+  `amqp:not-implemented` and a message that names the feature.
 - The Azure Functions host keeps blob leases in its `AzureWebJobsStorage` account, so that setting needs another store.
   Your own bindings and clients can use these endpoints.
 - Queue message text keeps its carriage returns, except for Azure clients for Node.js, which read them as line feeds.
@@ -137,6 +170,8 @@ entities, messages and locks.
 | `receive(entity, { mode, maxMessages, waitMs })`                         | Messages of a queue, `<topic>/subscriptions/<name>` or its `/$deadletterqueue`. `mode` is `peekLock` or `receiveAndDelete`.                            |
 | `receiveDeferred(entity, numbers)`, `peek(entity, { max })`              | Deferred messages by number; messages without a lock.                                                                                                  |
 | `complete`, `abandon`, `defer`, `deadLetter`, `renewLock`                | Take a lock token. `deadLetter` accepts `{ reason, description, properties }`. A lost lock fails `MessageLockLost`; `abandon` returns `false` instead. |
+| `acceptSession(entity, { sessionId, waitMs })`                           | Locks a session, or the next one without `sessionId`. Pass its `lockToken` as `session` to `receive` and `receiveDeferred`; `peek` takes `sessionId`.  |
+| `renewSession(token)`, `releaseSession(token)`                           | Extend or end the lock of a session. A lost lock fails `SessionLockLost`.                                                                              |
 | `subscribe(entity, { mode, maxConcurrentCalls, handler })`               | Runs `handler(message, actions)`. A return completes the message and an error abandons it. Returns `{ close() }`.                                      |
 | `idle(entities)`, `whenIdle({ entities, timeoutMs })`                    | Whether no message is due, locked or in a handler. The default is every subscribed entity.                                                             |
 
@@ -144,4 +179,4 @@ entities, messages and locks.
 
 `node --test mirage/test-sdk/azure-clients/gate.test.mjs` runs the .NET clients `Azure.Storage.Blobs`,
 `Azure.Storage.Queues`, `Azure.Data.Tables` and `Azure.Messaging.ServiceBus` against a real runtime, including a restart.
-It needs the .NET SDK.
+It needs the .NET SDK. `mirage/test/service-bus-node-client.test.mjs` sends the frames of the client for Node.js and needs nothing.

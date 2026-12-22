@@ -5,7 +5,7 @@ import { presetDescriptor } from './preset-registry.mjs';
 import { liesWithin, spellings } from './path-spellings.mjs';
 
 /** The tables whose Web API a site setting enables (`Webapi/<table>/enabled`). */
-export const webApiTablesOf = (portal) =>
+const webApiTablesOf = (portal) =>
   Object.entries(portal.settings ?? {})
     .filter(([name, value]) => /^Webapi\/[^/]+\/enabled$/i.test(name) && String(value).toLowerCase() === 'true')
     .map(([name]) => name.split('/')[1].toLowerCase());

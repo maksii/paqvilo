@@ -128,3 +128,15 @@ test('filters, duplicate detection and scheduling treat a flow message as before
   assert.deepEqual([got.properties[0], got.properties[2], got.properties[6]], ['m', 'billing', 'application/json']);
   assert.equal((await receiver.settle(got.id, described(CODE.accepted, []))).descriptor, CODE.accepted);
 });
+
+test('a flow sends and reads the session of a message', async (t) => {
+  const { send, call, broker, receive } = await open(t);
+  await send(base64('x'), 'text/plain', { SessionId: 'A', ReplyToSessionId: 'B' });
+  const [{ sessionId, replyToSessionId }] = broker.peek('orders');
+  assert.deepEqual([sessionId, replyToSessionId], ['A', 'B']);
+  const [message] = await call('GetMessagesFromQueueWithPeekLock', { queueName: 'orders' });
+  assert.deepEqual([message.SessionId, message.ReplyToSessionId], ['A', 'B']);
+  await call('CompleteMessageInQueue', { lockToken: message.LockToken });
+  await send(base64('y'), 'text/plain');
+  assert.equal((await receive()).toString(), 'y');
+});

@@ -50,16 +50,26 @@ const NAMED = new Set(['Edm.Int64', 'Edm.DateTime', 'Edm.Guid', 'Edm.Binary']);
 const typeToKeep = (value, type) =>
   NAMED.has(type) || (type === 'Edm.Double' && (isText(value) || Number.isInteger(value))) ? type : null;
 
+const INTEGER_TEXT = /^[+-]?\d{1,11}$/;
+const REAL_TEXT = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
+/** The number that a client wrote as text beside its type; @azure/data-tables does that for every value with a type. */
+function typedNumber(value, type) {
+  if (!isText(value)) return value;
+  if (type === 'Edm.Int32' && INTEGER_TEXT.test(value)) return Number(value);
+  return type === 'Edm.Double' && REAL_TEXT.test(value) ? Number(value) : value;
+}
+
 /** A request entity → { values, types } without its keys, Timestamp and annotations. */
 export function parseEntity(entity) {
   const values = {},
     types = {};
-  for (const [name, value] of Object.entries(entity)) {
-    if (name.includes('@') || name.startsWith('odata.') || KEYS.has(name) || name === 'Timestamp' || value === null)
+  for (const [name, sent] of Object.entries(entity)) {
+    if (name.includes('@') || name.startsWith('odata.') || KEYS.has(name) || name === 'Timestamp' || sent === null)
       continue;
     if (name.length > 255) throw new AzureStorageError('PropertyNameTooLong');
     if (!validProperty(name)) throw new AzureStorageError('PropertyNameInvalid');
     const type = entity[`${name}@odata.type`];
+    const value = typedNumber(sent, type);
     checkValue(value, type);
     values[name] = value;
     if (typeToKeep(value, type)) types[name] = type;

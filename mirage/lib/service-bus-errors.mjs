@@ -9,9 +9,14 @@ const FAILURES = Object.freeze({
   InvalidRequest: { condition: 'amqp:invalid-field', status: 400 },
   InvalidEntity: { condition: 'amqp:invalid-field', status: 400 },
   InvalidOperation: { condition: 'amqp:not-allowed', status: 400 },
+  SessionLockLost: { condition: 'com.microsoft:session-lock-lost', status: 410 },
+  SessionCannotBeLocked: { condition: 'com.microsoft:session-cannot-be-locked', status: 410 },
   // Codes of the endpoint itself
   AuthFailed: { condition: 'com.microsoft:auth-failed', status: 401 }, // a refused $cbs token
   NoMessages: { condition: 'com.microsoft:message-not-found', status: 204 }, // a peek past the last message
+  NoSessions: { condition: 'com.microsoft:session-not-found', status: 204 }, // a list past the last session
+  Timeout: { condition: 'com.microsoft:timeout', status: 408 },
+  EntityExists: { condition: 'com.microsoft:entity-already-exists', status: 409 },
   EntityNotFound: { condition: 'amqp:not-found', status: 404 },
   Unauthorized: { condition: 'amqp:unauthorized-access', status: 401 },
   NotAllowed: { condition: 'amqp:not-allowed', status: 400 },

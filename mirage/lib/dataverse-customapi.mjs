@@ -56,7 +56,12 @@ import { pluginStepBypassed, pluginBypassOwnership } from './plugin-bypass.mjs';
 import { denied } from './dataverse-fls.mjs';
 import { changedColumns, dataverseHost } from './power-fx-dataverse.mjs';
 import { uuidV5 } from './dataverse-security.mjs';
-import { authorizeGrant, grantsMessage, messageName, validateServiceProfile } from './local-organization-service.mjs';
+import {
+  authorizeGrant,
+  authorizeMessage,
+  messageName,
+  validateServiceProfile,
+} from './local-organization-service.mjs';
 import { child, childText, parseSolutionXml } from './solution-xml.mjs';
 import {
   customMessageRows,
@@ -2023,9 +2028,10 @@ function operationOf(api, row, options) {
  * PerformUnboundAction): store.recordPipeline.executeMessageInternal({ principal, name, target: { entity, id } | null,
  * parameters }) -> { statusCode, body }. Runs the registered operation (a custom API, a Function, a built-in or pack
  * message) exactly as its Web API route: an action takes parameters as its body, a function (when no action has the name)
- * as its parameters. principal is an explicit local backend profile: it needs an execute grant naming the message
+ * as its parameters. principal is a local backend profile: with explicit grants it needs an execute grant naming the message
  * ({ message, operations: ['execute'] }, else 403 LocalBackendPermissionDenied) and a bound call its read grant on the
- * target row; the operation then runs as the profile's systemuser (never SYSTEM: a profile whose userId has no systemuser
+ * target row; for a profile of a Dataverse user (dataverseSecurity) that user's security roles decide both. The operation
+ * then runs as the profile's systemuser (never SYSTEM: a profile whose userId has no systemuser
  * answers 403 LocalBackendIdentityRequired), so execute privileges and the
  * writes inside it follow that user. The body drops its @odata.context. Unknown names answer 404 0x80060888.
  */
@@ -2048,10 +2054,17 @@ function resolveInternalMessageTarget(store, principal, target) {
   return { binding, entity, row, mapping };
 }
 
+// A pack handler without a definition looks like a broken one, so the refusal says what is missing.
+function unknownMessage(store, message) {
+  const error = notFound(message);
+  if (executionConfigurations.get(store)?.handlers.has(key(message)))
+    error.message += ` A data pack has a customApis handler of that name, but neither a Solution nor a customapi row defines the custom API.`;
+  return error;
+}
+
 function internalMessageContext(api, { principal, name, target = null, parameters = {} } = {}) {
   validateServiceProfile(principal);
-  if (!grantsMessage(principal.grants, name))
-    throw new DataError(`Local backend profile denied execute on ${name}.`, 403, 'LocalBackendPermissionDenied');
+  authorizeMessage(principal, name);
   // The registry holds bare names.
   const message = messageName(name);
   const { store, registry } = api;
@@ -2059,7 +2072,7 @@ function internalMessageContext(api, { principal, name, target = null, parameter
   const op =
     registry.find({ name: message, kind: 'action', binding, entity }) ??
     registry.find({ name: message, kind: 'function', binding, entity });
-  if (!op) throw notFound(message);
+  if (!op) throw unknownMessage(store, message);
   const user = api.principals?.byId?.(principal.userId) ?? null;
   if (!user)
     throw new DataError(

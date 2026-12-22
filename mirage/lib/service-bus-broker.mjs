@@ -63,37 +63,50 @@ export function createServiceBusBroker({ bus, entities: mapped = [], onError = (
     const base = (deadLetter ? path.slice(0, -DEAD_LETTER_SUFFIX.length) : path).toLowerCase();
     const name = names().find((candidate) => candidate.toLowerCase() === base);
     if (!name) return null;
-    return { name, entity: deadLetter ? name + DEAD_LETTER_SUFFIX : name, deadLetter, kind: kindOf(name) };
+    const entity = deadLetter ? name + DEAD_LETTER_SUFFIX : name;
+    const sessions = bus.topology.policyOf(entity)?.requiresSession === true; // never on a dead-letter queue
+    return { name, entity, deadLetter, kind: kindOf(name), sessions };
   }
 
   /**
    * Receives for one entity while wants() is above zero, and hands each message to deliver(message).
+   * session: the lock that acceptSession returned, for an entity that requires sessions; onLost() is called once when it ends.
    * Returns { wake(), settled(), close() }: settled() resolves when no receive is running.
    */
-  function consume(entity, { mode = 'peekLock', amqp = false, wants, deliver }) {
+  function consume(entity, { mode = 'peekLock', amqp = false, session = null, onLost = () => {}, wants, deliver }) {
     let closed = false,
       again = false,
       running = null;
     async function receive() {
-      const messages = await bus.receive(entity, { mode, amqp, maxMessages: Math.min(wants(), BATCH) });
+      const maxMessages = Math.min(wants(), BATCH);
+      const messages = await bus.receive(entity, { mode, amqp, maxMessages, session: session?.lockToken });
       for (const message of messages)
         if (!closed) deliver(message);
-        else if (message.lockToken) await release(message.lockToken, { reason: 'The receiver closed.' });
+        // The messages of a session go back with it (releaseSession).
+        else if (message.lockToken && !session) await release(message.lockToken, { reason: 'The receiver closed.' });
       return messages.length > 0;
     }
     async function pump() {
       do {
         again = false;
-        while (!closed && wants() > 0 && bus.ready(entity)) if (!(await receive())) break;
+        while (!closed && wants() > 0 && bus.ready(entity, { sessionId: session?.sessionId }))
+          if (!(await receive())) break;
       } while (again && !closed);
     }
     const consumer = {
       entity,
       wake() {
         again = true;
-        if (running || closed) return;
+        if (closed) return;
+        if (session && !bus.holdsSession(session.lockToken)) {
+          void consumer.close();
+          onLost();
+          return;
+        }
+        if (running) return;
         running = pump()
-          .catch((error) => report(error, entity))
+          // The next wake tells a receiver that its session is lost.
+          .catch((error) => (error.code === 'SessionLockLost' ? null : report(error, entity)))
           .finally(() => {
             running = null;
           });
@@ -114,6 +127,39 @@ export function createServiceBusBroker({ bus, entities: mapped = [], onError = (
     return consumer;
   }
 
+  /**
+   * Locks the next session of an entity, or the one named, waiting at most waitMs for one with a message →
+   * { sessionId, lockToken, lockedUntil }. Fails Timeout when none came, and SessionCannotBeLocked when another receiver
+   * holds the named one. signal ends the wait with null.
+   */
+  async function acceptSession(name, { sessionId = null, waitMs = 0, signal = null } = {}) {
+    const { entity } = known(name);
+    const deadline = Date.now() + waitMs;
+    for (;;) {
+      const session = await bus.acceptSession(entity, { sessionId });
+      if (session && signal?.aborted) await bus.releaseSession(session.lockToken);
+      if (signal?.aborted) return null;
+      if (session) return session;
+      const left = deadline - Date.now();
+      if (left <= 0) throw new ServiceBusError('Timeout', 'No session with a message became available in time.');
+      await changeOf(Math.min(left, POLL_MS), signal);
+    }
+  }
+  /** Resolves at the next commit of a message, when the signal ends, or after ms. */
+  function changeOf(ms, signal) {
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(limit);
+        stop();
+        signal?.removeEventListener('abort', done);
+        resolve();
+      };
+      const limit = setTimeout(done, ms);
+      const stop = bus.onChange(done);
+      signal?.addEventListener('abort', done, { once: true });
+    });
+  }
+
   const subscriptions = new Set();
   /**
    * Runs handler(message, actions) for each message, at most maxConcurrentCalls at a time. A handler that returns completes
@@ -122,6 +168,8 @@ export function createServiceBusBroker({ bus, entities: mapped = [], onError = (
    */
   function subscribe(entity, { mode = 'peekLock', maxConcurrentCalls = 1, handler }) {
     const source = receivable(entity);
+    if (known(entity).sessions)
+      throw new ServiceBusError('NotAllowed', 'The entity requires sessions: use acceptSession.');
     const running = new Set();
     const consumer = consume(source, {
       mode,
@@ -246,10 +294,21 @@ export function createServiceBusBroker({ bus, entities: mapped = [], onError = (
     },
     cancelScheduled: async (entity, ...sequenceNumbers) => bus.cancelScheduled(sendable(entity), sequenceNumbers),
     /** Up to maxMessages from a queue, a subscription or its `/$deadletterqueue`, waiting at most waitMs for the first. */
-    receive: async (entity, { mode = 'peekLock', maxMessages = 1, waitMs = 0 } = {}) =>
-      bus.receive(receivable(entity), { mode, maxMessages, waitMs }),
-    receiveDeferred: async (entity, sequenceNumbers, { mode = 'peekLock' } = {}) =>
-      bus.receiveDeferred(receivable(entity), sequenceNumbers, { mode }),
+    receive: async (entity, { mode = 'peekLock', maxMessages = 1, waitMs = 0, session } = {}) =>
+      bus.receive(receivable(entity), { mode, maxMessages, waitMs, session }),
+    receiveDeferred: async (entity, sequenceNumbers, { mode = 'peekLock', session } = {}) =>
+      bus.receiveDeferred(receivable(entity), sequenceNumbers, { mode, session }),
+    acceptSession,
+    renewSession: (lockToken) => bus.renewSession(lockToken),
+    /** Resolves to false when the lock was already gone or could not be given back; it then ends with its time. */
+    async releaseSession(lockToken) {
+      try {
+        return await bus.releaseSession(lockToken);
+      } catch (error) {
+        await report(error, 'session');
+        return false;
+      }
+    },
     peek: (entity, options) => bus.peek(known(entity).entity, options),
     complete: (lockToken) => bus.complete(lockToken),
     /** Resolves to false, not to a failure, when the lock was already gone. */

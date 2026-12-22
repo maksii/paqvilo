@@ -19,6 +19,14 @@ import { entityJson, parseEntity, readEntity, tableFilter } from './azure-table-
 const MAX_ENTITY = 4 * 1024 * 1024; // a 1 MiB entity, escaped
 const MAX_BATCH = 4 * 1024 * 1024;
 const MAX_BATCH_OPERATIONS = 100;
+// Header names inside a batch reply, which a client can read with their case.
+const INNER_HEADERS = Object.freeze({
+  etag: 'ETag',
+  location: 'Location',
+  dataserviceid: 'DataServiceId',
+  'content-type': 'Content-Type',
+  'preference-applied': 'Preference-Applied',
+});
 const PAGE = 1000;
 const fail = (code, detail) => new AzureStorageError(code, detail);
 const VALID_TABLE = /^[A-Za-z][A-Za-z0-9]{2,62}$/;
@@ -213,7 +221,11 @@ export function tableRoutes({ store, origin }) {
     if (Object.hasOwn(table.rows, rowId(PartitionKey, RowKey))) throw fail('EntityAlreadyExists');
     const row = writeEntity(store, table, { identity: { PartitionKey, RowKey }, values, types });
     const headers = { etag: row[ETAG], ...applied(request) };
-    if (noContent(request)) return { status: 204, headers };
+    if (noContent(request)) {
+      const literal = (key) => `'${encodeURIComponent(key.replaceAll("'", "''"))}'`;
+      const location = `${origin()}/${request.account}/${table.TableName}(PartitionKey=${literal(PartitionKey)},RowKey=${literal(RowKey)})`;
+      return { status: 204, headers: { ...headers, location, dataserviceid: location } };
+    }
     const reply = entityJson(table, row, { metadata: wantsMetadata(request) });
     return json(request, 201, { ...context(request, `${table.TableName}/@Element`), ...reply }, headers);
   }
@@ -329,7 +341,7 @@ export function tableRoutes({ store, origin }) {
         'Content-Transfer-Encoding: binary',
         '',
         `HTTP/1.1 ${status} ${http.STATUS_CODES[status]}`,
-        ...Object.entries(headers).map(([name, value]) => `${name}: ${value}`),
+        ...Object.entries(headers).map(([name, value]) => `${INNER_HEADERS[name] ?? name}: ${value}`),
         '',
         body,
       ].join('\r\n'),
