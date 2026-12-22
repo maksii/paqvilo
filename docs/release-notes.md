@@ -116,13 +116,18 @@ Then check the lists below for what your project uses.
 
 #### Pages and forms
 
-- An output encodes text from `request`, `params` and `user` once. Remove `escape` where a page now shows `&amp;lt;`.
-- Everything else takes this text as sent, as a hosted site does: filter arguments, `include` parameters, `cycle`, loops
-  over a list of `user`, `capture` of an assigned value, and `assign` with a filter such as `url_decode`. Assigned `user`
-  text prints as it is stored. Add `escape` to these outputs. Inside `fetchxml` a parameter is inserted as sent as a filter
-  argument, after an `assign` with a filter and as an `include` parameter: `a&b` breaks such a query, and a visitor can change
-  it. Add `escape` there too. See
+- An output encodes text from `request`, `params` and `user` once, before its first filter. Remove `escape` where a page now
+  shows `&amp;lt;`.
+- Mirage now encodes an assigned text as a hosted site does: on each line of a template, the last `assign` that starts with
+  `request`, and the same for `params` and `user`. A search page with `{% assign q = request.params.q | default: '' %}` on
+  its own line now prints and queries `a&amp;b`, and the query finds `a&b`. If a later `assign` on the same line starts with
+  the same object, the earlier value stays as sent.
+- Everything else takes the text as sent, as on a hosted site: filter arguments, `include` parameters, `cycle`, loops over a
+  list of `user`, and every earlier `assign` on a line. Add `escape` to these outputs. Inside `fetchxml`, `a&b` breaks such a
+  query and a visitor can change it. Add `escape` there too. The guide has the whole rule and says which forms were recorded:
   [Text from the request and the user](../mirage/docs/liquid-parity.md#text-from-the-request-and-the-user).
+- Write each `assign` of a request or `user` value on a line of its own. With a filter in it, the site writes `| encode`
+  before the first `|` after the first `assign` of the line, also in plain text or a script. A minified page can show that text.
 - The Liquid filter `json` does nothing, as on a hosted site: no quotation marks, no escapes, no commas in a list, and
   nothing for a missing value. In a template that builds JSON or JavaScript with it, write the marks and the escapes
   yourself. `paqvilo mirage liquid-inventory --portal <export>` lists the uses. See
@@ -130,8 +135,8 @@ Then check the lists below for what your project uses.
 - The Liquid filter `currency` takes no culture alone and answers a `Liquid syntax error`, as a hosted site does. Write
   `format: 'C', 'de-DE'` instead of `currency: 'de-DE'`. `format: 'P'` prints `50.00%` without a space, and
   `base_currency` uses the symbol of the base currency. There is no `percent` filter: write `format: 'P0'`.
-- After a plain `assign`, a value equals only its encoded text (`'a&amp;b'`). Compare `request.params.x` directly, or
-  compare the encoded text.
+- After such an `assign`, with or without a filter, a value equals only its encoded text (`'a&amp;b'`), also for `user`
+  text. Compare `request.params.x` directly, or compare the encoded text.
 - A loop over `request.params` prints no names and no values. Read each parameter by its name. `request.params | json` no
   longer lists cookies; read a cookie by its name too.
 - A Liquid tag ends at its first `%}`, also inside quotes. Move a `%}` out of a quoted text.

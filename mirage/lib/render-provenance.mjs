@@ -299,6 +299,8 @@ const IDENTITY_OFFSET_MAP = [{ start: 0, end: Number.MAX_SAFE_INTEGER, sourceSta
 function appendMappedRenderIntervals(state, trace, text) {
   const span = trace.node.span;
   const runs = trace.node.mapping === 'literal' ? literalRuns(span, text) : null;
+  // Text that is no copy of its place, such as a filter the site wrote into plain text (liquid-request-text.mjs), is derived.
+  const mapping = span && !runs ? 'derived' : trace.node.mapping;
   const offsetMap = trace.source.offsetMap ?? (span?.segments ? IDENTITY_OFFSET_MAP : null);
   const maps =
     offsetMap && runs
@@ -330,7 +332,7 @@ function appendMappedRenderIntervals(state, trace, text) {
       end: state.length + text.length,
       sourceRefId: trace.source.id,
       sourceSpan: trace.node.span,
-      mapping: trace.node.mapping,
+      mapping,
       invocationId: trace.invocation?.id,
       contributors: trace.node.contributors ?? NO_CONTRIBUTORS,
       ...records,

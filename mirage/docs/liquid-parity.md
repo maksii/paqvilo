@@ -125,86 +125,102 @@ The first text of `replace` is a regular expression, so `'\\'` finds one backsla
 
 ### Text from the request and the user
 
-Text read from `request`, `params` or `user` is HTML-encoded on output unless `Site/EnableDefaultHtmlEncoding` is
-`false`; then every form below prints the text as it was sent. The rule does not depend on
-`liquidRuntimeCompatibility`. It was recorded on a hosted site on 2026-12-22, each request twice.
+A hosted site changes the text of a template before it reads the template: it writes `| encode` into it, a filter that
+HTML-encodes a text. Mirage does the same. This was recorded on 2026-12-22 with 354 templates, each two or three times with
+equal results. The rule does not depend on `liquidRuntimeCompatibility`. With `Site/EnableDefaultHtmlEncoding` set to
+`false` nothing is written, and every text prints as it was sent.
 
-**The rule.** An output `{{ … }}` encodes such a value once, before its first filter. `escape` anywhere in the chain
-replaces that step. Everything else takes the text as sent: a filter argument, an `include` parameter, `cycle`, a loop over
-a list of `user`, and the filters of an `assign`. What a filter, an argument or a parameter makes of the text prints as it
-is, on a page and, for a text of `params`, inside `fetchxml`.
+**The rule** works on each **line** of the source text apart, in the page and in every included template:
 
-For `?q=a%26b%22|tail`, whose text is `a&b"|tail`:
+1. An output that starts with `request`, `params` or `user` is encoded before its first filter. An output that uses `escape`
+   is left alone.
+2. For each of these three objects, only the **last** `assign` on the line that starts with it is encoded. The name of the
+   variable does not matter. It does not matter either whether that `assign` runs.
+   - Without a filter in that `assign`, its value is encoded.
+   - With a filter, `| encode` goes before the first `|` that follows the **first** `assign` on the line, whatever that `|`
+     belongs to. If the line has one `assign`, that is its own first filter.
+3. Everything else takes the text as sent.
 
-| Template                                                                                            | Printed      |
-| --------------------------------------------------------------------------------------------------- | ------------ |
-| `{{ params.q }}`, `{{ params.q \| append: 'x' }}`, `json`, `default`, `escape`, `url_decode`        | encoded once |
-| `{% capture c %}{{ params.q }}{% endcapture %}{{ c }}`, `{{ params.q }}` inside `fetchxml`          | encoded once |
-| `{% assign d = params.q \| url_decode %}{{ d }}`, `{{ d \| json }}`                                 | **as sent**  |
-| `{% assign d = params.q \| url_decode \| split: '\|' %}`: `{{ d[0] }}`, `{{ d.first }}`, a loop     | **as sent**  |
-| `{{ 'A' \| append: params.q }}`, `prepend`, `replace`, `default`, `join`, also with further filters | **as sent**  |
-| `{% cycle params.q %}`                                                                              | **as sent**  |
-| `{% include 'part' given: params.q %}`: `{{ given }}` in the template                               | **as sent**  |
-| `{% include 'part' with params.q %}`: the template runs once for each character                     | **as sent**  |
-| `{% for x in user.roles %}{{ x }}{% endfor %}`, `{% assign r = user.roles \| join: ',' %}{{ r }}`   | **as sent**  |
+So a line break changes what a page prints. For `?q=a%26b`, whose text is `a&b`:
 
-The "as sent" rows let a visitor inject markup, on the hosted site too. Escape such an output, for example
-`{{ d | escape }}`.
+| Template on one line                                                     | Printed                   |
+| ------------------------------------------------------------------------ | ------------------------- |
+| `{{ params.q }}`, `{{ params.q \| strip }}`, `{{ params.q \| escape }}`  | `a&amp;b`                 |
+| `{% assign a = params.q %}{{ a }}`                                       | `a&amp;b`                 |
+| `{% assign a = params.q \| strip %}{{ a }}`                              | `a&amp;b`                 |
+| `{% assign a = params.q %}{{ a \| escape }}`                             | `a&amp;amp;b`             |
+| `{% assign a = params.q %}{% assign b = params.q %}{{ a }} {{ b }}`      | `a&b a&amp;b`             |
+| `{% assign t = 'x' %}[m \| n] {% assign a = params.q \| strip %}{{ a }}` | `[m  \| encode \| n] a&b` |
 
-**Inside `fetchxml`** these forms are inserted as sent: a parameter as a filter argument (`{{ '%' | append: params.q }}`),
-after an `assign` with a filter, and as an `include` parameter. So `a&b` and `a"b` answer the inline XML error, and a visitor
-can change the query. Add `escape` there too: `{{ '%' | append: params.q | escape }}` finds its rows. A value used directly,
-and a plain `assign`, are encoded.
+With a line break between the two `assign` tags, both values of the last two rows are encoded, and the plain text stays as it
+is. **Write each `assign` of a request or `user` value on a line of its own.** Minified templates need care: on one line, a
+`||` in a script can get the filter, and `a` stays as sent.
 
-`json` follows the table too, because it [does nothing](#the-json-filter).
+**Recorded forms.** The middle column is for a line with one `assign` of that object. The right column is for a line on which a
+later `assign` starts with the same object.
 
-Some forms differ from the rule:
+| Form                                                                                                   | One `assign`                                     | A later `assign` on the line                        |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------ | --------------------------------------------------- |
+| A. `{% assign d = request.params.q \| default: '' %}{{ d }}`                                           | recorded: encoded once                           | recorded: **as sent**                               |
+| B. `{% assign r = request.params.q \| replace: 'zz', '' %}{{ r }}`                                     | recorded: encoded once                           | recorded: **as sent**                               |
+| C. `{% assign s = request.params.q \| split: '\|' %}{{ s[0] }}`                                        | recorded: encoded once                           | recorded: **as sent**                               |
+| D. `{{ params.q \| url_decode }}`                                                                      | recorded: `%3Cb%3E&"` prints `<b>&amp;&quot;`    | recorded: the same                                  |
+| E. `{% assign u = user.fullname %}{% if u contains "O'B" %}`                                           | recorded: false for `O'Brien`; `O&#39;B` is true | from the rule: true                                 |
+| F. `{{ u \| json }}` after the same `assign`                                                           | recorded: `O&#39;Brien &lt;b&gt;`                | from the rule: **as stored**                        |
+| G. A piece of an assigned text as a parameter: `{% include 'part' v: p[0] %}`, with `replace` in there | recorded: encoded once                           | from the rule: **as sent**                          |
+| H. A loop over the pieces in a `capture`, with a second `split`                                        | recorded: encoded once                           | from the rule: **as sent**                          |
+| I. `{{ d }}` of form A in a `fetchxml` condition                                                       | recorded: encoded; `a&b` finds the stored `a&b`  | recorded: **as sent**; a quote answers an XML error |
 
-- **`assign` without a filter.** `{% assign a = params.q %}` stores the encoded text. `{{ a }}`, its filters, `fetchxml`, a
-  comparison, a filter argument and a loop over its characters use the encoded text. `capture`, `cycle`, an `include`
-  parameter and `url_decode` use the text as sent.
-- **`assign` of `user` text.** After `{% assign n = user.x %}`, `{{ n }}` and its filters use the stored text, so a stored
-  `<b>` reaches the page. `{{ n | json }}` is encoded when the text holds a `<`. A comparison uses the encoded text, while
-  `{{ n | size }}` counts the stored one. Inside `fetchxml`, `{{ n }}` is encoded for `a"b` and inserted as stored for
-  `a&b`, which breaks the query.
-- **Pieces of an assigned value.** After `{% assign p = a | split: '|' %}`, `{{ p[0] }}` and a loop print the text encoded
-  twice. A list with one piece prints it encoded once.
-- **`url_decode` in an output.** It decodes `%xx` after the encoding. A visitor who sends `%253Cb%253E` gets a real `<b>`
-  from `{{ params.q | url_decode }}`, also with `json` after it. Quotes and `&` stay encoded. Inside `fetchxml` that `<`
-  breaks the query, which answers the inline XML error. `{{ request.url | url_decode }}` prints `%26` and `%27` as `&` and
-  `'`; `"` and `<` stay encoded. `{{ user.x | url_decode }}` prints a stored `%3Cb%3E` as `<b>` too, and
-  `{{ request.query | url_decode }}` decodes one level: `?q=%253Cb%253E` prints `?q=%3Cb%3E`.
-- **`request.url` as an argument.** `{{ 'x' | append: request.url }}` prints `%22` and `%3E` as `"` and `>`, also
-  when the result is assigned first.
-- **Comparisons.** A direct value compares as sent: `request.params.w == 'a&b'` is true. So does a piece of
-  `url_decode | split`. After `{% assign w = request.params.w %}` only `w == 'a&amp;b'` is true.
-- **Filter errors.** The error text of a filter shows the value encoded.
+A text is encoded once, at its `assign`. After that, `split`, `include`, `cycle`, `capture` and loops hand it on as it
+is. Filters work on the encoded text: `size` counts `&quot;` as six characters, and `contains 'a&b'` is false where
+`contains 'a&amp;b'` is true. `json` [does nothing](#the-json-filter), so it follows the same rule.
 
-`{{ params.q | size }}` counts the encoded text: `&quot;` is six characters.
+**Raw visitor text.** On the hosted site too, these forms print what the visitor sent:
 
-Items of `request.params` have no key and no value: `{{ p[0] }}`, `{{ p.key }}`, `{{ p }}` and `{{ p | json }}` print nothing
-in a loop, and `tablerow` answers "The given key was not present in the dictionary.". Read a
-parameter by its name.
+- a filter argument: `{{ 'A' | append: params.q }}`;
+- an `include` parameter: `{% include 'part' given: params.q %}`;
+- `{% cycle params.q %}`, and a loop over `user.roles` or another list of `user`;
+- every `assign` of `request`, `params` or `user` on a line except the last one of that object;
+- an `assign` with a filter, if another `|` comes first after the first `assign` of the line;
+- `url_decode`, for a text that was percent-encoded twice, such as `?q=%253Cb%253E`: the page gets a real `<b>`.
+
+The site [refuses](#refused-page-addresses) a query value with markup such as `<b`, but quotes, `&` and a text that is
+percent-encoded twice arrive, and `user` text can hold anything. So a visitor can add markup to such a page. Add
+`escape` to the output, for example `{{ d | escape }}`. Do not add it to a text that is encoded already: it would be
+encoded twice.
+
+Inside `fetchxml` the same forms put raw text into the query. `a&b` or a quote then breaks it, and the page shows the XML
+error. **A visitor can also change the query.** Add `escape` there too, or write `{{ params.q }}` directly into the
+condition.
+
+A condition on a direct path reads the text as sent: `{% if params.q == 'a&b' %}` is true. After the `assign`, only
+`a == 'a&amp;b'` is true.
+
+**Not recorded.** Mirage takes the plainest reading of the rule. Check such a form on your site before you rely on it:
+
+- An output of a request value between the first `assign` of a line and an `assign` with a filter. The filter that the site
+  wrote into that output counts as the first `|`, so the output is encoded twice and the `assign` stays as sent.
+- An `assign` that uses `escape`. Mirage encodes it like any other, so its text is encoded twice.
+- Tags written `{%-`. Mirage reads them like `{%`.
+- The text of `raw`, `comment` and `literal`. Mirage changes it like any other text, so `{% raw %}{{ user.x }}{% endraw %}`
+  prints the filter too, and an `assign` in a `comment` counts.
+- A page copy or a content snippet with an `assign` of its own. Mirage takes each one like an included template.
+- An `assign` of the whole object. `{% assign r = user | has_role: 'x' %}` does not count; `{% assign r = params %}` does.
+- An output of a list, such as `{{ user.roles | join: ',' }}`. Mirage prints it as stored, because the same list was
+  recorded so after `{% assign r = user.roles | join: ',' %}`.
+- An error text that quotes a visitor's text. Mirage prints it without a tag.
+
+**Addresses.** `request.url` holds `%22`, `%3C` and `%3E` decoded and keeps `%26` and `%27`. An output encodes the decoded
+characters; a filter argument gets them as they are. `request.query`, `request.path_and_query` and `request.path` stay
+percent-encoded as in the address. `{{ request.query | url_decode }}` decodes one level: `?q=%253Cb%253E` prints
+`?q=%3Cb%3E`.
+
+Items of `request.params` have no key and no value. Read a parameter by its name.
 
 `{{ request.params }}`, with or without `json`, differs on purpose. A hosted site prints its server variables too, the
 visitor's cookies among them. Mirage prints the query and form values only. No output of the whole collection, no loop and no count shows a cookie.
 A page can read a cookie by its name, `{{ request.params.theme }}`, but never one of Mirage's own. Do not print the whole
 collection on a page.
-
-These forms are not recorded. Mirage prints them encoded:
-
-- inside `fetchxml`: a text from `cycle`, a loop, `include … with` or a `capture` of an "as sent" text; a piece of
-  `assign … | url_decode | split`; `user` text and
-  `request.url` as a filter argument, after an `assign` with a filter and as an `include` parameter; and an assigned `user`
-  text that holds both `&` and a quote, `<` or `>`;
-- `url_decode` in an output over a `user` text after another filter, and over `request.query`, `request.path_and_query` or
-  `request.raw_url` when markup would appear;
-- a `<` in `request.url` as an argument, and a quote, `<` or `>` in it as a parameter or in an `assign` with a filter: it
-  stays percent-encoded, as in the address;
-- a loop over the characters of a direct value;
-- an assigned `user` text as a filter argument or in a loop, and any assigned value in `include … with`;
-- the filters `add_query`, `remove_query`, `path`, `path_and_query`, `base`, `host`, `liquid` and `html_safe_escape` over
-  such text print no markup characters.
 
 A tag `{% … %}` ends at its first `%}`, also inside a quoted text. This was recorded for a condition with an unpaired quote,
 which prints nothing; that a complete quoted text ends there too is inferred. An output `{{ … }}` may quote `}}`.
