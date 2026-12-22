@@ -21,6 +21,7 @@ import { DataStore, emptyState } from '../lib/data.mjs';
 import { pluginCatalogue } from '../lib/exported-plugins.mjs';
 import { createOrganizationBackend } from '../lib/organization-backend.mjs';
 import { releaseStaleUploadedRuntimes } from '../lib/plugin-uploaded.mjs';
+import { buildFailureNote } from '../lib/clr-toolchain.mjs';
 import { CLR_SKIP, clrSdk, compileClr, hostCommand, removeHostLeftovers } from './fixtures/clr-sdk.mjs';
 
 const USER = '10000000-0000-4000-8000-000000000001';
@@ -717,6 +718,28 @@ test(
       { ...local, customApi: RELEASE_API },
       { ...local, stepId: FIRST_STEP },
     ]);
+  },
+);
+
+// @test-kind contract: a compiler that the system loader refuses writes the reason and its own path to stderr only
+test(
+  'a compiler that the system loader refuses gives its reason without its path, and the diagnostic has the path',
+  { skip: CLR_SKIP },
+  async () => {
+    let program;
+    const reason = 'error while loading shared libraries: libcontoso.so.1: cannot open shared object file';
+    // The injected run answers as the loader of Linux does.
+    const run = (compiler) => {
+      program = compiler;
+      return { status: 127, stdout: '', stderr: `${compiler}: ${reason}` };
+    };
+    await buildFails(
+      run,
+      { compiler: path.join(os.tmpdir(), 'Contoso', 'invented-csc') },
+      (error) =>
+        error.message === `CLR host compilation failed: invented-csc: ${reason}` &&
+        buildFailureNote(error) === `${error.message} (${program})`,
+    );
   },
 );
 

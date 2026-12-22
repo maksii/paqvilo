@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { programError } from './clr-toolchain.mjs';
+import { buildFailure } from './clr-toolchain.mjs';
 import { compileCached, compileCacheKey } from './compile-cache.mjs';
 
 /** The framework the host and fixtures target: .NET 10, the current long-term support release. */
@@ -136,18 +136,15 @@ function probe(toolchain, run, timeout, platform) {
       { shell: false, cwd: work, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, timeout, env: buildEnvironment() },
     );
     if (build.error || build.status !== 0) {
-      const detail = String(build.error ? programError(build.error) : build.stdout + build.stderr)
-        .trim()
-        .split(/\r?\n/)
-        .slice(-12)
-        .join('\n');
+      const { text, cause } = buildFailure(build, toolchain.dotnet);
+      const detail = text.trim().split(/\r?\n/).slice(-12).join('\n');
       throw new Error(
         `The .NET plug-in host needs the ${DOTNET_TARGET} reference pack and ` +
           PACKAGES.slice(0, -1)
             .map(([name, version]) => `${name} ${version}, `)
             .join('') +
           `and ${PACKAGES.at(-1).join(' ')} from NuGet (restored once, then used offline); dotnet build failed:\n${detail}`,
-        { cause: build.error },
+        { cause },
       );
     }
     const roslyn = lines(path.join(work, 'roslyn.txt'))[0];

@@ -33,7 +33,7 @@ import { standardFieldDefinition } from './dataverse-standard.mjs';
 import { collectPackExport } from './pack-exports.mjs';
 import { workflowAssemblies } from './clr-workflow-assemblies.mjs';
 import { inspectAssembly } from './clr-assembly-reader.mjs';
-import { clrToolchain, DOTNET_MIN_MAJOR, programError } from './clr-toolchain.mjs';
+import { buildFailure, clrToolchain, DOTNET_MIN_MAJOR } from './clr-toolchain.mjs';
 import {
   dotnetBuildInputs,
   dotnetCompile,
@@ -861,8 +861,8 @@ function buildClrHostVersion(compile, services, { compilerFile, compileGuardMs, 
       build = compile(services, folder);
     }
     if (build.error || build.status !== 0) {
-      const message = clrCompileFailure(build, compilerFile, compileGuardMs, path.join(folder, hostName));
-      throw Object.assign(new DataError(message, 501, 'LocalPluginClrBuild'), { cause: build.error });
+      const { message, cause } = clrCompileFailure(build, compilerFile, compileGuardMs, path.join(folder, hostName));
+      throw Object.assign(new DataError(message, 501, 'LocalPluginClrBuild'), { cause });
     }
     return version;
   };
@@ -1031,11 +1031,17 @@ function makeRuntimeDirectory(cacheParent, prefix) {
 // csc's CS1619 (it cannot create a temporary file near the Windows path limit) and CS2021 (a file name past it) also name
 // the output path's length.
 function clrCompileFailure(build, compilerFile, compileGuardMs, executable) {
+  const { text, cause } = buildFailure(build, compilerFile),
+    output = text.slice(0, 4000),
+    failed = (reason) => ({ message: `CLR host compilation failed: ${reason}`, cause });
   if (build.error?.code === 'ETIMEDOUT')
-    return `CLR host compilation failed: the compiler ${path.basename(compilerFile)} did not exit within the ${compileGuardMs} ms guard (compileGuardMs option).`;
-  const output = String(build.error ? programError(build.error) : (build.stdout ?? build.stderr)).slice(0, 4000);
-  if (!/CS(?:1619|2021)/.test(output)) return 'CLR host compilation failed: ' + output;
-  return `CLR host compilation failed: ${output.trimEnd()} The runtime cache path is ${executable.length} characters long; the C# compiler fails near the Windows 260-character path limit. Use a shorter project or cache path.`;
+    return failed(
+      `the compiler ${path.basename(compilerFile)} did not exit within the ${compileGuardMs} ms guard (compileGuardMs option).`,
+    );
+  if (!/CS(?:1619|2021)/.test(output)) return failed(output);
+  return failed(
+    `${output.trimEnd()} The runtime cache path is ${executable.length} characters long; the C# compiler fails near the Windows 260-character path limit. Use a shorter project or cache path.`,
+  );
 }
 const CLR_SERVICE_TYPES = [
   ['PAQVILO_LOGGER', 'Microsoft.Xrm.Sdk.PluginTelemetry.ILogger'],

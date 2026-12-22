@@ -196,6 +196,26 @@ test('a dotnet that does not start is named without its path, which the diagnost
     });
 });
 
+// @test-kind contract: the loader and the shell of Linux name a program that they cannot start with its whole path
+test('a dotnet that the system loader or the shell refuses is named without its path, which the diagnostic has', () => {
+  const toolchain = { dotnet: '/home/contoso/.dotnet/dotnet', sdkVersion: '10.0.100' };
+  const reason = 'error while loading shared libraries: libcontoso.so.1: cannot open shared object file';
+  const options = {
+    cacheRoot: false,
+    run: () => ({ status: 127, stdout: '', stderr: `${toolchain.dotnet}: ${reason}\n` }),
+  };
+  for (const build of [
+    () => dotnetBuildInputs(toolchain, options),
+    () => buildClrCompatAssemblies(toolchain, { csc: 'csc.dll', compile: [] }, { into: '.', ...options }),
+  ])
+    assert.throws(build, (error) => {
+      assert.ok(error.message.trimEnd().endsWith(`dotnet: ${reason}`), error.message);
+      assert.ok(!error.message.includes('contoso/.dotnet'));
+      assert.equal(buildFailureNote(error), `${error.message} (${toolchain.dotnet})`);
+      return true;
+    });
+});
+
 test('a failed restore names the packages it needs and the last lines of the build output', (t) => {
   const run = () => ({
     status: 1,

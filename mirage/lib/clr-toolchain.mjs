@@ -168,11 +168,16 @@ export function removeClrHostLeftovers(launcher, pid, env = process.env) {
 }
 
 /**
- * The text of a spawn `error` for the message of a failed build, which can reach API callers: Node puts the whole path of
- * the program into it, and this has the file name only. The failure keeps `error` as its cause.
+ * What a failed build of `program` says, as `text` for a message that can reach API callers, and the `cause` of the
+ * failure. A program that does not start is named with its whole path: by Node, by the loader of the system (a missing
+ * shared library) or by the shell that tries a file of another processor. The text has the file name only, and the cause
+ * keeps the path.
  */
-export const programError = ({ message, path: program }) =>
-  program ? message.split(program).join(path.basename(program)) : message;
+export function buildFailure({ error, stdout, stderr }, program) {
+  const output = error ? error.message : `${stdout ?? ''}${stderr ?? ''}`,
+    text = output.split(program).join(path.basename(program));
+  return { text, cause: error ?? (text === output ? undefined : { path: program }) };
+}
 
 /** The message of a failed build for a diagnostic, with the whole path of the program that gave no result. */
 export const buildFailureNote = ({ message, cause }) => (cause?.path ? `${message} (${cause.path})` : message);
