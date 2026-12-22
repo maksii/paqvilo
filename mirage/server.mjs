@@ -11943,6 +11943,12 @@ async function startSimulator(options) {
     // Resolves once every committed-event job (asynchronous plug-in steps, web hooks, row-triggered flows, due scheduled
     // jobs) has run: the durable job queue runs on the scheduler, so awaiting the store queue alone is not enough.
     settle: () => organizationHost.settle(),
+    // What close() still waits for, by kind; an organization's shared work is counted by the portal that closes it.
+    pendingWork: () => ({
+      requests: activeRequests.size,
+      companions: companions?.running() ?? 0,
+      ...(sharedOrganization ? {} : organizationHost.pendingWork()),
+    }),
     applyPreset: (name) => change(() => applySelectedPreset(name)),
     // Sign-in for tools and tests that render portal routes as a persona :
     // { cookieHeader: "paqvilo-mirage-auth-<port>=…" for a Cookie request header, identity }.

@@ -193,11 +193,17 @@ export async function startCompanions(services, context) {
     revocations = [];
   const controller = new AbortController();
   const cancel = () => controller.abort();
-  let supervisor, detach, closing, logs, guard;
+  let supervisor,
+    detach,
+    closing,
+    logs,
+    guard,
+    running = 0;
   const close = () =>
     (closing ??= (async () => {
       try {
         await supervisor?.close();
+        running = 0;
       } finally {
         for (const revoke of revocations) revoke();
         guard?.close();
@@ -237,8 +243,11 @@ export async function startCompanions(services, context) {
     controller.signal.throwIfAborted();
     detach = await context.attach(plan);
     controller.signal.throwIfAborted();
+    running = plan.apps.length;
     return {
       close,
+      /** The services that have not been stopped yet. */
+      running: () => running,
       /** The log files of the services that belong to one portal, by service name. */
       logFiles: (owner) =>
         Object.fromEntries(

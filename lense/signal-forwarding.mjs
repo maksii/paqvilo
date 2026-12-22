@@ -117,7 +117,8 @@ const FORCED_EXIT_SIGNAL_COUNT = 3;
 
 /**
  * Counts shutdown signals: `onFirst(signal)` runs for the first, the second is absorbed, the third forces the exit.
- * One closing terminal can send several SIGHUPs, so only the first one of a shutdown counts.
+ * One closing terminal can send several SIGHUPs, so only the first one of a shutdown counts. The returned listener's
+ * `remaining()` is the number of further signals that force the exit.
  */
 export function shutdownSignalCounter({
   onFirst,
@@ -125,7 +126,7 @@ export function shutdownSignalCounter({
   exit = (code) => process.exit(code),
 }) {
   let signals = 0;
-  return (signal) => {
+  const count = (signal) => {
     if (signal === 'SIGHUP' && signals > 0) return;
     signals += 1;
     if (signals === 1) onFirst(signal);
@@ -134,6 +135,8 @@ export function shutdownSignalCounter({
       exit(SIGNAL_EXIT_CODES[signal]);
     }
   };
+  count.remaining = () => FORCED_EXIT_SIGNAL_COUNT - signals;
+  return count;
 }
 
 /**

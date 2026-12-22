@@ -9,6 +9,7 @@ import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { promisify } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
 import { fileURLToPath } from 'node:url';
 import { childOutput } from './helpers/child-output.mjs';
@@ -16,7 +17,8 @@ import { PROFILE_RELEASE_RETRIES } from './helpers/profile-cleanup.mjs';
 import { startOnFreePort } from './helpers/debug-port.mjs';
 import { DEV_READY } from '../lense/dev-messages.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../test/helpers/bounded-command.mjs';
-import { recordedRuntimeOwner } from '../test/helpers/mirage-runtimes.mjs';
+import { recordedRuntimeOwner, recordedRuntimes } from '../test/helpers/mirage-runtimes.mjs';
+import { isAlive } from '../lense/process-identity.mjs';
 
 // The whole walkthrough is one test of about a minute on an idle host. The lane's 300 s hang guard is shorter than
 // its duration on a loaded slow host, where it timed out while still progressing; this is its own hang guard.
@@ -755,3 +757,36 @@ test(
     stage = 'done';
   },
 );
+
+// The demo is three processes above its runtime: the command, the demo and the development command it starts.
+test('a killed demo command ends the demo, its browser and its Mirage', async (t) => {
+  const work = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-demo-killed-'));
+  const directory = path.join(work, 'example');
+  const cli = fileURLToPath(new URL('../bin/paqvilo.mjs', import.meta.url));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('PAQVILO_')));
+  const ownershipFile = path.join(directory, '.paqvilo', 'mirage', 'sessions.json');
+  const runtimes = recordedRuntimeOwner(ownershipFile, { report: (line) => t.diagnostic(line) });
+  const channel = process.env.PAQVILO_BROWSER || (process.platform === 'win32' ? 'msedge' : 'chromium');
+  const child = spawn(
+    process.execPath,
+    [cli, 'mirage', 'demo', '--dir', directory, '--headless', '--browser', channel],
+    { cwd: work, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
+  );
+  const output = childOutput(child);
+  // The demo and the development command hold the output of the killed command until they have ended.
+  const closed = once(child, 'close');
+  ownedFixture(t).add(async () => {
+    child.kill('SIGKILL');
+    // The end of its runtime ends a development command that is still there.
+    await runtimes.end();
+    await closed;
+    await fs.rm(work, { recursive: true, force: true, ...PROFILE_RELEASE_RETRIES });
+  });
+  await output.waitFor(new RegExp(DEV_READY.replaceAll('.', String.raw`\.`)), { label: 'Demo reporting ready' });
+  await runtimes.note();
+  const [runtime] = await recordedRuntimes(ownershipFile);
+  assert.ok(isAlive(runtime.pid));
+  child.kill('SIGKILL');
+  await closed;
+  while (isAlive(runtime.pid)) await delay(50);
+});

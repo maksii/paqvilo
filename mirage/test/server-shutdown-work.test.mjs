@@ -7,6 +7,8 @@ import os from 'node:os';
 import http from 'node:http';
 import { once } from 'node:events';
 import { createSimulator } from '../server.mjs';
+import { createSimulator as createHost } from '../api.mjs';
+import { committedJobs, liveJob } from '../lib/committed-work.mjs';
 import { localOrganizationService } from '../lib/local-organization-service.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
@@ -180,3 +182,46 @@ test('Stop rejects new HTTP writes and drains an accepted streaming mutation plu
   assert.equal(saved.tables.x_log[0].title, 'Accepted before stop');
   assert.ok(app.state().diagnostics.some((n) => n.code === 'FLOW_TRIGGER_COMPLETED'));
 });
+
+// @test-kind contract: a stopping host reports the requests, background jobs and saves it still waits for
+for (const kind of ['power-pages', 'dataverse-api'])
+  test(`a stopping ${kind} host counts its pending work until it has closed`, async (t) => {
+    const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-pending-work-'));
+    ownedFixture(t).remove(() => fs.rm(dir, { recursive: true, force: true }));
+    await fs.writeFile(path.join(dir, 'website.yml'), 'adx_websiteid: invented\nadx_name: Invented Pending Work');
+    const options = { watch: false, port: 0, stateFile: path.join(dir, '.paqvilo/state.json') };
+    const app = await createHost(
+      kind === 'power-pages'
+        ? { ...options, sourceDir: dir }
+        : { ...options, projectRoot: dir, runtime: { kind }, dataverse: { enabled: true, tls: false } },
+    );
+    const { promise: gate, resolve: release } = Promise.withResolvers();
+    const { promise: entered, resolve: enter } = Promise.withResolvers();
+    ownedFixture(t).add(async () => {
+      release();
+      await app.close();
+    });
+    const none = { requests: 0, companions: 0, jobs: 0, saves: 0, pluginHosts: 0 };
+    assert.deepEqual(app.pendingWork(), none);
+    const jobs = committedJobs(app.store);
+    jobs.register('invented-work', ({ id }) =>
+      app.store.transact(async () => {
+        enter();
+        await gate;
+        const { rows, index } = liveJob(app.store, id);
+        Object.assign(rows[index], { statecode: 3, statuscode: 30 });
+      }),
+    );
+    let start;
+    await app.store.transact(() => {
+      start = jobs.stage([{ kind: 'invented-work', event: {} }]);
+    });
+    start();
+    await entered;
+    const closed = app.close();
+    const { jobs: running, saves } = app.pendingWork();
+    assert.deepEqual([running, saves], [1, 1]);
+    release();
+    await closed;
+    assert.deepEqual(app.pendingWork(), none);
+  });

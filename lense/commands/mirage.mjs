@@ -27,6 +27,8 @@ import { RUNTIME_KINDS } from '../../mirage/lib/runtime-config.mjs';
 import { observedText } from '../../mirage/admin/observed-text.mjs';
 import { RUNTIME_ALIVE, RUNTIME_READY, runtimeStartupEvent } from '../startup-progress.mjs';
 import { START_CHANNEL_ENV, openStartChannel } from '../start-channel.mjs';
+import { ownedRuntimeEnvironment } from '../launcher-link.mjs';
+import { announceStoppingRuntimes, announceWaiting, stopNotice } from '../stop-progress.mjs';
 import { CODE_APP_STARTUP_CANCELLED } from '../code-app-dev-servers.mjs';
 import { readLocalFile } from '../local-file.mjs';
 import { mirageStopCommand, mirageCommandHint, listenerPort } from '../stop-command.mjs';
@@ -1067,7 +1069,8 @@ async function requestShutdown(url, { signal } = {}) {
  * acted on while its PID still has the recorded start identity; entries of exited processes (or of a
  * reused PID) are pruned, and discovery files of exited processes are removed. An acknowledged shutdown is
  * waited for until the runtime exits; `interrupt` (Ctrl+C) or `signal` ends the wait; after an interrupt a runtime
- * still running gets the grace before it is ended.
+ * still running gets the grace before it is ended. A wait that takes longer is reported on stderr with what the runtime
+ * still does (`notice`: stop-progress.mjs).
  */
 /* NOSONAR: single-pass routine, splitting it would change shared state */ export async function stopOwnedSessions({
   paths = DEFAULT_PATHS,
@@ -1081,6 +1084,7 @@ async function requestShutdown(url, { signal } = {}) {
   signal,
   interrupt,
   hostName = lockHost(),
+  notice = {},
 } = {}) {
   const folders = sourceDirs ?? (sourceDir ? [sourceDir] : []);
   const owned = await ownedSessions(paths);
@@ -1161,8 +1165,14 @@ async function requestShutdown(url, { signal } = {}) {
   interrupt?.addEventListener('abort', extend, { once: true });
   const waiting = () =>
     targets.some((entry) => alive(entry.pid) && ((acked.has(entry) && !interrupt?.aborted) || Date.now() < graceEnd));
-  try {
+  const untilExit = async () => {
     while (waiting() && !signal?.aborted) await sleep(100);
+  };
+  try {
+    await announceStoppingRuntimes(untilExit(), () => targets.filter((entry) => alive(entry.pid)), {
+      hint: interrupt && 'Press Ctrl+C to end it without waiting.',
+      ...notice,
+    });
   } finally {
     interrupt?.removeEventListener('abort', extend);
   }
@@ -2313,6 +2323,8 @@ export async function start(
   {
     paths = miragePaths(cfg, args),
     command = 'mirage start',
+    // The runtime ends with this command, however it ends (`mirage dev`); one of `mirage start` outlives it.
+    attached = false,
     spawnRuntime = spawn,
     identityOf = recordedIdentity,
     sleep = (ms, options) => delay(ms, undefined, options),
@@ -2347,6 +2359,7 @@ export async function start(
   try {
     return await startRuntime(cfg, args, paths, {
       command,
+      attached,
       spawnRuntime,
       identityOf,
       // The launcher names the identity of the runtime it starts (a start token) where reading it from the operating
@@ -2550,7 +2563,12 @@ export async function start(
       detached: true,
       stdio: ['ignore', logHandle.fd, logHandle.fd],
       windowsHide: true,
-      env: { ...process.env, MIRAGE_SETUP_RUNTIME: setupRuntime, [START_CHANNEL_ENV]: channel.address },
+      env: {
+        ...process.env,
+        MIRAGE_SETUP_RUNTIME: setupRuntime,
+        [START_CHANNEL_ENV]: channel.address,
+        ...(startup.attached ? ownedRuntimeEnvironment(channel.address) : {}),
+      },
     });
     // The exit of the runtime's process, as the event of this child; a handle that already shows its exit has it.
     exited = new Promise((resolve) => {
@@ -2720,7 +2738,7 @@ export async function start(
       { signal: startup.signal },
     );
     startup.check();
-    await channel.close().catch(() => {});
+    await channel.close({ keepConnections: startup.attached }).catch(() => {});
     // A note only: a folder that cannot take it still has the runtime recorded in its own ownership folder.
     await rememberRecordFolder(paths).catch(() => {});
     const result = {
@@ -3838,7 +3856,7 @@ async function preparePlans(plans, args, paths) {
 }
 
 /** Starts (or reuses) every planned Mirage at once; a portal that fails does not stop the others. */
-async function startPlans(plans, paths, host = SYSTEM_HOST) {
+async function startPlans(plans, paths, { host = SYSTEM_HOST, attached = false } = {}) {
   const owners = new Map(),
     started = new Map();
   for (const plan of plans) {
@@ -3849,7 +3867,7 @@ async function startPlans(plans, paths, host = SYSTEM_HOST) {
   const startPlan = async (plan) => {
     if (plan.error) throw plan.error;
     const owner = owners.get(plan.organization) ?? plan;
-    if (!started.has(owner)) started.set(owner, host.start(owner.cfg, owner.args, { paths }));
+    if (!started.has(owner)) started.set(owner, host.start(owner.cfg, owner.args, { paths, attached }));
     const session = await started.get(owner);
     if (owner === plan) return session;
     const member = session.portals.find((item) => item.id === plan.site);
@@ -3967,7 +3985,7 @@ export async function stopStarted(
 
 /** Starts the planned portals, then reports them (start) or opens them with the live targets (dev). */
 async function runPortals({ cfg, args, action, plans, paths, initialSite, host = SYSTEM_HOST, selection }) {
-  const portals = await startPlans(plans, paths, host);
+  const portals = await startPlans(plans, paths, { host, attached: action === 'dev' });
   const running = portals.filter((portal) => portal.session);
   const stop = await sessionStopHint(running, paths, { host, selection });
   const summary = portals.map(portalStartSummary);
@@ -4940,7 +4958,11 @@ function validateAllowedOptions(args, action, allowedOptions) {
     else process.stdout.write(result.stdout);
     return exitCode;
   }
-  const session = await host.start(cfg, effective, { paths, command: `mirage ${action}` });
+  const session = await host.start(cfg, effective, {
+    paths,
+    command: `mirage ${action}`,
+    attached: action === 'dev',
+  });
   args.startup?.phase(
     'runtime listener',
     session.started ? 'listening; application readiness pending' : 'reused; application readiness pending',
@@ -5103,7 +5125,8 @@ export async function stopDevelopmentSession(
   if (runtime) runtime.ending = true;
   runtime?.stopWatching?.();
   try {
-    await codeAppServers?.close();
+    if (codeAppServers)
+      await announceWaiting(codeAppServers.close(), () => stopNotice([{ devServers: codeAppServers.owned }]));
   } finally {
     if (session.started) {
       const outcome = await stopSessions({ paths, pids: [session.pid], interrupt }).catch((error) => ({

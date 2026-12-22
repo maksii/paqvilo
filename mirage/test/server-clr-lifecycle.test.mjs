@@ -81,6 +81,7 @@ test(
       .map((host) => host.pid)
       .sort();
     assert.equal(pids.length, 2);
+    for (const app of [first, second]) assert.equal(app.pendingWork().pluginHosts, 1, 'a stop names its own host only');
     assert.notEqual(pids[0], pids[1]);
     assert.equal((await configure(first, { mode: 'clr' })).status, 200);
     assert.equal((await write(first)).status, 204);
@@ -102,6 +103,7 @@ test(
     assert.equal((await configure(first, { mode: 'clr' })).status, 200);
     assert.equal((await write(first)).status, 204);
     await first.close();
+    assert.equal(first.pendingWork().pluginHosts, 0);
     assert.equal(clrHostPoolStatus().length, 1);
     assert.equal((await write(second)).status, 204);
     await second.close();

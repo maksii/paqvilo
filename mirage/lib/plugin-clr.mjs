@@ -2640,6 +2640,11 @@ function drainPooledSessions(diagnostic = () => {}) {
     )
       stopClrHost(session, diagnostic, { failed: true });
 }
+/** The number of pooled hosts that run one of `runtimes`. */
+export function clrHostCount(runtimes) {
+  const directories = new Set([...runtimes].map((runtime) => runtime.directory));
+  return [...pooledHosts.values()].filter((session) => directories.has(session.runtimeDirectory)).length;
+}
 export function clrHostPoolStatus() {
   drainPooledSessions();
   return [...pooledHosts.values()].map((session) => ({
