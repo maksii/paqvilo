@@ -168,7 +168,9 @@ other toolkit-owned runtimes in the same state folder under `others`, each with 
 
 A runtime ends with the command that owns it. When a `mirage dev`, `mirage serve` or `mirage demo` command is killed, its
 runtime saves its state, releases the state file and ends its companion services and the Code App dev servers of that
-command, as it does when its terminal closes. A runtime of `mirage start`, or one that another program started with
+command, as it does when its terminal closes. Windows ends the runtime of a killed `mirage serve` or `mirage demo`
+together with the command, without that order: its services then end by themselves, and the next start takes over the
+state file. A runtime of `mirage start`, or one that another program started with
 `mirage/cli.mjs`, has no such owner and keeps running.
 
 `stop` also ends the [companion services](data-packs.md#companion-services) and Code App dev servers that a killed

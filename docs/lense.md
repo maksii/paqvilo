@@ -248,7 +248,8 @@ individual outcomes, and evidence paths. Configured form script kinds that the p
   host no longer runs it, delete its entry from the ownership file the message names. `mirage stop` exits 2 only for a
   selected runtime of this host it could not verify. `mirage status` and `mirage stop` select runtimes by the
   [scoping rule](../mirage/docs/toolkit-integration.md#which-runtimes-status-and-stop-select). If a `mirage dev` or
-  `mirage serve` command is killed instead of closed, the runtimes it started save and stop by themselves. A runtime of
+  `mirage serve` command is killed instead of closed, the runtimes it started save and stop by themselves; Windows ends
+  those of `mirage serve` together with the command. A runtime of
   `mirage start` keeps running. Each `mirage` action accepts only the options its `--help` lists; another fails with
   `--<option> is not supported by mirage <action>` (`by mirage` for an option no action takes). Interactive `mirage dev`
   rejects `--json`; use `start` plus the agent API for automation.
