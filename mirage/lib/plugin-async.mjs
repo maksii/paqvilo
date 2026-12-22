@@ -679,16 +679,18 @@ export function createAsyncPluginRunner({
   // SetStateDynamicEntity, sharing), also when a retry waits; jobs regarding other rows still run. Inside the deleting
   // transaction, every waiting plug-in and web hook job regarding the row ends Canceled (3/32) without errorcode or
   // message, with the platform's friendly message (native asyncDeletedRow, two captures).
+  // Answers the ids of those jobs. They stop waiting once the transaction committed: a rollback keeps them.
   const failWaitingWrites = (event) => {
     let idColumn;
     try {
       idColumn = store.resolveMapping(event.entity)?.idColumn;
     } catch {
-      return;
+      return [];
     }
     const rowId = idColumn && event.row?.[idColumn],
-      rows = store.state.tables?.asyncoperation ?? [];
-    if (!rowId) return;
+      rows = store.state.tables?.asyncoperation ?? [],
+      ended = [];
+    if (!rowId) return ended;
     for (let index = rows.length - 1; index >= 0; index--) {
       const job = rows[index];
       if (
@@ -698,10 +700,10 @@ export function createAsyncPluginRunner({
         !/"kind":"(?:plugin|webhook)"/.test(String(job.data ?? ''))
       )
         continue;
-      own.delete(job.asyncoperationid);
+      ended.push(job.asyncoperationid);
       if (!systemJobs()) store.removeRow('asyncoperation', rows, index);
       else
-        Object.assign(job, {
+        store.mutateRow('asyncoperation', rows, index, {
           statecode: 3,
           statuscode: 32,
           completedon: new Date(clockFunction(store.clock ?? systemClock)()).toISOString(),
@@ -710,6 +712,7 @@ export function createAsyncPluginRunner({
           errorcode: null,
         });
     }
+    return ended;
   };
   const selectAsyncSteps = (event) =>
     items()
@@ -798,6 +801,7 @@ export function createAsyncPluginRunner({
     if (closed) return null;
     const entries = [],
       notes = [],
+      ended = [],
       counts = new Map(),
       delay = Number(startDelayMs()) || 0,
       start = delay > 0 ? { startAfter: clockFunction(store.clock ?? systemClock)() + delay } : {};
@@ -805,7 +809,7 @@ export function createAsyncPluginRunner({
     // PostOperation steps ran, although the nested ones committed their events first (native depth.json).
     const ordered = [...events].sort((a, b) => (a.operationMark?.sequence ?? 0) - (b.operationMark?.sequence ?? 0));
     for (const event of ordered) {
-      if (event.operation === 'delete') failWaitingWrites(event);
+      if (event.operation === 'delete') ended.push(...failWaitingWrites(event));
       if (closing && sequence > stopSequence && !acceptedChains.has(event.chain?.id)) {
         notes.push({
           code: 'PLUGIN_ASYNC_STOPPED',
@@ -815,13 +819,18 @@ export function createAsyncPluginRunner({
       }
       for (const item of selectAsyncSteps(event)) queueAsyncStep(event, item, { counts, entries, notes, start });
     }
-    return stageCommittedJobs(store, {
+    const staged = stageCommittedJobs(store, {
       entries,
       diagnostics: notes,
       report: diagnostic,
       counts,
       ledger: { runs, accepted: acceptedChains, own },
     });
+    if (!ended.length) return staged;
+    return () => {
+      for (const id of ended) own.delete(id);
+      staged?.();
+    };
   };
   const unsubscribe = store.addCommitStager(stage);
   const drain = () => jobs.drain();

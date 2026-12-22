@@ -489,8 +489,10 @@ export function committedJobs(store) {
      */
     wake(match) {
       const ids = [],
-        pending = [];
-      for (const row of store.state.tables?.asyncoperation ?? []) {
+        pending = [],
+        rows = store.state.tables?.asyncoperation ?? [];
+      for (let index = 0; index < rows.length; index++) {
+        const row = rows[index];
         const suspended = row.statecode === SUSPENDED && row.statuscode === WAITING;
         if (!suspended && row.statecode !== LOCKED) continue;
         const payload = jobOf(row);
@@ -500,13 +502,13 @@ export function committedJobs(store) {
           pending.push(row.asyncoperationid);
           continue;
         }
-        Object.assign(row, { statecode: READY, statuscode: 0 });
+        store.mutateRow('asyncoperation', rows, index, { statecode: READY, statuscode: 0 });
         ids.push(row.asyncoperationid);
       }
       if (!ids.length && !pending.length) return null;
-      for (const id of ids) wokenEarly.add(id);
       return () => {
         for (const id of ids) {
+          wokenEarly.add(id);
           waiting.delete(id);
           requeue(id);
         }

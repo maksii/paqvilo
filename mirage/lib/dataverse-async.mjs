@@ -746,8 +746,13 @@ export async function install(
   };
   // A bulk delete job's operation row reports the job's state and status.
   const mirrorState = (job) => {
-    const op = jobOperation(store, job.asyncoperationid);
-    if (op) Object.assign(op, { statecode: job.statecode, statuscode: job.statuscode });
+    const op = jobOperation(store, job.asyncoperationid),
+      rows = store.state.tables.bulkdeleteoperation;
+    if (op)
+      store.mutateRow('bulkdeleteoperation', rows, rows.indexOf(op), {
+        statecode: job.statecode,
+        statuscode: job.statuscode,
+      });
   };
   const setRow = (logical, id, patch) =>
     write(() => {

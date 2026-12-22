@@ -2,7 +2,7 @@
 // browser bridge such as @playwright/mcp running in extension mode against the user's own
 // signed-in browser profile. No SDK dependency; the token stays in the child's environment.
 import { spawn } from 'node:child_process';
-import readline from 'node:readline';
+import { textLines } from './lib/text-lines.mjs';
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isResponse = (message) => !('method' in message) && ('result' in message || 'error' in message);
@@ -57,8 +57,7 @@ export function startMcpServer({
     const reply = method === 'ping' ? { result: {} } : { error: { code: -32601, message: 'Method not found' } };
     child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, ...reply }) + '\n');
   };
-  const lines = readline.createInterface({ input: child.stdout });
-  lines.on('line', (line) => {
+  const receive = (line) => {
     let message;
     try {
       message = JSON.parse(line);
@@ -76,10 +75,18 @@ export function startMcpServer({
         reject(Object.assign(new Error(message.error.message ?? 'MCP error'), { code: message.error.code }));
       else resolve(message.result);
     }
-  });
-  // Without output no reply can arrive. A child that already exited is unaffected; a live one is ended, so the exit
-  // handler settles every pending call instead of leaving it to its timeout.
-  lines.on('close', () => child.kill());
+  };
+  const readOutput = async () => {
+    try {
+      for await (const line of textLines(child.stdout.setEncoding('utf8'))) receive(line);
+    } catch {
+      /* Output that cannot be read ends as output that closed. */
+    }
+    // Without output no reply can arrive. A child that already exited is unaffected; a live one is ended, so the exit
+    // handler settles every pending call instead of leaving it to its timeout.
+    child.kill();
+  };
+  void readOutput();
   child.stderr.on('data', (chunk) => onStderr(String(chunk)));
   const request = (method, params = {}, timeout = 60000) =>
     new Promise((resolve, reject) => {

@@ -316,7 +316,7 @@ import {
   createMappedTables,
   createSolutionMetadataOverlay,
 } from './lib/dataverse-solution-metadata.mjs';
-import { writeJsonChunks } from './lib/json-response.mjs';
+import { measuredChunks, writeJsonChunks } from './lib/json-response.mjs';
 import { createSourceSolutionComponentStorage } from './lib/dataverse-source-components.mjs';
 import {
   importSolutionData,
@@ -354,7 +354,7 @@ import {
 import { hostDirectoryOf, hostDirectoryResponse } from './lib/host-directories.mjs';
 import { isServicesAbout, registrationDisabledAnswer, SERVICES_ABOUT_DOCUMENT } from './lib/platform-fixed-answers.mjs';
 import { acceptsGzip } from './lib/http-content-encoding.mjs';
-import { assertStateSections, assertStateMapping } from './lib/state-import.mjs';
+import { STATE_COPY_ADVICE, STATE_IMPORT_LIMIT, assertStateSections, assertStateMapping } from './lib/state-import.mjs';
 import {
   authCookieName,
   createAuthSessions,
@@ -5663,12 +5663,12 @@ async function startSimulator(options) {
   /** Environment variable definitions joined with their current local values, when imported (sim-environment-routes.mjs). */
   const environmentVariableTable = () =>
     sharedEnvironmentVariableTable(store, { secrets: organization?.api?.secrets ?? null });
-  async function largeJsonBody(req, limit = 256 * 1024 * 1024) {
+  async function largeJsonBody(req, limit = STATE_IMPORT_LIMIT) {
     const chunks = [];
     let size = 0;
     for await (const chunk of requestChunks(req)) {
       size += chunk.length;
-      if (size > limit) throw error('State import exceeds 256 MiB.', 413);
+      if (size > limit) throw error(`State import exceeds 256 MiB. ${STATE_COPY_ADVICE}`, 413);
       chunks.push(chunk);
     }
     try {
@@ -6399,7 +6399,22 @@ async function startSimulator(options) {
       // Plain table rows stream in place under a read lease rather than from a second full copy.
       return store.exportState(
         (chunks) =>
-          json(res, 200, {}, { 'content-disposition': 'attachment; filename="simulator-state.json"' }, { chunks }),
+          json(
+            res,
+            200,
+            {},
+            { 'content-disposition': 'attachment; filename="simulator-state.json"' },
+            {
+              chunks: measuredChunks(chunks, (bytes) => {
+                if (bytes > STATE_IMPORT_LIMIT)
+                  recordDiagnostic({
+                    severity: 'warning',
+                    code: 'STATE_EXPORT_TOO_LARGE',
+                    message: `The exported state has ${Math.ceil(bytes / 1048576)} MiB; an import takes at most 256 MiB. ${STATE_COPY_ADVICE}`,
+                  });
+              }),
+            },
+          ),
         {
           adjust: (snapshot) => {
             if (snapshot.dataverse)
@@ -6413,6 +6428,8 @@ async function startSimulator(options) {
               };
           },
           project: exactJsonItem,
+          // File, note and attachment bytes that a storage provider holds go inline: the file is complete by itself.
+          external: organization?.api.storageRouting?.openExport,
         },
       );
     }
@@ -6761,8 +6778,17 @@ async function startSimulator(options) {
           await organization.seedAgain();
         };
         await saveState(next, { owned: true, complete: dataverse ? complete : null });
+        const storageRouting = organization?.api.storageRouting;
         if (dataverse) await organization.expireChanges();
-        return json(res, 200, { imported: true, revision, tableCounts: store.summary().tableCounts });
+        else await storageRouting?.verify();
+        // Keys of an export made without the bytes (an earlier release) whose objects this runtime does not have.
+        const missingObjects = storageRouting?.missingObjects();
+        return json(res, 200, {
+          imported: true,
+          revision,
+          tableCounts: store.summary().tableCounts,
+          ...(missingObjects ? { missingObjects } : {}),
+        });
       });
     const platformState = () => store.snapshot({ sections: ['simulator', 'settings'], tables: ['organization'] });
     if (relative === '/platform-settings' && method === 'GET')

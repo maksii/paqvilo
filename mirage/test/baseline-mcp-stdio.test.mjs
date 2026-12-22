@@ -254,3 +254,25 @@ test('close resolves at once for a child that already exited', async (t) => {
   t.mock.timers.tick(60_000);
   assert.deepEqual(child.kills, [], 'no hang guard is left armed for a child that has exited');
 });
+
+// The answer's text has U+2028 and U+2029, and its bytes arrive in two parts that split one of them.
+test('an answer whose text has a Unicode line separator resolves its call', async () => {
+  const child = new EventEmitter();
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.kill = () => child.emit('exit', 0, null);
+  const client = startMcpServer({ command: 'unused', spawnProcess: () => child });
+  const text = 'one\u2028two\u2029three';
+  const pending = client.callTool('read', {}, 5000);
+  const answer = Buffer.from(
+    JSON.stringify({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text }] } }) + '\r\n',
+  );
+  const middle = answer.indexOf('\u2028') + 1;
+  child.stdout.write(answer.subarray(0, middle));
+  await new Promise(setImmediate);
+  child.stdout.write(answer.subarray(middle));
+  assert.equal(await pending, text);
+  child.stdout.end();
+  await client.close();
+});

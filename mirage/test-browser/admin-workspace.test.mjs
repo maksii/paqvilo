@@ -919,6 +919,26 @@ test('state import confirmation follows the latest file selection', async (t) =>
   assert.deepEqual(errors, []);
 });
 
+// @test-kind contract: an import names the bodies that its file lacks (mirage/docs/state-storage.md)
+test('a state import says how many bodies its file names without their bytes', async (t) => {
+  const workspace = await fixture(t);
+  const { app, page, errors } = workspace;
+  await openWorkspace(workspace, t, 'runtime');
+  const state = app.store.snapshot();
+  const noteId = '75000000-0000-4000-8000-000000000001';
+  state.tables.annotation = [
+    { annotationid: noteId, filename: 'n.txt', documentbody: null, __blobkey: `annotations/${noteId}/1` },
+  ];
+  await page.locator('#state-import-file').setInputFiles({
+    name: 'keys-only.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(state)),
+  });
+  await page.locator('#confirm').getByRole('button', { name: 'Import state', exact: true }).click();
+  await page.getByText('State imported, but 1 note, attachment or file body is missing', { exact: false }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
 test('refreshing a scenario cannot replace an unresolved contact draft with the default action', async (t) => {
   const workspace = await fixture(t);
   const { app, page, errors } = workspace;

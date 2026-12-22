@@ -2365,10 +2365,13 @@ export class DataStore {
    * tables forked; plain rows are encoded in place under a read lease. A
    * transaction requested meanwhile first copies the rows not yet encoded, then
    * runs while the export continues from that copy. `adjust(sections)` may edit
-   * the copied sections; `project` is the jsonChunks projection.
+   * the copied sections; `project` is the jsonChunks projection. `external()` opens the bytes a storage provider holds
+   * for this state (dataverse-storage-routing.mjs openExport): the export then carries them inline, and `chunks` is an
+   * asynchronous iterable.
    */
-  exportState(consume, { adjust, project } = {}) {
-    let writing;
+  exportState(consume, { adjust, project, external: openExternal } = {}) {
+    let writing,
+      external = null;
     return this.readLease(async (lease) => {
       // An export is a portable checkpoint. Keep launch-only service settings out of it too.
       const state = this.companionScope?.project?.(this.state) ?? this.state;
@@ -2384,6 +2387,7 @@ export class DataStore {
       this.snapshotRevisions ??= new WeakMap();
       this.snapshotRevisions.set(sections, this.revision);
       adjust?.(sections);
+      external = openExternal?.() ?? null;
       let table = 0,
         row = 0,
         failure = null;
@@ -2424,9 +2428,38 @@ export class DataStore {
           yield* append([head.value]);
           yield* append(encoded);
         };
+        // An item without the members its storage provider holds; those follow as a function, which the reader awaits.
+        const detached = function* ({ rest, load }) {
+          const encoded = [...jsonChunks(rest, options)].join('');
+          text += encoded.slice(0, -1);
+          yield* flush();
+          yield async () => (encoded === '{}' ? '' : ',') + JSON.stringify(await load()).slice(1);
+        };
+        // The Dataverse section, whose files may be held by a storage provider.
+        const dataverse = function* (section) {
+          text += (first ? '' : ',') + '"dataverse":{';
+          first = true;
+          const { files = {}, ...others } = section;
+          for (const [name, value] of Object.entries(others)) yield* member(name, value);
+          text += (first ? '' : ',') + '"files":{';
+          first = true;
+          for (const [id, entry] of Object.entries(files)) {
+            const held = external.file(entry);
+            if (!held) {
+              yield* member(id, entry);
+              continue;
+            }
+            text += (first ? '' : ',') + JSON.stringify(id) + ':';
+            first = false;
+            yield* detached(held);
+          }
+          text += '}}';
+          first = false;
+        };
         for (const key of order) {
           if (key !== 'tables') {
-            if (Object.hasOwn(sections, key)) yield* member(key, sections[key]);
+            if (external && key === 'dataverse' && sections.dataverse?.files) yield* dataverse(sections.dataverse);
+            else if (Object.hasOwn(sections, key)) yield* member(key, sections[key]);
             continue;
           }
           text += (first ? '' : ',') + '"tables":{';
@@ -2434,13 +2467,17 @@ export class DataStore {
           for (table = 0; table < sources.length; table++) {
             const source = sources[table];
             text += (table ? ',' : '') + JSON.stringify(source.name) + ':';
-            if (pagedRecordsOf(source.rows)) yield* append(jsonChunks(source.rows, options));
+            const routed = external?.tables.has(source.name);
+            if (pagedRecordsOf(source.rows) && !routed) yield* append(jsonChunks(source.rows, options));
             else {
               const length = source.offset + source.rows.length;
               text += '[';
               for (row = 0; row < length; row++) {
-                text +=
-                  (row ? ',' : '') + ([...jsonChunks(source.rows[row - source.offset], options)].join('') || 'null');
+                const stored = source.rows[row - source.offset],
+                  held = routed ? external.row(source.name, stored) : null;
+                if (row) text += ',';
+                if (held) yield* detached(held);
+                else text += [...jsonChunks(stored, options)].join('') || 'null';
                 if (text.length >= 65536) yield* flush();
               }
               text += ']';
@@ -2450,6 +2487,9 @@ export class DataStore {
           text += '}';
         }
         yield text + '}';
+      }
+      async function* loaded() {
+        for (const chunk of chunks()) yield typeof chunk === 'function' ? await chunk() : chunk;
       }
       let released;
       const contention = new Promise((resolve) => (released = resolve));
@@ -2463,9 +2503,11 @@ export class DataStore {
         released();
       };
       if (lease.contended) lease.onContention();
-      writing = consume(chunks());
+      writing = consume(external ? loaded() : chunks());
       await Promise.race([writing, contention]);
-    }).then(() => writing);
+    })
+      .then(() => writing)
+      .finally(() => external?.close());
   }
   snapshot(projection, options) {
     if (projection === undefined) {

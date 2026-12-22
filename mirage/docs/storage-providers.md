@@ -21,18 +21,19 @@ SharePoint documents) go through one small storage contract instead of the state
 A provider is an object with a `descriptor` (a [capability record](capabilities-and-preflight.md#capability-records)
 whose `id` is the configured id) and the operations it declares:
 
-| Member                                                                             | Semantics                                                                                                                                                                         |
-| ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `put(key, body, { contentType, metadata, ifMatch, ifNoneMatch, blockId, signal })` | `body` is a Buffer or an AsyncIterable of Buffers. Atomic; returns `{ key, size, sha256, etag, version, lastModified, contentType, metadata }`. With `blockId` it stages a block. |
-| `commit(key, blockIds, options)`                                                   | Assembles staged blocks in the listed order (a block may repeat) and publishes them like `put`.                                                                                   |
-| `get(key, { range: { start, end }, ifNoneMatch, signal })`                         | Metadata plus `body` (AsyncIterable); `end` is inclusive. A matching `ifNoneMatch` answers `notModified: true`, `body: null`.                                                     |
-| `head(key)`                                                                        | Metadata, or `null`.                                                                                                                                                              |
-| `delete(key, { ifMatch })`                                                         | Idempotent; returns whether the object existed.                                                                                                                                   |
-| `list(prefix, { pageSize, continuation })`                                         | `{ items: [{ key, size, etag, lastModified }], continuation }`, sorted by key.                                                                                                    |
-| `sas(key, { permission: 'r' \| 'w' \| 'rw', expiresOn })`, `verifySas(url, opts)`  | Signed URL and its server-side check (`{ key, permission, expiresOn }`).                                                                                                          |
-| `close()`                                                                          | Releases handles; later calls answer `Unavailable`.                                                                                                                               |
-| `preflight({ signal, progress })` (optional)                                       | `{ ready, reason? }`. Without it the provider is reported declared (`placeholder`), never satisfied.                                                                              |
-| `readSync(key)` (optional)                                                         | The whole object as a Buffer, at once. A plug-in handler's `downloadFile` needs it. Local disk, in memory and Azurite have it.                                                    |
+| Member                                                                             | Semantics                                                                                                                                                                                                                        |
+| ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `put(key, body, { contentType, metadata, ifMatch, ifNoneMatch, blockId, signal })` | `body` is a Buffer or an AsyncIterable of Buffers. Atomic; returns `{ key, size, sha256, etag, version, lastModified, contentType, metadata }`. With `blockId` it stages a block.                                                |
+| `commit(key, blockIds, options)`                                                   | Assembles staged blocks in the listed order (a block may repeat) and publishes them like `put`.                                                                                                                                  |
+| `get(key, { range: { start, end }, ifNoneMatch, signal })`                         | Metadata plus `body` (AsyncIterable); `end` is inclusive. A matching `ifNoneMatch` answers `notModified: true`, `body: null`.                                                                                                    |
+| `head(key)`                                                                        | Metadata, or `null`.                                                                                                                                                                                                             |
+| `delete(key, { ifMatch })`                                                         | Idempotent; returns whether the object existed.                                                                                                                                                                                  |
+| `list(prefix, { pageSize, continuation })`                                         | `{ items: [{ key, size, etag, lastModified }], continuation }`, sorted by key.                                                                                                                                                   |
+| `sas(key, { permission: 'r' \| 'w' \| 'rw', expiresOn })`, `verifySas(url, opts)`  | Signed URL and its server-side check (`{ key, permission, expiresOn }`).                                                                                                                                                         |
+| `close()`                                                                          | Releases handles; later calls answer `Unavailable`.                                                                                                                                                                              |
+| `preflight({ signal, progress })` (optional)                                       | `{ ready, reason? }`. Without it the provider is reported declared (`placeholder`), never satisfied.                                                                                                                             |
+| `readSync(key)` (optional)                                                         | The whole object as a Buffer, at once. A plug-in handler's `downloadFile` needs it. Local disk, in memory and Azurite have it.                                                                                                   |
+| `putMany(objects)`, `deleteMany(items)` (optional)                                 | `put` for each `{ key, body, options }` of an iterable, and `delete` for each `{ key, ifMatch }`, in fewer writes. They answer the stored metadata, and the deleted keys. Local disk has them; other providers get single calls. |
 
 **Preflight probes** run under an idle guard: a probe that makes no progress for 30 seconds
 (`PREFLIGHT_IDLE_TIMEOUT_MS`) ends `unknown` with `PROVIDER_PREFLIGHT_TIMEOUT`; each `progress()` call restarts the
@@ -105,11 +106,13 @@ install option, else `api.providers.storage`; both hosts pass one.
   `GetFileSasUrl` answers the provider's `sas()` URL.
 - **Deletes and rollback.** The `put` happens before the row transaction. Keys a committed write replaced or released,
   and keys of deleted rows, are checked after commit; a key that no committed row or recycle-bin snapshot references is
-  deleted with `ifMatch` on its ETag, so bytes put again under the same key survive. Bytes of a transaction that failed
-  stay until the next sweep. A failed delete reports `STORAGE_DELETE_FAILED`. An upload holds its key until the write
-  that owns it settles.
+  deleted with `ifMatch` on its ETag, so bytes put again under the same key survive. A reset or an import that fails
+  keeps the bytes of the state it would have replaced. Bytes of another transaction that failed stay until the next
+  sweep. A failed delete reports `STORAGE_DELETE_FAILED`. An upload holds its key until the write that owns it settles.
 - **Sweep.** Lists `files/` and `annotations/`, removes file entries whose row is gone and deletes unreferenced objects
-  (`STORAGE_SWEPT`). With an outbox it also runs `outbox.sweep()` ([outbox](messaging-and-outbox.md#outbox)).
+  (`STORAGE_SWEPT`). It runs at start, and after a reset or an import has committed. A start also removes what an
+  interrupted process left in a local disk root. With an outbox it also runs `outbox.sweep()`
+  ([outbox](messaging-and-outbox.md#outbox)).
 - **Migration.** Install and reset move inline legacy bytes to the provider once, in one transaction written as a full
   checkpoint, and report `STORAGE_MIGRATED` with counts. A migrated state needs the same storage root to read its bytes
   back.
