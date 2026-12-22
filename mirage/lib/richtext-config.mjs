@@ -1,9 +1,7 @@
-import fs from 'node:fs/promises';
-import syncFs from 'node:fs';
-import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { portalField } from './importer.mjs';
 import { validateLivePath } from './live.mjs';
+import { webFileBytes, webFileBytesSync, webFileSourcePath } from './web-file-source.mjs';
 import { requiredArgument } from './required-argument.mjs';
 
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -90,19 +88,16 @@ export function findRichTextResource(portal, configUrl) {
 }
 
 function sourcePath(portal, resource) {
-  const relative = path.relative(
-    syncFs.realpathSync(portal.sourceDir ?? path.dirname(resource.file)),
-    syncFs.realpathSync(resource.file),
-  );
-  if (relative.startsWith('..') || path.isAbsolute(relative))
+  const relative = webFileSourcePath(portal, resource);
+  if (relative === null)
     throw failure('RICHTEXT_CONFIG_SOURCE_ESCAPE', 'Rich text source must remain inside the portal export.');
-  return relative.replaceAll('\\', '/');
+  return relative;
 }
 
 /** Capture one mapped static deployment observation; source files are never written. */
 export async function captureRichTextConfiguration(cache, live, { portal, resource, configUrl }) {
   const relative = sourcePath(portal, resource),
-    source = await fs.readFile(resource.file);
+    source = await webFileBytes(resource);
   validateRichTextConfiguration(source);
   const filename = String(
     portalField(resource.metadata ?? {}, 'filename', '') || configUrl?.split('/').at(-1) || resource.name,
@@ -185,7 +180,7 @@ function profileStatus(portal, resource, baseline, origin) {
         'Observed rich text configuration belongs to another configured portal origin.',
       ),
     };
-  const source = syncFs.readFileSync(resource.file);
+  const source = webFileBytesSync(resource);
   if (hash(source) !== baseline.sourceSha256)
     return {
       status: 'stale',

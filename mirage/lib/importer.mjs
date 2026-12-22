@@ -608,7 +608,24 @@ const profileField = (key) => key.replace(/^(?:adx|mspp)_/, '');
 
 const profileKind = new Map(Object.values(TYPES).map((kind) => [componentIdField(kind).slice(0, -2), kind]));
 
+// The bytes that a patch holds itself, as `{ text }` or `{ base64 }`; null for any other value.
+function inlineContent(value) {
+  const [[encoding, content] = [], ...others] = Object.entries(value instanceof Object ? value : {});
+  if (others.length || typeof content !== 'string') return null;
+  if (encoding === 'text') return Buffer.from(content);
+  if (encoding !== 'base64') return null;
+  const bytes = Buffer.from(content, 'base64');
+  // The decoder skips what is not base64.
+  return bytes.toString('base64') === content.replace(/\s/g, '') ? bytes : null;
+}
+
 async function profileWebFile(recordId, value, file, profileName) {
+  const content = inlineContent(value);
+  if (content) return { content, source: file, path: null };
+  if (value instanceof Object)
+    throw new Error(
+      `Deployment profile '${profileName}' web file ${recordId} filecontent must be a file path, { text: '...' } or { base64: '...' } with valid base64`,
+    );
   // Resolve bytes against the declaring file, even if a later patch changes the URL.
   if (typeof value !== 'string' || !value) {
     const text = /\.json$/i.test(file) ? 'JSON' : 'YAML',
@@ -623,7 +640,7 @@ async function profileWebFile(recordId, value, file, profileName) {
     throw new Error(
       `Deployment profile '${profileName}' web file ${recordId} filecontent ${value} is not a file below the profile's folder`,
     );
-  return { file: supplied, root };
+  return { file: supplied, root, path: value };
 }
 
 async function applyProfilePatch(record, patch, table, { file, profileName, revision, effective }) {
@@ -639,15 +656,27 @@ async function applyProfilePatch(record, patch, table, { file, profileName, revi
     // A later file can use the other spelling of the same portal field.
     for (const alias of [`adx_${bare}`, `mspp_${bare}`, bare])
       if (alias !== key && Object.hasOwn(record, alias)) delete record[alias];
+    let shown = value;
     if (record.kind === 'webfile' && key === 'filecontent') {
       delete record.filecontent;
       record._suppliedFile = await profileWebFile(record.id, value, file, profileName);
+      shown = record._suppliedFile.path; // The bytes of a web file stay out of its metadata.
     } else record[key] = value;
-    record._profileFields[bare] = value;
+    record._profileFields[bare] = shown;
     record._profileSourceFiles[bare] = file;
     effective.set(bare, { key, file });
   }
   record.name = field(record, 'name', record.name);
+}
+
+// A web file with bytes from a profile has no file whose name tells its type. The display name comes last: it can hold a
+// dot that starts no extension ("Theme 1.5").
+function contentFileName(record, partialUrl) {
+  const exported = /^(.+)\.webfile\.ya?ml$/i.exec(path.basename(record._file ?? ''))?.[1];
+  const names = [record.filename, record._attachment?.name, path.posix.basename(partialUrl), exported, record.name]
+    .filter(Boolean)
+    .map(String);
+  return names.find((name) => path.extname(name)) ?? names[0];
 }
 
 function profileRecord(records, kind, targetId, patch, selectedProfileFile) {
@@ -1206,7 +1235,7 @@ function effectiveProfileChanges(changes, profile) {
   const webFileRecords = byKind('webfile');
   // Attachment lookups are independent; resolve them concurrently, then keep record order.
   const attachments = await mapLimit(webFileRecords, LOOKUP_CONCURRENCY, async (r) => {
-    if (r._suppliedFile) return r._suppliedFile.file;
+    if (r._suppliedFile) return r._suppliedFile.file ?? null;
     if (enhanced)
       return r._attachment?.name
         ? containedSource(path.join(path.dirname(r._file), 'filecontent', r._attachment.name))
@@ -1225,9 +1254,11 @@ function effectiveProfileChanges(changes, profile) {
     const partial = field(r, 'partialurl') == null ? null : String(field(r, 'partialurl')).replace(/^\/+/, '');
     // A Cloud Blob Address can be the entire content reference. Keep its route even if PAC exported no attachment.
     const hasBlob = Boolean(String(field(r, 'cloudblobaddress', '')).trim());
-    if ((!file && !hasBlob) || parent === null || partial == null) {
+    const content = r._suppliedFile?.content;
+    const hasSource = Boolean(file || content || hasBlob);
+    if (!hasSource || parent === null || partial == null) {
       const reasons = [
-        !file && !hasBlob && 'its attachment file is not in the export',
+        !hasSource && 'its attachment file is not in the export',
         parent === null && unserved.parent(field(r, 'parentpageid')),
         partial == null && 'it has no partial URL',
       ].filter(Boolean);
@@ -1244,7 +1275,9 @@ function effectiveProfileChanges(changes, profile) {
       url: `${parent.replace(/\/$/, '')}/${partial}`,
       file,
       // The folder a profile-supplied file is served from instead of the export (see the deployment profile loop).
-      ...(r._suppliedFile ? { root: r._suppliedFile.root } : {}),
+      ...(r._suppliedFile?.root ? { root: r._suppliedFile.root } : {}),
+      // Bytes that the profile holds itself, the name that tells their type, and the profile's file.
+      ...(content ? { content, fileName: contentFileName(r, partial), contentSource: r._suppliedFile.source } : {}),
       mimeType: field(r, 'mimetype', r._attachment?.mimeType ?? null),
       metadata: r,
     });

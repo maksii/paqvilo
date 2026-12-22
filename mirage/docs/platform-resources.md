@@ -42,13 +42,26 @@ mirage:
   frame, and markup that a script writes into the document of a frame.
 - A framed HTML file gets the page's confinement policy, and its own external references are mapped the same way. Files
   that it references relatively are not served: map them or put them in the file.
-- `standIn: telemetry` answers Application Insights, Google Tag Manager, Google Analytics and Microsoft Clarity script
-  URLs with an empty script. `standIn: report-embed` answers Power BI embed URLs with a short placeholder page.
+- `standIn: telemetry` answers the script URLs of the services below with a script that sends nothing and gives the
+  page what it expects after the load. `standIn: report-embed` answers Power BI embed URLs with a short placeholder
+  page; a page only frames them.
 - Files are read on each request, so an edit shows after a page refresh.
 
 `GET /_sim/api/status` lists the map in `localResources`. Diagnostics report each replacement once
 (`LOCAL_RESOURCE_REPLACED`, `LOCAL_RESOURCE_STAND_IN`). A missing file is a `LOCAL_RESOURCE_MISSING` warning at startup
 and answers 404; Mirage never falls back to the external URL.
+
+The telemetry stand-in:
+
+| Service                                                                        | What the page gets                                                                                                                                                                                                                                           |
+| ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Application Insights JavaScript SDK (`js.monitor.azure.com` and its other CDN) | The instance of the published loader (`window.appInsights`, or its `name`) counts as loaded: queued calls and `onInit` run, `config` and `core` are set, and later calls do nothing. `Microsoft.ApplicationInsights` has the SDK and its plug-ins as no-ops. |
+| Google tag and Tag Manager (`www.googletagmanager.com`)                        | `event_callback`, `eventCallback`, `gtag('get', …)` and functions in the data layer are called; no tag of a container runs.                                                                                                                                  |
+| Google Analytics (`www.google-analytics.com`)                                  | `ga.loaded` is true; ready functions and `hitCallback` are called.                                                                                                                                                                                           |
+| Microsoft Clarity (`www.clarity.ms`)                                           | `clarity()` does nothing.                                                                                                                                                                                                                                    |
+
+`fetch` and `XMLHttpRequest` calls to these addresses get an empty JSON object, so the integrity check of the Application
+Insights loader works. `navigator.sendBeacon` returns true for them and sends nothing. To test telemetry itself, map the SDK with `url` and `file` instead.
 
 ## Fallback styles
 

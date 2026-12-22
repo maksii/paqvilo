@@ -18,6 +18,7 @@ import { assertReportOutput } from './lib/report-output.mjs';
  */
 import fs from 'node:fs/promises';
 import { platformSettingEntries } from './lib/platform-settings.mjs';
+import { webFileBytes } from './lib/web-file-source.mjs';
 import path from 'node:path';
 import { assertSourceProfileFlags, assertToolPaths, parseToolArgs } from './tool-options.mjs';
 import { mirageToolHelp } from './tool-registry.mjs';
@@ -491,11 +492,7 @@ export async function bootstrapReport(inputs, { noCache = false, allFields = fal
   // Lookup columns of portal tables and whether a relationship resolves their targets.
   const lookups = reportLookups(reasons, schema);
   // /_api/<entity set> references in the portal source (test oracle for entity sets).
-  const sources = [
-    ...portal.webFiles
-      .filter((file) => /\.(?:js|html?|txt)$/i.test(file.name) || !path.extname(file.name))
-      .map((file) => file.file),
-  ];
+  const sources = portal.webFiles.filter((file) => /\.(?:js|html?|txt)$/i.test(file.name) || !path.extname(file.name));
   const texts = [
     ...Object.values(portal.templates).map((t) => t.source),
     ...Object.values(portal.snippets),
@@ -503,9 +500,9 @@ export async function bootstrapReport(inputs, { noCache = false, allFields = fal
     ...portal.forms.map((f) => f.js),
     ...portal.lists.map((l) => l.js),
   ];
-  for (const file of new Set(sources))
+  for (const file of new Map(sources.map((source) => [source.file ?? source, source])).values())
     try {
-      texts.push(await fs.readFile(file, 'utf8'));
+      texts.push((await webFileBytes(file)).toString('utf8'));
     } catch {
       /* Optional source text may be absent; retain the report entry. */
     }

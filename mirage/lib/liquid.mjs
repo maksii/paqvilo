@@ -79,12 +79,12 @@ import {
 } from './liquid-dotnet.mjs';
 import { REQUEST_ROOTS, bufferTwin } from './liquid-request-text.mjs';
 import { clockFunction, systemClock } from './runtime-clock.mjs';
+import { hasWebFileSource, webFileBytes } from './web-file-source.mjs';
 import { CMS_VIEW_TEMPLATES, EMBEDDED_TEMPLATES } from './liquid-builtins.mjs';
 import { createAdsDrop, createPollsDrop } from './liquid-community.mjs';
 import { serverLogicFallback } from './liquid-service-observations.mjs';
 import { resxCulture } from './liquid-resx.mjs';
 import { localizedPortalPage, localizedSnippet, portalLanguage, preferredPortalLanguage } from './portal-languages.mjs';
-import fs from 'node:fs/promises';
 import { buildPortalSourceIndex, buildPortalSourceIndexInSteps, sourceIndexLanguage } from './portal-source-index.mjs';
 import {
   createRenderTrace,
@@ -3481,9 +3481,9 @@ export function createPortalRenderer(
         const styleSources = {};
         const layoutPath = observedLogos.layout?.path;
         const stylesheet = layoutPath && portal.webFiles.find((file) => file.url === layoutPath);
-        if (stylesheet?.file)
+        if (hasWebFileSource(stylesheet))
           try {
-            styleSources[layoutPath] = await fs.readFile(stylesheet.file, 'utf8');
+            styleSources[layoutPath] = (await webFileBytes(stylesheet)).toString('utf8');
           } catch {
             /* A missing optional stylesheet contributes no captured styles. */
           }

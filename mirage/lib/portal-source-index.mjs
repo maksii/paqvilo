@@ -8,11 +8,12 @@ import { createModelDrivenMetadataIndex } from '../../lense/model-driven-metadat
 import { readLocalFileSync, realLocalPath } from '../../lense/local-file.mjs';
 import { runInSteps } from './cooperative.mjs';
 import { isPagesModule } from './pages-profile-module.mjs';
+import { hasWebFileSource, webFileSourceName } from './web-file-source.mjs';
 
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 const configurationGuards = new WeakMap();
 const trustedProfileFiles = new WeakMap();
-// Values a pages module computed: its file holds no text to open or edit for them.
+// Values a pages module computed, and web files whose bytes a profile holds: the file holds no text to open or edit for them.
 const computedValues = new WeakSet();
 const norm = (value) =>
   String(value?.id ?? value ?? '')
@@ -265,12 +266,15 @@ function indexComponentSchemas(metadata, add) {
   }
 }
 
+const WEB_FILE_BYTES = 8 * 1024 * 1024;
 function webFileText(resource, portal, cache) {
+  const decode = (bytes) => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  if (resource.content) {
+    if (resource.content.length > WEB_FILE_BYTES) throw new RangeError('The web file is too large to index.');
+    return decode(resource.content);
+  }
   const root = resource.root ?? portal.sourceDir;
-  const read = () => {
-    const bytes = readLocalFileSync(resource.file, { root, maxBytes: 8 * 1024 * 1024 });
-    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
-  };
+  const read = () => decode(readLocalFileSync(resource.file, { root, maxBytes: WEB_FILE_BYTES }));
   return cache ? cache.derive(resource.file, `text:${root}`, read) : read();
 }
 
@@ -279,13 +283,14 @@ function indexWebFiles(portal, add, cache) {
   for (const resource of portal.webFiles ?? []) {
     if (!indexableWebFile(resource)) continue;
     try {
-      const text = webFileText(resource, portal, cache);
-      add(
-        resource.metadata ?? { id: resource.id, kind: 'webfile', name: resource.name, _file: resource.file },
+      const text = webFileText(resource, portal, cache),
+        file = resource.file ?? resource.contentSource;
+      const ref = add(
+        resource.metadata ?? { id: resource.id, kind: 'webfile', name: resource.name, _file: file },
         '$content',
         text,
         {
-          file: resource.file,
+          file,
           kind: 'webfile',
           componentKey: `web-file:${norm(resource.id)}`,
           relationship: 'implementation',
@@ -293,6 +298,7 @@ function indexWebFiles(portal, add, cache) {
           url: resource.url,
         },
       );
+      if (ref && resource.content) computedValues.add(ref);
     } catch {
       diagnostics.push({
         kind: 'resource',
@@ -345,9 +351,9 @@ function indexDataRecords(portal, add) {
 
 function indexableWebFile(resource) {
   return Boolean(
-    resource.file &&
+    hasWebFileSource(resource) &&
     resource.id &&
-    (/\.(?:[cm]?js|css|html?|svg|json|xml|txt)$/i.test(resource.file) ||
+    (/\.(?:[cm]?js|css|html?|svg|json|xml|txt)$/i.test(webFileSourceName(resource)) ||
       /^(?:text\/|application\/(?:javascript|ecmascript|json|xml)|image\/svg\+xml)/i.test(resource.mimeType ?? '')),
   );
 }

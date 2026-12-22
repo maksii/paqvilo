@@ -152,7 +152,8 @@ export function importPortal(
     languageId?: string;
     lcid?: number;
     deploymentProfile?: string | null;
-    deploymentProfileFile?: string | null;
+    /** One file of the profile's `pages` section, or several in their order. */
+    deploymentProfileFile?: string | string[] | null;
     dataModel?: 'standard' | 'enhanced';
     cache?: unknown;
     git?: unknown;
@@ -170,6 +171,8 @@ type Callback = (...values: any[]) => unknown;
 export function createPortalRenderer(
   portal: Portal,
   options?: {
+    /** The currency symbol of the `base_currency` filter. */
+    baseCurrencySymbol?: () => string | null | undefined;
     clock?: Clock | (() => number);
     codeCatalogue?: unknown;
     entity?: Callback;

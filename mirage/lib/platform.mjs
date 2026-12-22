@@ -52,6 +52,7 @@ import { sharePointControlMarkup } from './sharepoint-documents.mjs';
 import { deniedPageRoute } from './redirects.mjs';
 import { approximateFormSchema, approximateAdvancedFormSchema } from './form-schema-fallback.mjs';
 import { isNativeTextarea, systemFormSchemaFor } from './solution-metadata.mjs';
+import { webFileBytes } from './web-file-source.mjs';
 import { hasPlatformBundles, bootstrapVariant } from './platform-manifest.mjs';
 import { documentAnchors, insertAt, scriptMarker } from './document-injection.mjs';
 import { localizedSnippet, portalLanguage } from './portal-languages.mjs';
@@ -6864,7 +6865,7 @@ async function richTextRuntime(fields, { portal, managedControls, richTextCompat
     let configuration = {};
     if (resource) {
       try {
-        configuration = JSON.parse(await fs.readFile(resource.file, 'utf8'));
+        configuration = JSON.parse((await webFileBytes(resource)).toString('utf8'));
       } catch (error) {
         throw componentError(`Rich text configuration ${configUrl}: ${error.message}`, 501, 'RICHTEXT_CONFIG_INVALID');
       }

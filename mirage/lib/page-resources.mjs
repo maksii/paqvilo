@@ -1612,8 +1612,8 @@ function walkOtherRoute(route, pageRoute, context) {
       ...recordDescriptor(file.metadata, 'web-file', file.name, 'filecontent'),
       id: file.id,
       url: file.url,
-      sourceFile: file.file ?? file.metadata?._file ?? null,
-      file: file.file ?? file.metadata?._file ?? null,
+      sourceFile: file.file ?? file.contentSource ?? file.metadata?._file ?? null,
+      file: file.file ?? file.contentSource ?? file.metadata?._file ?? null,
     };
     components.push(descriptor);
     dependencies.push(descriptor);

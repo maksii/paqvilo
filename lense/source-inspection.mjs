@@ -25,6 +25,7 @@ import { PCF_RESOURCE_PATH, PCF_REFUSALS } from './pcf-resources.mjs';
 const NON_TABLE_API_SEGMENTS = new Set(['cloudflow', 'serverlogics']);
 const isEntitySetSegment = (value) => /^[a-z]\w*$/i.test(value) && !NON_TABLE_API_SEGMENTS.has(value.toLowerCase());
 import { assetKind } from '../mirage/lib/asset-type.mjs';
+import { webFileSourceName } from '../mirage/lib/web-file-source.mjs';
 import { SolutionFileCache, fileStamp, mapLimit } from '../mirage/lib/solution-cache.mjs';
 import { resolvePluginSourcePath } from '../mirage/lib/exported-plugins.mjs';
 import { buildPortalSourceIndex, sourceEditorTarget } from '../mirage/lib/portal-source-index.mjs';
@@ -2512,6 +2513,17 @@ function markRenderedSteps(report, portal, rendered) {
     if (form.kind === 'advanced-form') markRenderedStep(form, portal, rendered, observedSteps);
 }
 
+/** The text of a web file of at most 1 MiB, null for a larger one or a file outside its folder, and the source to name. */
+async function inspectedWebFile(portal, file) {
+  const maxBytes = 1024 * 1024;
+  if (file.content)
+    return { real: file.contentSource, text: file.content.length <= maxBytes ? file.content.toString('utf8') : null };
+  const real = await fs.realpath(file.file);
+  const root = file.root ?? portal.sourceDir;
+  if (!inside(root, real) || (await fs.stat(real)).size > maxBytes) return { real, text: null };
+  return { real, text: await readLocalFile(real, { root, maxBytes, encoding: 'utf8' }) };
+}
+
 /** Enrich a shared report with source provenance and observed DOM, never a live access verdict. */
 /* NOSONAR: single-pass routine, splitting it would change shared state */ export async function enrichInspection(
   report,
@@ -2840,16 +2852,16 @@ function markRenderedSteps(report, portal, rendered) {
     if (!pending.length) break;
     for (const file of pending) {
       matchedFiles.set(file.url, file);
-      if (!['script', 'stylesheet'].includes(assetKind(file.mimeType, file.file))) continue;
+      const kind = assetKind(file.mimeType, webFileSourceName(file));
+      if (!['script', 'stylesheet'].includes(kind)) continue;
       if (matchedFiles.size > 100) {
         webFilesTruncated = true;
         continue;
       }
       try {
-        const real = await fs.realpath(file.file);
-        if (inside(portal.sourceDir, real) && (await fs.stat(real)).size <= 1024 * 1024) {
-          const text = await readLocalFile(real, { root: portal.sourceDir, maxBytes: 1024 * 1024, encoding: 'utf8' });
-          if (assetKind(file.mimeType, file.file) === 'script')
+        const { real, text } = await inspectedWebFile(portal, file);
+        if (text !== null) {
+          if (kind === 'script')
             appendScriptHints(text, {
               name: file.name ?? file.url,
               sourceFile: real,
@@ -2879,9 +2891,9 @@ function markRenderedSteps(report, portal, rendered) {
     return {
       name: file.name ?? file.url,
       url: file.url,
-      kind: assetKind(file.mimeType, file.file),
+      kind: assetKind(file.mimeType, webFileSourceName(file)),
       mimeType: file.mimeType ?? null,
-      sourceFile: file.file,
+      sourceFile: file.file ?? file.contentSource,
       metadataSource: file.metadata?._file,
       evidence: assetEvidence(key),
       // requested: the browser session requested this path (live request observer); otherwise not observed here.

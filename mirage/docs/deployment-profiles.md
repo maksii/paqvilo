@@ -46,7 +46,9 @@ every mapped file may be JSON or YAML. A `pages` entry can also name a [module](
 **Supplied web file content (Mirage only).** A YAML or JSON `pages` profile can give an `adx_webfile` patch a
 `filecontent` path. Mirage serves those bytes, including for records whose export omitted the attachment. Paths resolve
 relative to the file declaring `filecontent`. A missing file or a path outside that folder fails import. A new local
-web file also needs its record ID, name, partial URL and parent page ID.
+web file also needs its record ID, name, partial URL and parent page ID. Instead of a path, `filecontent` can hold the
+content itself, as `{ text: "…" }` or `{ base64: "…" }`: a [module](#compute-the-patches) can so change a web file
+without writing it to disk.
 
 ```yaml
 adx_webfile:
@@ -116,6 +118,32 @@ export default ({ portal, profile }) => {
   };
 };
 ```
+
+A module can also return the bytes of a web file. This one changes a script of the export:
+
+```js
+import fs from 'node:fs/promises';
+
+/** @type {import('paqvilo/mirage').PagesModule} */
+export default async ({ portal }) => {
+  const script = portal.webFiles.find((item) => item.url === '/app.js');
+  const source = await fs.readFile(script.file, 'utf8');
+  return {
+    adx_webfile: [{ adx_webfileid: script.id, filecontent: { text: source.replace('v1', 'v2') } }],
+  };
+};
+```
+
+- Mirage serves these bytes as they are, with the type of the record's MIME type or else of the file name (`filename`,
+  the partial URL, the exported file or the name). A script or style sheet gets no source map, because no file holds it.
+- `base64` must be valid and padded. The served size has no limit; the source index reads text up to 8 MiB and page
+  inspection up to 1 MiB, as for files.
+- An edit of the exported file runs the module again on reload, which changes the served bytes and the source
+  fingerprint. A file outside the export that only the module reads is not watched: reload after you change it.
+- `portal.webFiles` lists a web file with its path in `file`, or, when an earlier profile file gave the content, with
+  the bytes in `content` and no `file`.
+
+For every module:
 
 - `portal` is the imported export with the profile files listed before the module applied. `profile` is the active
   profile's name. The function may be asynchronous. It returns what a JSON `pages` profile contains, and Mirage

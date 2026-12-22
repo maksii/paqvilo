@@ -2,6 +2,7 @@ import { PortalSourceCache } from './portal-source-cache.mjs';
 import { adapterEnabled } from './local-overrides.mjs';
 import { hasPlatformBundles } from './platform-manifest.mjs';
 import { documentAnchors, insertAt, scriptMarker } from './document-injection.mjs';
+import { hasWebFileSource } from './web-file-source.mjs';
 
 function strings(value, output = []) {
   if (typeof value === 'string') output.push(value);
@@ -86,7 +87,7 @@ export async function discoverSourceDependencies(portal, { sources = new PortalS
   );
   const scripts = files.filter(
     (file) =>
-      file.file &&
+      hasWebFileSource(file) &&
       !(
         /(?:^|\/)jquery(?:[-.]|$)/i.test(file.url ?? '') ||
         /(?:^|\/)moment(?:[-.]|$)/i.test(file.url ?? '') ||
@@ -98,12 +99,13 @@ export async function discoverSourceDependencies(portal, { sources = new PortalS
   const authored = [
     ...(
       await sources.texts(
-        scripts.map((file) => file.file),
+        scripts.filter((script) => script.file).map((script) => script.file),
         { optional: true },
       )
     ).values(),
   ];
   authored.push(
+    ...scripts.filter((script) => script.content).map((script) => script.content.toString('utf8')),
     ...strings(portal.templates),
     ...strings(portal.snippets),
     ...strings(portal.snippetTranslations),

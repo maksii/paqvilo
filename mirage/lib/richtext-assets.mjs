@@ -1,8 +1,8 @@
-import fs from 'node:fs/promises';
 import { parse } from 'parse5';
 import { validateLivePath } from './live.mjs';
 import { officeFontPath } from './asset-cache.mjs';
 import { captureRichTextConfiguration, findRichTextResource } from './richtext-config.mjs';
+import { webFileBytes } from './web-file-source.mjs';
 import { formMetadataApplies, portalField } from './portal-field.mjs';
 import { isRichTextFrameResource } from './managed-controls.mjs';
 import { managedRichTextPreviewPath } from './managed-preview-resource.mjs';
@@ -590,7 +590,7 @@ export function extractManagedRichTextControls(html) {
             }
             if (!capturedConfig.configuration) throw new Error('Observed mapped rich text JSON capture failed.');
             configuration = capturedConfig.configuration;
-          } else configuration = JSON.parse(await fs.readFile(resource.file, 'utf8'));
+          } else configuration = JSON.parse((await webFileBytes(resource)).toString('utf8'));
         } else {
           await capture([configUrl]);
           const body = bodies.get(configUrl);
