@@ -13,6 +13,7 @@ import { childGroupRecorder, endLeftoverGroups } from '../../lense/child-groups.
 import { onShutdownSignals } from '../../lense/signal-forwarding.mjs';
 import { takeWriterLock, releaseWriterLock } from './transactional-files.mjs';
 import { holdLoopbackPort } from './loopback-port.mjs';
+import { keepFolder } from './start-writes.mjs';
 
 const inherited =
   /^(?:PATH|PATHEXT|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|SystemRoot|ComSpec|TMPDIR|TEMP|TMP|DOTNET_ROOT|LANG|TZ)$/i;
@@ -203,6 +204,13 @@ function guardOutbound(plan, context) {
   return guard;
 }
 
+// A start that fails takes the folder of the records away again.
+function recordedGroups(stateDir) {
+  const groups = childGroupRecorder(stateDir);
+  keepFolder(groups.folder);
+  return groups;
+}
+
 export async function startCompanions(services, context) {
   const reservations = new Set(),
     revocations = [];
@@ -253,7 +261,7 @@ export async function startCompanions(services, context) {
         releaseReservation: (app) => app.reservation?.launch(),
         output: null,
         captureOutput: logs.capture,
-        groups: context.stateDir ? childGroupRecorder(context.stateDir) : undefined,
+        groups: context.stateDir ? recordedGroups(context.stateDir) : undefined,
         captureStderr: (app, stream) => captureCompanionStderr(app, stream, plan.apps, context.portals ?? [context]),
         onFailure: unexpectedExit,
       });

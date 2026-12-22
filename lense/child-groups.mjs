@@ -31,7 +31,7 @@ const recordFolder = (stateDir) => path.join(stateDir, 'mirage', 'children');
 
 /**
  * Records the trees one owner starts in `stateDir`. `launch()` gives a new tree its marker (`env` and wrapper `args`),
- * `add` records it once its first process runs and `remove` forgets it once it has ended.
+ * `add` records it once its first process runs and `remove` forgets it once it has ended. The records lie in `folder`.
  */
 export function childGroupRecorder(
   stateDir,
@@ -59,6 +59,7 @@ export function childGroupRecorder(
     }
   };
   return {
+    folder: path.dirname(file),
     launch() {
       const marker = crypto.randomBytes(16).toString('hex');
       return platform === 'win32'
