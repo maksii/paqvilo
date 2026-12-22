@@ -3,7 +3,8 @@
 // suites belong to call openUpstreamReplay; the capture converter uses the projections below, so both sides read an
 // answer the same way. Only `input` drives Mirage; `observed` and `settings` are the site's, the same for a whole suite
 // unless the recording changed a setting between its phases.
-//   { lane: 'page', page, source, query }          a page of that web template, read with the query -> its labelled parts
+//   { lane: 'page', page, source, query }          a page of that web template, read with the query -> its labelled parts,
+//                                                  or only the status of a page that failed
 //   { lane: 'subgrid', page, query, sort }         the grid request of the subgrid on that form page -> its rows
 //   { lane: 'portal' | 'organization', path, user } one read -> status, error, counts and rows
 //   { lane: 'sdk', fetchXml | condition, user }     one RetrieveMultiple of a plug-in -> error or rows
@@ -93,6 +94,7 @@ const lanes = {
     await fs.writeFile(file, `<pre id="recorded">${input.source}</pre>`);
     await site.app.reload();
     const { status, text } = await site.page(input.page, input.query);
+    if (status !== 200) return { status };
     return { status, parts: labelledParts(PRINTED.exec(text)?.[1] ?? text) };
   },
   async subgrid(site, input) {
@@ -260,4 +262,5 @@ const RECORDED_PAGES = [
   'ctso-up-rawlt',
   'ctso-up-orders',
   'ctso-up-orders-customer',
+  'ctso-up-direct',
 ];

@@ -1,20 +1,6 @@
 {
-  "upstream-request-encoding-off#condition:a&b": {
-    "/parts/text": "Malformed FetchXML prints the .NET XML reader's message with its line and position; Mirage prints its own wording (recorded 2026-12-22, two runs)."
-  },
-  "upstream-request-encoding-off#condition:plain": {
-    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element and no distinct attribute for a Global permission; Mirage writes distinct=\"true\" and no count or page (recorded 2026-12-22, two runs)."
-  },
-  "upstream-request-encoding-off#condition:quoted": {
-    "/parts/text": "Malformed FetchXML prints the .NET XML reader's message with its line and position; Mirage prints its own wording (recorded 2026-12-22, two runs)."
-  },
-  "upstream-request-encoding#condition:a&b": {
-    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element and no distinct attribute for a Global permission; Mirage writes distinct=\"true\" and no count or page (recorded 2026-12-22, two runs)."
-  },
-  "upstream-request-encoding#condition:plain": {
-    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element and no distinct attribute for a Global permission; Mirage writes distinct=\"true\" and no count or page (recorded 2026-12-22, two runs)."
-  },
-  "upstream-request-encoding#condition:quoted": {
-    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element and no distinct attribute for a Global permission; Mirage writes distinct=\"true\" and no count or page (recorded 2026-12-22, two runs)."
+  "upstream-request-output#markup:refused": {
+    "/status": "The site refuses a query value with < before a letter with 500, whatever the page prints; Mirage renders the page (recorded 2026-12-22, two runs).",
+    "/parts": "The site refuses a query value with < before a letter with 500, whatever the page prints; Mirage renders the page (recorded 2026-12-22, two runs)."
   }
 }

@@ -74,6 +74,21 @@ test('quoted Liquid delimiters stay data and backslashes follow parser quote sem
   }
 });
 
+test('a quote without a partner does not hide the end of its tag from the debug scanner', async (t) => {
+  const fixture = await profileFixture(t),
+    file = path.join(fixture.sourceDir, 'Unpaired.webtemplate.source.html');
+  const token = String.raw`{% if value == '"<&\'' %}`;
+  const source = token + 'x{% endif %}\n<script>window.actual = true;</script>';
+  await fs.writeFile(file, source);
+  assert.equal(tokenize(source)[0], token);
+  const edits = [];
+  debugMarkup(source, file, { onEdits: (rows) => edits.push(...rows) });
+  assert.deepEqual(
+    edits.map((edit) => edit.from),
+    [source.indexOf('window.actual')],
+  );
+});
+
 test('raw body quotes and unmatched tokens cannot consume endraw or later Liquid data', async (t) => {
   const fixture = await profileFixture(t),
     file = path.join(fixture.sourceDir, 'Raw-boundary.webtemplate.source.html');

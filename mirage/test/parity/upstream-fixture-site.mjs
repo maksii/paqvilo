@@ -416,6 +416,9 @@ export async function writeUpstreamFixtureSite(directory, { settings = {}, pages
       adx_startnewsessiononload: true,
       adx_multiplerecordsperuserpermitted: true,
     }),
+    // The template a recorded page includes with a request value as its parameter.
+    'part.webtemplate.yml': yaml({ adx_webtemplateid: 'part', adx_name: 'ctso-up-direct-part' }),
+    'part.webtemplate.source.html': "K1[{{ p }}] K2[{{ p | append: '' }}]",
   };
   for (const [name, source] of FORM_PAGES) Object.assign(files, page(name, source, true));
   for (const [name, source] of Object.entries(pages)) Object.assign(files, page(name, source, false));
