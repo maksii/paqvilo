@@ -365,6 +365,23 @@ describe('dataverse work-queue messages over HTTP', () => {
     assert.equal(noQueueCondition.body.error.message, 'Invalid FetchXML');
   });
 
+  it('a dequeue query may join as many tables as the platform settings allow', async () => {
+    const joins = Array.from(
+      { length: 16 },
+      (_, n) => `<link-entity name="workqueue" from="workqueueid" to="workqueueid" alias="l${n}"/>`,
+    ).join('');
+    const query = `<fetch><entity name="workqueueitem"><attribute name="workqueueitemid"/><filter><condition attribute="workqueueid" operator="eq" value="${Q.fetch}"/></filter>${joins}</entity></fetch>`;
+    const dequeue = async () => (await queueCall(Q.fetch, 'Dequeue', { request: JSON.stringify({ query }) })).status;
+    assert.equal(await dequeue(), 400);
+    const { simulator } = store.state;
+    store.state.simulator = { ...simulator, platformDefaults: { QueryLinkEntityLimit: 20 } };
+    try {
+      assert.equal(await dequeue(), 204, 'no item of the queue is left');
+    } finally {
+      store.state.simulator = simulator;
+    }
+  });
+
   it("clear removes only that queue's items and answers isDeletionGoingAsync false", async () => {
     const result = await queueCall(Q.clear, 'ClearWorkQueue', {});
     assert.equal(result.status, 200);

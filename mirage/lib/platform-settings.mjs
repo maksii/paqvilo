@@ -70,6 +70,24 @@ export function platformSettingEntries(state) {
   });
 }
 export const platformValues = (state) => Object.fromEntries(platformSettingEntries(state).map((d) => [d.key, d.value]));
+/** The value an administrator (first) or the project gives a platform setting, or undefined when neither does. */
+export function configuredPlatformValue(state, key) {
+  const { platformOverrides, platformDefaults } = state?.simulator ?? {};
+  const source = [platformOverrides, platformDefaults].find((values) => values && Object.hasOwn(values, key));
+  return source?.[key];
+}
+const settingColumns = new Map(PLATFORM_SETTINGS.map((setting) => [setting.key, setting.column]));
+/** The effective value of a setting that has an organization column, or undefined: configured, else the organization row. */
+export const organizationSetting = (store, key) =>
+  configuredPlatformValue(store?.state, key) ?? organizationRecord(store)?.[settingColumns.get(key)] ?? undefined;
+/** The FetchXML limits of a query (fetchxml-engine.mjs planFetch) from the values of platformValues. */
+export const fetchLimitsOf = (platform) => ({
+  links: platform.QueryLinkEntityLimit,
+  linksAndFilters: platform.FetchLinkAndFilterLimit,
+  conditionsAndLinks: platform.FetchConditionLimit,
+  aggregateRecords: platform.AggregateQueryRecordLimit,
+  linkDepth: platform.FetchLinkDepth,
+});
 // A file whose extension the organization blocks is refused with the platform's attachment text (live cov6-writes
 // writes.r6-note-blocked-extension, .upper: .exe and .EXE notes).
 const blockedAttachment = () =>

@@ -38,11 +38,11 @@ function slaOf(row, ttl, at) {
 }
 
 // The FetchXML a Dequeue request carries must select workqueueitem rows of this queue: a workqueueid eq condition on the bound id.
-function checkDequeueQuery(query, queueId) {
+function checkDequeueQuery(store, query, queueId) {
   let fetch;
   try {
     fetch = parseXmlDocument(query, { root: 'fetch' });
-    planFetch(fetch, { profile: 'webapi' });
+    planFetch(fetch, { profile: 'webapi', limits: store.querySettings().fetchLimits });
   } catch {
     throw invalid('Invalid FetchXML');
   }
@@ -207,7 +207,7 @@ function operations(api) {
         if (!request || typeof request !== 'object' || Array.isArray(request)) throw invalid('Invalid argument.');
         let candidates = null;
         if (request.query != null) {
-          checkDequeueQuery(String(request.query), queueId);
+          checkDequeueQuery(store, String(request.query), queueId);
           const mapping = store.resolveMapping('workqueueitem');
           const path = `/api/data/${c.version}/${mapping.entitySet}`;
           const url = new URL(`${c.origin}${path}`);

@@ -186,11 +186,16 @@ in the join: a `link-type="any"` link to the parent table and an inner link to `
 Mirage writes the filter when the visitor's contact row exists in the local data. Joined tables with other scopes were not
 recorded; their rows are checked, but `q.xml` does not show how.
 
+The permission joins follow the joins of the query. Their aliases are `generated_alias_<table>_0`, `_1` and so on; a join
+of the query that names an alias for the same table takes a number first, so the permission join is then `_1`.
+
 A scoped read (every grant that applies is something other than Global) returns each row once. Subgrids, Liquid and the
 portal Web API `fetchXml` option send `distinct="true"`, whatever the query says, so overlapping permission paths add no
 duplicate rows. The row count, the page count and `MoreRecords` follow. A query that says `distinct="false"` reports
 `PERMISSION_QUERY_DISTINCT_FORCED`. Aggregates get the attribute too, but still count every
-joined row and one row per permission path. A Web API read under a Global
+joined row and one row per permission path: a row that two of the visitor's teams reach counts twice in `count`,
+`countcolumn`, `sum`, `avg` and each group, although the list shows it once. Only `countcolumn` with `distinct="true"`
+counts it once. `$count=true` of a portal OData read counts each row once. A Web API read under a Global
 grant keeps the authored value, and omission there means false, so an authored join can return the root row once per
 joined row.
 
@@ -203,6 +208,7 @@ joined row.
 | A join under Global, Contact and Parent permissions, with and without `distinct` | Recorded 2026-12-22, two runs |
 | The Parent permission of a joined table in `q.xml`                               | Recorded 2026-12-22           |
 | A join from a Global table to a table with a scoped permission                   | Not recorded: read as Global  |
+| An aggregate over rows that two many-to-many permission paths reach              | Recorded 2026-12-22, two runs |
 | Contact, account and self scopes without a parent                                | Inferred: no join adds a row  |
 
 The replay suites hold these recordings as case sets (`mirage/test/parity/cases/`):
@@ -218,9 +224,15 @@ The recordings of 2026-10-16 are no case set. The observation tests in `permissi
 
 A synchronous plug-in step on the read receives the query with the permission joins. For a subgrid that is a
 `FetchExpression` with the page, the view's columns and then `statecode` and `statuscode`. A portal OData read arrives
-as a `FetchExpression` too: `distinct="false"`, with the permission joins as `link-type="any"` inside the filter. One
-detail of the recorded queries is not reproduced: a live subgrid restricts to its parent row through a `link-entity` to the
-parent table, where Mirage uses a condition on the lookup.
+as a `FetchExpression` too: `distinct="false"`, with the permission joins as `link-type="any"` inside the filter.
+
+A one-to-many subgrid restricts to its parent row through a `link-entity` to the parent table, before the permission joins
+(recorded 2026-12-22, two runs). Its alias is `generated_alias_<table>_0`; its filter compares the parent's key. The link
+counts as one of the joins a query may have. It asks for no permission on the parent table, and the rows are those whose
+lookup holds the parent.
+
+These subgrids keep a condition on the lookup: one whose listed or parent table is a virtual table, an elastic table or the
+SharePoint document table, and one that reads a live site. The query of a many-to-many subgrid was not recorded.
 
 A distinct query returns the primary key only when it selects it explicitly; select it when the caller needs
 the identity. Unqualified compiler callers retain explicit DISTINCT. For distinct nonaggregate queries, compiler-owned
@@ -235,6 +247,30 @@ intermediate row limit applies to the remaining join work.
 The portal Web API validates enabled fields, column permissions and authored linked-table access before executing
 FetchXML. Generated permission links inspect relationship rows without exposing their columns. Default execution retains
 authored-table row checks. An inactive exported parent permission disables its child chain.
+
+### Parent permissions without Read
+
+A Parent permission reads its child rows whatever its parent permission allows: Write only, Create only or no right at
+all. The parent permission must be active and apply to the visitor's web role. Its scope still filters the child rows. To
+hide the child rows, change the child permission or the scope, not Read on the parent permission.
+
+These are the answers without Read on the parent permission (recorded 2026-12-22, two runs, standard authorization):
+
+| Read                                                                                           | Answer                                          |
+| ---------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| Child table: portal OData, `fetchXml`, Liquid `fetchxml` and `entities`                        | The child rows in the parent permission's scope |
+| One child row outside that scope, by id                                                        | 403 `90040120` naming the child table           |
+| Parent table in the portal Web API: as a list, by id, as `fetchXml`, in `$expand` or in a join | 403 `90040120` naming the parent table          |
+| Liquid `fetchxml` on the child table with a join to the parent table                           | The child rows with the columns of their parent |
+| Liquid `fetchxml` and `entities` on the parent table                                           | No rows and no error                            |
+
+These cases were not recorded:
+
+- Update, delete, create and association of a child row still need Read on the parent permission.
+- [Enhanced authorization](#enhanced-authorization) still needs Read on the parent permission.
+- A chain of several parent permissions follows the recorded rule at each step.
+- The Liquid join returns only parent rows in the scope of the parent permission, and only when the visitor has no Read on
+  the parent table through another permission. With such a permission, that one decides.
 
 A `link-entity` to a table that is not enabled for the Web API is accepted at any depth while the query uses none of its
 columns. Such a link only connects two tables. A selected column of that table, or a condition on one, answers 403
@@ -996,7 +1032,8 @@ permission IDs, source paths and resolved predicates; display names, record valu
 omitted. Inputs are never changed.
 
 Comparison ignores ordering, display-label changes, source-file moves and equivalent splits of the same grants. Parent
-paths are compared structurally, including their read requirement and inherited role association. A global grant covers
+paths are compared structurally, including the inherited role association and the Read on the parent permission that
+every right except Read needs. A global grant covers
 the same cell's scoped grants. Adding a predicate to a union cannot reduce that union; removing it cannot expand it.
 These provable inclusion directions are reported as `wider` or `narrower`. Independent directions produce `mixed`. This
 describes potential grant coverage; no row is read, so the report does not assert that a newly reachable record actually

@@ -1,3 +1,4 @@
+// @test-kind contract: the local permission compiler: which grants select rows, the order of generated links and filters, aliases and join budgets
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { compilePermissionFetchXml } from '../lib/permission-query.mjs';
@@ -160,11 +161,11 @@ test('global roots and admin bypass do not append restrictive grants', () => {
   assert.equal(compile([base, account, item], xml, { identity: { admin: true } }).xml, xml);
 });
 
-test('inactive, missing, nonreadable or cyclic ancestors are not silently granted', () => {
+// @test-kind security: a grant whose ancestors are inactive, missing or cyclic compiles to no permission path
+test('inactive, missing or cyclic ancestors are not silently granted', () => {
   for (const permissions of [
     [base, item],
     [{ ...base, enabled: false }, account, item],
-    [{ ...base, operations: ['update'] }, account, item],
   ]) {
     const query = compile(permissions);
     assert.equal(query.permissionGranted, false);
@@ -179,6 +180,16 @@ test('inactive, missing, nonreadable or cyclic ancestors are not silently grante
     () => compile([cyclic, item]),
     (error) => error.code === 'InvalidPermission',
   );
+});
+
+// @test-kind observation: recorded 2026-12-22 on a Power Pages site, two runs: the query of a read through a Parent scope is the same whether or not the parent permission grants Read; only reads were recorded, so a query for another right still needs it
+test('a read needs no Read on the parent permission and any other right does', () => {
+  const unreadable = [{ ...base, operations: ['update'] }, account];
+  const source = xml.replaceAll('item', 'account');
+  assert.equal(compile(unreadable, source).xml, compile([base, account], source).xml);
+  const writable = [unreadable[0], { ...account, operations: ['read', 'update'] }];
+  assert.equal(compile(writable, source, { operation: 'update' }).permissionGranted, false);
+  assert.equal(compile([base, writable[1]], source, { operation: 'update' }).permissionGranted, true);
 });
 
 test('deep alternative grant paths count every generated link and enforce the configured budget', () => {
@@ -391,6 +402,7 @@ test('the permission filter precedes authored links without changing compiler-ow
   assert.deepEqual(query.generatedLinkOrdinals, [1, 2, 3]);
 });
 
+// @test-kind observation: the captured XmlWriter bytes of a scoped portal query: CRLF, two-space indentation and attribute order
 test('modeled permission query serialization retains the captured XmlWriter bytes', () => {
   const expected = [
     '<fetch mapping="logical" distinct="true">',

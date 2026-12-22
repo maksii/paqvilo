@@ -671,7 +671,7 @@ function permissionErrorResponse({ internal, details, respond, selfNnPermissionE
     return respond(
       403,
       '90040106',
-      `You don't have permission to associate or disassociate table ${table} to ${details.related ?? ''}`,
+      `You don’t have permission to associate or disassociate table ${table} to ${details.related ?? ''}`,
       plain,
     );
   // Read denial: 403 90040120, also for FetchXML link-entity tables.

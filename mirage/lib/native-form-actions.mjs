@@ -41,6 +41,14 @@ const criterionRefused = (reason) =>
     'FormActionFilterUnsupported',
   );
 
+// These plans only look at the query. The read that follows applies the link and condition limits of the platform settings.
+const READ_LIMITS = Object.freeze({
+  links: Infinity,
+  linksAndFilters: Infinity,
+  conditionsAndLinks: Infinity,
+  linkDepth: Infinity,
+});
+
 /*
  * The criterion as a FetchXML document: a full <fetch>, or a bare <filter> fragment (a filter on the form table, as the
  * filter designer's criterion reads; LOCAL MODEL: the hosted evaluation of a fragment is not captured, and the legacy
@@ -58,7 +66,7 @@ function nativeFormActionQuery(filter, { entity, idColumn, recordId, identity, c
   let plan;
   try {
     const bound = contextualViewFetchXml(criterionFetchXml(filter, entity), { ...context, identity });
-    plan = planFetch(parseFetchXml(bound));
+    plan = planFetch(parseFetchXml(bound), { limits: READ_LIMITS });
   } catch (error) {
     throw criterionRefused(`it is not a valid FetchXML query or filter (${error.message}).`);
   }
@@ -104,7 +112,7 @@ const recordKey = (value) =>
 /** Check the selected key against the exported view under the same visitor as the rendered lookup. */
 export async function lookupViewContains(view, { entity, idColumn, recordId, website, identity, readProvider }) {
   const xml = contextualViewFetchXml(view.fetchXml, { identity, website });
-  const { fetch, root, aggregate } = planFetch(parseFetchXml(xml));
+  const { fetch, root, aggregate } = planFetch(parseFetchXml(xml), { limits: READ_LIMITS });
   if (aggregate || root.attrs.name.toLowerCase() !== entity) return false;
   // Adding an ID filter before TOP or an explicit later page would change the eligible records.
   const limited = fetch.attrs.top != null || Number(fetch.attrs.page) > 1 || fetch.attrs['paging-cookie'] != null;
@@ -123,7 +131,13 @@ export async function nativeFormActionApplies(action, scope) {
   // Live mode evaluates through the live read provider (the connected portal's Web API), as local mode through the store.
   if (scope.available === false || typeof scope.readProvider?.fetchXml !== 'function') throw filterUnsupported();
   const query = nativeFormActionQuery(filter, scope);
-  const result = await scope.readProvider.fetchXml(query, scope.identity);
+  let result;
+  try {
+    result = await scope.readProvider.fetchXml(query, scope.identity);
+  } catch (error) {
+    if (error?.code !== 'UnsupportedQuery') throw error;
+    throw criterionRefused(`its query cannot be read (${error.message}).`);
+  }
   return (result.entities ?? result.value ?? []).some(
     (row) => recordKey(row[scope.idColumn]) === recordKey(scope.recordId),
   );

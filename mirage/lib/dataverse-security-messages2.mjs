@@ -204,11 +204,11 @@ function linkRow(store, { token, logical, id, mask, row }) {
 const SHARE_QUERY_REFUSAL = 'The FetchXml query must select principalobjectaccess.';
 // The FetchXml that selects the share rows to reset. A missing query or one on another table is the usual bad-parameter refusal;
 // malformed XML fails in the parser with its own 400.
-function shareFetchOf(c) {
+function shareFetchOf(c, store) {
   const xml = String(c.params?.FetchXml ?? '');
   if (!xml.trim()) throw invalid(SHARE_QUERY_REFUSAL);
   const fetch = parseXmlDocument(xml, { root: 'fetch' });
-  planFetch(fetch, { profile: 'webapi' });
+  planFetch(fetch, { profile: 'webapi', limits: store.querySettings().fetchLimits });
   if (fetch.children?.find((node) => node.name === 'entity')?.attrs?.name !== 'principalobjectaccess')
     throw invalid(SHARE_QUERY_REFUSAL);
   return xml;
@@ -482,7 +482,9 @@ export function install(api) {
         needAdministratorOrCustomizer(c);
         // The share rows the FetchXml selects, by principalobjectaccessid.
         const selected = new Set(
-          store.fetchXml(shareFetchOf(c), c.identity).entities.map((share) => key(share.principalobjectaccessid)),
+          store
+            .fetchXml(shareFetchOf(c, store), c.identity)
+            .entities.map((share) => key(share.principalobjectaccessid)),
         );
         await write(() => {
           const shares = tableOf(store, 'principalobjectaccess');

@@ -1244,11 +1244,11 @@
           "maxLength": 8192
         },
         "IsAuditEnabled": {
-          "description": "Feature-documented organization option. Stored and reported for scenario provenance; changing it does not invent the associated service.",
+          "description": "Turns auditing on; a table and a column also need it on.",
           "type": ["boolean", "null"]
         },
         "IsUserAccessAuditEnabled": {
-          "description": "Feature-documented organization option. Stored and reported for scenario provenance; changing it does not invent the associated service.",
+          "description": "Writes an audit row when a user accesses the environment, with IsAuditEnabled.",
           "type": ["boolean", "null"]
         },
         "AuditRetentionPeriodV2": {
@@ -1258,13 +1258,13 @@
           "maximum": 2147483647
         },
         "UserAccessAuditingInterval": {
-          "description": "Feature-documented organization option. Stored and reported for scenario provenance; changing it does not invent the associated service.",
+          "description": "Hours before the access of the same user is audited again; 4 when not set.",
           "type": ["integer", "null"],
           "minimum": 0,
           "maximum": 2147483647
         },
         "PluginTraceLogSetting": {
-          "description": "Feature-documented organization option. Stored and reported for scenario provenance; changing it does not invent the associated service.",
+          "description": "Plug-in runs that write a trace log row: 0 none, 1 failed runs, 2 all runs.",
           "type": ["integer", "null"],
           "minimum": 0,
           "maximum": 2
@@ -1290,7 +1290,7 @@
           "maximum": 2147483647
         },
         "IsExternalSearchIndexEnabled": {
-          "description": "Feature-documented organization option. Stored and reported for scenario provenance; changing it does not invent the associated service.",
+          "description": "False turns off Dataverse search and the portal search that needs its index.",
           "type": ["boolean", "null"]
         },
         "AllowSaveAsDraftAppointment": {

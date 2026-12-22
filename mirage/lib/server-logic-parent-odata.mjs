@@ -25,7 +25,8 @@ function affectedTable(store, identity, mapping, tables, expansions) {
       table,
       identity,
       permissions: store.portalPermissions ?? store.state.permissions,
-      rules: (entity) => (entity === table ? candidates : store.rules(entity, 'read', identity)),
+      rules: (entity, right) =>
+        entity === table && right === 'read' ? candidates : store.rules(entity, right, identity),
     });
     if (!globalGrant && paths.some(directContactParent)) return true;
   }

@@ -1,6 +1,6 @@
 import { DataError } from './data-error.mjs';
 import { parseXmlDocument, xmlEscapeAttribute } from './fetchxml-engine.mjs';
-import { permissionOrderGraphFingerprint } from './permission-query.mjs';
+import { grantsRight, PARENT_OF_READ, permissionOrderGraphFingerprint } from './permission-query.mjs';
 import { parseODataExpression } from './odata-query.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
 
@@ -47,14 +47,14 @@ const braced = (value) => {
 function readGrants(permissions, identity, rules) {
   const roleIds = new Set((identity.roleIds ?? []).map(key)),
     roles = new Set(identity.roles ?? []);
-  return (entity) =>
+  return (entity, right = 'read') =>
     rules
-      ? rules(entity, 'read', identity)
+      ? rules(entity, right, identity)
       : permissions.filter(
           (grant) =>
             grant.enabled !== false &&
             (grant.entity === entity || grant.entity === '*') &&
-            (grant.operations ?? ['read']).includes('read') &&
+            grantsRight(grant, right) &&
             (identity.roleSource === 'memberships' && (grant.imported || grant.roleIds?.length)
               ? (grant.roleIds ?? []).some((role) => roleIds.has(key(role)))
               : !grant.roles?.length || grant.roles.some((role) => roles.has(role))),
@@ -92,7 +92,7 @@ export function odataPermissionPathFeatures({ table, permissions = [], identity 
         relation = current.relationship;
       if (
         !parent ||
-        !selected(parent.entity).some((grant) => key(grant.id) === key(parent.id)) ||
+        !selected(parent.entity, PARENT_OF_READ).some((grant) => key(grant.id) === key(parent.id)) ||
         relation?.entity !== parent.entity ||
         !relation.from ||
         !relation.to
@@ -301,7 +301,7 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute } = {
         current.enabled === false ||
         current.observedOrphanParent ||
         !parent ||
-        !selected(parent.entity).some((p) => key(p.id) === key(parent.id)) ||
+        !selected(parent.entity, PARENT_OF_READ).some((p) => key(p.id) === key(parent.id)) ||
         r?.entity !== parent.entity ||
         !r.from ||
         !r.to
@@ -366,7 +366,7 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute } = {
       const relation = grant.relationship;
       if (
         !parent ||
-        !selected(parent.entity).some((candidate) => key(candidate.id) === key(parent.id)) ||
+        !selected(parent.entity, PARENT_OF_READ).some((candidate) => key(candidate.id) === key(parent.id)) ||
         !relation?.entity ||
         relation.entity !== parent.entity ||
         !relation.from ||
@@ -409,7 +409,7 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute } = {
           current.enabled === false ||
           current.observedOrphanParent ||
           !target ||
-          !selected(target.entity).some((candidate) => key(candidate.id) === key(target.id)) ||
+          !selected(target.entity, PARENT_OF_READ).some((candidate) => key(candidate.id) === key(target.id)) ||
           r?.entity !== target.entity ||
           !r.from ||
           !r.to

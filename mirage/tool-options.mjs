@@ -527,5 +527,10 @@ export async function inventoryInputs(options) {
     catalogue: cfg.mirageConfig,
     explicitRoots: options['solution-root'],
   });
-  return { sourceDir: cfg.sourceDir, solutionRoots: roots.roots, configFile: cfg.configFile };
+  return {
+    sourceDir: cfg.sourceDir,
+    solutionRoots: roots.roots,
+    configFile: cfg.configFile,
+    platform: cfg.mirageConfig?.platform,
+  };
 }

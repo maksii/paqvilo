@@ -78,7 +78,7 @@ import { buildPreflightReport } from './capability-report.mjs';
 import { attachmentBody as storedAttachmentBody } from './dataverse-storage-routing.mjs';
 import { ATTACHMENT_COLUMNS, blobKeyOf } from './dataverse-files.mjs';
 import { guidKey } from './dataverse-values.mjs';
-import { organizationRecord } from './organization-context.mjs';
+import { organizationSetting } from './platform-settings.mjs';
 import { clockFunction, systemClock, systemIds } from './runtime-clock.mjs';
 import { packDirectory } from './preset-registry.mjs';
 import { DataError } from './data-error.mjs';
@@ -2849,7 +2849,7 @@ function addOrganizationSecurityNodes({ node, edge, nodes, rows, store, organiza
   // Security: every record read and write checks the caller's roles and row access (dataverse-security.mjs principals) and
   // column security (dataverse-fls.mjs); audited tables write audit rows while the organization has auditing turned on.
   const has = (id) => nodes.some((item) => item.id === id),
-    audited = organizationRecord(store)?.isauditenabled;
+    audited = organizationSetting(store, 'IsAuditEnabled');
   const auditing = (audited && typeof audited === 'object' ? audited.Value : audited) === true;
   node(
     'org:security',

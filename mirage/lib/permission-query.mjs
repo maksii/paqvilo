@@ -8,6 +8,19 @@ const key = (value) =>
     .replace(/[{}]/g, '')
     .toLowerCase();
 const node = (name, attrs = {}, children = []) => ({ name, attrs, children, text: '' });
+
+/**
+ * What a read asks of the permission above a Parent scope: no right at all. The parent permission must be enabled and
+ * held by the visitor, and its scope still filters the child rows (recorded 2026-12-22, two runs). Rule callbacks receive
+ * this name in place of an operation.
+ */
+export const PARENT_OF_READ = 'parent-of-read';
+/** What `operation` on a child row asks of its parent permission. Only reads are recorded; the others still need Read. */
+export const parentRight = (operation) =>
+  operation === 'read' || operation === PARENT_OF_READ ? PARENT_OF_READ : 'read';
+/** Whether the rights of a permission answer an operation, or what a read asks of a parent permission. */
+export const grantsRight = (grant, right) => right === PARENT_OF_READ || (grant.operations ?? ['read']).includes(right);
+
 // XmlWriter shape of native FetchExpression requests. Unknown
 // attributes retain source order after known fields; their native ordering
 // needs qualification when a project introduces a new query contract.
@@ -278,7 +291,7 @@ function isSelectedGrant(grant, entity, right, identity, availableRoles, availab
   return (
     grant.enabled !== false &&
     (grant.entity === entity || grant.entity === '*') &&
-    (grant.operations ?? ['read']).includes(right) &&
+    grantsRight(grant, right) &&
     (identity.roleSource === 'memberships' && (grant.imported || grant.roleIds?.length)
       ? (grant.roleIds ?? []).some((role) => availableIds.has(key(role)))
       : !grant.roles?.length || grant.roles.some((role) => availableRoles.has(role)))
@@ -563,7 +576,9 @@ function parentPermissionStep(context, state, current, descriptors) {
     !relationship.from ||
     !relationship.to ||
     relationship.entity !== parent.entity ||
-    !selectPermissionGrants(context, parent.entity, 'read').some((candidate) => key(candidate.id) === key(parent.id))
+    !selectPermissionGrants(context, parent.entity, parentRight(context.operation)).some(
+      (candidate) => key(candidate.id) === key(parent.id),
+    )
   )
     return {};
   descriptors.push(relationship);

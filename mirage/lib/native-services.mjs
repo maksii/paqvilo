@@ -9,6 +9,7 @@ import { DataError } from './data.mjs';
 import { collectFetchXmlPages } from './paging-validation.mjs';
 import { csvCell } from './csv.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
+import { isElastic } from './dataverse-elastic.mjs';
 import { xmlAttributes, xmlStartTag, xmlTokens } from './xml-text.mjs';
 import { parseDateValue, choiceFieldOptions } from './dataverse-values.mjs';
 import { normalizePortalPath, portalField } from './importer.mjs';
@@ -1346,7 +1347,44 @@ function applyUserFilters(fetch, model, request, identity, website) {
     );
 }
 
-function applyRelationship(fetch, model, parentId) {
+// Tables whose rows come from elsewhere take the parent from a condition on the lookup: a data provider or the SharePoint
+// document table reads it from there, an elastic table has no links, and a live portal checks a link's columns for its Web
+// API. A parent table of these kinds gets no link either: its rows would be read from the provider for every page.
+function linksToParentRow({ store, config }, tables) {
+  if (config?.mode === 'live') return false;
+  return tables.every(
+    (table) =>
+      !isElastic(mappingFor(store, table)) &&
+      !store?.recordPipeline?.virtualProviders?.status(table)?.virtual &&
+      !store?.tableReadGuards?.has(table),
+  );
+}
+
+/**
+ * The link to the parent row of a one-to-many subgrid, as a PreValidation step received it (recorded 2026-12-22, two
+ * runs). `gridParent` lets the store find this link again: the visitor's grants apply to the listed table alone.
+ */
+function gridParentLink(fetch, name, relation, parentId) {
+  const taken = new Set();
+  const collect = (node) => {
+    taken.add(node.attrs.alias);
+    node.children.forEach(collect);
+  };
+  collect(fetch);
+  let index = 0;
+  while (taken.has(`generated_alias_${name}_${index}`)) index++;
+  const attrs = { name, from: relation.from, to: relation.to, alias: `generated_alias_${name}_${index}` };
+  rootEntity(fetch).children.push({
+    name: 'link-entity',
+    attrs,
+    children: [filterNode('and', [conditionNode({ attribute: relation.from, operator: 'eq', value: parentId })])],
+    text: '',
+  });
+  return { gridParent: { link: attrs, parentId } };
+}
+
+/** Restricts a subgrid's query to its parent row and answers what the store must know about the added link. */
+function applyRelationship(fetch, model, parentId, context) {
   if (model.kind !== 'subgrid' && model.kind !== 'associate') return;
   // A subgrid without a relationship (empty RelationshipName) lists its whole view: no parent
   // filter, table permissions decide.
@@ -1364,6 +1402,9 @@ function applyRelationship(fetch, model, parentId) {
   parentId ||= '00000000-0000-0000-0000-000000000000';
   const entity = rootEntity(fetch);
   if (!relation.intersect) {
+    const parent = canonical(model.schema?.entity);
+    if ([parent, relation.from, relation.to].every(safeName) && linksToParentRow(context, [model.entity, parent]))
+      return gridParentLink(fetch, parent, relation, parentId);
     entity.children.push(
       filterNode('and', [conditionNode({ attribute: relation.to, operator: 'eq', value: parentId })]),
     );
@@ -1389,13 +1430,15 @@ function applyRelationship(fetch, model, parentId) {
     text: '',
   });
   return {
-    target: model.entity,
-    parentId,
-    relationship: {
-      entity: canonical(model.schema.entity),
-      from: relation.to,
-      to: relation.from,
-      intersect: { entity: intersect.entity, from: intersect.to, to: intersect.from },
+    nativeGridIntersection: {
+      target: model.entity,
+      parentId,
+      relationship: {
+        entity: canonical(model.schema.entity),
+        from: relation.to,
+        to: relation.from,
+        intersect: { entity: intersect.entity, from: intersect.to, to: intersect.from },
+      },
     },
   };
 }
@@ -1960,7 +2003,7 @@ export async function executeGridQuery(model, request, context) {
   const tableFields = entityFields(context.metadata, model.entity);
   if (context.calendarWindow) applyCalendarWindow(root, model.calendar, tableFields, context.calendarWindow);
   includeGridStateColumns(root, tableFields);
-  const nativeGridIntersection = applyRelationship(fetch, model, context.secure?.parent);
+  const parentOptions = applyRelationship(fetch, model, context.secure?.parent, context);
   applyLookupRelatedRecordFilter(fetch, model, request, store);
   applyUserFilters(fetch, model, request, identity, context.portal.website?.id);
   if (context.workflowRecordId)
@@ -2014,7 +2057,7 @@ export async function executeGridQuery(model, request, context) {
   // The server-issued layout binds the label language to this grid. Leave query language and grants unchanged.
   const lcid = context.secure?.choiceLabelLcid;
   const languageOption = lcid == null ? {} : { language: { lcid } };
-  const options = lcid == null && !nativeGridIntersection ? undefined : { ...languageOption, nativeGridIntersection };
+  const options = lcid == null && !parentOptions ? undefined : { ...languageOption, ...parentOptions };
   const result = await readProvider.fetchXml(serializeFetchTree(fetch), identity, options);
   const rows = result.entities ?? result.value ?? [];
   const total = Number(result.total_record_count);

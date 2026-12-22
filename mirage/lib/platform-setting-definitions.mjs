@@ -21,6 +21,26 @@ const item = (key, { type, defaultValue, access, coverage, source, description, 
   ...extra,
 });
 
+// Organization settings that a local service reads: what they change there. The others are catalogue only.
+const SIMULATED = {
+  IsAuditEnabled: ['Audit rows of the local Dataverse API', 'Turns auditing on; a table and a column also need it on.'],
+  IsUserAccessAuditEnabled: [
+    'User access rows of the local Dataverse API',
+    'Writes an audit row when a user accesses the environment, with IsAuditEnabled.',
+  ],
+  UserAccessAuditingInterval: [
+    'User access rows of the local Dataverse API',
+    'Hours before the access of the same user is audited again; 4 when not set.',
+  ],
+  PluginTraceLogSetting: [
+    'Plug-in trace log rows',
+    'Plug-in runs that write a trace log row: 0 none, 1 failed runs, 2 all runs.',
+  ],
+  IsExternalSearchIndexEnabled: [
+    'Dataverse search and portal search',
+    'False turns off Dataverse search and the portal search that needs its index.',
+  ],
+};
 /** Curated feature-documented controls, not every writable Organization column. */
 export const PLATFORM_SETTINGS = Object.freeze([
   item('BypassBusinessLogicExecutionStepIdsLimit', {
@@ -96,9 +116,10 @@ export const PLATFORM_SETTINGS = Object.freeze([
       type,
       defaultValue: null,
       access: 'Organization setting',
-      coverage: 'Catalogue only; behaviour not simulated',
+      coverage: SIMULATED[key]?.[0] ?? 'Catalogue only; behaviour not simulated',
       source: organization,
       description:
+        SIMULATED[key]?.[1] ??
         'Feature-documented organization option. Stored and reported for scenario provenance; changing it does not invent the associated service.',
       extra: {
         column,
