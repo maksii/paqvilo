@@ -193,6 +193,7 @@ import {
   runtimeCompatibilityEdits,
 } from './lib/source-dependencies.mjs';
 import { resolveLocalOverrides, injectLocalHead } from './lib/local-overrides.mjs';
+import { createLocalResources, localResourceSettings } from './lib/local-resources.mjs';
 import { platformStylesStatus, formStyleDiagnostics } from './lib/platform-styles.mjs';
 import { LiveBridge, normalizeLiveRecord } from './lib/live.mjs';
 import { AssetCache } from './lib/asset-cache.mjs';
@@ -2821,10 +2822,15 @@ async function startSimulator(options) {
   // The site's hosted portal id when observed (observed.portalId, hosted session F8 section 1), else null: Mirage then shows
   // the exported website id as Microsoft.Dynamic365.Portal.id and sends it as a cloud flow's siteId.
   const observedPortalId = () => (config().observed ?? portal.observed)?.portalId ?? null;
-  const portalAssets = (html) => (config().confinePortalPages === true ? localizePlatformBundles(html) : html);
+  const localResources = createLocalResources(
+    localResourceSettings(settingOptionsRest.localResources, 'localResources', projectRoot),
+    { projectRoot, mime, diagnostics, recordDiagnostic: (finding) => recordDiagnostic(finding) },
+  );
+  const portalAssets = (html, options) =>
+    localResources.localize(config().confinePortalPages === true ? localizePlatformBundles(html) : html, options);
   // injectRuntime with the observed portal id as the page client object's Portal.id.
   const injectPageRuntime = (html, token, revision, identity, traceId, languages, options = {}) =>
-    injectRuntime(portalAssets(html), token, revision, identity, traceId, languages, {
+    injectRuntime(portalAssets(html, options), token, revision, identity, traceId, languages, {
       ...options,
       site: { ...options.site, ...(observedPortalId() ? { portalId: observedPortalId() } : {}) },
     });
@@ -5281,6 +5287,8 @@ async function startSimulator(options) {
       externalFrameOrigins: Array.isArray(state.simulator?.externalFrameOrigins)
         ? state.simulator.externalFrameOrigins.length
         : 0,
+      // Local files and stand-ins that replace external page resources (lib/local-resources.mjs).
+      localResources: localResources.status(),
       presets: runtimePresets(experimentPresets(state, sourcePortal, packConfigurations.presets)),
       scenarios: Array.isArray(state.simulator?.scenarios) ? state.simulator.scenarios : [],
       activeScenario: state.simulator?.activeScenario ?? null,
@@ -9857,6 +9865,22 @@ async function startSimulator(options) {
         ),
       );
     }
+    const localResource = ['GET', 'HEAD'].includes(req.method) && (await localResources.answer(url.pathname));
+    if (localResource) {
+      const { status, contentType, body } = localResource;
+      const isDocument = /^text\/html\b/i.test(contentType);
+      const policy = confinementPolicy();
+      res.writeHead(status, {
+        'content-type': contentType,
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+        'x-sim-local-only': 'resource',
+        // A framed local document is confined as the page around it is.
+        ...(policy ? { 'content-security-policy': policy } : {}),
+      });
+      if (req.method === 'HEAD') return res.end();
+      return res.end(isDocument ? portalAssets(body.toString('utf8')) : body);
+    }
     const localHeadAsset = localOverrides.assets.find((asset) => asset.url === url.pathname);
     if (localHeadAsset && ['GET', 'HEAD'].includes(req.method)) {
       const body = await readLocalFile(localHeadAsset.file, { root: localHeadAsset.root, maxBytes: 8 * 1024 * 1024 });
@@ -11602,6 +11626,7 @@ async function startSimulator(options) {
     });
     // A full list drops its oldest entries meanwhile, so the previous findings are known by identity.
     diagnostics.remove(previousFindings);
+    localResources.check();
     loadFindings = new Set(diagnostics.list());
   }
   async function publishCandidate(candidate) {
@@ -11851,6 +11876,7 @@ async function startSimulator(options) {
   // The watcher starts after the listeners and shares the startup cleanup: a failure closes what the startup opened.
   if (watch) await restartWatcher().catch(closeAfterStartupFailure);
   bootstrapTimings.startupMs = bootstrapTimings.listenerMs = Math.round(performance.now() - startedAt);
+  localResources.check();
   loadFindings = new Set(diagnostics.list());
   startupPhase('listener-ready');
   const simulator = {

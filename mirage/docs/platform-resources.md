@@ -11,6 +11,41 @@ recognizes the bundle. This preserves query strings and uses the existing local 
 unknown bundles and URLs inside authored script text stay unchanged and remain subject to the page's content security
 policy. Disable confinement to inspect the original tags under the site's own policy.
 
+## Replace external resources
+
+`confinePortalPages` blocks every external script, style sheet and frame. `localResources` (`mirage` settings of a
+catalogue site, or a Mirage project) loads local files in their place. It works with and without confinement and never
+relaxes the policy.
+
+```yaml
+mirage:
+  confinePortalPages: true
+  localResources:
+    - url: https://cdn.example.test/library.js
+      file: ./local/library.js
+    - url: https://reports.example.test/embed
+      file: ./local/report.html
+      contentType: text/html
+    - standIn: telemetry
+    - standIn: report-embed
+```
+
+- `url` is an absolute external URL. Without a query it matches any query, and `http`, `https` and `//` references are
+  treated alike. `file` is relative to the configuration file and stays inside its folder; use an absolute path for a
+  file elsewhere. `contentType` is derived from the file extension when absent.
+- Mirage rewrites `<script src>`, `<link href>` and `<iframe src>` in the page to `/_sim-local/resources/…`, keeps the
+  query, and removes `integrity`, because the local file has other bytes. Elements that a page script creates and gives
+  a `src` or `href` are mapped too. Markup that a script writes with `innerHTML` is not; confinement still blocks it.
+- A framed HTML file gets the page's confinement policy, and its own external references are mapped the same way. Files
+  that it references relatively are not served: map them or put them in the file.
+- `standIn: telemetry` answers Application Insights, Google Tag Manager, Google Analytics and Microsoft Clarity script
+  URLs with an empty script. `standIn: report-embed` answers Power BI embed URLs with a short placeholder page.
+- Files are read on each request, so an edit shows after a page refresh.
+
+`GET /_sim/api/status` lists the map in `localResources`. Diagnostics report each replacement once
+(`LOCAL_RESOURCE_REPLACED`, `LOCAL_RESOURCE_STAND_IN`). A missing file is a `LOCAL_RESOURCE_MISSING` warning at startup
+and answers 404; Mirage never falls back to the external URL.
+
 ## Fallback styles
 
 Until you capture a site's shell, toolkit-authored structural rules stand in for platform styles. The icon symbols and
