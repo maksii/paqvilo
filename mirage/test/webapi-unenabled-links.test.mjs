@@ -19,7 +19,7 @@ const table = (name, fields, relationships) => ({
 const parent = (entity) => ({ entity, from: `${entity}ref`, to: `${entity}id`, many: false });
 const state = (readable) => ({
   mappings: {
-    x_order: table('x_order', { x_batchref: lookup('x_batch') }, { x_batchref: parent('x_batch') }),
+    x_order: table('x_order', { x_hidden: text, x_batchref: lookup('x_batch') }, { x_batchref: parent('x_batch') }),
     x_batch: table('x_batch', { x_graderef: lookup('x_grade') }, { x_graderef: parent('x_grade') }),
     x_grade: table('x_grade', {}, {}),
     x_label: table('x_label', { x_flag: text, x_graderef: lookup('x_grade') }, { x_graderef: parent('x_grade') }),
@@ -170,6 +170,47 @@ test('a join on a column no relationship uses is accepted only as an outer link 
     root: `<link-entity name="x_batch" from="x_code" to="x_code" alias="p"${outer}/>`,
   });
   assert.deepEqual(strict.slice(0, 2), [403, '90040101']);
+});
+
+// @test-kind security: only the outer link itself was recorded on two text columns; anything inside it that drops or empties the rows without a match would tell a visitor whether a value of theirs is stored in a table that is not enabled
+test('an outer join on text columns with anything in it, below another link or on an unlisted column is refused', async (t) => {
+  const read = await start(t);
+  const link = (name, from, to, rest = '', inner = '') =>
+    `<link-entity name="${name}" from="${from}" to="${to}"${rest}>${inner}</link-entity>`;
+  const outer = ' alias="p" link-type="outer"';
+  const guess = (inner, to = 'x_code') => link('x_batch', 'x_code', to, outer, inner);
+  const grade = (rest, inner) => link('x_grade', 'x_gradeid', 'x_graderef', rest, inner);
+  const label = (rest, inner = '') => link('x_label', 'x_graderef', 'x_graderef', rest, inner);
+  const closed = refused('x_code', 'x_batch');
+  const inFilter = (type) => `<filter>${label(` link-type="${type}"`)}</filter>`;
+  for (const [name, root] of [
+    ['inner', guess(grade(' alias="q" link-type="inner"'))],
+    ['no link type', guess(grade(' alias="q"'))],
+    ['outer', guess(grade(' alias="q" link-type="outer"'))],
+    ['exists', guess(grade(' link-type="exists"'))],
+    ['in', guess(grade(' link-type="in"'))],
+    ['matchfirstrowusingcrossapply', guess(grade(' alias="q" link-type="matchfirstrowusingcrossapply"'))],
+    ...['any', 'not any', 'all', 'not all'].map((type) => [type, guess(inFilter(type))]),
+    ['a column of an enabled child', guess(label(' alias="q" link-type="outer"', '<attribute name="x_flag"/>'))],
+    ['a condition on an enabled child', guess(label(' alias="q" link-type="outer"', condition('x_flag', 'yes')))],
+    [
+      'two levels',
+      guess(grade(' alias="q" link-type="outer"', link('x_label', 'x_graderef', 'x_gradeid', ' alias="r"'))),
+    ],
+    ['a condition', guess(condition('x_batchid', G(2)))],
+    ['an order', guess('<order attribute="x_batchid"/>')],
+    ['a column', guess('<attribute name="x_code"/>')],
+    ['a link in a filter', `<filter>${link('x_batch', 'x_code', 'x_code', ' link-type="any"')}</filter>`],
+    ['an unlisted column of the enabled table', guess('', 'x_hidden')],
+    ['a key on the enabled side', guess('', 'x_batchref')],
+  ]) {
+    const [status, code, message] = await read({ root });
+    assert.deepEqual([status, code], [403, '90040101'], name);
+    if (!['a condition', 'an order'].includes(name)) assert.equal(message, closed[2], name);
+  }
+  const count = '<attribute name="x_code" alias="n" aggregate="count"/>';
+  assert.deepEqual(await read({ head: ' aggregate="true"', label: '', root: count + guess('') }), closed, 'aggregate');
+  assert.deepEqual(names(await read({ root: guess('') })), [['O1', 'yes', undefined]], 'the recorded form');
 });
 
 // @test-kind security: a link without columns must not read through a table the visitor has no read permission on; the outer link of dec17-portal scope-item-contact-parent-ab-1797636566155 answered 403 90040120

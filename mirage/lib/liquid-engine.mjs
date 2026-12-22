@@ -25,11 +25,14 @@ import {
 import {
   RequestFilters,
   assignedRead,
+  bufferTwin,
+  collectedRequest,
   collectionRead,
   comparedValue,
   handedRead,
   itemRequest,
   memberRequest,
+  noteTwin,
   parameterRead,
   printedText,
 } from './liquid-request-text.mjs';
@@ -145,10 +148,17 @@ export class LiquidHash {
     return value instanceof LiquidHash ? value : new LiquidHash(value ?? {});
   }
   has(key) {
-    return this.map.has(String(key).toLowerCase());
+    const lower = String(key).toLowerCase();
+    return this.map.has(lower) || Boolean(this.named?.map.has(lower));
   }
   get(key) {
-    return this.map.get(String(key).toLowerCase())?.[1];
+    const lower = String(key).toLowerCase();
+    return (this.map.get(lower) ?? this.named?.map.get(lower))?.[1];
+  }
+  /** Adds entries that only their name finds: no loop, filter or count sees them. */
+  addNamed(entries) {
+    Object.defineProperty(this, 'named', { value: new LiquidHash(new Map(entries)) });
+    return this;
   }
   set(key, value) {
     const lower = String(key).toLowerCase();
@@ -195,6 +205,13 @@ class LiquidSymbol {
 class BreakInterrupt extends Error {}
 class ContinueInterrupt extends Error {}
 
+/** request.params for host code: a parameter that only its name finds is not enumerable. */
+function plainParams(params, named) {
+  for (const [name, value] of named?.entries() ?? [])
+    if (!Object.hasOwn(params, name))
+      Object.defineProperty(params, name, { value, configurable: true, writable: true });
+  return params;
+}
 const UNSAFE_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
 export const isPlainObject = (value) =>
   value !== null &&
@@ -590,14 +607,15 @@ export class Variable {
     }
     context.variableFilterFragments ??= new WeakMap();
     context.variableFilterFragments.set(this, input);
-    return chain.result();
+    const result = chain.result();
+    return result.request ? result : { ...result, request: context.renderedRequest(result.value) };
   }
   async render(context, out) {
     const read = await this.read(context);
     const { value } = read;
     if (context.provenance?.node && context.resolvedRecords?.length)
       context.provenance.node.recordContexts = context.resolvedRecords;
-    const text = printedText(read, formatOutput(value), context.state.collectedBody);
+    const { text, safe } = printedText(read, formatOutput(value), context.state.collectedBody);
     const origin = context.variableFragments?.get(this);
     // A filter that rendered its input as Liquid (| liquid) has the fragment of its own output.
     const filtered = this.filters.length ? context.variableFilterFragments?.get(this) : null;
@@ -610,6 +628,7 @@ export class Variable {
         context.provenance.node.contributors = [...new Set(origin.intervals.map((span) => span.sourceRefId))];
       out.push(text);
     }
+    noteTwin(out, safe);
   }
 }
 
@@ -814,7 +833,10 @@ export class LiquidContext {
     for (const hash of [...this.environments].reverse().concat([...this.scopes].reverse()))
       for (const [key, value] of hash.entries()) result[key] = plain(value);
     if (result.request && typeof result.request === 'object' && result.request.params instanceof LiquidHash)
-      result.request = { ...result.request, params: plain(result.request.params) };
+      result.request = {
+        ...result.request,
+        params: plainParams(plain(result.request.params), result.request.params.named),
+      };
     return result;
   }
   async findVariable(key) {
@@ -831,7 +853,20 @@ export class LiquidContext {
   async read(markup, notifyNotFound = true) {
     this.resolvedRequest = null;
     const value = await this.resolve(markup, notifyNotFound);
-    return { value, request: this.resolvedRequest };
+    return { value, request: this.resolvedRequest ?? this.renderedRequest(value) };
+  }
+  /** The text of a source rendered inside this one (a snippet, the liquid filter), as collected in its buffer. */
+  renderedText(buffer) {
+    const text = buffer.join('');
+    const request = collectedRequest(buffer);
+    if (request) {
+      this.state.renderedRequests ??= new Map();
+      this.state.renderedRequests.set(text, request);
+    }
+    return text;
+  }
+  renderedRequest(value) {
+    return typeof value === 'string' ? (this.state.renderedRequests?.get(value) ?? null) : null;
   }
   /** Context.Resolve: literals, ranges, numbers and variable paths. */
   /* NOSONAR: preserve asynchronous lifecycle and concurrent operation ordering */ async resolve(
@@ -915,8 +950,8 @@ export class LiquidContext {
     }
     let object = found.value ?? null;
     let request = found.request;
-    const step = (member) => {
-      request = memberRequest(request, object, member);
+    const step = (member, name = null) => {
+      request = memberRequest(request, object, member, name);
       object = member;
       this.resolvedRequest = request;
     };
@@ -942,7 +977,7 @@ export class LiquidContext {
       }
       const result = await lookupMember(object, part, this);
       if (result.found) {
-        step(result.value ?? null);
+        step(result.value ?? null, part);
         continue;
       }
       if (!bracketed && isEnumerable(object) && typeof part === 'string') {
@@ -1319,7 +1354,7 @@ class CaptureTag extends Block {
   async render(context) {
     const buffer = createRenderBuffer(context);
     await collectBody(this.nodeList, context, buffer, 'capture');
-    context.assignGlobal(this.to, buffer.join(''));
+    context.assignGlobal(this.to, buffer.join(''), collectedRequest(buffer));
     setBindingFragment(context.outerScope, this.to, renderFragment(buffer));
   }
 }
@@ -1560,7 +1595,10 @@ class CycleTag extends Tag {
       const register = registerOf(context, 'cycle');
       let iteration = register.get(key) ?? 0;
       const read = await context.read(this.variables[iteration]);
-      out.push(printedText(read, formatItem(read.value), 'cycle'));
+      const place = context.state.collectedBody === 'fetchxml' ? 'fetchxml' : 'cycle';
+      const { text, safe } = printedText(read, formatItem(read.value), place);
+      out.push(text);
+      noteTwin(out, safe);
       iteration++;
       if (iteration >= this.variables.length) iteration = 0;
       register.set(key, iteration);
@@ -1576,6 +1614,7 @@ class IfChangedTag extends Block {
       if (text !== context.registers.get('ifchanged')) {
         context.registers.set('ifchanged', text);
         appendRenderFragment(out, renderFragment(buffer));
+        noteTwin(out, bufferTwin(buffer));
       }
     });
   }
@@ -1659,6 +1698,7 @@ class TableRowTag extends Block {
         );
         out.push(`<td class="col${column}">`);
         appendRenderFragment(out, renderFragment(buffer));
+        noteTwin(out, bufferTwin(buffer));
         out.push('</td>');
         if (column === columns && index !== length - 1) {
           column = 0;
