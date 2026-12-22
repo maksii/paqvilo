@@ -282,9 +282,10 @@ independently committed top-level PreValidation SDK write keeps its events. Each
 asynchronous plug-in steps ([Dataverse plug-ins](dataverse-plugins.md)); the row is removed when the run ends, and Ready
 rows resume once after a restart, at the end of the start. The queue never drops runs: past 100 queued runs (and each further 100) it records
 `FLOW_TRIGGER_BACKLOG`. Recursive plug-in and flow chains are bounded (depth 8 by default, at most 16) and drain
-before reload or stop. Job errors are separate from the original response. Tests drive the queue with a manual
-scheduler (`createScheduler({ clock: fixedClock(), manual: true })` as the organization runtime's `scheduler`) and
-`runDue()`.
+before reload or stop. A run that waits stays in its chain after the wait and after a restart: a flow that waits and then
+updates its own row stops after 8 cycles with `FLOW_TRIGGER_LIMIT`, and the next change of the row starts a new chain.
+Job errors are separate from the original response. Tests drive the queue with a manual scheduler
+(`createScheduler({ clock: fixedClock(), manual: true })` as the organization runtime's `scheduler`) and `runDue()`.
 
 ### Power Pages flow API
 
@@ -350,17 +351,17 @@ child flows (`Workflow`), the `Http` action, the connector operations under
 [connections and connectors](#connections-and-connectors), and pack `flowActions` action types (contract; run with
 resolved inputs and journalled like connector actions, see [data packs](data-packs.md)).
 
-| Limit                                   | Value                                                                                                                  |
-| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| Source actions per definition           | 250                                                                                                                    |
-| Executed actions per run (`maxActions`) | default 2,000, at most 10,000                                                                                          |
-| Run time                                | none, unless the caller passes `limits.timeoutMs` (store clock; the next action after it fails 504 `LocalFlowTimeout`) |
-| Loop items (`maxIterations`)            | `Foreach` items and `Until` iterations: default 100, at most 1,000                                                     |
-| `Until`                                 | `limit.count` default 60, at most 5,000 and `maxIterations`; `limit.timeout` default `PT1H` (then `TimedOut`)          |
-| Concurrent `Foreach`                    | a top-level `Foreach` with `runtimeConfiguration.concurrency.repetitions` 1–50; others run sequentially                |
-| Child flow depth                        | 16 (`FLOW_MAX_DEPTH`, `ChildFlowDepthExceeded`, 400)                                                                   |
-| Request and ParseJson schema            | depth 32; 10,000 traversal and 10,000 evaluation checks                                                                |
-| Expression nesting                      | 64 levels, chained property access included                                                                            |
+| Limit                                   | Value                                                                                                                                          |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Source actions per definition           | 250                                                                                                                                            |
+| Executed actions per run (`maxActions`) | default 2,000, at most 10,000                                                                                                                  |
+| Run time                                | none, unless the caller passes `limits.timeoutMs` (store clock; the next action after it fails 504 `LocalFlowTimeout`)                         |
+| Loop items (`maxIterations`)            | `Foreach` items and `Until` iterations: default 100, at most 1,000                                                                             |
+| `Until`                                 | `limit.count` default 60, at most 5,000 and `maxIterations`; `limit.timeout` default `PT1H` (then `TimedOut`)                                  |
+| Concurrent `Foreach`                    | a top-level `Foreach` with `runtimeConfiguration.concurrency.repetitions` 1–50; others run sequentially                                        |
+| Child flow depth                        | 16 (`FLOW_MAX_DEPTH`, `ChildFlowDepthExceeded`, 400)                                                                                           |
+| Request and ParseJson schema            | depth 32; 10,000 schema traversal checks; 10,000 evaluation checks and 1,000 more for each object or array inside the value, at most 1,000,000 |
+| Expression nesting                      | 64 levels, chained property access included                                                                                                    |
 
 - **ParseJson and Request schemas** support `type`, `enum`, `required`, `properties`, `items`, `additionalProperties`
   and bounded `allOf`, `anyOf` and `oneOf`
@@ -368,6 +369,9 @@ resolved inputs and journalled like connector actions, see [data packs](data-pac
   exact numeric types and nested boolean schemas; annotations are ignored. Other assertions and `$ref` fail explicitly
   (even in an unchosen branch) and are never resolved remotely. A value mismatch is `ValidationFailed`; an unsupported
   schema is `LocalFlowUnsupported`.
+- **Until.** Each iteration sets the status of the loop, so an iteration that succeeds settles the failures before it and
+  only a failure in the last one fails the action. `limit.timeout` counts from the start of the loop, waits inside it
+  included, also across a restart.
 - **Concurrency.** Actions with no runAfter path between them start together, and a join waits for every dependency.
   Branches whose runAfter statuses on the same predecessor exclude each other are not concurrent. A waiting action
   (`Wait`, approval, waiting child) holds only its branch; the others' built-in actions continue, so a Response in a
@@ -394,7 +398,8 @@ resolved inputs and journalled like connector actions, see [data packs](data-pac
 - **Conditions.** `If` and `Until` take an expression string or a condition object, `{ "<function>": operands }`, whose
   operands can be condition objects. An `and` or `or` object takes one or more operands (the designer writes one row as
   `{ "and": [predicate] }`), stops at the first operand that decides and needs Boolean operands. The `and()` and `or()`
-  expression functions take two or more arguments. An unknown function, a wrong operand count or another value in a
+  expression functions take two or more arguments. A comparison also takes `null` as an operand
+  (`{ "equals": ["@outputs('Find')", null] }`). An unknown function, a wrong operand count or another value in a
   condition refuses the flow before it runs.
 
 ### Expressions
@@ -419,11 +424,11 @@ The interpreter implements these functions, and refuses an argument count outsid
   Invalid input fails `LocalFlowExpression` (400).
 - **`ticks(timestamp)`** takes UTC `yyyy-MM-ddTHH:mm:ss[.fffffff]Z` in years 0001–9999 and returns exact 100-ns
   intervals since 0001-01-01 as Int64; invalid dates, zone-less values and other offsets are refused.
-- **Strings and collections.** `split` treats a nonempty delimiter literally (empty is refused); `join` uses the Join
-  action's exact conversion and refuses results above 104,857,600 characters; `substring`, `skip` and `take` need
-  non-negative safe integers and reject overflow; `skip` and `take` keep collection types. `startsWith` and `endsWith`
-  are case-insensitive and need two strings (null fails: use `coalesce(item()?['x_name'], '')`); `contains` is
-  case-sensitive.
+- **Strings and collections.** `concat` reads null as empty text (assumed). `split` treats a nonempty delimiter literally
+  (empty is refused); `join` uses the Join action's exact conversion and refuses results above 104,857,600 characters;
+  `substring`, `skip` and `take` need non-negative safe integers and reject overflow; `skip` and `take` keep collection
+  types. `startsWith` and `endsWith` are case-insensitive and need two strings (null fails: use
+  `coalesce(item()?['x_name'], '')`); `contains` is case-sensitive.
 - **URI components.** `uriComponent` and `encodeUriComponent` encode one string using UTF-8 and keep RFC 3986
   unreserved characters. `uriComponentToString` shares the local `decodeUriComponent` implementation. When
   composing a managed action path with `concat`, encode individual segments so slashes stay within their segment.
@@ -670,6 +675,19 @@ record actions. Pack principals use their explicit backend grants;
   values, lookup annotations and paging. FetchXML output is unchanged. To request the additional metadata on
   `CreateRecord`, `UpdateRecord` or `UpdateOnlyRecord`, set the option to true. Links use local Web API paths.
 
+### Http requests and bodies
+
+- **Numbers** that a JavaScript number cannot hold keep their digits in the query, headers, path and body of an `Http` or
+  custom connector action, and in the JSON answer a flow reads.
+- **Files.** An answer that is neither JSON nor text is `{ "$content-type", "$content" }` with base64 content, for the
+  connector calls of code apps and canvas apps too. Such an object as a body is sent as its bytes with its content type,
+  unless a header names one; invalid base64 fails with 502 `ProviderFailed`. XML and form data stay text here, while a
+  hosted flow wraps those too ([content types](https://learn.microsoft.com/en-us/azure/logic-apps/logic-apps-content-type)).
+- **Authentication** of an `Http` action: `Basic` (`username`, `password`) and `Raw` (`value`) are sent as
+  `Authorization`, unless the action sets that header, and only to the action's own request. Any other type needs an
+  identity the local runtime does not have: the request goes out without it, and `contract.warnings` of the flow names the
+  action with `HTTP_AUTHENTICATION_NOT_SENT`.
+
 ### Custom connectors
 
 Solution custom connectors (`Connectors/*_openapidefinition.json`) are registered as `custom-connector:<name>`
@@ -738,12 +756,15 @@ so a rolled-back execution keeps its `Failed` row.
 - **Retention.** The organization's `flowruntimetoliveinseconds` sets the lifetime of completed rows
   (28 days by default). Zero discards completed history. Local limits also apply. The newest 200 runs, the journals of the newest 50 finished runs and 200 finished approvals are kept
   (`FLOW_RUN_JOURNAL_PRUNED`); running and waiting runs and pending approvals are never pruned.
-- **Waits.** A run suspends on a `Wait` (`inputs.interval { count, unit }` with Second to Week, or
-  `inputs.until.timestamp`) or a waiting approval, recording
+- **Waits.** A run suspends on a `Wait` (`inputs.interval { count, unit }` with Second to Week or a whole number of
+  calendar Months, where a short month clamps the day, or `inputs.until.timestamp`, UTC without a zone) or a waiting
+  approval, recording
   `wait = { kind: 'delay' | 'approval' | 'webhook' | 'child', id, actionPath, until?, timeoutAt?, assignedTo? }`.
   Timers run on the store's scheduler (`runDue()`/`advance(ms)` when manual): a delay ends `Succeeded`, a timeout ends
   the action and any pending approval `TimedOut` so `runAfter: ['TimedOut']` branches can run. Waits are re-armed
-  at the end of the next start, and one that ended meanwhile resumes then. A waiting action also suspends inside `Foreach` (concurrent included) and `Until`; only a run
+  at the end of the next start, and one that ended or was answered meanwhile resumes then. A run that was still executing
+  when the runtime stopped ends `Failed` with `FlowRunInterrupted` (diagnostic `FLOW_RUN_INTERRUPTED`): its finished
+  actions stay done and it is not run again. A waiting action also suspends inside `Foreach` (concurrent included) and `Until`; only a run
   without a run store answers 501 `FlowSuspendNotWired`: mock or disable it.
 - **Resume** is deterministic replay. Non-secret parameter values are frozen when the run starts, `Secret` parameters
   are resolved again. `resume(runId, outcome)` answers `{ steps, journal, input, parameters, replay, processId,
@@ -751,7 +772,8 @@ correlationId, definitionHash }`; `steps` maps every journalled action path (a r
   and the suspended action to mocks, so completed connector writes are not repeated. A replay that reaches a live
   provider call with a journalled path unreplayed, or ends with one, fails `NotResumable` (`ReplayDiverged`); a changed
   definition hash or a definition that left the sources also fails `NotResumable` (409); a second resume of the same
-  wait answers 409 `FlowRunNotWaiting`. An on-demand run without a Response requirement keeps that across resume.
+  wait answers 409 `FlowRunNotWaiting`, and the host ignores a repeated answer (`FLOW_RUN_RESUME_IGNORED`), also when the
+  run already waits again. An on-demand run without a Response requirement keeps that across resume.
 - **Secure outputs** (`runtimeConfiguration.secureData` covering `outputs`) are sealed in the journal; views show only
   `{ status, secure: true }`. A memory-only runtime cannot open them after a restart: the resume fails `NotResumable`
   (`SecureOutputs (action <path>)`).
@@ -807,15 +829,15 @@ with field names from the Approvals output definition; while `Pending` it answer
 Every `POST` needs the administration token in `x-sim-csrf` (`csrf` of `/_sim/api/status`, or `simulator.csrf`); answers
 pass through `redactSecrets`.
 
-| Route                                             | Result                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /_sim/api/flow-runs?processId=&status=`      | Run summaries, newest first.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `GET /_sim/api/flow-runs/<runId>`                 | One run with its journal; never trigger input or secure outputs.                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `GET /_sim/api/flow-waits?state=overdue\|pending` | Waiting runs and their waits; an approval wait carries an `approval` block (type, title, options, assignees, responses, awaiting, requireAll).                                                                                                                                                                                                                                                                                                                                                                          |
-| `POST /_sim/api/flow-waits/<waitId>`              | `{ outcome, responder, comments }` for an approval, `{ outputs }` for a delay or webhook wait. Records the response and schedules the resume (202) once the approval completes; a still-pending approval answers 202 with `scheduled: false`. Without a resume function: 501 `FlowResumeNotWired`, nothing changes.                                                                                                                                                                                                     |
-| `POST /_sim/api/flow-runs`                        | `{ processId, input }` starts a tracked run (trigger type `Manual`) of a manual, HTTP Request, Recurrence or pack connector-trigger flow whose choice is exported: 201 with the summary, plus `response` when the run answered a Response (also when it waits after answering); another choice 409 `FlowNotExecutable`, another trigger 400 `FlowTriggerUnsupported`, a flow without an exported definition 404 `FlowNotFound`, a run that fails because its identity lacks a grant 403 `LocalBackendPermissionDenied`. |
-| `POST /_sim/api/flow-triggers/<flowId>`           | Runs an HTTP Request trigger flow with the JSON body; answers the Response status and body with only the Response's `content-type` and `x-*` headers (never `x-sim*`, `x-trace-id`, cookies, `location` or CSP; the host adds its own `x-trace-id` and `x-sim-span-id`), also when the run waits after answering, or 202 `{ runId, status }` without a Response or when it waits first.                                                                                                                                 |
-| `GET /_sim/api/flow-triggers`                     | One entry per Recurrence, HTTP Request and pack-hosted connector-trigger flow: `kind`, `state` (`scheduled`, `subscribed`, `on-demand`, `inactive`), `nextRun` and why an entry is inactive. Reading only lists.                                                                                                                                                                                                                                                                                                        |
+| Route                                             | Result                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /_sim/api/flow-runs?processId=&status=`      | Run summaries, newest first.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `GET /_sim/api/flow-runs/<runId>`                 | One run with its journal; never trigger input or secure outputs.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `GET /_sim/api/flow-waits?state=overdue\|pending` | Waiting runs and their waits; an approval wait carries an `approval` block (type, title, options, assignees, responses, awaiting, requireAll).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `POST /_sim/api/flow-waits/<waitId>`              | `{ outcome, responder, comments }` for an approval, `{ outputs }` for a delay or webhook wait. Records the response and schedules the resume (202) once the approval completes; a still-pending approval answers 202 with `scheduled: false`. Without a resume function: 501 `FlowResumeNotWired`, nothing changes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `POST /_sim/api/flow-runs`                        | `{ processId, input }` starts a tracked run (trigger type `Manual`) of a manual, HTTP Request, Recurrence or pack connector-trigger flow whose choice is exported: 201 with the summary, plus `response` when the run answered a Response (also when it waits after answering); another choice 409 `FlowNotExecutable`, another trigger 400 `FlowTriggerUnsupported`, a flow without an exported definition 404 `FlowNotFound`, a run that fails because its identity lacks a grant 403 `LocalBackendPermissionDenied`.                                                                                                                                                                                                                                                                                                                  |
+| `POST /_sim/api/flow-triggers/<flowId>`           | Runs an HTTP Request trigger flow with the JSON body; answers the Response status and body with only the Response's `content-type` and `x-*` headers (never `x-sim*`, `x-trace-id`, cookies, `location` or CSP). Text is answered as it is (`text/plain` without a content type), a `{ "$content-type", "$content" }` body as its bytes and any other body as JSON. The answer carries `x-content-type-options: nosniff` and, unless it is JSON, `content-security-policy: sandbox`, so a page a flow answers runs no script on the simulator origin. Values named like credentials are masked; the signed callback URL answers them unchanged. The host adds its own `x-trace-id` and `x-sim-span-id`. The route answers also when the run waits after answering, or 202 `{ runId, status }` without a Response or when it waits first. |
+| `GET /_sim/api/flow-triggers`                     | One entry per Recurrence, HTTP Request and pack-hosted connector-trigger flow: `kind`, `state` (`scheduled`, `subscribed`, `on-demand`, `inactive`), `nextRun` and why an entry is inactive. Reading only lists.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
 ## Local portal routes
 

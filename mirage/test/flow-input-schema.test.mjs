@@ -255,3 +255,38 @@ test('an Http request trigger checks its body against the schema only with Enabl
     (error) => error.code === 'InvalidRequest',
   );
 });
+
+test('the evaluation limit grows with the rows of a value and names itself', () => {
+  const row = { type: 'object', required: ['x_name'], properties: { x_name: { type: 'string' } } };
+  for (let index = 0; index < 20; index++) row.properties['x_' + index] = { type: ['integer', 'null'] };
+  const schema = { type: 'array', items: row },
+    value = Array.from({ length: 2000 }, (_, index) => ({
+      x_name: 'row ' + index,
+      ...Object.fromEntries(
+        Array.from({ length: 20 }, (_unused, column) => ['x_' + column, column % 3 ? column : null]),
+      ),
+    }));
+  validateFlowInput(value, schema);
+  // A wrong value in the last row is a mismatch, not a limit.
+  value.at(-1).x_3 = 'text';
+  assert.throws(() => validateFlowInput(value, schema), { code: 'InvalidRequest', message: /\[1999\]\.x_3/ });
+  assert.throws(() => validateFlowInput(Array(10_001).fill(1), { items: true }), {
+    code: 'LocalFlowUnsupported',
+    message: /validation work limit of 10000 evaluation checks/,
+  });
+  // The limit has an end: a schema whose branches multiply the work of many rows is refused.
+  value.at(-1).x_3 = 3;
+  const heavy = { items: { allOf: Array(40).fill({ properties: row.properties }) } };
+  assert.throws(() => validateFlowInput(value, heavy), {
+    code: 'LocalFlowUnsupported',
+    message: /validation work limit of 1000000 evaluation checks/,
+  });
+});
+
+test('the schema traversal keeps its limit whatever the value holds', () => {
+  const value = Array.from({ length: 100 }, () => ({ x_name: 'x' }));
+  assert.throws(() => validateFlowInput(value, { items: { required: Array(10_001).fill('x_name') } }), {
+    code: 'LocalFlowUnsupported',
+    message: /validation work limit of 10000 schema traversal checks/,
+  });
+});

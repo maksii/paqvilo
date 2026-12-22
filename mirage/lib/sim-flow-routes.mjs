@@ -1,7 +1,8 @@
 // /_sim/api flow run administration: run history, waits and the answer to a wait (an approval response, the end of a
 // delay or webhook wait). The answer schedules the host's resumeRun(runId, outcome) on the run store's scheduler.
 // Run payloads come from the run store views: no trigger input and no secure outputs (they are never journalled). Every
-// body still passes redactSecrets, because ordinary connector outputs (response headers, echoed tokens) are journalled.
+// body still passes redactSecrets, because ordinary connector outputs (response headers, echoed tokens) are journalled; only the
+// answer of a signed callback URL is the flow's own, unchanged.
 // It also starts runs on demand (POST /flow-runs, POST /flow-triggers/<flowId> for an HTTP Request trigger) and lists the
 // trigger hosts (GET /flow-triggers, flow-triggers.mjs). It serves the signed callback URL of an HTTP Request trigger
 // (POST /flow-triggers/<flowId>/callback-url answers it; any method on /flow-triggers/<flowId>/triggers/<name>/paths/invoke
@@ -17,6 +18,7 @@ import { inspectFlowTrigger, runTrackedFlow, triggerPrincipal, validateTriggerIn
 import { flowTriggersOf, flowCallbackUrl, verifyFlowCallback } from './flow-triggers.mjs';
 import { runOwned } from './dataverse-transaction-context.mjs';
 import { isExactNumeric, parseExactJson, stringifyExactJson } from './exact-numeric.mjs';
+import { decodeContent, isContentObject } from './http-content.mjs';
 import { recordHttpError, statusFromHttp } from './trace-store.mjs';
 import { setTraceHeaders } from './trace-hosts.mjs';
 import { requestChunks } from './http-body.mjs';
@@ -65,6 +67,48 @@ function withApprovalBlocks(waits, approvals) {
 function send(res, status, value, headers = {}) {
   res.writeHead(status, { ...headers, 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
   res.end(stringifyExactJson(redactSecrets(value)));
+}
+// The answer of a flow's Response action: its status, its content type and x-* headers, and its body as the flow set it (text as
+// it is, a content object as its bytes, anything else as JSON). Only those headers reach the simulator origin (never x-sim*, the
+// root's x-trace-id, cookies, redirects or a content policy), and the policy set here keeps a page the flow answers from
+// running script on that origin; a browser runs nothing from JSON, which needs none. text/plain for text without a content
+// type is assumed.
+const FORWARDED = /^(?:content-type|x-.*)$/i,
+  RESERVED = /^x-(?:sim|trace-id$)/i,
+  // One media type only: a browser takes the last type of a list.
+  JSON_TYPE = /^application\/(?:[\w.-]+\+)?json(?: *;[^,]*)?$/i;
+function flowAnswer(response) {
+  const headers = {};
+  for (const [name, value] of Object.entries(response.headers ?? {}))
+    if (FORWARDED.test(name) && !RESERVED.test(name)) headers[name.toLowerCase()] = value;
+  const value = response.body ?? null,
+    content = isContentObject(value) ? decodeContent(value) : null;
+  let bytes = value,
+    type = content?.type;
+  if (content) bytes = content.bytes;
+  else if (typeof value === 'string') type = 'text/plain; charset=utf-8';
+  else {
+    bytes = stringifyExactJson(value);
+    type = 'application/json; charset=utf-8';
+  }
+  type = headers['content-type'] || type;
+  return {
+    headers: {
+      ...headers,
+      'content-type': type,
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+      ...(JSON_TYPE.test(type) ? {} : { 'content-security-policy': 'sandbox' }),
+    },
+    bytes,
+  };
+}
+function sendFlowAnswer(res, response) {
+  const { headers, bytes } = flowAnswer(response),
+    empty = [204, 205].includes(response.status);
+  if (empty) delete headers['content-type'];
+  res.writeHead(response.status, headers);
+  res.end(empty ? undefined : bytes);
 }
 async function body(req) {
   const chunks = [];
@@ -215,9 +259,21 @@ const startError = (error, route) =>
       });
     }
     // Every answer of 400 or more records its error code and message on the root (D-R3-4).
-    const reply = (status, value, headers) => {
+    const failed = (status, value) => {
       if (span && status >= 400) recordHttpError(span, status, answerError(value, status));
+    };
+    const reply = (status, value, headers) => {
+      failed(status, value);
       send(res, status, value, headers);
+    };
+    // The caller of the signed callback URL gets what the flow answered; the administrator's route masks credentials, as every
+    // other body here.
+    const replyFlow = (response) => {
+      failed(response.status, response.body);
+      sendFlowAnswer(
+        res,
+        route === 'flow-callback' ? response : { ...response, body: redactSecrets(response.body ?? null) },
+      );
     };
     const serve = async () /* NOSONAR */ => {
       // NOSONAR: preserve state, evaluation order, and lifecycle
@@ -266,16 +322,7 @@ const startError = (error, route) =>
             kinds: ['http'],
             trigger: 'Http',
           });
-          if (response)
-            reply(
-              response.status,
-              response.body ?? null,
-              Object.fromEntries(
-                Object.entries(response.headers ?? {}).filter(
-                  ([key]) => /^(?:content-type|x-.*)$/i.test(key) && !/^(?:x-sim|x-trace-id$)/i.test(key),
-                ),
-              ),
-            );
+          if (response) replyFlow(response);
           else reply(202, { runId, status: result?.status ?? null });
           return true;
         }
@@ -351,17 +398,7 @@ const startError = (error, route) =>
             kinds: ['http'],
             trigger: 'Http',
           });
-          // Only content-type and x-* headers reach the simulator origin (never x-sim*, the root's x-trace-id, cookies, redirects or CSP).
-          if (response)
-            reply(
-              response.status,
-              response.body ?? null,
-              Object.fromEntries(
-                Object.entries(response.headers ?? {}).filter(
-                  ([name]) => /^(?:content-type|x-.*)$/i.test(name) && !/^(?:x-sim|x-trace-id$)/i.test(name),
-                ),
-              ),
-            );
+          if (response) replyFlow(response);
           else reply(202, { runId, status: result?.status ?? null });
           return true;
         }
@@ -436,9 +473,11 @@ const startError = (error, route) =>
             outputs = result;
           } else outputs = input.outputs ?? {};
           const outcome = { status: 'Succeeded', outputs };
+          // An approval keeps its own answer; any other one is kept with the run, so a restart before the resume does not lose it.
+          if (wait.kind !== 'approval') await runs.keepAnswer(wait.runId, id, outcome);
           const scheduled = runs
             .scheduler()
-            .schedule(() => resumeRun(wait.runId, outcome), 0, { name: 'flow-run-resume' });
+            .schedule(() => resumeRun(wait.runId, outcome, { waitId: id }), 0, { name: 'flow-run-resume' });
           if (scheduled === null) throw failure(503, 'SchedulerClosed', 'The runtime is closing.');
           reply(202, {
             runId: wait.runId,
