@@ -146,7 +146,12 @@ for (const isolated of [false, true])
       assert.deepEqual(events, []);
       assert.equal(staged, 0, 'business events and their durable jobs are not staged by diagnostic retention');
       assert.equal(store.committedEventSequence ?? 0, 0);
-      assert.equal(store.lastSave.mode, 'checkpoint', 'aborted business journal entries cannot be republished');
+      // A journaled file takes the trace row alone, as the difference from the durable state.
+      assert.equal(store.lastSave.mode, journalThresholdBytes ? 'checkpoint' : 'journal');
+      assert.ok(
+        !(await fs.readFile(file, 'utf8')).includes('aborted'),
+        'aborted business journal entries cannot be republished',
+      );
       assert.deepEqual(await readStateFile(file), store.snapshot());
       const reopened = await new DataStore({ file, persistence: { journalThresholdBytes } }).init();
       assert.deepEqual(reopened.snapshot(), store.snapshot());
@@ -254,7 +259,8 @@ test('a caught SDK rollback retains its trace through a promoted outer checkpoin
     },
     { incremental: true },
   );
-  assert.equal(store.lastSave.mode, 'checkpoint', 'the SDK savepoint promotes its parent before nested mutation');
+  assert.equal(store.lastSave.mode, 'journal', 'the promoted parent journals what differs from the durable state');
+  assert.ok(!(await fs.readFile(file, 'utf8')).includes('inner rejected value'));
   const persisted = await readStateFile(file);
   assert.equal(persisted.tables.x_item[0].x_name, 'outer committed value');
   assert.deepEqual(persisted.tables.plugintracelog, [trace(1), trace(2)]);

@@ -1697,9 +1697,21 @@ function sessionPanel() {
       : `<div class="notice section-gap">No local contacts to sign in as yet: create a persona below.</div>${signOutToolbar}`
   }</section>`;
 }
+/** The lists the state summary only counts (`listed`), read from their own routes into the place the views read them. */
+async function readListed(next) {
+  const target = next.config ?? next;
+  await Promise.all(
+    Object.entries(next.listed ?? {}).map(async ([name, { count, route }]) => {
+      const answer = count ? await request(route.slice('/_sim/api'.length)) : [];
+      target[name] = answer.items ?? answer;
+    }),
+  );
+}
 async function refreshOnce() {
   try {
-    state = await request('/state?summary=1');
+    const next = await request('/state?summary=1');
+    await readListed(next);
+    state = next;
     state.summaryMode = state.summaryMode === true || !state.data;
     if (powerPages()) await loadSession();
     else browserSession = undefined;
@@ -3829,7 +3841,7 @@ async function loadDataverse() {
     dataverseDisabled = false;
   } catch (error) {
     dataverseResult = undefined;
-    dataverseDisabled = error.details?.error?.code === 'DATAVERSE_DISABLED';
+    dataverseDisabled = error.details?.error?.code === 'DataverseDisabled';
     dataverseError = dataverseDisabled ? '' : error.message;
   }
 }
@@ -5425,7 +5437,7 @@ async function saveConfig(patch, { form } = {}) {
             body: JSON.stringify({ applyConfiguration }),
           });
         } catch (error) {
-          if (error.details?.error?.code?.startsWith('PACK_CONFIGURATION_PRESET_LINK')) {
+          if (error.details?.error?.code?.startsWith('PackConfigurationPresetLink')) {
             await refresh();
             if ($('#available-preset')) $('#available-preset').value = id;
             if ($('#preset-apply-configuration')) $('#preset-apply-configuration').checked = applyConfiguration;
@@ -5889,7 +5901,10 @@ async function saveRecord(path, context, draft) {
     await request(target, { method: 'PATCH', body: JSON.stringify(patch), headers: { 'X-Sim-Record-Base': baseline } });
   } catch (error) {
     if (error.status !== 409 || error.details?.error?.code !== 'RecordConflict') throw error;
-    const latest = await request(target);
+    const latest = await request(target).catch((error_) => {
+      if (error_.status === 404) return null;
+      throw error_;
+    });
     if (!latest)
       throw new Error('This record no longer exists. Copy your draft before closing the editor.', { cause: error });
     const { keys, fields } = conflictingFields(context, latest, patch);

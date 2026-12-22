@@ -138,7 +138,7 @@ test('without --allow-live-writes the /_sim switch is refused, status reports di
   const refused = await configure({ origin, allowWrites: true });
   assert.equal(refused.status, 403);
   const body = await refused.json();
-  assert.match(JSON.stringify(body), /LIVE_WRITES_DISABLED/);
+  assert.match(JSON.stringify(body), /LiveWritesDisabled/);
   assert.match(JSON.stringify(body), /start the Mirage with --allow-live-writes/);
   // Turning the switch off stays possible.
   assert.equal((await configure({ origin, allowWrites: false })).status, 200);

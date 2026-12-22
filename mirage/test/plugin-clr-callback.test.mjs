@@ -10,11 +10,20 @@ import { createChangeLog, nextRowVersion } from '../lib/dataverse-changes.mjs';
 import { besideWaitingStep, runAtomic } from '../lib/dataverse-transaction-context.mjs';
 import { createRequestContext, runWithRequest } from '../lib/request-context.mjs';
 import { NS } from '../lib/dataverse-soap-xml.mjs';
+import { stateTrackingChecks } from '../lib/state-tracking.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { CLR_SKIP, clrSdk, compileClr } from './fixtures/clr-sdk.mjs';
 import { entityValue, execute, pair, refValue, str, valueEl } from './support/soap-requests.mjs';
 import { clientCredentialsCall, signedInRequester } from './support/web-api.mjs';
 import { assemblyXml, disableSteps, pluginFixture, pluginId, stepXml } from './plugin-fixture.mjs';
+
+// Every copy a waiting step makes on first use is compared with a whole copy, and a difference fails the call.
+test.before(() => {
+  stateTrackingChecks.verify = true;
+});
+test.after(() => {
+  stateTrackingChecks.verify = false;
+});
 
 const source = `using System;
 using System.Net.Http;

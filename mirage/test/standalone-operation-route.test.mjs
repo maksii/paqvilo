@@ -89,11 +89,7 @@ test('the standalone host refuses unknown administration paths and non-boolean q
   ]) {
     const { status, body } = await call(method, suffix);
     assert.equal(status, 404, `${method} ${suffix}`);
-    assert.deepEqual(
-      body.error,
-      { code: 'INVALID_REQUEST', message: 'Admin endpoint not found.' },
-      `${method} ${suffix}`,
-    );
+    assert.deepEqual(body.error, { code: 'NotFound', message: 'Admin endpoint not found.' }, `${method} ${suffix}`);
   }
   for (const suffix of ['/state?summary=maybe', '/preflight?strict=maybe']) {
     const { status, body } = await call('GET', suffix);

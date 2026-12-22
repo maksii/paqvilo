@@ -353,9 +353,9 @@ A classic workflow's `trace()` lines are events on its `workflow` span and its r
 | `X-Sim-Parent-Trace`   | inbound   | The span the request belongs under: a span id or an earlier request's audit id.                                             |
 | `X-Sim-Trace-Id`       | inbound   | An audit id: without `X-Sim-Parent-Trace`, the request joins under the span that names that audit entry.                    |
 | `X-Sim-Parent-Request` | inbound   | The span (or audit id) of the request a new activity follows; the root keeps its own trace and links with `parent-request`. |
-| `X-Trace-Id`           | response  | The request's trace id, on every host (none at level `off`).                                                                |
+| `X-Trace-Id`           | response  | The request's trace id, on every host (none at level `off`); a visitor's `json()` returns it as `traceId`.                  |
 | `X-Sim-Span-Id`        | response  | The request's root span id.                                                                                                 |
-| `X-Sim-Trace-Id`       | response  | The request's audit entry id on the Power Pages host (`connectRuntime` sessions read it as `traceId`).                      |
+| `X-Sim-Trace-Id`       | response  | The request's audit entry id on the Power Pages host (a visitor's `json()` returns it as `auditId`).                        |
 
 Only UUID-shaped values count; anything else is ignored and the request starts a new trace. A retained parent decides
 the trace over a different `X-Trace-Id`. An unknown parent with a retained `X-Trace-Id` joins one level under that

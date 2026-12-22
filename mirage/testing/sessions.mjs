@@ -192,7 +192,7 @@ export async function createPortalSession(
   };
   // Session controls need the current transport modes and CSRF token, not a
   // verification snapshot and a walk of every implementation file.
-  const state = await administration('/status');
+  const state = await administration('/status?summary=1');
   if (state.mode === 'live' || state.pageMode === 'live')
     throw failure('Portal session automation requires a local Mirage runtime.', 'LocalRuntimeRequired', 409);
   csrf = state.csrf;
@@ -262,7 +262,9 @@ export async function createPortalSession(
       });
       return {
         status: response.status,
-        traceId: response.headers.get('x-sim-trace-id'),
+        // The trace (runtime.trace.tree, audit({ traceId })) and the audit entry (audit({ correlationId })) of the request.
+        traceId: response.headers.get('x-trace-id'),
+        auditId: response.headers.get('x-sim-trace-id'),
         body: response.status === 204 ? null : await response.json(),
       };
     },

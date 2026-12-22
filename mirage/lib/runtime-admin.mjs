@@ -4,6 +4,7 @@ import { linkedRecord, recordBaseline } from '../admin/record-edit.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
 import { platformSettingEntries, validatePlatformOverrides } from './platform-settings.mjs';
 import { sameToken } from './admin-origin.mjs';
+import { createRecordChecks, queryInteger } from './admin-record-checks.mjs';
 /** The Content-Security-Policy of the /_sim/ administration page on both hosts: same-origin only, no inline script or style. */
 export const ADMIN_CSP =
   "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
@@ -67,6 +68,8 @@ export function queryFlag(params, name) {
     parameter: name,
   });
 }
+// What a client needs to control the runtime: the token, which sources it runs and whether it is local (?summary=1).
+const controlStatus = ({ csrf, runtime, sourceDir, mode, pageMode }) => ({ csrf, runtime, sourceDir, mode, pageMode });
 /** Content type of an admin asset; modules are text/javascript. */
 export const adminAssetType = (name) => {
   if (name.endsWith('.css')) return 'text/css; charset=utf-8';
@@ -125,9 +128,12 @@ export function createRuntimeAdminRouter({
   dataverseAdmin,
   staffSession,
 }) {
+  const checks = createRecordChecks(store);
   const pagedRecords = (res, url, entity) => {
     const identity = { admin: true };
-    const pageSize = Math.min(100, Math.max(1, Number.parseInt(url.searchParams.get('pageSize'), 10) || 25));
+    const pageSize = queryInteger(url.searchParams, 'pageSize', { max: 100, fallback: 25 });
+    const wantedPage = queryInteger(url.searchParams, 'page', { fallback: 1 });
+    checks.sort(entity, url.searchParams.get('sort'), url.searchParams.get('order'));
     const search = (url.searchParams.get('search') ?? '').trim().toLowerCase();
     // References to a linked ID can fill earlier pages. Locate the exact row during the normal
     // filtered read and return only its page, without reading the other pages into the browser.
@@ -161,10 +167,10 @@ export function createRuntimeAdminRouter({
       });
       if (index >= 0) index = rows.indexOf(selected);
     }
-    const requested = index >= 0 ? Math.floor(index / pageSize) + 1 : Number.parseInt(url.searchParams.get('page'), 10);
+    const requested = index >= 0 ? Math.floor(index / pageSize) + 1 : wantedPage;
     const total = rows.length,
       pageSizeCount = Math.max(1, Math.ceil(total / pageSize)),
-      page = Math.min(pageSizeCount, Math.max(1, requested || 1));
+      page = Math.min(pageSizeCount, requested);
     return json(res, 200, {
       items: rows.slice((page - 1) * pageSize, page * pageSize),
       total,
@@ -187,17 +193,24 @@ export function createRuntimeAdminRouter({
       ) {
         return pagedRecords(res, url, entity);
       }
-      if (method === 'GET')
-        return json(
-          res,
-          200,
-          id ? await store.get(entity, id, identity, options) : await store.query(entity, url.searchParams, identity),
-        );
+      if (method === 'GET' && id) {
+        const row = await store.get(entity, id, identity, options);
+        if (!row) throw error('Record not found.', 404, 'NotFound');
+        return json(res, 200, row);
+      }
+      if (method === 'GET') {
+        checks.query(entity, url.searchParams);
+        return json(res, 200, await store.query(entity, url.searchParams, identity));
+      }
       return change(async () => {
-        if (method === 'POST' && !id)
-          return json(res, 201, await store.create(entity, await jsonObjectBody(req), identity));
+        if (method === 'POST' && !id) {
+          const row = await jsonObjectBody(req);
+          checks.body(entity, row);
+          return json(res, 201, await store.create(entity, row, identity));
+        }
         if (method === 'PATCH' && id) {
           const patch = await jsonObjectBody(req);
+          checks.body(entity, patch);
           const updated = await patchRecord(
             store,
             entity,
@@ -225,19 +238,19 @@ export function createRuntimeAdminRouter({
       status &&
         (async (c) => {
           if (c.method !== 'GET' || c.relative !== '/status') return false;
+          const summary = queryFlag(c.url.searchParams, 'summary');
           // An asynchronous status provider resolves before its chunks are encoded.
           const value = await status();
+          if (summary) return c.answer(controlStatus(value));
           return c.answer(value, statusChunks ? { chunks: statusChunks(value) } : undefined);
         }),
     ],
     [
       '/state',
-      // ?summary is validated as on the Power Pages host; a host whose state is always a summary answers it either way.
       state &&
         ((c) => {
           if (c.method !== 'GET' || c.relative !== '/state') return false;
-          queryFlag(c.url.searchParams, 'summary');
-          return c.answer(state(c.url));
+          return c.answer(state({ summary: queryFlag(c.url.searchParams, 'summary') }));
         }),
     ],
     [
@@ -247,7 +260,7 @@ export function createRuntimeAdminRouter({
           if (c.relative !== '/config') return false;
           if (c.method === 'GET' && configuration) return c.answer(configuration());
           if (c.method === 'PATCH' && configure)
-            return c.answer(change(async () => configure(await jsonObjectBody(c.req))));
+            return c.answer(change(async () => configure(await jsonObjectBody(c.req), c.url.searchParams)));
           return false;
         }),
     ],

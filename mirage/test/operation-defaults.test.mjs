@@ -127,6 +127,29 @@ test('a standalone organization uses the setting and the pack defaults the same 
   assert.equal(await app.mode(draftFlow), 'disabled');
 });
 
+for (const [host, options] of [
+  ['portal', {}],
+  ['standalone', { runtime: { kind: 'dataverse-api' }, dataverse: { enabled: true, port: 0 }, sourceDir: undefined }],
+])
+  test(`changing several operations of a ${host} runtime keeps the default modes of the others`, async (t) => {
+    const { start } = await operationFixture(t);
+    const app = await start({ ...options, packs: [contoso()], operations: defaults });
+    const change = (operations) => app.call('/operations', 'PATCH', { operations });
+    assert.equal((await change({ [activeFlow]: disabled })).status, 200);
+    // `logs` names the flows of every order so far.
+    const first = await app.order();
+    assert.equal(first.note, 'from the linked rule');
+    assert.deepEqual(first.logs, ['Draft'], 'only the changed flow stops');
+    assert.equal((await change({ [activeFlow]: null, [draftFlow]: disabled })).status, 200);
+    assert.deepEqual((await app.order()).logs, ['Active', 'Draft'], 'the active flow runs, the draft flow does not');
+    assert.equal((await change({ [draftFlow]: null })).status, 200);
+    assert.deepEqual(
+      (await app.order()).logs,
+      ['Active', 'Active', 'Draft', 'Draft'],
+      'a reset returns to the default',
+    );
+  });
+
 test('preflight reports the modes the runtime would start with', async (t) => {
   const { root } = await operationFixture(t);
   const report = await preflight({

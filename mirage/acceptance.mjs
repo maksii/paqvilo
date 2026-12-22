@@ -352,6 +352,17 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
     }
     return rows;
   };
+  // The ID column of a table: its mapping, else the Dataverse default.
+  const idColumnOf = async (entity) => {
+    const response = await fetch(new URL('/__sim/api/mappings', local.origin), {
+      signal: AbortSignal.timeout(timeout),
+    }).catch((error) => {
+      throw localUnreachable(local.origin, error, timeout);
+    });
+    if (!response.ok) throw new Error(`Simulator table mappings returned HTTP ${response.status}`);
+    const mapping = (await response.json()).find(({ logicalName }) => logicalName === entity);
+    return mapping?.idColumn ?? `${entity}id`;
+  };
   const requireLocal = (state) => {
     if (
       state.config?.mode !== 'local' ||
@@ -1184,10 +1195,7 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
               throw new Error(
                 `Expected ${step.count ?? 1} matching ${step.entity} records, observed ${matches.length}.`,
               );
-            if (step.variable) {
-              const mapping = current.config.mappings.find((mapping) => mapping.logicalName === step.entity);
-              variables[step.variable] = matches[0][step.idColumn ?? mapping?.idColumn ?? `${step.entity}id`];
-            }
+            if (step.variable) variables[step.variable] = matches[0][step.idColumn ?? (await idColumnOf(step.entity))];
             entry.matchCount = matches.length;
           } else if (step.action === 'screenshot') await capture(step.name ?? String(stepIndex + 1));
           else throw new Error(`Unsupported acceptance action ${step.action}`);

@@ -85,7 +85,12 @@ const run = (file, args) =>
   });
 
 /** The running processes of a POSIX process group; one that has ended and waits for its parent is not running. */
-async function groupMembers(group) {
+export async function groupMembers(group) {
+  try {
+    process.kill(-group, 0);
+  } catch (error) {
+    if (error.code === 'ESRCH') return [];
+  }
   if (process.platform !== 'linux') {
     const rows = (await run('ps', ['-A', '-o', 'pid=,pgid=,stat=']))
       .split('\n')

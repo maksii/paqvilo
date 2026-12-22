@@ -535,7 +535,7 @@ test('HTTP: explicit online frame providers preserve local API/script policy and
   assert.equal((await call('/')).headers.get('content-security-policy'), null);
   assert.equal((await call('/__sim/api/config', 'PATCH', { confinePortalPages: true })).status, 200);
   assert.match((await call('/')).headers.get('content-security-policy'), /frame-src 'self'$/);
-  const allowed = await call('/__sim/api/config', 'PATCH', {
+  const allowed = await call('/__sim/api/config?summary=1', 'PATCH', {
     externalFrameOrigins: ['https://app.powerbi.com'],
   });
   assert.equal(allowed.status, 200);
@@ -562,7 +562,7 @@ test('HTTP: explicit online frame providers preserve local API/script policy and
       externalFrameOrigins: value,
     });
     assert.equal(rejected.status, 400);
-    assert.equal((await rejected.json()).error.code, 'EXTERNAL_FRAME_ORIGIN_INVALID');
+    assert.equal((await rejected.json()).error.code, 'ExternalFrameOriginInvalid');
   }
   const after = await (await call('/__sim/api/state?summary=1')).json();
   assert.deepEqual(after.config.externalFrameOrigins, ['https://app.powerbi.com']);
@@ -628,7 +628,9 @@ test('HTTP: summary omits database payloads and record pages preserve CRUD and s
   const summary = await (await call('/__sim/api/state?summary=1')).json();
   assert.equal(Object.hasOwn(summary, 'data'), false);
   assert.equal(summary.status.tableCounts.contact, 2);
-  assert.equal(summary.config.mappings[0].logicalName, 'contact');
+  const mappings = await (await call(summary.listed.mappings.route)).json();
+  assert.equal(mappings[0].logicalName, 'contact');
+  assert.equal(mappings.length, summary.listed.mappings.count);
   const first = await (await call('/__sim/api/records/contact?page=1&pageSize=1')).json();
   const second = await (await call('/__sim/api/records/contact?page=2&pageSize=1')).json();
   assert.equal(first.total, 2);
@@ -944,7 +946,7 @@ test('HTTP: built-in presets are discoverable and apply to an older persisted st
   assert.ok(
     state.status.availablePresets.some((preset) => preset.id === 'open-sandbox' && preset.source === 'builtin'),
   );
-  const response = await call('/__sim/api/presets/open-sandbox/apply', 'POST');
+  const response = await call('/__sim/api/presets/open-sandbox/apply?summary=1', 'POST');
   assert.equal(response.status, 200);
   assert.equal((await response.json()).config.permissionMode, 'permissive');
 });

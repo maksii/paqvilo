@@ -281,7 +281,7 @@ test('successive private journal stages compare against the durable receipt and 
   } finally {
     JSON.stringify = stringify;
   }
-  assert.equal(encoded, 1, 'The preceding committed fingerprint is reused before the next stage.');
+  assert.equal(encoded, 0, 'A row no stage takes is neither hashed nor written.');
   store.state.tables.widget[0].name = 'Changed between stages';
   await store.initialize(() => {});
   assert.equal((await new DataStore({ file }).init()).state.tables.widget[0].name, 'Changed between stages');

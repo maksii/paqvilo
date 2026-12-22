@@ -9,6 +9,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
 import { isAlive } from '../lense/process-identity.mjs';
 import { holdLoopbackPort } from '../mirage/lib/loopback-port.mjs';
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
@@ -174,6 +175,41 @@ test('Ctrl+C in a terminal, sent to the whole process group, still cleans up onc
   assert.deepEqual(pids.map(isAlive), [false, false]);
   assert.deepEqual((await notes(file)).slice(1), ['SIGTERM'], 'one cleanup');
 });
+
+test(
+  'Ctrl+C while the services run and the runtime still starts stops both cleanly',
+  { skip: POSIX_ONLY },
+  async (t) => {
+    const { target, directory, services, file } = await site(t);
+    // The phase is reported in the middle of the start, so the signal arrives before the runtime prints its address.
+    const interrupt = path.join(directory, 'interrupt.mjs');
+    await fs.writeFile(
+      interrupt,
+      `const write = process.stderr.write.bind(process.stderr);
+process.stderr.write = (chunk, ...rest) => {
+  const written = write(chunk, ...rest);
+  if (String(chunk).includes('"listener-ready"')) process.kill(process.pid, 'SIGINT');
+  return written;
+};`,
+    );
+    const child = spawn(
+      process.execPath,
+      [
+        ...['--import', pathToFileURL(interrupt).href, path.resolve(cli, '../../mirage/cli.mjs')],
+        ...['serve', ...target, '--profile', 'team', '--port', '0'],
+      ],
+      { cwd: directory, detached: true, stdio: ['ignore', 'ignore', 'pipe'] },
+    );
+    ownedFixture(t).add(() => endGroup(child.pid));
+    let stderr = '';
+    child.stderr.setEncoding('utf8').on('data', (chunk) => (stderr += chunk));
+    const exit = await once(child, 'close');
+    const pids = await services();
+    assert.deepEqual(exit, [0, null], stderr);
+    assert.deepEqual(pids.map(isAlive), [false, false]);
+    assert.deepEqual((await notes(file)).slice(1), ['SIGTERM'], 'one cleanup');
+  },
+);
 
 const devServerOwner = `
 import { startCodeAppDevServers } from ${JSON.stringify(new URL('../lense/code-app-dev-servers.mjs', import.meta.url).href)};

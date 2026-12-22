@@ -1,4 +1,4 @@
-import { registerRuntimeShutdown } from './lib/runtime-shutdown.mjs';
+import { holdShutdownSignals, registerRuntimeShutdown } from './lib/runtime-shutdown.mjs';
 import { holdStartToken, lockHost } from '../lense/process-identity.mjs';
 import { startChannelReporter } from '../lense/start-channel.mjs';
 import fs from 'node:fs/promises';
@@ -543,7 +543,10 @@ export async function runMirageCommand( // NOSONAR: the command dispatch of the 
   // Start-up progress goes to the start-up log (stderr) and, when a toolkit command started this runtime and waits for
   // it, to that command (lense/start-channel.mjs).
   const announceStartup = processEntry ? startChannelReporter() : () => {};
+  let heldSignals = null;
   const reportStartup = (event) => {
+    // From here on an interrupted start would leave companion services behind.
+    if (command === 'serve' && event.phase === 'companion-services') heldSignals ??= holdShutdownSignals();
     err(JSON.stringify({ type: 'runtime-startup', ...event }));
     announceStartup(event);
   };
@@ -898,7 +901,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
                 2,
               ),
             );
-            ({ stop } = registerRuntimeShutdown({ close: () => simulator.close(), discovery }));
+            ({ stop } = registerRuntimeShutdown({ close: () => simulator.close(), discovery, held: heldSignals }));
             const started = simulator.status();
             out(
               JSON.stringify(
@@ -1086,6 +1089,16 @@ Live access uses the selected connected browser identity. Exact parity requires 
             2,
           ),
         );
+        // Before the report: a caller may stop the runtime as soon as it reads the address.
+        ({ stop } = registerRuntimeShutdown({
+          close: async () => {
+            const results = await Promise.allSettled(sessions.map(({ simulator }) => simulator.close()));
+            const errors = results.filter((result) => result.status === 'rejected').map((result) => result.reason);
+            if (errors.length) throw new AggregateError(errors, 'Runtime shutdown failed');
+          },
+          discovery,
+          held: heldSignals,
+        }));
         out(
           JSON.stringify(
             {
@@ -1124,14 +1137,6 @@ Live access uses the selected connected browser identity. Exact parity requires 
             2,
           ),
         );
-        ({ stop } = registerRuntimeShutdown({
-          close: async () => {
-            const results = await Promise.allSettled(sessions.map(({ simulator }) => simulator.close()));
-            const errors = results.filter((result) => result.status === 'rejected').map((result) => result.reason);
-            if (errors.length) throw new AggregateError(errors, 'Runtime shutdown failed');
-          },
-          discovery,
-        }));
         reportStartup({ phase: 'ready', elapsedMs: Math.round(performance.now()) });
       } else {
         let sourceDir = args.source,
@@ -1438,6 +1443,12 @@ Live access uses the selected connected browser identity. Exact parity requires 
                   2,
                 ),
               );
+              // Before the report: a caller may stop the runtime as soon as it reads the address.
+              ({ stop } = registerRuntimeShutdown({
+                close: () => simulator.close(),
+                discovery,
+                held: heldSignals,
+              }));
               const {
                 config: startedConfig,
                 status: startedStatus,
@@ -1472,7 +1483,6 @@ Live access uses the selected connected browser identity. Exact parity requires 
                   2,
                 ),
               );
-              ({ stop } = registerRuntimeShutdown({ close: () => simulator.close(), discovery }));
               reportStartup({ phase: 'ready', elapsedMs: Math.round(performance.now()) });
             }
           } catch (error) {
@@ -1483,6 +1493,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
       }
     }
   } catch (error) {
+    heldSignals?.release();
     invocationError(error);
     exitCode = command === 'preflight' ? 2 : 1;
   }

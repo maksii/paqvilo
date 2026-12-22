@@ -7,6 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { Worker } from 'node:worker_threads';
 import { parseSetting, resolveCatalogueSettings, runtimeIdentity, runtimeOptions } from '../lib/config-keys.mjs';
 import { readStateFile } from '../lib/state-storage.mjs';
@@ -229,13 +230,14 @@ test(
       assert.equal(created.status, 201);
       const { secret, systemuserid } = await created.json();
       const { origin, tenantId } = app.dataverse;
-      const serviceApp = await service(t, { api: { origin, tenantId }, appId, secret });
+      const serviceApp = await service(t, { api: { origin, tenantId }, appId, secret, afterCommit: mode === 0 });
       const call = await clientCredentialsCall(app.dataverse, appId, secret);
       const done = once(serviceApp.worker, 'message', { signal: t.signal });
       const results = await Promise.all(
         [1, 2].map((i) => call('POST', 'fx_widgets', { fx_title: 'callback ' + serviceApp.origin + 'work/' + i })),
       );
       for (const response of results) assert.equal(response.status, 204, await response.text());
+      if (mode === 0) serviceApp.worker.postMessage('committed');
       const [outcomes] = await done;
       assert.deepEqual(outcomes, [204, 204]);
       const rows = app.store.snapshot().tables.fx_widget;
@@ -249,7 +251,7 @@ test(
 );
 
 async function configureOutbound(app, pluginOutbound, status = 200) {
-  const response = await fetch(app.url + '/_sim/api/config', {
+  const response = await fetch(app.url + '/_sim/api/config?summary=1', {
     method: 'PATCH',
     headers: { 'content-type': 'application/json', 'x-sim-csrf': app.csrf },
     body: JSON.stringify({ pluginOutbound }),
@@ -600,6 +602,58 @@ test(
     await check();
     await app.close();
     await check();
+  },
+);
+
+const chattyPlugin = `using System;
+using Microsoft.Xrm.Sdk;
+[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+namespace Invented.WidgetRules {
+ public sealed class Validate : IPlugin {
+  public void Execute(IServiceProvider services) {
+   var tracing = (ITracingService)services.GetService(typeof(ITracingService));
+   for (var line = 0; line < 320; line++) tracing.Trace("ok " + line);
+  }
+ }
+}`;
+
+// @test-kind contract: Paqvilo's own diagnostics list and runtime log; no native behaviour is claimed.
+test(
+  'a chatty successful CLR trace logs no warning and leaves every earlier finding',
+  { skip: CLR_SKIP },
+  async (t) => {
+    const app = await createSimulator({
+      ...(await uploadedPlugin(t, chattyPlugin)),
+      logs: { retain: 2000 },
+      trace: { level: 'full' },
+    });
+    ownedFixture(t).add(() => app.close());
+    const read = async (route) => (await fetch(app.url + '/_sim/api' + route)).json();
+    // An earlier finding the plug-in output used to push out of the shared 300-entry buffer.
+    assert.equal((await fetch(app.url + '/_api/undeclared_rows')).status >= 400, true);
+    const findings = (list) => list.filter((item) => item.code !== 'PLUGIN_CLR_TRACE');
+    const before = findings((await read('/diagnostics')).diagnostics);
+    assert.ok(before.some((item) => item.path === '/_api/undeclared_rows'));
+    const response = await fetch(app.url + '/_api/fx_widgets', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', __RequestVerificationToken: app.csrf },
+      body: JSON.stringify({ fx_title: 'Chatty' }),
+    });
+    assert.equal(response.status, 204, await response.text());
+    const after = (await read('/diagnostics')).diagnostics;
+    const traces = after.filter((item) => item.code === 'PLUGIN_CLR_TRACE');
+    assert.equal(traces.length, 300, 'the output buffer has its own bound');
+    assert.equal(traces.at(-1).message, 'ok 319', 'and keeps the latest lines');
+    assert.ok(traces.every((item) => item.severity === 'info' && item.traceId));
+    for (const finding of before)
+      assert.ok(
+        after.some((item) => isDeepStrictEqual(item, finding)),
+        finding.code,
+      );
+    const lines = (await read('/logs?type=diagnostic&limit=1000')).items ?? [];
+    const traceLines = lines.filter((line) => line.diagnostic?.code === 'PLUGIN_CLR_TRACE');
+    assert.equal(traceLines.length, 320);
+    assert.deepEqual([...new Set(traceLines.map((line) => line.level))], ['info']);
   },
 );
 

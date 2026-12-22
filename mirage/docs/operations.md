@@ -97,6 +97,27 @@ profile or service, the key and close matches.
 A separate persona runtime starts with the `operations` setting and the pack defaults. It does not take over the
 `operations` and `pluginRules` of the startup profile.
 
+### Change several operations at once
+
+`PATCH /_sim/api/operations` on both hosts changes the operations it names and keeps
+every other override. The administration token applies as for the other writes.
+
+```json
+{
+  "operations": { "cloud-flow:<id>": { "mode": "placeholder" }, "server-logic:<id>": null },
+  "uploadedAssemblies": "placeholder"
+}
+```
+
+- `operations` maps an operation key to its override; `null` resets it. An unknown key (404), an invalid override (400)
+  or a mode the operation cannot run (409) refuses the whole request.
+- `uploadedAssemblies` sets the mode of every plug-in step that runs an
+  [uploaded assembly](dataverse-plugins.md#uploaded-assemblies-run-by-default): `clr`, `placeholder`, or `default` to reset
+  them. Steps with a pack handler or a web hook are not changed. A step that cannot take the mode (disabled in the
+  export, unsupported) is listed in `skipped` with its `reason`. An entry in `operations` wins.
+
+The answer is `{ ok, applied: [{ key, mode }], skipped: [{ key, reason }] }`, where `mode` is the mode after the change.
+
 ## Execution boundary
 
 Imported routes keep their exported web-role checks, and local data access applies the current identity and table
