@@ -553,7 +553,8 @@ access permissions](https://learn.microsoft.com/en-us/power-pages/security/websi
 - The default local page supports readable record-type counts and filters with `Search/FacetedView` and
   `Search/RecordTypeFacetsEntities`. Modified date, product and rating facets remain unsupported. The Liquid
   `searchindex` results contain no facets.
-- With no indexed table, or Dataverse search off for the organization (`isexternalsearchindexenabled` false), search
+- With no indexed table, or Dataverse search off for the organization (`isexternalsearchindexenabled` or the platform setting
+  `IsExternalSearchIndexEnabled` false), search
   returns no results and `PORTAL_SEARCH_UNAVAILABLE`; with `liquidServiceTags: observed` it renders the observed Liquid
   error. An export that selects legacy search (`Search/EnableDataverseSearch` false) still searches local data when
   the organization's index is off, because the local scan needs no index; with live data or live pages it does not.

@@ -13,6 +13,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { importPortal } from './lib/importer.mjs';
 import { importSolutionData } from './lib/solution-data.mjs';
+import { fetchLimitsOf, platformValues } from './lib/platform-settings.mjs';
 import { inventoryPortalQueries } from './query-inventory.mjs';
 import {
   FETCH_AGGREGATES,
@@ -896,7 +897,7 @@ function scanInventorySources(sources, clientWrappers, state) {
   }
 }
 
-function analyzeFetchSources(fetchSources, features, featureOrigins, failures, includeFetchXml) {
+function analyzeFetchSources(fetchSources, features, featureOrigins, failures, { includeFetchXml, limits }) {
   let parsedFetch = 0;
   const fetchOrigins = new Map();
   const fetchBlocks = [];
@@ -929,6 +930,7 @@ function analyzeFetchSources(fetchSources, features, featureOrigins, failures, i
       // validated by Dataverse; Liquid blocks and form metadata run in the portal.
       planFetch(result.tree, {
         profile: ['webapi', 'literal'].includes(item.origin) ? 'webapi' : 'portal',
+        limits,
       });
     } catch (error) {
       failures.push({
@@ -1002,7 +1004,7 @@ function unsupportedFeatures(matrix) {
 
 export async function inventoryWebApi(
   portalRoot,
-  { solutionRoots = [], includeFetchXml = false, clientWrappers = [] } = {},
+  { solutionRoots = [], includeFetchXml = false, clientWrappers = [], platform = null } = {},
 ) {
   const root = await fs.realpath(path.resolve(portalRoot));
   const portal = await importPortal(root);
@@ -1021,7 +1023,8 @@ export async function inventoryWebApi(
     features,
     featureOrigins,
     failures,
-    includeFetchXml,
+    // The limits that the project's platform settings give its runtime.
+    { includeFetchXml, limits: fetchLimitsOf(platformValues({ simulator: { platformDefaults: platform } })) },
   );
   let solution = null;
   if (solutionRoots.length) {
@@ -1082,6 +1085,7 @@ async function main(args) {
   const result = await inventoryWebApi(inputs.sourceDir, {
     solutionRoots: inputs.solutionRoots,
     clientWrappers: options['client-wrapper'] ?? [],
+    platform: inputs.platform,
   });
   const json = options.json;
   if (json) {

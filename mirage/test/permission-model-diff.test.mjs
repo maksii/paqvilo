@@ -1,3 +1,4 @@
+// @test-kind contract: comparePermissionModels reports which compiled grants widen or narrow between two permission models, without reading rows
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildPermissionModel, comparePermissionModels } from '../fixtures.mjs';
@@ -111,18 +112,27 @@ test('parent predicates are structural and inherited role changes remain visible
   );
 });
 
-test('a child with no readable parent grants no rows despite its own enabled read flag', () => {
+// @test-kind observation: recorded 2026-12-22 on a Power Pages site, two runs: a Parent scope reads its child rows although the parent permission grants no Read; only reads were recorded, so every other right still needs it
+test('a parent permission that loses Read keeps the read grant of its child and drops the other rights', () => {
   const parent = (rights) => grant('root', { entity: 'x_group', rights });
   const child = grant('child', {
     scope: 'parent',
     roles: [],
+    rights: ['read', 'update', 'delete'],
     adx_parententitypermission: 'root',
     adx_parentrelationship: 'x_item_group',
   });
-  const a = compile(fixture([parent(['read']), child]));
-  const b = compile(fixture([parent(['delete']), child]));
-  const report = comparePermissionModels(a, b);
-  assert.equal(report.changes.find((change) => change.entity === 'x_item').classification, 'narrower');
+  const report = comparePermissionModels(
+    compile(fixture([parent(['read']), child])),
+    compile(fixture([parent(['delete']), child])),
+  );
+  const changes = report.changes.map(({ entity, operation, classification }) => [entity, operation, classification]);
+  assert.deepEqual(changes.sort(), [
+    ['x_group', 'delete', 'wider'],
+    ['x_group', 'read', 'narrower'],
+    ['x_item', 'delete', 'narrower'],
+    ['x_item', 'update', 'narrower'],
+  ]);
 });
 
 test('changed compiled relationships and unresolved exports cannot silently qualify as access reductions', () => {

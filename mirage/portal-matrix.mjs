@@ -930,7 +930,10 @@ async function resolveProjectTargets(options) {
       deploymentProfiles: cfg.mirageConfig?.deploymentProfiles,
       environmentVariables: {},
       lcid: 1033,
-      simulatorOptions: { deploymentProfiles: cfg.mirageConfig?.deploymentProfiles },
+      simulatorOptions: {
+        platform: cfg.mirageConfig?.platform,
+        deploymentProfiles: cfg.mirageConfig?.deploymentProfiles,
+      },
       createRuntime,
       sweepOptions: {
         site: cfg.siteName,
@@ -1214,7 +1217,10 @@ async function liquidStage(target, context) {
 
 async function webapiStage(target, context) {
   const { inventoryWebApi } = await import('./webapi-inventory.mjs');
-  const report = await inventoryWebApi(target.sourceDir, { solutionRoots: target.solutionRoots });
+  const report = await inventoryWebApi(target.sourceDir, {
+    solutionRoots: target.solutionRoots,
+    platform: target.simulatorOptions?.platform,
+  });
   context.details.webapi = report;
   return {
     sources: report.sourceCount,

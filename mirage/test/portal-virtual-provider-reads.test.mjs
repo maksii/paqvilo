@@ -19,7 +19,7 @@ const READER = 'af000000-0000-4000-8000-000000000008';
 const PARENT = 'af000000-0000-4000-8000-000000000011';
 const FETCH = '<fetch><entity name="test_external"><attribute name="title"/></entity></fetch>';
 
-async function fixture(t, { parent = false, custom = false, intersect = null } = {}) {
+async function fixture(t, { parent = false, custom = false, intersect = null, parentRights = ['read'] } = {}) {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'portal-virtual-provider-'));
   ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
   const sourceDir = path.join(directory, 'site');
@@ -207,7 +207,7 @@ export default { id: 'external-fixture', name: 'External fixture', description: 
           scope: 'contact',
           field: 'person',
           roles: ['Reader'],
-          operations: ['read'],
+          operations: parentRights,
         },
       ],
       simulator: {
@@ -314,6 +314,28 @@ test('portal Parent grants read their relationship predicate from the current pr
   assert.deepEqual(await collection(fetchxml), []);
   assert.equal((await get(`/_api/test_containers(${CONTAINER})?${odata}`)).status, 403);
   assert.deepEqual(app.store.tableRows('test_external'), stale);
+});
+
+// @test-kind security: the recorded rule for a parent permission without Read (2026-12-22, stored tables) applied to a virtual parent table: its scope is read from the current provider rows, and its own rows stay refused
+test('a virtual parent table filters its child rows although its permission grants no Read', async (t) => {
+  const { get, writeProviderRows } = await fixture(t, { parent: true, parentRights: ['update'] });
+  const child = '<fetch><entity name="test_container"><attribute name="title"/></entity></fetch>';
+  const routes = ['/_api/test_containers?$select=title', `/_api/test_containers?fetchXml=${encodeURIComponent(child)}`];
+  const titles = async () => {
+    const answers = [];
+    for (const route of routes) answers.push(await titlesOf(await get(route)));
+    return answers;
+  };
+  assert.deepEqual(await titles(), [['Container'], ['Container']]);
+  assert.equal((await get('/_api/test_externals?$select=title')).status, 403);
+  assert.equal((await get(`/_api/test_containers(${CONTAINER})?$select=title`)).status, 200);
+
+  await writeProviderRows('Provider moved away', OTHER);
+  assert.deepEqual(await titles(), [[], []]);
+  assert.equal((await get(`/_api/test_containers(${CONTAINER})?$select=title`)).status, 403);
+
+  await writeProviderRows(null);
+  for (const route of routes) await assertRefused(await get(route), 400, 'VirtualProviderFailed');
 });
 
 // @test-kind security: enabled enhanced Custom Access filters fresh provider rows rather than a formerly admitted mirror

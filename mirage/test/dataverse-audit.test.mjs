@@ -585,6 +585,20 @@ test('user access rows need the organization flags and are written once per inte
   assert.equal(await recordUserAccess(api, who, 'web'), false);
 });
 
+// @test-kind contract: a project's platform values come before the organization row
+test('user access auditing and its interval follow the platform values of the project', async () => {
+  const api = await setup({ org: false });
+  const platformDefaults = { IsAuditEnabled: true, IsUserAccessAuditEnabled: true, UserAccessAuditingInterval: 1 };
+  api.store.state.simulator = { platformDefaults };
+  const who = { systemUserId: CALLER };
+  assert.equal(await recordUserAccess(api, who, 'web'), true);
+  assert.equal(await recordUserAccess(api, who, 'web'), false);
+  api.clock = () => CLOCK + 3600000;
+  assert.equal(await recordUserAccess(api, who, 'web'), true);
+  api.store.state.simulator.platformOverrides = { IsUserAccessAuditEnabled: false };
+  assert.equal(await recordUserAccess(api, { systemUserId: USER }, 'web'), false);
+});
+
 test('change history checks read on the target row, and a denied row is refused', async () => {
   const api = await setup();
   await api.store.create('widget', { name: 'A', statecode: 0 }, IDENTITY);

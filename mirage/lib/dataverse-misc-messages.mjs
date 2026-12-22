@@ -460,7 +460,7 @@ export function parsedFetch(xml, api, { convert = false } = {}) {
   if (!xml.trim().startsWith('<')) throw invalidXml();
   const fetch = parseFetchDocument(xml, convert);
   if (convert && api?.store) assertConvertedFetch(fetch, api);
-  if (!convert) planFetch(fetch, { profile: 'webapi' });
+  if (!convert) planFetch(fetch, { profile: 'webapi', limits: api?.store?.querySettings().fetchLimits });
   else if (!fetch.children.find((c) => c.name === 'entity')?.attrs.name)
     throw invalid('Entity Name was not specified in FetchXml String.', '0x80041102');
   return fetch;

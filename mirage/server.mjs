@@ -3291,6 +3291,7 @@ async function startSimulator(options) {
             diagnostic: fetchOptions.diagnostic,
             liquidTag: fetchOptions.liquidTag,
             nativeGridIntersection: fetchOptions.nativeGridIntersection,
+            gridParent: fetchOptions.gridParent,
           }),
         ),
         xml,

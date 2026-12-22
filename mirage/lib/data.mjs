@@ -93,6 +93,7 @@ import { StartupBaseline } from './startup-baseline.mjs';
 import { deltaTables, durableState, journalEntries, sectionDelta, stateDelta } from './state-delta.mjs';
 import { validatePersonaCatalog } from './persona-catalog.mjs';
 import {
+  fetchLimitsOf,
   platformValues,
   validatePlatformOverrides,
   assertAttachmentPolicy,
@@ -124,7 +125,14 @@ import {
   webApiFetchToQuery,
 } from './plugin-query.mjs';
 import { pluginStepBypassed } from './plugin-bypass.mjs';
-import { compilePermissionFetchXml, permissionPathTables, serializePermissionFetchXml } from './permission-query.mjs';
+import {
+  compilePermissionFetchXml,
+  grantsRight,
+  PARENT_OF_READ,
+  parentRight,
+  permissionPathTables,
+  serializePermissionFetchXml,
+} from './permission-query.mjs';
 import {
   compileCustomTablePermission,
   customTablePermissionFilter,
@@ -162,7 +170,7 @@ import {
   setStoreOperationValue,
   withStoreOperationContext,
 } from './store-operation-context.mjs';
-import { executeFetch, parseXmlDocument, planFetch, structuralIntersects } from './fetchxml-engine.mjs';
+import { executeFetch, gridParentOf, parseXmlDocument, planFetch, structuralIntersects } from './fetchxml-engine.mjs';
 import { fetchColumnReads, odataColumnReads } from './query-column-reads.mjs';
 import {
   columnValue,
@@ -1861,7 +1869,7 @@ function concurrencyBehaviorOption(options) {
       rule.relationship?.from &&
       field(row, rule.relationship.from) == null
       ? permissionParentChainActive(store, rule)
-      : permissionParentAllows(store, rule, row, identity, memo, nextChain);
+      : permissionParentAllows(store, rule, { row, identity, memo, nextChain, operation });
   throw new DataError(`Unsupported permission scope ${scope}`);
 }
 
@@ -1918,7 +1926,7 @@ function permissionParentChainActive(store, rule) {
   return (current?.scope ?? 'global') === 'global';
 }
 
-function permissionParentAllows(store, rule, row, identity, memo, nextChain) {
+function permissionParentAllows(store, rule, { row, identity, memo, nextChain, operation }) {
   const relationship = rule.relationship;
   if (!relationship?.entity || !relationship.from || !relationship.to)
     throw new DataError('Parent permission requires relationship entity/from/to');
@@ -1928,7 +1936,7 @@ function permissionParentAllows(store, rule, row, identity, memo, nextChain) {
     .some((parent) =>
       store.allowed(
         mapping.logicalName,
-        'read',
+        parentRight(operation),
         parent,
         identity,
         nextChain,
@@ -3249,8 +3257,8 @@ export class DataStore {
       if (tables.length === path.length) for (const table of tables) addRead(table);
     }
   }
-  /** Materialize provider-backed ancestors without changing which parent grant the visitor can exercise. */
-  addPortalPermissionSources(identity, reads, add) {
+  /** The grants of `reads` ([table, operation]) and of every parent permission they lead to, each with its next step. */
+  *portalPermissionSteps(identity, reads) {
     const seen = new Set();
     const pending = [...reads];
     while (pending.length) {
@@ -3263,23 +3271,54 @@ export class DataStore {
       );
       if (grants.some(({ scope }) => scope == null || scope === 'global')) continue;
       for (const grant of grants) {
-        // A provider-backed intersect or identity table on the generated path is read fresh, as the parent is.
-        for (const table of permissionPathTables(grant)) add(table);
-        const parent = this.portalParentPermissionSource(grant, identity);
-        if (!parent) continue;
-        add(parent[0]);
-        pending.push(parent);
+        const parent = this.portalParentPermissionSource(grant, identity, parentRight(operation));
+        if (parent) pending.push(parent);
+        yield { grant, parent };
       }
     }
   }
-  portalParentPermissionSource(grant, identity) {
+  /** Materialize provider-backed ancestors without changing which parent grant the visitor can exercise. */
+  addPortalPermissionSources(identity, reads, add) {
+    for (const { grant, parent } of this.portalPermissionSteps(identity, reads)) {
+      // A provider-backed intersect or identity table on the generated path is read fresh, as the parent is.
+      for (const table of permissionPathTables(grant)) add(table);
+      if (parent) add(parent[0]);
+    }
+  }
+  /**
+   * The joined tables a query of the Liquid tag reads through a parent permission of its root table, by link: the visitor
+   * has no Read there, but the root's Parent scope passes through a permission on it. The Liquid tag returned lines joined
+   * to their orders in that case, where the portal Web API refuses the join (recorded 2026-12-22, two runs). Only rows in
+   * the scope of that permission are read (queryContext).
+   */
+  joinedParentGrants(plan, identity, options) {
+    const joined = new Map();
+    if (options.liquidTag !== true || identity.admin || this.state.settings.permissionMode === 'permissive')
+      return joined;
+    const operation = this.liquidFetchPermissionOptions(options).operation ?? 'read';
+    if (operation !== 'read' || !plan.links.length) return joined;
+    const parents = new Map();
+    const root = this.resolveMapping(plan.root.attrs.name).logicalName;
+    for (const { parent } of this.portalPermissionSteps(identity, [[root, operation]])) {
+      if (!parent) continue;
+      const [table, , permissionId] = parent;
+      parents.set(table, [...(parents.get(table) ?? []), permissionId]);
+    }
+    for (const link of plan.links) {
+      const table = this.resolveMapping(link.attrs.name).logicalName;
+      if (parents.has(table) && !this.rules(table, 'read', identity).length) joined.set(link, parents.get(table));
+    }
+    return joined;
+  }
+  /** The table, right and permission a Parent scope reads next; null when the visitor holds no such parent permission. */
+  portalParentPermissionSource(grant, identity, right) {
     if (grant.scope !== 'parent' || grant.observedOrphanParent) return null;
     const logical = grant.relationship?.entity;
     if (!logical) return null;
     const permissionId = grant.parentPermissionId ?? grant.parentId;
-    if (!this.rules(logical, 'read', identity).some((rule) => !permissionId || equal(rule.id, permissionId)))
+    if (!this.rules(logical, right, identity).some((rule) => !permissionId || equal(rule.id, permissionId)))
       return null;
-    return [logical, 'read', permissionId];
+    return [logical, right, permissionId];
   }
   /** Provider snapshots never enter the stored rows or the write path. */
   portalReadRows(logical, options) {
@@ -5070,13 +5109,17 @@ export class DataStore {
     if (extra) resolved.relationships = { ...extra, ...m?.relationships };
     return resolved;
   }
+  /** The permissions that give `identity` an operation on a table, or that a read may pass through (PARENT_OF_READ). */
   rules(entity, operation, identity = {}) {
+    // Recorded under standard authorization only: a mapped security role still needs Read on the parent table.
+    if (operation === PARENT_OF_READ && this.portalAuthorization?.describe().model === 'enhanced')
+      return this.rules(entity, 'read', identity);
     // "Disable anonymous access", a tenant governance
     // control that the export can't show: observed.anonymousDataAccess "blocked" keeps
     // anonymous visitors from reading Dataverse data even when a table permission grants
     // the Anonymous Users role; they can still write data.
     if (
-      operation === 'read' &&
+      (operation === 'read' || operation === PARENT_OF_READ) &&
       this.observed?.anonymousDataAccess === 'blocked' &&
       !identity.admin &&
       !identity.id &&
@@ -5094,7 +5137,7 @@ export class DataStore {
         p.enabled !== false &&
         (p.scope !== 'custom' || this.portalAuthorization?.customAccessEnabled?.()) &&
         (p.entity === entity || p.entity === '*') &&
-        (p.operations ?? ['read']).includes(operation) &&
+        grantsRight(p, operation) &&
         (identity.roleSource === 'memberships' && (p.imported || p.roleIds?.length)
           ? (p.roleIds ?? []).some((id) => roleIds.has(String(id).toLowerCase()))
           : !p.roles?.length || p.roles.some((r) => roles.has(r))) &&
@@ -5877,14 +5920,8 @@ export class DataStore {
       // the FiscalCalendarStart and FiscalPeriodType of a single local organization row.
       ...this.fiscalSettings(settings),
       // Local bound on intermediate FetchXML join rows (FETCH_LIMITS.joinRows by default).
-      fetchJoinRowLimit: this.state.simulator?.platformOverrides?.FetchJoinRowLimit ?? settings.fetchJoinRowLimit,
-      fetchLimits: {
-        links: platform.QueryLinkEntityLimit,
-        linksAndFilters: platform.FetchLinkAndFilterLimit,
-        conditionsAndLinks: platform.FetchConditionLimit,
-        aggregateRecords: platform.AggregateQueryRecordLimit,
-        linkDepth: platform.FetchLinkDepth,
-      },
+      fetchJoinRowLimit: platform.FetchJoinRowLimit,
+      fetchLimits: fetchLimitsOf(platform),
       // "strict" rejects FetchXML columns that complete Solution metadata lacks.
       fetchColumnValidation: settings.fetchColumnValidation,
       fetchAllWithoutFilter: this.observed?.fetchAllWithoutFilter,
@@ -6090,10 +6127,21 @@ export class DataStore {
       this.traceFiltered(name, identity, source, kept.length, memo);
       return kept;
     };
+    const rowsOfParentGrants = (name, permissionIds, source) => {
+      const memo = permissionMemo(true);
+      const kept = readCopies(source).filter((row) =>
+        permissionIds.some((id) => this.allowed(name, PARENT_OF_READ, row, identity, new Set(), id, memo)),
+      );
+      this.traceFiltered(name, identity, source, kept.length, memo);
+      return kept;
+    };
     const readRows = (logical, node, subset) => {
       const name = this.resolveMapping(logical).logicalName;
       if (options.permissionLinkNodes?.has(node) || options.rawQueryNodes?.has(node))
         return backend(name, readCopies(subset ?? sourceRows(name)));
+      // Not kept in `readable`: another query of this render reads the table without the joined root's permission.
+      const parentIds = options.joinedParentGrants?.get(node);
+      if (parentIds) return backend(name, rowsOfParentGrants(name, parentIds, subset ?? sourceRows(name)));
       if (subset) return backend(name, visibleRows(name, subset));
       if (readable.has(name)) return readable.get(name);
       // One render's queries share these rows (fetchCache): stored rows stay apart from the copies a later query needs.
@@ -9571,7 +9619,7 @@ export class DataStore {
       grantOrder: this.observed?.tablePermissionGrantOrder,
       defaultGlobalDistinct: options.liquidTag !== true,
       forceScopedDistinct: !identity.admin,
-      seedAliasesFromAuthoredLinks: native,
+      seedAliasesFromAuthoredLinks: native || options.liquidTag === true,
       liquidTag: options.liquidTag === true,
       writeLinkedParents: this.writesLinkedParents(identity, options),
       ...this.liquidFetchPermissionOptions(options),
@@ -9698,7 +9746,7 @@ export class DataStore {
       defaultDistinct: true,
       defaultGlobalDistinct: options.profile !== 'webapi' && options.liquidTag !== true,
       forceScopedDistinct: options.portalRequest === true && !identity.admin,
-      seedAliasesFromAuthoredLinks: nativeAdmission,
+      seedAliasesFromAuthoredLinks: nativeAdmission || options.liquidTag === true,
       liquidTag: options.liquidTag === true,
       writeLinkedParents: this.writesLinkedParents(identity, options),
       ...(options.portalRequest === true ? this.liquidFetchPermissionOptions(options) : {}),
@@ -9954,7 +10002,16 @@ export class DataStore {
     }
     // An OData filter beside the FetchXML names its columns outside the plan.
     const columnReads = () => (options.rootODataFilter ? null : fetchColumnReads(plan, rootMapping.logicalName));
-    const ctx = this.queryContext(identity, { ...options, permissionLinkNodes, rawQueryNodes, columnReads });
+    // The platform adds a subgrid's parent link itself, so its table needs no grant of the visitor.
+    const parentLink = gridParentOf(plan, options.gridParent)?.link;
+    const backendLinks = parentLink ? new Set([...permissionLinkNodes, parentLink]) : permissionLinkNodes;
+    const ctx = this.queryContext(identity, {
+      ...options,
+      permissionLinkNodes: backendLinks,
+      joinedParentGrants: this.joinedParentGrants(plan, identity, options),
+      rawQueryNodes,
+      columnReads,
+    });
     // Scalar OData adapters also execute FetchXML internally. Only the authored
     // Liquid and portal API inputs qualify for portal FetchXML value rules.
     const portalAuthoredFetch =
@@ -9990,6 +10047,7 @@ export class DataStore {
         : undefined,
       relationships: ctx.relationships,
       nativeGridIntersection: options.nativeGridIntersection,
+      gridParent: options.gridParent,
       readableRows: options.noBackendAdmission ? () => [] : ctx.readRows,
       noBackendAdmission: options.noBackendAdmission === true,
       nativeLiquidStructuralEndpoints:

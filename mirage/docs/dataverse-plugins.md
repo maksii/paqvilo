@@ -1001,7 +1001,7 @@ guard (`0x8004419a`) is a separate local contract and not ownership proof.
 ## Trace log
 
 Handlers and CLR runs write `plugintracelog` rows according to `organization.plugintracelogsetting` (0 off, 1
-exceptions, 2 all). As recorded natively, `messageblock` joins trace lines with CRLF and keeps the last 10240
+exceptions, 2 all); the platform setting `PluginTraceLogSetting` wins over the row. As recorded natively, `messageblock` joins trace lines with CRLF and keeps the last 10240
 characters; `typename` is assembly-qualified; `configuration` and `secureconfiguration` are the step's; `requestid` is
 the context's; `performanceconstructorduration` is 0; `exceptiondetails` is empty after success and names the
 `OrganizationServiceFault` after an `InvalidPluginExecutionException`. Trace rows survive failed business transactions

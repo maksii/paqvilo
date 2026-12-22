@@ -123,7 +123,7 @@ const initial = () => ({
   },
 });
 
-async function start(t, { observed, edit, observe = false } = {}) {
+async function start(t, { observed, edit, observe = false, change } = {}) {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'scoped-distinct-'));
   const owned = ownedFixture(t);
   owned.remove(() => fs.rm(root, { recursive: true, force: true }));
@@ -161,7 +161,9 @@ async function start(t, { observed, edit, observe = false } = {}) {
   if (observe)
     app.store.setPluginPipeline(
       (context) => {
-        if (context.stage === 10) seen.push(context.query);
+        if (context.stage !== 10) return;
+        seen.push({ ...context.query });
+        if (change) context.query.query = change(context.query.query);
       },
       (context) => context.entity === 'x_order' && context.operation === 'retrievemultiple',
     );
@@ -225,6 +227,16 @@ const root = (xml) => {
   return { fetch: { ...fetch.attrs }, entity: fetch.children[0] };
 };
 
+const assertParentLink = (link, { alias = 'generated_alias_x_customer_0', value = CUSTOMER } = {}) => {
+  assert.deepEqual({ ...link.attrs }, { name: 'x_customer', from: 'x_customerid', to: 'x_customerref', alias });
+  const [filter, ...rest] = link.children;
+  assert.deepEqual([filter.name, { ...filter.attrs }, rest], ['filter', { type: 'and' }, []]);
+  assert.deepEqual(
+    filter.children.map((child) => [child.name, { ...child.attrs }]),
+    [['condition', { attribute: 'x_customerid', operator: 'eq', value }]],
+  );
+};
+
 test('a PreValidation step receives the query the portal sends for each read', async (t) => {
   const site = await start(t, { observe: true });
   const incoming = async (read) => {
@@ -247,7 +259,7 @@ test('a PreValidation step receives the query the portal sends for each read', a
         value: CONTACT,
       },
     );
-    const [intersection] = linkOf(entity);
+    const intersection = linkOf(entity).at(-1);
     assert.deepEqual(
       { ...intersection.attrs },
       {
@@ -276,6 +288,13 @@ test('a PreValidation step receives the query the portal sends for each read', a
   const grid = await incoming(site.subgrid);
   assert.deepEqual(grid.fetch, { ...authored, count: '10', page: '1', returntotalrecordcount: 'true' });
   assert.deepEqual(columns(grid), ['x_name', 'x_orderid', 'statecode']);
+  const parents = linkOf(grid.entity).slice(0, -1);
+  assert.equal(parents.length, 1);
+  assertParentLink(parents[0]);
+  assert.deepEqual(
+    grid.entity.children.map((child) => child.name).filter((name) => name !== 'attribute'),
+    ['order', 'filter', 'link-entity', 'link-entity'],
+  );
   joined(grid);
   for (const [read, page] of [
     [site.page, { count: '5000', page: '1' }],
@@ -331,4 +350,90 @@ test('a collection read returns the same rows with and without a step that sees 
     assert.ok(!expected.includes('hidden'), options);
   }
   assert.ok(observed.seen.length >= 6);
+});
+
+// A second customer with an order the visitor may read.
+const OTHER = id(2, 2);
+const secondCustomer = (state) => {
+  state.tables.x_customer.push({ x_customerid: OTHER, x_name: 'C2' });
+  state.tables.x_order.push({ x_orderid: id(3, 3), x_name: 'O3', x_customerref: OTHER, statecode: 0 });
+  state.tables.x_order_team.push({ x_order_teamid: id(5, 4), x_orderid: id(3, 3), x_teamid: T1 });
+};
+
+// @test-kind contract: the link names the parent row only; it changes neither the rows of a subgrid nor the grants they need
+test('a subgrid lists the rows of its parent row alone, whatever the query and its steps contain', async (t) => {
+  const listed = async (options) => {
+    const site = await start(t, { observe: true, ...options });
+    const answer = await site.subgrid();
+    return { answer, link: linkOf(root(site.seen[0].query).entity) };
+  };
+  const both = [[O1, O2], 2, 1, false];
+  assert.deepEqual((await listed({ edit: secondCustomer })).answer, both);
+
+  // The rows of the first customer stay when the listed table reaches the visitor through the same table.
+  const throughCustomer = await listed({
+    edit(state) {
+      secondCustomer(state);
+      state.mappings.x_customer.fields.x_leadid = lookup('contact');
+      state.tables.x_customer.forEach((row) => Object.assign(row, { x_leadid: CONTACT }));
+      state.permissions = [
+        permission('x_customer', 'contact', { field: 'x_leadid' }),
+        permission('x_order', 'parent', {
+          parentPermissionId: 'read-x_customer',
+          relationship: { entity: 'x_customer', from: 'x_customerref', to: 'x_customerid', many: false },
+        }),
+      ];
+    },
+  });
+  assert.deepEqual(throughCustomer.answer, both);
+  assertParentLink(throughCustomer.link[0]);
+
+  // A view that uses the alias itself.
+  const taken = await listed({
+    edit(state) {
+      secondCustomer(state);
+      const [, orders] = state.simulator.componentSchemas.customer.layout[0].columns[0].sections[0].rows[0];
+      orders.fetchXml = query(
+        undefined,
+        '<link-entity name="x_customer" from="x_customerid" to="x_customerref" alias="generated_alias_x_customer_0"/>',
+      );
+    },
+  });
+  assert.deepEqual(taken.answer, both);
+  assertParentLink(taken.link[1], { alias: 'generated_alias_x_customer_1' });
+
+  // A step that names another parent row in the link gets the rows of that one.
+  const moved = await listed({ edit: secondCustomer, change: (xml) => xml.replace(CUSTOMER, OTHER) });
+  assert.deepEqual(moved.answer, [[id(3, 3)], 1, 1, false]);
+
+  // A step that writes out the default link type, as a QueryExpression does: still a restriction, no joined rows.
+  const written = await listed({
+    edit(state) {
+      secondCustomer(state);
+      state.permissions = [permission('x_customer', 'global'), permission('x_order', 'global')];
+      state.simulator.platformOverrides = { FetchJoinRowLimit: 1 };
+    },
+    change: (xml) => xml.replace('alias="generated_alias_x_customer_0"', '$& link-type="inner"'),
+  });
+  assert.deepEqual(written.answer, both);
+});
+
+// @test-kind contract: an elastic table accepts no links, so a subgrid of or below one restricts the lookup itself
+test('a subgrid of an elastic table, or below one, takes its parent row from a condition on the lookup', async (t) => {
+  for (const elastic of ['x_order', 'x_customer'])
+    await t.test(elastic, async (t) => {
+      const site = await start(t, {
+        observe: true,
+        edit(state) {
+          secondCustomer(state);
+          state.mappings[elastic].tableType = 'Elastic';
+          state.permissions = [permission('x_customer', 'global'), permission('x_order', 'global')];
+        },
+      });
+      assert.deepEqual(await site.subgrid(), [[O1, O2], 2, 1, false]);
+      const { entity } = root(site.seen[0].query);
+      assert.deepEqual(linkOf(entity), []);
+      const [condition] = entity.children.find((child) => child.name === 'filter').children;
+      assert.deepEqual({ ...condition.attrs }, { attribute: 'x_customerref', operator: 'eq', value: CUSTOMER });
+    });
 });

@@ -247,6 +247,40 @@ test('$filter of the direct Web API on a column hidden by column security matche
   assert.equal(await read(ADMIN, '$orderby=x_secret,x_code desc'), 'unnamed,last,named');
 });
 
+// @test-kind security: only $filter and $orderby of the table itself were recorded; the other query options must not tell more about a hidden column
+test('$expand options, lambda filters and $apply of the direct Web API find no row by a hidden column', async (t) => {
+  const parent = { entity: 'x_order', from: 'x_parent', to: 'x_orderid', many: false };
+  const children = { entity: 'x_order', from: 'x_orderid', to: 'x_parent', many: true };
+  const reference = { id: id(1), logical_name: 'x_order' };
+  const f = await readFixture(t, {
+    mappings: {
+      x_order: {
+        ...mapping({ ...SECURED, x_parent: { dataverseType: 'lookup', targets: ['x_order'] } }),
+        relationships: { x_parent: parent, x_children: children },
+      },
+    },
+    tables: { x_order: secretRows.map((row, index) => (index ? { ...row, x_parent: reference } : row)) },
+  });
+  const read = async (caller, options) =>
+    (await f.json(await f.request('GET', `/x_orders?${options}`, undefined, {}, caller), 200)).value;
+  for (const filter of ['x_secret eq null', "x_secret ne 'zzz'", "not contains(x_secret,'zzz')"]) {
+    const encoded = encodeURIComponent(filter);
+    const expanded = `$filter=x_code eq 'named'&$expand=x_children($select=x_code;$filter=${encoded})`;
+    const lambda = `$filter=${encodeURIComponent(`x_children/any(c:${filter.replace('x_secret', 'c/x_secret')})`)}`;
+    const applied = `$apply=filter(${encoded})/aggregate($count as total)`;
+    for (const [caller, inner, outer] of [
+      [CUST, '', ''],
+      [ADMIN, 'unnamed', NAMED],
+    ]) {
+      const [row] = await read(caller, expanded);
+      assert.equal(codes(row.x_children), inner, filter);
+      assert.equal(codes(await read(caller, lambda)), outer, filter);
+    }
+    assert.equal((await read(CUST, applied))[0].total, 0, filter);
+    assert.ok((await read(ADMIN, applied))[0].total > 0, filter);
+  }
+});
+
 test('a portal visitor without a profile reads a secured column under the default authorization model', async (t) => {
   const conditions = [
     ...NEGATED.map(([filter]) => filter.replace('x_name', 'x_secret')),

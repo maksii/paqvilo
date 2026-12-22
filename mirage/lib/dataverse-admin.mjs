@@ -5,6 +5,7 @@ import { createApplicationUser, assignRoles, uuidV5 } from './dataverse-security
 import { hashSecret, newClientSecret, certificateThumbprints } from './dataverse-auth.mjs';
 import { seedManagedIdentityRows } from './dataverse-managed-identity.mjs';
 import { changeWithBody } from './http-body.mjs';
+import { configuredPlatformValue, organizationSetting } from './platform-settings.mjs';
 import { classicWorkflowsView, runOverride } from './dataverse-workflows.mjs';
 const error = (message, status = 400, code = 'INVALID_REQUEST') => Object.assign(new Error(message), { status, code });
 // The settings validator, with its message as the administration error.
@@ -99,8 +100,9 @@ export function createDataverseAdmin({
     const organizationRow = () =>
       store.tableRows('organization').find((item) => lower(item.organizationid) === lower(dataverse.organizationId)) ??
       null;
+    const auditing = () => organizationSetting(store, 'IsAuditEnabled') === true;
     const environmentView = () => ({
-      auditing: organizationRow()?.isauditenabled === true,
+      auditing: auditing(),
       duplicateDetection: organizationRow()?.isduplicatedetectionenabled !== false,
       tdsEnabled: environmentValue('tdsEnabled', dataverseConfig.tds.enabled),
       pluginTimeoutSeconds: environmentValue('pluginTimeoutSeconds', dataverseConfig.pluginTimeoutSeconds),
@@ -627,7 +629,17 @@ export function createDataverseAdmin({
         if ((body.auditing !== undefined || body.duplicateDetection !== undefined) && !organizationRow())
           throw error('Organization row not found.', 404, 'DATAVERSE_ORGANIZATION_NOT_FOUND');
         await store.transact(() => {
-          if (body.auditing !== undefined) organizationRow().isauditenabled = body.auditing;
+          if (body.auditing !== undefined) {
+            organizationRow().isauditenabled = body.auditing;
+            // A platform setting wins over the row, so the choice made here becomes its override.
+            if (configuredPlatformValue(store.state, 'IsAuditEnabled') !== undefined && auditing() !== body.auditing) {
+              store.state.simulator.platformOverrides = {
+                ...store.state.simulator.platformOverrides,
+                IsAuditEnabled: body.auditing,
+              };
+              delete store.state.simulator.activeExperiment;
+            }
+          }
           if (body.duplicateDetection !== undefined)
             organizationRow().isduplicatedetectionenabled = body.duplicateDetection;
           const environment = (store.state.dataverse.environment ??= {});

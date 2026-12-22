@@ -1,4 +1,4 @@
-import { organizationRecord } from './organization-context.mjs';
+import { organizationSetting } from './platform-settings.mjs';
 import { currentRequest } from './request-context.mjs';
 import { stampMs, systemClock, systemIds } from './runtime-clock.mjs';
 
@@ -60,7 +60,7 @@ export function recordPluginTrace(
     constructorDuration,
   },
 ) {
-  const level = Number(organizationRecord(store)?.plugintracelogsetting ?? 0);
+  const level = Number(organizationSetting(store, 'PluginTraceLogSetting') ?? 0);
   if (!store?.state?.mappings?.plugintracelog || level === 0 || (level === 1 && !error)) return;
   store.appendPluginTraceLog({
     plugintracelogid: (store.ids ?? systemIds).uuid(),

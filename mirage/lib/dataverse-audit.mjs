@@ -1,4 +1,5 @@
 import { organizationRecord } from './organization-context.mjs';
+import { organizationSetting } from './platform-settings.mjs';
 // Simulated Dataverse auditing: the read-only audit table, enablement from the organization,
 // table and column flags, the change history functions, the audit-only delete action, and the writers
 // other modules call: writeAudit (shares, role privileges and role assignments) and recordUserAccess.
@@ -83,7 +84,7 @@ const organizationOf = (store) => organizationRecord(store) ?? {};
 const schemaOf = (api) => (typeof api.schema === 'function' ? api.schema() : api.schema);
 
 // Organization.IsAuditEnabled gates everything; a table and its columns are audited when their flags say so.
-const auditingOn = (store) => flag(organizationOf(store).isauditenabled);
+const auditingOn = (store) => flag(organizationSetting(store, 'IsAuditEnabled'));
 function tableAudited(api, mapping) {
   const table = schemaOf(api)?.tables?.[mapping.logicalName];
   return flag(mapping.dataverseMetadata?.IsAuditEnabled ?? table?.isAuditEnabled);
@@ -272,14 +273,14 @@ export async function writeAudit(
 // Assumption: the object of a user access row is the user's systemuser record (the reference does not say).
 const lastAccess = new WeakMap();
 export async function recordUserAccess(api, identity = {}, channel = 'web') {
-  const org = organizationOf(api.store);
-  if (!auditingOn(api.store) || !flag(org.isuseraccessauditenabled)) return false;
+  const setting = (key) => organizationSetting(api.store, key);
+  if (!auditingOn(api.store) || !flag(setting('IsUserAccessAuditEnabled'))) return false;
   const userId = plain(actorFields(api.store, identity).userid);
   const key = `${channel}:${lower(userId)}`;
   const log = lastAccess.get(api.store) ?? new Map();
   lastAccess.set(api.store, log);
   const now = api.clock();
-  const interval = Number(org.useraccessauditinginterval ?? DEFAULT_INTERVAL_HOURS) * 3600000;
+  const interval = Number(setting('UserAccessAuditingInterval') ?? DEFAULT_INTERVAL_HOURS) * 3600000;
   if (log.has(key) && now - log.get(key) < interval) return false;
   log.set(key, now);
   try {

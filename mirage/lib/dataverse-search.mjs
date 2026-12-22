@@ -1,4 +1,4 @@
-import { organizationRecord } from './organization-context.mjs';
+import { organizationSetting } from './platform-settings.mjs';
 // Dataverse search over the rows the caller can read. Web API: searchquery, searchsuggest and searchautocomplete (actions),
 // searchstatus and searchstatistics (functions). /api/search/v2.0 answers with the same bodies; /api/search/v1.0 query, suggest
 // and autocomplete answer with the legacy shapes.
@@ -31,7 +31,7 @@ const isScalar = (value) => value != null && typeof value !== 'object';
 const lowerKeys = (object) =>
   Object.fromEntries(Object.entries(object ?? {}).map(([key, value]) => [key.toLowerCase(), value]));
 const tokens = (text) => text.toLowerCase().match(TOKEN) ?? [];
-const enabled = (api) => organizationRecord(api.store)?.isexternalsearchindexenabled !== false; // assumed: a row without the column is on
+const enabled = (api) => organizationSetting(api.store, 'IsExternalSearchIndexEnabled') !== false; // assumed: a row without the column is on
 
 // A list argument: a JSON array string, a comma-separated string, or an array already parsed. null and "null" mean none.
 function listOf(value, name) {

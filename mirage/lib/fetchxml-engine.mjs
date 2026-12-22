@@ -1119,6 +1119,38 @@ export function structuralIntersects(
   return structural;
 }
 
+/**
+ * The link of a planned subgrid query that names the subgrid's parent row (native-services.mjs gridParentLink), or null.
+ * `whole` tells that it still is that restriction and nothing else of the query reads it.
+ */
+export function gridParentOf(plan, gridParent) {
+  if (!gridParent) return null;
+  const { link: attrs, parentId } = gridParent;
+  // A step that hands on the query as a QueryExpression writes out the default link type.
+  const link = children(plan.root, 'link-entity').find((node) => {
+    const { 'link-type': type = 'inner', ...binding } = node.attrs;
+    return (
+      type === 'inner' &&
+      Object.keys(binding).length === Object.keys(attrs).length &&
+      Object.entries(attrs).every(([name, value]) => binding[name] === value)
+    );
+  });
+  if (!link) return null;
+  const conditions = link.children.length === 1 && link.children[0].name === 'filter' ? link.children[0].children : [];
+  const [condition] = conditions;
+  const restricts =
+    conditions.length === 1 &&
+    condition.name === 'condition' &&
+    condition.attrs.attribute === attrs.from &&
+    condition.attrs.operator === 'eq' &&
+    condition.attrs.value === parentId;
+  const reads = (node) =>
+    node.attrs.entityname === attrs.alias ||
+    node.attrs.valueof?.startsWith(`${attrs.alias}.`) ||
+    node.children.some(reads);
+  return { link, whole: restricts && !reads(plan.root) };
+}
+
 function validatePortalDateOnlyIn(operator, definition, values) {
   if (operator !== 'in' || !isDateOnlyField(definition)) return;
   // A long decimal integer is neither a date literal nor a compact calendar date.
@@ -1159,6 +1191,7 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
  * ctx: { mapping(name), readableRows(logical), tableRows(logical),
  *        canRead(logical,row), definition(logical, attribute), lookupName(ref),
  *        hiddenColumn(mapping, attribute): (row) => whether column security hides it, or null,
+ *        gridParent: the parent restriction of a subgrid (gridParentOf),
  *        identity, settings, now, platformLanguageCode }
  */
 /* NOSONAR: single-pass routine, splitting it would change shared state */ export function executeFetch(plan, ctx) {
@@ -1757,9 +1790,15 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
     return crossApply || leaf ? next : joinTree(next, link);
   }
 
+  // The parent row of a subgrid is known: its link restricts the root rows directly, without a join.
+  const parentRow = gridParentOf(plan, ctx.gridParent);
+  const joinedLinks = (node) => {
+    const links = children(node, 'link-entity');
+    return parentRow?.whole && node === root ? links.filter((link) => link !== parentRow.link) : links;
+  };
   function joinTree(rows, node, remaining = Infinity) {
     const nodeAlias = node === root ? null : plan.aliasOf.get(node);
-    const links = children(node, 'link-entity');
+    const links = joinedLinks(node);
     for (const link of links) {
       const type = link.attrs['link-type'] ?? 'inner';
       if (SEMI_JOIN_TYPES.has(type)) {
@@ -1865,6 +1904,12 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
   else if (plan.retained) inputs = [];
   else inputs = ctx.readableRows(rootMapping.logicalName, root);
   if (ctx.rootRowFilter) inputs = inputs.filter((row) => ctx.rootRowFilter(row));
+  if (parentRow?.whole) {
+    const { to } = parentRow.link.attrs;
+    const key = joinKey(ctx.gridParent.parentId);
+    if (ctx.equalRows) inputs = ctx.equalRows(inputs, to, ctx.gridParent.parentId);
+    inputs = inputs.filter((row) => joinKey(fieldValue(row, to)) === key);
+  }
   // Only ANDed root GUID equalities can narrow inputs before the complete predicate.
   // Text/numeric/date comparisons are left to the predicate's collation and coercion rules.
   const narrow = (filter) => {

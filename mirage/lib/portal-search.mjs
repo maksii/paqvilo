@@ -33,7 +33,7 @@
 import { executeGridQuery, portalNotes } from './native-services.mjs';
 import { isCloudAttachmentPlaceholder, notesFilter } from './form-service.mjs';
 import { collectFetchXmlPages, escapeXmlAttribute } from './paging-validation.mjs';
-import { organizationRecord } from './organization-context.mjs';
+import { organizationSetting } from './platform-settings.mjs';
 import { siteSetting } from './redirects.mjs';
 import { resxCulture } from './liquid-resx.mjs';
 import { compilePortalSearchQuery, compilePortalSearchTemplate } from './portal-search-query.mjs';
@@ -415,12 +415,13 @@ function searchUnavailable(portal, store, config, empty, diagnostic) {
   }
   // Older exports can explicitly select the deprecated Lucene mode. The local view scan can run without the Dataverse index.
   const legacyLocalSearch = config?.mode !== 'live' && config?.pageMode !== 'live' && legacyLuceneSearch(portal);
-  if (!legacyLocalSearch && organizationRecord(store)?.isexternalsearchindexenabled === false) {
+  if (!legacyLocalSearch && organizationSetting(store, 'IsExternalSearchIndexEnabled') === false) {
     diagnostic({
       code: 'PORTAL_SEARCH_UNAVAILABLE',
       severity: 'warning',
       component: 'searchindex',
-      message: "The organization's Dataverse search index is disabled (isexternalsearchindexenabled).",
+      message:
+        "The organization's Dataverse search index is disabled (isexternalsearchindexenabled or the platform setting IsExternalSearchIndexEnabled).",
     });
     return { ...empty, unavailable: 'dataverse-search-off' };
   }
