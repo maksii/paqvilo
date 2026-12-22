@@ -571,8 +571,9 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   fallback and `filename*=UTF-8''<name>`. `x-ms-file-name` on
   a download is the name when printable ASCII, else its UTF-8 percent-encoding; an upload header in raw UTF-8 bytes is
   decoded. A file's MIME type comes from its extension.
-- File and image columns come from the table mapping's `fields` and its Solution `fieldMetadata`. The size limit is the
-  column's `MaxSizeInKB`: a project mapping's `MaxSizeInKB`, the value a metadata POST or PUT stored, or the exported
+- File and image columns come from the table mapping's `fields` and its Solution `fieldMetadata`. A standard table also
+  keeps its own file and image columns, such as `contact.entityimage`, when a Solution customises other columns of it.
+  The size limit is the column's `MaxSizeInKB`: a project mapping's `MaxSizeInKB`, the value a metadata POST or PUT stored, or the exported
   `MaxValue` of a Solution file or image column; without one, the file and image defaults apply. An upload over it
   answers 400 ("Attachment file size is too big." for a file; "Error occured when processing image. Reason: File size
   is too big. …" for an image), for a single `PATCH` and for each `UploadBlock` alike. An image whose blob is missing
