@@ -37,5 +37,31 @@
   "upstream-multiple-messages#unknown-row-access": {
     "/fault/code": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
     "/fault/message": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs)."
+  },
+  "upstream-nested-messages#multiple": {
+    "/status": "The organization service answers RetrieveVersion, and ExecuteMultiple and ExecuteTransaction that hold plain requests, over SOAP; Mirage answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/result": "The organization service answers RetrieveVersion, and ExecuteMultiple and ExecuteTransaction that hold plain requests, over SOAP; Mirage answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/fault": "The organization service answers RetrieveVersion, and ExecuteMultiple and ExecuteTransaction that hold plain requests, over SOAP; Mirage answers that the message is not simulated (recorded 2026-12-22, two runs)."
+  },
+  "upstream-nested-messages#multiple-fault": {
+    "/status": "The organization service answers RetrieveVersion, and ExecuteMultiple and ExecuteTransaction that hold plain requests, over SOAP; Mirage answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/result": "The organization service answers RetrieveVersion, and ExecuteMultiple and ExecuteTransaction that hold plain requests, over SOAP; Mirage answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/fault": "The organization service answers RetrieveVersion, and ExecuteMultiple and ExecuteTransaction that hold plain requests, over SOAP; Mirage answers that the message is not simulated (recorded 2026-12-22, two runs)."
+  },
+  "upstream-nested-messages#plain-version": {
+    "/status": "The organization service answers RetrieveVersion, and ExecuteMultiple and ExecuteTransaction that hold plain requests, over SOAP; Mirage answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/result": "The organization service answers RetrieveVersion, and ExecuteMultiple and ExecuteTransaction that hold plain requests, over SOAP; Mirage answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/fault": "The organization service answers RetrieveVersion, and ExecuteMultiple and ExecuteTransaction that hold plain requests, over SOAP; Mirage answers that the message is not simulated (recorded 2026-12-22, two runs)."
+  },
+  "upstream-nested-messages#transaction": {
+    "/status": "The organization service answers RetrieveVersion, and ExecuteMultiple and ExecuteTransaction that hold plain requests, over SOAP; Mirage answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/result": "The organization service answers RetrieveVersion, and ExecuteMultiple and ExecuteTransaction that hold plain requests, over SOAP; Mirage answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/fault": "The organization service answers RetrieveVersion, and ExecuteMultiple and ExecuteTransaction that hold plain requests, over SOAP; Mirage answers that the message is not simulated (recorded 2026-12-22, two runs)."
+  },
+  "upstream-nested-messages#transaction-fault": {
+    "/fault/type": "The organization service answers RetrieveVersion, and ExecuteMultiple and ExecuteTransaction that hold plain requests, over SOAP; Mirage answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/fault/code": "The organization service answers RetrieveVersion, and ExecuteMultiple and ExecuteTransaction that hold plain requests, over SOAP; Mirage answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/fault/message": "The organization service answers RetrieveVersion, and ExecuteMultiple and ExecuteTransaction that hold plain requests, over SOAP; Mirage answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/fault/index": "The organization service answers RetrieveVersion, and ExecuteMultiple and ExecuteTransaction that hold plain requests, over SOAP; Mirage answers that the message is not simulated (recorded 2026-12-22, two runs)."
   }
 }

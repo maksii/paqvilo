@@ -681,5 +681,23 @@
     "/error": "A joined query needs the Web API enabled only for a table whose columns it uses, and a column that is not listed answers 403 90040101 with its name and table; Mirage answers 404 9004010C for the linked table (recorded 2026-12-22, two runs).",
     "/total": "A joined query needs the Web API enabled only for a table whose columns it uses, and a column that is not listed answers 403 90040101 with its name and table; Mirage answers 404 9004010C for the linked table (recorded 2026-12-22, two runs).",
     "/rows": "A joined query needs the Web API enabled only for a table whose columns it uses, and a column that is not listed answers 403 90040101 with its name and table; Mirage answers 404 9004010C for the linked table (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-scope-unowned#count-joined:liquid": {
+    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element and the filter of the Parent-scope permission inside the joined child; Mirage writes neither (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-scope-unowned#count:liquid": {
+    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element of a query over the child of a Parent-scope permission; Mirage writes neither (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-scope-unowned#groupby:liquid": {
+    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element of a query over the child of a Parent-scope permission; Mirage writes neither (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-scope-unowned#inner-child-column:unset:liquid": {
+    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element and the filter of the Parent-scope permission inside the joined child; Mirage writes neither (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-scope-unowned#inner:unset:liquid": {
+    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element and the filter of the Parent-scope permission inside the joined child; Mirage writes neither (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-scope-unowned#outer:unset:liquid": {
+    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element and the filter of the Parent-scope permission inside the joined child; Mirage writes neither (recorded 2026-12-22, two runs)."
   }
 }

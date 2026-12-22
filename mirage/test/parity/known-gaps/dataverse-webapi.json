@@ -52,5 +52,58 @@
   },
   "upstream-hidden-odata#only-eq-null:reader": {
     "/rows": "For a caller without column security access a condition on the hidden column matches no row, whatever its operator, null included; Mirage evaluates it as if every row held null (recorded 2026-12-22, two runs)."
+  },
+  "upstream-principal-access#access-empty": {
+    "/status": "RetrievePrincipalAccess with an empty id answers 400 0x80040203 with objectId=Guid.Empty and the table; Mirage answers 404 0x80040217 (recorded 2026-12-22, two runs).",
+    "/error/code": "RetrievePrincipalAccess with an empty id answers 400 0x80040203 with objectId=Guid.Empty and the table; Mirage answers 404 0x80040217 (recorded 2026-12-22, two runs).",
+    "/error/message": "RetrievePrincipalAccess with an empty id answers 400 0x80040203 with objectId=Guid.Empty and the table; Mirage answers 404 0x80040217 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-reference-outputs#one": {
+    "/body/@odata.context": "A custom API whose only output is a reference answers the row with only its key, HTTP 204 for a null reference, and a reference beside other outputs is an object with only the key; Mirage answers an object with id and logical_name (recorded 2026-12-22, two runs).",
+    "/body/ctso_upstateid": "A custom API whose only output is a reference answers the row with only its key, HTTP 204 for a null reference, and a reference beside other outputs is an object with only the key; Mirage answers an object with id and logical_name (recorded 2026-12-22, two runs).",
+    "/body/Row": "A custom API whose only output is a reference answers the row with only its key, HTTP 204 for a null reference, and a reference beside other outputs is an object with only the key; Mirage answers an object with id and logical_name (recorded 2026-12-22, two runs)."
+  },
+  "upstream-reference-outputs#one-annotations": {
+    "/body/@odata.context": "A custom API whose only output is a reference answers the row with only its key, HTTP 204 for a null reference, and a reference beside other outputs is an object with only the key; Mirage answers an object with id and logical_name (recorded 2026-12-22, two runs).",
+    "/body/ctso_upstateid": "A custom API whose only output is a reference answers the row with only its key, HTTP 204 for a null reference, and a reference beside other outputs is an object with only the key; Mirage answers an object with id and logical_name (recorded 2026-12-22, two runs).",
+    "/body/Row": "A custom API whose only output is a reference answers the row with only its key, HTTP 204 for a null reference, and a reference beside other outputs is an object with only the key; Mirage answers an object with id and logical_name (recorded 2026-12-22, two runs)."
+  },
+  "upstream-reference-outputs#one-metadata-full": {
+    "/body/@odata.context": "A custom API whose only output is a reference answers the row with only its key, HTTP 204 for a null reference, and a reference beside other outputs is an object with only the key; Mirage answers an object with id and logical_name (recorded 2026-12-22, two runs).",
+    "/body/@odata.type": "A custom API whose only output is a reference answers the row with only its key, HTTP 204 for a null reference, and a reference beside other outputs is an object with only the key; Mirage answers an object with id and logical_name (recorded 2026-12-22, two runs).",
+    "/body/@odata.id": "A custom API whose only output is a reference answers the row with only its key, HTTP 204 for a null reference, and a reference beside other outputs is an object with only the key; Mirage answers an object with id and logical_name (recorded 2026-12-22, two runs).",
+    "/body/@odata.editLink": "A custom API whose only output is a reference answers the row with only its key, HTTP 204 for a null reference, and a reference beside other outputs is an object with only the key; Mirage answers an object with id and logical_name (recorded 2026-12-22, two runs).",
+    "/body/ctso_upstateid@odata.type": "A custom API whose only output is a reference answers the row with only its key, HTTP 204 for a null reference, and a reference beside other outputs is an object with only the key; Mirage answers an object with id and logical_name (recorded 2026-12-22, two runs).",
+    "/body/ctso_upstateid": "A custom API whose only output is a reference answers the row with only its key, HTTP 204 for a null reference, and a reference beside other outputs is an object with only the key; Mirage answers an object with id and logical_name (recorded 2026-12-22, two runs).",
+    "/body/Row": "A custom API whose only output is a reference answers the row with only its key, HTTP 204 for a null reference, and a reference beside other outputs is an object with only the key; Mirage answers an object with id and logical_name (recorded 2026-12-22, two runs)."
+  },
+  "upstream-reference-outputs#one-metadata-none": {
+    "/body/ctso_upstateid": "A custom API whose only output is a reference answers the row with only its key, HTTP 204 for a null reference, and a reference beside other outputs is an object with only the key; Mirage answers an object with id and logical_name (recorded 2026-12-22, two runs).",
+    "/body/Row": "A custom API whose only output is a reference answers the row with only its key, HTTP 204 for a null reference, and a reference beside other outputs is an object with only the key; Mirage answers an object with id and logical_name (recorded 2026-12-22, two runs)."
+  },
+  "upstream-reference-outputs#one-null": {
+    "/status": "A custom API whose only output is a reference answers the row with only its key, HTTP 204 for a null reference, and a reference beside other outputs is an object with only the key; Mirage answers an object with id and logical_name (recorded 2026-12-22, two runs).",
+    "/body": "A custom API whose only output is a reference answers the row with only its key, HTTP 204 for a null reference, and a reference beside other outputs is an object with only the key; Mirage answers an object with id and logical_name (recorded 2026-12-22, two runs)."
+  },
+  "upstream-reference-outputs#one-row-does-not-exist": {
+    "/body/@odata.context": "A custom API whose only output is a reference answers the row with only its key, HTTP 204 for a null reference, and a reference beside other outputs is an object with only the key; Mirage answers an object with id and logical_name (recorded 2026-12-22, two runs).",
+    "/body/ctso_upstateid": "A custom API whose only output is a reference answers the row with only its key, HTTP 204 for a null reference, and a reference beside other outputs is an object with only the key; Mirage answers an object with id and logical_name (recorded 2026-12-22, two runs).",
+    "/body/Row": "A custom API whose only output is a reference answers the row with only its key, HTTP 204 for a null reference, and a reference beside other outputs is an object with only the key; Mirage answers an object with id and logical_name (recorded 2026-12-22, two runs)."
+  },
+  "upstream-reference-outputs#two": {
+    "/body/Row/ctso_upstateid": "A custom API whose only output is a reference answers the row with only its key, HTTP 204 for a null reference, and a reference beside other outputs is an object with only the key; Mirage answers an object with id and logical_name (recorded 2026-12-22, two runs).",
+    "/body/Row/id": "A custom API whose only output is a reference answers the row with only its key, HTTP 204 for a null reference, and a reference beside other outputs is an object with only the key; Mirage answers an object with id and logical_name (recorded 2026-12-22, two runs).",
+    "/body/Row/logical_name": "A custom API whose only output is a reference answers the row with only its key, HTTP 204 for a null reference, and a reference beside other outputs is an object with only the key; Mirage answers an object with id and logical_name (recorded 2026-12-22, two runs)."
+  },
+  "upstream-reference-outputs#two-annotations": {
+    "/body/Row/ctso_upstateid": "A custom API whose only output is a reference answers the row with only its key, HTTP 204 for a null reference, and a reference beside other outputs is an object with only the key; Mirage answers an object with id and logical_name (recorded 2026-12-22, two runs).",
+    "/body/Row/id": "A custom API whose only output is a reference answers the row with only its key, HTTP 204 for a null reference, and a reference beside other outputs is an object with only the key; Mirage answers an object with id and logical_name (recorded 2026-12-22, two runs).",
+    "/body/Row/logical_name": "A custom API whose only output is a reference answers the row with only its key, HTTP 204 for a null reference, and a reference beside other outputs is an object with only the key; Mirage answers an object with id and logical_name (recorded 2026-12-22, two runs)."
+  },
+  "upstream-reference-outputs#without-a-declared-table": {
+    "/body/@odata.context": "A custom API whose only output is a reference answers the row with only its key, HTTP 204 for a null reference, and a reference beside other outputs is an object with only the key; Mirage answers an object with id and logical_name (recorded 2026-12-22, two runs).",
+    "/body/@odata.type": "A custom API whose only output is a reference answers the row with only its key, HTTP 204 for a null reference, and a reference beside other outputs is an object with only the key; Mirage answers an object with id and logical_name (recorded 2026-12-22, two runs).",
+    "/body/ctso_upstateid": "A custom API whose only output is a reference answers the row with only its key, HTTP 204 for a null reference, and a reference beside other outputs is an object with only the key; Mirage answers an object with id and logical_name (recorded 2026-12-22, two runs).",
+    "/body/Row": "A custom API whose only output is a reference answers the row with only its key, HTTP 204 for a null reference, and a reference beside other outputs is an object with only the key; Mirage answers an object with id and logical_name (recorded 2026-12-22, two runs)."
   }
 }

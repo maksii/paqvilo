@@ -814,5 +814,368 @@
     "/status": "The site refuses markup in a query value or in the path with its 500 page, for HEAD too, for %u003c in a value and for a page that does not exist; Mirage serves the request (recorded 2026-12-22, two runs).",
     "/contentType": "The site refuses markup in a query value or in the path with its 500 page, for HEAD too, for %u003c in a value and for a page that does not exist; Mirage serves the request (recorded 2026-12-22, two runs).",
     "/title": "The site refuses markup in a query value or in the path with its 500 page, for HEAD too, for %u003c in a value and for a page that does not exist; Mirage serves the request (recorded 2026-12-22, two runs)."
+  },
+  "upstream-json-texts#array": {
+    "/parts/T1": "json prints its input as it is: a text without quotation marks, the parts of an array one after another and nothing for a missing or empty value; Mirage writes JSON (recorded 2026-12-22, two runs)."
+  },
+  "upstream-json-texts#array-item": {
+    "/parts/T1": "json prints its input as it is: a text without quotation marks, the parts of an array one after another and nothing for a missing or empty value; Mirage writes JSON (recorded 2026-12-22, two runs)."
+  },
+  "upstream-json-texts#capture": {
+    "/parts/T1": "json prints its input as it is: a text without quotation marks, the parts of an array one after another and nothing for a missing or empty value; Mirage writes JSON (recorded 2026-12-22, two runs)."
+  },
+  "upstream-json-texts#entities-text": {
+    "/parts/T1": "json prints its input as it is: a text without quotation marks, the parts of an array one after another and nothing for a missing or empty value; Mirage writes JSON (recorded 2026-12-22, two runs)."
+  },
+  "upstream-json-texts#literal": {
+    "/parts/T1": "json prints its input as it is: a text without quotation marks, the parts of an array one after another and nothing for a missing or empty value; Mirage writes JSON (recorded 2026-12-22, two runs)."
+  },
+  "upstream-json-texts#literal-append": {
+    "/parts/T1": "json prints its input as it is: a text without quotation marks, the parts of an array one after another and nothing for a missing or empty value; Mirage writes JSON (recorded 2026-12-22, two runs)."
+  },
+  "upstream-json-texts#literal-append-assigned": {
+    "/parts/T1": "json prints its input as it is: a text without quotation marks, the parts of an array one after another and nothing for a missing or empty value; Mirage writes JSON (recorded 2026-12-22, two runs)."
+  },
+  "upstream-json-texts#literal-assigned": {
+    "/parts/T1": "json prints its input as it is: a text without quotation marks, the parts of an array one after another and nothing for a missing or empty value; Mirage writes JSON (recorded 2026-12-22, two runs)."
+  },
+  "upstream-json-texts#literal-markup": {
+    "/parts/T1": "json prints its input as it is: a text without quotation marks, the parts of an array one after another and nothing for a missing or empty value; Mirage writes JSON (recorded 2026-12-22, two runs)."
+  },
+  "upstream-json-texts#literal-markup-assigned": {
+    "/parts/T1": "json prints its input as it is: a text without quotation marks, the parts of an array one after another and nothing for a missing or empty value; Mirage writes JSON (recorded 2026-12-22, two runs)."
+  },
+  "upstream-json-texts#literal-upcase": {
+    "/parts/T1": "json prints its input as it is: a text without quotation marks, the parts of an array one after another and nothing for a missing or empty value; Mirage writes JSON (recorded 2026-12-22, two runs)."
+  },
+  "upstream-json-texts#missing": {
+    "/parts/T1": "json prints its input as it is: a text without quotation marks, the parts of an array one after another and nothing for a missing or empty value; Mirage writes JSON (recorded 2026-12-22, two runs)."
+  },
+  "upstream-json-texts#number-text": {
+    "/parts/T1": "json prints its input as it is: a text without quotation marks, the parts of an array one after another and nothing for a missing or empty value; Mirage writes JSON (recorded 2026-12-22, two runs)."
+  },
+  "upstream-json-texts#page-title": {
+    "/parts/T1": "json prints its input as it is: a text without quotation marks, the parts of an array one after another and nothing for a missing or empty value; Mirage writes JSON (recorded 2026-12-22, two runs)."
+  },
+  "upstream-json-texts#params-replace": {
+    "/parts/T1": "json prints its input as it is: a text without quotation marks, the parts of an array one after another and nothing for a missing or empty value; Mirage writes JSON (recorded 2026-12-22, two runs)."
+  },
+  "upstream-json-texts#params-with-literal": {
+    "/parts/T1": "json prints its input as it is: a text without quotation marks, the parts of an array one after another and nothing for a missing or empty value; Mirage writes JSON (recorded 2026-12-22, two runs)."
+  },
+  "upstream-json-texts#record-null": {
+    "/parts/T1": "json prints its input as it is: a text without quotation marks, the parts of an array one after another and nothing for a missing or empty value; Mirage writes JSON (recorded 2026-12-22, two runs)."
+  },
+  "upstream-json-texts#record-text": {
+    "/parts/T1": "json prints its input as it is: a text without quotation marks, the parts of an array one after another and nothing for a missing or empty value; Mirage writes JSON (recorded 2026-12-22, two runs)."
+  },
+  "upstream-json-texts#record-text-append": {
+    "/parts/T1": "json prints its input as it is: a text without quotation marks, the parts of an array one after another and nothing for a missing or empty value; Mirage writes JSON (recorded 2026-12-22, two runs)."
+  },
+  "upstream-json-texts#record-text-assigned": {
+    "/parts/T1": "json prints its input as it is: a text without quotation marks, the parts of an array one after another and nothing for a missing or empty value; Mirage writes JSON (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-neg-#,##0.000": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-neg-C0": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-neg-C3": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-neg-N0": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-neg-P0": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-neg-anything": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-neg-none": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-pos-#,##0.000": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-pos-C0": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-pos-C3": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-pos-N0": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-pos-P0": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-pos-anything": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-pos-none": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-string-#,##0.000": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-string-C0": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-string-C3": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-string-N0": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-string-P0": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-string-anything": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#base-string-none": {
+    "/parts/T1": "base_currency prints the symbol of the base currency of the organization; Mirage prints the dollar sign (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#currency-large-de-DE": {
+    "/parts/T1": "currency has no form with a culture alone and answers that the attribute is missing; Mirage formats the number in that culture (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#currency-large-en-US": {
+    "/parts/T1": "currency has no form with a culture alone and answers that the attribute is missing; Mirage formats the number in that culture (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#currency-large-fr-FR": {
+    "/parts/T1": "currency has no form with a culture alone and answers that the attribute is missing; Mirage formats the number in that culture (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#currency-neg-de-DE": {
+    "/parts/T1": "currency has no form with a culture alone and answers that the attribute is missing; Mirage formats the number in that culture (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#currency-neg-en-US": {
+    "/parts/T1": "currency has no form with a culture alone and answers that the attribute is missing; Mirage formats the number in that culture (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#currency-neg-fr-FR": {
+    "/parts/T1": "currency has no form with a culture alone and answers that the attribute is missing; Mirage formats the number in that culture (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#currency-neglarge-de-DE": {
+    "/parts/T1": "currency has no form with a culture alone and answers that the attribute is missing; Mirage formats the number in that culture (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#currency-neglarge-en-US": {
+    "/parts/T1": "currency has no form with a culture alone and answers that the attribute is missing; Mirage formats the number in that culture (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#currency-neglarge-fr-FR": {
+    "/parts/T1": "currency has no form with a culture alone and answers that the attribute is missing; Mirage formats the number in that culture (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#currency-small-de-DE": {
+    "/parts/T1": "currency has no form with a culture alone and answers that the attribute is missing; Mirage formats the number in that culture (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#currency-small-en-US": {
+    "/parts/T1": "currency has no form with a culture alone and answers that the attribute is missing; Mirage formats the number in that culture (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#currency-small-fr-FR": {
+    "/parts/T1": "currency has no form with a culture alone and answers that the attribute is missing; Mirage formats the number in that culture (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#currency-string-de-DE": {
+    "/parts/T1": "currency has no form with a culture alone and answers that the attribute is missing; Mirage formats the number in that culture (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#currency-string-en-US": {
+    "/parts/T1": "currency has no form with a culture alone and answers that the attribute is missing; Mirage formats the number in that culture (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#currency-string-fr-FR": {
+    "/parts/T1": "currency has no form with a culture alone and answers that the attribute is missing; Mirage formats the number in that culture (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#decimals-de": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-half-#0.##%-de-DE": {
+    "/parts/T1": "format takes a custom picture with a percent sign; Mirage answers that the format specifier is invalid (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-half-#0.##%-en-US": {
+    "/parts/T1": "format takes a custom picture with a percent sign; Mirage answers that the format specifier is invalid (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-half-#0.##%-fr-FR": {
+    "/parts/T1": "format takes a custom picture with a percent sign; Mirage answers that the format specifier is invalid (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-half-#0.##%-none": {
+    "/parts/T1": "format takes a custom picture with a percent sign; Mirage answers that the format specifier is invalid (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-half-C-de-DE": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-half-C-fr-FR": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-half-N2-de-DE": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-half-N2-fr-FR": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-half-P-de-DE": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-half-P-empty-culture": {
+    "/parts/T1": "format P prints the percent sign without a space in English; Mirage prints a space before it (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-half-P-en-US": {
+    "/parts/T1": "format P prints the percent sign without a space in English; Mirage prints a space before it (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-half-P-fr-FR": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-half-P-none": {
+    "/parts/T1": "format P prints the percent sign without a space in English; Mirage prints a space before it (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-half-P-unknown-culture": {
+    "/parts/T1": "format answers an unknown culture with an error text; Mirage prints the number (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-half-P0-en-US": {
+    "/parts/T1": "format P prints the percent sign without a space in English; Mirage prints a space before it (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-half-P0-none": {
+    "/parts/T1": "format P prints the percent sign without a space in English; Mirage prints a space before it (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-half-P1-none": {
+    "/parts/T1": "format P prints the percent sign without a space in English; Mirage prints a space before it (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-half-P2-de-DE": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-half-P2-en-US": {
+    "/parts/T1": "format P prints the percent sign without a space in English; Mirage prints a space before it (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-half-P2-fr-FR": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-half-P2-none": {
+    "/parts/T1": "format P prints the percent sign without a space in English; Mirage prints a space before it (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-large-C-de-DE": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-large-C-fr-FR": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-large-C0-de-DE": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-large-C0-fr-FR": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-large-N2-de-DE": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-large-N2-fr-FR": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-large-P-de-DE": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-large-P-en-US": {
+    "/parts/T1": "format P prints the percent sign without a space in English; Mirage prints a space before it (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-large-P-fr-FR": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-large-P-none": {
+    "/parts/T1": "format P prints the percent sign without a space in English; Mirage prints a space before it (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-neg-#0.##%-de-DE": {
+    "/parts/T1": "format takes a custom picture with a percent sign; Mirage answers that the format specifier is invalid (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-neg-#0.##%-en-US": {
+    "/parts/T1": "format takes a custom picture with a percent sign; Mirage answers that the format specifier is invalid (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-neg-#0.##%-fr-FR": {
+    "/parts/T1": "format takes a custom picture with a percent sign; Mirage answers that the format specifier is invalid (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-neg-#0.##%-none": {
+    "/parts/T1": "format takes a custom picture with a percent sign; Mirage answers that the format specifier is invalid (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-neg-C-de-DE": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-neg-C-fr-FR": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-neg-N2-de-DE": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-neg-N2-fr-FR": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-neg-P-de-DE": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-neg-P-en-US": {
+    "/parts/T1": "format P prints the percent sign without a space in English; Mirage prints a space before it (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-neg-P-fr-FR": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-neg-P-none": {
+    "/parts/T1": "format P prints the percent sign without a space in English; Mirage prints a space before it (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-neg-P0-de-DE": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-neg-P0-en-US": {
+    "/parts/T1": "format P prints the percent sign without a space in English; Mirage prints a space before it (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-neg-P0-fr-FR": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-neg-P0-none": {
+    "/parts/T1": "format P prints the percent sign without a space in English; Mirage prints a space before it (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-neg-P2-de-DE": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-neg-P2-en-US": {
+    "/parts/T1": "format P prints the percent sign without a space in English; Mirage prints a space before it (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-neg-P2-fr-FR": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-neg-P2-none": {
+    "/parts/T1": "format P prints the percent sign without a space in English; Mirage prints a space before it (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-neglarge-C-de-DE": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-neglarge-C-fr-FR": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-neglarge-C0-de-DE": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-neglarge-C0-fr-FR": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-neglarge-N2-de-DE": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-neglarge-N2-fr-FR": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-neglarge-P-de-DE": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-neglarge-P-en-US": {
+    "/parts/T1": "format P prints the percent sign without a space in English; Mirage prints a space before it (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-neglarge-P-fr-FR": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-neglarge-P-none": {
+    "/parts/T1": "format P prints the percent sign without a space in English; Mirage prints a space before it (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-string-P-none": {
+    "/parts/T1": "format P prints the percent sign without a space in English; Mirage prints a space before it (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#format-zero-P-none": {
+    "/parts/T1": "format P prints the percent sign without a space in English; Mirage prints a space before it (recorded 2026-12-22, two runs)."
+  },
+  "upstream-number-formats#max-decimals-de": {
+    "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
   }
 }

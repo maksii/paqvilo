@@ -42,5 +42,48 @@
   },
   "upstream-required-kinds#dropdown:lookup": {
     "/validation": "The server does not check an empty required file; Mirage lists it among the required columns (recorded 2026-12-22, two runs)."
+  },
+  "upstream-lookup-view#edit:dialog:missing": {
+    "/status": "The portal answers its error page with 500 for the id of a row that does not exist, and for any id a drop-down does not offer; Mirage answers 400 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-lookup-view#edit:dialog:outside": {
+    "/status": "A lookup dialog saves the id of a row its view leaves out, when the visitor may read that row; Mirage answers 400 and saves nothing (recorded 2026-12-22, two runs).",
+    "/message": "A lookup dialog saves the id of a row its view leaves out, when the visitor may read that row; Mirage answers 400 and saves nothing (recorded 2026-12-22, two runs).",
+    "/rows/0/ctso_name": "A lookup dialog saves the id of a row its view leaves out, when the visitor may read that row; Mirage answers 400 and saves nothing (recorded 2026-12-22, two runs).",
+    "/rows/0/ctso_parent": "A lookup dialog saves the id of a row its view leaves out, when the visitor may read that row; Mirage answers 400 and saves nothing (recorded 2026-12-22, two runs)."
+  },
+  "upstream-lookup-view#edit:dialog:unreadable": {
+    "/status": "A lookup dialog answers the form again with a permission message for the id of a row the visitor may not read; Mirage answers 400 (recorded 2026-12-22, two runs).",
+    "/validation": "A lookup dialog answers the form again with a permission message for the id of a row the visitor may not read; Mirage answers 400 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-lookup-view#edit:dropdown:missing": {
+    "/status": "The portal answers its error page with 500 for the id of a row that does not exist, and for any id a drop-down does not offer; Mirage answers 400 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-lookup-view#edit:dropdown:outside": {
+    "/status": "The portal answers its error page with 500 for the id of a row that does not exist, and for any id a drop-down does not offer; Mirage answers 400 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-lookup-view#edit:dropdown:unreadable": {
+    "/status": "The portal answers its error page with 500 for the id of a row that does not exist, and for any id a drop-down does not offer; Mirage answers 400 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-lookup-view#insert:dialog:missing": {
+    "/status": "The portal answers its error page with 500 for the id of a row that does not exist, and for any id a drop-down does not offer; Mirage answers 400 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-lookup-view#insert:dialog:outside": {
+    "/status": "A lookup dialog saves the id of a row its view leaves out, when the visitor may read that row; Mirage answers 400 and saves nothing (recorded 2026-12-22, two runs).",
+    "/message": "A lookup dialog saves the id of a row its view leaves out, when the visitor may read that row; Mirage answers 400 and saves nothing (recorded 2026-12-22, two runs).",
+    "/rows": "A lookup dialog saves the id of a row its view leaves out, when the visitor may read that row; Mirage answers 400 and saves nothing (recorded 2026-12-22, two runs)."
+  },
+  "upstream-lookup-view#insert:dialog:unreadable": {
+    "/status": "A lookup dialog answers the form again with a permission message for the id of a row the visitor may not read; Mirage answers 400 (recorded 2026-12-22, two runs).",
+    "/validation": "A lookup dialog answers the form again with a permission message for the id of a row the visitor may not read; Mirage answers 400 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-lookup-view#insert:dropdown:missing": {
+    "/status": "The portal answers its error page with 500 for the id of a row that does not exist, and for any id a drop-down does not offer; Mirage answers 400 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-lookup-view#insert:dropdown:outside": {
+    "/status": "The portal answers its error page with 500 for the id of a row that does not exist, and for any id a drop-down does not offer; Mirage answers 400 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-lookup-view#insert:dropdown:unreadable": {
+    "/status": "The portal answers its error page with 500 for the id of a row that does not exist, and for any id a drop-down does not offer; Mirage answers 400 (recorded 2026-12-22, two runs)."
   }
 }
