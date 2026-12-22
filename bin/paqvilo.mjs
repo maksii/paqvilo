@@ -276,9 +276,9 @@ Mirage demo: paqvilo mirage demo (editable sample and development browser).
 Mirage lifecycle: ${MIRAGE_LIFECYCLE.join(', ')} (paqvilo mirage COMMAND --help lists the options of one).
 Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configuration workspace at /_setup/).`;
   }
-  if (program === LENSE_CLI) {
-    // The lense command line (lense, analyze and the Mirage lifecycle) runs in this process: a second Node process
-    // only to relay its arguments, output and exit code cost every command a process start.
+  if (program === LENSE_CLI || program === '../mirage/functions-host.mjs') {
+    // The lense command line (lense, analyze and the Mirage lifecycle) and the Functions host run in this process: a second
+    // Node process only to relay its arguments, output and exit code cost every command a process start.
     process.argv.splice(1, Infinity, fileURLToPath(new URL(program, import.meta.url)), ...forwarded);
     // A signal that ends the command when nothing handles it ends it with the exit code of that signal, as the
     // relaying process reported it. Windows reports a console interrupt by its own exit code, in one process as in two.

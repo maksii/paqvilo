@@ -26,6 +26,8 @@ const MAX_REQUEST_SIZE = 1024 * 1024; // a management request may carry a batch 
 const BATCH_FORMAT = 0x80013700; // one transfer whose data sections each hold a message
 const CBS = '$cbs';
 const MANAGEMENT = '/$management';
+/** A management operation of this endpoint only: whether the entities named in the request have work left, in one reading. */
+export const ENTITY_STATE = 'com.paqvilo:entity-state';
 
 const unauthorized = (message) => new ServiceBusError('Unauthorized', message);
 const refusedToken = (message) => new ServiceBusError('AuthFailed', message);
@@ -305,7 +307,7 @@ export async function startServiceBusEndpoint({ broker, key, clock = { now: Date
       const operation = Object.hasOwn(OPERATIONS, request.operation) ? OPERATIONS[request.operation] : null;
       if (!operation)
         throw new ServiceBusError('NotImplemented', `The local endpoint does not support ${request.operation}.`);
-      const body = await operation(resolved(identity, path), request.body ?? {}, request);
+      const body = await operation(resolved(identity, path), request.body ?? {}, { ...request, identity });
       return answer(200, body);
     } catch (error) {
       const { status, condition, message } = failureOf(error);
@@ -313,7 +315,23 @@ export async function startServiceBusEndpoint({ broker, key, clock = { now: Date
     }
   }
   const list = (value) => (Array.isArray(value) ? value : []);
+  function entityState({ entity }) {
+    const states = bus
+      .peek(entity, { max: Infinity })
+      .map(({ state, lockedUntil }) => (lockedUntil ? 'locked' : state));
+    const count = (...names) => states.filter((state) => names.includes(state)).length;
+    return {
+      waiting: count('active', 'deadLettered'), // of a dead-letter queue, every message waits for its reader
+      running: count('locked'),
+      deferred: count('deferred'),
+      scheduled: count('scheduled'),
+    };
+  }
   const OPERATIONS = {
+    [ENTITY_STATE]: async (_entity, body, { identity }) => {
+      const entities = list(body.entities).map((name) => resolved(identity, String(name)));
+      return { idle: broker.idle(entities.map(({ entity }) => entity)), entities: entities.map(entityState) };
+    },
     'com.microsoft:renew-lock': async (_entity, body) => {
       const expirations = [];
       for (const token of list(body['lock-tokens']))

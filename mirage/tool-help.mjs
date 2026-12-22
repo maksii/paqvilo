@@ -240,6 +240,22 @@ export const TOOL_HELP = {
     options: { portal: 'Exported portal source directory.', json: 'Print the report as JSON.' },
     exit: '0 completed; 1 failure.',
   },
+  'functions-host': {
+    purpose: 'Run a built .NET isolated-worker Azure Functions project locally, on its own or as a companion service.',
+    syntax: '--app DIR [options]',
+    options: {
+      app: 'Build output folder of the project, such as bin/Release/net10.0.',
+      port: 'Loopback port of the HTTP triggers (default: the PORT variable, else 7071; 0 chooses one).',
+      timer: 'Run a timer function at an interval such as 30s (100ms to 24h); the others run on request.',
+      to: 'In-process Service Bus: deliver to a subscription only the messages whose To property is VALUE.',
+      'max-delivery-count': 'In-process Service Bus: deliveries before a message is dead-lettered (default: 10).',
+      services: 'Assembly with a public static ConfigureLocalServices(IServiceCollection) method.',
+      'service-bus':
+        "runtime: the queues and topics of Mirage's Azure endpoints (default for a companion service that has them).",
+      broker: 'Module that exports createDispatcher, used in place of the in-process Service Bus.',
+    },
+    exit: '0 stopped; 1 failure.',
+  },
   verify: {
     purpose: 'Compare one page of the local runtime with the reference by DOM and screenshot.',
     syntax: '--local LOOPBACK_ORIGIN --origin HTTPS_ORIGIN --cdp LOOPBACK_URL --output DIR [options]',
