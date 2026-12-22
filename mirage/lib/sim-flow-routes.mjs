@@ -14,7 +14,15 @@
 import { answerCode } from './admin-api.mjs';
 import { sameToken } from './admin-origin.mjs';
 import { redactSecrets } from './sim-messaging-routes.mjs';
-import { inspectFlowTrigger, runTrackedFlow, triggerPrincipal, validateTriggerInput } from './flow-runtime.mjs';
+import {
+  flowTriggerCallers,
+  inspectFlowTrigger,
+  runTrackedFlow,
+  triggerPrincipal,
+  validateTriggerInput,
+} from './flow-runtime.mjs';
+import { answersWithResponse, awaitPortalFlowResponse } from './exported-operations.mjs';
+import { checkTriggerCaller } from './flow-trigger-callers.mjs';
 import { flowTriggersOf, flowCallbackUrl, verifyFlowCallback } from './flow-triggers.mjs';
 import { runOwned } from './dataverse-transaction-context.mjs';
 import { isExactNumeric, parseExactJson, stringifyExactJson } from './exact-numeric.mjs';
@@ -182,6 +190,22 @@ async function startRun(api, processId, input, { kinds, trigger }) {
   const response = Number.isInteger(result?.status) ? result : (result?.response ?? null);
   return { result, response, runId: result?.runId ?? runId, kind: inspected.kind };
 }
+// The answer of an HTTP Request trigger: { response } is the flow's Response, also when the run waited before it. The request
+// stays open until then, at most 120 seconds from its arrival; a flow without a Response answers at once
+// (https://learn.microsoft.com/azure/connectors/connectors-native-reqres).
+async function startHttpRun(api, processId, input) {
+  const requestedAt = +api.store.clock.now(),
+    started = await startRun(api, processId, input, { kinds: ['http'], trigger: 'Http' }),
+    { result, response, runId } = started,
+    { definition } = api.flowRuns.flowOf(processId) ?? {};
+  if (response || result?.status !== 'Waiting' || !answersWithResponse(definition?.actions)) return started;
+  const later = await awaitPortalFlowResponse(api.store, { held: runId, result }, { requestedAt }).catch((error) => {
+    throw Object.assign(error, { runId });
+  });
+  // Without a body it is no Response: the run ended without one.
+  if (later.body !== undefined) return { ...started, response: later };
+  return { ...started, result: later.result ?? { status: 'Succeeded' } };
+}
 const segment = (value) => {
   try {
     return decodeURIComponent(value);
@@ -308,6 +332,14 @@ const startError = (error, route) =>
           const inspected = inspectFlowTrigger(flow.definition, { connectors: flow.connectors });
           if (inspected.kind !== 'http')
             throw failure(400, 'FlowTriggerUnsupported', 'This flow has no HTTP Request trigger.');
+          const callers = flowTriggerCallers(flow.definition, api.store);
+          if (!checkTriggerCaller(callers, api.flowCaller, req.headers.authorization))
+            api.diagnostic?.({
+              code: 'FLOW_TRIGGER_CALLER_UNCHECKED',
+              severity: 'info',
+              processId,
+              message: 'This runtime issues no tokens, so the flow ran for a caller that a hosted flow would check.',
+            });
           if (inspected.method && req.method !== inspected.method)
             throw Object.assign(
               failure(405, 'MethodNotAllowed', `The trigger accepts ${inspected.method} requests only.`),
@@ -319,10 +351,7 @@ const startError = (error, route) =>
           } catch (error) {
             throw failure(400, 'InvalidRequest', error.message);
           }
-          const { result, response, runId } = await startRun(api, processId, input, {
-            kinds: ['http'],
-            trigger: 'Http',
-          });
+          const { result, response, runId } = await startHttpRun(api, processId, input);
           if (response) replyFlow(response);
           else reply(202, { runId, status: result?.status ?? null });
           return true;
@@ -395,10 +424,7 @@ const startError = (error, route) =>
         }
         // An HTTP Request trigger: the body is the trigger body; the flow's Response answers, else 202 (the native 202 body is a guess).
         if (triggersRoute && req.method === 'POST' && triggersRoute[1]) {
-          const { result, response, runId } = await startRun(api, segment(triggersRoute[1]), await body(req), {
-            kinds: ['http'],
-            trigger: 'Http',
-          });
+          const { result, response, runId } = await startHttpRun(api, segment(triggersRoute[1]), await body(req));
           if (response) replyFlow(response);
           else reply(202, { runId, status: result?.status ?? null });
           return true;
@@ -472,8 +498,8 @@ const startError = (error, route) =>
               return true;
             }
             outputs = result;
-          } else outputs = input.outputs ?? {};
-          const outcome = { status: 'Succeeded', outputs };
+          } else outputs = input.outputs ?? (wait.kind === 'delay' ? undefined : {});
+          const outcome = { status: 'Succeeded', ...(outputs === undefined ? {} : { outputs }) };
           // An approval keeps its own answer; any other one is kept with the run, so a restart before the resume does not lose it.
           if (wait.kind !== 'approval') await runs.keepAnswer(wait.runId, id, outcome);
           const scheduled = runs

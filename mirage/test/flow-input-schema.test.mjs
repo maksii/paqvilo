@@ -25,7 +25,13 @@ const parse = (content, schema) =>
         Reply: {
           type: 'Response',
           runAfter: { Parse: ['Succeeded', 'Failed'] },
-          inputs: { body: { status: "@actions('Parse')['status']", outputs: "@outputs('Parse')" } },
+          inputs: {
+            body: {
+              status: "@actions('Parse')['status']",
+              outputs: "@outputs('Parse')",
+              error: "@actions('Parse')?['error']",
+            },
+          },
         },
       },
     },
@@ -41,7 +47,7 @@ test('enum comparison charges wide early mismatches and distinguishes array leng
   validateFlowInput([], { type: 'array', enum: [[]] });
   const result = await parse(Array(1), { type: 'array', enum: [[]] });
   assert.equal(result.body.status, 'Failed');
-  assert.equal(result.body.outputs.error.code, 'ValidationFailed');
+  assert.equal(result.body.error.code, 'ValidationFailed');
 });
 
 test('allOf checks every schema independently together with sibling constraints', () => {
@@ -186,7 +192,7 @@ test('flat schema assertions and repeated object scans share the bounded validat
   );
   const answer = await parse(value, { required: names });
   assert.equal(answer.body.status, 'Failed');
-  assert.equal(answer.body.outputs.error.code, 'LocalFlowUnsupported');
+  assert.equal(answer.body.error.code, 'LocalFlowUnsupported');
   validateFlowInput(smaller, { required: Object.keys(smaller) });
 });
 
@@ -198,13 +204,13 @@ test('ParseJson composition failures use its actual failure branch and successfu
   };
   const failed = await parse({ x_code: 5 }, schema);
   assert.equal(failed.body.status, 'Failed');
-  assert.equal(failed.body.outputs.error.code, 'ValidationFailed');
+  assert.equal(failed.body.error.code, 'ValidationFailed');
   for (const content of [{ x_code: 'local' }, { x_code: false }]) {
     const answer = await parse(content, schema);
-    assert.deepEqual(answer.body, { status: 'Succeeded', outputs: { body: content } });
+    assert.deepEqual(answer.body, { status: 'Succeeded', outputs: { body: content }, error: null });
   }
   const overlapping = await parse(2, { oneOf: [{ type: 'integer' }, { type: 'number' }] });
-  assert.equal(overlapping.body.outputs.error.code, 'ValidationFailed');
+  assert.equal(overlapping.body.error.code, 'ValidationFailed');
   const matching = await parse('2', { anyOf: [{ type: 'integer' }, { type: 'number' }] });
   assert.equal(matching.body.status, 'Succeeded');
 });
@@ -212,7 +218,7 @@ test('ParseJson composition failures use its actual failure branch and successfu
 test('ParseJson preserves unsupported schema errors instead of claiming an ordinary validation mismatch', async () => {
   const answer = await parse({}, { anyOf: [true, { $ref: 'https://example.invalid/schema.json' }] });
   assert.equal(answer.body.status, 'Failed');
-  assert.equal(answer.body.outputs.error.code, 'LocalFlowUnsupported');
+  assert.equal(answer.body.error.code, 'LocalFlowUnsupported');
 });
 
 test('a failing composed Request schema prevents every action from executing', () => {

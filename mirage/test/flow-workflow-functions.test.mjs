@@ -225,7 +225,7 @@ const tryCatch = (catchActions) =>
     Catch: { type: 'Scope', runAfter: { Try: ['Failed', 'TimedOut'] }, actions: catchActions },
   });
 
-// @test-kind observation: three runs of a connection-less probe flow in one hosted Power Automate environment, compared by hand: result() of a scope answered a succeeded Compose with code OK and its outputs; a Compose whose int() expression failed with status Failed, code BadRequest, error code InvalidTemplate and no outputs; and the Compose after it, skipped by runAfter, with code ActionSkipped, error code ActionConditionFailed, the skip message asserted here and no outputs; every entry carried clientTrackingId = workflow().run.name. The failed entry's message is the local one, and the division failure here stands for the measured conversion failure.
+// @test-kind observation: three runs of a connection-less probe flow in one hosted Power Automate environment, compared by hand: result() of a scope answered a succeeded Compose with code OK and its outputs; a Compose whose int() expression failed with status Failed, code BadRequest, error code InvalidTemplate and no outputs; and the Compose after it, skipped by runAfter, with code ActionSkipped, error code ActionConditionFailed, the skip message asserted here and no outputs; every entry carried clientTrackingId = workflow().run.name. The message around the reason is the one hosted flows gave on 2026-12-22; the reason is the local one, and the division failure here stands for the measured conversion failure.
 test('result() answers the direct children of a completed Scope for a Catch scope to filter', () => {
   const definition = tryCatch({
     Failures: {
@@ -267,7 +267,11 @@ test('result() answers the direct children of a completed Scope for a Catch scop
     clientTrackingId: run.actions.Run.outputs,
     code: 'BadRequest',
     status: 'Failed',
-    error: { code: 'InvalidTemplate', message: 'Division by zero.' },
+    error: {
+      code: 'InvalidTemplate',
+      message:
+        "Unable to process template language expressions in action 'Bad' inputs at line '0' and column '0': 'Division by zero.'.",
+    },
   });
   assert.deepEqual(all[2], {
     name: 'Never',
@@ -299,23 +303,20 @@ test('result() refuses an unknown, unfinished or loop scope', () => {
       ...actions,
       After: { type: 'Compose', runAfter: { [name]: ['Failed'] }, inputs: 'caught' },
     }).actions;
-    return outputs[name].outputs.error;
+    return outputs[name].error;
   };
-  assert.equal(
-    failure({ Read: { type: 'Compose', inputs: "@result('Missing')" } }, 'Read').code,
-    'LocalFlowExpression',
-  );
+  assert.equal(failure({ Read: { type: 'Compose', inputs: "@result('Missing')" } }, 'Read').code, 'InvalidTemplate');
   const inner = run({
     Try: { type: 'Scope', actions: { Self: { type: 'Compose', inputs: "@result('Try')" } } },
     After: { type: 'Compose', runAfter: { Try: ['Failed'] }, inputs: 'caught' },
   }).actions;
-  assert.equal(inner.Self.outputs.error.code, 'LocalFlowExpression');
+  assert.equal(inner.Self.error.code, 'InvalidTemplate');
   const loop = run({
     Loop: { type: 'Foreach', foreach: '@createArray(1)', actions: { Each: { type: 'Compose', inputs: 1 } } },
     Read: { type: 'Compose', runAfter: { Loop: ['Succeeded'] }, inputs: "@result('Loop')" },
     After: { type: 'Compose', runAfter: { Read: ['Failed'] }, inputs: 'caught' },
   }).actions;
-  assert.equal(loop.Read.outputs.error.code, 'LocalFlowUnsupported');
+  assert.equal(loop.Read.error.code, 'LocalFlowUnsupported');
 });
 
 test('result() omits the outputs of a secure action and keeps its timestamps across a resume', async (t) => {

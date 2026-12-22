@@ -1,0 +1,79 @@
+// The error texts of workflow expressions, as recorded from hosted flows on 2026-12-22. A function fails with
+// LocalFlowExpression and the inner text; the step whose inputs hold the expression reports it as InvalidTemplate with the
+// text of inputsFailureText() (flow-runtime.mjs). A function that is not listed here has a local text.
+import { DataError } from './data-error.mjs';
+import { decimalParts, isExactNumeric } from './exact-numeric.mjs';
+
+const failure = (message) => new DataError(message, 400, 'LocalFlowExpression');
+const usage = (name) => `Please see https://aka.ms/logicexpressions${name && '#' + name} for usage details.`;
+
+/** The message of an action whose inputs hold an expression that failed with `text`. */
+export const inputsFailureText = (action, text) =>
+  `Unable to process template language expressions in action '${action}' inputs at line '0' and column '0': '${text}'.`;
+
+/** The type of a value as these texts name it. 'Object', 'Null' and 'String' are recorded; the other names are JTokenType's. */
+function flowTypeName(value) {
+  if (value == null) return 'Null';
+  if (Array.isArray(value)) return 'Array';
+  if (isExactNumeric(value)) return decimalParts(value)?.scale ? 'Float' : 'Integer';
+  if (typeof value === 'number') return Number.isInteger(value) ? 'Integer' : 'Float';
+  return { string: 'String', boolean: 'Boolean' }[typeof value] ?? 'Object';
+}
+
+/** A parameter of another type than the function takes: `expected` is 'an array or a string', 'a string'... */
+export const parameterFailure = (name, expected, value) =>
+  failure(
+    `The template language function '${name}' expects its parameter to be ${expected}. The provided value is of type '${flowTypeName(value)}'. ${usage(name)}`,
+  );
+
+// A long text is cut in the message (a local bound): the error counts against the size of the run and is logged.
+const SHOWN_TEXT = 10_000;
+const shownText = (text) =>
+  text.length > SHOWN_TEXT ? `${text.slice(0, SHOWN_TEXT)}... (${text.length} characters)` : text;
+/** json() of a text that is not JSON. The text is part of the message; `sealed` is the message of a run that keeps values secret. */
+export function jsonTextFailure(text) {
+  const message = (value, reason) =>
+    `The template language function 'json' parameter is not valid. The provided value ${value} cannot be parsed: '${reason}'. ${usage('json')}`;
+  return Object.assign(failure(message(`'${shownText(text)}'`, unparsed(text))), {
+    sealed: message('(hidden)', 'The text is not valid JSON.'),
+  });
+}
+// Json.NET's text for a first character that starts no value. Its texts for any other fault are not recorded.
+const unparsed = (text) => {
+  const lines = /^\s*/.exec(text)[0].split(/\r\n|\r|\n/),
+    first = text.trimStart()[0];
+  return first === undefined || /[-[{"'/\dtfnuNI]/.test(first)
+    ? 'The text is not valid JSON.'
+    : `Unexpected character encountered while parsing value: ${first}. Path '', line ${lines.length - 1}, position ${lines.at(-1).length}.`;
+};
+
+/** A property selected from a value that has none; `expression` is the whole expression that selects it. */
+export const selectionFailure = (expression, property, value) =>
+  failure(
+    `The template language expression '${expression}' cannot be evaluated because property '${property}' cannot be selected. Property selection is not supported on values of type '${flowTypeName(value)}'. ${usage('')}`,
+  );
+
+const providedType = (body) => body?.['$content-type'] ?? '<null>';
+/** A form data function of a body that is no form data. */
+export const formDataFailure = (name, body) =>
+  failure(
+    `The template language function '${name}' failed to retrieve formdata contents from outputs. The output content is not a valid form data content. Supported form data content types are 'multipart/form-data' and 'application/x-www-form-urlencoded' and the provided content type is '${providedType(body)}'.`,
+  );
+/** A form field that occurs more than once where one value is expected. */
+export const repeatedFieldFailure = (name, field) =>
+  failure(
+    `The template language function '${name}' failed to retrieve formdata contents from outputs. There are more than one items matching the field name '${field}'.`,
+  );
+/** A multipart function of a body without parts. */
+export const multipartFailure = (name, body) =>
+  failure(
+    `The template language function '${name}' failed to retrieve multipart contents from outputs. The supported multipart content type is 'multipart/*' and the provided content type is '${providedType(body)}'. `,
+  );
+/** xml() of form data or multipart content. */
+export const xmlContentFailure = (kind) =>
+  failure(
+    `The template language function 'xml' expects its parameter to be an object containing a content of a known type. The provided content type '${kind}' is not supported.`,
+  );
+/** xpath() of content that is not XML. */
+export const xpathContentFailure = () =>
+  failure("The template language function 'xpath' failed to parse the provided XML.");

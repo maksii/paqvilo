@@ -103,10 +103,10 @@ test('an invalid prefix predicate fails its action and exposes an expression err
       Failed: {
         type: 'Response',
         runAfter: { Keep: ['Failed'] },
-        inputs: { statusCode: 422, body: "@outputs('Keep')?['error']?['code']" },
+        inputs: { statusCode: 422, body: "@actions('Keep')?['error']?['code']" },
       },
     }),
     input: {},
   });
-  assert.deepEqual(answer, { status: 422, body: 'LocalFlowExpression' });
+  assert.deepEqual(answer, { status: 422, body: 'InvalidTemplate' });
 });

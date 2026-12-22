@@ -178,11 +178,15 @@ test('body() of an Http action is text, JSON or wrapped content by the type of t
       ...wrapped(...CONTENT.multipart),
       $multipart: [
         {
-          headers: { 'Content-Disposition': disposition, 'Content-Type': 'text/plain' },
+          headers: { 'Content-Disposition': disposition, 'Content-Type': 'text/plain', 'Content-Length': '5' },
           body: wrapped('text/plain', 'first'),
         },
         {
-          headers: { 'Content-Disposition': file, 'Content-Type': 'application/octet-stream' },
+          headers: {
+            'Content-Disposition': file,
+            'Content-Type': 'application/octet-stream',
+            'Content-Length': '6',
+          },
           body: wrapped('application/octet-stream', 'second'),
         },
       ],
@@ -221,8 +225,14 @@ test('string, concat, an interpolation, json, xpath and the form functions read 
 // @test-kind observation: recorded 2026-12-22, two runs of a cloud flow: length() of a wrapped body fails with InvalidTemplate, and formDataValue() of a repeated field fails with the message asserted here.
 test('length() of wrapped content and formDataValue() of a repeated field fail', async (t) => {
   for (const [expression, message] of [
-    ["@length(body('xml'))", /length\(\) requires a string or array/],
-    ["@formDataValue('form', 'a')", /^There are more than one items matching the field name 'a'\.$/],
+    [
+      "@length(body('xml'))",
+      /'length' expects its parameter to be an array or a string\. The provided value is of type 'Object'\./,
+    ],
+    [
+      "@formDataValue('form', 'a')",
+      /^Unable to process .* 'The template language function 'formDataValue' .* There are more than one items matching the field name 'a'\.'\.$/,
+    ],
   ]) {
     const { origin } = await service(t, (url) => {
       const [type, body] = CONTENT[url.slice(1)];

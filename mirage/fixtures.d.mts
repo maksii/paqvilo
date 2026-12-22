@@ -171,7 +171,7 @@ type Callback = (...values: any[]) => unknown;
 export function createPortalRenderer(
   portal: Portal,
   options?: {
-    /** The currency symbol of the `base_currency` filter. */
+    /** The symbol that the filter `base_currency` prints; `$` without it. */
     baseCurrencySymbol?: () => string | null | undefined;
     clock?: Clock | (() => number);
     codeCatalogue?: unknown;

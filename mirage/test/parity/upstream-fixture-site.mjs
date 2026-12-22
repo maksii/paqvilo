@@ -837,6 +837,9 @@ export async function openUpstreamSite({
       dataverse: {
         enabled: true,
         tds: { enabled: false },
+        // The base currency row of the organization, which base_currency prints.
+        currencyCode: 'UAH',
+        currencySymbol: '₴',
         applications: [
           [ADMINISTRATOR, 'Invented administrator', 'System Administrator'],
           [READER, 'Invented reader', 'System Customizer'],
