@@ -7,6 +7,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dotnetCompile } from './clr-dotnet.mjs';
+import { programError } from './clr-toolchain.mjs';
 import { compileCached, compileCacheKey, fileDigest } from './compile-cache.mjs';
 
 // hang guard only: the compiler runs synchronously
@@ -69,7 +70,8 @@ export function buildClrCompatAssemblies(
         if (build.error || build.status !== 0)
           throw new Error(
             `The ${name} compatibility assembly failed to compile: ` +
-              String(build.error?.message ?? build.stdout + build.stderr).slice(0, 4000),
+              (build.error ? programError(build.error) : String(build.stdout + build.stderr)).slice(0, 4000),
+            { cause: build.error },
           );
         return null;
       },

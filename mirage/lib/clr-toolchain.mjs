@@ -167,6 +167,16 @@ export function removeClrHostLeftovers(launcher, pid, env = process.env) {
   }
 }
 
+/**
+ * The text of a spawn `error` for the message of a failed build, which can reach API callers: Node puts the whole path of
+ * the program into it, and this has the file name only. The failure keeps `error` as its cause.
+ */
+export const programError = ({ message, path: program }) =>
+  program ? message.split(program).join(path.basename(program)) : message;
+
+/** The message of a failed build for a diagnostic, with the whole path of the program that gave no result. */
+export const buildFailureNote = ({ message, cause }) => (cause?.path ? `${message} (${cause.path})` : message);
+
 /** The command and arguments that start the host `executable` with `args` under `launcher` (null: the executable itself). */
 export function clrHostCommand(launcher, executable, args) {
   return launcher ? [launcher, [executable, ...args]] : [executable, args];

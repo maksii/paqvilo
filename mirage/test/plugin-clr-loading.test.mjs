@@ -82,9 +82,9 @@ async function otherVersion(root, signed, name, value, source) {
 
 /**
  * Runs Contoso.Probe of `assembly` (another type or kind with `item`) as uploaded content, in a package with `packaged`
- * when given: its traces and diagnostics.
+ * when given: its traces and diagnostics (`notes` gets those of a run that fails).
  */
-async function runUploaded(root, assembly, { packaged, item, ...uploads } = {}) {
+async function runUploaded(root, assembly, { packaged, item, notes = [], ...uploads } = {}) {
   const read = async (file) => ({ name: 'lib/net462/' + path.basename(file), data: await fs.readFile(file) });
   const rows = {
     pluginassembly: [
@@ -107,8 +107,7 @@ async function runUploaded(root, assembly, { packaged, item, ...uploads } = {}) 
         ]
       : [],
   };
-  const notes = [],
-    options = { store: {}, diagnostic: (note) => notes.push(note) };
+  const options = { store: {}, diagnostic: (note) => notes.push(note) };
   const runtime = uploadedClrRuntime({
     store: { tableRows: (name) => rows[name] ?? [], state: {} },
     item: { id: id(3), typeName: 'Contoso.Probe', uploadedAssemblyId: id(1), ...item },
@@ -603,6 +602,42 @@ test(
     await fs.writeFile(record, JSON.stringify({ ...JSON.parse(await fs.readFile(record, 'utf8')), pid: 2 ** 30 }));
     assert.ok((await sweepClrDirectories(cache)).removed.includes(left));
     assert.deepEqual(await fs.readdir(cache), []);
+  },
+);
+
+// @test-kind security: the answer to an API caller has no folder of this computer; the diagnostic has the path of the program
+test(
+  'a build program the system does not start is named without its path, which the diagnostic has',
+  { skip: CLR_SKIP },
+  async (t) => {
+    const root = await folder(t),
+      installed = path.join(root, 'Contoso', 'installed');
+    const assembly = await build(root, 'Contoso.Plugins', plugin(''), { references: [clrSdk()] });
+    // Of .NET Framework the compiler is missing. Of modern .NET the dotnet command is there, but not what it needs.
+    const program = path.join(installed, CLR_FRAMEWORK ? 'Microsoft.NET/Framework64/v4.0.30319/csc.exe' : 'dotnet');
+    if (!CLR_FRAMEWORK) {
+      const compiler = path.join(installed, 'sdk/10.0.100/Roslyn/bincore/csc.dll');
+      await fs.mkdir(path.dirname(compiler), { recursive: true });
+      await fs.writeFile(compiler, '');
+      await fs.writeFile(program, '#!' + path.join(root, 'missing') + '\n', { mode: 0o755 });
+    }
+    const variable = CLR_FRAMEWORK ? 'WINDIR' : 'DOTNET_ROOT',
+      previous = process.env[variable],
+      notes = [];
+    process.env[variable] = installed;
+    ownedFixture(t).add(() => {
+      if (previous === undefined) delete process.env[variable];
+      else process.env[variable] = previous;
+    });
+    await assert.rejects(runUploaded(root, assembly, { notes }), (error) => {
+      assert.deepEqual([error.status, error.details.innerCode], [400, '0x80040224']);
+      assert.ok(error.message.endsWith(`spawnSync ${path.basename(program)} ENOENT`), error.message);
+      assert.ok(!error.message.includes(root), error.message);
+      return true;
+    });
+    const [failed, ...others] = notes.filter((note) => note.code === 'PLUGIN_CLR_LOAD_FAILED');
+    assert.ok(failed.message.endsWith(`spawnSync ${path.basename(program)} ENOENT (${program})`), failed.message);
+    assert.deepEqual(others, []);
   },
 );
 

@@ -749,6 +749,9 @@ On Windows the compiled host is a new, unsigned program, which a policy or an an
 `dotnet` command starts the host. When the system does not start this program, the step fails with 503. The error names
 the program, and `PLUGIN_CLR_HOST_REFUSED` records its path.
 
+Mirage starts the C# compiler or `dotnet` when it builds the host. When the system does not start this program, the step
+fails with 400 as above. The error names the program, and `PLUGIN_CLR_LOAD_FAILED` records its path.
+
 ## Original assembly registration
 
 For an exported step without uploaded bytes, register its exact step id in a trusted external data pack's

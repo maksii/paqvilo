@@ -51,6 +51,7 @@ import {
   pluginDepthFault,
 } from './plugin-clr.mjs';
 import { qualifiedTypeName, recordPluginTrace } from './plugin-trace.mjs';
+import { buildFailureNote } from './clr-toolchain.mjs';
 import { uploadedAssemblyOfType, uploadedClrRuntime } from './plugin-uploaded.mjs';
 import { pluginStepBypassed, pluginBypassOwnership } from './plugin-bypass.mjs';
 import { denied } from './dataverse-fls.mjs';
@@ -2187,7 +2188,11 @@ async function prepareRuntimesPass(api, options, refresh) {
       options.preparationFailures.delete(original.id);
     } catch (error) {
       options.preparationFailures.set(original.id, error);
-      api.diagnostic?.({ code: 'PLUGIN_CLR_PREPARATION_FAILED', customApi: original.name, message: error.message });
+      api.diagnostic?.({
+        code: 'PLUGIN_CLR_PREPARATION_FAILED',
+        customApi: original.name,
+        message: buildFailureNote(error),
+      });
     }
   }
 }

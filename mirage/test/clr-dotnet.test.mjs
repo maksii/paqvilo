@@ -14,7 +14,7 @@ import {
   writeDotnetDependencyManifest,
   writeDotnetRuntimeConfig,
 } from '../lib/clr-dotnet.mjs';
-import { clrToolchain, dotnetToolchain } from '../lib/clr-toolchain.mjs';
+import { buildFailureNote, clrToolchain, dotnetToolchain } from '../lib/clr-toolchain.mjs';
 import { CLR_SKIP } from './fixtures/clr-sdk.mjs';
 
 function folder(t) {
@@ -164,6 +164,25 @@ test(
     assert.ok(assemblies[1].references.includes('System.Web.HttpUtility'), 'System.Web calls it by the alias');
   },
 );
+
+// @test-kind security: the failure of a build reaches API callers, so its message has no folder of this computer; the diagnostic has the path
+test('a dotnet that does not start is named without its path, which the diagnostic has', (t) => {
+  const root = folder(t),
+    toolchain = { dotnet: path.join(root, 'Contoso', 'dotnet'), sdkVersion: '10.0.100' };
+  for (const [build, message] of [
+    [() => dotnetBuildInputs(toolchain, { cacheRoot: false }), /dotnet build failed:\nspawnSync dotnet ENOENT$/],
+    [
+      () => buildClrCompatAssemblies(toolchain, { csc: 'csc.dll', compile: [] }, { into: root, cacheRoot: false }),
+      /^The System\.Web\.Extensions compatibility assembly failed to compile: spawnSync dotnet ENOENT$/,
+    ],
+  ])
+    assert.throws(build, (error) => {
+      assert.match(error.message, message);
+      assert.ok(!error.message.includes(root));
+      assert.equal(buildFailureNote(error), `${error.message} (${toolchain.dotnet})`);
+      return true;
+    });
+});
 
 test('a failed restore names the packages it needs and the last lines of the build output', (t) => {
   const run = () => ({

@@ -15,6 +15,7 @@ import { DataError } from './data-error.mjs';
 import { nugetPackageFiles } from './clr-nuget.mjs';
 import { InvalidAssembly, inspectAssembly, inspectPackage } from './clr-assembly-reader.mjs';
 import { readLocalFileSync } from '../../lense/local-file.mjs';
+import { buildFailureNote } from './clr-toolchain.mjs';
 import { buildClrRuntime, releaseClrRuntime } from './plugin-clr.mjs';
 import { organizationRecord } from './organization-context.mjs';
 
@@ -266,7 +267,7 @@ export function uploadedClrRuntime({ store, item, runtimes, uploads = {}, diagno
       stepId: item.id,
       typeName: item.typeName,
       assemblyName: assembly?.name ?? item.assemblyName ?? null,
-      message: error.message,
+      message: buildFailureNote(error),
     });
     throw loadFault(item, assembly?.name, error);
   }
