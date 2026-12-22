@@ -26,6 +26,7 @@ import { runtimePort } from '../../mirage/lib/runtime-port.mjs';
 import { RUNTIME_KINDS } from '../../mirage/lib/runtime-config.mjs';
 import { RUNTIME_ALIVE, RUNTIME_READY, runtimeStartupEvent } from '../startup-progress.mjs';
 import { START_CHANNEL_ENV, openStartChannel } from '../start-channel.mjs';
+import { ownedRuntimeEnvironment } from '../launcher-link.mjs';
 import { CODE_APP_STARTUP_CANCELLED } from '../code-app-dev-servers.mjs';
 import { readLocalFile } from '../local-file.mjs';
 import { mirageStopCommand, mirageCommandHint, listenerPort } from '../stop-command.mjs';
@@ -2331,6 +2332,8 @@ export async function start(
   {
     paths = miragePaths(cfg, args),
     command = 'mirage start',
+    // The runtime ends with this command, however it ends (`mirage dev`); one of `mirage start` outlives it.
+    attached = false,
     spawnRuntime = spawn,
     identityOf = recordedIdentity,
     sleep = (ms, options) => delay(ms, undefined, options),
@@ -2365,6 +2368,7 @@ export async function start(
   try {
     return await startRuntime(cfg, args, paths, {
       command,
+      attached,
       spawnRuntime,
       identityOf,
       // The launcher names the identity of the runtime it starts (a start token) where reading it from the operating
@@ -2568,7 +2572,12 @@ export async function start(
       detached: true,
       stdio: ['ignore', logHandle.fd, logHandle.fd],
       windowsHide: true,
-      env: { ...process.env, MIRAGE_SETUP_RUNTIME: setupRuntime, [START_CHANNEL_ENV]: channel.address },
+      env: {
+        ...process.env,
+        MIRAGE_SETUP_RUNTIME: setupRuntime,
+        [START_CHANNEL_ENV]: channel.address,
+        ...(startup.attached ? ownedRuntimeEnvironment(channel.address) : {}),
+      },
     });
     // The exit of the runtime's process, as the event of this child; a handle that already shows its exit has it.
     exited = new Promise((resolve) => {
@@ -2738,7 +2747,7 @@ export async function start(
       { signal: startup.signal },
     );
     startup.check();
-    await channel.close().catch(() => {});
+    await channel.close({ keepConnections: startup.attached }).catch(() => {});
     // A note only: a folder that cannot take it still has the runtime recorded in its own ownership folder.
     await rememberRecordFolder(paths).catch(() => {});
     const result = {
@@ -3856,7 +3865,7 @@ async function preparePlans(plans, args, paths) {
 }
 
 /** Starts (or reuses) every planned Mirage at once; a portal that fails does not stop the others. */
-async function startPlans(plans, paths, host = SYSTEM_HOST) {
+async function startPlans(plans, paths, { host = SYSTEM_HOST, attached = false } = {}) {
   const owners = new Map(),
     started = new Map();
   for (const plan of plans) {
@@ -3867,7 +3876,7 @@ async function startPlans(plans, paths, host = SYSTEM_HOST) {
   const startPlan = async (plan) => {
     if (plan.error) throw plan.error;
     const owner = owners.get(plan.organization) ?? plan;
-    if (!started.has(owner)) started.set(owner, host.start(owner.cfg, owner.args, { paths }));
+    if (!started.has(owner)) started.set(owner, host.start(owner.cfg, owner.args, { paths, attached }));
     const session = await started.get(owner);
     if (owner === plan) return session;
     const member = session.portals.find((item) => item.id === plan.site);
@@ -3985,7 +3994,7 @@ export async function stopStarted(
 
 /** Starts the planned portals, then reports them (start) or opens them with the live targets (dev). */
 async function runPortals({ cfg, args, action, plans, paths, initialSite, host = SYSTEM_HOST, selection }) {
-  const portals = await startPlans(plans, paths, host);
+  const portals = await startPlans(plans, paths, { host, attached: action === 'dev' });
   const running = portals.filter((portal) => portal.session);
   const stop = await sessionStopHint(running, paths, { host, selection });
   const summary = portals.map(portalStartSummary);
@@ -4958,7 +4967,11 @@ function validateAllowedOptions(args, action, allowedOptions) {
     else process.stdout.write(result.stdout);
     return exitCode;
   }
-  const session = await host.start(cfg, effective, { paths, command: `mirage ${action}` });
+  const session = await host.start(cfg, effective, {
+    paths,
+    command: `mirage ${action}`,
+    attached: action === 'dev',
+  });
   args.startup?.phase(
     'runtime listener',
     session.started ? 'listening; application readiness pending' : 'reused; application readiness pending',

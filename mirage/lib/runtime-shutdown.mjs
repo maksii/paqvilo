@@ -1,4 +1,6 @@
 import fs from 'node:fs/promises';
+import { endLeftoverGroups } from '../../lense/child-groups.mjs';
+import { launcherLost } from '../../lense/launcher-link.mjs';
 import { onShutdownSignals, shutdownSignalCounter } from '../../lense/signal-forwarding.mjs';
 
 /**
@@ -21,10 +23,14 @@ export function holdShutdownSignals({ owner = process, exit = (code) => owner.ex
   };
 }
 
-/** Register shutdown only for the runtime and discovery path created by this command. */
+/**
+ * Register shutdown only for the runtime and discovery path created by this command. When the launcher of the runtime
+ * is gone, the dev servers it recorded in `stateDir` are ended as well: nobody else is left to do it.
+ */
 export function registerRuntimeShutdown({
   close,
   discovery,
+  stateDir = null,
   held = null,
   owner = process,
   input = owner.stdin,
@@ -47,6 +53,7 @@ export function registerRuntimeShutdown({
         } catch (error) {
           closeError = error;
         }
+        if (stateDir && launcherLost()) await endLeftoverGroups(stateDir).catch(() => {});
         try {
           await fs.rm(discovery, { force: true });
         } catch (cleanupError) {

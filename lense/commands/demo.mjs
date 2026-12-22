@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { constants, cpSync } from 'node:fs';
 import { assertScaffoldPath, prepareScaffoldDirectory } from '../scaffold.mjs';
+import { followLauncher, ownedChildOptions } from '../launcher-link.mjs';
 import { forwardTerminationSignals } from '../signal-forwarding.mjs';
 import { parseOptions } from '../cli-options.mjs';
 
@@ -305,7 +306,7 @@ Close the browser or press Ctrl+C to stop.\n`);
   if (values.browser) args.push('--browser', values.browser);
   if (values.headless) args.push('--headless');
   if (values['debug-port']) args.push('--debug-port', values['debug-port']);
-  const child = spawn(process.execPath, args, { cwd: demo.directory, stdio: 'inherit', windowsHide: true });
+  const child = spawn(process.execPath, args, { cwd: demo.directory, ...ownedChildOptions(), windowsHide: true });
   const stopForwarding = forwardTerminationSignals(child);
   try {
     process.exitCode = await new Promise((resolve, reject) => {
@@ -318,6 +319,7 @@ Close the browser or press Ctrl+C to stop.\n`);
 }
 
 if (isEntryPoint(import.meta.url)) {
+  followLauncher();
   /* NOSONAR: module-level promise chain must not block evaluation */ runDemo().catch((error) => {
     console.error(`Mirage demo: ${error.message}`);
     process.exitCode = 1;

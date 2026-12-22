@@ -132,12 +132,15 @@ to the folder it was started in: `status` and `stop` without selectors select it
 
 `stop` acts only on selected background runtimes whose ownership it can verify on this host. Both commands report
 other toolkit-owned runtimes in the same state folder under `others`, each with the `status` command that selects it.
-These rules still select a runtime left running when its `mirage dev` process was killed.
+
+A runtime ends with the command that owns it. When a `mirage dev`, `mirage serve` or `mirage demo` command is killed, its
+runtime saves its state, releases the state file and ends its companion services and the Code App dev servers of that
+command, as it does when its terminal closes. A runtime of `mirage start`, or one that another program started with
+`mirage/cli.mjs`, has no such owner and keeps running.
 
 `stop` also ends the [companion services](data-packs.md#companion-services) and Code App dev servers that a killed
-runtime or `mirage dev` left in the state folder. `--json` lists them under `endedServices`. A process group that
-cannot be identified as the recorded one, or does not end, is left alone and listed under `keptServices`. The next
-`start` does the same.
+runtime left in the state folder. `--json` lists them under `endedServices`. A process group that cannot be identified
+as the recorded one, or does not end, is left alone and listed under `keptServices`. The next `start` does the same.
 
 A foreground `mirage serve` process has no ownership record. `status` labels it `foreground` and `stop` reports its URL
 and PID under `foreground` in `--json` and leaves it running. End it with **Ctrl+C** in its terminal, or send `SIGINT`,

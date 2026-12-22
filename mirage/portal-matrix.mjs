@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { isEntryPoint } from '../lense/entry-point.mjs';
+import { ownedChildOptions } from '../lense/launcher-link.mjs';
 import { reportCliError } from './cli-output.mjs';
 import { observeProcessReadiness } from './lib/process-readiness.mjs';
 import { orderedMap as mapLimit } from '../lense/async-map.mjs';
@@ -1683,7 +1684,7 @@ function acquireServeProcess(projectFile) {
     [path.join(MIRAGE_ROOT, 'cli.mjs'), 'serve', '--project', projectFile, '--port', '0', '--no-watch'],
     {
       cwd: MIRAGE_ROOT,
-      stdio: ['pipe', 'pipe', 'pipe'],
+      ...ownedChildOptions('pipe'),
       windowsHide: true,
     },
   );

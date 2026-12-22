@@ -166,6 +166,15 @@ test('SIGINT sent only to the launcher of mirage serve stops the runtime', { ski
   assert.deepEqual((await notes(file)).slice(1), ['SIGTERM']);
 });
 
+test('a killed launcher of mirage serve ends the runtime and its services', { skip: POSIX_ONLY }, async (t) => {
+  const { child, closed, output, url, pids, file } = await serve(t);
+  child.kill('SIGKILL');
+  assert.deepEqual(await closed, [null, 'SIGKILL'], output.stderr);
+  await assert.rejects(fetch(url), /fetch failed/);
+  assert.deepEqual(pids.map(isAlive), [false, false]);
+  assert.deepEqual((await notes(file)).slice(1), ['SIGTERM'], 'one cleanup');
+});
+
 test('Ctrl+C in a terminal, sent to the whole process group, still cleans up once', { skip: POSIX_ONLY }, async (t) => {
   const { child, closed, output, pids, file } = await serve(t);
   // A terminal signals the launcher and the runtime together.

@@ -266,6 +266,8 @@ if (['lense', 'mirage'].includes(product) && args.length === 1 && ['--version', 
     // A signal that ends the command when nothing handles it ends it with the exit code of that signal, as the
     // relaying process reported it. Windows reports a console interrupt by its own exit code, in one process as in two.
     exitOnUnhandledTermination();
+    // `mirage demo` owns the dev command it starts.
+    (await import('../lense/launcher-link.mjs')).followLauncher();
     await import(program);
   } else {
     // `serve` and `preflight` load the sources in the child, whose heap limit has to be known when it starts.
@@ -278,8 +280,11 @@ if (['lense', 'mirage'].includes(product) && args.length === 1 && ['--version', 
         : null;
     const nodeOptions = heap ? [`--max-old-space-size=${heap}`] : [];
     const entry = fileURLToPath(new URL(program, import.meta.url));
+    // A runtime, or the demo that starts one, ends with this process.
+    const owned = loads || (product === 'mirage' && args[0] === 'demo');
+    const connection = owned ? (await import('../lense/launcher-link.mjs')).ownedChildOptions() : { stdio: 'inherit' };
     const child = spawn(process.execPath, [...nodeOptions, entry, ...forwarded], {
-      stdio: 'inherit',
+      ...connection,
       windowsHide: true,
     });
     child.on('error', (error) => {
