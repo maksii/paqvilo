@@ -188,6 +188,8 @@ export const PROJECT_TEMPLATE_FILES = [
 ].map((name) => `templates/project/${name}`);
 
 export const REQUIRED_RELEASE_FILES = [
+  'schemas/catalogue.schema.json',
+  'schemas/project.schema.json',
   'lense/model-driven.mjs',
   'lense/commands/model-driven.mjs',
   'lense/model-driven-panel.mjs',
@@ -534,6 +536,7 @@ export function validateReleaseFiles(files) {
     /^lense\/[a-z0-9/-]+\.mjs$/,
     /^lense\/setup\/[a-z0-9-]+\.(?:html|css)$/,
     /^lense\/setup\/favicon\.svg$/,
+    /^schemas\/(?:catalogue|project)\.schema\.json$/,
     /^docs\/[a-z0-9-]+\.md$/,
     /^docs\/baseline\/[a-z0-9-]+\.md$/,
     /^examples\/project\/(?:README\.md|package\.json|paqvilo\.config\.yml|gitignore\.template|cli\.mjs)$/,

@@ -433,6 +433,26 @@ const pathExists = (file, kind) => {
   }
 };
 
+/** The personal file beside a project file must stay out of Git; no answer from Git says nothing about it. */
+function checkLocalFileIgnored(name, file, add) {
+  const git = runGit([
+    '--no-optional-locks',
+    '-C',
+    path.dirname(file),
+    'check-ignore',
+    '-q',
+    '--',
+    path.basename(file),
+  ]);
+  if (git.status === 1)
+    add(
+      name,
+      'PROJECT_LOCAL_FILE_NOT_IGNORED',
+      file,
+      'Add the personal project file to .gitignore, and untrack it if Git already tracks it.',
+    );
+}
+
 async function configuredProject(name, configured, add) {
   if (!configured.project) return undefined;
   if (!pathExists(configured.project, 'isFile')) {
@@ -445,15 +465,17 @@ async function configuredProject(name, configured, add) {
     return undefined;
   }
   try {
-    const { resolveProjectConfig } = await import('../mirage/lib/project-config.mjs');
-    const source = fs.readFileSync(configured.project, 'utf8');
-    return await resolveProjectConfig(
-      /\.json$/i.test(configured.project) ? JSON.parse(source) : YAML.parse(source),
-      configured.project,
-      { checkSources: false },
-    );
+    const { loadProjectConfig } = await import('../mirage/lib/project-config.mjs');
+    const project = await loadProjectConfig(configured.project, { checkSources: false });
+    if (project.localFile) checkLocalFileIgnored(name, project.localFile, add);
+    return project;
   } catch {
-    add(name, 'PROJECT_FILE_INVALID', configured.project, 'Repair the configured Mirage project structure.');
+    add(
+      name,
+      'PROJECT_FILE_INVALID',
+      configured.project,
+      'Repair the configured Mirage project file or the .local file beside it.',
+    );
     return undefined;
   }
 }

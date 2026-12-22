@@ -461,7 +461,11 @@ export async function createSetupHandler(options = {}) {
           port: (
             await localPorts(
               1,
-              (value.sites ?? []).flatMap((site) => [site.mirage?.port, site.effectiveMirage?.dataverse?.port]),
+              (value.sites ?? []).flatMap((site) => [
+                site.mirage?.port,
+                site.projectPort,
+                site.effectiveMirage?.dataverse?.port,
+              ]),
             )
           )[0],
         });

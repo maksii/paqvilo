@@ -13,7 +13,9 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import YAML from 'yaml';
+import { installedSchemaComment } from '../config-schema-comment.mjs';
 import {
+  applyProjectPort,
   catalogueNotFound,
   loadCatalogue,
   loadConfig,
@@ -1495,10 +1497,13 @@ export async function mirageCommandConfiguration(
   const bare = await bareFolderConfiguration(values, action);
   if (bare) return bare;
   // stop selects the runtimes recorded for the selection, so the selected sources need not exist (as for status).
-  const cfg = await loadConfig({ ...values, mirageLaunch: ['dev', 'start'].includes(action) }, env, {
-    checkSource: checkSource && !values.project && action !== 'stop',
-    resolveSources: action !== 'stop',
-  });
+  const cfg = await withProjectBrowser(values, action, (browser) =>
+    loadConfig({ ...values, mirageLaunch: ['dev', 'start'].includes(action) }, env, {
+      checkSource: checkSource && !values.project && action !== 'stop',
+      resolveSources: action !== 'stop',
+      browser,
+    }),
+  );
   // A source given in a folder without a catalogue runs the sample site with this folder's state (loadCatalogue).
   if (values.project && !values.config) {
     cfg.configDir = path.dirname(path.resolve(values.project));
@@ -1509,10 +1514,25 @@ export async function mirageCommandConfiguration(
 }
 
 /**
+ * The configuration `select` answers. For a start or dev whose project file has browser settings it is selected again
+ * with them: the catalogue may be what names the project file.
+ */
+async function withProjectBrowser(values, action, select) {
+  const cfg = await select();
+  const file = values.project ?? cfg.mirageConfig?.project;
+  if (!['start', 'dev'].includes(action) || !isFile(file)) return cfg;
+  const { browser } = await loadProject(file, { checkSources: false });
+  return browser ? select(browser) : cfg;
+}
+
+/** The configuration whoami asks about: the selected site's, with the port of its project file. */
+const whoamiConfiguration = async (values, env) => applyProjectPort(await whoamiSelection(values, env));
+
+/**
  * The catalogue site whoami asks about, or null: --url names the address itself, and without a selection or a
  * catalogue in this folder the address is Mirage's default port. The sources need not exist.
  */
-async function whoamiConfiguration(values, env) {
+async function whoamiSelection(values, env) {
   if (values.url) {
     if (values.config || values.site || values.env)
       throw new Error('--url names the address to ask; it cannot be combined with --config, --site or --env');
@@ -1539,7 +1559,7 @@ export function whoamiAddress(cfg, args) {
   const port = runtimePort(cfg?.mirageConfig?.port, DEFAULT_PORT);
   if (port === 0)
     throw new Error(
-      `Site ${cfg.siteName} gives its Mirage a free port (mirage.port 0), so there is no address to ask: pass --url with the address ${paqviloCommand(['mirage', 'status'])} prints.`,
+      `Site ${cfg.siteName} gives its Mirage a free port (port 0), so there is no address to ask: pass --url with the address ${paqviloCommand(['mirage', 'status'])} prints.`,
     );
   return `http://127.0.0.1:${port}`;
 }
@@ -1710,11 +1730,11 @@ async function standaloneConfiguration(values, action) {
         catalogue.root.defaultSite ??
         Object.keys(catalogue.sites)[0];
     if (catalogue.sites[name]?.mirage?.runtime?.kind && catalogue.sites[name].mirage.runtime.kind !== 'power-pages')
-      return (await import('../standalone-mirage.mjs')).standaloneCatalogueConfiguration(
-        catalogue,
-        name,
-        values,
-        options,
+      return withProjectBrowser(values, action, async (browser) =>
+        (await import('../standalone-mirage.mjs')).standaloneCatalogueConfiguration(catalogue, name, values, {
+          ...options,
+          browser,
+        }),
       );
   }
   if (standaloneProject || (values.runtime && values.runtime !== 'power-pages'))
@@ -3320,7 +3340,9 @@ async function matchingPacks(cfg, dataPacks) {
     references,
     usedIds,
   });
+  const schemaComment = installedSchemaComment('project', base);
   const header = [
+    ...(schemaComment ? [`#${schemaComment}`] : []),
     `# Mirage project for the "${cfg.siteName}" portal, written by paqvilo mirage init (${cfg.siteName} @ ${cfg.envName}).`,
     '# Paths are relative to this file; the first reference is the selected environment. solutionOrder derived layers the',
     '# solutions in their dependency order (written in that order); explicit keeps the listed order.',
@@ -3685,7 +3707,7 @@ export function portAvailable(port, host = '127.0.0.1') {
     stateDir.error = error.message.split('\n')[0];
     errors.push(`Mirage state folder ${stateRoot} is not writable: ${stateDir.error}`);
   }
-  const portNumber = Number.isInteger(configured.port) ? configured.port : DEFAULT_PORT;
+  const portNumber = loaded?.port ?? configured.port ?? DEFAULT_PORT;
   const port = { port: portNumber, available: portNumber === 0 ? true : await checkPort(portNumber) };
   if (!port.available)
     warnings.push(
@@ -3944,10 +3966,12 @@ function projectStartPlans(cfg, effective, portals) {
 
 /**
  * Runs the preStart commands of a start and adds the configured launch settings to its options, where an option given
- * on the command line stays. The project is read without its sources, which a command may create.
+ * on the command line stays (`portGiven`: args.port is the command line's, not the catalogue's). The project is read
+ * without its sources, which a command may create.
  */
-async function prepareLaunch(cfg, args, runPreStart) {
+async function prepareLaunch(cfg, args, runPreStart, portGiven) {
   const project = args.project ? await loadProject(args.project, { checkSources: false }) : null;
+  if (!portGiven && project?.port != null) args.port = String(project.port);
   const settings = await launchSettingsOf(cfg, args, project);
   if (settings.startupTimeout !== null) args['startup-timeout'] ??= String(settings.startupTimeout);
   if (settings.nodeHeapMb !== null) args['node-heap'] ??= String(settings.nodeHeapMb);
@@ -3975,13 +3999,13 @@ function preStartOf(args, paths) {
   };
 }
 
-/** Prepares each plan in turn; sites that share a command run it once. */
-async function preparePlans(plans, args, paths) {
+/** Prepares each plan in turn; sites that share a command run it once. --port is the `selected` site's alone. */
+async function preparePlans(plans, args, paths, selected) {
   const runPreStart = preStartOf(args, paths);
   for (const plan of plans) {
     if (plan.error) continue;
     try {
-      await prepareLaunch(plan.cfg, plan.args, runPreStart);
+      await prepareLaunch(plan.cfg, plan.args, runPreStart, args.port !== undefined && plan.site === selected);
     } catch (error) {
       if (error.code === PRE_START_INTERRUPTED) throw error;
       plan.error = error;
@@ -4017,7 +4041,7 @@ async function startPlans(plans, paths, { host = SYSTEM_HOST, attached = false }
   const clashes = portClashes(plans.filter((plan) => !plan.error));
   if (clashes.length)
     throw new Error(
-      `Each Mirage needs its own port (${clashes.join('; ')}). Set sites.<id>.mirage.port to distinct ports, or 0 for any free port.`,
+      `Each Mirage needs its own port (${clashes.join('; ')}). Set sites.<id>.mirage.port, or port in their project files, to distinct ports, or 0 for any free port.`,
     );
   const results = await Promise.allSettled(plans.map(startPlan));
   return plans.map((plan, index) => ({
@@ -4495,7 +4519,7 @@ const foregroundNote = (foreground) => {
     cfg,
     args,
     action,
-    plans: await preparePlans(catalogueStartPlans(entries, args, cfg.siteName), args, paths),
+    plans: await preparePlans(catalogueStartPlans(entries, args, cfg.siteName), args, paths, cfg.siteName),
     paths,
     initialSite: cfg.siteName,
     host,
@@ -5212,7 +5236,8 @@ function validateAllowedOptions(args, action, allowedOptions) {
     return 0;
   }
   const effective = catalogueArgs(cfg, args, { requireProject: action !== 'stop' });
-  if (['start', 'dev'].includes(action)) await prepareLaunch(cfg, effective, preStartOf(args, paths));
+  if (['start', 'dev'].includes(action))
+    await prepareLaunch(cfg, effective, preStartOf(args, paths), args.port !== undefined);
   if (['start', 'dev', 'stop'].includes(action) && effective.project && !effective.portal) {
     const project =
       action === 'stop' ? await selectedProjectOf(effective.project, paths) : await loadProject(effective.project);

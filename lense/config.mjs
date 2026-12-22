@@ -32,7 +32,11 @@ import {
   browserProfileDirectory,
   browserUserDataDir,
 } from './config-schema.mjs';
+import { BROWSER_CHANNELS, BROWSER_DEFAULTS } from './browser-settings.mjs';
+import { deepMerge } from '../mirage/lib/merge-settings.mjs';
+export { deepMerge } from '../mirage/lib/merge-settings.mjs';
 import { resolveCatalogueSettings } from '../mirage/lib/config-keys.mjs';
+import { isLoopbackUrl } from '../mirage/lib/loopback-url.mjs';
 import { inheritProfile } from '../mirage/lib/startup-profiles.mjs';
 // The contract setting parsers alone: reading a catalogue loads no provider runtime (mirage/lib/settings-contracts.mjs).
 import '../mirage/lib/settings-contracts.mjs';
@@ -99,17 +103,7 @@ const SITE_DEFAULTS = {
 const ROOT_DEFAULTS = {
   portals: 'selected',
   agent: { enabled: true },
-  browser: {
-    channel: 'msedge',
-    headless: false,
-    profileDir: '.paqvilo/profiles',
-    profile: null,
-    userDataDir: null,
-    profileDirectory: null,
-    cdpUrl: null,
-    debugPort: null,
-    bypassCSP: false,
-  },
+  browser: BROWSER_DEFAULTS,
   liveReload: true,
   panel: true,
   editor: 'code',
@@ -146,20 +140,7 @@ export const ENV_SETTINGS = {
   PAQVILO_SOURCE_MAPS: 'false = serve scripts without debugger support',
 };
 
-function isPlainObject(v) {
-  return v !== null && typeof v === 'object' && !Array.isArray(v);
-}
-
-export function deepMerge(base, over) {
-  if (!isPlainObject(base) || !isPlainObject(over)) return over === undefined ? base : over;
-  const out = { ...base };
-  for (const [k, v] of Object.entries(over)) {
-    if (['__proto__', 'prototype', 'constructor'].includes(k))
-      throw configurationError(`Invalid configuration key: ${k}`);
-    out[k] = deepMerge(Object.hasOwn(base, k) ? base[k] : undefined, v);
-  }
-  return out;
-}
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 /** How messages name a file: relative to the working directory when it is inside it, else its full path. */
 function shownFile(file, cwd) {
@@ -531,13 +512,14 @@ export function resolveMirageConfig(
  * Resolves one site + environment into the settings a session runs with.
  * @param {{config?: string, site?: string, env?: string, url?: string, source?: string, scope?: string,
  *          baseline?: string, path?: string, headless?: boolean, 'debug-port'?: string}} opts command line options
+ * `browser` in the last argument holds the browser settings of a Mirage project file, which lie over the catalogue's.
  */
 export async function loadConfig(
   opts = {},
   processEnv = process.env,
-  { checkSource = true, resolveSources = true } = {},
+  { checkSource = true, resolveSources = true, browser } = {},
 ) {
-  return resolveConfig(loadCatalogue(opts, processEnv), opts, { checkSource, resolveSources });
+  return resolveConfig(loadCatalogue(opts, processEnv), opts, { checkSource, resolveSources, browser });
 }
 
 /** Resolve only the selected site. Missing worktrees elsewhere must not block startup. */
@@ -706,7 +688,14 @@ function resolvedConfigSite(site, opts, settings, env, initial) {
 export function resolveConfig(
   catalogue,
   opts,
-  { initial = true, validSources = new Set(), checkSource = true, resolveSources = true, devTargets = false } = {},
+  {
+    initial = true,
+    validSources = new Set(),
+    checkSource = true,
+    resolveSources = true,
+    devTargets = false,
+    browser: projectBrowser,
+  } = {},
 ) {
   const { configFile, configDir, root, settings } = catalogue;
   const s = settings.values;
@@ -737,7 +726,7 @@ export function resolveConfig(
   const team = opts.mirageLaunch && opts.profile && Object.hasOwn(site.mirage?.profiles ?? {}, opts.profile);
   const startupProfile = team || (opts.mirageLaunch && opts['browser-profile'] !== undefined);
   const browser = browserSettings({
-    browser: root.browser,
+    browser: deepMerge(root.browser, projectBrowser ?? undefined),
     options: startupProfile ? { ...opts, profile: undefined } : opts,
     settings: s,
     configDir,
@@ -873,9 +862,24 @@ function chooseAllDevInitial(catalogue, initial, targets) {
   return initial;
 }
 
+/** Gives a configuration the port of its linked project file, which wins over the catalogue's port. */
+export async function applyProjectPort(cfg) {
+  const file = cfg?.mirageConfig?.project;
+  if (!file || !fs.existsSync(file)) return cfg;
+  const { loadProjectConfig } = await import('../mirage/lib/project-config.mjs');
+  const { port } = await loadProjectConfig(file, { checkSources: false });
+  if (port != null) cfg.mirageConfig.port = port;
+  return cfg;
+}
+
 /** Resolve all dev origins once, before any browser or source model is created. */
 export async function loadDevTargets(opts = {}, processEnv = process.env, options = {}) {
-  return resolveDevTargets(loadCatalogue(opts, processEnv), opts, options);
+  const selection = resolveDevTargets(loadCatalogue(opts, processEnv), opts, options);
+  // The port tells whether a loopback target is the site's own Mirage (lense/panel.mjs servedByLocalMirage). Lense does
+  // not run the project, so a project file that does not load leaves the catalogue's port.
+  for (const target of selection.targets)
+    if (isLoopbackUrl(target.origin)) await applyProjectPort(target).catch(() => {});
+  return selection;
 }
 
 export function resolveDevTargets(input, opts, { resolveSources = true, checkSource = true } = {}) {
@@ -910,7 +914,7 @@ function resolveBrowserProfilePaths(browser, opts, configDir) {
 
 function setBrowserChannel(browser, opts, settings) {
   browser.channel = opts.browser ?? settings.PAQVILO_BROWSER ?? browser.channel;
-  if (!['msedge', 'chrome', 'chromium'].includes(browser.channel))
+  if (!BROWSER_CHANNELS.includes(browser.channel))
     throw configurationError(`browser must be 'msedge', 'chrome' or 'chromium', not "${browser.channel}"`);
 }
 
@@ -952,7 +956,7 @@ export function browserSettings({
   settings: s = {},
   configDir = process.cwd(),
 } = {}) {
-  const browser = { ...(input ?? ROOT_DEFAULTS.browser) };
+  const browser = { ...(input ?? BROWSER_DEFAULTS) };
   setBrowserChannel(browser, opts, s);
   setBrowserMode(browser, opts, s);
   browser.cdpUrl = opts['cdp-url'] ?? s.PAQVILO_CDP_URL ?? browser.cdpUrl;

@@ -52,7 +52,7 @@ async function resolvedSite(catalogue, name, cfg, args) {
     sourceDir: portal?.sourceDir ?? cfg.sourceDir,
     solutionRoots: roots,
     mirage: {
-      port: mirage.port ?? DEFAULT_PORT,
+      port: project?.port ?? mirage.port ?? DEFAULT_PORT,
       ...(selection?.plugins && { pluginAssemblyBuilds: mirage.pluginAssemblyBuilds }),
       stateFile: project
         ? projectStateFile(project, portal?.id, path.join(stateRoot, 'projects'))
@@ -65,6 +65,7 @@ async function resolvedSite(catalogue, name, cfg, args) {
       ...(selection?.solutions && { solutionRoots: 'source profile' }),
       ...(selection && { stateFile: 'source profile' }),
       ...(project ? { sourceDir: 'Mirage project', solutionRoots: 'Mirage project', stateFile: 'Mirage project' } : {}),
+      ...(project?.port == null ? {} : { port: 'Mirage project' }),
     },
   };
 }

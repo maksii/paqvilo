@@ -64,6 +64,8 @@ const NEW_KEYS = [
   'implicitGrant',
   'operations',
   'operationGroups',
+  'stateFile',
+  'browser',
 ];
 const PRE_MIGRATION_CATALOGUE = [
   'project',
@@ -127,7 +129,10 @@ test('the key lists derive from the table and keep every pre-migration key', () 
       ...NEW_KEYS.filter((key) => MIRAGE_SETTINGS[key].scopes.includes('catalogue')),
     ].sort(),
   );
-  assert.deepEqual([...projectKeys()].sort(), [...PRE_MIGRATION_PROJECT_SETTINGS, ...NEW_KEYS, 'observed'].sort());
+  assert.deepEqual(
+    [...projectKeys()].sort(),
+    [...PRE_MIGRATION_PROJECT_SETTINGS, ...NEW_KEYS, 'observed', 'port'].sort(),
+  );
   for (const [key, row] of Object.entries(MIRAGE_SETTINGS))
     assert.ok(
       row.scopes.every((scope) => ['catalogue', 'project', 'portal'].includes(scope)),
@@ -649,7 +654,7 @@ test('the settings table of the configuration guide has the registry names, orde
   const missing = guide.replace(/^\| `port`.*\n/m, '');
   assert.match(
     await withSettingsTable(missing),
-    /^\| `port`\s*\| catalogue\s*\| Local port/m,
+    /^\| `port`\s*\| catalogue, project\s*\| Local port/m,
     'a missing row is added',
   );
   await assert.rejects(withSettingsTable('# No table'), /no settings table markers/);

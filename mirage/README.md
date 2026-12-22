@@ -24,7 +24,7 @@ npx --no-install paqvilo mirage dev --config ./paqvilo.config.yml --site portal
 ```
 
 `mirage init` writes the same selection as a Mirage project file (`.paqvilo/mirage/<site>.project.yml`) and prints the
-`dev` command that uses it with `--project`. Use a project file to share or pin a runtime selection, in CI, or for apps
+`dev` command that uses it with `--project`. Use a project file (with its own `port`, `stateFile`, `browser` and a personal `<name>.local.yml`) to share or pin a runtime selection, in CI, or for apps
 or APIs without a Power Pages export ([standalone organization](docs/standalone-organization.md)); the catalogue form
 never reads it.
 

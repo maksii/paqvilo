@@ -8,7 +8,7 @@ import { toolArguments } from './tool-registry.mjs';
 import { chromium } from 'playwright-core';
 import { captureLaunchOptions } from './lib/browser-launch.mjs';
 import { holdLoopbackPort } from './lib/loopback-port.mjs';
-import { loadCatalogue, loadConfig } from '../lense/config.mjs';
+import { applyProjectPort, loadCatalogue, loadConfig } from '../lense/config.mjs';
 import { miragePaths, discoveries, samePath } from '../lense/commands/mirage.mjs';
 import { createSimulator } from './server.mjs';
 import { connectRuntime } from './testing/runtime.mjs';
@@ -109,6 +109,13 @@ function captureFailure(error) {
   };
 }
 
+/** The Mirage port of a site: its project file's, else the catalogue's. */
+async function configuredPort({ sites, configDir }, name) {
+  const { project, port } = sites[name].mirage ?? {};
+  const cfg = { mirageConfig: { port, project: project && path.resolve(configDir, project) } };
+  return (await applyProjectPort(cfg)).mirageConfig.port;
+}
+
 /* NOSONAR: preserve capture ownership and callback await order */ export async function captureShell({
   config,
   site,
@@ -138,7 +145,7 @@ function captureFailure(error) {
   let targetNames = [site];
   if (all) targetNames = selectedSite ? [selectedSite] : Object.keys(catalogue.sites);
   for (const name of targetNames) {
-    if (all && !Number.isInteger(catalogue.sites[name].mirage?.port)) {
+    if (all && !Number.isInteger(await configuredPort(catalogue, name))) {
       skipped.push({ site: name, reason: 'No Mirage port configured' });
       continue;
     }

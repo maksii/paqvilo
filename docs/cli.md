@@ -232,7 +232,8 @@ On a Node.js version older than 26.13.1, every command prints the found and the 
 ## Defaults and validation
 
 - Lense settings resolve from explicit flags, shell `PAQVILO_*`, `.env`, `paqvilo.config.local.yml`, then the catalogue
-  ([precedence](configuration.md#personal-settings-and-worktrees)). Every command rejects an empty or blank option value
+  ([precedence](configuration.md#personal-settings-and-worktrees)). A Mirage project file takes personal values from
+  [`<name>.local.yml`](configuration.md#personal-project-settings) beside it. Every command rejects an empty or blank option value
   (`--source ""`, as a script with an unset variable passes) rather than falling back to a default. The one exception is
   an empty resource search, which means no filter.
 - `mirage inspect` checks the startup preset and the same settings as `mirage preflight` (observed behaviour, data packs,
@@ -248,7 +249,9 @@ On a Node.js version older than 26.13.1, every command prints the found and the 
 - Browser: Edge unless configuration overrides it. `--headed` and `--headless` conflict. `--debug-port` is 0–65535; 0
   turns debugging off.
 - Ports: `setup` and `mirage demo` pick a free loopback port. Catalogue Mirage lifecycle commands and
-  `mirage serve --config --site` use the site's `mirage.port`, else 8787; `--port 0` picks a free port.
+  `mirage serve --config --site` use the site's `mirage.port`, else 8787; `--port 0` picks a free port. A project file's
+  [`port`, `stateFile` and `browser`](configuration.md#port-state-file-and-browser) win over the catalogue's and yield to
+  the options.
   `--startup-timeout` defaults to `mirage.startupTimeout`, else 120000 ms (1000–600000).
 - `--node-heap` (`mirage start`, `dev`, `serve`) sets the heap limit of the runtime process in MB and wins over
   `mirage.nodeHeapMb`. `--no-pre-start` (`mirage start`, `dev`) skips the `mirage.preStart` commands. See

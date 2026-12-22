@@ -262,6 +262,9 @@ an official fix is available, the advisory is withdrawn or a pinned input change
   `test/` and `test-browser/` cover Lense and integration; `mirage/test/` and `mirage/test-browser/` cover Mirage.
 - Customer data, portal extracts, environment catalogues, personas, generators, acceptance runners and business evidence
   belong in a separate project; see [project extensions](docs/project-extensions.md).
+- `schemas/*.schema.json` are generated. After a change to a setting (`mirage/lib/config-keys.mjs` or its parser), describe
+  its value in `scripts/config-schema-shapes.mjs`, add a sample to `test/helpers/setting-samples.mjs` and run
+  `node scripts/config-schemas.mjs`; `test/config-schemas.test.mjs` compares the schemas with the parsers.
 - The release allowlist (`scripts/release-check.mjs`) and `scripts/project-boundary.mjs` protect the package and the
   tracked tree. Add reusable tools to `package.json` and the allowlist together. Never add automatic project-pack
   discovery or a business-name condition to core. Platform behaviour an export cannot reveal is a per-site `observed`

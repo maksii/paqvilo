@@ -920,7 +920,7 @@ const HELP = {
   },
   'setup.project.layers': {
     intro:
-      'Settings resolve, highest first: CLI options, shell PAQVILO_* variables, .env beside the catalogue, paqvilo.config.local.yml (personal layer), the shared catalogue. Use the shared layer for team configuration and the personal layer for local overrides; deleting a personal override reveals the shared value.',
+      'Settings resolve, highest first: CLI options, shell PAQVILO_* variables, .env beside the catalogue, paqvilo.config.local.yml (personal layer), the shared catalogue. Use the shared layer for team configuration and the personal layer for local overrides; deleting a personal override reveals the shared value. A Mirage project file takes personal values from <name>.local.yml beside it.',
     doc: `${CONFIG}#personal-settings-and-worktrees`,
   },
   'setup.runtime': {
