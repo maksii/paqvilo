@@ -760,7 +760,10 @@ function soap(c) {
   if (c.req.method === 'GET')
     throw unauthorized(
       { reason: 'missing' },
-      c.url.searchParams.has('SdkClientVersion') ? {} : { challenge: SOAP_GET_CHALLENGE },
+      // The SDKs write the name in different cases (ServiceClient sends SDKClientVersion).
+      [...c.url.searchParams.keys()].some((name) => name.toLowerCase() === 'sdkclientversion')
+        ? {}
+        : { challenge: SOAP_GET_CHALLENGE },
     );
   return methodNotAllowed(c);
 }
