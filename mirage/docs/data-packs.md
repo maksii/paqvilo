@@ -35,21 +35,21 @@ export default {
 
 `validatePack` (from `paqvilo/mirage/packs`) enforces the core shape when a pack loads:
 
-| Key                                               | Rule                                                                                                                                                                              |
-| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`                                              | Required; matches `/^[a-z0-9][a-z0-9._-]*$/`. Pack and preset IDs must be unique.                                                                                                 |
-| `name`, `description`                             | Required non-empty strings.                                                                                                                                                       |
-| `matches({ portal })`                             | Required. The pack is active for a portal only when it returns exactly `true`. Without a portal (standalone runtime) every registered pack is active and `matches` is not called. |
-| `presets({ portal, metadata, options })`          | Required, unless the pack declares `configurationPresets` and contributes no data presets.                                                                                        |
-| `generators`                                      | Optional object of functions. Mirage validates the shape but never calls them; `data generate` uses `dataset`.                                                                    |
-| `personas`, `plugins`                             | Optional arrays: legacy persona list and declarative plug-in rules.                                                                                                               |
-| `personaCatalog`                                  | Optional data property; see [persona catalogues](persona-catalog.md).                                                                                                             |
-| `dataFiles`                                       | Optional data property: writable DATA files; see [simulation levels](simulation-levels.md).                                                                                       |
-| `configurationPresets`                            | Optional; see [pack configuration presets](#pack-configuration-presets).                                                                                                          |
-| `webApiErrorTemplates`, `dataverseErrorTemplates` | Optional data properties; see [captured error templates](#captured-error-templates).                                                                                              |
-| `dataverseMetadataDocument`                       | Optional data property: a captured `$metadata` document; see [captured organization metadata](#captured-organization-metadata).                                                   |
-| `dataset`, `profiles`, `parity`                   | Optional: `dataset({ profile, seed, counts })` returns the fragment `data generate` merges; `profiles` (an object) limits accepted `--profile` names; project parity fixtures.    |
-| `datasets`                                        | Optional map of [startup slices](#startup-profiles) to fragments or functions that return fragments.                                                                              |
+| Key                                               | Rule                                                                                                                                                                                             |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `id`                                              | Required; matches `/^[a-z0-9][a-z0-9._-]*$/`. Pack and preset IDs must be unique.                                                                                                                |
+| `name`, `description`                             | Required non-empty strings.                                                                                                                                                                      |
+| `matches({ portal })`                             | Required. The pack is active for a portal only when it returns exactly `true`. Without a portal (standalone runtime) every registered pack is active and `matches` is not called.                |
+| `presets({ portal, metadata, options })`          | Required, unless the pack declares `configurationPresets` and contributes no data presets.                                                                                                       |
+| `generators`                                      | Optional object of functions. Mirage validates the shape but never calls them; `data generate` uses `dataset`.                                                                                   |
+| `personas`, `plugins`                             | Optional arrays: legacy persona list and declarative plug-in rules.                                                                                                                              |
+| `personaCatalog`                                  | Optional data property; see [persona catalogues](persona-catalog.md).                                                                                                                            |
+| `dataFiles`                                       | Optional data property: writable DATA files; see [simulation levels](simulation-levels.md).                                                                                                      |
+| `configurationPresets`                            | Optional; see [pack configuration presets](#pack-configuration-presets).                                                                                                                         |
+| `webApiErrorTemplates`, `dataverseErrorTemplates` | Optional data properties; see [captured error templates](#captured-error-templates).                                                                                                             |
+| `dataverseMetadataDocument`                       | Optional data property: a captured `$metadata` document; see [captured organization metadata](#captured-organization-metadata).                                                                  |
+| `dataset`, `profiles`, `parity`                   | Optional: `dataset({ profile, seed, counts, portal, metadata })` returns the fragment `data generate` merges; `profiles` (an object) limits accepted `--profile` names; project parity fixtures. |
+| `datasets`                                        | Optional map of [startup slices](#startup-profiles) to fragments or functions that return fragments.                                                                                             |
 
 Every other key is a [recognized export](#recognized-exports) or produces a `PACK_EXPORT_UNKNOWN` diagnostic. A preset
 owns no file: where writes persist depends on the [simulation level](simulation-levels.md) and the pack's `dataFiles`.
@@ -169,7 +169,8 @@ paqvilo mirage stop --site portal
 - Startup profiles default to `presetMode: bootstrap`. The preset seeds a new state once. Mirage applies datasets
   in order, with the slice ID as the default generator profile. A pack's `datasets[profile]` supplies a fragment or
   a function that returns one. When absent, Mirage uses the pack's `dataset` function. Both functions receive
-  `{ profile, seed, counts }`.
+  `{ profile, seed, counts, portal, metadata }`. `portal` and `metadata` are the imported portal and Solution
+  metadata that `presets()` gets, so a slice can read table columns from the import instead of a committed copy.
   Rows merge by primary key, existing edits survive by default, and explicit dataset `personaRoles` add memberships.
   See [additive dataset fragments](#additive-dataset-fragments) for opt-in patches and group label changes.
   `provenance.datasetSlices` tracks successful IDs across team switches, so give each slice a stable, state-wide
@@ -348,6 +349,23 @@ const { state: next, report } = mergeDataset(state, fragment, {
   `mergeDataset` updates the pack entry directly.
 - To grant selected slice permissions alongside exported rules, see [dataset permissions](#dataset-permissions).
 
+### Dataset errors
+
+Selecting or merging a dataset fails before any data changes. `error.code` identifies the cause:
+
+| Code                         | Meaning                                                                                                           |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `DATASET_PACK_UNKNOWN`       | The named pack is not registered. The message lists the registered packs.                                         |
+| `DATASET_SLICE_UNKNOWN`      | No pack, or not the named pack, provides the slice. The message lists the slices and profiles on offer.           |
+| `DATASET_PROFILE_UNKNOWN`    | The pack's `profiles` do not include the requested profile. The message lists them.                               |
+| `DATASET_PACK_AMBIGUOUS`     | Several packs provide the slice. Name one in the startup profile.                                                 |
+| `DATASET_KEY_MISSING`        | A row has no primary key. The message gives its position in the supplied rows, counted from 0.                    |
+| `DATASET_LOOKUP_UNRESOLVED`  | A lookup has no target row. The message prints `table(id).field -> target(value)` and the row position.           |
+| `DATASET_SCHEMA_VIOLATION`   | A value does not match the imported columns or choices. The message gives the first row of each problem.          |
+| `DATASET_SLICE_CONFLICT`     | The slice ID was already used by another pack or website, or two of its permissions share an ID.                  |
+| `DATASET_MEMBERSHIP_INVALID` | `personaRoles` is malformed, or names a contact that is missing or inactive.                                      |
+| `DATASET_INVALID`            | Any other malformed fragment, such as an invalid rule or mapping. Checks with a code of their own keep that code. |
+
 ## Dataset permissions
 
 A preset with `permissionSource: exported` normally uses only the portal's exported grants. To add the local
@@ -390,12 +408,16 @@ or the catalogue site (`--site`, else the catalogue's default site); roots come 
 
 `data generate` loads packs from `--pack-module`, the `--project` file's `dataPacks` and, with `--config` or `--site`,
 the catalogue site's `dataPacks` (`--config` alone selects the default site). It calls the pack's
-`dataset({ profile, seed, counts })` (`--profile` is optional and defaults to `deep`; a name outside the pack's
-`profiles` fails) and merges the returned fragment into a copy of `--state`, written to `--out` (default: `--state`);
+`dataset({ profile, seed, counts, portal, metadata })` (`--profile` is optional and defaults to `deep`; a name outside
+the pack's `profiles` fails) and merges the returned fragment into a copy of `--state`, written to `--out` (default: `--state`);
 `scaffold` writes its state the same way. Repeatable `--count NAME=N` passes validated non-negative integers as
 `counts`, whose names and meaning belong to your pack. `--rows` belongs to `scaffold`; `--pack`, `--pack-module`,
 `--count` and `--materialize-persona-memberships` belong to `generate`; a misplaced option fails. A single-value option
 given twice fails (`--state may be given only once`).
+
+`portal` and `metadata` come from the selected source: a `--project` portal, a catalogue site or `--source` with
+`--solution-root`. A standalone site or project supplies `metadata` only. Both are undefined when the command names no
+source, so a generator that needs them should say so.
 
 Additive generation leaves memberships and the configured identity unchanged. A dataset fragment may declare
 `personaRoles: [{ contactId, roles }]`; apply them with `data generate --materialize-persona-memberships` (the portal

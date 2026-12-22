@@ -10891,6 +10891,7 @@ export async function createSimulator(options) {
       library: generatedPresets,
       records: store.recordContext(),
       portal,
+      metadata: solutionData,
     });
   };
   if (startupProfile?.operations) validateOperationOverrides(startupProfile.operations);

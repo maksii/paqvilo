@@ -667,12 +667,12 @@ Live access uses the selected connected browser identity. Exact parity requires 
       // data scaffold resolves its portal like serve: a project file and portal,
       // an explicit --source (solution roots discovered unless --solution-root),
       // or the toolkit catalogue site/environment (--site/--env/--repo).
-      const resolved =
-        positionals[1] === 'scaffold' || (positionals[1] === 'generate' && args['materialize-persona-memberships'])
-          ? await resolveDataSource(args, cwd)
-          : {};
       // The catalogue site's data packs (its mirage.dataPacks), as serve registers them, beside --pack-module.
       const siteMirage = args.project ? undefined : await catalogueSiteMirage(args, cwd, null);
+      const resolved =
+        positionals[1] === 'scaffold' || args['materialize-persona-memberships']
+          ? await resolveDataSource(args, cwd)
+          : await resolveGenerationSource(args, cwd, siteMirage?.mirageConfig);
       out(
         JSON.stringify(
           await runDataCommand(positionals.slice(1), {
@@ -1430,6 +1430,25 @@ async function resolveDataSource(options, cwd) {
 }
 
 /**
+ * The source `data generate` passes to the pack's dataset(): the selected portal and its Solution roots, the Solution roots
+ * alone of a standalone project or site, or nothing when the command names no source.
+ */
+async function resolveGenerationSource(options, cwd, siteMirage) {
+  if (options.project) {
+    const project = await loadProjectConfig(options.project);
+    if (project.portals.length) return projectDataSource(options);
+    return { 'solution-root': project.solutionRoots, solutionOrder: project.solutionOrder, lcid: project.lcid };
+  }
+  if ((siteMirage?.runtime?.kind ?? 'power-pages') !== 'power-pages' && !options.source)
+    return {
+      'solution-root': siteMirage.solutionRoots,
+      solutionOrder: siteMirage.solutionOrder,
+      lcid: siteMirage.dataverse?.localeId,
+    };
+  return options.source || siteMirage ? catalogueDataSource(options, cwd) : {};
+}
+
+/**
  * The Mirage settings of the catalogue site a command names (--site), or of the catalogue's default site when --config
  * names a catalogue without --site, --project or --source: the site Power Pages commands select (PAQVILO_SITE, then
  * defaultSite, then the first site). A standalone site (no portal) is read from the catalogue as it is, so its packs,
@@ -1476,6 +1495,8 @@ async function projectDataSource(options) {
     source: portal.sourceDir,
     dataModel: portal.dataModel ?? undefined,
     'solution-root': portal.solutionRoots,
+    solutionOrder: project.solutionOrder,
+    lcid: project.lcid,
     resolution: { kind: 'project', configFile: project.configFile, portal: portal.id },
   };
 }
@@ -1498,6 +1519,8 @@ async function catalogueDataSource(options, cwd) {
   return {
     source,
     'solution-root': roots.roots,
+    solutionOrder: roots.order,
+    lcid: cfg?.mirageConfig.dataverse?.localeId,
     dataModel: options['data-model'] ?? cfg?.mirageConfig.dataModel,
     ...(cfg?.sourceSelection ? await inspectedSources(cfg, roots.roots, roots.order) : {}),
     resolution: options.source
