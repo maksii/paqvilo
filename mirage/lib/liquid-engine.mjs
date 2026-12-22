@@ -485,14 +485,15 @@ function consumeTagBody(text, token, position, rawTags, add) {
 }
 
 function scanDelimitedToken(text, start, openingLength, opening, isTag, stats) {
+  // A tag ends at the first `%}`, also inside quotes, as in the regex tokenizer of DotLiquid up to 2.1 and as hosted
+  // sites do (captured with an unpaired quote). An output keeps reading over quoted text, which is not captured.
+  const quotes = isTag ? '' : `'"`;
   let token = opening;
   let position = start + openingLength;
   while (position < text.length) {
     const ch = text[position++];
     token += ch;
-    // A tag ends at the first `%}`, also inside quotes, as in the regex tokenizer of DotLiquid up to 2.1 and as hosted
-    // sites do (captured with an unpaired quote). An output keeps reading over quoted text, which is not captured.
-    if (!isTag && (ch === "'" || ch === '"')) {
+    if (quotes.includes(ch)) {
       const end = text.indexOf(ch, position);
       if (end < 0) {
         token += text.slice(position);
