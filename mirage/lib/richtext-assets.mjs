@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import { parse } from 'parse5';
+import { savedText } from '../../lense/local-file.mjs';
 import { validateLivePath } from './live.mjs';
 import { officeFontPath } from './asset-cache.mjs';
 import { captureRichTextConfiguration, findRichTextResource } from './richtext-config.mjs';
@@ -590,7 +591,7 @@ export function extractManagedRichTextControls(html) {
             }
             if (!capturedConfig.configuration) throw new Error('Observed mapped rich text JSON capture failed.');
             configuration = capturedConfig.configuration;
-          } else configuration = JSON.parse(await fs.readFile(resource.file, 'utf8'));
+          } else configuration = JSON.parse(savedText(await fs.readFile(resource.file, 'utf8'), configUrl));
         } else {
           await capture([configUrl]);
           const body = bodies.get(configUrl);

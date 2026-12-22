@@ -302,6 +302,13 @@ test('rich text adapters fetch source-bound configuration URLs and reject malfor
   const html = await renderComponent('entityform', 'form', {}, options);
   assert.match(html, /"configUrl":"\/resources\/configuration.js"/);
   assert.doesNotMatch(html, /"height":195/);
+  await fs.writeFile(file, '\uFEFF' + JSON.stringify({ defaultSupportedProps: { height: 195 } }));
+  assert.equal(await renderComponent('entityform', 'form', {}, options), html, 'a byte order mark is not content');
+  await fs.writeFile(file, '\uFEFF{}', 'utf16le');
+  await assert.rejects(
+    renderComponent('entityform', 'form', {}, options),
+    (error) => error.code === 'RICHTEXT_CONFIG_INVALID' && /configuration\.js is saved as UTF-16/.test(error.message),
+  );
   await fs.writeFile(file, 'invalid JSON');
   await assert.rejects(
     renderComponent('entityform', 'form', {}, options),
