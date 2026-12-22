@@ -26,6 +26,12 @@ the customer site applies its exported Pages patch. A local profile is selected 
 local profile. Explicit CLI profile choices and Mirage project configuration have
 their own documented runtime contracts; inspect the resolved setup before starting.
 
+## Editor support
+
+The first line of `paqvilo.config.yml` names the JSON Schema of the installed package. With the YAML extension for
+Visual Studio Code (`redhat.vscode-yaml`) the editor completes settings and marks unknown keys, without a connection.
+Keep that line first. In a Mirage project file use `project.schema.json` from the same folder.
+
 ## Personal worktrees and precedence
 
 Use ignored `paqvilo.config.local.yml` for portable per-worktree choices, for example:
@@ -42,6 +48,7 @@ browser:
 | Shell `PAQVILO_*`          | Overrides matching file/environment settings |
 | Project `.env`             | Supplies personal `PAQVILO_*` defaults       |
 | `paqvilo.config.local.yml` | Merged over the shared catalogue             |
+| `<project>.local.yml`      | Merged over that Mirage project file         |
 | Shared site settings       | Override shared `defaults` for that site     |
 | Shared defaults            | Lowest explicit project layer                |
 

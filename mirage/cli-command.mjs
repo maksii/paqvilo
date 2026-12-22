@@ -141,7 +141,7 @@ const OPTION_HELP = Object.freeze({
   'data-model': ['standard|enhanced', 'Data model of a YAML source (a .powerpages-site export defaults to enhanced).'],
   runtime: ['power-pages|model-driven|dataverse-api', 'Runtime kind.'],
   simulation: ['dry-run|simulation|deep', 'Simulation level.'],
-  port: ['PORT', "Listening port (default: the site's mirage.port, else 8787)."],
+  port: ['PORT', "Listening port (default: the project file's port, else the site's mirage.port, else 8787)."],
   state: [
     'FILE',
     'Runtime state file (data generate and scaffold read it and write the result back to it unless an output file is named; scaffold creates it from the portal when it does not exist).',
@@ -722,10 +722,11 @@ export async function runMirageCommand( // NOSONAR: the command dispatch of the 
     return invocationCommand() === 'preflight' ? 2 : 1;
   }
   const { values: args, positionals, tokens } = parsed;
-  // An explicit --port wins; without one, serve uses the catalogue site's mirage.port as the lifecycle commands do
-  // (docs/cli.md: the site's mirage.port, else 8787).
+  // An explicit --port wins; without one, serve uses the port of the project file, else the catalogue site's
+  // mirage.port, as the lifecycle commands do (docs/cli.md: else 8787).
   const portGiven = tokens.some((token) => token.kind === 'option' && token.name === 'port');
-  const servePort = (catalogue) => runtimePort(portGiven ? args.port : (catalogue?.port ?? args.port));
+  const servePort = (project, catalogue) =>
+    runtimePort(portGiven ? args.port : (project?.port ?? catalogue?.port ?? args.port));
   // The scenario file as the invocation spelled it: the preflight report names that file, not its resolved path.
   const givenScenario = args.scenario;
   // Paths in the arguments name files relative to the invocation's working directory.
@@ -1018,7 +1019,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
             solutionRoots: roots,
             solutionOrder: order,
             stateFile,
-            port: servePort(profileMirage),
+            port: servePort(project, profileMirage),
             project: project && projectSummary(project),
             projectRoot: standaloneProjectRoot(),
             dataPacks: [
@@ -1112,6 +1113,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
         printInspection(
           {
             configFile: project.configFile,
+            ...(project.localFile ? { localFile: project.localFile } : {}),
             version: project.version,
             defaultPortal: project.defaultPortal,
             lcid: project.lcid,
@@ -1169,7 +1171,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
           findings,
         );
       } else if (project && command === 'serve' && !args.portal) {
-        const port = runtimePort(args.port);
+        const port = servePort(project);
         if (port && port + project.portals.length - 1 > 65535)
           throw new Error('The configured portal count exceeds the available port range.');
         const sessions = [];
@@ -1413,7 +1415,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
             throw new Error(
               `${command} needs the live portal's HTTPS origin: select an --env whose origin is HTTPS or pass --origin https://<portal host>.`,
             );
-          const port = command === 'serve' ? servePort(profileMirage) : 0;
+          const port = command === 'serve' ? servePort(project, profileMirage) : 0;
           let stateFile = path.resolve(
             args.state ??
               (project

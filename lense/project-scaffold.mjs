@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
+import { newCatalogueSchemaComment } from './config-schema-comment.mjs';
 import { paqviloCommand } from './command-hint.mjs';
 import { writeScaffold } from './scaffold.mjs';
 import { editorFiles } from './project-editor.mjs';
@@ -75,7 +76,10 @@ function projectCatalogue(sites, env, packs, browser, sourceRoot) {
     browser: { channel: browser },
   };
   const doc = new YAML.Document(config);
-  doc.commentBefore = ' Shared catalogue. Personal choices belong in .env or paqvilo.config.local.yml.';
+  doc.commentBefore = [
+    newCatalogueSchemaComment(),
+    ' Shared catalogue. Personal choices belong in .env or paqvilo.config.local.yml.',
+  ].join('\n');
   doc.get('sourceRoot', true).comment = ' TODO(paqvilo-init): folder holding portal exports and unpacked Solutions';
   for (const site of sites) {
     doc.getIn(['sites', site, 'source'], true).comment = ' TODO(paqvilo-init): export folder relative to sourceRoot';

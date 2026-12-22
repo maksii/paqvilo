@@ -133,7 +133,8 @@ npx --no-install paqvilo mirage inspect --config ./paqvilo.config.yml --site por
 ```
 
 Its `pages` should list your pages; review any `diagnostics`. Settings and export formats are in
-[configuration](configuration.md).
+[configuration](configuration.md); to check the files while you type, see
+[your editor](configuration.md#check-the-files-in-your-editor).
 
 ### Check the generated project
 

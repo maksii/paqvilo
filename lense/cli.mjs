@@ -135,7 +135,8 @@ Mirage and model-driven projects
                     (default: the site's catalogued mirage.project, when configured)
   --portal <id>     mirage: portal ID within --project (defaults to its primary portal)
   --port <n>        mirage: local Mirage port (0 chooses a free port; default:
-                    mirage.port of the catalogue, else 8787)
+                    port of the project file, else mirage.port of the
+                    catalogue, else 8787)
   --state <file>    mirage: simulation state file
   --dataverse-enabled  mirage start/dev: enable the local Dataverse API
   --dataverse-port <n> mirage start/dev: enable the API on this port (0 chooses a free port)

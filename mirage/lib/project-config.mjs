@@ -19,6 +19,7 @@ import { isTenantAuthority } from './external-login.mjs';
 import { resolveDeploymentProfiles, loadDeploymentProfiles } from './deployment-profiles.mjs';
 import { loadOrganizationSources } from './solution-runtime-source.mjs';
 import { parseSetting, projectKeys } from './config-keys.mjs';
+import { deepMerge } from './merge-settings.mjs';
 import { expandOperationGroups } from './startup-profiles.mjs';
 import { jsonErrorPosition, withoutContent } from './path-options.mjs';
 import './provider-modules.mjs';
@@ -92,7 +93,7 @@ function validateOrigin(value, label, allowLoopback = false) {
 }
 
 /** Observed values that are a choice between documented behaviours. */
-const OBSERVED_CHOICES = {
+export const OBSERVED_CHOICES = {
   formSubmissionErrorMarkup: ['inline', 'paragraph'],
   webApiInnerError: ['all-errors', 'dataverse-errors'],
   webApiUpdatePermissionQuery: ['native-classic'],
@@ -985,19 +986,13 @@ function normalizeDataPack(entry, index) {
   return { id, modulePath: entry.module };
 }
 
-/**
- * Parse and validate a source-only Mirage project file (YAML or JSON).
- * Version 1 files keep loading unchanged; version 2 adds per-portal solution
- * selection, references with a default, data packs, lcid, watch, a state
- * directory override, solution order and local environment-variable values.
- */
-export async function loadProjectConfig(configFile, options) {
-  const absoluteConfig = path.resolve(configFile);
-  const source = await fs.readFile(absoluteConfig, 'utf8');
-  const json = /\.json$/i.test(absoluteConfig);
-  let raw;
+const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+/** The document of a project file or of its local file. */
+function parseProjectText(source, file) {
+  const json = /\.json$/i.test(file);
   try {
-    raw = json ? JSON.parse(source) : YAML.parse(source, { merge: true });
+    return json ? JSON.parse(source) : YAML.parse(source, { merge: true });
   } catch (error) {
     // Parser messages quote file contents (a value may be a token): only the reason code and position are shown, in
     // the message and in the cause.
@@ -1005,12 +1000,77 @@ export async function loadProjectConfig(configFile, options) {
     const yamlWhere = [error.code ?? 'YAMLParseError', yamlAt && `at line ${yamlAt.line}, column ${yamlAt.col}`];
     const where = json ? jsonErrorPosition(source, error) : yamlWhere.filter(Boolean).join(' ');
     withoutContent(error, where);
-    throw new Error(`Project file ${absoluteConfig} is not valid ${json ? 'JSON' : 'YAML'} (${where}). Fix the file.`, {
+    throw new Error(`Project file ${file} is not valid ${json ? 'JSON' : 'YAML'} (${where}). Fix the file.`, {
       cause: error,
     });
   }
+}
+
+const readIfPresent = (file) =>
+  fs.readFile(file, 'utf8').catch((error) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+
+/**
+ * The personal settings beside a project file, `<name>.local.yml` (or .yaml, .json) for `<name>.yml`, as
+ * `{ file, source }`; null without one. `read(file)` answers the text of a file, or null when it does not exist.
+ */
+export async function readProjectLocal(configFile, read = readIfPresent) {
+  const { dir, name } = path.parse(configFile);
+  const found = [];
+  for (const extension of ['yml', 'yaml', 'json']) {
+    const file = path.join(dir, `${name}.local.${extension}`);
+    const source = await read(file);
+    if (source !== null) found.push({ file, source });
+  }
+  if (found.length > 1)
+    throw new Error(`Keep one of ${found.map(({ file }) => path.basename(file)).join(' and ')} beside ${configFile}`);
+  return found[0] ?? null;
+}
+
+// Names that answer the same question: a local file that uses one of them replaces the shared answer.
+const SAME_SETTING = [
+  ['defaultPortal', 'default_portal'],
+  ['stateFile', 'stateDirectory', 'state_directory'],
+  ['references', 'referenceEnvironments'],
+  ['dataPacks', 'presets'],
+  ['catalogue', 'extends'],
+];
+
+/** The document of a project's local file, checked on its own: an empty file changes nothing. */
+function localProjectDocument({ file, source }, version) {
+  const local = parseProjectText(source, file) ?? {};
+  const name = path.basename(file);
+  if (!isPlainObject(local)) throw new Error(`${name} must be a mapping of project settings`);
+  const unknown = Object.keys(local).find((key) => !KNOWN_KEYS.has(key));
+  if (unknown !== undefined) throw new Error(`Unknown project configuration key '${unknown}' in ${name}`);
+  if (local.version !== undefined && local.version !== version)
+    throw new Error(`${name} is for version ${local.version}, but the project file is version ${version}`);
+  return local;
+}
+
+function mergeProjectLocal(raw, local) {
+  const shared = { ...raw };
+  for (const names of SAME_SETTING)
+    if (names.some((key) => Object.hasOwn(local, key)))
+      for (const key of names) if (!Object.hasOwn(local, key)) delete shared[key];
+  return deepMerge(shared, local);
+}
+
+/**
+ * Parse and validate a source-only Mirage project file (YAML or JSON).
+ * Version 1 files keep loading unchanged; version 2 adds per-portal solution
+ * selection, references with a default, data packs, lcid, watch, a state
+ * directory override, solution order, local environment-variable values and the
+ * personal settings of `<name>.local.yml` beside the file.
+ */
+export async function loadProjectConfig(configFile, options) {
+  const absoluteConfig = path.resolve(configFile);
+  const raw = parseProjectText(await fs.readFile(absoluteConfig, 'utf8'), absoluteConfig);
+  const local = await readProjectLocal(absoluteConfig);
   try {
-    return await resolveProjectConfig(raw, absoluteConfig, options);
+    return await resolveProjectConfig(raw, absoluteConfig, { ...options, local });
   } catch (error) {
     if (!error.message.includes(absoluteConfig)) error.message = `Project file ${absoluteConfig}: ${error.message}`;
     throw error;
@@ -1228,14 +1288,38 @@ async function inheritedProjectSettings(raw, base) {
 
 /**
  * `checkSources: false` resolves paths without reading them. `allowMissingSolutions` keeps that for the Solution folders
- * alone: a report lists a missing one as a finding instead of failing on the project file.
+ * alone: a report lists a missing one as a finding instead of failing on the project file. `local` is the project's
+ * local file as readProjectLocal answers it; its settings win over the project file's.
  */
-export async function resolveProjectConfig(
-  raw,
-  configFile,
-  { checkSources = true, allowMissingSolutions = false } = {},
-) {
+export async function resolveProjectConfig(raw, configFile, { local = null, ...options } = {}) {
   const absoluteConfig = path.resolve(configFile);
+  if (!local) return resolveProject(raw, absoluteConfig, options);
+  const localName = path.basename(local.file);
+  if (raw?.version !== 2) {
+    const project = await resolveProject(raw, absoluteConfig, options);
+    project.diagnostics.push({
+      code: 'PROJECT_LOCAL_FILE_IGNORED',
+      severity: 'warning',
+      file: local.file,
+      message: `${localName} is ignored: only a version 2 project file takes a local file.`,
+    });
+    return project;
+  }
+  // The shared file must be valid on its own, as a catalogue must be: a local value cannot hide its errors.
+  await resolveProject(raw, absoluteConfig, { ...options, checkSources: false });
+  const merged = mergeProjectLocal(raw, localProjectDocument(local, raw.version));
+  let project;
+  try {
+    project = await resolveProject(merged, absoluteConfig, options);
+  } catch (error) {
+    // The shared file alone is valid, so the reader looks into the local file first.
+    error.message = `With ${localName}: ${error.message}`;
+    throw error;
+  }
+  return { ...project, localFile: local.file };
+}
+
+async function resolveProject(raw, absoluteConfig, { checkSources = true, allowMissingSolutions = false }) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Project configuration must be an object');
   if (!VERSIONS.includes(raw.version))
     throw new Error(`Project configuration version must be ${VERSIONS.join(' or ')}`);
@@ -1330,8 +1414,14 @@ export function projectOrigin(project, portal) {
   return reference?.origin ?? null;
 }
 
-/** State file for a project portal (state directory override, else the project namespace). */
+/** State file for a project portal: the project's stateFile, else its state directory, else the project namespace. */
 export function projectStateFile(project, portalId, defaultRoot) {
+  if (project.stateFile) {
+    // Several portals each keep their own file, as serve --state gives them.
+    const several = project.runtime?.kind === 'power-pages' && project.portals.length > 1;
+    const { dir, base } = path.parse(project.stateFile);
+    return several ? path.join(dir, portalId, base) : project.stateFile;
+  }
   return path.join(project.stateDirectory ?? path.join(defaultRoot, project.stateNamespace), portalId, 'state.json');
 }
 
@@ -1339,6 +1429,7 @@ export function projectStateFile(project, portalId, defaultRoot) {
 export function projectSummary(project, portalId = null) {
   return {
     configFile: project.configFile,
+    ...(project.localFile ? { localFile: project.localFile } : {}),
     version: project.version,
     runtime: project.runtime ?? { kind: 'power-pages' },
     simulation: defaultedSetting(project, 'simulation'),

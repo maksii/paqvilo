@@ -100,7 +100,8 @@ are redacted in the guided view. The document editor edits every setting and can
 - **Layers.** The shared layer is the team catalogue; the personal layer is the ignored `paqvilo.config.local.yml`.
   Precedence is unchanged ([configuration](configuration.md#select-a-catalogue)). The page shows effective shell and
   `.env` choices without exposing `.env` contents or discovery records, and does not edit them. In a catalogue session,
-  each `sites.<id>.mirage.project` file inside the catalogue folder is a further layer, `project:<site>`.
+  each `sites.<id>.mirage.project` file inside the catalogue folder is a further layer, `project:<site>`. A project
+  file's [local file](configuration.md#personal-project-settings) is applied and named, but edited outside the page.
 - **Paths.** Catalogue website exports and Solution folders resolve from `sourceRoot`. Canvas app folders and
   model-driven script folders resolve from the settings folder. Use **All settings > Exported files** to add
   these folders. Setting [model-driven client sources](../mirage/docs/model-driven-customizations.md) replaces
@@ -142,7 +143,7 @@ in-memory edits or changes source watchers. The workspace compares the runtime s
 the saved configuration, not file contents, and when they differ shows the exact restart command for the running product
 and site.
 
-Saves ensure project ignore rules for `.env`, personal configuration and local runtime state, preserving existing
+Saves ensure project ignore rules for `.env`, personal configuration, a saved project file's local file and local runtime state, preserving existing
 ignore-file content. A personal file already tracked in Git must be untracked before private overrides can be saved.
 
 Tooling requests have a two-minute deadline and timed-out writes are never retried automatically: the server may have

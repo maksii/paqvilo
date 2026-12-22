@@ -48,15 +48,15 @@ sites:
 The pack and preset are project-owned examples (`paqvilo init --pack sample-data` generates this pack with its empty
 preset); register only modules you trust. A preset is found only when its pack's `matches()` accepts the export.
 
-| Path                                              | Resolved from                                      |
-| ------------------------------------------------- | -------------------------------------------------- |
-| `sourceRoot`                                      | Catalogue directory                                |
-| Site `source` and `mirage.solutionRoots`          | Resolved source root                               |
-| Pack modules, `mirage.project`, local head assets | Catalogue directory                                |
-| `--repo`                                          | Invoking working directory; overrides `sourceRoot` |
-| `PAQVILO_REPO` or `PAQVILO_SOURCE_ROOT`           | Catalogue directory, overriding `sourceRoot`       |
-| `PAQVILO_<SITE>_SOURCE`                           | Catalogue directory                                |
-| Paths inside a standalone Mirage project          | That project file's directory                      |
+| Path                                                       | Resolved from                                      |
+| ---------------------------------------------------------- | -------------------------------------------------- |
+| `sourceRoot`                                               | Catalogue directory                                |
+| Site `source` and `mirage.solutionRoots`                   | Resolved source root                               |
+| Pack modules, `mirage.project`, local head assets          | Catalogue directory                                |
+| `--repo`                                                   | Invoking working directory; overrides `sourceRoot` |
+| `PAQVILO_REPO` or `PAQVILO_SOURCE_ROOT`                    | Catalogue directory, overriding `sourceRoot`       |
+| `PAQVILO_<SITE>_SOURCE`                                    | Catalogue directory                                |
+| Paths inside a standalone Mirage project or its local file | That project file's directory                      |
 
 `--source` selects an export folder directly. Live Lense Inspect reads the selected Solution roots without starting
 Mirage or loading pack code; missing managed metadata is reported.
@@ -77,7 +77,9 @@ Settings resolve in this order, highest first:
 4. `paqvilo.config.local.yml` beside that catalogue (same format as the catalogue).
 5. The shared catalogue.
 
-Keep `paqvilo.config.local.yml`, `.env` and `.paqvilo/` ignored. `paqvilo lense use [site] [env]` writes the selection
+A version 2 Mirage project file has its own [personal file](#personal-project-settings).
+
+Keep `paqvilo.config.local.yml`, `*.local.yml` project files, `.env` and `.paqvilo/` ignored. `paqvilo lense use [site] [env]` writes the selection
 to `.env`; `paqvilo lense list --settings` shows every setting and its origin; `paqvilo lense list --json` exposes
 resolved paths under `resolved` (programmatic: [`resolveCatalogue`](public-api.md#resolve-editor-paths)).
 
@@ -117,6 +119,29 @@ of the attached browser to use); `browser.cdpUrl` cannot be combined with `brows
 [Which browser profile](lense.md#which-browser-profile) has the steps for each choice. An attached CDP browser stays
 user-owned: clear an inherited `browser.debugPort` with `null`, `PAQVILO_DEBUG_PORT=0` or
 `dev --debug-port 0`, and attach your debugger to that browser's own endpoint.
+
+## Check the files in your editor
+
+The package contains a JSON Schema for each configuration file, so an editor completes the settings, shows what they are
+for and marks an unknown key or a wrong value while you type. It reads the schema from the installed package and needs no
+connection. In Visual Studio Code install the YAML extension (`redhat.vscode-yaml`) and put this comment on the first
+line of the file:
+
+```yaml
+# yaml-language-server: $schema=./node_modules/paqvilo/schemas/catalogue.schema.json
+```
+
+| File                                                | Schema                                               |
+| --------------------------------------------------- | ---------------------------------------------------- |
+| `paqvilo.config.yml` and `paqvilo.config.local.yml` | `node_modules/paqvilo/schemas/catalogue.schema.json` |
+| A Mirage project file and its `<name>.local.yml`    | `node_modules/paqvilo/schemas/project.schema.json`   |
+
+The path is relative to the file that has the comment. `paqvilo init` and `mirage init` write the comment into new files.
+A JSON project file cannot hold a comment, and the loader refuses a `$schema` key in it: name the schema in the
+`json.schemas` setting of the editor instead.
+
+The schema knows names, types, choices and ranges. It does not know your files or how settings depend on each other, so
+run `npx --no-install paqvilo init --check` as well.
 
 ## Choose an existing checkout for each environment
 
@@ -303,7 +328,9 @@ report as a `PROJECT_CONFIG_KEY_UNKNOWN` warning; a version 2 file is refused.
 | `solutionOrder`           | catalogue, project         | `derived` (Solution dependency order, default) or `explicit` (listed order).                                                                                                                                                                              |
 | `dataPacks`               | catalogue, project         | Trusted pack modules (`{ id, module }` or a path); [data packs](../mirage/docs/data-packs.md).                                                                                                                                                            |
 | `connectorScripts`        | catalogue, project         | Trusted custom connector C# scripts (`{ connector, sha256 }`); any other `script.csx` is refused.                                                                                                                                                         |
-| `port`                    | catalogue                  | Local port (default 8787; 0 chooses a free port).                                                                                                                                                                                                         |
+| `port`                    | catalogue, project         | Local port (default 8787; 0 chooses a free port). A project with several portals uses consecutive ports from this one.                                                                                                                                    |
+| `stateFile`               | project                    | State file, relative to the project file; it wins over `stateDirectory`. With several portals `DIR/FILE` becomes `DIR/<portal>/FILE`.                                                                                                                     |
+| `browser`                 | project                    | [Browser settings](#port-state-file-and-browser) of `mirage dev` for this project, over the catalogue's `browser`. Folders are relative to the project file.                                                                                              |
 | `startupTimeout`          | catalogue, project         | Longest start-up silence of `mirage start` and `dev` in milliseconds (1,000–600,000, default 120,000); [start commands and limits](#start-commands-and-limits).                                                                                           |
 | `preStart`                | catalogue, project         | Trusted commands that `mirage start` and `dev` run first; [start commands and limits](#start-commands-and-limits).                                                                                                                                        |
 | `nodeHeapMb`              | catalogue, project         | Heap limit of the runtime's Node process in MB (256–1,048,576); [start commands and limits](#start-commands-and-limits).                                                                                                                                  |
@@ -500,7 +527,8 @@ the first. It cannot be combined with `--url`, `--source`, `PAQVILO_URL` or `PAQ
 an origin, and `caution` environments are left out unless selected or `includeCaution: true`. `--portals selected`
 limits lifecycle operations to one site.
 
-Each Mirage site has its own port, state file and session cookie; use distinct fixed ports or `0`. Port, state, preset
+Each Mirage site has its own port, state file and session cookie; use distinct fixed ports or `0`. A linked project
+file's `port` counts for its site. Port, state, preset
 and Solution CLI overrides apply to the selected site.
 
 Runtime discovery, logs and generated projects live under `.paqvilo/` beside the catalogue; a standalone `--project`
@@ -549,6 +577,47 @@ served (`mirage serve`, `mirage dev`); other commands apply a preset only when `
 `mirage start` with `--project` take catalogue-only site settings such as `personaContexts` from the site `--site`
 selects, else from the site whose `mirage.project` is that file; `--config` alone selects no site
 ([persona contexts](../mirage/docs/persona-catalog.md#isolated-contexts-and-scenarios)).
+
+### Port, state file and browser
+
+A project file can say where and how it runs, so `mirage start`, `dev` and `serve` need no options for it:
+
+```yaml
+version: 2
+runtime: { kind: dataverse-api }
+solutions:
+  - path: ./solutions/Core
+port: 8791
+stateFile: .paqvilo/api/state.json
+browser:
+  profile: api
+```
+
+- `port` wins over the catalogue site's `mirage.port`; `--port` wins over both. `mirage status` and `stop` find the
+  runtime by its record, so they need no port.
+- `stateFile` wins over `stateDirectory`; `--state` wins over both.
+- `browser` takes the keys of the catalogue's [`browser`](#lense-catalogue-settings) mapping. The keys it gives replace
+  the catalogue's, and options such as `--profile`, shell variables and `.env` win over them. It applies to the browser
+  that `mirage dev` opens; `mirage start` opens none.
+
+### Personal project settings
+
+Put your own values in a file named after the project file, such as `api.local.yml` for `api.yml` (`.local.yaml` and
+`.local.json` work too). It has the same format, needs no `version`, and lies over the project file by the rules of
+`paqvilo.config.local.yml`: mappings merge, while a list, a value or `null` replaces the shared one.
+
+```yaml
+# api.local.yml
+port: 8795
+browser:
+  profile: api-second-checkout
+```
+
+Relative paths resolve from the same folder as those of the project file. The project file must be valid on its own,
+unknown keys of either file are refused, and only one local file may exist. Every command and Setup read it with the
+project file; `mirage inspect` reports it as `localFile`. A version 1 project file takes no local file and reports
+`PROJECT_LOCAL_FILE_IGNORED`. Keep the file out of Git: new projects ignore `*.local.yml`, a save in Setup adds the rule
+for its project file, and `paqvilo init --check` reports the local file of a linked project that Git does not ignore.
 
 Use the catalogue for ordinary project development; the standalone form suits embedded tools and repeatable runtime
 inputs. See [bootstrap and sources](../mirage/docs/bootstrap-and-sources.md).

@@ -18,6 +18,7 @@
 !mirage/README.md
 !mirage/docs/
 !scripts/ensure-dependencies.mjs
+!schemas/
 !paqvilo.config.yml
 !.env.example
 !AGENTS.md
@@ -43,5 +44,8 @@
 **/.env.*
 !**/.env.example
 **/paqvilo.config.local.yml
+**/*.local.yml
+**/*.local.yaml
+**/*.local.json
 **/*.log
 **/.DS_Store

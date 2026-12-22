@@ -2,6 +2,17 @@
 import { catalogueKeys, parseSetting } from '../mirage/lib/config-keys.mjs';
 import { ownProfiles } from '../mirage/lib/startup-profiles.mjs';
 import { parseAnalysisLimits } from './analysis/limits.mjs';
+import { boolean, httpUrl, keys, object, string, validateBrowser } from './browser-settings.mjs';
+export {
+  ATTACH_CHANNELS,
+  browserProfile,
+  browserProfileDirectory,
+  browserUserDataDir,
+  debugPort,
+  httpUrl,
+  validateCdpUrl,
+} from './browser-settings.mjs';
+
 const BLOCK_KINDS = ['page-js', 'page-css', 'basic-form-js', 'advanced-form-step-js', 'list-js'];
 const MARKUP_KINDS = ['web-template', 'content-snippet', 'page-copy', 'page-summary', 'metadata-markup'];
 const chooseLazily = (condition, yes, no) => {
@@ -26,25 +37,6 @@ const SITE_KEYS = [
 // Every catalogue mirage key is a row of mirage/lib/config-keys.mjs (the one registration point).
 const MIRAGE_KEYS = catalogueKeys();
 
-function object(value, name) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${name} must be a mapping`);
-}
-
-function keys(value, allowed, name) {
-  object(value, name);
-  for (const key of Object.keys(value)) if (!allowed.includes(key)) throw new Error(`Unknown setting ${name}.${key}`);
-}
-
-function string(value, name) {
-  // eslint-disable-next-line no-control-regex -- Control-character matching is deliberate validation or redaction at this boundary.
-  if (typeof value !== 'string' || !value.trim() || /[\x00-\x1f\x7f]/.test(value))
-    throw new Error(`${name} must be a non-empty string without control characters`);
-}
-
-function boolean(value, name) {
-  if (typeof value !== 'boolean') throw new Error(`${name} must be true or false`);
-}
-
 export function identifier(value, name) {
   if (
     typeof value !== 'string' ||
@@ -57,60 +49,10 @@ export function identifier(value, name) {
   }
 }
 
-const WINDOWS_DEVICE = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i;
-
-export function browserProfile(value, name = 'browser.profile') {
-  if (typeof value !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(value) || WINDOWS_DEVICE.test(value)) {
-    throw new Error(
-      `${name} must contain 1 to 64 letters, numbers, underscores or hyphens and cannot be a Windows device name`,
-    );
-  }
-}
-
-export function browserProfileDirectory(value, name = 'browser.profileDirectory') {
-  string(value, name);
-  if (
-    value.length > 255 ||
-    /[\\/<>:"|?*]/.test(value) ||
-    /[. ]$/.test(value) ||
-    value === '.' ||
-    value === '..' ||
-    WINDOWS_DEVICE.test(value)
-  ) {
-    throw new Error(
-      `${name} must be one safe directory name, such as Default or Profile 1, without paths or Windows device names`,
-    );
-  }
-}
-
-export function browserUserDataDir(value, name = 'browser.userDataDir') {
-  string(value, name);
-}
-
-export function httpUrl(value, name, protocols = ['http:', 'https:']) {
-  let url;
-  try {
-    url = new URL(value);
-  } catch {
-    throw new Error(`${name} is not a URL`);
-  }
-  if (!protocols.includes(url.protocol) || !url.hostname || url.username || url.password || /[\s\\]/.test(value)) {
-    throw new Error(`${name} must be an ${protocols.join('/')} URL without credentials or whitespace`);
-  }
-  return url;
-}
-
 export function startPath(value, name = 'startPath') {
   string(value, name);
   if (!value.startsWith('/') || value.startsWith('//') || /[\\\r\n]/.test(value))
     throw new Error(`${name} must be a same-origin path starting with a single /`);
-}
-
-export function debugPort(value) {
-  if (value === null || value === 0) return null;
-  if (!Number.isInteger(value) || value < 1 || value > 65535)
-    throw new Error('browser.debugPort must be an integer from 0 to 65535 (0 or null = off)');
-  return value;
 }
 
 function array(value, name, allowed) {
@@ -195,54 +137,6 @@ function validateRoute(rule, at) {
   if (Number(rule.file !== undefined) + Number(rule.dir !== undefined) + Number(rule.passthrough === true) !== 1)
     throw new Error(`${at} must select exactly one of file, dir or passthrough: true`);
   for (const field of ['file', 'dir']) if (rule[field] !== undefined) string(rule[field], `${at}.${field}`);
-}
-
-/**
- * A running everyday browser can be named instead of its endpoint: the browser writes the endpoint of its remote
- * debugging switch (edge://inspect or chrome://inspect, "Allow remote debugging for this browser instance") to the
- * DevToolsActivePort file of its normal user-data directory, and the attachment reads it from there.
- */
-export const ATTACH_CHANNELS = [
-  'msedge',
-  'msedge-beta',
-  'msedge-dev',
-  'msedge-canary',
-  'chrome',
-  'chrome-beta',
-  'chrome-dev',
-  'chrome-canary',
-];
-
-/** browser.cdpUrl is a debugging endpoint URL or the channel name of a running everyday browser. */
-export function validateCdpUrl(value, name = 'browser.cdpUrl') {
-  if (!ATTACH_CHANNELS.includes(value)) httpUrl(value, name, ['http:', 'https:', 'ws:', 'wss:']);
-}
-
-function validateBrowser(browser) {
-  keys(
-    browser,
-    [
-      'channel',
-      'headless',
-      'profileDir',
-      'profile',
-      'userDataDir',
-      'profileDirectory',
-      'cdpUrl',
-      'debugPort',
-      'bypassCSP',
-    ],
-    'browser',
-  );
-  string(browser.channel, 'browser.channel');
-  boolean(browser.headless, 'browser.headless');
-  boolean(browser.bypassCSP, 'browser.bypassCSP');
-  string(browser.profileDir, 'browser.profileDir');
-  if (browser.profile !== null) browserProfile(browser.profile);
-  if (browser.userDataDir !== null) browserUserDataDir(browser.userDataDir);
-  if (browser.profileDirectory !== null) browserProfileDirectory(browser.profileDirectory);
-  debugPort(browser.debugPort);
-  if (browser.cdpUrl !== null) validateCdpUrl(browser.cdpUrl);
 }
 
 function validateEnvironment(env, at) {

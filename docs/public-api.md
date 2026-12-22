@@ -41,6 +41,10 @@ lower-level APIs for application-owned service adapters.
 A simulator in your process uses the heap of that process. For large data sets start it with
 `NODE_OPTIONS=--max-old-space-size=8192`, or pass `--max-old-space-size` to its `node` command.
 
+The package also contains data for editors, read by path and not imported: `schemas/catalogue.schema.json` and
+`schemas/project.schema.json`, the JSON Schemas of the
+[configuration files](configuration.md#check-the-files-in-your-editor).
+
 ## Test a local client against a Solution
 
 For a local integration test, start `createSimulator` with `runtime.kind` set to `model-driven`,

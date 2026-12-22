@@ -32,6 +32,7 @@ import { isLoopbackUrl } from './loopback-url.mjs';
 import { destinationAtOrigin } from './runtime-origin.mjs';
 import { implicitGrantSettings } from './implicit-grant-settings.mjs';
 import { nodeHeapSetting, preStartSetting, startupTimeoutSetting } from './launch-settings.mjs';
+import { projectBrowserSettings } from '../../lense/browser-settings.mjs';
 
 const PACK_ID = /^[a-z0-9][a-z0-9._-]*$/;
 const PRESET_ID = /^[\w.-]+$/;
@@ -358,9 +359,9 @@ export const MIRAGE_SETTINGS = Object.freeze({
     },
   },
   port: {
-    scopes: ['catalogue'],
+    scopes: ['catalogue', 'project'],
     option: null,
-    doc: 'Local port (0 chooses a free port).',
+    doc: 'Local port (0 chooses a free port). A project with several portals uses consecutive ports from this one.',
     parse: (value, label) => {
       if (value != null && (!Number.isInteger(value) || value < 0 || value > 65535))
         throw new Error(`${label} must be an integer from 0 to 65535 (0 chooses a free port)`);
@@ -368,6 +369,22 @@ export const MIRAGE_SETTINGS = Object.freeze({
     },
     resolve: (value) => (Number.isInteger(value) ? value : null),
     fallback: null,
+  },
+  stateFile: {
+    scopes: ['project'],
+    option: null,
+    doc: 'State file of the project, relative to the project file. With several portals DIR/FILE becomes DIR/<portal>/FILE. It wins over stateDirectory.',
+    parse(value, label, base) {
+      if (value == null) return null;
+      text(value, label);
+      return base ? path.resolve(base, value) : value;
+    },
+  },
+  browser: {
+    scopes: ['project'],
+    option: null,
+    doc: 'Browser settings of mirage dev for this project, over the browser settings of the catalogue: channel, headless, profile, profileDir, userDataDir, profileDirectory, cdpUrl, debugPort and bypassCSP. Folders are relative to the project file.',
+    parse: projectBrowserSettings,
   },
   // Read by the command that starts the runtime (launchChoices). They never decide whether a running one is reused,
   // except the heap, which the start command compares itself.

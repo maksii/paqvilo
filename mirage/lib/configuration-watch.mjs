@@ -1,11 +1,11 @@
 // Whether the configuration files still say what a runtime was started with, so that status can ask for a restart. The
-// options of the command line stay as they were; the catalogue (with its personal file) and the project file are read
-// again. Settings are compared, never reported: only the names of the changed ones leave this module.
+// options of the command line stay as they were; the catalogue and the project file, each with its personal file,
+// are read again. Settings are compared, never reported: only the names of the changed ones leave this module.
 import { loadCatalogue, resolveMirageConfig } from '../../lense/config.mjs';
 import { loadProjectConfig } from './project-config.mjs';
 
 // Settings of the launcher alone: a running runtime does not depend on them.
-const LAUNCH_ONLY = new Set(['preStart', 'startupTimeout', 'profiles']);
+const LAUNCH_ONLY = new Set(['preStart', 'startupTimeout', 'profiles', 'browser']);
 
 const comparable = (_key, value) => {
   if (value instanceof RegExp) return String(value);
@@ -52,7 +52,7 @@ function catalogueSettings({ args, cwd, site }) {
 async function projectSettingsOf(args) {
   // checkSources: false reads no source folder: only the configuration is compared.
   const project = await loadProjectConfig(args.project, { checkSources: false });
-  const { diagnostics, configFile, ...settings } = project; // NOSONAR: findings and the file name are no setting
+  const { diagnostics, configFile, localFile, ...settings } = project; // NOSONAR: findings and file names are no setting
   return settingsOf(settings);
 }
 

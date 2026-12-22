@@ -1101,7 +1101,7 @@ const DEDICATED = new Set([
 ]);
 const dedicated = (item) =>
   DEDICATED.has(item.key) &&
-  !(item.key === 'portals' && item.scope === 'project') &&
+  !(['portals', 'port'].includes(item.key) && item.scope === 'project') &&
   !(item.key === 'sourceMaps' && item.scope !== 'catalogue');
 const SITE_FIELDS = new Set([
   'source',
@@ -2337,6 +2337,9 @@ function createFlow() {
       : '')
   );
 }
+// The local file of a project wins over its document, so a saved value may not be the value in effect.
+const localFileNote = (document) =>
+  document?.localFile ? `${fileName(document.localFile)} is in effect: its settings win over this file.` : '';
 // Where saves go: the shared or personal catalogue layer (the file is named in its tooltip); linked project files are listed under Configuration & rules.
 function layerControl(personal) {
   const file = state.layers[layer]?.file ?? '';
@@ -2347,8 +2350,9 @@ function layerControl(personal) {
       ? 'Personal overrides merge with shared settings; removing one reveals its shared value. Ignore paqvilo.config.local.yml in Git before using personal settings.'
       : '',
     state.kind === 'project'
-      ? 'A standalone project file has no personal layer: every guided form writes the project file.'
+      ? 'Every guided form writes the project file. Personal settings belong in its local file, which is edited outside this page.'
       : '',
+    localFileNote(state.layers[layer]),
     helpText('setup.project.layers'),
   ]
     .filter(Boolean)
@@ -2837,7 +2841,7 @@ function advancedBody() {
             'The shared and personal catalogue layers and linked Mirage project files.',
           )
         : ''
-    }<div><label for="configuration-document">${esc(current)} configuration</label><p class="field-hint" id="configuration-document-help">${esc(editorNote)}</p><textarea name="yaml" id="configuration-document" class="ui-mono yaml" aria-describedby="configuration-document-help" spellcheck="false">${esc(state.layers[current]?.text || '{}\n')}</textarea></div>` +
+    }<div><label for="configuration-document">${esc(current)} configuration</label><p class="field-hint" id="configuration-document-help">${esc([localFileNote(state.layers[current]), editorNote].filter(Boolean).join(' '))}</p><textarea name="yaml" id="configuration-document" class="ui-mono yaml" aria-describedby="configuration-document-help" spellcheck="false">${esc(state.layers[current]?.text || '{}\n')}</textarea></div>` +
     '<div class="toolbar"><button type="submit" class="button primary">Validate & save document</button></div></form>' +
     (linked.length
       ? `<div class="title-row"><h3>Linked Mirage project files</h3>${note('Project-only keys of a target live in its sites.<id>.mirage.project file. Rows of the setting editor marked project:<target> save there.')}</div>${list(

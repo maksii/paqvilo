@@ -5,6 +5,7 @@ import { isDeepStrictEqual, promisify } from 'node:util';
 import { execFile } from 'node:child_process';
 import YAML from 'yaml';
 import { catalogueRoot, loadCatalogue, sourceRootVariable } from '../config.mjs';
+import { installedSchemaComment } from '../config-schema-comment.mjs';
 import { assertScaffoldPath } from '../scaffold.mjs';
 import {
   breakStaleLock,
@@ -20,6 +21,7 @@ import { detectFormat, portalSourceDir } from '../portal-model.mjs';
 import {
   defaultedSetting,
   observedConfig,
+  readProjectLocal,
   resolveProjectConfig,
   projectOrigin,
 } from '../../mirage/lib/project-config.mjs';
@@ -261,7 +263,7 @@ function addDuplicateFindings(result) {
         });
       else origins.set(origin, label);
     }
-    const port = site.mirage.port;
+    const port = site.projectPort ?? site.mirage.port;
     if (!Number.isInteger(port) || port <= 0) continue;
     if (ports.has(port))
       result.findings.push({
@@ -410,7 +412,9 @@ function createSaveText(store, input, before, file, linkedSite, layerText) {
     if (before.shared !== null)
       throw setupError('A template creates a new configuration; edit the existing file instead.', 409);
     const created = renderTemplate(store.kind, input.template, input.values);
-    return /\.json$/i.test(file) ? JSON.stringify(created, null, 2) + '\n' : YAML.stringify(created);
+    if (/\.json$/i.test(file)) return JSON.stringify(created, null, 2) + '\n';
+    const schema = installedSchemaComment(store.kind, path.dirname(file));
+    return (schema ? `#${schema}\n` : '') + YAML.stringify(created);
   }
   if (typeof input.text === 'string') return input.text;
   // A new layer starts as an empty block mapping, so guided edits write block-style YAML.
@@ -438,6 +442,12 @@ function assertSaveInput(input, linkedSite, localFile) {
   if (typeof input.revision !== 'string') throw setupError('A configuration revision is required.');
   if (input.template !== undefined && (input.layer !== 'shared' || typeof input.template !== 'string'))
     throw setupError('A template creates the shared configuration.');
+}
+
+/** The ignore rule for the local files of a project file, given relative to the ignore file. */
+function projectLocalRule(file) {
+  const name = file.slice(0, -path.extname(file).length).replaceAll(path.sep, '/');
+  return name.replace(/[\\*?[\]]/g, String.raw`\$&`) + '.local.*';
 }
 
 const SAVE_LOCK_STALE_MS = 30_000;
@@ -527,6 +537,20 @@ function document(text, label) {
   const raw = doc.toJS({ maxAliasCount: 50 });
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw setupError(`${label} must be a mapping`);
   return { doc, raw };
+}
+/** The local file beside a project file; the error of one that cannot be read is kept for the page that shows it. */
+async function projectLocal(file, root) {
+  try {
+    return { local: await readProjectLocal(file, (name) => textFile(name, root)) };
+  } catch (error) {
+    return { localError: error };
+  }
+}
+const localText = ({ local, localError }) => local?.source ?? localError?.message ?? null;
+/** The project that a document and its local file give together. */
+function resolveStoredProject(raw, file, { local = null, localError } = {}) {
+  if (localError) throw localError;
+  return resolveProjectConfig(raw, file, { checkSources: false, local });
 }
 // The setup page shows a folder's Git state within this deadline; a later answer is shown as a timeout.
 const SOURCE_STATUS_GIT_DEADLINE_MS = 3000;
@@ -631,6 +655,7 @@ export class SetupStore {
   /* NOSONAR: preserve linked-project read and refusal ordering */ async files() {
     const shared = await textFile(this.file);
     const personal = this.localFile ? await textFile(this.localFile) : null;
+    const own = this.kind === 'project' ? await projectLocal(this.file) : {};
     // Hash .env for conflicts only. Its content never leaves the store.
     const envFile = path.join(this.directory, '.env');
     const env = this.kind === 'catalogue' ? await textFile(envFile) : null;
@@ -674,18 +699,18 @@ export class SetupStore {
         refused[site] = { file, code: 'project-invalid' };
         continue;
       }
-      projects[site] = { file, text, raw };
+      projects[site] = { file, text, raw, ...(await projectLocal(file, this.directory)) };
     }
     const linked = Object.keys(projects)
       .sort(/* NOSONAR: preserve default string coercion */)
-      .map((site) => [site, projects[site].file, projects[site].text]);
+      .map((site) => [site, projects[site].file, projects[site].text, localText(projects[site])]);
     const refusals = Object.keys(refused)
       .sort(/* NOSONAR: preserve default string coercion */)
       .map((site) => [site, refused[site].file, refused[site].code]);
     const revision = createHash('sha256')
-      .update(JSON.stringify([shared, personal, env, ignores, ...linked, ...refusals]))
+      .update(JSON.stringify([shared, personal, env, ignores, localText(own), ...linked, ...refusals]))
       .digest('hex');
-    return { shared, personal, projects, refused, revision };
+    return { shared, personal, own, projects, refused, revision };
   }
   /** Resolved `mirage.project` file of each catalogue site (a site value wins over defaults; null clears). */
   linkedProjects(shared, personal) {
@@ -720,7 +745,7 @@ export class SetupStore {
     if (files.shared === null) return null;
     let value;
     if (this.kind === 'project') {
-      const project = await this.validate(files.shared, null);
+      const project = await this.validate(files.shared, null, files.own);
       const portal = project.portals.find((item) => item.id === project.defaultPortal) ?? null;
       value = {
         settings: runtimeIdentity(runtimeOptions({ project, portal })),
@@ -730,6 +755,7 @@ export class SetupStore {
         solutionOrder: project.solutionOrder,
         dataPacks: project.dataPacks,
         environmentVariables: project.environmentVariables,
+        port: project.port,
       };
     } else {
       const catalogue = loadCatalogue({ config: this.file, repo: runtime?.explicitRepo }, this.processEnv);
@@ -740,10 +766,10 @@ export class SetupStore {
       if (!catalogue.sites[id]) return null;
       const { site, mirage, sourceSelection } = runtimeSources(catalogue, id, runtime);
       const linked = files.projects[id]?.text
-        ? await resolveProjectConfig(
+        ? await resolveStoredProject(
             document(files.projects[id].text, 'Project configuration').raw,
             files.projects[id].file,
-            { checkSources: false },
+            files.projects[id],
           )
         : null;
       const portal = linked?.portals.find((item) => item.id === linked.defaultPortal) ?? null;
@@ -767,6 +793,7 @@ export class SetupStore {
           solutionRoots: linked.solutionRoots,
           dataPacks: linked.dataPacks,
           environmentVariables: linked.environmentVariables,
+          port: linked.port,
         },
         ...(product === 'Lense'
           ? {
@@ -783,9 +810,9 @@ export class SetupStore {
     }
     return createHash('sha256').update(JSON.stringify(value)).digest('hex');
   }
-  async validate(shared, personal) {
+  async validate(shared, personal, own) {
     const base = document(shared, 'Shared configuration').raw;
-    if (this.kind === 'project') return resolveProjectConfig(base, this.file, { checkSources: false });
+    if (this.kind === 'project') return resolveStoredProject(base, this.file, own);
     // Validate both the shared document and the effective merge. Overrides cannot hide schema errors.
     catalogueRoot(base);
     const root = catalogueRoot(base, document(personal, 'Personal configuration').raw);
@@ -816,7 +843,12 @@ export class SetupStore {
       revision: files.revision,
       ready: false,
       layers: {
-        shared: { file: this.file, exists: files.shared !== null, text: files.shared ?? '' },
+        shared: {
+          file: this.file,
+          exists: files.shared !== null,
+          text: files.shared ?? '',
+          ...(files.own.local ? { localFile: files.own.local.file } : {}),
+        },
         ...(this.localFile
           ? { personal: { file: this.localFile, exists: files.personal !== null, text: files.personal ?? '' } }
           : {}),
@@ -828,6 +860,7 @@ export class SetupStore {
               file: item.file,
               exists: item.text !== null,
               text: item.text ?? '',
+              ...(item.local ? { localFile: item.local.file } : {}),
               site,
               values: redactSettings(item.raw ?? {}),
             },
@@ -849,7 +882,7 @@ export class SetupStore {
       });
     try {
       if (files.shared === null) return result;
-      const valid = await this.validate(files.shared, files.personal);
+      const valid = await this.validate(files.shared, files.personal, files.own);
       if (this.kind === 'project') {
         const authored = document(result.layers.shared.text, 'Project configuration').raw;
         result.layers.shared.values = redactSettings(authored);
@@ -996,9 +1029,13 @@ export class SetupStore {
           continue;
         }
         try {
-          const project = await resolveProjectConfig(document(linked.text, 'Project configuration').raw, linked.file, {
-            checkSources: false,
-          });
+          const project = await resolveStoredProject(
+            document(linked.text, 'Project configuration').raw,
+            linked.file,
+            linked,
+          );
+          const row = result.sites.find((item) => item.id === site);
+          if (row && project.port != null) row.projectPort = project.port;
           const solutions = await Promise.all(project.solutions.map((solution) => inspectSource(solution.root)));
           addSiteResourceFindings({ solutions }, add);
           for (const pack of project.dataPacks)
@@ -1085,13 +1122,14 @@ export class SetupStore {
 
       if (linkedSite) {
         const raw = document(text, 'Project configuration').raw;
-        await resolveProjectConfig(raw, file, { checkSources: false });
+        await resolveStoredProject(raw, file, before.projects[linkedSite]);
         if (!projectDocument(raw))
           throw setupError('A linked project file holds version 1 or 2 and project keys only.');
       } else {
         await this.validate(
           input.layer === 'shared' ? text : before.shared,
           input.layer === 'personal' ? text : before.personal,
+          before.own,
         );
       }
       // JSON projects keep their original encoding.
@@ -1106,9 +1144,13 @@ export class SetupStore {
 
       const ignores = (await textFile(ignoreFile)) ?? '';
       const lines = new Set(ignores.split(/\r?\n/).map((line) => line.trim()));
-      const rules = ['.paqvilo/', '.env', 'paqvilo.config.local.yml', '*.setup.lock'].filter(
-        (rule) => !lines.has(rule) && !lines.has('/' + rule),
-      );
+      const rules = [
+        '.paqvilo/',
+        '.env',
+        'paqvilo.config.local.yml',
+        '*.setup.lock',
+        ...(projectFile ? [projectLocalRule(path.relative(this.directory, file))] : []),
+      ].filter((rule) => !lines.has(rule) && !lines.has('/' + rule));
       if (rules.length)
         await fs.appendFile(
           ignoreFile,
