@@ -470,6 +470,12 @@ empty error code; an unknown function call (`Name()`) answers 404 `0x80060888` (
 supplies one: synchronous `UninstallSolution` and `ImportSolutions`, `_Downloademailasattachment`,
 `_InvokeHideReserveEntities`, `_SyncKnowledgeManagementSettings` and `cascadeAsync_SuccessAPI`.
 
+A standard operation Mirage has no handler for, such as `CloseIncident`, answers 501 "The standard operation
+'CloseIncident' is not simulated by Mirage.", at the service root or bound to a row or a table. These are the names of
+the SDK message catalogue and of the request classes of `Microsoft.Xrm.Sdk` and `Microsoft.Crm.Sdk.Proxy`, without the
+messages the Web API offers as HTTP requests (`Create`, `Update`, `Associate`, `ExecuteMultiple` and the like). A custom
+API or a registered operation of such a name answers as usual; any other unknown name keeps the 404.
+
 ### Records and bulk
 
 - Create, read, update, delete and upsert. Upsert by alternate key (`PATCH /<set>(<key>=<value>)` without `If-Match`,

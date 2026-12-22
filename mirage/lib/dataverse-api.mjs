@@ -2,6 +2,7 @@ import { readRawBody } from './http-body.mjs';
 import { keepIdleConnections } from './idle-connections.mjs';
 import { entryMessageActive, recordSharingChange, runEntryMessage } from './plugin-platform-messages.mjs';
 import { retrievePrincipalAccess } from './dataverse-principal-access.mjs';
+import { UNSIMULATED_OPERATIONS } from './dataverse-unsimulated-operations.mjs';
 import { dataverseHttpReaderContext } from './dataverse-scalar-reader.mjs';
 import { parseEntityReference } from './data.mjs';
 import { entitySetMapping } from './dataverse-values.mjs';
@@ -2761,9 +2762,31 @@ function assertUnqualifiedUnbound(route) {
   if (route.kind === 'function' && route.qualified) throw segmentNotFound(`Microsoft.Dynamics.CRM.${route.name}`);
 }
 
+// The operation a request calls: the Microsoft.Dynamics.CRM. segment after a set or a row, or the one segment at the
+// service root that names no entity set.
+function calledOperation(d, route, url) {
+  if (route.kind === 'boundAction' || route.kind === 'boundFunction') return route.name;
+  const [first, second] = pathSegments(url.pathname);
+  return first && !second && !entitySetNamed(d.store, first.name) ? first.name : null;
+}
+
+// A standard operation without a handler is a gap in the simulator, not the not-found of a mistyped name. A registered
+// operation (a custom API, a platform provider) answers as usual whatever its name.
+function assertSimulated(d, route, { url, method }) {
+  if (method !== 'GET' && method !== 'POST') return;
+  const name = calledOperation(d, route, url);
+  if (name && UNSIMULATED_OPERATIONS.has(name) && !d.operations.has(name))
+    throw new DataError(
+      `The standard operation '${name}' is not simulated by Mirage.`,
+      501,
+      'LocalOperationNotSimulated',
+    );
+}
+
 export async function operationCall(d, route, common) {
   const ops = d.operations;
   assertUnqualifiedUnbound(route);
+  assertSimulated(d, route, common);
   assertActionCall(d, route, common.method);
   assertBoundName(d, route, common);
   assertPlatformCall(d, route, common);
