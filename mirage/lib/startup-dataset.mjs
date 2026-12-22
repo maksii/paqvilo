@@ -76,15 +76,29 @@ export function assertDatasetProfile(pack, profile) {
     );
 }
 
-/** The fragment of one startup slice. `context` holds the imported portal and Solution metadata that presets() gets. */
+/**
+ * The fragment of one startup slice. `context` holds the imported portal and Solution metadata that presets() gets.
+ * `version` is the one the pack declares beside its function, else the fragment's `provenance.version`; without either the
+ * result has none.
+ */
 export async function startupDataset(packs, item, { portal, metadata } = {}) {
-  const pack = selectPack(packs, item);
+  const { pack, slice, version } = findDataset(packs, item);
   const { profile, seed, counts } = item;
   const args = { profile, seed, counts: structuredClone(counts), portal, metadata };
+  let fragment = slice;
+  if (slice === undefined) fragment = await pack.dataset(args);
+  else if (typeof slice === 'function') fragment = await slice.call(pack, args);
+  const current = version ?? fragment?.provenance?.version;
+  return { packId: pack.id, fragment, ...(current === undefined ? {} : { version: current }) };
+}
+
+// The pack and the named slice of an item (undefined for a dataset() profile), without running either.
+function findDataset(packs, item) {
+  const pack = selectPack(packs, item);
+  const { profile } = item;
   if (namedSlice(pack, profile)) {
     const slice = pack.datasets[profile];
-    const fragment = typeof slice === 'function' ? await slice.call(pack, args) : slice;
-    return { packId: pack.id, fragment };
+    return { pack, slice, version: typeof slice === 'function' ? slice.version : slice.provenance?.version };
   }
   if (typeof pack.dataset !== 'function')
     throw datasetError(
@@ -92,5 +106,10 @@ export async function startupDataset(packs, item, { portal, metadata } = {}) {
       `Data pack '${pack.id}' has no dataset slice ${requested(item)}. Available: ${offered(pack)}.`,
     );
   assertDatasetProfile(pack, profile);
-  return { packId: pack.id, fragment: await pack.dataset(args) };
+  return { pack, version: Object.hasOwn(pack.profiles ?? {}, profile) ? pack.profiles[profile]?.version : undefined };
+}
+
+/** The version of a slice in the loaded pack. The function runs only when the pack declares no version beside it. */
+export async function datasetVersion(packs, item, context) {
+  return findDataset(packs, item).version ?? (await startupDataset(packs, item, context)).version;
 }

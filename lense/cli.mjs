@@ -131,6 +131,10 @@ Mirage and model-driven projects
   --dataverse-port <n> mirage start/dev: enable the API on this port (0 chooses a free port)
   --apply-configuration          mirage: also apply the selected preset’s linked configuration
   --preset-mode bootstrap|always  mirage: seed new state only, or reset on every start
+  --refresh-dataset <id> mirage start/dev: replace this applied startup dataset by what its pack now
+                    provides, local edits of it included (repeatable)
+  --refresh-rules   mirage start/dev: replace the applied preset's rules by those of the loaded pack,
+                    local edits included
   --preset <name>   mirage: apply a scenario preset when starting (default: mirage.preset)
   --runtime <kind>  mirage: power-pages, model-driven or dataverse-api (default: the project's or catalogue's)
   --simulation <level> mirage: dry-run keeps records in memory, simulation saves them as pack data,

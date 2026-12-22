@@ -234,6 +234,8 @@ the source diagnostic); `canvas:rendering` (`CANVAS_RENDERING_BASELINE`, level `
 every app is readable and every control renders locally.
 
 An unreachable local service declared `required: true` is `blocking` in every mode, even outside a scenario's scope.
+So is `state:pack-rules`, a saved state with a rule that the loaded packs cannot run. Other differences between the state
+and the packs are `diagnostics` ([changed packs and kept state](data-packs.md#changed-packs-and-kept-state)).
 Any other requirement is `blocking` only when it is in scope, not satisfied, and a scenario or `--strict` asks for
 blocking. Without a scenario every requirement is in scope; with one, unused unsupported features do not block.
 `diagnostics` holds pack export diagnostics, `CAPABILITY_REQUIRES_UNREGISTERED`, deployment-profile diagnostics, the

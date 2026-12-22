@@ -21,6 +21,8 @@ import {
 import { hostnameOf } from './lib/dataverse-webhooks.mjs';
 import { createDashboardRoutes, routes as DASHBOARD_ROUTES } from './lib/sim-dashboard-routes.mjs';
 import { createPackRoutes, routes as PACK_ROUTES } from './lib/sim-pack-routes.mjs';
+import { createPackState, createPackStateRoutes, routes as PACK_STATE_ROUTES } from './lib/pack-state.mjs';
+import { recordPresetRules } from './lib/pack-rules.mjs';
 import {
   createEnvironmentRoutes,
   environmentVariableTable as sharedEnvironmentVariableTable,
@@ -140,7 +142,7 @@ import {
   withPlatformTags,
 } from './lib/render-provenance.mjs';
 import { assetKind } from './lib/asset-type.mjs';
-import { listPresets, listRuntimePresets } from './lib/presets.mjs';
+import { builtinPresets, listPresets, listRuntimePresets } from './lib/presets.mjs';
 import {
   applyPortalOverrides,
   bindPortalEnvironment,
@@ -1081,6 +1083,9 @@ async function createPortalGroup(options, runtime) {
   const group = sharedOrganizationHost();
   const { operations, ...settings } = sharedStartupSettings(primary, additionalPortals);
   group.startupOperations = operations;
+  group.datasetIds = [primary, ...additionalPortals].flatMap(({ startupProfile }) =>
+    profileDatasets(startupProfile?.datasets).map(({ id }) => id),
+  );
   Object.assign(primary, settings);
   const members = [];
   const owner = await createSimulator({ ...primary, [PORTAL_GROUP]: group });
@@ -1177,6 +1182,9 @@ export async function createSimulator(options) {
   preset,
   presetMode = 'always',
   presetConfiguration = 'data-only',
+  // Replace these applied startup datasets, or the rules of the state's preset, by what the loaded packs now provide.
+  refreshDatasets = [],
+  refreshRules = false,
   port = 0,
   host = '127.0.0.1',
   origin,
@@ -1744,6 +1752,31 @@ export async function createSimulator(options) {
     mode: presetMode,
     applied: Boolean(preset && (presetMode === 'always' || !stateExisted)),
   };
+  const packState = createPackState({
+    state: () => store.state,
+    library: () => generatedPresets,
+    preset,
+    applying: startupPreset.applied,
+    stateFile,
+    datasets,
+    groupDatasets: portalGroup?.datasetIds,
+    owner: !sharedOrganization,
+    sources: () => ({
+      packs: projectPacks ?? [],
+      library: generatedPresets,
+      records: store.recordContext(),
+      portal,
+      metadata: solutionData,
+    }),
+    refreshDatasets,
+    refreshRules,
+    diagnostic: (entry) => sourceDiagnostic(entry),
+  });
+  // What status reports about the startup preset, with the pack changes the kept state does not have yet.
+  const startupPresetStatus = () => {
+    const drift = packState.drift();
+    return { ...startupPreset, ...(drift.length ? { drift } : {}) };
+  };
   // This is a receipt for the last completed switch in this process, not a claim about
   // the current contents of the tables or the preset that will run at the next start.
   let lastAppliedPreset = null;
@@ -1884,7 +1917,7 @@ export async function createSimulator(options) {
     );
   startupPhase('state-restore');
   bootstrapStageAt = performance.now();
-  if (!sharedOrganization) await store.init({ restoredState, restoredStorage });
+  if (!sharedOrganization) await store.init({ restoredState, restoredStorage, prepare: packState.prepare });
   // eslint-disable-next-line no-useless-assignment -- Release bootstrap snapshots before long-lived route closures.
   restoredState = restoredStorage = undefined; // NOSONAR: reviewed, a rewrite would not preserve behaviour
   bootstrapTimings.stateRestoreMs =
@@ -3975,7 +4008,7 @@ export async function createSimulator(options) {
         confinement: confinementStatus(),
         platformStyles: platformStylesStatus(config().shellProfile),
         localOverrides,
-        startupPreset,
+        startupPreset: startupPresetStatus(),
         ...presetStatus(),
         activeConfigurationPreset: config().activeExperiment ?? null,
         profileSelection: deploymentProfilesSummary(profileConfig, activeProfiles),
@@ -4261,6 +4294,7 @@ export async function createSimulator(options) {
       preserveDataOwnedTables(organizationSections, state, storageAdapter.dataOwned);
     resetDatasetSlices(state, preset);
     applyPresetSections(state, preset, name);
+    recordPresetRules(state, name, preset, [generatedPresets, builtinPresets]);
     // Scenarios adjust persona/permissions in the same state replacement as their preset.
     if (adjust) await adjust(state);
     const linked = applyConfiguration && preset.configurationPreset;
@@ -5008,6 +5042,7 @@ export async function createSimulator(options) {
     ...(solutionMetadata.diagnostics ?? []),
     // Source loader failures (unreadable roots, invalid XML/YAML) stay visible in status; serve continues, preflight blocks.
     ...(solutionScan?.diagnostics ?? []).filter((item) => item.severity === 'error' && !item.inventory),
+    ...packState.drift(),
     ...diagnostics,
   ];
   /** Cheap runtime status for the toolkit panel and tools; no fingerprints are recomputed. */
@@ -5026,7 +5061,7 @@ export async function createSimulator(options) {
       stateFile,
       platformStyles: platformStylesStatus(cfg.shellProfile),
       localOverrides,
-      startupPreset,
+      startupPreset: startupPresetStatus(),
       ...presetStatus(),
       activeConfigurationPreset: cfg.activeExperiment ?? null,
       deploymentProfile: portal.deploymentProfile ?? null,
@@ -5081,6 +5116,7 @@ export async function createSimulator(options) {
       routes: simApiRoutes(
         DASHBOARD_ROUTES,
         PACK_ROUTES,
+        PACK_STATE_ROUTES,
         MESSAGING_ROUTES,
         FLOW_ROUTES,
         TRACE_ROUTES,
@@ -5584,6 +5620,23 @@ export async function createSimulator(options) {
     return flowRoutes(req, res, url);
   };
   const dashboardChoice = (condition, whenTrue, whenFalse) => (condition ? whenTrue : whenFalse);
+  // Pack rules and startup datasets of the state (lib/pack-state.mjs).
+  const commitPackData = (state) => {
+    const commit = () => saveState(state);
+    return storageAdapter ? storageAdapter.presetApplication(commit) : commit();
+  };
+  const packStateRoutes = createPackStateRoutes({
+    csrf: () => adminToken,
+    json,
+    packState,
+    edit: (run) =>
+      change(async () => {
+        const state = store.snapshot(undefined, { forkTables: true });
+        const result = await run(state);
+        await commitPackData(state);
+        return result;
+      }),
+  });
   // /_sim/api/environment (sim-environment-routes.mjs): variables, local overrides and the deployment profile pin.
   const environmentRoutes = createEnvironmentRoutes({
     csrf: () => adminToken,
@@ -5640,7 +5693,7 @@ export async function createSimulator(options) {
       scenario,
       strict,
       portal,
-      diagnostics: activeProfiles.diagnostics ?? [],
+      diagnostics: [...(activeProfiles.diagnostics ?? []), ...packState.drift()],
       graph: buildSourceGraph({
         scan: solutionScan,
         metadata: solutionMetadata,
@@ -5726,6 +5779,7 @@ export async function createSimulator(options) {
       '/persona-catalog',
       '/reference',
       '/environment',
+      ...PACK_STATE_ROUTES,
       '/experiments',
       '/portal-settings',
       '/portal-snippets',
@@ -5878,6 +5932,7 @@ export async function createSimulator(options) {
         activeScenario: config().activeScenario ?? null,
       });
     if (await environmentRoutes(req, res, url)) return;
+    if (await packStateRoutes(req, res, url)) return;
     if (method === 'GET' && relative === '/state/export') {
       // Credential material never leaves the runtime: password hashes are dropped and secrets keep only hint and expiry.
       // Plain table rows stream in place under a read lease rather than from a second full copy.
@@ -10909,6 +10964,7 @@ export async function createSimulator(options) {
     });
   };
   if (startupProfile?.operations) validateOperationOverrides(startupProfile.operations);
+  const refreshing = await packState.requestedItems(store.state);
   if (startupPreset.applied)
     await store.initialize(
       () =>
@@ -10919,12 +10975,15 @@ export async function createSimulator(options) {
         }),
       { publishFirstCheckpoint: true },
     );
-  else if (datasets.some(({ id }) => !priorSlices.has(id))) {
+  else if (refreshing.length || datasets.some(({ id }) => !priorSlices.has(id))) {
     const state = store.snapshot(undefined, { forkTables: true });
+    await packState.refreshOn(state, refreshing);
     await addDatasets(state);
-    const commit = () => saveState(state);
-    await (storageAdapter ? storageAdapter.presetApplication(commit) : commit());
+    await commitPackData(state);
   }
+  if (refreshing.length) startupPreset.refreshedDatasets = refreshing.map(({ id }) => id);
+  if (!startupPreset.applied)
+    await packState.compare(new Set([...priorSlices].filter((id) => !refreshing.some((item) => item.id === id))));
   if (startupProfile) {
     const installed = new Set(store.state.provenance?.datasetSlices);
     for (const { id } of datasets)

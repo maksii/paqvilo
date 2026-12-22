@@ -191,7 +191,8 @@ in catalogue and project files. They copy the anchor's settings and merge nothin
   `provenance.datasetSlices` tracks successful IDs across team switches, so give each slice a stable, state-wide
   unique ID. A saved slice from a different explicit pack requires a fresh ID. A failed generator publishes
   none of that [portal's batch](toolkit-integration.md#shared-organizations). An explicit
-  `--preset-mode always` reapplies the base and can replace data, including earlier slices.
+  `--preset-mode always` reapplies the base and can replace data, including earlier slices. For a pack that changed
+  after a slice was applied, see [changed packs and kept state](#changed-packs-and-kept-state).
 - `dev` opens `startPath` unless `--path` overrides it. `defaultPersona` highlights a catalogue key in the picker.
   `personaGroups` lists groups in display order and hides other groups and uncatalogued contacts. These are display
   choices only: `/_sim/sign-in?persona=KEY`, launches and test sessions accept every persona and scenario of the
@@ -359,11 +360,64 @@ const { state: next, report } = mergeDataset(state, fragment, {
   first declaration wins in slice order. `report.addedPlugins` counts rules added. Reapplying a base data preset
   discards the rules installed by the removed slices. Local rules survive unless the preset replaces `plugins`.
 - `provenance.datasetSlices` records successful slice IDs in order. `provenance.datasetSliceDetails[sliceId]`
-  stores `{ packId, provenance }` and any `pluginIds` contributed by the slice. The first slice also fills
+  stores `{ packId, provenance }`, any `pluginIds` contributed by the slice, its `version` and `options`, and in `added`
+  the IDs of what it brought. The first slice also fills
   `provenance.dataPacks[packId]` if absent. Later slices
   retain that entry. A repeated ID skips the merge, preserving later local edits. Without a slice ID,
   `mergeDataset` updates the pack entry directly.
 - To grant selected slice permissions alongside exported rules, see [dataset permissions](#dataset-permissions).
+
+### Changed packs and kept state
+
+With `presetMode: bootstrap` the state outlives the pack version that seeded it. Rules and data are treated differently:
+
+- **Rules of the startup preset follow the loaded pack.** On each start Mirage takes over changed, added and removed
+  pack rules before it checks the state. Rules you added stay. A pack rule you switched off stays off, and one you
+  deleted stays deleted. A pack rule you edited keeps your edit; Mirage warns when the pack also changed that rule.
+- **Data and slice rules stay as they were applied.** Mirage compares each applied dataset with the loaded pack and the
+  startup profile, and warns when the version or an option (`profile`, `seed`, `counts`, `patchRows`,
+  `groupMetadata`) differs. Without a version, only the options are compared.
+
+The warnings appear in the startup output, `paqvilo mirage status`, `paqvilo mirage preflight` (with the same
+`--profile` and `--state` as the start) and on the **Data packs** page of `/_sim/`. `startupPreset.drift` lists them in
+JSON output.
+
+| Code                          | Meaning                                                                                  |
+| ----------------------------- | ---------------------------------------------------------------------------------------- |
+| `DATASET_DRIFT`               | The pack or the profile defines an applied dataset differently.                          |
+| `DATASET_VERSION_UNAVAILABLE` | The current version could not be read, for example because a generator failed.           |
+| `PACK_RULES_DRIFT`            | Local edits, or a state of an earlier toolkit, keep rules that the pack changed.         |
+| `PACK_RULES_FOLLOWED`         | Information: this start took over changed pack rules.                                    |
+| `PACK_RULES_UNAVAILABLE`      | The preset that installed the rules is not registered, so they stay as they are.         |
+| `PACK_RULES_UNCHECKED`        | The preset uses `createOwned` and declares no `plugins`, so its rules were not compared. |
+
+Data is not replaced until you ask for it:
+
+```sh
+paqvilo mirage start --site my-site --refresh-dataset review-v1   # one dataset; repeat the option for more
+paqvilo mirage start --site my-site --refresh-rules               # the rules of the startup preset
+```
+
+A dataset refresh takes back the rows, rules, permissions, memberships and personas that the slice added, including your
+edits of them, and applies the slice again. Other data stays. A row that other data still refers to also stays, and
+the report names it under `keptRows`. A slice applied by an earlier toolkit has no list of its rows; its refresh
+replaces the rows that the new version names, and reports `incomplete: true`. A refresh that fails changes nothing.
+Restart after editing a pack file: a running Mirage keeps the pack it loaded, so `start` refuses these options while one
+runs.
+
+The running site offers the same: `GET /_sim/api/datasets`, `POST /_sim/api/datasets/<id>/refresh`,
+`GET /_sim/api/pack-rules` and `POST /_sim/api/pack-rules/refresh`. Writes need the `x-sim-csrf` header.
+`createSimulator` takes `refreshDatasets: ['review-v1']` and `refreshRules: true`.
+
+A saved rule that the loaded pack can no longer run, for example because its expression operator is gone, stops the
+start with `STATE_RULE_UNLOADABLE`. The error names the state file, the rule, its pack and the option that replaces it.
+`--preset-mode always` does not check rules that it replaces.
+
+Two declarations keep these checks fast. Put `plugins` beside `load` or `createOwned` in a lazy preset, and Mirage reads
+the rules without generating the preset. They then supply the rules of the preset. Without it,
+Mirage runs `load` again only when the state holds rules, and never runs a `createOwned` factory only to compare rules. Put a `version` on the dataset
+function (`Object.assign(generate, { version: 2 })`) or on `profiles[name]`, and Mirage does not run the generator to
+learn its version.
 
 ### Dataset errors
 

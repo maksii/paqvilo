@@ -29,6 +29,9 @@ export const LAZY_PRESET = Symbol.for('paqvilo-mirage.lazy-preset');
 // An explicit factory transfers a new private graph on each application.
 // Keep this separate from the public body-free descriptor.
 export const OWNED_PRESET = Symbol('paqvilo-mirage.owned-preset');
+// The body as the pack returns it, before the imported mappings and tables are layered in. `declaredOnly` runs no loader:
+// a lazy entry then answers the `plugins` declared beside its loader, or `{ generator }` with the name of the loader.
+export const PRESET_BODY = Symbol('paqvilo-mirage.preset-body');
 const packIdPattern = /^[a-z0-9][a-z0-9._-]*$/;
 const presetIdPattern = /^[\w.-]+$/;
 const reserved = new Set(['__proto__', 'constructor', 'prototype']);
@@ -458,7 +461,8 @@ export function presetDescriptor(library, id) {
  * Define a memoized lazy preset. `entry` is either a complete preset body or
  * `{ name, description, load() }`, or an explicit `createOwned()` factory.
  * Legacy loads and public previews are memoized; owned applications create a
- * new transferred graph. `finish(body, { owned: true })` may adopt only that graph.
+ * new transferred graph. `finish(body, { owned: true })` may adopt only that graph. A lazy entry may declare `plugins`
+ * beside its loader: they are the preset's rules, and a kept state is compared with them without loading the body.
  */
 export function defineLazyPreset(
   library = requiredArgument('defineLazyPreset(library, id, entry, options)', 'a preset library'),
@@ -479,8 +483,9 @@ export function defineLazyPreset(
   else load = () => entry;
   let body;
   let loaded = false;
-  const build = (context) => {
-    let value = owned ? load({ records: recordSources(), ...context }) : load();
+  const declaredRules = (legacyLoad || owned) && entry.plugins !== undefined ? { plugins: entry.plugins } : null;
+  const loadBody = (context) => {
+    const value = owned ? load({ records: recordSources(), ...context }) : load();
     if (
       !value ||
       typeof value !== 'object' ||
@@ -488,6 +493,10 @@ export function defineLazyPreset(
       (owned && ![Object.prototype, null].includes(Object.getPrototypeOf(value)))
     )
       throw new Error(`Preset ${id}${pack ? ' in data pack ' + pack : ''} did not load an object`);
+    return declaredRules ? { ...value, plugins: structuredClone(entry.plugins) } : value;
+  };
+  const build = (context) => {
+    let value = loadBody(context);
     // A lazy descriptor's configuration link is also part of its hydrated preset.
     // Reject contradictory metadata rather than listing one scenario and applying another.
     if (entry.configurationPreset !== undefined) {
@@ -510,6 +519,10 @@ export function defineLazyPreset(
     return body;
   };
   if (owned) get[OWNED_PRESET] = build;
+  get[PRESET_BODY] = ({ declaredOnly = false } = {}) => {
+    if (!declaredOnly) return loadBody();
+    return declaredRules ?? (legacyLoad || owned ? { generator: owned ? 'createOwned' : 'load' } : loadBody());
+  };
   get[LAZY_PRESET] = Object.freeze({
     id,
     name: entry.name ?? id,
