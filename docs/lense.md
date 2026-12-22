@@ -54,7 +54,8 @@ reload alone does not mean an edit was applied.
   listening runtime or loaded document does not prove the application is ready: page scripts, sign-in and later requests
   can still be pending. Native model-driven overlays finish startup at document load; Mirage model-driven dev also waits
   for the catalogue, staff identity and initial view.
-- `--startup-timeout` (mirage start/dev, model-driven dev; default 120000 ms) is the longest silence without startup
+- `--startup-timeout` (mirage start/dev, model-driven dev; default 120000 ms, or `mirage.startupTimeout` for mirage
+  start/dev) is the longest silence without startup
   progress; each progress record and the runtime's discovery file restart it, and 600000 ms is an absolute cap. Source
   discovery and ownership checks run before the runtime starts and count against the same value as a total.
   `mirage start --json` prints its result on stdout and startup events on stderr. Ctrl+C stops pending startup and the

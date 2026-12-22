@@ -181,6 +181,8 @@ paqvilo mirage stop --site portal
   choices only. Each browser still signs in locally and retains its own cookies. `runtime.startupPreset` in
   `mirage start --json` reports the selected profile, path, persona and installed slice IDs for that profile.
   `appliedDatasets` identifies the ones this listener added during startup.
+- `startupTimeout`, `preStart` and `nodeHeapMb` in a profile replace the site's
+  [start commands and limits](../../docs/configuration.md#start-commands-and-limits).
 - The selected deployment profile, environment values and [operation modes](operations.md) are launch defaults.
   Existing explicit administration overrides and pins still win. The launch defaults do not overwrite those settings.
 
@@ -289,19 +291,71 @@ profiles:
   `PORT`, `MIRAGE_*`, `PAQVILO_*` and process loader settings. Names are checked for conflicts ignoring case.
   If a forwarded value changes, stop and restart Mirage. The launcher compares a digest of those values
   before reusing a running instance. It leaves them out of the session record.
-- Mirage discards companion output by default. For local troubleshooting, `captureStderr: true` includes up to
+- Mirage discards companion output by default. To keep it, set `logFile: true` on the service. Mirage then writes its
+  standard output and error to `mirage/companions/<site>/<name>.log` in the state directory (`.paqvilo`). A relative path
+  that ends in `.log` selects another file there. Each start begins a new file, and a file that reaches 10 MB starts
+  again. `mirage start` and `mirage status` print the path, and `--json` has it in `startupPreset.companionLogs`.
+  Declared and forwarded values, runtime credentials, keys of connection strings and common credential patterns are
+  masked. The addresses and IDs that Mirage assigns stay readable. A service may still print other private data, so check a
+  log before you share it.
+- For startup troubleshooting, `captureStderr: true` includes up to
   five final stderr lines (1,000 characters total) from the failing service in the startup error and startup log.
   Mirage masks declared and forwarded values, runtime credentials and common credential patterns. The service
   may still print other private data, so enable capture only for a trusted service with safe diagnostics.
   Standard output stays private. Capture stops once the group is ready.
 - After all services are ready, Mirage applies the service variables, rule flags and [operation modes](operations.md)
   together using the administration validators and one runtime reload. Unknown definitions, rule IDs and
-  unavailable operation modes fail startup. Service overrides take precedence for their lifetime. Administration edits
+  unavailable operation modes fail startup. For an unknown rule ID or operation key, the error names the service, the
+  key and close matches. Service overrides take precedence for their lifetime. Administration edits
   to controlled values or replacement of a controlled operations map or outbound policy return HTTP 409.
   Reset, import, presets and scenario switches also return HTTP 409 if they would change a controlled setting.
   Checkpoints and state exports retain the earlier values and unrelated edits. Shutdown or startup failure stops owned children.
   If a child exits unexpectedly, Mirage stops its peers, restores the previous values and outbound policy, and
   reports `startupPreset.companionServices: stopped`. Stop Mirage before restarting the profile.
+- Services stop with the runtime, together with the processes they started. This also applies when a terminal closes
+  (`SIGHUP` on macOS and Linux). If the runtime is killed, the next `mirage start`, `mirage dev` or `mirage stop` in
+  the same state folder ends the services it left behind. Paqvilo ends a process group only when its start time or
+  its private marker matches the record. Otherwise it leaves the group running and reports it.
+- `outbound: loopback-only` refuses HTTP calls of a service, and of the processes it starts, to other hosts.
+  See [Outbound guard](#outbound-guard).
+- `stdin: pipe` lets a service end by itself when the runtime is killed: its standard input stays open, without data,
+  until the runtime has ended. The default is `stdin: ignore`.
+- If your own code calls `createSimulator`, pass `stateDir` (for example `.paqvilo`) to record the service processes and
+  to allow `logFile`. `mirage serve`, `start` and `dev` always pass it.
+
+#### Outbound guard
+
+By default a companion service can call any host. Set `outbound: loopback-only` on a service to refuse calls to other hosts:
+
+```yaml
+pluginOutbound:
+  rewrites:
+    - { from: 'https://relay.example.test/', to: 'http://127.0.0.1:8181/' }
+profiles:
+  integration:
+    companionServices:
+      - name: worker
+        command: [dotnet, bin/Worker.dll]
+        port: 0
+        outbound: loopback-only
+```
+
+- A call to another host fails before its name is resolved. The error names the host. Only `localhost`, `127.0.0.0/8`
+  and `[::1]` are allowed.
+- The [rewrites of `pluginOutbound`](dataverse-plugins.md#clr-plug-in-http) apply first, then the check. Rewrites of
+  the services in the profile come before the configured ones. With `entraAuthority: local`, calls to
+  `https://login.microsoftonline.com/` go to the local authority. The service gets the rewrites at its start. A later
+  change through the administration API does not reach it.
+- In .NET the guard covers `HttpClient`, `HttpWebRequest` and `ClientWebSocket`. It is a startup hook that Mirage
+  compiles, so it needs a .NET SDK 10 or later. Without one, .NET processes do not start. Commands such as
+  `dotnet run` are guarded too and cannot restore packages. Build the service first.
+- In Node.js the guard covers every TCP and TLS connection, including `fetch`, `http`, `https` and `net`. Rewrites
+  apply to `fetch`, `http` and `https`. A redirect to a rewritten address is refused.
+- Mirage sets `DOTNET_STARTUP_HOOKS` and `NODE_OPTIONS` in the service environment. Child processes inherit them. Values
+  from the service's own `env` still run, after the guard.
+- The guard protects trusted code from mistakes. It is not a sandbox. It does not cover other runtimes, .NET Framework,
+  native or ahead-of-time compiled .NET programs, raw .NET sockets, UDP, or a child started without the inherited
+  environment. Use network isolation of the operating system when you need a guarantee.
 
 ## Additive dataset fragments
 

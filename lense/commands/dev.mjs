@@ -14,7 +14,7 @@ import { compareWebFile } from '../online.mjs';
 import { gitDirectories } from '../git.mjs';
 import { panelVisibilityNotice, servedByLocalMirage } from '../panel.mjs';
 import { describeMirage, printable } from '../mirage-identity.mjs';
-import { guardShutdownSignals, shutdownSignalCounter } from '../signal-forwarding.mjs';
+import { guardShutdownSignals, onShutdownSignals, shutdownSignalCounter } from '../signal-forwarding.mjs';
 import { startupProgress, startupWaitOptions, waitForStartupPage } from '../startup-progress.mjs';
 
 const time = () => new Date().toLocaleTimeString('en-GB');
@@ -948,7 +948,7 @@ export async function closeDevBrowser(close, { report = console.error } = {}) {
 }
 
 /**
- * The stop of a dev command. SIGINT, SIGTERM and the Code App signal request it from the moment it is created, which
+ * The stop of a dev command. The shutdown signals and the Code App signal request it from the moment it is created, which
  * is before the browser launches. The first signal requests the stop, a second is absorbed and a third forces the
  * exit. `release` removes those listeners.
  */
@@ -965,8 +965,7 @@ export function createDevStop({ codeAppSignal, source = process, exit = (code) =
   // Every signal is handled until release(): the first requests the stop, the second is absorbed and the third forces
   // the exit, as during shutdown, so a repeated Ctrl+C never takes Node's default action while the browser launches.
   const absorb = shutdownSignalCounter({ onFirst: stop, exit });
-  const listeners = ['SIGINT', 'SIGTERM'].map((signal) => [signal, () => absorb(signal)]);
-  for (const [signal, listener] of listeners) source.on(signal, listener);
+  const releaseSignals = onShutdownSignals(absorb, { source });
   codeAppSignal?.addEventListener('abort', stop, { once: true });
   if (codeAppSignal?.aborted) stop();
   return {
@@ -975,7 +974,7 @@ export function createDevStop({ codeAppSignal, source = process, exit = (code) =
     stopped,
     requested: () => requested,
     release() {
-      for (const [signal, listener] of listeners) source.off(signal, listener);
+      releaseSignals();
       codeAppSignal?.removeEventListener('abort', stop);
     },
   };

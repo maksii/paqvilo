@@ -18,6 +18,9 @@ const MIRAGE = {
       'connectorScripts:\n  - connector: x_5finventedapi\n    sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"\n',
   },
   port: { kind: 'number', stage: 2, example: 'port: 0\n' },
+  startupTimeout: { kind: 'number', stage: 10, example: 'startupTimeout: 300000\n' },
+  preStart: { kind: 'list', stage: 10, example: 'preStart:\n  - [node, scripts/prepare.mjs]\n' },
+  nodeHeapMb: { kind: 'number', stage: 10, example: 'nodeHeapMb: 8192\n' },
   companionServices: {
     kind: 'list',
     stage: 5,

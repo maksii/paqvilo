@@ -770,6 +770,8 @@ destination. Use a new URI for each request. These hooks cover the standard tran
 Custom proxies, replacement handlers, disabled proxy use on Framework and raw sockets can bypass them. Use OS-level
 network isolation when required.
 
+A companion service can use the same check and rewrites with [`outbound: loopback-only`](data-packs.md#outbound-guard).
+
 ### Bypass and business-logic ownership
 
 SDK requests may set `BypassCustomPluginExecution` (boolean), `BypassBusinessLogicExecution` (`CustomSync`,

@@ -18,6 +18,7 @@ import { assertPathOptions, assertSourceProfileFlags } from './tool-options.mjs'
 import { MIRAGE_COMMAND_OPTIONS, checkMirageSyntax, parseMirageOptions } from './cli-options.mjs';
 export { MIRAGE_COMMAND_OPTIONS };
 import { readJsonOption } from './lib/path-options.mjs';
+import { nodeHeapOption } from './lib/launch-settings.mjs';
 import { mirageFailureCode } from './cli-output.mjs';
 
 // A command this entry does not run: a toolkit Mirage command (init, dev, trace, ...) runs through paqvilo mirage.
@@ -109,6 +110,7 @@ const valueOptions = new Set([
   'count',
   'scenario',
   'data-model',
+  'node-heap',
 ]);
 
 // Each option of the direct commands: its value placeholder ('' for a flag) and what it does. Help is generated from
@@ -155,6 +157,10 @@ const OPTION_HELP = Object.freeze({
   'allow-live-writes': [
     '',
     'Permit live create, update and delete requests; the /_sim/ live writes switch still decides (off by default).',
+  ],
+  'node-heap': [
+    'MB',
+    "Heap limit of the runtime's Node process (default: mirage.nodeHeapMb, else NODE_OPTIONS or Node's own limit). It applies when paqvilo mirage serve starts the process.",
   ],
   'start-token': ['TOKEN', 'Set by the toolkit command that starts and records this runtime.'],
   scenario: ['FILE', 'Scenario JSON { id, requires: [...] } that scopes blocking.'],
@@ -656,6 +662,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
     if (isCapture && args.preset)
       throw new Error(`${command} does not apply presets. Apply --preset when starting serve.`);
 
+    nodeHeapOption(args['node-heap']);
     if (command === 'serve' && !processEntry) throw new Error('mirage serve runs as its own process.');
     if (command === 'render' && (!args.path.startsWith('/') || args.path.startsWith('//') || args.path.includes('\\')))
       throw new Error('Render path must be portal-relative.');
@@ -794,6 +801,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
             ...selectedPluginSettings(profileMirage),
             configuredSettings: configuredSettingKeys({ project, catalogue: profileMirage }),
             onStartup: reportStartup,
+            stateDir,
             runtime,
             simulation,
             solutionRoots: roots,
@@ -962,6 +970,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
               ...runtimeOptions({ project, portal, catalogue: profileMirage, args }),
               configuredSettings: configuredSettingKeys({ project, portal, catalogue: profileMirage }),
               onStartup: reportStartup,
+              stateDir,
               setup: args.config
                 ? {
                     config: path.resolve(args.config),
@@ -1242,6 +1251,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
             ...selectedPluginSettings(siteMirage),
             configuredSettings: configuredSettingKeys({ project, portal: configuredPortal, catalogue: siteMirage }),
             onStartup: reportStartup,
+            stateDir,
             setup: powerPagesSetup(),
             sourceDir,
             dataPacks: [...(siteMirage?.dataPacks ?? []), ...(args['pack-module'] ?? []).map((module) => ({ module }))],

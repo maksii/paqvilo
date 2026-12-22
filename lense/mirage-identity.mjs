@@ -147,3 +147,7 @@ export function describeMirage(identity) {
     .filter(Boolean)
     .join(' · ');
 }
+
+/** One line per companion service that writes a log file, from a runtime's start-up receipt. */
+export const companionLogLines = (receipt) =>
+  Object.entries(receipt?.companionLogs ?? {}).map(([name, file]) => `log of ${name}: ${printable(file)}`);

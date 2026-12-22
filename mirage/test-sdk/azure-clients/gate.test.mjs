@@ -5,6 +5,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectionSettings } from '../../lib/connection-settings.mjs';
+import { outboundGuard } from '../../lib/outbound-guard.mjs';
 import { startAzureRuntime } from '../../test/support/azure-runtime.mjs';
 
 const project = path.join(path.dirname(fileURLToPath(import.meta.url)), 'Gate');
@@ -52,10 +53,11 @@ const skip =
     : 'dotnet is not installed: Azure client gate skipped';
 
 /** Runs the client process. Async: spawnSync would block this event loop and starve the in-process endpoints. */
-function runClients({ storage, serviceBus }, phase, signal) {
+function runClients({ storage, serviceBus }, { phase, signal, guard }) {
+  const env = { ...process.env, GATE_PHASE: phase, GATE_ONLY: '', GATE_STORAGE: storage, GATE_SERVICEBUS: serviceBus };
   return new Promise((resolve, reject) => {
     const child = spawn(exe, [], {
-      env: { ...process.env, GATE_PHASE: phase, GATE_ONLY: '', GATE_STORAGE: storage, GATE_SERVICEBUS: serviceBus },
+      env: guard ? guard.environment(env) : env,
       windowsHide: true,
       signal,
     });
@@ -98,14 +100,21 @@ test(
     });
     assert.equal(build.status, 0, `dotnet build failed:\n${`${build.stdout}${build.stderr}`.slice(-4000)}`);
     const start = await startAzureRuntime(t, { connections, providers: { azureEndpoints: true, messaging } });
-    // The second phase reads, after a restart, what the first one left behind.
+    const guard = outboundGuard([]);
+    t.after(guard.close);
+    // The second phase reads, after a restart, what the first one left behind. It runs under the outbound guard of companion
+    // services, which must let the clients reach the endpoints.
     for (const phase of ['full', 'restart']) {
       const sim = await start();
       if (phase === 'full') {
         await flowAction(sim, 'PutQueue_V2');
         await flowAction(sim, 'PutMessage_V2', { message: 'from a flow' });
       }
-      const run = await runClients(sim.azureEndpoints.connectionStrings(), phase, t.signal);
+      const run = await runClients(sim.azureEndpoints.connectionStrings(), {
+        phase,
+        signal: t.signal,
+        guard: phase === 'restart' && guard,
+      });
       const left = phase === 'full' ? await flowAction(sim, 'GetMessages_V2', { numofmessages: 5 }) : null;
       await sim.close();
       t.diagnostic(run.steps.map((step) => `${step.step}: ${step.ok ? 'ok' : 'FAIL'} ${step.detail}`).join('\n'));

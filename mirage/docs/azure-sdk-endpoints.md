@@ -56,6 +56,9 @@ Endpoint=sb://127.0.0.1:<port>;SharedAccessKeyName=RootManageSharedAccessKey;Sha
 | Any other process      | Set `key: development` and fixed ports, then write the string into that process's local settings                             |
 | `GET /_sim/api/status` | `providers.azureEndpoints` lists endpoints, accounts, entities and both strings with the keys replaced by `[redacted]`       |
 
+Mirage masks the connection strings and their keys in the log file and the captured error output of a companion service.
+With `outbound: loopback-only` a service still reaches the endpoints, because they listen on loopback.
+
 Generated keys are created once per state directory, in `azure-endpoints/keys.json`, readable by you only. Delete the
 file while the runtime is stopped to get new keys. The `development` keys are public: any local process can use them.
 

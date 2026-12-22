@@ -1467,6 +1467,7 @@ function profileDefaultLocation({ setup, project }) {
           diagnostic,
           onShutdown: options.onShutdown,
           startupPhase,
+          stateDir: options.stateDir,
         },
       );
     }
