@@ -22,20 +22,7 @@ import {
   netTypeName,
   toInt32,
 } from './liquid-dotnet.mjs';
-import {
-  RequestFilters,
-  assignedRead,
-  bufferTwin,
-  collectedRequest,
-  collectionRead,
-  comparedValue,
-  handedRead,
-  itemRequest,
-  memberRequest,
-  noteTwin,
-  parameterRead,
-  printedText,
-} from './liquid-request-text.mjs';
+import { encodePlaces, writeEncodes } from './liquid-request-text.mjs';
 import {
   createRenderBuffer,
   renderFragment,
@@ -168,6 +155,14 @@ export class LiquidHash {
   }
   delete(key) {
     this.map.delete(String(key).toLowerCase());
+  }
+  /** A copy that prints every name and text as `change` makes it; the names still find their values. */
+  withTexts(change) {
+    const copy = new LiquidHash(null, this);
+    for (const [lower, [key, value]] of this.map)
+      copy.map.set(lower, [change(key), typeof value === 'string' ? change(value) : value]);
+    Object.defineProperty(copy, 'named', { value: this.named?.withTexts(change) });
+    return copy;
   }
   get size() {
     return this.map.size;
@@ -395,8 +390,10 @@ function parsedNode(list, node, span) {
 /**
  * `stats`, when a caller passes one, gets `shorthand`: the characters the whole-template shorthand checks read, and
  * `positions`: the characters the whitespace-control and token scans step over (tests use them to bound the work).
+ * `encodes` tells whether the site writes `encode` filters into the text (liquid-request-text.mjs); it is asked only for a
+ * text with a place for one.
  */
-export function tokenize(source, rawTags = new Set(), stats = undefined) {
+export function tokenize(source, rawTags = new Set(), stats = undefined, encodes = () => false) {
   if (source == null || source === '') return [];
   // Comment/literal shorthands only apply when they span the whole template.
   let text = String(source);
@@ -414,7 +411,32 @@ export function tokenize(source, rawTags = new Set(), stats = undefined) {
   const normalized = trailingWhitespaceText(text, offsets);
   // The whitespace-control pattern starts with a literal '-', so it reads each character once.
   if (stats) stats.positions += text.length;
-  return tokenizeTokens(normalized.text, rawTags, normalized.offsets, stats);
+  const { offsets: origins } = normalized;
+  let parts = tokenParts(normalized.text, rawTags, stats);
+  const places = origins ? encodePlaces(String(source)) : [];
+  if (places.length && encodes())
+    parts = writeEncodes(
+      parts,
+      places.map((place) => positionOf(origins, place)),
+    );
+  const tokens = parts.map(({ token }) => token);
+  tokenSpans.set(
+    tokens,
+    parts.map(({ from, to }) => (origins && to > from ? tokenSpan(origins, from, to) : null)),
+  );
+  return tokens;
+}
+
+/** Where a place of the source is after the whitespace control: the first kept character at or after it. */
+function positionOf(offsets, place) {
+  let low = 0,
+    high = offsets.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (offsets[middle] < place) low = middle + 1;
+    else high = middle;
+  }
+  return low;
 }
 
 function trailingWhitespaceText(text, offsets) {
@@ -437,13 +459,10 @@ function trailingWhitespaceText(text, offsets) {
   return { text, offsets };
 }
 
-function tokenizeTokens(text, rawTags, offsets, stats) {
-  const tokens = [];
-  const spans = [];
-  const add = (token, from, to) => {
-    tokens.push(token);
-    spans.push(offsets && to > from ? tokenSpan(offsets, from, to) : null);
-  };
+/** The tokens of a text as { token, from, to, code }: the range of each, and whether it is a tag or an output. */
+function tokenParts(text, rawTags, stats) {
+  const parts = [];
+  const add = (token, from, to, code = false) => parts.push({ token, from, to, code });
   const start = /(\{\{|\{%)(-)?/g;
   let position = 0;
   let match;
@@ -455,13 +474,12 @@ function tokenizeTokens(text, rawTags, offsets, stats) {
     appendLeadingLiteral(text, match, position, add);
     const isTag = match[1] === '{%';
     const scanned = scanDelimitedToken(text, match.index, match[0].length, match[1], isTag, stats);
-    add(scanned.token, match.index, scanned.position);
+    add(scanned.token, match.index, scanned.position, true);
     position = scanned.position;
     if (isTag) position = consumeTagBody(text, scanned.token, position, rawTags, add);
   }
   if (position < text.length) add(text.slice(position), position, text.length);
-  tokenSpans.set(tokens, spans);
-  return tokens;
+  return parts;
 }
 /**
  * The tokens of a template in reading order: `length` counts those left. A parser takes them one by one; the shift() of a
@@ -580,41 +598,27 @@ export class Variable {
       if (name) this.filters.push({ name, args: scan(segment, FILTER_ARG) });
     }
   }
-  /**
-   * Variable.Render(context) -> value after filters (no string conversion), as a read (liquid-request-text.mjs);
-   * `assigning` tells the source of an assign tag from an output.
-   */
-  async read(context, assigning = false) {
-    if (this.name == null) return { value: null, request: null };
+  /** Variable.Render(context) -> value after filters (no string conversion). */
+  async value(context) {
+    if (this.name == null) return null;
     context.resolvedFragment = null;
     context.resolvedRecords = null;
-    const read = await context.read(this.name);
+    let value = await context.resolve(this.name);
     const fragment = context.resolvedFragment ?? getBindingFragment(context, this.name);
     context.variableFragments ??= new WeakMap();
     context.variableFragments.set(this, fragment);
-    if (!this.filters.length) return read;
+    if (!this.filters.length) return value;
     // filterInput: the fragment of the value a filter receives (the variable's origin, then a filter's own output
     // fragment); a filter that renders it (liquid) leaves its output fragment in filterOutput.
     let input = fragment;
-    const chain = new RequestFilters(
-      read,
-      this.filters.map((filter) => filter.name),
-      assigning,
-    );
     try {
       for (const filter of this.filters) {
         const args = [];
-        for (const arg of filter.args) args.push(await context.read(arg));
-        const fragment = input;
+        for (const arg of filter.args) args.push(await context.resolve(arg));
+        context.filterInput = input && input.text === value ? input : null;
         context.filterOutput = null;
-        await chain.apply(filter.name, args, {
-          known: context.engine.filters.has(filter.name),
-          invoke: (value, values) => {
-            context.filterInput = fragment && fragment.text === value ? fragment : null;
-            return context.invokeFilter(filter.name, value, values, this.markup);
-          },
-        });
-        input = context.filterOutput && context.filterOutput.text === chain.value ? context.filterOutput : null;
+        value = await context.invokeFilter(filter.name, value, args, this.markup);
+        input = context.filterOutput && context.filterOutput.text === value ? context.filterOutput : null;
       }
     } finally {
       context.filterInput = null;
@@ -622,15 +626,13 @@ export class Variable {
     }
     context.variableFilterFragments ??= new WeakMap();
     context.variableFilterFragments.set(this, input);
-    const result = chain.result();
-    return result.request ? result : { ...result, request: context.renderedRequest(result.value) };
+    return value;
   }
   async render(context, out) {
-    const read = await this.read(context);
-    const { value } = read;
+    const value = await this.value(context);
     if (context.provenance?.node && context.resolvedRecords?.length)
       context.provenance.node.recordContexts = context.resolvedRecords;
-    const { text, safe } = printedText(read, formatOutput(value), context.state.collectedBody);
+    const text = formatOutput(value);
     const origin = context.variableFragments?.get(this);
     // A filter that rendered its input as Liquid (| liquid) has the fragment of its own output.
     const filtered = this.filters.length ? context.variableFilterFragments?.get(this) : null;
@@ -642,7 +644,6 @@ export class Variable {
       if (context.provenance?.node && origin) context.provenance.node.contributors = fragmentSourceIds(origin);
       out.push(text);
     }
-    noteTwin(out, safe);
   }
 }
 
@@ -698,8 +699,8 @@ class Condition {
       const value = await context.resolve(this.left, false);
       result = value != null && value !== false;
     } else {
-      const left = comparedValue(await context.read(this.left));
-      const right = comparedValue(await context.read(this.right));
+      const left = await context.resolve(this.left);
+      const right = await context.resolve(this.right);
       const op = OPERATORS[this.operator] ?? OPERATORS[this.operator.toLowerCase()];
       if (!op) throw new LiquidError(`Unknown operator ${this.operator}`, 'DotLiquid.Exceptions.ArgumentException');
       result = op(left, right, context.engine.clock);
@@ -759,14 +760,6 @@ const BLANK = new LiquidSymbol(
     (isEnumerable(value) && toList(value).length === 0),
 );
 const EMPTY = new LiquidSymbol('empty', (value) => isEnumerable(value) && toList(value).length === 0);
-/** Scope -> lower-case name -> what a bound value is as request text (liquid-request-text.mjs). */
-const requestBindings = new WeakMap();
-function bindRequest(scope, key, request) {
-  const name = String(key).toLowerCase();
-  if (!request) return void requestBindings.get(scope)?.delete(name);
-  if (!requestBindings.has(scope)) requestBindings.set(scope, new Map());
-  requestBindings.get(scope).set(name, request);
-}
 /** One Strainer overload from its signature text ("@context, input, format?"). */
 function parseFilterSignature(text) {
   const names = String(text)
@@ -835,20 +828,13 @@ export class LiquidContext {
     }
   }
   /** context[key] = value (innermost scope). */
-  set(key, value, request = null) {
+  set(key, value) {
     this.scopes[0].set(key, value);
-    bindRequest(this.scopes[0], key, request);
   }
   /** assign/capture/fetchxml: Scopes.Last() (outermost scope). */
-  assignGlobal(key, value, request = null) {
+  assignGlobal(key, value) {
     this.outerScope.set(key, value);
     setBindingFragment(this.outerScope, key, null);
-    bindRequest(this.outerScope, key, request);
-  }
-  /** The root objects whose text is HTML-encoded, or null when the site turned that off; fixed for one render. */
-  encodedRoots() {
-    if (this.state.encodedRoots === undefined) this.state.encodedRoots = this.engine.autoEncodeRoots?.(this) ?? null;
-    return this.state.encodedRoots;
   }
   /**
    * Merged plain-object view of all variables (innermost wins) for host components. `__depth` is the nesting of the tag
@@ -869,33 +855,10 @@ export class LiquidContext {
     return result;
   }
   async findVariable(key) {
-    const name = String(key).toLowerCase();
-    for (const scope of this.scopes)
-      if (scope.has(key))
-        return { found: true, value: scope.get(key), request: requestBindings.get(scope)?.get(name) ?? null };
+    for (const scope of this.scopes) if (scope.has(key)) return { found: true, value: scope.get(key) };
     for (const environment of this.environments)
-      if (environment.has(key))
-        return { found: true, value: environment.get(key), request: this.encodedRoots()?.get(name) ?? null };
-    return { found: false, value: null, request: null };
-  }
-  /** Context.Resolve with what the value is as request text (liquid-request-text.mjs). */
-  async read(markup, notifyNotFound = true) {
-    this.resolvedRequest = null;
-    const value = await this.resolve(markup, notifyNotFound);
-    return { value, request: this.resolvedRequest ?? this.renderedRequest(value) };
-  }
-  /** The text of a source rendered inside this one (a snippet, the liquid filter), as collected in its buffer. */
-  renderedText(buffer) {
-    const text = buffer.join('');
-    const request = collectedRequest(buffer);
-    if (request) {
-      this.state.renderedRequests ??= new Map();
-      this.state.renderedRequests.set(text, request);
-    }
-    return text;
-  }
-  renderedRequest(value) {
-    return typeof value === 'string' ? (this.state.renderedRequests?.get(value) ?? null) : null;
+      if (environment.has(key)) return { found: true, value: environment.get(key) };
+    return { found: false, value: null };
   }
   /** Context.Resolve: literals, ranges, numbers and variable paths. */
   /* NOSONAR: preserve asynchronous lifecycle and concurrent operation ordering */ async resolve(
@@ -937,7 +900,6 @@ export class LiquidContext {
           );
         const range = [];
         for (let i = from; i <= to; i++) range.push(i);
-        this.resolvedRequest = null;
         return range;
       }
     } else if (/[0-9+-]/.test(first)) {
@@ -978,13 +940,6 @@ export class LiquidContext {
       return null;
     }
     let object = found.value ?? null;
-    let request = found.request;
-    const step = (member, name = null) => {
-      request = memberRequest(request, object, member, name);
-      object = member;
-      this.resolvedRequest = request;
-    };
-    this.resolvedRequest = request;
     for (let i = 1; i < parts.length; i++) {
       const raw = parts[i];
       const bracketed = raw.startsWith('[');
@@ -992,7 +947,7 @@ export class LiquidContext {
       if (object instanceof KeyValuePair) {
         const numeric = isNumber(part) ? Number(part) : null;
         if ((object.numericLookup && numeric === 0) || (object.namedLookup && part === 'Key')) {
-          step(object.key);
+          object = object.key;
           continue;
         }
         if (
@@ -1000,31 +955,30 @@ export class LiquidContext {
           (object.namedLookup && part === 'Value') ||
           part === object.key
         ) {
-          step(object.value ?? null);
+          object = object.value ?? null;
           continue;
         }
       }
       const result = await lookupMember(object, part, this);
       if (result.found) {
-        step(result.value ?? null, part);
+        object = result.value ?? null;
         continue;
       }
       if (!bracketed && isEnumerable(object) && typeof part === 'string') {
         const lower = part.toLowerCase();
         if (lower === 'size') {
-          step(typeof object === 'string' ? object.length : toList(object).length);
+          object = typeof object === 'string' ? object.length : toList(object).length;
           continue;
         }
         if (lower === 'first') {
-          step(toList(object)[0] ?? null);
+          object = toList(object)[0] ?? null;
           continue;
         }
         if (lower === 'last') {
-          step(toList(object).at(-1) ?? null);
+          object = toList(object).at(-1) ?? null;
           continue;
         }
       }
-      this.resolvedRequest = memberRequest(request, object, null);
       return null;
     }
     return object ?? null;
@@ -1063,7 +1017,8 @@ export class LiquidContext {
       return `Liquid syntax error: ${message}`;
     }
     this.diagnostic(error instanceof LiquidError ? 'liquid-error' : 'liquid-runtime-error', message);
-    return `Liquid error: ${message}`;
+    // The message can quote a text of the visitor, which must not become a tag of the page.
+    return `Liquid error: ${message.replaceAll(/<(?=[a-z!/?])/gi, '&lt;')}`;
   }
   checkLimits() {
     if (++this.state.iterations > this.engine.maxIterations) {
@@ -1189,16 +1144,6 @@ export function isInfrastructureError(error) {
   if (error.name === 'DataError') return false;
   const status = Number(error.status ?? error.statusCode);
   return Number.isInteger(status) && status >= 400 && status <= 599;
-}
-/** Renders the body of a tag that keeps it as text; `body` names the tag (capture, fetchxml) for request text. */
-export async function collectBody(nodes, context, out, body) {
-  const { collectedBody } = context.state;
-  context.state.collectedBody = body;
-  try {
-    await renderAll(nodes, context, out);
-  } finally {
-    context.state.collectedBody = collectedBody;
-  }
 }
 /** Block.RenderAll: each failing node renders "Liquid error: ..." and rendering continues. */
 export async function renderAll(nodes, context, out) {
@@ -1359,13 +1304,12 @@ class AssignTag extends Tag {
     this.from = new Variable(found.value);
   }
   async render(context) {
-    const read = await this.from.read(context, true);
-    const { value, request } = this.from.filters.length ? read : assignedRead(read);
+    const value = await this.from.value(context);
     if (context.engine.runtimeCompatibility === 'observed' && this.from.name === 'blank' && !this.from.filters.length)
       throw new LiquidSyntaxError(
         "Object 'DotLiquid.Util.Symbol' is invalid because it is neither a built-in type nor implements ILiquidizable",
       );
-    context.assignGlobal(this.to, value, request);
+    context.assignGlobal(this.to, value);
     const fragment = !this.from.filters.length ? context.variableFragments?.get(this.from) : null;
     if (fragment) setBindingFragment(context.outerScope, this.to, fragment);
   }
@@ -1382,8 +1326,8 @@ class CaptureTag extends Block {
   }
   async render(context) {
     const buffer = createRenderBuffer(context);
-    await collectBody(this.nodeList, context, buffer, 'capture');
-    context.assignGlobal(this.to, buffer.join(''), collectedRequest(buffer));
+    await renderAll(this.nodeList, context, buffer);
+    context.assignGlobal(this.to, buffer.join(''));
     setBindingFragment(context.outerScope, this.to, renderFragment(buffer));
   }
 }
@@ -1520,8 +1464,7 @@ class ForTag extends Block {
     super.unknownTag(tag, markup, tokens);
   }
   async render(context, out) {
-    const source = collectionRead(await context.read(this.collectionName));
-    const collection = source.value;
+    const collection = await context.resolve(this.collectionName);
     if (!isEnumerable(collection)) {
       if (this.elseBlock) await context.stack(() => renderAll(this.elseBlock, context, out));
       return;
@@ -1562,7 +1505,6 @@ class ForTag extends Block {
             (item.value instanceof LiquidHash || isPlainObject(item.value))
             ? new LegacyKeyValueDrop(item.key, item.value)
             : item,
-          itemRequest(source, item),
         );
         context.set(
           'forloop',
@@ -1623,11 +1565,7 @@ class CycleTag extends Tag {
       const key = formatItem(await context.resolve(this.name));
       const register = registerOf(context, 'cycle');
       let iteration = register.get(key) ?? 0;
-      const read = await context.read(this.variables[iteration]);
-      const place = context.state.collectedBody === 'fetchxml' ? 'fetchxml' : 'cycle';
-      const { text, safe } = printedText(read, formatItem(read.value), place);
-      out.push(text);
-      noteTwin(out, safe);
+      out.push(formatItem(await context.resolve(this.variables[iteration])));
       iteration++;
       if (iteration >= this.variables.length) iteration = 0;
       register.set(key, iteration);
@@ -1643,7 +1581,6 @@ class IfChangedTag extends Block {
       if (text !== context.registers.get('ifchanged')) {
         context.registers.set('ifchanged', text);
         appendRenderFragment(out, renderFragment(buffer));
-        noteTwin(out, bufferTwin(buffer));
       }
     });
   }
@@ -1681,15 +1618,15 @@ class TableRowTag extends Block {
     super.parse(tokens);
   }
   async render(context, out) {
-    const source = collectionRead(await context.read(this.collectionName));
-    if (!isEnumerable(source.value)) return;
+    let collection = await context.resolve(this.collectionName);
+    if (!isEnumerable(collection)) return;
     // tablerow reads the entries of a hash by their position, which request.params refuses (captured 2026-12-22).
-    if (source.value instanceof LiquidHash && !source.value.numericPairLookup)
+    if (collection instanceof LiquidHash && !collection.numericPairLookup)
       throw new LiquidError(
         'The given key was not present in the dictionary.',
         'System.Collections.Generic.KeyNotFoundException',
       );
-    let collection = toList(source.value);
+    collection = toList(collection);
     const offset = this.attributes.get('offset');
     if (offset) collection = collection.slice(Math.max(0, toInt32(await context.resolve(offset.value))));
     const limit = this.attributes.get('limit');
@@ -1703,7 +1640,7 @@ class TableRowTag extends Block {
     out.push('<tr class="row1">\r\n');
     await context.stack(async () => {
       for (let index = 0; index < collection.length; index++) {
-        context.set(this.variableName, collection[index], itemRequest(source, collection[index]));
+        context.set(this.variableName, collection[index]);
         context.set(
           'tablerowloop',
           new LiquidHash({
@@ -1727,7 +1664,6 @@ class TableRowTag extends Block {
         );
         out.push(`<td class="col${column}">`);
         appendRenderFragment(out, renderFragment(buffer));
-        noteTwin(out, bufferTwin(buffer));
         out.push('</td>');
         if (column === columns && index !== length - 1) {
           column = 0;
@@ -1751,21 +1687,17 @@ class IncludeTag extends Tag {
   async render(context, out) {
     const partial = await this.engine.loadTemplate(context, this.templateName);
     const shortened = this.templateName.slice(1, -1);
-    const source = handedRead(await context.read(this.variableName ?? shortened, this.variableName != null));
-    const variable = source.value;
+    const variable = await context.resolve(this.variableName ?? shortened, this.variableName != null);
     await context.stack(async () => {
-      for (const [key, value] of this.attributes) {
-        const parameter = parameterRead(await context.read(value));
-        context.set(key, parameter.value, parameter.request);
-      }
+      for (const [key, value] of this.attributes) context.set(key, await context.resolve(value));
       if (isEnumerable(variable)) {
         for (const item of toList(variable)) {
-          context.set(shortened, item, itemRequest(source, item));
+          context.set(shortened, item);
           await withRenderRecords(context, recordSourcesOf(item), () => partial.renderInto(context, out));
         }
         return;
       }
-      context.set(shortened, variable, source.request);
+      context.set(shortened, variable);
       await partial.renderInto(context, out);
     });
   }
@@ -1916,6 +1848,8 @@ export class Template {
     this.root = root;
     this.source = source;
     this.sourceRef = sourceRef;
+    /** Whether the site wrote `encode` filters into the text (parse); null when it has no place for one. */
+    this.encoded = null;
   }
   async renderInto(context, out) {
     const render = () => withRenderSource(context, this.sourceRef, () => this.root.render(context, out));
@@ -1958,7 +1892,7 @@ export class LiquidEngine {
     loadTemplateSource,
     maxIterations = 5_000_000,
     timeoutMs = 60_000,
-    autoEncodeRoots = null,
+    encodesRequestText = () => false,
     runtimeCompatibility = 'dotliquid',
   } = {}) {
     this.tags = new Map(Object.entries({ ...STANDARD_TAGS, ...tags }));
@@ -1972,7 +1906,7 @@ export class LiquidEngine {
     this.loadTemplateSource = loadTemplateSource;
     this.maxIterations = maxIterations;
     this.timeoutMs = timeoutMs;
-    this.autoEncodeRoots = autoEncodeRoots;
+    this.encodesRequestText = encodesRequestText;
     this.runtimeCompatibility = runtimeCompatibility;
     this.cache = new Map();
   }
@@ -1993,12 +1927,19 @@ export class LiquidEngine {
     const type = this.tags.get(name);
     return type ? new type() : null;
   }
-  /** Template.Parse (throws LiquidSyntaxError). Parsed templates are cached by source. */
-  parse(source, sourceRef = null) {
+  /**
+   * Template.Parse (throws LiquidSyntaxError). Parsed templates are cached by source. `encodes` tells whether the site
+   * writes `encode` filters into this text.
+   */
+  parse(source, sourceRef = null, encodes = this.encodesRequestText) {
     const key = String(source ?? '');
     const cached = this.cache.get(key);
-    if (cached) return sourceRef ? new Template(this, cached.root, key, sourceRef) : cached;
-    const template = new Template(this, new Document(this, new TokenReader(tokenize(key, this.rawTags))), key);
+    if (cached && (cached.encoded === null || cached.encoded === encodes()))
+      return sourceRef ? new Template(this, cached.root, key, sourceRef) : cached;
+    let encoded = null;
+    const tokens = tokenize(key, this.rawTags, undefined, () => (encoded = encodes()));
+    const template = new Template(this, new Document(this, new TokenReader(tokens)), key);
+    template.encoded = encoded;
     if (this.cache.size > 4000) this.cache.clear();
     this.cache.set(key, template);
     return sourceRef ? new Template(this, template.root, key, sourceRef) : template;

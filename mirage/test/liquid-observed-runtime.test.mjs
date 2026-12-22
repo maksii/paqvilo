@@ -59,7 +59,7 @@ test('observed runtime preserves hosted parse and parenthesized-condition behavi
   );
 });
 
-// @test-kind observation: hosted Power Pages captures (2026-12-22, recorded at least twice): an assigned request value prints encoded once and `| escape` on it encodes twice, a direct value prints encoded once, and a capture of the assigned value prints it as sent; restated with another query value in the observed runtime mode.
+// @test-kind observation: hosted Power Pages captures (2026-12-22, recorded at least twice): an assigned request value prints encoded once and `| escape` on it encodes twice, a direct value prints encoded once, and a capture of the assigned value holds the encoded text; restated with another query value in the observed runtime mode.
 test('observed request encoding follows direct aliases and resets after literal assignment and capture', async () => {
   const engine = renderer('observed');
   const context = engine.contextForPage(
@@ -70,7 +70,7 @@ test('observed request encoding follows direct aliases and resets after literal 
     "{{ params.probe }}|{{ request.params.probe }}|{% assign alias = request.params.probe %}{{ alias }}|{{ alias | escape }}|{% assign alias = 'literal & text' %}{{ alias }}|{% assign value = params.probe %}{% capture alias %}{{ value }}{% endcapture %}{{ alias }}";
   assert.equal(
     await engine.renderString(source, context),
-    'a&amp;b&quot;c|a&amp;b&quot;c|a&amp;b&quot;c|a&amp;amp;b&amp;quot;c|literal & text|a&b"c',
+    'a&amp;b&quot;c|a&amp;b&quot;c|a&amp;b&quot;c|a&amp;amp;b&amp;quot;c|literal & text|a&amp;b&quot;c',
   );
 });
 

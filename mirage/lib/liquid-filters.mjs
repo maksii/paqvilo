@@ -100,6 +100,7 @@ export const FILTER_SIGNATURES = Object.freeze({
   default: ['input, default'],
   divided_by: ['@context, input, operand'],
   downcase: ['input'],
+  encode: ['input'],
   escape: ['input'],
   escape_once: ['input'],
   except: ['input, key, value'],
@@ -795,6 +796,12 @@ export function createFilters(host = {}) {
     escape: (input) => {
       const s = asString(input);
       return s == null || s === '' ? s : htmlEncode(s);
+    },
+    // The filter the site writes into templates (liquid-request-text.mjs). Only a text is encoded: a list or an object goes
+    // on as it is, except request.params, whose names and texts a visitor chose.
+    encode(input) {
+      if (typeof input === 'string') return htmlEncode(input);
+      return input instanceof LiquidHash && !input.numericPairLookup ? input.withTexts(htmlEncode) : input;
     },
     // StandardFilters.H: alias of Escape (documented by Power Pages as "h").
     h: (input) => {

@@ -43,6 +43,7 @@ const encoded = (query) =>
 const OUTPUTS =
   "{% assign a = request.params['q'] %}{% assign p = a | split: '|' %}{% assign d = params.q | url_decode | split: '|' %}\nA[{{ request.params.q }}] B[{{ a }}] C[{{ p[0] }}] D[{{ d[0] }}] E[{% for x in p %}{{ x }}{% endfor %}] F[{{ a | replace: 'zzz', '' }}] G[{{ params.q }}]";
 
+// The url_decode assign is the last one of `params`, so its encoding goes to the first pipe, which splits the assigned value.
 test('a request value prints encoded once, a piece of a split twice and a url-decoded one as sent', async () => {
   const expected = `\nA[${ONCE}|tail] B[${ONCE}|tail] C[${TWICE}] D["<&'] E[${TWICE}tail] F[${ONCE}|tail] G[${ONCE}|tail]`;
   assert.equal(await site()(OUTPUTS), expected);
@@ -62,11 +63,11 @@ test('Site/EnableDefaultHtmlEncoding false prints every request value as sent', 
 });
 
 test('a greater-than sign is encoded like the other characters', async () => {
-  assert.equal(await site()(`${PREPARE}{{ a }}|{{ p[0] }}`, { q: 'x>y|z' }), 'x&gt;y|z|x&amp;gt;y');
+  assert.equal(await site()(`${PREPARE}{{ a }}|{{ p[0] }}`, { q: 'x>y|z' }), 'x&gt;y|z|x&gt;y');
 });
 
 const ROWS = [
-  ['{{ p[0] }}', TWICE],
+  ['{{ p[0] }}', ONCE],
   ['{{ p[0] | escape }}', TWICE],
   ['{{ a | escape }}', `${TWICE}|tail`],
   ['{{ p | first }}', ONCE],
@@ -90,7 +91,7 @@ const ROWS = [
   ["{% assign d = params.q | url_decode | split: '|' %}{{ d[0] | size }}", '4'],
   ['{{ p[0] | url_encode }}', '%26quot%3B%26lt%3B%26amp%3B%26%2339%3B'],
   ['{% assign b = params.q | url_decode %}{{ b }}', SENT],
-  ['{% capture c %}{{ a }}{% endcapture %}{{ c }}', SENT],
+  ['{% capture c %}{{ a }}{% endcapture %}{{ c }}', `${ONCE}|tail`],
   ["{% assign l = 'x&y|z' | split: '|' %}{{ l[0] }}", 'x&y'],
 ];
 for (const [source, expected] of ROWS)
@@ -309,41 +310,272 @@ test('fetchxml gets a decoded value escaped, except percent-encoded markup', asy
   assert.deepEqual(xml, [`<fetch a="${ONCE}"/>`, '<fetch a="<"/>']);
 });
 
-test('a value that an assignment filters, splits or appends prints as sent', async () => {
-  const render = page();
-  const tail = SENT;
+// Recorded 2026-12-22, two or three equal runs of each page: 354 templates that assign, filter, split, compare, capture,
+// include and query text of the request and of the visitor. They show that the site writes ` | encode ` into each line of a
+// template before it is parsed (lib/liquid-request-text.mjs).
+const QUERY = { q: 'a&b"c' };
+const FILTERS = ["default: ''", "replace: 'zz', ''", 'strip', "append: ''"];
+
+test('one assign is encoded once, and every filter works on the encoded text', async () => {
+  const render = site();
+  for (const value of ['request.params.q', ...FILTERS.map((filter) => `request.params.q | ${filter}`)]) {
+    const assign = `{% assign d = ${value} %}`;
+    assert.equal(await render(`${assign}{{ d }}`, QUERY), 'a&amp;b&quot;c', value);
+    assert.equal(await render(`${assign}{{ d | size }}`, QUERY), '14', value);
+    assert.equal(
+      await render(
+        `${assign}{% if d contains 'a&b' %}raw{% endif %}{% if d contains 'a&amp;b' %}once{% endif %}`,
+        QUERY,
+      ),
+      'once',
+      value,
+    );
+  }
+  assert.equal(await render("{% assign x = request.params.q | split: '|' %}{{ x[0] }}"), ONCE);
+  assert.equal(await render('{% assign x = request.params.q | url_decode %}{{ x }}', { q: '%3Cb%3E' }), '<b>');
+});
+
+test('a query takes the encoded text of one assign and finds the stored one', async (t) => {
+  const query = (filter) =>
+    `{% assign d = request.params.q | ${filter} %}{% fetchxml one %}<fetch><entity name="x_item"><attribute name="x_name"/><filter><condition attribute="x_name" operator="like" value="%{{ d }}%"/></filter></entity></fetch>{% endfetchxml %}I[{{ one.results.entities.size }}] XML[{{ one.xml }}]`;
+  const body = await servedTemplate(t, query("default: ''"));
+  for (const [q, value] of [
+    ['a&b', 'a&amp;b'],
+    ['"quoted"', '&quot;quoted&quot;'],
+  ]) {
+    const text = await body({ q });
+    assert.match(text, /I\[1\]/, q);
+    assert.ok(text.includes(`value="%${value}%"`), text);
+  }
+  const decoded = await servedTemplate(t, query('url_decode'));
+  assert.match(
+    await decoded({ q: '%3Cb%3E' }),
+    /Liquid error: '<', hexadecimal value 0x3C, is an invalid attribute character\. Line 1, position \d+\./,
+  );
+});
+
+test('of the assigns of one object on a line only the last is encoded, whatever its name and also in a branch that does not run', async () => {
+  const render = site();
+  const first = '{% assign a = params.w %}';
   for (const [source, expected] of [
-    ['{% assign x = params.q | url_decode %}{{ x }}', tail],
-    ['{% assign x = params.q | url_decode %}{{ x | json }}', tail],
-    ['{% assign a = params.q %}{{ a | url_decode }}', tail],
-    ["{% assign d = params.q | url_decode | split: '|' %}{{ d | first }}", `"<&'`],
-    ["{% assign d = params.q | url_decode | split: '|' %}{{ d.first }}", `"<&'`],
-    ["{% assign d = params.q | url_decode | split: '|' %}{% for x in d %}{{ x }}{% endfor %}", `"<&'tail`],
-    ["{% assign p = params.q | split: '|' %}{% capture c %}{{ p[0] }}{% endcapture %}{{ c }}", `"<&'`],
-    ["{% assign p = params.w | split: '|' %}{% capture c %}{{ p[0] }}{% endcapture %}{{ c }}", 'a&b'],
-    ["{% assign s = 'x' | append: params.q %}{{ s | json }}", `x${tail}`],
-    ["{% assign s = 'x' | append: params.q %}{{ s | strip }}", `x${tail}`],
-    ["{% assign s = 'x' | append: params.q %}{% capture c %}{{ s }}{% endcapture %}{{ c }}", `x${tail}`],
-    ['{% assign a = params.q %}{% capture c %}{{ a }}{% endcapture %}{{ c | strip }}', tail],
+    [`${first}{{ a }}`, 'a&amp;b'],
+    [`${first}{% assign b = params.q %}{{ a }}`, 'a&b'],
+    [`${first}{{ a }}{% assign a = params.w %}{{ a }}`, 'a&ba&amp;b'],
+    [`${first}{% if false %}{% assign b = params.q %}{% endif %}{{ a }}`, 'a&b'],
+    [`${first}{% assign b = request.params.w %}{{ a }}|{{ b }}`, 'a&amp;b|a&amp;b'],
+    [`${first}{% assign b = 'x' %}{{ a }}`, 'a&amp;b'],
   ])
     assert.equal(await render(source), expected, source);
 });
 
-test('a piece of a decoded split matches the text as sent', async () => {
-  const source = "{% assign d = params.q | url_decode | split: '|' %}";
-  assert.equal(await site()(source + comparisons('d[0]'), { q: 'a&b|c' }), 'TFTF');
+test('the encoding of a filtered assign goes before the first pipe after the first assign of the line, also in plain text', async () => {
+  const render = site();
+  const last = '{% assign a = request.params.w | strip %}';
+  for (const [source, expected] of [
+    [`{% assign t = 'x&y' %}T[m&n | k] ${last}{{ a }}`, 'T[m&n  | encode | k] a&b'],
+    [`T[m&n | k] ${last}{{ a }}`, 'T[m&n | k] a&amp;b'],
+    [`{% assign t = 'x&y' | upcase %}{{ t }}|${last}{{ a }}`, 'X&AMP;Y|a&b'],
+    [`{% assign t = 'x&y' %}{{ t | escape }}|{{ t | escape }} ${last}{{ a }}`, 'x&amp;amp;y|x&amp;y a&b'],
+  ])
+    assert.equal(await render(source), expected, source);
 });
 
-test('cycle, filter arguments and include parameters take the text as sent', async () => {
+test('each line of a template counts its own assigns and its own first pipe', async () => {
+  const render = site();
+  const strip = '{% assign b = params.w | strip %}{{ b }}';
+  for (const [source, expected] of [
+    ['{% assign a = params.w %}\n{% assign b = params.w %}{{ a }} {{ b }}', '\na&amp;b a&amp;b'],
+    ['{% assign a = params.w %}{% assign b = params.w %}\n{{ a }} {{ b }}', '\na&b a&amp;b'],
+    ["{% assign a = params.w | default: '' %}{{ a }}\r\n{% assign a = params.w %}{{ a }}", 'a&amp;b\r\na&amp;b'],
+    [`{% assign t = 'x' %}\nT[m | n] ${strip}`, '\nT[m | n] a&amp;b'],
+    [`{% assign t = 'x' %}T[m | n]\n${strip}`, 'T[m | n]\na&amp;b'],
+    [`{% assign t = 'x' -%}\nT[m | n] ${strip}`, 'T[m | n] a&amp;b'],
+  ])
+    assert.equal(await render(source), expected, JSON.stringify(source));
+});
+
+test('a page with earlier filtered assigns and a later plain one on the same line prints each form as recorded', async (t) => {
+  const forms = [
+    "{% assign d = request.params.q | default: '' %}A[{{ d }}]",
+    "{% assign r = request.params.q | replace: 'zz', '' %}B[{{ r }}]",
+    "{% assign s = request.params.q | split: '|' %}C[{{ s[0] }}]",
+    'D[{{ params.q | url_decode }}]',
+    `{% assign u = user.fullname %}E[{% if u contains "O'B" %}same{% else %}differs{% endif %}] F[{{ u | json }}]`,
+    "{% assign a = request.params.q %}{% assign p = a | split: '|' %}G[{% include 'part' v: p[0] %}]",
+    "{% capture c %}{% for x in p %}{% assign kv = x | split: '~' %}{{ kv[0] }};{% endfor %}{% endcapture %}H[{{ c }}]",
+  ];
+  const others = [
+    'D[a&amp;b&quot;c|d]',
+    'E[differs] F[O&#39;Brien &lt;b&gt;]',
+    'G[a&amp;b&quot;c]',
+    'H[a&amp;b&quot;c;d;]',
+  ];
+  const templates = { part: { id: 'part', name: 'part', source: "{% assign e = v | replace: 'zz', '' %}{{ e }}" } };
+  const renderer = createPortalRenderer({ ...EMPTY_PORTAL, templates }, { observed: {} });
+  const context = renderer.contextForPage(PAGE, `/orders/?${encoded({ q: 'a&b"c|d' })}`);
+  const render = (source) => renderer.renderString(source, { ...context, user: { fullname: "O'Brien <b>" } });
+  assert.equal(await render(forms.join(' ')), ['A[a&b"c|d]', 'B[a&b"c|d]', 'C[a&b"c]', ...others].join(' '));
+  assert.equal(
+    await render(forms.join('\n')),
+    ['A[a&amp;b&quot;c|d]', 'B[a&amp;b&quot;c|d]', 'C[a&amp;b&quot;c]', ...others].join('\n'),
+    'on lines of their own the same assigns are encoded',
+  );
+  const query =
+    '{% fetchxml one %}<fetch><entity name="x_item"><attribute name="x_name"/><filter><condition attribute="x_name" operator="like" value="%{{ d }}%"/></filter></entity></fetch>{% endfetchxml %}I[{{ one.results.entities.size }}]';
+  const assign = "{% assign d = request.params.q | default: '' %}";
+  const raw = await servedTemplate(t, `${assign}{% assign a = request.params.q %}${query}`);
+  assert.match(
+    await raw({ q: 'a&b"c|d' }),
+    /Liquid error: '"' is an unexpected token\. The expected token is ';'\. Line 1, position \d+\.I\[\]/,
+  );
+  const alone = await servedTemplate(t, `${assign}${query}\n{% assign a = request.params.q %}`);
+  assert.match(await alone({ q: 'quoted"' }), /I\[1\]/, 'alone on its line the same assign is encoded');
+});
+
+test('a value is encoded once at its assign and never again through split, include, cycle and capture', async () => {
+  const xml = [];
+  const render = page(
+    { part: "{% assign e = v | replace: 'zz', '' %}{{ e }}", plain: '{{ v }}' },
+    { fetchXml: async (query) => (xml.push(query), { entities: [] }) },
+  );
+  const condition = (name, value) => `<condition attribute="${name}" operator="like" value="%${value}%" />`;
+  const expected = condition('x_name', 'a&amp;b&quot;') + condition('x_code', 'x');
+  for (const value of [
+    '{{ kv[1] }}',
+    "{% include 'part' v: kv[1] %}",
+    "{% include 'plain' v: kv[1] %}",
+    '{% cycle c: kv[1] %}',
+  ])
+    for (const [q, printed] of [
+      ['x_name~a&b"|x_code~x', expected],
+      ['x_name~a&b"|', condition('x_name', 'a&amp;b&quot;')],
+    ]) {
+      xml.length = 0;
+      const source = `{% assign a = request.params['q'] %}{% assign cols = a | split: '|' %}{% capture f %}{% for c in cols %}{% assign kv = c | split: '~' %}${condition('{{ kv[0] }}', value)}{% endfor %}{% endcapture %}{{ f }}{% fetchxml r %}{{ f }}{% endfetchxml %}`;
+      assert.equal(await render(source, { q }), printed, value);
+      assert.deepEqual(xml, [printed], value);
+    }
+});
+
+test('a text appended to a literal in an assign prints as sent, whatever follows', async () => {
+  const render = page();
+  for (const [source, expected] of [
+    ["{% assign s = 'x' | append: params.q %}{{ s | json }}", `x${SENT}`],
+    ["{% assign s = 'x' | append: params.q %}{{ s | strip }}", `x${SENT}`],
+    ["{% assign s = 'x' | append: params.q %}{% capture c %}{{ s }}{% endcapture %}{{ c }}", `x${SENT}`],
+  ])
+    assert.equal(await render(source), expected, source);
+});
+
+test('a decoded and split assign holds the encoded text on a line of its own', async () => {
+  const render = page();
+  const source = "{% assign d = params.q | url_decode | split: '|' %}";
+  for (const use of [
+    '{{ d[0] }}',
+    '{{ d.first }}',
+    '{{ d | first }}',
+    '{% capture c %}{{ d[0] }}{% endcapture %}{{ c }}',
+  ])
+    assert.equal(await render(source + use), ONCE, use);
+  assert.equal(await render(`${source}{% for x in d %}{{ x }}{% endfor %}`), `${ONCE}tail`);
+  assert.equal(await render(source + comparisons('d[0]'), { q: 'a&b|c' }), 'FTFT');
+});
+
+test('cycle, filter arguments and include parameters take the text as sent, and an assigned value encoded', async () => {
   const render = page({ part: '{{ given }}' });
   for (const [source, expected] of [
     ['{% cycle params.q %}', SENT],
-    ['{% assign a = params.q %}{% cycle a %}', SENT],
+    ['{% assign a = params.q %}{% cycle a %}', `${ONCE}|tail`],
     ["{{ 'x' | prepend: params.q }}", `${SENT}x`],
     ["{{ 'x-y' | split: '-' | join: params.q }}", `x${SENT}y`],
-    ["{% assign a = params.q %}{% include 'part' given: a %}", SENT],
+    ["{% include 'part' given: params.q %}", SENT],
+    ["{% assign a = params.q %}{% include 'part' given: a %}", `${ONCE}|tail`],
     ["{% assign a = params.q %}{{ 'x' | append: a }}", `x${ONCE}|tail`],
     ['{% assign a = params.q %}{% for c in a %}{{ c }}{% endfor %}', `${ONCE}|tail`],
+  ])
+    assert.equal(await render(source), expected, source);
+});
+
+// @test-kind contract: the settings of a running site can change, and a template that was parsed before follows them
+test('a change of Site/EnableDefaultHtmlEncoding reaches a template that is parsed already', async () => {
+  const settings = {};
+  const renderer = createPortalRenderer({ ...EMPTY_PORTAL, settings }, { observed: {} });
+  const context = renderer.contextForPage(PAGE, `/orders/?${encoded({ w: 'a&b' })}`);
+  const source = '{% assign a = params.w | strip %}{{ a }}|{{ params.w }}';
+  for (const [value, expected] of [
+    [undefined, 'a&amp;b|a&amp;b'],
+    ['False', 'a&b|a&b'],
+    ['true', 'a&amp;b|a&amp;b'],
+  ]) {
+    settings['site/enabledefaulthtmlencoding'] = value;
+    assert.equal(await renderer.renderString(source, context), expected, String(value));
+  }
+});
+
+// @test-kind contract: the source inspection shows where each text of a page comes from, also around a filter that the site wrote into plain text
+test('plain text around an inserted filter keeps its place in the source', async () => {
+  const source = "{% assign t = 'x' %}<b>one</b> | <i>two</i>{% assign a = params.w | strip %}";
+  const metadata = { id: 'main', kind: 'webtemplate', name: 'Main' };
+  const templates = { Main: { id: 'main', name: 'Main', source, metadata } };
+  const renderer = createPortalRenderer({ ...EMPTY_PORTAL, sourceDir: null, templates }, { observed: {} });
+  const { fragment, provenance } = await renderer.renderStringWithProvenance(
+    source,
+    renderer.contextForPage(PAGE, `/orders/?${encoded({ w: 'a&b' })}`),
+    renderer.sourceIndex().templates.get('main'),
+  );
+  assert.equal(fragment.text, '<b>one</b>  | encode | <i>two</i>');
+  const literal = fragment.intervals.filter((span) => span.mapping === 'literal');
+  for (const span of literal)
+    assert.equal(source.slice(span.sourceSpan.start, span.sourceSpan.end), fragment.text.slice(span.start, span.end));
+  assert.equal(literal.map((span) => fragment.text.slice(span.start, span.end)).join(''), '<b>one</b> | <i>two</i>');
+  const written = fragment.intervals.filter((span) => span.mapping !== 'literal');
+  assert.deepEqual(
+    written.map((span) => [
+      span.mapping,
+      fragment.text.slice(span.start, span.end),
+      source.slice(span.sourceSpan.start, span.sourceSpan.end),
+    ]),
+    [['derived', ' | encode ', '|']],
+  );
+  assert.deepEqual(
+    provenance.bindings.map(({ tag, mapping }) => [tag, mapping]),
+    [
+      ['b', 'literal'],
+      ['i', 'literal'],
+    ],
+  );
+});
+
+// @test-kind unproven: the rule was recorded for a page and for each included web template apart; a snippet with an assign of its own was not recorded and is taken like an included template
+test('each included template and snippet counts its own assigns', async () => {
+  const portal = {
+    templates: { part: { id: 'part', name: 'part', source: '{% assign b = params.w %}{{ b }}' } },
+    snippets: { Note: '{% assign b = params.w %}{{ b }}' },
+  };
+  const render = site({ options: { portal } });
+  assert.equal(await render("{% assign a = params.w %}{% include 'part' %}|{{ a }}"), 'a&amp;b|a&amp;b');
+  assert.equal(await render("{% assign a = params.w %}{{ snippets['Note'] }}|{{ a }}"), 'a&amp;b|a&amp;b');
+});
+
+// @test-kind unproven: an assign with escape, `{%-`, blocks of raw text, whole objects and a pipe that the site wrote into an output before were not recorded; these are the plainest readings of the recorded rule
+test('forms that were not recorded follow the plain reading of the rule', async () => {
+  const render = site();
+  const strip = '{% assign b = request.params.w | strip %}{{ b }}';
+  for (const [source, expected] of [
+    [`{% assign a = params.w %}{{ a }}#${strip}`, 'a&amp;b#a&amp;b'],
+    [`{% assign a = params.w | strip %}{{ a }}#${strip}`, 'a&amp;amp;b#a&b'],
+    ['{% assign a = params.w | escape %}{{ a }}', 'a&amp;amp;b'],
+    ['{%- assign a = params.w -%} {{- params.w -}}|{{ a }}', 'a&amp;b|a&amp;b'],
+    ["{% assign a = params['w'] %}{{ a }}{{ params['w'] }}{{ Params.w }}", 'a&amp;ba&amp;ba&amp;b'],
+    ["{{ params.w | append: '| escape' }}", 'a&amp;b| escape'],
+    ['{% raw %}{{ params.w }}{% endraw %}', '{{ params.w  | encode }}'],
+    ['{% literal %}{{ params.w }}{% endliteral %}', '{{ params.w  | encode }}'],
+    ['{% assign a = params.w %}{{ a }}{% comment %}{% assign a = params.w %}{% endcomment %}', 'a&b'],
+    ['{% assign a = params.w %}{{ a }}\n{% comment %}{% assign a = params.w %}{% endcomment %}', 'a&amp;b\n'],
+    ['{% substitution %}{{ params.w }}{% assign a = params.w | strip %}{{ a }}{% endsubstitution %}', 'a&amp;ba&amp;b'],
+    [`{% assign t = 'x' %}{{ params.w }}#${strip}`, 'a&amp;amp;b#a&b'],
+    [`{% assign t = 'x' %}[m | n] {% assign a = user.none | strip %}${strip}`, '[m   | encode | encode | n] a&b'],
+    ["{% assign a = params.w %}{% assign r = user | has_role: 'x' %}{{ a }}{{ r }}", 'a&amp;bfalse'],
   ])
     assert.equal(await render(source), expected, source);
 });
@@ -368,9 +600,39 @@ test('an entry of request.params prints nothing and tablerow refuses it', async 
   );
 });
 
-test('a filter error that quotes the text shows it encoded', async () => {
-  const printed = await site()('{{ params.q | date: params.q }}');
-  assert.ok(!printed.includes('"<'), printed);
+test('date hands on a text that is no date, encoded', async () => {
+  assert.equal(await site()('{{ params.q | date: params.q }}'), `${ONCE}|tail`);
+});
+
+// @test-kind unproven: what a hosted site prints when the error of a filter quotes the value was not recorded, except that date quotes a quotation mark as it is; an argument is taken as sent
+test('a filter error quotes an argument as sent, without a tag', async () => {
+  const render = site();
+  const source = "{{ 5 | format: 'N2', params.q }}";
+  const message = (quoted) =>
+    `Liquid error: Culture is not supported.\r\nParameter name: name\r\n${quoted} is an invalid culture identifier.`;
+  assert.equal(await render(source), message(SENT));
+  assert.equal(await render(source, { q: '<img src=x>' }), message('&lt;img src=x>'));
+});
+
+// @test-kind unproven: a hosted site was recorded for default, json, split, url_encode, size, url_decode and date as the first filter of an output over a parameter, not for these
+test('a filter of an output that was not recorded reads the encoded text', async () => {
+  const render = site();
+  for (const filter of ["append: ''", 'escape', "replace: 'zz', ''", 'strip', 'downcase'])
+    assert.equal(await render(`{{ params.q | ${filter} }}`), `${ONCE}|tail`, filter);
+  assert.equal(await render("{{ 'x' | append: params.q | strip }}"), `x${SENT}`, 'a filter after an argument');
+});
+
+test('a piece is encoded once in every use, with and without a delimiter in the text', async () => {
+  const render = page({ part: '{{ given }}' });
+  for (const use of [
+    '{{ p[0] }}',
+    '{% capture c %}{{ p[0] }}{% endcapture %}{{ c }}',
+    '{% cycle p[0] %}',
+    "{% include 'part' given: p[0] %}",
+    '{{ p[0] | url_decode }}',
+    "{% assign k = p[0] | split: '~' %}{{ k | first }}",
+  ])
+    for (const q of ['a&b', 'a&b|']) assert.equal(await render(PREPARE + use, { q }), 'a&amp;b', use);
 });
 
 // A signed-in visitor's column, as stored; `tags` stands for the web roles.
@@ -396,22 +658,27 @@ test('a user column and every filter on it print encoded once', async () => {
     assert.equal(await render(source), expected, source);
 });
 
-test('an assigned user column prints as it is stored', async () => {
+test('an assigned user column prints encoded once, with every filter and through a capture', async () => {
   const render = userSite();
   const name = '{% assign n = user.name %}';
   for (const [source, expected] of [
-    [`${name}{{ n }}`, USER.name],
-    [`${name}{{ n | append: '' }}`, USER.name],
-    [`${name}{{ n | url_decode }}`, USER.name],
-    [`${name}{{ n | size }}`, '5'],
-    [`${name}{{ n | escape }}`, NAME],
-    [`${name}{{ n | json }}`, USER.name],
-    [`${name}{% capture c %}{{ n }}{% endcapture %}{{ c }}`, USER.name],
-    ['{% assign n = user.marked %}{{ n }}', '<b>&'],
-    // Encoded when the text holds a less-than sign.
-    ['{% assign n = user.marked %}{{ n | json }}', '&lt;b&gt;&amp;'],
+    [`${name}{{ n }}`, NAME],
+    [`${name}{{ n | append: '' }}`, NAME],
+    [`${name}{{ n | json }}`, NAME],
+    [`${name}{{ n | size }}`, '14'],
+    [`${name}{% capture c %}{{ n }}{% endcapture %}{{ c }}`, NAME],
+    ['{% assign n = user.marked %}{{ n }}', '&lt;b&gt;&amp;'],
+    [`${name}{% assign m = user.marked %}{{ n }}`, USER.name],
   ])
     assert.equal(await render(source), expected, source);
+});
+
+test('contains reads a user column as stored directly, and encoded after assign', async () => {
+  const render = userSite();
+  const contains = (left) =>
+    `{% if ${left} contains 'A&B' %}raw{% endif %}{% if ${left} contains 'A&amp;B' %}encoded{% endif %}`;
+  assert.equal(await render(contains('user.name')), 'raw');
+  assert.equal(await render(`{% assign n = user.name %}${contains('n')}`), 'encoded');
 });
 
 test('a user column matches its stored text directly, and after assign only its encoded text', async () => {
@@ -435,8 +702,8 @@ test('web role names print and compare as they are stored', async () => {
   assert.equal(await render("{% for x in user.tags %}{% if x == 'R&D' %}match{% endif %}{% endfor %}"), 'match');
 });
 
-// @test-kind unproven: forms without a capture print the encoded text: an assigned user column as an argument, or in fetchxml when it holds a quote and an ampersand, the characters of a direct value, include with an assigned value, a member or a filter result of a list or object, and a piece of a split in a capture.
-test('forms without a capture print the encoded text', async () => {
+// @test-kind unproven: these forms were not recorded one by one; they follow the recorded rule, and `encode` hands on a list as it is because a recorded assign of the joined web roles prints them as stored
+test('further forms of request and user text follow the rule', async () => {
   const xml = [];
   const render = userSite({
     portal: { templates: { part: { id: 'part', name: 'part', source: '{{ part }}' } } },
@@ -446,15 +713,18 @@ test('forms without a capture print the encoded text', async () => {
     [`${PREPARE}{% capture c %}{{ p[0] }}{% endcapture %}{{ c }}`, ONCE],
     ["{% assign n = user.name %}{{ 'x' | append: n }}", `x${NAME}`],
     ['{% assign n = user.name %}{% for x in n %}{{ x }}{% endfor %}', NAME],
-    ['{% for x in params.w %}{{ x }}{% endfor %}', 'a&amp;b'],
+    ['{% for x in params.w %}{{ x }}{% endfor %}', 'a&b'],
     ["{% assign w = params.w %}{% include 'part' with w %}", 'a&amp;b'],
     ["{% assign w = params.w %}{{ w | default: 'x' }}", 'a&amp;b'],
-    ['{% assign t = user.tags %}{{ t[0] }}{{ t.first }}', 'R&amp;DR&amp;D'],
-    ["{{ user.tags | join: ',' }}", 'R&amp;D,x'],
+    ['{% assign t = user.tags %}{{ t[0] }}{{ t.first }}', 'R&DR&D'],
+    ["{{ user.tags | join: ',' }}", 'R&D,x'],
     ["{{ user.tags | join: ',' | escape }}", 'R&amp;D,x'],
+    ['{{ user.tags[0] }}', 'R&amp;D'],
     ['{% assign r = request.params %}{{ r.w }}', 'a&amp;b'],
     ["{{ params.none | default: 'x&y' }}", 'x&y'],
-    ["{% assign params = 'x&y' %}{{ params }}", 'x&y'],
+    // Only the text of the template counts, not what the name stands for.
+    ["{% assign params = 'x&y' %}{{ params }}", 'x&amp;y'],
+    ['{% for user in user.tags %}{{ user }}{% endfor %}', 'R&amp;Dx'],
   ])
     assert.equal(await render(source), expected, source);
   await render('{% assign n = user.name %}{% fetchxml r %}<fetch a="{{ user.name }}" b="{{ n }}"/>{% endfetchxml %}');
@@ -465,9 +735,10 @@ test('forms without a capture print the encoded text', async () => {
 test('no filter of an output prints the markup a visitor sent, except url_decode of percent-encoded text', async () => {
   const query = encoded({ q: '<img>', p: '%3Cimg%3E' });
   const renderer = createPortalRenderer({ ...EMPTY_PORTAL }, { observed: { liquidEscapeOnce: 'passthrough' } });
-  const user = { q: '<img>', p: '%3Cimg%3E', list: ['<img>'] };
+  // A list of the visitor, such as the web roles, goes on as it is and is not part of this.
+  const user = { q: '<img>', p: '%3Cimg%3E' };
   const context = { ...renderer.contextForPage(PAGE, `/orders/?${query}`), user };
-  const heads = ['params.q', 'params.p', 'params.q | url_decode', 'params.p | escape', 'user.q', 'user.p', 'user.list'];
+  const heads = ['params.q', 'params.p', 'params.q | url_decode', 'params.p | escape', 'user.q', 'user.p'];
   const leaks = [];
   for (const head of [...heads, 'request.url', 'request.params'])
     for (const name of Object.keys(createFilters()))
@@ -513,52 +784,47 @@ test('a cookie is read by its name only', async (t) => {
   assert.equal(await body({ q: 'a' }, { cookie: 'theme=dark; q=cookie' }), 'dark|a|a');
 });
 
-// @test-kind security+observation: recorded live 2026-12-22, two equal runs each: url_decode prints percent-encoded markup of a parameter and, as the only filter, of a user column (without a quote in it); of request.url it prints a single quote and an ampersand and no other markup, and of request.query it decodes one level; for the other texts nothing was recorded
-test('url_decode in an output prints no markup from the address, a changed user column or a whole collection', async () => {
-  const query = encoded({ q: '%3Cimg title="a\'b&c"%3E' });
+// @test-kind security+observation: recorded live 2026-12-22, two or three equal runs: an output is encoded before its first filter and never after it, so url_decode prints markup that a visitor percent-encoded; recorded for a parameter and a user column; an address and a filter before url_decode follow the recorded rule
+test('url_decode in an output prints what a visitor percent-encoded, and only that', async () => {
   const renderer = createPortalRenderer({ ...EMPTY_PORTAL }, { observed: {} });
   const context = {
-    ...renderer.contextForPage(PAGE, `/orders/?${query}`),
-    user: { name: '%3Cimg%3E%27%22', tags: ['%3Cimg%3E'] },
+    ...renderer.contextForPage(PAGE, `/orders/?${encoded({ q: '%3Cimg title="a\'b&c"%3E' })}`),
+    user: { name: '%3Cimg%3E%27%22<b>', tags: ['%3Cimg%3E'] },
   };
   const render = (source) => renderer.renderString(source, context);
-  assert.match(await render('{{ params.q | url_decode }}'), /^<img/, 'recorded for a parameter');
-  assert.match(await render('{{ request.url | url_decode }}'), /a'b&c/, 'recorded for request.url');
-  for (const head of [
-    ...['url', 'path_and_query', 'query', 'raw_url', 'raw_url_encode'].map((name) => `request.${name}`),
-    'user.name | strip',
-    'user.name | json',
-    'user.tags.first',
-    'params | json',
+  for (const [source, expected] of [
+    ['{{ params.q | url_decode }}', '<img title=&quot;a&#39;b&amp;c&quot;>'],
+    ['{{ params.q | strip | url_decode }}', '<img title=&quot;a&#39;b&amp;c&quot;>'],
+    ['{{ request.url | url_decode }}', "http://localhost/orders/?q=%3Cimg title=&quot;a'b&c&quot;%3E"],
+    ['{{ user.name | url_decode }}', `<img>'"&lt;b&gt;`],
+    ['{{ user.name | url_decode | escape }}', '&lt;img&gt;&#39;&quot;&lt;b&gt;'],
+    ['{{ params | json }}', '[q, %3Cimg title=&quot;a&#39;b&amp;c&quot;%3E]'],
   ])
-    for (const tail of [' | url_decode', ' | url_decode | url_decode', ' | strip | url_decode'])
-      assert.doesNotMatch(await render(`{{ ${head}${tail} }}`), /[<>]|"a/, head + tail);
-  assert.doesNotMatch(await render('{% assign j = params | json %}{{ j | url_decode }}'), /[<>"]/);
-  assert.equal(await render('{{ user.name | url_decode }}'), '<img>&#39;&quot;', 'recorded for a user column');
+    assert.equal(await render(source), expected, source);
+  const plain = renderer.contextForPage(PAGE, `/orders/?${encoded({ q: '<img title="x">' })}`);
+  for (const head of ['params.q', 'request.url', 'request.params', 'params', 'params | json'])
+    for (const tail of ['', ' | strip', ' | json'])
+      assert.doesNotMatch(await renderer.renderString(`{{ ${head}${tail} }}`, plain), /[<>"]/, head + tail);
   const twice = renderer.contextForPage(PAGE, `/orders/?${encoded({ q: '%3Cb%3E', c: 'x' })}`);
   assert.equal(await renderer.renderString('{{ request.query | url_decode }}', twice), '?q=%3Cb%3E&amp;c=x');
 });
 
-// @test-kind security+observation: recorded live 2026-12-22, two equal runs: a filter argument takes a quote and a greater-than sign of request.url decoded; a less-than sign was not recorded there, nor was any of them in a parameter or an assignment, which keep them percent-encoded, as in the address
-test('request.url hands no tag to an argument and no markup to a parameter or an assignment', async () => {
+// @test-kind security+observation: recorded live 2026-12-22, two or three equal runs: an output of request.url encodes a decoded quote and less-than sign, and a filter argument takes a quote and a greater-than sign as sent; the less-than sign there, the parameter, the cycle and the assigns follow the recorded rule
+test('request.url is encoded in an output and an assign, and as sent as an argument or a parameter', async () => {
   const portal = { ...EMPTY_PORTAL, templates: { part: { id: 'part', name: 'part', source: '{{ given }}' } } };
   const renderer = createPortalRenderer(portal, { observed: {} });
-  const recorded = renderer.contextForPage(PAGE, `/orders/?${encoded({ q: '">', c: 'x' })}`);
-  const append = "{{ 'x' | append: request.url }}";
-  assert.equal(await renderer.renderString(append, recorded), 'xhttp://localhost/orders/?q=">&c=x');
-  const context = renderer.contextForPage(PAGE, `/orders/?${encoded({ q: '"><img>' })}`);
-  assert.equal(await renderer.renderString(append, context), 'xhttp://localhost/orders/?q=">%3Cimg>');
-  for (const source of [
-    "{% assign u = request.url | append: '' %}{{ u }}",
-    "{% assign u = request.url | split: '?' %}{{ u[1] }}{{ u | join: '?' }}",
-    "{% include 'part' given: request.url %}",
-    '{% cycle request.url %}',
-    '{% assign u = request.url %}{% capture c %}{{ u }}{% endcapture %}{{ c }}',
-  ]) {
-    const text = await renderer.renderString(source, context);
-    assert.doesNotMatch(text, /[<>"]/, source);
-    assert.match(text, /q=%22%3E%3Cimg%3E/, source);
-  }
+  const context = renderer.contextForPage(PAGE, `/orders/?${encoded({ q: '"><i>', c: 'x' })}`);
+  const encodedUrl = 'http://localhost/orders/?q=&quot;&gt;&lt;i&gt;&amp;c=x';
+  for (const [source, expected] of [
+    ["{{ 'x' | append: request.url }}", 'xhttp://localhost/orders/?q="><i>&c=x'],
+    ["{% include 'part' given: request.url %}", 'http://localhost/orders/?q="><i>&c=x'],
+    ['{% cycle request.url %}', 'http://localhost/orders/?q="><i>&c=x'],
+    ['{{ request.url }}', encodedUrl],
+    ["{% assign u = request.url | append: '' %}{{ u }}", encodedUrl],
+    ["{% assign u = request.url | split: '?' %}{{ u | join: '?' }}", encodedUrl],
+    ['{% assign u = request.url %}{% capture c %}{{ u }}{% endcapture %}{{ c }}', encodedUrl],
+  ])
+    assert.equal(await renderer.renderString(source, context), expected, source);
 });
 
 test('the first item of request.params prints nothing, as json too', async () => {
@@ -579,13 +845,12 @@ test('a later item of request.params prints no markup as json', async () => {
     assert.equal(await renderer.renderString(source, context), '', source);
 });
 
-// @test-kind security+observation: a visitor's text in a fetchxml body must not change the query; recorded live 2026-12-22, two equal runs, to be inserted as sent there are only a parameter as a filter argument, after an assign with a filter and as an include parameter, so every other form stays encoded
-test('text made from request text stays encoded in a fetchxml body, unless it was recorded as sent', async () => {
+// @test-kind security+observation: recorded live 2026-12-22, two or three equal runs: an output and the last assign of an object insert encoded text, which cannot change the query; a filter argument, an include parameter and an earlier assign insert it as sent; a cycle, a loop and user text in these places follow the recorded rule
+test('a fetchxml body gets encoded text from an output and an assign, and text as sent from everything else', async () => {
   const attack = '"/></filter><filter type="or"><condition attribute="x_name" operator="ne" value="';
   const sent = [];
   const templates = {
     part: { id: 'part', name: 'part', source: '{% fetchxml r %}<v a="{{ given }}"/>{% endfetchxml %}' },
-    own: { id: 'own', name: 'own', source: '{% fetchxml r %}<v a="{{ own }}"/>{% endfetchxml %}' },
   };
   const renderer = createPortalRenderer(
     { ...EMPTY_PORTAL, templates },
@@ -596,61 +861,53 @@ test('text made from request text stays encoded in a fetchxml body, unless it wa
     sent.length = 0;
     const context = renderer.contextForPage(PAGE, `/orders/?${encoded({ q })}`);
     await renderer.renderString(source, { ...context, user });
-    assert.ok(sent.length > 0, source);
-    return sent;
+    assert.equal(sent.length, 1, source);
+    return sent[0];
   };
   const body = (text, before = '') => `${before}{% fetchxml r %}<v a="${text}"/>{% endfetchxml %}`;
-  const forms = [
+  const safe = [
     body('{{ params.q }}'),
     body("{{ params.q | append: '' }}"),
     body('{{ x | strip }}', '{% assign x = params.q %}'),
+    body('{{ x }}', "{% assign x = params.q | default: '' %}"),
+    body('{{ x }}', '{% assign x = params.q | url_decode %}'),
     body("{{ '%' | append: params.q | escape }}"),
-    body('{{ x | escape }}', '{% assign x = params.q | url_decode %}'),
-    body("{{ '%' | append: params.q | liquid }}"),
-    body("{{ '%' | append: user.name }}"),
-    body("{{ '%' | append: params.q | append: user.name }}"),
-    body('{{ user.name | append: params.q }}'),
-    body("{{ '%' | append: request.url }}"),
+    body('{{ x | escape }}', "{% assign x = 'a' | append: params.q %}"),
     body('{{ x }}', "{% assign x = user.name | append: '' %}"),
     body('{{ x[0] }}', "{% assign x = params.q | strip | split: '|' %}"),
     body('{{ x }}', '{% assign x = user.name %}'),
     body("{{ x | append: '' }}", '{% assign x = user.name %}'),
-    body('{% cycle params.q %}'),
-    body('{% for x in user.tags %}{{ x }}{% endfor %}'),
-    body("{% assign j = user.tags | join: ',' %}{{ j }}"),
     body('{% assign x = params.q | strip %}{% for c in x %}{{ c }}{% endfor %}'),
     body('{{ c }}', '{% assign x = params.q | strip %}{% capture c %}{{ x }}{% endcapture %}'),
-    body('{{ c }}', '{% capture c %}{% ifchanged %}{% cycle params.q %}{% endifchanged %}{% endcapture %}'),
-    body("{{ c | append: '' }}", '{% assign x = params.q | strip %}{% capture c %}{{ x }}{% endcapture %}'),
     body('{{ params.q | liquid }}'),
     body('{% assign x = params | json %}{{ x }}'),
-    "{% include 'own' with params.q %}",
-    "{% include 'part' given: user.name %}",
+    body('{% assign x = request.params | json %}{{ x }}'),
+    "{% assign x = params.q %}{% include 'part' given: x %}",
   ];
-  for (const source of forms) {
-    for (const query of await run(attack, source)) assert.match(query, /^<v a="[^"<>]*"\/>$/, source);
-  }
-  // Percent-encoded text: url_decode of it in the output was recorded to break the query, and only a less-than sign may.
-  const [decoded] = await run(encodeURIComponent(attack), body('{{ params.q | url_decode }}'));
-  assert.doesNotMatch(decoded.slice(6, -3), /[">]/);
+  for (const source of safe) assert.match(await run(attack, source), /^<v a="[^"<>]*"\/>$/, source);
   const raw = [
-    ["{{ '%' | append: params.q }}", '', '%'],
-    ['{{ x }}', '{% assign x = params.q | url_decode %}', ''],
-  ].map(([text, before, prefix]) => [body(text, before), prefix]);
-  for (const [source, prefix] of [...raw, ["{% include 'part' given: params.q %}", '']])
-    for (const q of ['a"b', 'a&b', attack]) assert.deepEqual(await run(q, source), [`<v a="${prefix}${q}"/>`], source);
+    [body("{{ '%' | append: params.q }}"), '%'],
+    [body("{{ '%' | append: user.name }}"), '%'],
+    [body('{{ x }}', '{% assign x = params.q | strip %}{% assign y = params.q %}'), ''],
+    [body('{% cycle params.q %}'), ''],
+    [body('{% for x in user.tags %}{{ x }}{% endfor %}'), ''],
+    ["{% include 'part' given: params.q %}", ''],
+    ["{% include 'part' given: user.name %}", ''],
+  ];
+  for (const [source, prefix] of raw) assert.equal(await run(attack, source), `<v a="${prefix}${attack}"/>`, source);
+  assert.equal(await run(encodeURIComponent(attack), body('{{ params.q | url_decode }}')), `<v a="${attack}"/>`);
 });
 
-test('an assigned user column in a fetchxml body is encoded for a quote and as stored for an ampersand', async () => {
+test('an assigned user column in a fetchxml body is encoded like the column itself', async () => {
   const sent = [];
   const renderer = createPortalRenderer(EMPTY_PORTAL, {
     observed: {},
     fetchXml: async (query) => (sent.push(query), { entities: [] }),
   });
   const source = '{% assign n = user.name %}{% fetchxml r %}{{ user.name }}|{{ n }}{% endfetchxml %}';
-  for (const name of ['a"b', 'a&b'])
+  for (const name of ['a"b', 'a&b', "O'Brien <b>"])
     await renderer.renderString(source, { ...renderer.contextForPage(PAGE, '/orders/'), user: { name } });
-  assert.deepEqual(sent, ['a&quot;b|a&quot;b', 'a&amp;b|a&b']);
+  assert.deepEqual(sent, ['a&quot;b|a&quot;b', 'a&amp;b|a&amp;b', 'O&#39;Brien &lt;b&gt;|O&#39;Brien &lt;b&gt;']);
 });
 
 test('a served fetchxml with text inserted as sent answers the inline XML error', async (t) => {
