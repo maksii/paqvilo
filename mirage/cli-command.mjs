@@ -455,19 +455,21 @@ async function readScenario(args, givenScenario) {
   return { ...value, file: givenScenario };
 }
 
-// Findings about the saved state against the loaded packs (lib/pack-state.mjs), shown at every severity.
-const PACK_STATE_CODES = new Set([
+// Shown at every severity: findings about the saved state against the loaded packs (lib/pack-state.mjs), and observed
+// settings that change nothing (lib/observed-settings.mjs).
+const LISTED_CODES = new Set([
   'DATASET_DRIFT',
   'DATASET_VERSION_UNAVAILABLE',
   'PACK_RULES_DRIFT',
   'PACK_RULES_FOLLOWED',
   'PACK_RULES_UNAVAILABLE',
   'PACK_RULES_UNCHECKED',
+  'OBSERVED_VALUE_REDUNDANT',
 ]);
 
 /**
  * Prints a preflight report: the document with --json, else one line for each requirement in scope that is not satisfied
- * and for each warning, error or pack-state finding no requirement line explains.
+ * and for each warning, error or listed finding no requirement line explains.
  */
 function printPreflight(report, json, out) {
   const explained = new Set(report.requirements.map((row) => row.message));
@@ -485,7 +487,7 @@ function printPreflight(report, json, out) {
         ...report.diagnostics
           .filter(
             (item) =>
-              (['warning', 'error'].includes(item.severity) || PACK_STATE_CODES.has(item.code)) &&
+              (['warning', 'error'].includes(item.severity) || LISTED_CODES.has(item.code)) &&
               !explained.has(item.message),
           )
           .map((item) => `  ${item.severity} ${item.code}${item.message ? ' - ' + item.message : ''}`),

@@ -167,6 +167,10 @@ paqvilo mirage start --site portal --profile team-b --dataverse-enabled --datave
 paqvilo mirage stop --site portal
 ```
 
+On a site with startup profiles, `--profile` names one of them; choose the browser profile with `--browser-profile`,
+`browser.profile` or `PAQVILO_PROFILE`. The [generated editor files](../../docs/project-scaffold.md#editor-refresh) do
+this and add one task for each startup profile.
+
 A profile can build on another one with `extends`:
 
 ```yaml

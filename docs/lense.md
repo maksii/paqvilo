@@ -84,13 +84,14 @@ response before the page runs it.
 for that selection as `browser profile:` and `user-data root`, with `browser profile cannot be used:` when the selection
 cannot launch; `dev` repeats the choice on its `browser` line.
 
-| Option                                                 | Browser                                                                                 |
-| ------------------------------------------------------ | --------------------------------------------------------------------------------------- |
-| none                                                   | The target's toolkit profile, `<profiles>/<site>-<env>`, isolated from your own browser |
-| `--profile <name>`                                     | A named toolkit profile, `<profiles>/named/<channel>/<name>`                            |
-| `--user-data-dir <root>` + `--profile-directory <dir>` | An existing profile; `<root>` is the parent of the Profile Path in `edge://version`     |
-| `--cdp-url <endpoint>`                                 | A browser you started with a debugging endpoint; Lense attaches to it                   |
-| `--cdp-url msedge` + `--profile-directory <dir>`       | Your running everyday Edge (or `chrome`), in the open profile you name                  |
+| Option                                                 | Browser                                                                                                         |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| none                                                   | The target's toolkit profile, `<profiles>/<site>-<env>`, isolated from your own browser                         |
+| `--profile <name>`                                     | A named toolkit profile, `<profiles>/named/<channel>/<name>`                                                    |
+| `--browser-profile <name>`                             | The same, also when `--profile` names a Mirage [startup profile](../mirage/docs/data-packs.md#startup-profiles) |
+| `--user-data-dir <root>` + `--profile-directory <dir>` | An existing profile; `<root>` is the parent of the Profile Path in `edge://version`                             |
+| `--cdp-url <endpoint>`                                 | A browser you started with a debugging endpoint; Lense attaches to it                                           |
+| `--cdp-url msedge` + `--profile-directory <dir>`       | Your running everyday Edge (or `chrome`), in the open profile you name                                          |
 
 `<profiles>` is `browser.profileDir`, by default `.paqvilo/profiles` beside the catalogue (Chrome and Chromium use a
 `default/<channel>/` subfolder). `mirage dev` keeps its own toolkit profile, `<profiles>/<site> Mirage-<env>`.

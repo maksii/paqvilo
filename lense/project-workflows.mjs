@@ -17,29 +17,98 @@ export const developmentScript = (name, workflow) => {
   return quoted.join(' ');
 };
 
+// The toolkit browser profile and debugger port of each product's development commands.
+const PRODUCTS = [
+  { product: 'dev', namespace: 'lense', profile: 'lense', port: 9222 },
+  { product: 'mirage:dev', namespace: 'mirage', profile: 'mirage', port: 9223 },
+];
+
+/** The Mirage startup profile names of each site of a loaded catalogue. */
+export const catalogueStartupProfiles = (catalogue) =>
+  Object.fromEntries(
+    Object.entries(catalogue.sites).map(([name, site]) => [name, Object.keys(site.mirage?.profiles ?? {})]),
+  );
+
+// On a site with startup profiles --profile names one of them, so the browser profile is chosen with --browser-profile.
+// A startup profile with the browser profile's own name keeps the shorter command, which starts that profile.
+const profileOption = (namespace, profile, targets, startupProfiles) =>
+  namespace === 'mirage' &&
+  targets.some((site) => startupProfiles[site]?.length && !startupProfiles[site].includes(profile))
+    ? '--browser-profile'
+    : '--profile';
+
+const commandStart = (namespace, config, browser) => [
+  namespace,
+  'dev',
+  '--config',
+  config,
+  '--headed',
+  ...(browser === undefined ? [] : ['--browser', browser]),
+];
+
 /** Shared CLI arguments for npm shortcuts and catalogue-derived editor development tasks. */
-export function developmentWorkflows({ sites, browser, config = './paqvilo.config.yml' }) {
+export function developmentWorkflows({ sites, browser, config = './paqvilo.config.yml', startupProfiles = {} }) {
   const workflows = {};
-  for (const [product, namespace, profile, port] of [
-    ['dev', 'lense', 'lense', 9222],
-    ['mirage:dev', 'mirage', 'mirage', 9223],
-  ]) {
-    const common = [namespace, 'dev', '--config', config, '--headed'];
-    if (browser !== undefined) common.push('--browser', browser);
-    common.push('--profile', profile);
-    if (namespace === 'mirage') common.push('--preset-mode', 'bootstrap');
+  for (const { product, namespace, profile, port } of PRODUCTS) {
+    const common = (targets) => [
+      ...commandStart(namespace, config, browser),
+      profileOption(namespace, profile, targets, startupProfiles),
+      profile,
+      ...(namespace === 'mirage' ? ['--preset-mode', 'bootstrap'] : []),
+    ];
     const add = (name, args) => {
       workflows[name] = { args, background: true };
       workflows[`${name}:debug`] = { args: [...args, '--debug-port', String(port)], background: true };
     };
-    add(product, [...common, '--portals', 'all']);
+    add(product, [...common(sites), '--portals', 'all']);
     for (const site of sites)
-      add(siteWorkflowName(product, site), [...common, '--site', site, '--portals', 'selected']);
+      add(siteWorkflowName(product, site), [...common([site]), '--site', site, '--portals', 'selected']);
     if (namespace === 'lense')
-      workflows['dev:pick'] = { args: [...common, '--pick', '--portals', 'selected'], background: false };
+      workflows['dev:pick'] = { args: [...common(sites), '--pick', '--portals', 'selected'], background: false };
   }
   return workflows;
 }
+
+/** One editor task for each Mirage startup profile; the profile chooses its own preset and preset mode. */
+export function startupProfileWorkflows({ sites, browser, config = './paqvilo.config.yml', startupProfiles = {} }) {
+  const { product, namespace, profile } = PRODUCTS[1];
+  return Object.fromEntries(
+    sites.flatMap((site) =>
+      (startupProfiles[site] ?? []).map((id) => [
+        `${siteWorkflowName(product, site)}:${id}`,
+        {
+          args: [
+            ...commandStart(namespace, config, browser),
+            '--browser-profile',
+            profile,
+            '--site',
+            site,
+            '--profile',
+            id,
+            '--portals',
+            'selected',
+          ],
+          background: true,
+        },
+      ]),
+    ),
+  );
+}
+
+/** The editor task of a standalone Mirage project file in the project folder. */
+export const standaloneWorkflow = ({ file, browser }) => ({
+  args: [
+    'mirage',
+    'dev',
+    '--project',
+    '${workspaceFolder}/' + file,
+    '--headed',
+    ...(browser === undefined ? [] : ['--browser', browser]),
+    '--browser-profile',
+    PRODUCTS[1].profile,
+  ],
+  background: true,
+});
 
 /** Recognize only exact scaffold commands; project-authored commands remain owned by the project. */
 export function generatedDevelopmentScripts(scripts = {}, sites = [], configs = ['./paqvilo.config.yml']) {
@@ -48,22 +117,34 @@ export function generatedDevelopmentScripts(scripts = {}, sites = [], configs = 
       ? (/ --site ([a-zA-Z0-9][a-zA-Z0-9_-]*) --portals selected$/.exec(command)?.[1] ?? [])
       : [],
   );
+  const all = [...new Set([...sites, ...previousSites])];
+  // A command of either form was generated: startup profiles may have been declared or removed since.
+  const profiled = Object.fromEntries(all.map((site) => [site, ['any']]));
   const generated = new Set();
   for (const browser of [undefined, 'msedge', 'chrome', 'chromium'])
     for (const config of configs) {
       if (scriptArgument(config) === null) continue;
-      for (const [name, workflow] of Object.entries(
-        developmentWorkflows({ sites: [...new Set([...sites, ...previousSites])], browser, config }),
-      )) {
-        if (
-          Object.hasOwn(scripts, name) &&
-          scripts[name] === developmentScript(name, workflow) &&
-          (!name.endsWith(':debug') || generated.has(name.slice(0, -6)))
-        )
-          generated.add(name);
-      }
+      for (const startupProfiles of [{}, profiled])
+        addGenerated(generated, scripts, developmentWorkflows({ sites: all, browser, config, startupProfiles }));
     }
   return generated;
+}
+
+function addGenerated(generated, scripts, workflows) {
+  for (const [name, workflow] of Object.entries(workflows))
+    if (
+      Object.hasOwn(scripts, name) &&
+      scripts[name] === developmentScript(name, workflow) &&
+      (!name.endsWith(':debug') || generated.has(name.slice(0, -6)))
+    )
+      generated.add(name);
+}
+
+function updateReason(custom, current, proposed) {
+  if (custom) return 'Project-authored shortcut differs; retain it or reconcile manually.';
+  if (proposed.includes(' --browser-profile ') && !current.includes(' --browser-profile '))
+    return 'Generated shortcut passes --profile mirage, which names a startup profile on a site with mirage.profiles.';
+  return 'Generated shortcut pins an earlier browser/configuration choice.';
 }
 
 /** Read-only reconciliation proposals. Applying/removing any custom script requires project review. */
@@ -81,8 +162,8 @@ function manualConfigDrift(workflows, scripts, generated) {
   return changes;
 }
 
-export function developmentScriptDrift({ scripts = {}, sites, config = './paqvilo.config.yml' }) {
-  const workflows = developmentWorkflows({ sites, config });
+export function developmentScriptDrift({ scripts = {}, sites, config = './paqvilo.config.yml', startupProfiles = {} }) {
+  const workflows = developmentWorkflows({ sites, config, startupProfiles });
   const generated = generatedDevelopmentScripts(scripts, sites, ['./paqvilo.config.yml', config]),
     changes = [];
   if (scriptArgument(config) === null) return manualConfigDrift(workflows, scripts, generated);
@@ -106,9 +187,7 @@ export function developmentScriptDrift({ scripts = {}, sites, config = './paqvil
         name,
         current: scripts[name],
         proposed,
-        reason: custom
-          ? 'Project-authored shortcut differs; retain it or reconcile manually.'
-          : 'Generated shortcut pins an earlier browser/configuration choice.',
+        reason: updateReason(custom, scripts[name], proposed),
         custom,
         requiresReview: custom,
       });

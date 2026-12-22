@@ -7,7 +7,7 @@ import YAML from 'yaml';
 import { readLocalFileSync } from './local-file.mjs';
 import { detectSourceDialect } from '../mirage/lib/source-dialect.mjs';
 import { discoverSolutionTrees } from '../mirage/lib/solution-schema.mjs';
-import { developmentScriptDrift } from './project-workflows.mjs';
+import { developmentScriptDrift, catalogueStartupProfiles } from './project-workflows.mjs';
 import { GIT_HANG_GUARD_MS, GIT_MISSING_MESSAGE, gitMissing } from './git.mjs';
 import { paqviloCommand } from './command-hint.mjs';
 
@@ -265,6 +265,7 @@ function checkDevelopmentScripts(target, config, processEnv, manifest, diagnosti
       scripts: manifest.scripts,
       sites: Object.keys(catalogue.sites),
       config: slash(config.startsWith('.') || path.isAbsolute(config) ? config : './' + config),
+      startupProfiles: catalogueStartupProfiles(catalogue),
     }))
       diagnostics.push({
         code: 'DEVELOPMENT_SCRIPT_DRIFT',

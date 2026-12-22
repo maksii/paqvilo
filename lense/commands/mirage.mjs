@@ -24,6 +24,7 @@ import { nodeHeapOption } from '../../mirage/lib/launch-settings.mjs';
 import { PRE_START_INTERRUPTED, preStartRunner } from '../pre-start.mjs';
 import { runtimePort } from '../../mirage/lib/runtime-port.mjs';
 import { RUNTIME_KINDS } from '../../mirage/lib/runtime-config.mjs';
+import { observedText } from '../../mirage/admin/observed-text.mjs';
 import { RUNTIME_ALIVE, RUNTIME_READY, runtimeStartupEvent } from '../startup-progress.mjs';
 import { START_CHANNEL_ENV, openStartChannel } from '../start-channel.mjs';
 import { CODE_APP_STARTUP_CANCELLED } from '../code-app-dev-servers.mjs';
@@ -2097,25 +2098,6 @@ function siteSelectionLabel(cfg, args) {
  */
 export function stopExitStatus(report, pids) {
   return report.unverified.some((item) => !item.foreignHost && pids.includes(item.pid)) ? 2 : 0;
-}
-
-/** A nested observation, such as headers: "page name=value; webFile name=value, name=value". */
-function observedValue(value) {
-  if (!value || typeof value !== 'object') return String(value);
-  const entries = Object.entries(value);
-  return entries.every(([, item]) => !item || typeof item !== 'object')
-    ? entries.map(([key, item]) => `${key}=${item}`).join(', ')
-    : entries.map(([key, item]) => `${key} ${observedValue(item)}`).join('; ');
-}
-
-/** Observed platform behaviour as one line: "loginPath /SignIn, headers (page …) (evidence: …)". */
-export function observedText(observed) {
-  const { evidence, ...values } = observed;
-  return `${Object.entries(values)
-    .map(([key, value]) =>
-      value && typeof value === 'object' ? `${key} (${observedValue(value)})` : `${key} ${value}`,
-    )
-    .join(', ')} (evidence: ${evidence})`;
 }
 
 /** Solution roots in load order, as the Mirage CLI will apply them. */

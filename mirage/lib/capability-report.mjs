@@ -9,6 +9,7 @@ import { globMatcher } from './capability-registry.mjs';
 import { pluginBuildFindings, pluginReadinessRequirements } from './plugin-readiness.mjs';
 import { requireRuntimeSources } from './required-argument.mjs';
 import { isUnreadableRootCode } from './solution-schema.mjs';
+import { observedRedundancies } from './observed-settings.mjs';
 
 const PREFLIGHT_STATUSES = Object.freeze(['satisfied', 'missing', 'placeholder', 'unsupported', 'disabled', 'secret']);
 const LEVELS = ['inventory', 'contract', 'behaviour', 'native-qualified'];
@@ -485,7 +486,7 @@ async function composePreflight({
 }) {
   // The observed settings are validated as the running host validates them (server.mjs), before any source read:
   // a combination serve refuses is a configuration error here too.
-  (await import('./project-config.mjs')).observedConfig(observed);
+  const observedSettings = (await import('./project-config.mjs')).observedConfig(observed);
   const [
     { loadOrganizationSources },
     catalogue,
@@ -572,6 +573,7 @@ async function composePreflight({
         ...(sandbox?.diagnostics ?? []),
         ...(sourceDir || solutionRoots.length ? [] : [NO_SOLUTIONS]),
         ...saved,
+        ...observedRedundancies(observedSettings),
       ],
     });
   } finally {

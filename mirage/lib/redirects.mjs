@@ -1,4 +1,5 @@
 import { normalizePortalPath } from './importer.mjs';
+import { evidenceFor, observedRedundancies } from './observed-settings.mjs';
 
 /**
  * Request routing for paths that no exported page or web file resolves, and for
@@ -79,39 +80,45 @@ export function signInPath(portal) {
   if (sitePath(configured)) return { path: configured, source: 'site-setting' };
   const observed = portal.observed?.loginPath;
   if (observed && sitePath(observed))
-    return { path: observed, source: 'observed', evidence: portal.observed.evidence ?? null };
+    return { path: observed, source: 'observed', evidence: evidenceFor(portal.observed, 'loginPath') };
   return { path: '/signin', source: 'default' };
 }
 
 export const loginPath = (portal) => signInPath(portal).path;
 
+/** An exported LoginPath setting wins over the observed sign-in path, and a differing observation is reported. */
+function loginPathFinding(portal, observed) {
+  const { loginPath } = observed;
+  if (!loginPath) return null;
+  const configured = String(siteSetting(portal, LOGIN_PATH_SETTING) ?? '').trim();
+  const evidence = evidenceFor(observed, 'loginPath');
+  if (!sitePath(configured))
+    return {
+      code: 'LOGIN_PATH_OBSERVED',
+      loginPath,
+      evidence,
+      message: `The export sets no ${LOGIN_PATH_SETTING}; the observed sign-in path ${loginPath} is used (evidence: ${evidence}).`,
+    };
+  if (configured === loginPath) return null;
+  return {
+    code: 'LOGIN_PATH_OBSERVED_IGNORED',
+    loginPath,
+    configured,
+    evidence,
+    message: `The export sets ${LOGIN_PATH_SETTING} to ${configured}; the observed sign-in path ${loginPath} (evidence: ${evidence}) is not used.`,
+  };
+}
+
 /**
  * Attach a site's observed configuration (lib/project-config.mjs observedConfig) to an
- * imported portal without annotating the cached export shared by other runtimes.
- * For loginPath an exported LoginPath setting wins and a differing observation is reported.
+ * imported portal without annotating the cached export shared by other runtimes, with the
+ * findings about the values that are ignored or change nothing.
  */
 export function applyObserved(portal, observed) {
   if (!observed || !Object.keys(observed).some((key) => key !== 'evidence')) return portal;
   const applied = { ...portal, observed: { ...observed } };
-  if (!observed.loginPath) return applied;
-  const configured = String(siteSetting(portal, LOGIN_PATH_SETTING) ?? '').trim();
-  let diagnostic = null;
-  if (!sitePath(configured))
-    diagnostic = {
-      code: 'LOGIN_PATH_OBSERVED',
-      loginPath: observed.loginPath,
-      evidence: observed.evidence,
-      message: `The export sets no ${LOGIN_PATH_SETTING}; the observed sign-in path ${observed.loginPath} is used (evidence: ${observed.evidence}).`,
-    };
-  else if (configured !== observed.loginPath)
-    diagnostic = {
-      code: 'LOGIN_PATH_OBSERVED_IGNORED',
-      loginPath: observed.loginPath,
-      configured,
-      evidence: observed.evidence,
-      message: `The export sets ${LOGIN_PATH_SETTING} to ${configured}; the observed sign-in path ${observed.loginPath} (evidence: ${observed.evidence}) is not used.`,
-    };
-  if (diagnostic) applied.diagnostics = [...(portal.diagnostics ?? []), diagnostic];
+  const findings = [loginPathFinding(portal, observed), ...observedRedundancies(observed)].filter(Boolean);
+  if (findings.length) applied.diagnostics = [...(portal.diagnostics ?? []), ...findings];
   return applied;
 }
 

@@ -456,6 +456,7 @@ import {
 } from './lib/response-headers.mjs';
 import { solutionWatchFilter } from './lib/solution-roots.mjs';
 import { observedConfig } from './lib/project-config.mjs';
+import { evidenceFor } from './lib/observed-settings.mjs';
 import { createEdgeAccess, edgeDiagnostics } from './lib/edge-access.mjs';
 import { runtimePort } from './lib/runtime-port.mjs';
 import { atOwnOrigin, OWN_ORIGIN } from './lib/runtime-origin.mjs';
@@ -7733,7 +7734,7 @@ async function startSimulator(options) {
       enabled: organizationHost.canvas.codeComponents,
       platformLibraries: clientResources.pcf?.platformLibraries,
       display: config().observed?.canvasDisplay,
-      displayEvidence: config().observed?.evidence,
+      displayEvidence: evidenceFor(config().observed, 'canvasDisplay'),
       watch,
     });
   const canvasRuntime = createCanvasRuntime({

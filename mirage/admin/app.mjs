@@ -17,6 +17,7 @@ import {
 import * as icons from './dashboard-icons.mjs';
 import { HELP } from './help-content.mjs';
 import { oneAtATime } from './view-common.mjs';
+import { observedText } from './observed-text.mjs';
 import { view as servicesView } from './view-services.mjs';
 import { view as flowsView } from './view-flows.mjs';
 import { view as capabilitiesView } from './view-capabilities.mjs';
@@ -3723,15 +3724,6 @@ function runtimeStartupText(timings) {
   return `${timings.startupMs} ms${solutions}`;
 }
 
-function runtimeObservedText(observed, nested) {
-  if (!observed) return 'None recorded';
-  const evidence = observed.evidence ? ` (evidence: ${observed.evidence})` : '';
-  return `${Object.entries(observed)
-    .filter(([key]) => key !== 'evidence')
-    .map(([key, value]) => (value && typeof value === 'object' ? `${key} (${nested(value)})` : `${key} ${value}`))
-    .join(', ')}${evidence}`;
-}
-
 function runtimeState() {
   const status = state.status || {};
   if (!powerPages())
@@ -3753,15 +3745,7 @@ function runtimeState() {
   const signIn = bootstrap.signInPath;
   const signInText = runtimeSignInText(signIn);
   const observed = bootstrap.observed && typeof bootstrap.observed === 'object' ? bootstrap.observed : null;
-  // Nested observations (headers) read "page name=value; webFile name=value, name=value".
-  const nested = (value) => {
-    if (!value || typeof value !== 'object') return String(value);
-    const entries = Object.entries(value);
-    return entries.every(([, item]) => !item || typeof item !== 'object')
-      ? entries.map(([key, item]) => `${key}=${item}`).join(', ')
-      : entries.map(([key, item]) => `${key} ${nested(item)}`).join('; ');
-  };
-  const observedText = runtimeObservedText(observed, nested);
+  const observedLine = observed ? observedText(observed) : 'None recorded';
   const row = (title, value) =>
     `<div class="row"><span class="row-title">${escape(title)}</span><span class="row-detail source-path">${escape(value ?? 'Not reported')}</span></div>`;
   const layerLabel = (layer) => {
@@ -3781,7 +3765,7 @@ function runtimeState() {
       'runtime-fingerprints',
       `Fingerprints and bootstrap facts${status.implementationChanged ? ' · restart to load edited runtime code' : ''}`,
       () =>
-        `<section><div class="panel-heading"><h2>Fingerprints</h2>${badge(status.implementationChanged ? 'Restart to load edited runtime code' : 'Runtime code current', status.implementationChanged ? 'amber' : 'green')}</div>${panelHelp('runtime.fingerprints')}<div class="detail-list">${row('Runtime revision', status.revision)}${row('Source fingerprint', status.sourceFingerprint)}${row('Loaded implementation', status.loadedImplementationFingerprint)}${row('Current implementation', status.implementationFingerprint)}${row('Source directory', status.sourceDir)}${row('Solution roots', roots.join(', ') || 'None')}${row('Solution layers', layers.map(layerLabel).join(' → ') || 'None')}${row('Environment variable definitions', String(bootstrap.environmentVariables ?? 0))}${row('Sign-in page', signInText)}${row('Observed platform behaviour', observedText)}${row('Startup', startupText)}${row('Last source reload', reloadText)}</div>${
+        `<section><div class="panel-heading"><h2>Fingerprints</h2>${badge(status.implementationChanged ? 'Restart to load edited runtime code' : 'Runtime code current', status.implementationChanged ? 'amber' : 'green')}</div>${panelHelp('runtime.fingerprints')}<div class="detail-list">${row('Runtime revision', status.revision)}${row('Source fingerprint', status.sourceFingerprint)}${row('Loaded implementation', status.loadedImplementationFingerprint)}${row('Current implementation', status.implementationFingerprint)}${row('Source directory', status.sourceDir)}${row('Solution roots', roots.join(', ') || 'None')}${row('Solution layers', layers.map(layerLabel).join(' → ') || 'None')}${row('Environment variable definitions', String(bootstrap.environmentVariables ?? 0))}${row('Sign-in page', signInText)}${row('Observed platform behaviour', observedLine)}${row('Startup', startupText)}${row('Last source reload', reloadText)}</div>${
           layers.length
             ? pagedTable('solution-layers', layers, {
                 caption: 'Solution layers in load order',

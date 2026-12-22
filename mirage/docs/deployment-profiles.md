@@ -153,7 +153,8 @@ another key answers 400 `InvalidDeploymentProfile`. A successful `PUT` answers t
   live environment inspects with the export's own profile that the environment names
   (`environments.<env>.deploymentProfile`, [configuration](../../docs/configuration.md)), else with the profile named
   like that environment (case-insensitive), and reports `INSPECT_PROFILE_NOT_FOR_ENVIRONMENT` (info) when none is,
-  keeping the default. Name the export profile when a local profile adds patches that are never deployed.
+  keeping the default. Name the export profile when a local profile adds patches that are never deployed. A profile
+  without an enabled `pages` file patches no records, so inspection reads the export as it is, as the runtime does.
 
 ## Environment variable types, effective values and secrets
 

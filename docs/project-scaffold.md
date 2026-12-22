@@ -106,6 +106,17 @@ npx --no-install paqvilo init --refresh-editor
 npx --no-install paqvilo init --refresh-editor --workspace-only
 ```
 
+A project written by hand (a `package.json` without `paqvilo.scaffold`, beside `paqvilo.config.yml`) can use
+`--workspace-only`. It writes only the `.code-workspace` file, named after the package or the folder. Script proposals
+then cover only older generated commands. The workspace file holds local paths, so add `*.code-workspace` to
+`.gitignore`. To get the tracked tasks and launches too, opt in with `"paqvilo": { "scaffold": 1 }` in `package.json`;
+the package `name` must then be lowercase letters, digits and hyphens. Edited files are kept in both cases.
+
+Refresh also adds a task `mirage:dev (<file>)` for each standalone [Mirage project
+file](../mirage/docs/standalone-organization.md) in the project folder: a `*.project.yml`, `.yaml` or `.json` file whose
+runtime is `model-driven` or `dataverse-api`. A file whose name starts with `mirage` and cannot be read is reported as
+`EDITOR_PROJECT_UNREADABLE`.
+
 Refresh uses effective configuration, including personal overrides and `PAQVILO_REPO`, to discover
 project/export/Solution and mapped deployment-file repositories. Real/nested paths are deduplicated without reading
 deployment values. Resolved folders stay in the ignored workspace; tracked tasks and launches use workspace-relative
@@ -120,6 +131,12 @@ background matcher comes from the toolkit's development-ready message. The gener
 actual test files under the project's browser-test folders, so empty pack folders work on Windows too. Add fixtures
 before claiming successful browser coverage; only empty fixture folders skip. Nonempty exports use the runtime's
 importer, including enhanced and code-site layouts; invalid fixtures fail visibly.
+
+A site with [startup profiles](../mirage/docs/data-packs.md#startup-profiles) reads `--profile` as one of them, so its
+`mirage:dev` tasks and shortcuts, and the `--portals all` ones, choose the browser profile with `--browser-profile
+mirage`. Each startup profile also gets a task `mirage:dev:<site>:<profile>`, which starts the profile with its own
+preset. A startup profile named `mirage` keeps `--profile mirage`, which starts it. Refresh and `init --ready` report
+older generated shortcuts as update proposals.
 
 Generated editor documents have a `paqvilo.scaffold` marker and content hash. Refresh replaces only untouched generated
 documents; edited files and alternatives remain protected. New npm development commands resolve their browser from

@@ -29,7 +29,7 @@ Unlike mirage init, this creates the catalogue, project scripts, packs and tests
   --check                Read-only completion diagnostics, file:line; exits 1 if unfinished
   --ready                Offline configured-project gate: completion, adoption, paths and doctor
   --refresh-editor       Refresh generated editor files from the resolved catalogue
-  --workspace-only       With refresh, update only the ignored workspace file
+  --workspace-only       With refresh, update only the workspace file (needs no scaffold marker)
   --config <file>        Catalogue for check/ready/refresh (default: ./paqvilo.config.yml)
   --json                 Machine-readable schemaVersion: 1 report
   --help, -h             Show this help

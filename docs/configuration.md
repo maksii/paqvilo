@@ -427,6 +427,23 @@ access, execute CLR assemblies or prove whole-response parity. The table lists c
 `mirage/lib/project-config.mjs`, and the form, Liquid, query and plug-in contracts live in the
 [Mirage reference](../mirage/docs/README.md).
 
+`evidence` is one text for the whole block, or a mapping with a text for each setting:
+
+```yaml
+observed:
+  loginPath: /SignIn
+  webApiInnerError: all-errors
+  evidence:
+    loginPath: Sign-in redirect captured on the test site, 2026-01-12
+    webApiInnerError: Failed write captured on the test site, 2026-01-14
+```
+
+A mapping must name every setting of the block, and nothing else; the error names the missing setting. A site's mapping
+merges with a mapping in `defaults.mirage.observed`; a text and a mapping replace each other. A value that states the
+default behaviour, or one that changes nothing (`portalFetchTextInequality`), is reported once as the information
+diagnostic `OBSERVED_VALUE_REDUNDANT`, also by `mirage preflight`, so it can be removed. `bootstrapStylesheet` is not
+reported, because its default comes from the export.
+
 | Convention                               | Settings                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Sign-in and site visibility              | `loginPath`: site-relative fallback when the export omits the login setting. `siteVisibility: private` shows the private-site banner.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |

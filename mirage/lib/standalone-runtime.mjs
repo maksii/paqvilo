@@ -79,6 +79,7 @@ import {
   staffActor,
 } from './organization-host.mjs';
 import { observedConfig } from './project-config.mjs';
+import { observedRedundancies } from './observed-settings.mjs';
 import { deploymentProfilesSummary, withDefinedVariables } from './deployment-profiles.mjs';
 import { createCanvasHandler } from './canvas-http.mjs';
 import { createCanvasRuntime } from './canvas-runtime.mjs';
@@ -428,6 +429,7 @@ function profileDefaultLocation({ setup, project }) {
   early.splice(0).forEach(diagnostic);
   // Findings of the project file (an unknown key of a version-1 project is ignored and reported) at startup.
   for (const entry of options.project?.diagnostics ?? []) diagnostic(entry);
+  for (const entry of observedRedundancies(observedConfig(options.observed))) diagnostic(entry);
   const overlay = createSolutionMetadataOverlay({ appsOf: solutionApps }),
     metadata = () => overlay(sources.metadata, store.state);
   const settings = standaloneDataverseSettings(runtime.kind, options.dataverse, { localeId: lcid });

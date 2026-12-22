@@ -8,7 +8,8 @@ import { reportCliError } from './cli-output.mjs';
  *   node mirage/render-sweep.mjs (--site NAME [--env NAME] | --source DIR [--portal ID]
  *        [--solution-root DIR]... | --project FILE [--portal ID])
  *        [--persona anonymous|authenticated|all-roles|configured|both|all] [--preset NAME] [--state FILE]
- *        [--json] [--ci] [--out DIR] [--path PREFIX] [--limit N] [--strict] [--repo DIR]
+ *        [--json] [--ci] [--out DIR] [--path PREFIX] [--limit N] [--published-only] [--cases FILE]
+ *        [--expectations FILE] [--strict] [--repo DIR]
  *
  * The portal comes from paqvilo.config.yml (--site, as for `mirage dev`), from an export
  * directory (--source, Solution roots discovered next to it unless --solution-root is given) or
@@ -23,6 +24,10 @@ import { reportCliError } from './cli-output.mjs';
  * `authenticated` signs in a synthetic contact with the exported Authenticated Users role;
  * `all-roles` (coverage) holds every active exported role except Anonymous Users. `both` runs
  * anonymous and authenticated, `all` the three, each on a separate copy of the state.
+ *
+ * --cases adds declared requests ({ route, query, role, expect }) in a run of their own; --expectations is a baseline
+ * of known failures (lib/render-sweep-outcomes.mjs). --published-only leaves out the pages visitors cannot read
+ * because of their publishing state.
  *
  * Each page is requested as-is; pages hosting an edit or read-only basic/advanced form whose
  * record comes from the query string are also requested with the first local record of the
@@ -47,6 +52,15 @@ import { catalogueStateFile, selectedPluginSettings } from './lib/source-state.m
 import { portalField } from './lib/importer.mjs';
 import { isHtmlDocument } from './lib/source-dependencies.mjs';
 import { retainedResponseBody } from './lib/render-sweep-body.mjs';
+import {
+  baselineLines,
+  compareBaseline,
+  loadSweepCases,
+  loadSweepExpectations,
+  resultOutcomes,
+  unmetExpectations,
+} from './lib/render-sweep-outcomes.mjs';
+import { isPublishedPage } from './lib/page-access.mjs';
 import { inventoryPortal } from './liquid-inventory.mjs';
 import { assertReportOutput } from './lib/report-output.mjs';
 import { assertProjectOutput } from './lib/project-output.mjs';
@@ -416,10 +430,10 @@ function personaSession(simulator, persona) {
   };
 }
 
-async function sweepPersona(target, persona, options) {
+/** Run `sweep` against a simulator over a private copy of the state, then remove the copy. */
+async function withSimulator(target, sweep) {
   const isolated = await isolatedState(target.stateFile);
   let simulator;
-  const started = Date.now();
   try {
     simulator = await createSimulator({
       sourceDir: target.sourceDir,
@@ -435,88 +449,197 @@ async function sweepPersona(target, persona, options) {
     // bootstrap and the state already exists) asks for it.
     const preset = target.presetMode === 'bootstrap' && isolated.copied ? null : (target.preset ?? null);
     if (preset) await simulator.applyPreset(preset);
-    const session = await personaSession(simulator, persona); // NOSONAR: await kept: the value may be a thenable and timing matters
-    const requestHeaders = session.headers;
-    const identity = session.identity;
-    const personaNote = session.note;
-    const portal = simulator.portal;
-    const pages = portal.pages
-      .filter(
-        (page) =>
-          page.url && (!options.pathPrefix || page.url.toLowerCase().startsWith(options.pathPrefix.toLowerCase())),
+    const state = { source: target.stateFile ? path.resolve(target.stateFile) : null, copied: isolated.copied, preset };
+    return await sweep(simulator, state);
+  } finally {
+    await simulator?.close();
+    await fs.rm(isolated.directory, { recursive: true, force: true });
+  }
+}
+
+/** Request one target and classify the response with the diagnostics recorded for its path. */
+async function requestTarget(simulator, url, headers) {
+  const requestStarted = new Date().toISOString();
+  let status = 0;
+  let contentType = null;
+  let body = '';
+  let failure = null;
+  try {
+    const response = await fetch(simulator.url + url, {
+      redirect: 'manual',
+      headers,
+      signal: AbortSignal.timeout(180_000),
+    });
+    status = response.status;
+    contentType = response.headers.get('content-type');
+    body = await response.text();
+  } catch (error) {
+    failure = error.message;
+  }
+  const pathname = new URL(url, 'http://local.invalid').pathname; // NOSONAR: reserved or loopback placeholder host, not a real transport
+  const recorded = await (await fetch(`${simulator.url}/__sim/api/diagnostics`)).json();
+  const diagnostics = (recorded.diagnostics ?? []).filter(
+    (diagnostic) => diagnostic.path === pathname && diagnostic.time >= requestStarted,
+  );
+  const classified = classifyResponse({ status, contentType, body, diagnostics });
+  return {
+    body,
+    result: {
+      ...(failure ? { failure } : {}),
+      ...classified,
+      liquidErrors: classified.liquidErrors.map(compactDiagnostic),
+      liquidNotices: classified.liquidNotices.map(compactDiagnostic),
+    },
+  };
+}
+
+/** The summary of one run over its results, shared by the page runs and the case run. */
+function runReport(results, { persona, started, ...run }) {
+  const { byStatus, codeCounts } = resultCounts(results);
+  const failing = (outcome) => results.filter((result) => resultOutcomes(result).includes(outcome));
+  return {
+    persona,
+    ...run,
+    durationMs: Date.now() - started,
+    requests: results.length,
+    byStatus,
+    liquidDiagnosticCounts: codeCounts,
+    permissionQueries: results.flatMap((result) =>
+      (result.permissionQueries ?? []).map((diagnostic) => ({ ...diagnostic, path: result.url })),
+    ),
+    liquidErrorPages: failing('liquid-error').map((result) => result.url),
+    injectedNonDocuments: failing('injected').map((result) => ({ url: result.url, markers: result.injected })),
+    failures: results
+      .filter((result) =>
+        resultOutcomes(result).some((outcome) => ['request-failed', 'server-error'].includes(outcome)),
       )
-      .sort((a, b) => a.url.localeCompare(b.url));
+      .map((result) => ({ url: result.url, status: result.status, failure: result.failure ?? null })),
+    results,
+  };
+}
+
+/** The pages a run sweeps, and those --published-only leaves out. */
+function selectedPages(portal, options) {
+  const matching = portal.pages
+    .filter(
+      (page) =>
+        page.url && (!options.pathPrefix || page.url.toLowerCase().startsWith(options.pathPrefix.toLowerCase())),
+    )
+    .sort((a, b) => a.url.localeCompare(b.url));
+  if (!options['published-only']) return { pages: matching, skipped: null };
+  return {
+    pages: matching.filter((page) => isPublishedPage(portal, page)),
+    skipped: matching.filter((page) => !isPublishedPage(portal, page)).map((page) => page.url),
+  };
+}
+
+const identitySummary = (identity) =>
+  identity ? { authenticated: Boolean(identity.id || identity.contactId), roles: identity.roles ?? [] } : null;
+
+async function sweepPersona(target, persona, options) {
+  const started = Date.now();
+  return withSimulator(target, async (simulator, state) => {
+    const session = await personaSession(simulator, persona); // NOSONAR: await kept: the value may be a thenable and timing matters
+    const portal = simulator.portal;
+    const { pages, skipped } = selectedPages(portal, options);
     const targets = targetsForPages(portal, simulator.store, pages);
     const limited = Number.isInteger(options.limit) && options.limit > 0 ? targets.slice(0, options.limit) : targets;
     const results = [];
     for (const request of limited) {
-      const requestStarted = new Date().toISOString();
-      let status = 0;
-      let contentType = null;
-      let body = '';
-      let failure = null;
-      try {
-        const response = await fetch(simulator.url + request.url, {
-          redirect: 'manual',
-          headers: requestHeaders,
-          signal: AbortSignal.timeout(180_000),
-        });
-        status = response.status;
-        contentType = response.headers.get('content-type');
-        body = await response.text();
-      } catch (error) {
-        failure = error.message;
-      }
-      const pathname = new URL(request.url, 'http://local.invalid').pathname; // NOSONAR: reserved or loopback placeholder host, not a real transport
-      const recorded = await (await fetch(`${simulator.url}/__sim/api/diagnostics`)).json();
-      const diagnostics = (recorded.diagnostics ?? []).filter(
-        (diagnostic) => diagnostic.path === pathname && diagnostic.time >= requestStarted,
-      );
-      const classified = classifyResponse({ status, contentType, body, diagnostics });
+      const { body, result } = await requestTarget(simulator, request.url, session.headers);
       results.push({
         url: request.url,
         page: request.page.name,
         pageId: request.page.id,
         derivedRecord: request.derived,
-        ...(failure ? { failure } : {}),
-        ...(options.keepBodies ? retainedResponseBody(body, contentType) : {}),
-        ...classified,
-        liquidErrors: classified.liquidErrors.map(compactDiagnostic),
-        liquidNotices: classified.liquidNotices.map(compactDiagnostic),
+        ...(options.keepBodies ? retainedResponseBody(body, result.contentType) : {}),
+        ...result,
       });
     }
-    const { byStatus, codeCounts } = resultCounts(results);
-    return {
+    return runReport(results, {
       persona,
-      personaNote,
-      state: { source: target.stateFile ? path.resolve(target.stateFile) : null, copied: isolated.copied, preset },
-      identity: identity
-        ? { authenticated: Boolean(identity.id || identity.contactId), roles: identity.roles ?? [] }
-        : null,
-      durationMs: Date.now() - started,
+      started,
+      personaNote: session.note,
+      state,
+      identity: identitySummary(session.identity),
       pages: pages.length,
-      requests: results.length,
-      byStatus,
-      liquidDiagnosticCounts: codeCounts,
-      permissionQueries: results.flatMap((result) =>
-        (result.permissionQueries ?? []).map((diagnostic) => ({ ...diagnostic, path: result.url })),
-      ),
-      liquidErrorPages: results
-        .filter((result) => result.liquidErrors.length || result.inlineErrors.length)
-        .map((result) => result.url),
-      injectedNonDocuments: results
-        .filter((result) => result.injected.length)
-        .map((result) => ({ url: result.url, markers: result.injected })),
-      failures: results
-        .filter((result) => result.failure || result.status >= 500)
-        .map((result) => ({ url: result.url, status: result.status, failure: result.failure ?? null })),
+      ...(skipped ? { skippedUnpublished: skipped } : {}),
       inventory: persona === personasToRun(options)[0] ? await inventoryPortal(portal) : null,
-      results,
+    });
+  });
+}
+
+/** The web-role names of a case in their exported spelling; an unknown name is refused with the exported ones. */
+function caseRoleNames(portal, roles) {
+  const exported = [
+    ...new Set(
+      (portal.records ?? [])
+        .filter((record) => record.kind === 'webrole' && Number(record.statecode ?? 0) === 0)
+        .map((record) => String(record.name ?? '')),
+    ),
+  ];
+  return roles.map((role) => {
+    const found = exported.find((name) => name.trim().toLowerCase() === role.trim().toLowerCase());
+    if (!found)
+      throw new Error(
+        `Case role "${role}" is not an exported web role (${exported.join(', ') || 'none exported'}) or a persona ` +
+          `(${[...PERSONAS, COVERAGE_PERSONA, 'configured'].join(', ')}).`,
+      );
+    return found;
+  });
+}
+
+/** The session and label a case's `role` signs in with: a persona, or a contact holding the named web roles. */
+async function caseSession(simulator, roles) {
+  const [first] = roles.map((role) => role.toLowerCase());
+  const persona = first === 'anonymous users' ? 'anonymous' : first;
+  if (roles.length === 1 && [...PERSONAS, COVERAGE_PERSONA, 'configured'].includes(persona))
+    return { ...(await personaSession(simulator, persona)), label: persona };
+  const names = caseRoleNames(simulator.portal, roles);
+  const session = simulator.signIn(SYNTHETIC_CONTACT_ID, { roles: names });
+  return { headers: { cookie: session.cookieHeader }, label: names.join(', ') };
+}
+
+/** The declared cases, each requested with its query and identity, on their own copy of the state. */
+async function sweepCases(target, cases, options) {
+  const started = Date.now();
+  return withSimulator(target, async (simulator, state) => {
+    const sessions = new Map();
+    const results = [];
+    for (const [index, entry] of cases.entries()) {
+      const key = JSON.stringify(entry.roles);
+      if (!sessions.has(key)) sessions.set(key, await caseSession(simulator, entry.roles));
+      const session = sessions.get(key);
+      const url = entry.query ? `${entry.route}?${entry.query}` : entry.route;
+      const page = simulator.portal.pages.find((item) => item.url?.toLowerCase() === entry.route.toLowerCase());
+      const { body, result } = await requestTarget(simulator, url, session.headers);
+      results.push({
+        url,
+        page: page?.name ?? null,
+        pageId: page?.id ?? null,
+        derivedRecord: null,
+        case: index,
+        role: session.label,
+        expect: entry.expect,
+        expectation: unmetExpectations(entry.expect, { status: result.status, body }),
+        ...(options.keepBodies ? retainedResponseBody(body, result.contentType) : {}),
+        ...result,
+      });
+    }
+    return {
+      ...runReport(results, {
+        persona: 'cases',
+        started,
+        personaNote: null,
+        state,
+        identity: null,
+        pages: new Set(cases.map((entry) => entry.route.toLowerCase())).size,
+      }),
+      unmetExpectations: results
+        .filter((result) => result.expectation.length)
+        .map((result) => ({ url: result.url, role: result.role, problems: result.expectation })),
     };
-  } finally {
-    await simulator?.close();
-    await fs.rm(isolated.directory, { recursive: true, force: true });
-  }
+  });
 }
 
 const personasToRun = (options) => {
@@ -533,7 +656,7 @@ async function assertSweepOutput(options, target) {
     SWEEP_REPORT_FILES.map((file) =>
       assertReportOutput(path.join(options.out, file), {
         sourceRoots: [target.sourceDir, ...target.solutionRoots, target.simulatorOptions?.selectedPluginRoot],
-        inputFiles: [options.config, options.project],
+        inputFiles: [options.config, options.project, options.cases, options.expectations],
       }),
     ),
   );
@@ -543,9 +666,14 @@ async function assertSweepOutput(options, target) {
 export async function renderSweep(options) {
   const target = await resolveTarget(options);
   if (options.out) await assertSweepOutput(options, target);
+  const cases = options.cases ? await loadSweepCases(options.cases) : null;
+  const expectations = options.expectations ? await loadSweepExpectations(options.expectations) : null;
+  // The cases run first: a case naming an unknown web role stops the sweep before the pages are requested.
+  const caseRun = cases ? await sweepCases(target, cases, options) : null;
   const personas = personasToRun(options);
   const runs = [];
   for (const persona of personas) runs.push(await sweepPersona(target, persona, options));
+  if (caseRun) runs.push(caseRun);
   const inventory = runs.find((run) => run.inventory)?.inventory ?? null;
   for (const run of runs) delete run.inventory;
   const report = {
@@ -564,7 +692,23 @@ export async function renderSweep(options) {
     runs,
   };
   report.summary = runs.map((run) => ciSummary(report, run));
+  if (expectations) report.baseline = sweepBaseline(report, expectations, options);
   return report;
+}
+
+/** The comparison of a finished sweep with its --expectations file. */
+function sweepBaseline(report, expectations, options) {
+  const narrowed = Boolean(options.pathPrefix || options.limit);
+  const skipped = new Set(report.runs.flatMap((run) => run.skippedUnpublished ?? []).map((url) => url.toLowerCase()));
+  return {
+    file: path.resolve(options.expectations),
+    ...compareBaseline(expectations, {
+      runs: report.runs,
+      ran: report.runs.flatMap((run) => [run.persona, ...run.results.map((result) => result.role ?? run.persona)]),
+      filtered: (entry) => narrowed || skipped.has(entry.route.toLowerCase()),
+      unsupported: [...new Set((report.inventory?.unsupported ?? []).map((construct) => construct.name))],
+    }),
+  };
 }
 
 /** One CI line per persona: request and status counts, Liquid errors and unsupported constructs. */
@@ -587,6 +731,7 @@ export function ciSummary(report, run) {
     permissionRowMultiplication: run.permissionQueries ?? [],
     injectedNonDocuments: run.injectedNonDocuments.length,
     failures: run.failures.length,
+    ...(run.unmetExpectations ? { unmetExpectations: run.unmetExpectations.length } : {}),
   };
 }
 
@@ -599,7 +744,14 @@ function summarize(report) {
       `Inventory: ${report.inventory.sources.total} Liquid sources, unsupported ${report.inventory.unsupported.length}, unknown filters ${report.inventory.unknownFilters.join(', ') || 'none'}, missing includes ${report.inventory.missingIncludes.length}, authored syntax errors ${report.inventory.syntaxErrors.length}`,
     );
   for (const run of report.runs) appendRunSummary(lines, run);
+  if (report.baseline) lines.push(...baselineLines(report.baseline));
   return lines.join('\n');
+}
+
+function runIdentity(run) {
+  if (run.unmetExpectations) return 'per case role';
+  if (!run.identity?.authenticated) return 'anonymous';
+  return `contact with roles ${run.identity.roles.join(', ') || 'from memberships'}`;
 }
 
 function appendRunSummary(lines, run) {
@@ -607,9 +759,7 @@ function appendRunSummary(lines, run) {
   lines.push(`-- persona ${run.persona}${personaNote}`);
   const stateSource = run.state.copied ? `copy of ${run.state.source}` : 'fresh';
   const presetText = run.state.preset ? `, preset ${run.state.preset}` : '';
-  const identityText = run.identity?.authenticated
-    ? `contact with roles ${run.identity.roles.join(', ') || 'from memberships'}`
-    : 'anonymous';
+  const identityText = runIdentity(run);
   lines.push(
     `State: ${stateSource}${presetText}; identity ${identityText}`,
     `Pages: ${run.pages}, requests: ${run.requests}, ${(run.durationMs / 1000).toFixed(1)} s`,
@@ -627,6 +777,12 @@ function appendRunSummary(lines, run) {
     const result = run.results.find((entry) => entry.url === url);
     const messages = [...result.liquidErrors.map((diagnostic) => diagnostic.message), ...result.inlineErrors];
     lines.push(`  ${url}: ${[...new Set(messages)].slice(0, 3).join(' | ')}`);
+  }
+  if (run.skippedUnpublished) lines.push(`Unpublished pages skipped: ${run.skippedUnpublished.length}`);
+  if (run.unmetExpectations) {
+    lines.push(`Cases with unmet expectations: ${run.unmetExpectations.length}`);
+    for (const entry of run.unmetExpectations.slice(0, 40))
+      lines.push(`  ${entry.url} (${entry.role}): ${entry.problems.join('; ')}`);
   }
   lines.push(`Non-document responses with local injection: ${run.injectedNonDocuments.length}`);
   for (const entry of run.injectedNonDocuments) lines.push(`  ${entry.url}: ${entry.markers.join(', ')}`);
@@ -651,19 +807,39 @@ async function main(argv = process.argv.slice(2)) {
     await fs.mkdir(options.out, { recursive: true });
     await fs.writeFile(path.join(options.out, 'render-sweep.json'), JSON.stringify(report, null, 2));
     await fs.writeFile(path.join(options.out, 'render-sweep.txt'), `${summary}\n`);
-    await fs.writeFile(path.join(options.out, 'summary.json'), JSON.stringify(report.summary, null, 2));
+    await fs.writeFile(path.join(options.out, 'summary.json'), JSON.stringify(ciLines(report), null, 2));
   }
   if (options.json) console.log(JSON.stringify(report, null, 2));
-  else if (options.ci) for (const line of report.summary) console.log(JSON.stringify(line));
+  else if (options.ci) for (const line of ciLines(report)) console.log(JSON.stringify(line));
   else console.log(summary);
-  if (options.strict && report.runs.reduce((sum, run) => sum + run.pages, 0) === 0) {
+  const pageRuns = report.runs.filter((run) => !run.unmetExpectations);
+  if (options.strict && pageRuns.reduce((sum, run) => sum + run.pages, 0) === 0) {
     console.error('render-sweep --strict selected no page: check --path, --limit and the site or source.');
     return 2;
   }
-  const failed =
-    report.runs.some((run) => run.liquidErrorPages.length || run.injectedNonDocuments.length || run.failures.length) ||
-    report.inventory?.unsupported.length;
-  return options.strict && failed ? 1 : 0;
+  return sweepFailed(report, options) ? 1 : 0;
+}
+
+/** The --ci lines: one per run, and with --expectations one for the baseline comparison. */
+function ciLines(report) {
+  if (!report.baseline) return report.summary;
+  const { file, known, unexpected, stale, notChecked } = report.baseline;
+  const counts = { known: known.length, unexpected, stale, notChecked: notChecked.length };
+  return [...report.summary, { portal: report.portal, baseline: file, ...counts }];
+}
+
+/**
+ * A baseline is strict both ways: a failure it does not list and a listed failure that is gone both fail. Without one,
+ * an unmet case expectation always fails, and the other findings fail with --strict.
+ */
+function sweepFailed(report, options) {
+  if (report.baseline) return Boolean(report.baseline.unexpected.length || report.baseline.stale.length);
+  if (report.runs.some((run) => run.unmetExpectations?.length)) return true;
+  return Boolean(
+    options.strict &&
+    (report.runs.some((run) => run.liquidErrorPages.length || run.injectedNonDocuments.length || run.failures.length) ||
+      report.inventory?.unsupported.length),
+  );
 }
 
 if (isEntryPoint(import.meta.url))

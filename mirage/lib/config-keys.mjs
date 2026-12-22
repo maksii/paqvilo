@@ -466,7 +466,7 @@ export const MIRAGE_SETTINGS = Object.freeze({
   observed: {
     scopes: ['catalogue', 'portal', 'project'],
     option: 'observed',
-    doc: 'Observed platform behaviour with its evidence (validated by observedConfig).',
+    doc: 'Observed platform behaviour with its evidence, one text or one per setting (validated by observedConfig).',
     parse: (value, label) => {
       if (value != null && !isPlainObject(value))
         throw new Error(`${label} must be an object such as { loginPath: /SignIn, evidence: <where it was observed> }`);
