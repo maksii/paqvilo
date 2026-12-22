@@ -214,11 +214,31 @@ function outsideWebFileWindow(asset, now) {
   return now < release || now > expiration;
 }
 
-function contentAvailability(portal, asset, page, canPreview, now, diagnostics) {
-  const subject = asset ?? page;
+/** The publishing state of a page or web file; a state that is not exported counts as visible. */
+function publishingStateOf(portal, subject) {
   const stateId = normalize(field(subject.metadata ?? subject, 'publishingstateid'));
   const state = stateId ? (portal.publishingStates ?? []).find((item) => item.id === stateId) : null;
-  const unpublished = Boolean(state && !state.isVisible);
+  return { stateId, state, unpublished: Boolean(state && !state.isVisible) };
+}
+
+/** The Access Denied and Page Not Found pages, which every visitor reads whatever their state. */
+const servicePageIdsOf = (portal) =>
+  new Set(
+    (portal.siteMarkers ?? []).filter((marker) => SERVICE_MARKERS.has(marker.name)).map((marker) => marker.pageId),
+  );
+
+/**
+ * Whether a page is published for visitors without the preview right, in the default website language: the rule
+ * behind pageAccess's LANGUAGE_UNPUBLISHED and PAGE_UNPUBLISHED answers.
+ */
+export function isPublishedPage(portal, page) {
+  if (servicePageIdsOf(portal).has(page.id)) return true;
+  if (portal.language?.published === false) return false;
+  return !publishingStateOf(portal, localizedPortalPage(page, portal.language?.id)).unpublished;
+}
+
+function contentAvailability(portal, asset, page, canPreview, now, diagnostics) {
+  const { stateId, state, unpublished } = publishingStateOf(portal, asset ?? page);
   if (stateId && !state && portal.publishingStates)
     diagnostics.push({
       code: 'PUBLISHING_STATE_UNRESOLVED',
@@ -282,10 +302,8 @@ export function pageAccess(portal, target, identity = {}, { previewCookie, langu
   const { roles, hasRole, anonymousRoles } = pageRoleContext(portal, identity);
   const matchesRoles = roleMatcher({ roles, hasRole });
   const diagnostics = [];
-  const servicePageIds = new Set(
-    (portal.siteMarkers ?? []).filter((marker) => SERVICE_MARKERS.has(marker.name)).map((marker) => marker.pageId),
-  );
-  if (!asset && servicePageIds.has(page.id)) return { allowed: true, status: 200, reason: 'service-page', diagnostics };
+  if (!asset && servicePageIdsOf(portal).has(page.id))
+    return { allowed: true, status: 200, reason: 'service-page', diagnostics };
   // Preview Unpublished Entities website access (role-based; anonymous has no roles).
   const canPreview = canPreviewContent(portal, previewCookie, matchesRoles);
   const language = portal.websiteLanguages?.find((item) => item.id === languageId) ?? portal.language;

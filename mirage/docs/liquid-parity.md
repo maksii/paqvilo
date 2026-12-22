@@ -14,6 +14,7 @@ not proof that the service behaves the same online.
 ```sh
 paqvilo mirage liquid-inventory --portal <export> --json
 paqvilo mirage render-sweep --site <site> --persona all --out .paqvilo/sweep
+paqvilo mirage render-sweep --site <site> --published-only --cases cases.yml --expectations expected.yml
 paqvilo mirage inspect --source <export> --json
 ```
 
@@ -29,6 +30,51 @@ paqvilo mirage inspect --source <export> --json
 
 None of these establishes live parity; compare with a reference as described in
 [reference parity evidence](parity-evidence.md).
+
+## Render sweep cases and baseline
+
+`render-sweep` requests every page as exported, and the first local record for a page that reads `?id=`. Three options
+narrow and extend that:
+
+- `--published-only` leaves out the pages that visitors cannot read because of their publishing state or an
+  unpublished website language, the rule the runtime applies. The Access Denied and Page Not Found pages stay. The
+  report lists the skipped pages (`skippedUnpublished`).
+- `--cases FILE` adds declared requests, in a run of their own (`persona: cases`) on its own copy of the state.
+- `--expectations FILE` is a baseline of known failures.
+
+Both files hold a JSON or YAML list.
+
+```yaml
+# cases.yml
+- route: /orders/detail/ # a path; put the query in `query`
+  query: { orderid: A-1, mode: review } # or "orderid=A-1&mode=review"
+  role: Reviewers # a web role, a list of web roles or a persona; default anonymous
+  expect: { status: 200, contains: Reviewing A-1 } # optional; `expect: 302` is a status
+```
+
+`role` takes a persona (`anonymous`, `authenticated`, `all-roles`, `configured`) or exported web role names, which a
+synthetic contact holds together with the Authenticated Users role; an unknown name stops the sweep. `expect` takes
+`status`, `contains` and `notContains` (text or a list). A case fails like a swept page does (Liquid error, 5xx,
+request error, local injection) and when `expect` is not met; a 5xx status that the case expects is not a failure.
+An unmet expectation exits 1, also without `--strict`.
+
+```yaml
+# expected.yml
+- route: /broken/
+  outcome: liquid-error # liquid-error, server-error, request-failed, injected, expectation, or a list
+  reason: the hosted page shows the same error
+- route: /orders/detail/
+  query: '' # only the request without a query; leave `query` out for every query
+  persona: anonymous # or a case's role; leave out for every persona that requests the page
+  outcome: liquid-error
+  message: divide by zero # optional: every Liquid error of the page must contain it
+- unsupported: sitemap # an entry of the report's Liquid inventory `unsupported`
+```
+
+With `--expectations`, the sweep compares both ways and `--strict` changes nothing else: it exits 1 for a failure that
+no entry lists, and for a stale entry, one whose page no longer fails that way or is no longer requested. An entry that
+the run's `--path`, `--limit`, `--published-only` or `--persona` selection cannot request is listed as not checked.
+The report holds `baseline.known`, `unexpected`, `stale` and `notChecked`; `--ci` adds one line for them.
 
 ## Filters and HTML
 
