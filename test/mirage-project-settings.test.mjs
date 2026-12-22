@@ -9,6 +9,7 @@ import test from 'node:test';
 import { chromium } from 'playwright-core';
 import YAML from 'yaml';
 import list from '../lense/commands/list.mjs';
+import { runInit } from '../lense/commands/init.mjs';
 import { mirageCommandConfiguration, whoamiAddress } from '../lense/commands/mirage.mjs';
 import { applyProjectPort, loadDevTargets } from '../lense/config.mjs';
 import { inspectProjectPaths } from '../lense/project-check.mjs';
@@ -634,6 +635,21 @@ test('lense list --settings prints the port of the project file', async (t) => {
   assert.match(text, /^ +mirage project .*port 8791$/m);
   assert.doesNotMatch(text, /port 8790/);
   assert.equal(JSON.parse(await captureLog(t, () => list(null, { config, json: true }))).inEffect.mirage.port, 8791);
+  // A site that runs in Mirage only is never the portal in effect, so its own row has the port.
+  await write('service.yml', { ...API, port: 8792 });
+  const both = linkedCatalogue();
+  both.sites.api = { mirage: { runtime: { kind: 'dataverse-api' }, project: 'service.yml' } };
+  await write('paqvilo.config.yml', both);
+  assert.match(
+    await captureLog(t, () => list(null, { config, settings: true })),
+    /^ +mirage: project service\.yml, port 8792$/m,
+  );
+});
+
+test('whoami asks the default address for a site without a port', async (t) => {
+  const { write } = await folder(t, { version: 2, portals: [PORTALS[0]] });
+  const config = await write('paqvilo.config.yml', linkedCatalogue());
+  assert.equal(whoamiAddress(await configurationOf({ config }, 'whoami'), {}), 'http://127.0.0.1:8787');
 });
 
 /** What `work` prints with console.log. */
@@ -675,6 +691,37 @@ test('init --check reports the state folder and local file of linked and unlinke
   await write('api.yml', { ...API, stateFile: '.paqvilo/api/state.json' });
   await write('.gitignore', '.paqvilo/\nkept/\n*.local.yml\n');
   assert.deepEqual(await findings(), []);
+});
+
+// @test-kind contract: paqvilo init --check, the command the guides name, lists what Git would take (docs/configuration.md)
+test('paqvilo init --check prints the ignore findings and fails', async (t) => {
+  const { directory, write } = await folder(t, { ...API, stateFile: 'state.json' });
+  await write('api.local.yml', { port: 0 });
+  await write('paqvilo.config.yml', {
+    sites: { api: { mirage: { runtime: { kind: 'dataverse-api' }, project: 'api.yml' } } },
+  });
+  execFileSync('git', ['init', '--quiet'], { cwd: directory, env: gitEnvironment() });
+  const checked = async () => {
+    let exit;
+    const output = await captureLog(t, async () => {
+      exit = await runInit(['--check', directory, '--json']);
+    });
+    const found = JSON.parse(output).todo.filter(({ kind }) => kind.endsWith('_NOT_IGNORED'));
+    return { exit, found: found.map(({ kind, file, severity }) => [kind, file, severity]) };
+  };
+  assert.deepEqual(await checked(), {
+    exit: 1,
+    found: [
+      ['PROJECT_STATE_FOLDER_NOT_IGNORED', '.', 'error'],
+      ['PROJECT_LOCAL_FILE_NOT_IGNORED', 'api.local.yml', 'error'],
+    ],
+  });
+  // Without a usable catalogue the project files are checked all the same: they run with --project alone.
+  const { found } = await checked();
+  await fs.rm(path.join(directory, 'paqvilo.config.yml'));
+  assert.deepEqual((await checked()).found, found);
+  await write('.gitignore', 'state.json\nmirage-vault.key\nblobs/\n*.local.yml\n');
+  assert.deepEqual((await checked()).found, []);
 });
 
 test('the ignore rules of new projects cover the local files and state of a project', async (t) => {

@@ -15,7 +15,12 @@ import { readLocalFileSync } from './local-file.mjs';
 import { detectSourceDialect } from '../mirage/lib/source-dialect.mjs';
 import { discoverSolutionTrees, hasSolutionMetadata } from '../mirage/lib/solution-schema.mjs';
 import { solutionRootKind, SOLUTION_ROOT_KINDS } from '../mirage/solution-root-path.mjs';
-import { cataloguePortalSites, developmentScriptDrift, catalogueStartupProfiles } from './project-workflows.mjs';
+import {
+  cataloguePortalSites,
+  developmentScriptDrift,
+  catalogueStartupProfiles,
+  sharedProjectBrowsers,
+} from './project-workflows.mjs';
 import { GIT_HANG_GUARD_MS, GIT_MISSING_MESSAGE, gitMissing } from './git.mjs';
 import { paqviloCommand } from './command-hint.mjs';
 
@@ -292,6 +297,8 @@ function checkDevelopmentScripts(target, config, processEnv, manifest, diagnosti
       portalSites: cataloguePortalSites(catalogue),
       config: slash(config.startsWith('.') || path.isAbsolute(config) ? config : './' + config),
       startupProfiles: catalogueStartupProfiles(catalogue),
+      projectBrowsers: sharedProjectBrowsers(catalogue),
+      defaultSite: catalogue.root.defaultSite,
     }))
       diagnostics.push({
         code: 'DEVELOPMENT_SCRIPT_DRIFT',
@@ -685,17 +692,14 @@ export async function inspectProjectPaths(directory, { config, processEnv = proc
   try {
     catalogue = loadCatalogue({ config: configFile }, processEnv);
   } catch {
-    return {
-      ok: false,
-      sites,
-      diagnostics: [
-        {
-          code: 'CATALOGUE_INVALID',
-          file: configFile,
-          action: 'Repair the catalogue using init --check or the local configuration workspace.',
-        },
-      ],
-    };
+    diagnostics.push({
+      code: 'CATALOGUE_INVALID',
+      file: configFile,
+      action: 'Repair the catalogue using init --check or the local configuration workspace.',
+    });
+    // Project files run without a catalogue, so what Git would take is reported for them all the same.
+    await checkUnlinkedProjects(target, new Set(), add);
+    return { ok: false, sites, diagnostics };
   }
   const checked = new Set();
   for (const name of Object.keys(catalogue.sites)) {
@@ -709,6 +713,26 @@ export async function inspectProjectPaths(directory, { config, processEnv = proc
   }
   await checkUnlinkedProjects(target, checked, add);
   return { ok: sites.length > 0 && diagnostics.length === 0, sites, diagnostics };
+}
+
+const IGNORE_FINDINGS = new Set(['PROJECT_STATE_FOLDER_NOT_IGNORED', 'PROJECT_LOCAL_FILE_NOT_IGNORED']);
+
+/** `init --check`: what the scaffold still lacks, and the personal files that Git would take. */
+export async function completionReport(directory, options = {}) {
+  const report = checkProject(directory, options);
+  const { diagnostics } = await inspectProjectPaths(directory, options);
+  const found = new Map();
+  for (const { code, file, action } of diagnostics)
+    if (IGNORE_FINDINGS.has(code))
+      found.set(`${code} ${file}`, {
+        file: slash(path.relative(report.directory, file)) || '.',
+        kind: code,
+        severity: 'error',
+        text: action,
+      });
+  report.todo.push(...found.values());
+  report.ok = report.todo.length === 0;
+  return report;
 }
 
 // Only standalone Mirage reports have a runtime kind instead of portal counts.

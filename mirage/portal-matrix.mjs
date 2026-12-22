@@ -47,10 +47,10 @@ import { decodeXml } from './lib/xml-text.mjs';
  *   --preset PORTAL=NAME       preset applied to that portal's fresh sweep and runtime (repeatable)
  *   --use-state                sweep a copy of the developer's state instead of a fresh bootstrap
  *   --strict                   exit 1 on stage errors, 5xx or request failures, local injection
- *                              into non-documents, URLs claimed by different records without a
- *                              resolution, malformed URLs, failed serve checks or unexplained
- *                              import differences; exit 2 when a page sweep selected no page in any
- *                              portal. Liquid errors of a page are listed and do not fail:
+ *                              into non-documents, JSON responses that do not parse, URLs claimed by
+ *                              different records without a resolution, malformed URLs, failed serve
+ *                              checks or unexplained import differences; exit 2 when a page sweep
+ *                              selected no page in any portal. Liquid errors of a page are listed and do not fail:
  *                              render-sweep --strict fails on them
  *
  * Read-only for sources and developer state: nothing connects to a portal, PAC or a live
@@ -1259,6 +1259,7 @@ function compactSweepRun(run) {
     liquidErrorPages,
     liquidDiagnosticCounts: run.liquidDiagnosticCounts ?? {},
     injectedNonDocuments: run.injectedNonDocuments ?? [],
+    invalidJsonResponses: run.invalidJsonResponses ?? [],
     failures: run.failures ?? [],
     durationMs: run.durationMs ?? null,
   };
@@ -2127,6 +2128,12 @@ function addRunProblems(portal, stage, runs, problems) {
         portal: portal.id,
         stage,
         problem: `${run.persona}: local runtime injected into non-document ${injected.url}`,
+      });
+    for (const invalid of run.invalidJsonResponses ?? [])
+      problems.push({
+        portal: portal.id,
+        stage,
+        problem: `${run.persona}: ${invalid.url} sends JSON that does not parse: ${invalid.error}`,
       });
   }
 }

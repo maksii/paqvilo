@@ -94,6 +94,7 @@ export const CALLS = {
     'assertReportOutput(file, options)': (api, options, dir) =>
       api.assertReportOutput(path.join(dir, 'report.json'), options),
     'runBoundedStage(options)': (api, options) => api.runBoundedStage(options),
+    'renderSweep(options)': (api, options) => api.renderSweep(options),
     'browserChannel(options)': (api, options) => api.browserChannel(options),
     'browserLaunchOptions(options, config)': (api, options) => api.browserLaunchOptions(options),
     'windowsLaunchOptions(options)': (api, options) => api.windowsLaunchOptions(options),

@@ -160,6 +160,11 @@ test('nodeHeapMb and --node-heap set the heap limit of the runtime; without them
   const full = await run(['mirage', 'start', ...target, '--profile', 'full', '--json'], { FILL_HEAP: '1' });
   assert.equal(full.status, 1);
   assert.match(full.stdout, /ran out of heap memory.*--node-heap <MB> or mirage\.nodeHeapMb.*NODE_OPTIONS/);
+  // The message names the log and leaves out its native stack, which stays there.
+  const { message } = JSON.parse(full.stdout).error;
+  const [, log] = /See startup log: (.+)$/.exec(message);
+  assert.doesNotMatch(message, /v8::|FATAL ERROR|\n/);
+  assert.match(await fs.readFile(log, 'utf8'), /heap/i);
 
   assert.equal(await serveHeap(['serve', '--config', config, '--site', 'portal', '--profile', 'large']), 1500);
   assert.equal(await serveHeap(['serve', '--config', config, '--node-heap', '700']), 700);

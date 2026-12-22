@@ -58,6 +58,7 @@ import { watchRuntimeGone } from '../runtime-liveness.mjs';
 import { childGroupRecorder, endLeftoverGroups } from '../child-groups.mjs';
 import { companionLogLines, describeMirage, identifyMirage, imageName } from '../mirage-identity.mjs';
 import { printable } from '../printable.mjs';
+import { programNodeOptions } from '../program-node-options.mjs';
 import { runningLines } from '../running-report.mjs';
 // Every identity read of a recorded PID is awaited, so a start keeps its heartbeat and cancellation responsive.
 import {
@@ -1621,7 +1622,7 @@ function assertProjectFile(file) {
  * configuration without checking the source folder; without selectors, an unreadable working-directory catalogue
  * gives none (status then lists every recorded runtime). `pick` may complete the site and environment selection in
  * `values` before the catalogue site is loaded. A --project file that no longer exists is left to stop and status,
- * which still find the runtimes recorded for it.
+ * which still find the runtimes recorded for it. Inspect of given sources gets null when the catalogue cannot be used.
  */
 export async function mirageCommandConfiguration(
   values,
@@ -1647,7 +1648,11 @@ export async function mirageCommandConfiguration(
       resolveSources: action !== 'stop',
       browser,
     }),
-  );
+  ).catch((error) => {
+    if (action === 'inspect' && givenSourcesSuffice(values, error)) return null;
+    throw error;
+  });
+  if (!cfg) return null;
   // A source given in a folder without a catalogue runs the sample site with this folder's state (loadCatalogue).
   if (values.project && !values.config) {
     cfg.configDir = path.dirname(path.resolve(values.project));
@@ -1656,6 +1661,15 @@ export async function mirageCommandConfiguration(
   }
   return cfg;
 }
+
+/**
+ * Whether inspect can report the sources that its options name although the catalogue cannot be used: a file in this
+ * folder that is broken, or whose default site has no portal environment, says nothing about them.
+ */
+const givenSourcesSuffice = (values, error) =>
+  Boolean(values.project || values.source) &&
+  !['site', 'env', 'source-profile'].some((option) => values[option] !== undefined) &&
+  ['configuration_error', 'mirage_only_site'].includes(error.code ?? 'configuration_error');
 
 /**
  * The configuration `select` answers. For a dev whose project file has browser settings it is selected again with them:
@@ -1722,7 +1736,7 @@ function givenAddress(value) {
 export function whoamiAddress(cfg, args) {
   if (args.url) return givenAddress(args.url);
   if (args.env && cfg?.origin) return cfg.origin;
-  const port = runtimePort(cfg?.mirageConfig?.port, DEFAULT_PORT);
+  const port = runtimePort(cfg?.mirageConfig?.port ?? undefined, DEFAULT_PORT);
   if (port === 0)
     throw new Error(
       `Site ${cfg.siteName} gives its Mirage a free port (port 0), so there is no address to ask: pass --url with the address ${paqviloCommand(['mirage', 'status'])} prints.`,
@@ -2003,6 +2017,30 @@ export function catalogueArgs(cfg, args = {}, { requireProject = true } = {}) {
   if (effective.port === undefined && Number.isInteger(configured.port)) effective.port = String(configured.port);
   applyConfiguredPreset(effective, configured);
   return effective;
+}
+
+/**
+ * Inspect reads a catalogued site's linked project, as start runs it. An option that names or shapes one portal source
+ * describes that source instead, so the link is left out.
+ */
+function inspectedSite(cfg, args) {
+  const source = ['source', 'solution-root', 'solution-order', 'data-model', 'deployment-profile'];
+  if (args.project !== undefined || source.every((option) => args[option] === undefined)) return cfg;
+  return { ...cfg, mirageConfig: { ...cfg.mirageConfig, project: undefined } };
+}
+
+/**
+ * The options inspect runs with, and the project it reports or null. A project that cannot be used is a configuration
+ * error, whoever names its file.
+ */
+async function inspectedProject(cfg, args) {
+  try {
+    const effective = catalogueArgs(inspectedSite(cfg, args), args);
+    return { effective, project: effective.project ? await loadProject(effective.project) : null };
+  } catch (error) {
+    error.code ??= 'configuration_error';
+    throw error;
+  }
 }
 
 function applyConfiguredPreset(effective, configured) {
@@ -3213,8 +3251,10 @@ async function exitedBeforeReady(log, logRoot) {
     .filter((line) => !runtimeStartupEvent(line.trim()))
     .join('\n')
     .trim();
-  const details = said ? '\n' + said.slice(-3000) : '';
-  const heap = HEAP_EXHAUSTED.test(output) ? ` ${HEAP_ADVICE}` : '';
+  // A heap limit ends Node with a native stack that says nothing the advice does not; the log keeps it.
+  const exhausted = HEAP_EXHAUSTED.test(output);
+  const details = said && !exhausted ? '\n' + said.slice(-3000) : '';
+  const heap = exhausted ? ` ${HEAP_ADVICE}` : '';
   return new Error(`Mirage exited before it became ready.${heap} See startup log: ${log}${details}`);
 }
 
@@ -5064,6 +5104,17 @@ function stopHintOptions(portals, commands) {
   return { cli: TOOLKIT_CLI, ...(cwd ? { cwd } : {}) };
 }
 
+/** A runtime that answered on stdout keeps stderr for its warnings; they reach the reader as from one process. */
+function passedDiagnostics(result) {
+  try {
+    JSON.parse(result.stdout);
+  } catch {
+    return result;
+  }
+  process.stderr.write(result.stderr);
+  return { ...result, stderr: '' };
+}
+
 /** A diagnostic inspection can legitimately return a report with exit status 1. */
 export function inspectProcessResult(result) {
   if (result.error) throw result.error;
@@ -5451,6 +5502,38 @@ function validateAllowedOptions(args, action, allowedOptions) {
       });
 }
 
+/** The arguments of the runtime's own inspect. Without a configuration they are the options as they were given. */
+async function inspectCommandLine(cfg, args) {
+  if (!cfg) {
+    const given = MIRAGE_ACTION_OPTIONS.inspect.filter((option) => option !== 'json' && args[option] !== undefined);
+    const options = given.flatMap((option) =>
+      args[option] === true ? [`--${option}`] : [args[option]].flat().map((value) => `--${option}=${value}`),
+    );
+    return [path.join(MIRAGE_ROOT, 'cli.mjs'), 'inspect', ...options];
+  }
+  const { effective, project } = await inspectedProject(cfg, args);
+  // The Solution folders of the catalogue are left to the runtime, which reports them as its direct form does.
+  const { cli, values } = cliArgs(cfg, 'inspect', { ...effective, 'solution-root': args['solution-root'] }, project);
+  return [cli, ...values, ...inspectArguments(args, values)];
+}
+
+/** `mirage inspect`: the report of the runtime's own command line for the selected sources. */
+async function inspectSources(cfg, args) {
+  const runtime = [...programNodeOptions(), ...(await inspectCommandLine(cfg, args)), '--json'];
+  const result = spawnSync(process.execPath, runtime, {
+    ...(cfg?.customOrigin
+      ? { env: { ...process.env, MIRAGE_SETUP_RUNTIME: JSON.stringify({ sourceOrigin: cfg.origin }) } }
+      : {}),
+    encoding: 'utf8',
+    windowsHide: true,
+    maxBuffer: Infinity,
+  });
+  const { exitCode } = inspectProcessResult(passedDiagnostics(result));
+  // The runtime's report is the whole document, envelope first, with or without --json.
+  console.log(result.stdout.trimEnd());
+  return exitCode;
+}
+
 /**
  * `paqvilo mirage <action>`. `runtimeHost` replaces how the command reaches processes (see hostOf); the command line
  * passes none.
@@ -5459,6 +5542,7 @@ function validateAllowedOptions(args, action, allowedOptions) {
   const action = positionals[0] ?? 'status';
   validateMirageArguments(args, action);
   if (action === 'whoami') return whoami(cfg, args);
+  if (action === 'inspect') return inspectSources(cfg, args);
   const paths = miragePaths(cfg, args);
   const host = runtimeHost ? hostOf(runtimeHost) : SYSTEM_HOST;
   if (action === 'status') {
@@ -5521,29 +5605,6 @@ function validateAllowedOptions(args, action, allowedOptions) {
       },
       args.json,
     );
-  }
-  if (action === 'inspect') {
-    let project = null;
-    if (effective.project) {
-      project = await loadProject(effective.project);
-    }
-    // The Solution folders of the catalogue are left to the runtime, which reports them as its direct form does.
-    const given = { ...effective, 'solution-root': args['solution-root'] };
-    const { cli, values } = cliArgs(cfg, 'inspect', given, project);
-    const result = spawnSync(process.execPath, [cli, ...values, ...inspectArguments(args, values), '--json'], {
-      cwd: TOOL_ROOT,
-      ...(cfg.customOrigin
-        ? { env: { ...process.env, MIRAGE_SETUP_RUNTIME: JSON.stringify({ sourceOrigin: cfg.origin }) } }
-        : {}),
-      encoding: 'utf8',
-      windowsHide: true,
-      maxBuffer: 16 * 1024 * 1024,
-    });
-    const { report, exitCode } = inspectProcessResult(result);
-    // The runtime's inspect prints this report for both forms of the command.
-    if (args.json) print(report, true);
-    else process.stdout.write(result.stdout);
-    return exitCode;
   }
   const session = await host.start(cfg, effective, {
     paths,

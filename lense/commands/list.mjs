@@ -491,7 +491,7 @@ function printSite(site, context) {
   for (const env of site.environments) printEnvironment(site, env, current, width, inEffect);
   printSiteSelection(site);
   if (!site.environments.length && !site.mirageOnly) console.log('      (no environments configured)');
-  const mirage = site.mirage.resolved && mirageText(site.mirage.resolved, { port: false });
+  const mirage = site.mirage.resolved && mirageText(site.mirage.resolved, { port: site.mirageOnly });
   if (mirage) console.log(`      mirage: ${mirage}`);
   if (site.inventory?.components)
     console.log(
@@ -653,6 +653,13 @@ async function withPortInEffect(inEffect) {
   return applyProjectPort({ ...inEffect, mirageConfig: { ...inEffect.mirageConfig } }).catch(() => inEffect);
 }
 
+/** A site that runs in Mirage only is never the portal in effect, so its own row names its port. */
+async function setMirageOnlyPorts(sites) {
+  for (const { mirageOnly, mirage } of sites)
+    if (mirageOnly && mirage.resolved)
+      mirage.resolved = (await withPortInEffect({ mirageConfig: mirage.resolved })).mirageConfig;
+}
+
 export default async function list(_cfg, args) {
   const catalogue = { ...loadCatalogue(catalogueOptions(args)), worktrees: new Map() };
   let inEffect = null;
@@ -720,6 +727,7 @@ export default async function list(_cfg, args) {
     });
     return usable ? 0 : 1;
   }
+  await setMirageOnlyPorts(sites);
   printListText({
     catalogue,
     sites,

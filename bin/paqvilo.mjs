@@ -2,6 +2,7 @@
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
+import { parseArgs } from 'node:util';
 
 // npm installs the toolkit on other Node versions too (package.json engines), so the requirement is checked here. The
 // toolkit's own modules are imported after it: an older Node may be unable to load them.
@@ -22,7 +23,7 @@ if (!process.versions.node.startsWith('26.'))
   console.error(
     `paqvilo: warning: Paqvilo supports Node.js ${MINIMUM_NODE} or later in the 26.x line; this is Node.js ${process.versions.node}.`,
   );
-const { parseOptions, SETUP_DOCTOR_OPTIONS, ANALYZE_OPTIONS } = await import('../lense/cli-options.mjs');
+const { parseOptions, SETUP_DOCTOR_OPTIONS, ANALYZE_OPTIONS, LENSE_OPTIONS } = await import('../lense/cli-options.mjs');
 const { failedResult, helpText, unknownNameError } = await import('../lense/cli-contract.mjs');
 const { MIRAGE_TOOLS, MIRAGE_TOOL_USAGE_EXIT, MIRAGE_LIFECYCLE, MIRAGE_CORE_COMMANDS, mirageToolHelp } =
   await import('../mirage/tool-registry.mjs');
@@ -65,7 +66,8 @@ const ANALYZE_HELP = `Usage: paqvilo analyze [--source PATH | --project FILE | -
 Review declared Power Platform sources locally, including standalone Dataverse projects.
   --source PATH    Review a source folder or supported package without a catalogue.
                    With --config or --site, --source overrides the selected site's portal source; with --all the same folder is applied to every site. Without a catalogue it is a standalone folder.
-  --project FILE   Review a Mirage project's declared sources without a portal.
+  --project FILE   Review a Mirage project's declared sources, and the portal it inherits from a catalogue
+                   (portals: [] in the project excludes it).
   --config FILE    Select a catalogue and its declared source roots.
   --site NAME      Select a catalogue site, including a standalone runtime.
   --source-profile NAME
@@ -85,6 +87,10 @@ Review declared Power Platform sources locally, including standalone Dataverse p
 Analysis does not run builds, project modules, native tools, flows or live requests.
 See docs/static-analysis.md for supported source formats and evidence boundaries.`;
 const LENSE_CLI = '../lense/cli.mjs';
+// Both forms of mirage inspect are one command; options may precede its name.
+const inspectsSources = (items) =>
+  parseArgs({ args: items, options: LENSE_OPTIONS, allowPositionals: true, strict: false }).positionals[0] ===
+  'inspect';
 const argv = process.argv.slice(2);
 const [product, ...args] = argv;
 // A flag after the option terminator is a positional value, never a request for help/JSON.
@@ -262,7 +268,7 @@ if (['lense', 'mirage', 'dataverse'].includes(product) && args.length === 1 && [
   } else if (args[0] === 'demo') {
     program = '../lense/commands/demo.mjs';
     forwarded = args.slice(1);
-  } else if (lifecycle.has(args[0])) {
+  } else if (lifecycle.has(args[0]) || inspectsSources(args)) {
     program = LENSE_CLI;
     forwarded = ['mirage', ...args];
   } else if (tools.has(args[0])) {

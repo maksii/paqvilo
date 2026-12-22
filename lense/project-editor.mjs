@@ -15,6 +15,7 @@ import {
   startupProfileWorkflows,
   cataloguePortalSites,
   catalogueStartupProfiles,
+  sharedProjectBrowsers,
 } from './project-workflows.mjs';
 
 const json = (value) => JSON.stringify(value, null, 2) + '\n';
@@ -70,6 +71,10 @@ function browserLaunches({ sites, portalSites, browser, label, sourceRoot, siteR
   );
 }
 
+/** A `pre` or `post` hook of an existing script: npm runs it with that script, so it needs no task of its own. */
+const runsWithAnother = (scripts, script) =>
+  [/^pre/, /^post/].some((hook) => hook.test(script) && Object.hasOwn(scripts, script.replace(hook, '')));
+
 export function editorFiles({
   name,
   sites,
@@ -82,17 +87,18 @@ export function editorFiles({
   config = '${workspaceFolder}/paqvilo.config.yml',
   startupProfiles = {},
   standaloneProjects = [],
+  projectBrowsers = {},
+  standaloneBrowsers = {},
+  defaultSite,
 }) {
   const prefix = name[0].toUpperCase() + name.slice(1);
   const label = (script) => `${prefix}: ${script}`;
-  const workflows = {
-    ...developmentWorkflows({ sites, portalSites, browser, config, startupProfiles }),
-    ...startupProfileWorkflows({ sites, browser, config, startupProfiles }),
-  };
+  const options = { sites, portalSites, browser, config, startupProfiles, projectBrowsers, defaultSite };
+  const workflows = { ...developmentWorkflows(options), ...startupProfileWorkflows(options) };
   // Remove stale generated site tasks while keeping project-authored shortcuts.
   const generated = generatedDevelopmentScripts(scripts, sites);
   const tasks = Object.entries(scripts)
-    .filter(([script]) => !generated.has(script))
+    .filter(([script]) => !generated.has(script) && !runsWithAnother(scripts, script))
     .map(([script]) => ({
       label: label(script) + (workflows[script] ? ' (project script)' : ''),
       type: 'npm',
@@ -102,10 +108,10 @@ export function editorFiles({
     }));
   for (const [script, workflow] of Object.entries(workflows))
     tasks.push(cliTask(label(script), workflow, DEV_PROBLEM_MATCHER));
-  for (const file of standaloneProjects)
-    tasks.push(
-      cliTask(label(`mirage:dev (${file})`), standaloneWorkflow({ file, browser }), STANDALONE_PROBLEM_MATCHER),
-    );
+  for (const file of standaloneProjects) {
+    const workflow = standaloneWorkflow({ file, browser, own: standaloneBrowsers[file] });
+    tasks.push(cliTask(label(`mirage:dev (${file})`), workflow, STANDALONE_PROBLEM_MATCHER));
+  }
   const configurations = browserLaunches({ sites, portalSites, browser, label, sourceRoot, siteRoots });
   // Plug-ins run on the .NET Framework on Windows and on .NET on macOS and Linux; a project may be opened on any of them.
   const plugInDebuggers = { '.NET Framework': 'clr', '.NET (macOS, Linux)': 'coreclr' };
@@ -211,11 +217,15 @@ async function standaloneProjectFiles(target) {
   const entries = await fs.readdir(target, { withFileTypes: true });
   const candidates = entries.filter((entry) => entry.isFile() && PROJECT_FILE.test(entry.name)).map(({ name }) => name);
   const files = [],
+    browsers = {},
     warnings = [];
   for (const file of candidates.sort(/* NOSONAR: preserve default string coercion */)) {
     try {
-      const { runtime } = await loadProjectConfig(path.join(target, file), { checkSources: false });
-      if (runtime?.kind && runtime.kind !== 'power-pages') files.push(file);
+      const { runtime, browser } = await loadProjectConfig(path.join(target, file), { checkSources: false });
+      if (runtime?.kind && runtime.kind !== 'power-pages') {
+        files.push(file);
+        if (browser) browsers[file] = browser;
+      }
     } catch (error) {
       // Other tools use the same suffix, so only a file named for Mirage is reported.
       if (file.toLowerCase().startsWith('mirage'))
@@ -228,7 +238,24 @@ async function standaloneProjectFiles(target) {
         });
     }
   }
-  return { files, warnings };
+  return { files, browsers, warnings };
+}
+
+/** The `browser` mapping of each site's linked project file, its personal `.local` file over it. */
+async function linkedProjectBrowsers(catalogue) {
+  const browsers = sharedProjectBrowsers(catalogue);
+  for (const [name, site] of Object.entries(catalogue.sites)) {
+    const where = { ...catalogueFolders(catalogue), sourceDir: site.sourceDir };
+    const { project } = resolveMirageConfig(site.mirage, where);
+    if (!project) continue;
+    try {
+      const { browser } = await loadProjectConfig(project, { checkSources: false });
+      if (browser) browsers[name] = browser;
+    } catch {
+      /* the shared file stands: the command that reads the project reports it */
+    }
+  }
+  return browsers;
 }
 
 /* NOSONAR */ export async function refreshEditor(
@@ -289,9 +316,13 @@ async function standaloneProjectFiles(target) {
   const startupProfiles = catalogueStartupProfiles(catalogue);
   const portalSites = cataloguePortalSites(catalogue);
   const standalone = workspaceOnly ? { files: [], warnings: [] } : await standaloneProjectFiles(target);
+  const projectBrowsers = await linkedProjectBrowsers(catalogue);
   const files = editorFiles({
     startupProfiles,
     standaloneProjects: standalone.files,
+    standaloneBrowsers: standalone.browsers,
+    projectBrowsers,
+    defaultSite,
     name,
     sites: resolved.sites.map((site) => site.name),
     portalSites,
@@ -368,6 +399,8 @@ async function standaloneProjectFiles(target) {
       portalSites,
       config: scriptConfig,
       startupProfiles,
+      projectBrowsers: sharedProjectBrowsers(catalogue),
+      defaultSite: catalogue.root.defaultSite,
       // A hand-written project keeps its own scripts: only commands that were generated are proposed for change.
     }).filter((change) => scaffolded || (!change.custom && change.action !== 'add')),
   };

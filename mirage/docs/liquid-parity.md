@@ -56,26 +56,43 @@ Both files hold a JSON or YAML list.
 `role` takes a persona (`anonymous`, `authenticated`, `all-roles`, `configured`) or exported web role names, which a
 synthetic contact holds together with the Authenticated Users role; an unknown name stops the sweep. `expect` takes
 `status`, `contains` and `notContains` (text or a list). A case fails like a swept page does (Liquid error, 5xx,
-request error, local injection) and when `expect` is not met; a 5xx status that the case expects is not a failure.
-An unmet expectation exits 1, also without `--strict`.
+request error, local injection, JSON that does not parse) and when `expect` is not met; a 5xx status that the case
+expects is not a failure. An unmet expectation exits 1, also without `--strict`. The list of cases must not be empty.
+
+A response sent with a JSON type (`application/json`, `text/json` or a `+json` type) and a 2xx status must parse as
+JSON; otherwise it is an `invalid-json` failure, which `--strict` and a baseline fail on. The report names the pages
+with the parser's message (`invalidJsonResponses`).
 
 ```yaml
 # expected.yml
 - route: /broken/
-  outcome: liquid-error # liquid-error, server-error, request-failed, injected, expectation, or a list
+  outcome: liquid-error # liquid-error, server-error, request-failed, injected, invalid-json, expectation, or a list
   reason: the hosted page shows the same error
 - route: /orders/detail/
   query: '' # only the request without a query; leave `query` out for every query
   persona: anonymous # or a case's role; leave out for every persona that requests the page
   outcome: liquid-error
   message: divide by zero # optional: every Liquid error of the page must contain it
+- route: /reports/* # "*" stands for any characters of the path
+  outcome: invalid-json
+- message: 'Value cannot be null. Parameter name: key' # no route: this Liquid error on any page
+  outcome: liquid-error
 - unsupported: sitemap # an entry of the report's Liquid inventory `unsupported`
 ```
+
+One entry can cover a failure that many pages share, such as an error of a header template: give a `route` with `*`,
+or leave `route` out and give the `message`. An entry without `route` names Liquid errors only. A request with several
+different errors needs an entry for each of them.
+
+The list may be empty (`[]`): then every failure is unexpected, and a portal without failures passes. A file that holds
+only comments has no list and is refused.
 
 With `--expectations`, the sweep compares both ways and `--strict` changes nothing else: it exits 1 for a failure that
 no entry lists, and for a stale entry, one whose page no longer fails that way or is no longer requested. An entry that
 the run's `--path`, `--limit`, `--published-only` or `--persona` selection cannot request is listed as not checked.
-The report holds `baseline.known`, `unexpected`, `stale` and `notChecked`; `--ci` adds one line for them.
+A shared entry is stale when no page it names fails that way; it is not checked in a run that leaves such a page out.
+The report holds `baseline.file`, `known`, `unexpected`, `stale` and `notChecked`; `--ci` adds one line for them.
+A program runs the same sweep with [`renderSweep`](../../docs/public-api.md#sweeping-every-page-from-a-program).
 
 ## Filters and HTML
 

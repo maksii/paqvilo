@@ -23,6 +23,8 @@ export function jsonEnvelope(text, { command, positionals }) {
           code: error?.code ?? 'check_failed',
           message: error?.message ?? error?.reason ?? 'Command failed',
         };
+  // The report of inspect arrives whole from the runtime and is printed as it is.
+  if (result?.command === 'mirage' && result.action === 'inspect') return text;
   if (Array.isArray(result)) result = { results: result };
   if (Array.isArray(result.reports))
     result.reports = result.reports.map((report) => ({

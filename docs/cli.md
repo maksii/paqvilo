@@ -114,8 +114,9 @@ prints one line per persona, `mirage baseline-suite` one line per scenario befor
 the exported traces, all without these fields. A failed
 `node scripts/ensure-dependencies.mjs --check --json` has its message as text in `error`.
 
-`mirage bootstrap-report` and `lense doctor` print the same report for the same sources. With `--timings` they also
-report when they ran and how long they took: `generatedAt` and `summary.timings`, or `elapsedMs` per site.
+`mirage bootstrap-report` and `lense doctor` each print the same report on every run over the same sources. With
+`--timings` they also report when they ran and how long they took: `generatedAt` and `summary.timings`, or `elapsedMs`
+per site.
 
 A reader may close the output early (`paqvilo mirage preflight --json | head`). The command then ends without an error
 message and keeps its own exit status. `mirage serve` and other commands that run until you stop them shut down, as after
@@ -192,7 +193,8 @@ is `invalid_argument`, `mirage data bogus` is `MIRAGE_FAILED` and `mirage trace 
 
 An unknown option fails in one line, also beside `--help`:
 `paqvilo: Unknown option '--bogus'. Run with --help to see supported options.` (the prefix can name the command, such as
-`paqvilo init:` or `paqvilo dataverse:`; direct Mirage commands and public tools print no prefix). An option of
+`paqvilo init:` or `paqvilo dataverse:`; `mirage inspect`, other direct Mirage commands and public tools print no
+prefix). An option of
 another action fails the same way (`--limit is not supported by list`), and so does an option without its value
 (`Option '--config <value>' argument missing. Run with --help to see supported options.`). The exit code is the
 command's argument-error code: 2 for `mirage preflight`, `render-sweep`, `portal-matrix`, `liquid-inventory` and
@@ -201,7 +203,7 @@ command's argument-error code: 2 for `mirage preflight`, `render-sweep`, `portal
 In a command that accepts `--json`, the error is then JSON on stdout. An unknown option has the code
 `unsupported_option` in every such command, and a missing catalogue (no `--config` and no `paqvilo.config.yml` in the
 working directory, or a `--config` file that does not exist) has the code `CONFIG_NOT_FOUND`; `setup` instead opens the
-workspace that creates that file. Other argument errors keep the code of their command family:
+workspace that creates that file, and `mirage status` and `mirage stop` work on the runtimes of the removed catalogue. Other argument errors keep the code of their command family:
 
 | Commands                                                                        | Code of other argument errors                                         |
 | ------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
@@ -214,9 +216,12 @@ workspace that creates that file. Other argument errors keep the code of their c
 
 A rejected duplicate option is `invalid_argument`.
 
-`paqvilo mirage inspect` and `paqvilo lense mirage inspect` give the same failure the same exit status, code and
-message: `invalid_argument` for a wrong option or value, `configuration_error` for a catalogue or project that cannot be
-used and `command_failed` for a failure of the inspection itself, beside the codes that name their cause.
+`paqvilo mirage inspect` and `paqvilo lense mirage inspect` are one command: the same help, report, exit status and
+error document, with the code `invalid_argument` for a wrong option or value, `configuration_error` for a catalogue or
+project that cannot be used and `command_failed` for a failure of the inspection itself, beside the codes that name their
+cause. For a site with `mirage.project` it reports that project, as `mirage start` runs it; `--source`,
+`--solution-root`, `--solution-order`, `--data-model` or `--deployment-profile` inspects the portal source instead.
+`--source` and `--project` without `--site` and `--env` work beside a catalogue that cannot be used.
 
 ### Errors about names, files and ports
 

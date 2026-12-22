@@ -339,6 +339,52 @@ export function assertReportOutput(
   file: string,
   options?: { sourceRoots?: (string | null | undefined)[]; inputFiles?: (string | null | undefined)[] },
 ): Promise<void>;
+/** Options of `mirage render-sweep`; give one of `site`, `source` and `project`. */
+export interface RenderSweepOptions {
+  site?: string;
+  env?: string;
+  config?: string;
+  repo?: string;
+  sourceProfile?: string;
+  source?: string;
+  /** With `source` only. */
+  solutionRoots?: string[];
+  project?: string;
+  portal?: string;
+  /** `anonymous` (default), `authenticated`, `all-roles`, `configured`, `both` or `all`. */
+  persona?: string;
+  preset?: string;
+  state?: string;
+  /** Sweep only the pages whose URL starts with this. */
+  path?: string;
+  limit?: number;
+  publishedOnly?: boolean;
+  /** The file of declared requests. */
+  cases?: string;
+  /** The baseline file of known failures. */
+  expectations?: string;
+  strict?: boolean;
+  /** Keep a sample of every response body in the results. */
+  keepBodies?: boolean;
+}
+/**
+ * Requests every exported page of a portal from a private local runtime. `ok` says whether the command would exit
+ * with 0.
+ */
+export function renderSweep(options: RenderSweepOptions): Promise<
+  JsonObject & {
+    ok: boolean;
+    runs: JsonObject[];
+    summary: JsonObject[];
+    baseline?: {
+      file: string;
+      known: JsonObject[];
+      unexpected: JsonObject[];
+      stale: JsonObject[];
+      notChecked: JsonObject[];
+    };
+  }
+>;
 /** Runs a program without a shell, with a time limit that ends its whole process tree. */
 export function runBoundedStage(options: {
   command: string;

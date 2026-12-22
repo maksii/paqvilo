@@ -82,6 +82,19 @@ const commands = {
  * `mirage <action>`, then by command, then `*`. A missing entry uses the overview's own description.
  */
 const sharedOptionHelp = {
+  // Inspect starts nothing: these say what it reports and checks.
+  preset: {
+    'mirage inspect':
+      "  --preset <name>   startup preset to check and report (default: the project's or catalogue site's); nothing\n                    is applied",
+  },
+  'preset-mode': {
+    'mirage inspect': '  --preset-mode bootstrap|always  startup preset mode to report; nothing is applied',
+  },
+  'apply-configuration': {
+    'mirage inspect':
+      "  --apply-configuration          check as a start that applies the preset's linked configuration",
+  },
+  portal: { 'mirage inspect': '  --portal <id>     report one portal of --project (default: every portal)' },
   env: {
     'model-driven': '  --env <name>      declared model-driven reference ID',
     '*': '  --env <name>      catalogue environment',
@@ -101,7 +114,7 @@ const sharedOptionHelp = {
     dev: '  --path <urlpath>  optional first tab only',
     verify: '  --path <urlpath>  page to test',
     agent: '  --path <urlpath>  navigate: portal path to open',
-    'model-driven': '  --path <urlpath>  dev: start path of the app tab',
+    'model-driven': '  --path <urlpath>  start path of the app tab',
     'mirage dev': '  --path <urlpath>  optional first tab only',
     mirage: '  --path <urlpath>  dev: optional first tab only',
   },

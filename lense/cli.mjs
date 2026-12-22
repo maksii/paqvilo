@@ -9,7 +9,7 @@ import {
   LENSE_COMMAND_OPTIONS as allowed,
 } from './cli-options.mjs';
 import { invocationOptions, lenseActions, lenseCommandHelp } from './cli-help.mjs';
-import { errorDetails, jsonRequested, unknownNameError } from './cli-contract.mjs';
+import { errorDetails, failureCode, jsonRequested, unknownNameError } from './cli-contract.mjs';
 import { failureDocument, jsonEnvelope } from './cli-envelope.mjs';
 import { printableText } from './printable.mjs';
 
@@ -18,6 +18,10 @@ endOnLostReader();
 // Loaded by the commands that read the catalogue: its settings contracts load the Mirage library, which help, a
 // refused command line and the commands that need no catalogue must not wait for.
 const configuration = () => import('./config.mjs');
+
+// `paqvilo mirage inspect` and `paqvilo lense mirage inspect` are one command. It takes few options, and it names a
+// failure as the other Mirage commands print it: without a prefix.
+const inspectsSources = ([command, action]) => command === 'mirage' && action === 'inspect';
 
 const HELP = `paqvilo lense - work on Power Pages and model-driven apps with local sources
 
@@ -209,17 +213,19 @@ try {
         error: errorDetails(err, code),
       }),
     );
-  else console.error(printableText(`paqvilo: ${err.message}`));
+  else console.error(printableText(inspectsSources(parsedPositionals) ? err.message : `paqvilo: ${err.message}`));
   process.exit(1);
 }
 
 const command = positionals[0];
+const inspects = inspectsSources(positionals);
 if (values.json || command === 'agent') {
   const print = console.log.bind(console);
   console.log = (value) => print(jsonEnvelope(value, { command, positionals }));
 } else
   // Names, messages and paths of a source are untrusted text for a terminal, in every text report and failure.
-  for (const stream of ['log', 'error']) {
+  // The report of inspect is a JSON document with or without --json, so only its failures are filtered.
+  for (const stream of inspects ? ['error'] : ['log', 'error']) {
     const print = console[stream].bind(console);
     console[stream] = (...values) =>
       print(...values.map((value) => (typeof value === 'string' ? printableText(value) : value)));
@@ -306,7 +312,7 @@ if (values.help) {
   } catch (error) {
     if (values.json || command === 'agent')
       console.log(JSON.stringify(failureDocument(error, { command, phase: 'arguments' })));
-    else console.error(`paqvilo: ${error.message}`);
+    else console.error(inspects ? error.message : `paqvilo: ${error.message}`);
     process.exit(1);
   }
   const usage = lenseCommandHelp(command, positionals[1], HELP);
@@ -329,6 +335,8 @@ try {
     throw new Error(`Unexpected positional argument: ${positionals[2]}`);
   if (command === 'mirage' && positionals.length > 2)
     throw new Error('mirage accepts one action: init, start, dev, status, whoami, inspect or stop');
+  // An option that inspect does not take is refused as such, before a check of its value.
+  if (inspects) (await import('./commands/mirage.mjs')).validateMirageArguments(values, 'inspect');
   for (const option of Object.keys(values))
     if (!allowed[command].includes(option))
       throw Object.assign(new Error(`--${option} is not supported by ${command}`), { code: 'unsupported_option' });
@@ -365,8 +373,7 @@ try {
       throw new Error('--path must be an origin-relative path');
   }
 
-  // mirage inspect refuses it in the words of its direct form (validateMirageArguments).
-  const inspects = command === 'mirage' && positionals[1] === 'inspect';
+  // mirage inspect names the two options in its own words (validateMirageArguments).
   if (!inspects && values.project && values['source-profile'] && values['source-profile'] !== 'default')
     throw new Error(
       'Choose --project for project-file paths or --source-profile for a catalogue site. They cannot be combined.',
@@ -435,8 +442,12 @@ try {
   if (typeof code === 'number') process.exitCode = commandExitCode(code, process.exitCode);
 } catch (err) {
   startup?.fail(err.message);
+  if (inspects) {
+    const { failedMirageCommand } = await import('../mirage/cli-output.mjs');
+    err.message = failedMirageCommand(err, process.argv.slice(2), failureCode(err, phase)).error.message;
+  }
   if (values.json || command === 'agent') console.log(JSON.stringify(failureDocument(err, { command, phase })));
-  else console.error(`paqvilo: ${err.message}`);
+  else console.error(inspects ? err.message : `paqvilo: ${err.message}`);
   const starting = command === 'dev' || (command === 'mirage' && ['dev', 'start'].includes(positionals[1]));
   // Starting a project that has no configuration yet opens setup in the browser, when a person runs it in a terminal.
   if (
