@@ -49,8 +49,9 @@ e-mail drafts, business process flow instances, `GenerateSocialProfile`) use the
 
 The navigation of a single-table lookup decides which table an `@odata.bind` ID is read in. The entity set in the link only
 has to exist: `"x_region@odata.bind": "/accounts(<region id>)"` links the region. This was recorded on the Dataverse Web
-API (create, update, update in a change set) and the portal Web API (create, update); a portal `$ref` was not recorded
-with another entity set. Mirage reports such a link as
+API (create, update, update in a change set), the portal Web API (create, update) and a portal `$ref` of a single-valued
+navigation. A `$ref` with an ID the lookup's table does not have answers 404 `9004010D`, and one with an entity set that does
+not exist 400 `9004010D`. Mirage reports a bind through another set as
 `BIND_ENTITY_SET_UNEXPECTED` in the diagnostics list, because it is usually a mistake. An entity set that does not exist
 answers 400 `0x80060888` on the Dataverse Web API and 500 `9004010A` on the portal, and nothing is written.
 
@@ -179,7 +180,8 @@ gets three more changes, which `q.xml` shows:
 A scoped read (every grant that applies is something other than Global) returns each row once. Subgrids, Liquid and the
 portal Web API `fetchXml` option send `distinct="true"`, whatever the query says, so overlapping permission paths add no
 duplicate rows. The row count, the page count and `MoreRecords` follow. A query that says `distinct="false"` reports
-`PERMISSION_QUERY_DISTINCT_FORCED`. Aggregates still count one row per permission path. A Web API read under a Global
+`PERMISSION_QUERY_DISTINCT_FORCED`. Aggregates get the attribute too, but still count every
+joined row and one row per permission path. A Web API read under a Global
 grant keeps the authored value, and omission there means false, so an authored join can return the root row once per
 joined row.
 
@@ -188,8 +190,9 @@ joined row.
 | Parent scope through a many-to-many relationship, with a contact scope above it  | Recorded 2026-12-22, two runs |
 | Authored `distinct="false"`, aggregates and Global grants, in Liquid and Web API | Recorded 2026-10-16           |
 | `count`, `page`, `distinct` and `ne` in `q.xml` of a query without an aggregate  | Recorded 2026-12-22, two runs |
-| `count` and `page` in an aggregate Liquid query                                  | Inferred from other queries   |
-| A join under a Global permission in a query without `distinct`                   | Inferred: read as `false`     |
+| `count`, `page` and `distinct` in `q.xml` of an aggregate Liquid query           | Recorded 2026-12-22, two runs |
+| A join under Global, Contact and Parent permissions, with and without `distinct` | Recorded 2026-12-22, two runs |
+| A join from a Global table to a table with a scoped permission                   | Not recorded: read as Global  |
 | Contact, account and self scopes without a parent                                | Inferred: no join adds a row  |
 
 A synchronous plug-in step on the read receives the query with the permission joins. For a subgrid that is a
@@ -216,8 +219,19 @@ A `link-entity` to a table that is not enabled for the Web API is accepted at an
 columns. Such a link only connects two tables. A selected column of that table, or a condition on one, answers 403
 `90040101` "Attribute `<column>` in table `<table>` is not enabled for Web Api."; a column missing from the fields setting
 of an enabled table answers the same text. Table permissions still apply to the table in the middle. An order, an
-aggregate, `<all-attributes/>` and a join on a column no relationship uses were not recorded for such a table; Mirage
-refuses them the same way.
+aggregate, a grouping and `<all-attributes/>` ("Attribute All Columns in table …") are refused the same way. An `exists` link
+and a count over the enabled table are accepted. An outer link from an enabled table may join on any two columns (recorded
+for two text columns). The key and the join column of a table that is not enabled serve only the join: as a selected, ordered,
+aggregated or filtered column they answer the same 403. So does a condition that names the link with `entityname`, also a
+`null` test on an outer link (all recorded). Mirage refuses an inner link on a column no relationship uses; that was not
+recorded.
+
+A column that the query uses only in an `<order>` of its root table is part of the answer, in every row that has a value
+(recorded 2026-12-22, two runs). Mirage leaves it out with `top`, `distinct` and `aggregate`, and lists it in `@odata.context`
+when the first row has it. Both follow a direct Dataverse read; the portal's own answer was not recorded there.
+
+Two access rules have no recording: Power Pages column permissions, and a column hidden by column security from a visitor under
+[enhanced authorization](#enhanced-authorization). Check both on your site before you rely on them.
 
 ### Join budgets
 
@@ -307,7 +321,7 @@ quote that ends the value early, and an `&` that starts no entity:
 | Portal Web API                 | 500 `9004010A`                                                             |
 | Dataverse Web API and plug-ins | 400 `0x80040201` "Invalid XML."                                            |
 
-All three texts were recorded for Liquid. The other lanes were recorded with the `<` only.
+All three texts were recorded in every lane.
 
 #### Native-classic profile
 
@@ -490,9 +504,12 @@ Dataverse Web API gives a read without unmasked data. This applies to the portal
 `$apply`, `$expand` options and `fetchXml`), Liquid `fetchxml`, lists and search. The portal Web API answers it as 400
 `9004010D` with the Dataverse code in `innererror` when `Webapi/error/innererror` is on. A column security profile's
 Read unmasked setting does not lift the refusal, because a portal read never asks for unmasked data. A secured column
-the principal cannot read is evaluated as empty and is not refused, so `null` and `not-in` conditions match it. This portal
-case was not recorded. In the Dataverse Web API's `fetchXml` and in plug-in queries, a FetchXML or `QueryExpression`
-condition on such a column matches no row, also with `null` and `not-null`; another branch of an `or` filter can still match
+the principal cannot read is evaluated as empty and is not refused, so `null` and `not-in` conditions match it.
+
+In the standard model a visitor without a column security profile reads a secured column: its values are returned, `null`
+finds the empty rows, and `ne` and `not-in` include them (recorded 2026-12-22, two runs). Column security profiles protect a
+column from visitors only under enhanced authorization; a read of a hidden column there was not recorded. In the Dataverse Web API's `fetchXml` and in plug-in queries, a FetchXML or `QueryExpression`
+condition on a hidden column matches no row, also with `null` and `not-null` and in a comparison of two columns (`valueof`); another branch of an `or` filter can still match
 (recorded). Notes and attachment listings read their annotation
 rows through the same masking. The SharePoint document listing returns only file and folder names, sizes, types and
 dates.

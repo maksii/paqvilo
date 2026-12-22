@@ -149,7 +149,7 @@ import {
 } from './lib/liquid.mjs';
 import { formContentStyles } from './lib/form-head.mjs';
 import { emptyUnmappedLiquidFetchXml, observedLiquidEntityRead } from './lib/liquid-missing-data.mjs';
-import { observedPageQueryValidation } from './lib/page-query-validation.mjs';
+import { pagePathRefusal, pageQueryRefusal } from './lib/page-request-validation.mjs';
 import { observedPageErrorResponse, platformErrorDocument } from './lib/page-error-presentation.mjs';
 import { initialState } from './lib/bootstrap.mjs';
 import { contentPolicyDefaults as resolvePolicyDefaults } from './lib/content-policy-defaults.mjs';
@@ -2937,6 +2937,21 @@ async function startSimulator(options) {
       contactId,
       roles: selected.roles ?? [],
     };
+  };
+  /** Answers a page request whose address a hosted site refuses (lib/page-request-validation.mjs): its own error page. */
+  const refusePageAddress = (res, url, refusal, observed) => {
+    // The site's recorded error page, with its snippet and server log.
+    if (observed?.pageErrorPresentation === 'generic-error') throw error(refusal.message, refusal.status, refusal.code);
+    recordDiagnostic({ code: refusal.code, path: url.pathname, message: refusal.message });
+    const routed = trace.getStore();
+    if (routed) routed.httpError = { code: refusal.code, message: refusal.message };
+    res.writeHead(refusal.status, {
+      ...PAGE_HEADERS,
+      ...siteHeaders(portal, { confinement: confinementPolicy(), freshNonce: true }),
+      'content-type': 'text/html; charset=utf-8',
+      'x-sim-route': 'request-validation',
+    });
+    res.end(platformErrorDocument());
   };
   const recordDiagnostic = (d) => {
     if (d.preset && d.code?.startsWith('PACK_CONFIGURATION_PRESET_LINK')) {
@@ -8300,6 +8315,10 @@ async function startSimulator(options) {
     // own responses past the origin boundary; the administration keeps its own headers.
     if (!onAdmin(req) && !onApps(req) && !url.pathname.startsWith('/__sim')) sendEveryResponseHeaders(res);
     if (!onAdmin(req) && !onApps(req) && privateSiteAdmission() && !hasPrivateSiteSession(req)) {
+      // A private site refuses such a path before it asks for the sign-in, and a query only after it.
+      const pathRefusal =
+        req.method === 'GET' && !url.pathname.startsWith('/_') ? pagePathRefusal(url, portal.observed) : null;
+      if (pathRefusal) return refusePageAddress(res, url, pathRefusal, portal.observed);
       if (await externalSignIn.route(req, res, url, { privateSiteOnly: true })) return;
       const wantsDocument =
         documentNavigation(req) ||
@@ -9647,7 +9666,11 @@ async function startSimulator(options) {
         )
           throw error('Liquid request parameters must be scalar values.');
       } else throw error('Liquid page POST requires URL-encoded or JSON parameters.', 415);
-      if (nativePostbackEnabled && postedTemplate?.useHeaderFooter !== false && !nativeEntries)
+      // A URL-encoded post that names no form control renders the page, like a page without header and footer (recorded live
+      // 2026-12-22, two equal runs). It changes no data: only a postback with its token reaches a form. The other content
+      // types were not recorded.
+      const rendered = nativeEntries || contentType === 'application/x-www-form-urlencoded';
+      if (nativePostbackEnabled && postedTemplate?.useHeaderFooter !== false && !rendered)
         throw error('Native form postback target required.', 400, 'InvalidNativePostback');
     } else if (
       nativePostbackEnabled &&
@@ -9717,7 +9740,7 @@ async function startSimulator(options) {
           throw error(access.diagnostics?.[0]?.message || 'Page access denied.', access.status ?? 403, access.code);
       }
       if (emptyModal && req.method === 'GET') {
-        const queryValidation = observedPageQueryValidation(url, modalConfig.observed);
+        const queryValidation = pageQueryRefusal(url, modalConfig.observed);
         if (queryValidation) throw error(queryValidation.message, queryValidation.status, queryValidation.code);
       }
       const page = explicitPage ?? {
@@ -10418,6 +10441,9 @@ async function startSimulator(options) {
     // settings.urlHistoryRedirects = true) before the Page Not Found page (404);
     // denied pages redirect anonymous visitors to sign-in with the Access Denied page
     // as the body and render the Access Denied page (403) for signed-in visitors.
+    const pageObserved = config().observed ?? portal.observed;
+    const pathRefusal = req.method === 'GET' ? pagePathRefusal(url, pageObserved) : null;
+    if (pathRefusal) return refusePageAddress(res, url, pathRefusal, pageObserved);
     // An application-relative path a script wrote unresolved (".../~/xrm-adx/...") redirects to the
     // application root, as ASP.NET does (live map list loader image), with its query and without repeated slashes: a
     // location that starts with "//" would name another site.
@@ -10534,11 +10560,9 @@ async function startSimulator(options) {
       const routed = trace.getStore();
       if (routed) routed.httpError = { code: route.code ?? 'PAGE_NOT_FOUND', message };
     }
-    // Native evidence covers GET page-query validation. Other request methods
-    // retain their existing handlers until their validation order is observed.
-    const queryValidation =
-      req.method === 'GET' ? observedPageQueryValidation(url, config().observed ?? portal.observed) : null;
-    if (queryValidation) throw error(queryValidation.message, queryValidation.status, queryValidation.code);
+    // Recorded for GET. A form post is not checked.
+    const queryRefusal = req.method === 'GET' ? pageQueryRefusal(url, pageObserved) : null;
+    if (queryRefusal) return refusePageAddress(res, url, queryRefusal, pageObserved);
     const nativeContext = trace.getStore();
     if (nativeEntries && (route || !routedPage || !access?.allowed))
       throw error('Native form page is not accessible.', 403);

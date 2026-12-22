@@ -56,8 +56,9 @@ async function startInventory(t, { count = 3, deny = false, observed, distinct =
 }
 
 async function liquidBody(origin, variant, cookie) {
-  const params = new URLSearchParams({ variant, ...(cookie ? { cookie } : {}) });
-  const response = await fetch(`${origin}/?${params}`);
+  // The cookie is markup, which a hosted site refuses in a page address and accepts in a form post.
+  const post = cookie && { method: 'POST', body: new URLSearchParams({ cookie }) };
+  const response = await fetch(`${origin}/?variant=${variant}`, post);
   assert.equal(response.status, 200);
   assert.match(response.headers.get('content-type'), /^application\/json(?:;|$)/);
   return response.text();

@@ -381,7 +381,6 @@
   "mirage/test/page-access.test.mjs",
   "mirage/test/page-error-presentation.test.mjs",
   "mirage/test/page-lifecycle.test.mjs",
-  "mirage/test/page-query-validation.test.mjs",
   "mirage/test/page-resources-secrets.test.mjs",
   "mirage/test/page-template-responses.test.mjs",
   "mirage/test/pages-client-api-file-columns.test.mjs",

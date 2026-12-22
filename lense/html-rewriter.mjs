@@ -589,6 +589,11 @@ function markLogicRange(normalized, lines, starts, from, to) {
 }
 
 function liquidTokenEnd(normalized, start, delimiter) {
+  // A tag ends at its first end mark, also inside a quoted text (Mirage liquid-engine.mjs).
+  if (delimiter === '%}') {
+    const close = normalized.indexOf(delimiter, start + 2);
+    return close < 0 ? normalized.length : close;
+  }
   let quote = null;
   let end = start + 2;
   for (; end < normalized.length; end++) {

@@ -54,12 +54,7 @@ test('raw token-looking text retains executable HTML script mapping', async (t) 
 test('quoted Liquid delimiters stay data and backslashes follow parser quote semantics', async (t) => {
   const fixture = await profileFixture(t),
     file = path.join(fixture.sourceDir, 'Delimiters.webtemplate.source.html');
-  const quoted = [
-    "{{ '}}<script>quotedOutput()</script>' | escape }}",
-    '{% assign value = "%}<script>quotedTag()</script>" %}',
-    String.raw`{{ '\' }}`,
-    String.raw`{{ "\" }}`,
-  ];
+  const quoted = ["{{ '}}<script>quotedOutput()</script>' | escape }}", String.raw`{{ '\' }}`, String.raw`{{ "\" }}`];
   const executable = '<script>window.actual = true;</script>';
   for (const token of quoted) {
     const source = token + '\n' + executable;
@@ -74,11 +69,11 @@ test('quoted Liquid delimiters stay data and backslashes follow parser quote sem
   }
 });
 
-test('a quote without a partner does not hide the end of its tag from the debug scanner', async (t) => {
+test('an open quote does not hide the end of its tag from the debug scanner, also with a later partner', async (t) => {
   const fixture = await profileFixture(t),
     file = path.join(fixture.sourceDir, 'Unpaired.webtemplate.source.html');
   const token = String.raw`{% if value == '"<&\'' %}`;
-  const source = token + 'x{% endif %}\n<script>window.actual = true;</script>';
+  const source = token + 'x{% endif %}\n<script>window.actual = true;</script>\n<p title="it\'s">x</p>';
   await fs.writeFile(file, source);
   assert.equal(tokenize(source)[0], token);
   const edits = [];

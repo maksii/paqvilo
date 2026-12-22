@@ -1,4 +1,4 @@
-// @test-kind observation: recorded live 2026-12-22, two equal runs: q.xml of Liquid fetchxml under a Global and a scoped permission, with no count, page or top in the query, and with the operator neq
+// @test-kind observation: recorded live 2026-12-22, two equal runs: q.xml and rows of Liquid fetchxml and /_api fetchXml under Global, Contact and Parent permissions, with and without a join, distinct and an aggregate, and with the operator neq
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DataStore } from '../lib/data.mjs';
@@ -19,7 +19,7 @@ function siteStore({ scope = 'global', observed } = {}) {
     state: {
       mappings: {
         widget: { entitySet: 'widgets', idColumn: 'widgetid', fields: { name: text, owner: text } },
-        part: { entitySet: 'parts', idColumn: 'partid', fields: { widgetref: text } },
+        part: { entitySet: 'parts', idColumn: 'partid', fields: { widgetref: text, kind: text } },
       },
       tables: {
         widget: [
@@ -68,11 +68,72 @@ test('neq reaches Dataverse as ne and keeps the row without a value', () => {
   assert.equal(result.entities.length, 2);
 });
 
-// @test-kind unproven: the recorded Global queries have no join; that a joined one returns a row per match follows from the distinct attribute the portal leaves out
-test('a joined Liquid query under a Global permission returns a row per match unless it asks for distinct', () => {
-  const store = siteStore({ observed: nativeClassic });
-  assert.equal(store.fetchXml(query('', parts), reader, liquid).entities.length, 2);
-  assert.equal(store.fetchXml(query(' distinct="true"', parts), reader, liquid).entities.length, 1);
+// W1 has three parts, W2 one, W3 none; W4 has one and belongs to another contact.
+const joined = (permissions) => {
+  const store = siteStore();
+  const permission = (entity, extra) => ({ id: entity, entity, roles: ['Reader'], operations: ['read'], ...extra });
+  const contact = permission('widget', { scope: 'contact', field: 'owner' });
+  const child = {
+    scope: 'parent',
+    parentPermissionId: 'widget',
+    relationship: { entity: 'widget', from: 'widgetref', to: 'widgetid' },
+  };
+  store.state.permissions = {
+    global: [permission('widget', { scope: 'global' }), permission('part', { scope: 'global' })],
+    contact: [contact, permission('part', { scope: 'global' })],
+    parent: [contact, permission('part', child)],
+  }[permissions];
+  store.state.tables.widget = ['W1', 'W2', 'W3', 'W4'].map((name) => ({
+    widgetid: name,
+    name,
+    owner: name === 'W4' ? 'other' : 'person',
+  }));
+  store.state.tables.part = ['W1', 'W1', 'W1', 'W2', 'W4'].map((widgetref, n) => ({
+    partid: `p${n}`,
+    widgetref,
+    kind: 'aabbc'[n],
+  }));
+  return store;
+};
+const webApi = { portalRequest: true, profile: 'webapi' };
+
+test('a join returns the root row per match under a Global permission and once under a scoped one', () => {
+  const outer = parts.replace('<link-entity', '<link-entity link-type="outer"');
+  for (const [permissions, attributes, link, expected] of [
+    ['global', '', parts, 'W1,W1,W1,W2,W4'],
+    ['global', ' distinct="false"', parts, 'W1,W1,W1,W2,W4'],
+    ['global', ' distinct="true"', parts, 'W1,W2,W4'],
+    ['global', '', outer, 'W1,W1,W1,W2,W3,W4'],
+    ...['contact', 'parent'].flatMap((scoped) => [
+      [scoped, '', parts, 'W1,W2'],
+      [scoped, ' distinct="false"', parts, 'W1,W2'],
+      [scoped, ' distinct="true"', parts, 'W1,W2'],
+    ]),
+  ])
+    for (const lane of [liquid, webApi]) {
+      const result = joined(permissions).fetchXml(query(attributes, link), reader, lane);
+      const label = `${permissions}${attributes}`;
+      assert.equal(result.entities.map((row) => row.name).join(','), expected, label);
+      if (permissions !== 'global') assert.match(fetchTag(result.xml), / distinct="true"/, label);
+      else assert.equal(/distinct="[^"]*"/.exec(result.xml)?.[0], attributes.trim() || undefined, label);
+    }
+});
+
+test('an aggregate names its page, takes distinct from a scoped table and counts every joined row', () => {
+  const count = (entity, link = '') =>
+    `<fetch aggregate="true"><entity name="${entity}"><attribute name="${entity}id" aggregate="count" alias="n"/>${link}</entity></fetch>`;
+  const run = (permissions, xml) => {
+    const result = joined(permissions).fetchXml(xml, reader, liquid);
+    assert.match(fetchTag(result.xml), / count="5000" page="1"/);
+    return [result.entities.map((row) => row.n?.value ?? row.n).join(','), / distinct="true"/.test(result.xml)];
+  };
+  assert.deepEqual(run('global', count('widget', parts)), ['5', false]);
+  assert.deepEqual(run('contact', count('widget', parts)), ['4', true]);
+  assert.deepEqual(run('parent', count('widget', parts)), ['4', true]);
+  assert.deepEqual(run('contact', count('part')), ['5', false], 'only the Global table takes part');
+  assert.deepEqual(run('parent', count('part')), ['4', true]);
+  const byKind = parts.replace('/>', '><attribute name="kind" groupby="true" alias="g"/></link-entity>');
+  assert.deepEqual(run('global', count('widget', byKind)), ['2,2,1', false]);
 });
 
 // @test-kind contract: a count, page or top the author wrote stays as written, and only a granted query of the Liquid tag gets the page

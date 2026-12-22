@@ -9676,6 +9676,8 @@ export class DataStore {
       profile,
       zeroCountUsesDefault: options.portalRequest === true && options.liquidTag === true && profile !== 'webapi',
       dataverseWebApi: options.dataverseWebApi === true && options.portalRequest !== true,
+      addsOrderColumns:
+        options.portalRequest === true ? options.authoredPortalFetchXml === true : options.dataverseWebApi === true,
       preferredPage: options.preferredPage === true,
       limits: options.noBackendAdmission
         ? {

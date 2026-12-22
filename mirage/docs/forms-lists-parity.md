@@ -71,6 +71,9 @@ takes its marks from the locale data (uncaptured).
   emulated. The postback keeps exact decimal and Int64 tokens, repeated and omitted controls, and converts textarea line
   endings to LF. Files post only through the attach-file control's multipart form; URL-encoded file submission is
   rejected. File selections do not survive a reload.
+- A URL-encoded POST to a page that names no form control (`__EVENTTARGET`) submits no form. It answers the page, with the
+  posted values in `request.params` (recorded 2026-12-22, two runs). A JSON or multipart body without a control was not
+  recorded and answers 400 on a page with header and footer.
 - **Attachments.** Both save transports validate the required-file setting and the remaining slots on the target
   record. A Dataverse attachment location saves the file in a note. An Azure Blob Storage location uses the configured
   `portalCloudAttachments` provider route. A form without an exported location uses the site-level storage setting.
@@ -107,16 +110,18 @@ takes its marks from the locale data (uncaptured).
   When page script hides a column and removes its entries from `Page_Validators`, the server decides, by column kind, as
   captured on a hosted site (basic form and multistep form):
 
-  | Column kind                                                                                               | Empty value in the post                                          | Evidence                   |
-  | --------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- | -------------------------- |
-  | Single-line text                                                                                          | refused: summary "<label> is a required field.", no row is saved | hosted capture, both forms |
-  | Choice, date, whole number                                                                                | refused like text, one line per column in form order             | hosted capture, basic form |
-  | Lookup                                                                                                    | saved without the lookup; the summary never names it             | hosted capture, both forms |
-  | Yes/no                                                                                                    | the control posts its preselected No, which is saved as false    | hosted capture, basic form |
-  | Every other kind (multiline and rich text, email, decimal, float, money, choices, file, drop-down lookup) | refused like text                                                | local, unrecorded          |
+  | Column kind                                                             | Empty value in the post                                          | Evidence                   |
+  | ----------------------------------------------------------------------- | ---------------------------------------------------------------- | -------------------------- |
+  | Single-line text                                                        | refused: summary "<label> is a required field.", no row is saved | hosted capture, both forms |
+  | Choice, date, whole number                                              | refused like text, one line per column in form order             | hosted capture, both forms |
+  | Lookup chosen in a dialog                                               | saved without the lookup; the summary never names it             | hosted capture, both forms |
+  | File                                                                    | saved empty; the page has no validator for it either             | hosted capture, basic form |
+  | Yes/no                                                                  | the control posts its preselected No, which is saved as false    | hosted capture, basic form |
+  | Multiline text, email, decimal, float, money, choices, drop-down lookup | refused like text                                                | hosted capture, basic form |
+  | Rich text, image                                                        | refused like text                                                | local, unrecorded          |
 
   The capture used columns that are business required. Mirage applies the same rule to a column made required by form
-  metadata ("Field is Required", "Force All Fields Required"). To enforce a lookup that page script may hide, check it on
+  metadata ("Field is Required", "Force All Fields Required"). To enforce a file, or a lookup that page script may hide, check it on
   the server, for example in a plug-in.
 
 - **Unreadable dates.** A date the server cannot read is refused with "<label> must have a valid date format. Example:
@@ -367,7 +372,7 @@ takes its marks from the locale data (uncaptured).
   served locally. The route is `/_portal/modal-form-template-path/<website-id>/`. Its query cannot include
   `entityformid` or `entityform` in any case. The document provides the platform assets and `#content-container` for
   the host's controls. A non-empty `pageid` still requires access to the exported page and uses the exact lowercase key.
-  When `observed.requestValidation` is `aspnet-query`, GET query values are validated before rendering the shell.
+  GET query values are validated before rendering the shell ([refused page addresses](liquid-parity.md#refused-page-addresses)).
   URLs that supply a form continue through the usual exported Basic Form lookup and permission checks.
   By default a website segment other than the exported or all-zero ID answers 404.
   `observed.modalFormWebsite: any-segment` (with evidence) accepts any segment value for forms and the shell, as a

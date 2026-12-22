@@ -83,16 +83,22 @@ function recordToken(tokens, stack, text, isTag, start, end) {
   return end;
 }
 
-/** The end of the token whose body starts at `from`: after its first `closer}` outside a quoted string, else -1. */
+/**
+ * The end of the token whose body starts at `from`, else -1: after the first `%}` of a tag, also inside a quoted string,
+ * or after the first `}}` of an output outside one, as liquid-engine.mjs reads them.
+ */
 function delimitedTokenEnd(text, from, closer) {
+  if (closer === '%') {
+    const end = text.indexOf('%}', from);
+    return end < 0 ? -1 : end + 2;
+  }
   let cursor = from;
   while (cursor < text.length) {
     const character = text[cursor];
     if (character === "'" || character === '"') {
       const close = text.indexOf(character, cursor + 1);
-      // A quote without a partner quotes nothing in a tag (liquid-engine.mjs quotedTextEnd).
-      if (close < 0 && closer === '}') return -1;
-      cursor = close < 0 ? cursor + 1 : close + 1;
+      if (close < 0) return -1;
+      cursor = close + 1;
     } else if (character === closer && text[cursor + 1] === '}') {
       return cursor + 2;
     } else cursor++;

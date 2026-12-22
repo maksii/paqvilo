@@ -59,7 +59,7 @@ const DEFAULTS = {
   privateSiteAdmissionLifetime: 'application-cookie',
   redirect301: 'configured',
   registrationDuplicateMessages: 'generic',
-  requestValidation: 'diagnostic',
+  requestValidation: 'aspnet-query',
   richTextEmptyValue: 'absent',
   rollupCreateState: 'calculated',
   scriptNonceScope: 'proven',

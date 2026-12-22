@@ -145,17 +145,17 @@ function markupOutsideLiquid(text) {
   return chunks.join('');
 }
 
-// Match the Liquid parser's quote semantics: a quoted fragment runs to the next
+// Match the Liquid parser: a tag ends at its first end mark. In an output a quoted fragment runs to the next
 // matching quote. Backslashes are literal; they do not escape that closing quote.
-// A quote without a partner quotes nothing in a tag.
 function liquidTokenEnd(text, cursor, kind) {
+  if (kind === '%') return text.indexOf('%}', cursor);
   while (cursor < text.length) {
     const character = text[cursor++];
     if (character === '"' || character === "'") {
       const quote = text.indexOf(character, cursor);
-      if (quote >= 0) cursor = quote + 1;
-      else if (kind === '{') return -1;
-    } else if (character === (kind === '{' ? '}' : '%') && text[cursor] === '}') return cursor - 1;
+      if (quote < 0) return -1;
+      cursor = quote + 1;
+    } else if (character === '}' && text[cursor] === '}') return cursor - 1;
   }
   return -1;
 }

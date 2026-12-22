@@ -11,7 +11,9 @@ import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.m
 
 const WEBSITE = '5b1c2d3e-0000-4000-8000-00000000d00d';
 const WIDGET = '5b1c2d3e-0000-4000-8000-00000000f00d';
-const PARAMS = '{% for pair in request.params %}[{{ pair[0] | escape }}={{ pair[1] | escape }}]{% endfor %}';
+// A loop over request.params prints nothing on a hosted site, so the pages print every parameter as json.
+const PARAMS = '{% assign all = request.params | json %}{{ all | escape }}';
+const THEME = '&quot;theme&quot;:&quot;dark&quot;';
 
 const files = {
   'website.yml': `adx_name: Params site\nadx_websiteid: ${WEBSITE}\nadx_defaultlanguage: lang-en\nadx_website_language: 1033`,
@@ -106,7 +108,7 @@ test('the account page request.params carries the request cookies and not the ru
       headers: { cookie: cookie + '; ' + marker + '=fixture-mfa-marker' },
     })
   ).text();
-  assert.match(page, /\[theme=dark\]/);
+  assert.ok(page.includes(THEME));
   assert.equal(page.includes(sessionName), false, 'the runtime session cookie is not a parameter');
   assert.equal(page.includes('session-secret-4c2e'), false, 'the runtime session value is not a parameter');
   assert.equal(page.includes(marker), false, 'the remembered MFA browser cookie is not a parameter');
@@ -120,6 +122,6 @@ test('the quick view document layout carries the request cookies and not the run
   const url = `${app.url}/_portal/quickform-template-path/${WEBSITE}?entityname=widget&controlid=Details&entityid=${WIDGET}`;
   const page = await (await fetch(url, { headers: { cookie } })).text();
   assert.match(page, /data-theme="dark"/);
-  assert.match(page, /\[theme=dark\]/);
+  assert.ok(page.includes(THEME));
   assert.equal(page.includes(sessionName), false, 'the runtime session cookie is not a parameter');
 });

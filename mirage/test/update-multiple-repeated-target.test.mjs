@@ -1,4 +1,4 @@
-// @test-kind observation: recorded live 2026-12-22, four runs: an UpdateMultiple that names a row twice with the state column, through the Web API and through IOrganizationService in a synchronous PostOperation step on another table
+// @test-kind observation: recorded live 2026-12-22, two equal runs each: an UpdateMultiple that names a row twice with the state column, through the Web API and through IOrganizationService in a synchronous PostOperation step on another table, and through the Web API with different columns, with a state in the first, the middle or the last entry only, with one entry and with steps on both messages
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createOrganizationBackend } from '../lib/organization-backend.mjs';
@@ -72,7 +72,7 @@ const updateMultiple = (send, entries) =>
   });
 const start = (t) => startPortalAndDataverse(t, { webApi: { x_item: 'x_name' }, initial: site() });
 
-test('Web API: a repeated row keeps the columns of its first entry and the state of its last', async (t) => {
+test('Web API: a repeated row keeps the first value of a column and the state of its last entry', async (t) => {
   for (const [what, entries, expected] of RECORDED) {
     const client = await start(t);
     const answer = await updateMultiple(client.organization, entries);
@@ -172,17 +172,84 @@ test('SOAP: the same row is left', async (t) => {
   }
 });
 
-// @test-kind unproven: entries that set different columns were not recorded; the first entry supplies every column but the state, the simplest rule that explains the recordings
-test('a column only a later entry sets is not written, and a state only a middle entry sets is', async (t) => {
+test('the columns of all entries are merged, the first value stays and a state only a middle entry sets is dropped', async (t) => {
   const client = await start(t);
   const answer = await updateMultiple(client.organization, [
     { x_name: 'first' },
     { statecode: 1, statuscode: 2 },
-    { x_note: 'third' },
+    { x_note: 'third', x_name: 'third' },
   ]);
   assert.equal(answer.status, 204, answer.text);
-  assert.deepEqual(stored(client.rows('x_item')), ['first', 1, 2]);
-  assert.equal(client.rows('x_item').find((row) => row.x_itemid === ITEM).x_note, 'before');
+  assert.deepEqual(stored(client.rows('x_item')), ['first', 0, 1]);
+  assert.equal(client.rows('x_item').find((row) => row.x_itemid === ITEM).x_note, 'third');
+});
+
+test('a row named twice runs one UpdateMultiple step and two Update steps', async (t) => {
+  const f = await readFixture(t, site());
+  const ran = [];
+  const step = (n, message) => ({
+    id: id(5, n),
+    enabled: true,
+    entity: 'x_item',
+    message,
+    stage: 40,
+    rank: 1,
+    mode: 0,
+    supportedDeployment: 0,
+    filteringAttributes: [],
+    images: [],
+    typeName: `Invented.${message}`,
+    assemblyId: 'invented',
+  });
+  const steps = [step(1, 'UpdateMultiple'), step(2, 'Update')];
+  const handlers = new Map(steps.map((item) => [item.id, () => void ran.push(item.message)]));
+  const items = pluginCatalogue({ plugins: { steps }, handlers, overrides: {}, runtimes: new Map() });
+  const backend = await createOrganizationBackend({ store: f.store, items: () => items, handlers });
+  ownedFixture(t).add(() => backend.close());
+  const answer = await f.request('POST', '/x_items/Microsoft.Dynamics.CRM.UpdateMultiple', {
+    Targets: [{ x_name: 'first' }, { x_note: 'second' }].map((entry) => ({
+      '@odata.type': 'Microsoft.Dynamics.CRM.x_item',
+      x_itemid: ITEM,
+      ...entry,
+    })),
+  });
+  assert.equal(answer.status, 204, await answer.text());
+  assert.deepEqual(ran, ['UpdateMultiple', 'Update', 'Update']);
+  const row = f.store.state.tables.x_item.find((item) => item.x_itemid === ITEM);
+  assert.deepEqual([row.x_name, row.x_note], ['first', 'second']);
+});
+
+const noteOf = (rows) => rows.find((row) => row.x_itemid === ITEM).x_note;
+
+test('a state only the first entry sets is dropped while its other columns are written', async (t) => {
+  const client = await start(t);
+  const answer = await updateMultiple(client.organization, [inactive('first'), { x_note: 'second' }]);
+  assert.equal(answer.status, 204, answer.text);
+  assert.deepEqual([...stored(client.rows('x_item')), noteOf(client.rows('x_item'))], ['first', 0, 1, 'second']);
+});
+
+test('a state only the last entry sets fails the request and writes nothing', async (t) => {
+  for (const entries of [
+    [{ x_name: 'first' }, { statecode: 1, statuscode: 2 }],
+    [{ x_name: 'first' }, { x_note: 'second' }, inactive('third')],
+  ]) {
+    const client = await start(t);
+    const other = { x_itemid: OTHER, x_name: 'other' };
+    const answer = await updateMultiple(client.organization, [other, ...entries]);
+    assert.equal(answer.status, 400, answer.text);
+    const { code, message } = JSON.parse(answer.text).error;
+    assert.deepEqual([code, message], ['0x80048408', `-1 is not a valid state code on x_item with Id ${ITEM}.`]);
+    const rows = client.rows('x_item');
+    assert.deepEqual([...stored(rows), noteOf(rows)], ['before', 0, 1, 'before']);
+    assert.equal(rows.find((row) => row.x_itemid === OTHER).x_name, 'before');
+  }
+});
+
+test('an UpdateMultiple with one entry deactivates its row', async (t) => {
+  const client = await start(t);
+  const answer = await updateMultiple(client.organization, [inactive('only')]);
+  assert.equal(answer.status, 204, answer.text);
+  assert.deepEqual(stored(client.rows('x_item')), ['only', 1, 2]);
 });
 
 // @test-kind contract: the runtime reports the values such a request drops, by column name and without the values
@@ -207,7 +274,13 @@ test('the diagnostics list names the table and the ignored columns once per requ
   const [{ table: of, severity, rows, repeatedTargets, ignoredColumns }] = findings;
   assert.deepEqual(
     { of, severity, rows, repeatedTargets, ignoredColumns },
-    { of: 'x_item', severity: 'warning', rows: 1, repeatedTargets: 2, ignoredColumns: ['x_name', 'x_note'] },
+    {
+      of: 'x_item',
+      severity: 'warning',
+      rows: 1,
+      repeatedTargets: 2,
+      ignoredColumns: ['statecode', 'statuscode', 'x_name', 'x_note'],
+    },
   );
   assert.doesNotMatch(JSON.stringify(findings), /secret-value/);
 });

@@ -1,4 +1,4 @@
-// @test-kind observation: recorded live 2026-12-22, two equal runs: portal Web API FetchXML from an enabled table through two tables that are not enabled to a third that is, with and without a column of a table that is not enabled
+// @test-kind observation: recorded live 2026-12-22, two equal runs: portal Web API FetchXML from an enabled table through two tables that are not enabled to a third that is, with and without a column of a table that is not enabled, and an order, a filter, an aggregate, a grouping, all-attributes and an exists link on one, its key and join column in each of these places, and a condition that names its link
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { startPortalSite } from './portal-webapi-site-fixture.mjs';
@@ -95,38 +95,81 @@ test('the same queries answer rows once both tables are enabled, except for a co
   );
 });
 
-// @test-kind unproven: an order, an aggregate, all-attributes, a key and an aliased condition of a table that is not enabled were not recorded; they are refused as a selected column is
-test('every other use of a column of a table that is not enabled is refused', async (t) => {
+test('every recorded use of a column of a table that is not enabled is refused', async (t) => {
   const read = await start(t);
+  const grouped = '<attribute name="x_code" alias="n" groupby="true"/>';
+  const aggregate = { head: ' aggregate="true"', label: '' };
   for (const [name, query, column] of [
     ['order', { batch: '<order attribute="x_code"/>' }, 'x_code'],
     ['root order', { root: '<order entityname="b" attribute="x_code"/>' }, 'x_code'],
-    ['key', { batch: condition('x_batchid', G(2)) }, 'x_batchid'],
-    [
-      'root condition',
-      { root: condition('x_code', 'B1').replace('<condition', '<condition entityname="b"') },
-      'x_code',
-    ],
+    ['filter', { batch: condition('x_code', 'B1') }, 'x_code'],
     ['all columns', { batch: '<all-attributes/>' }, 'All Columns'],
-    [
-      'aggregate',
-      { head: ' aggregate="true"', batch: '<attribute name="x_code" alias="n" aggregate="count"/>', label: '' },
-      'x_code',
-    ],
+    ['aggregate', { ...aggregate, batch: '<attribute name="x_code" alias="n" aggregate="count"/>' }, 'x_code'],
+    ['groupby', { ...aggregate, batch: grouped }, 'x_code'],
   ])
     assert.deepEqual(await read(query), refused(column, 'x_batch'), name);
+  const count = '<attribute name="x_code" alias="n" aggregate="count"/>';
+  assert.deepEqual(
+    (await read({ ...aggregate, root: count })).map((row) => row.n),
+    [1],
+    'a count over the enabled table may join it',
+  );
+  const exists = '<link-entity name="x_batch" from="x_batchid" to="x_batchref" link-type="exists"/>';
+  assert.deepEqual(names(await read({ root: exists })), [['O1', 'yes', undefined]]);
+});
+
+test('the key and the join column of a table that is not enabled serve only the join', async (t) => {
+  const read = await start(t);
+  const aggregate = { head: ' aggregate="true"', label: '' };
+  for (const [name, query, column = 'x_batchid'] of [
+    ['key selected', { batch: '<attribute name="x_batchid"/>' }],
+    ['key ordered', { batch: '<order attribute="x_batchid"/>' }],
+    ['key counted', { ...aggregate, batch: '<attribute name="x_batchid" alias="n" aggregate="count"/>' }],
+    ['key filtered', { batch: condition('x_batchid', G(2)) }],
+    ['join column filtered', { batch: condition('x_graderef', G(3)) }, 'x_graderef'],
+  ])
+    assert.deepEqual(await read(query), refused(column, 'x_batch'), name);
+});
+
+test('a condition that names the link of a table that is not enabled is refused, also a null test on an outer link', async (t) => {
+  const read = await start(t);
+  const outer = '<link-entity name="x_batch" from="x_batchid" to="x_batchref" link-type="outer" alias="p"/>';
+  for (const column of ['x_code', 'x_batchid']) {
+    const test = (alias, rest) =>
+      `<filter><condition entityname="${alias}" attribute="${column}" operator=${rest}/></filter>`;
+    assert.deepEqual(await read({ root: test('b', '"eq" value="B1"') }), refused(column, 'x_batch'), column);
+    assert.deepEqual(await read({ root: outer + test('p', '"null"') }), refused(column, 'x_batch'), column);
+  }
+});
+
+// @test-kind contract: observed.webApiFetchJoinFields: listed checks the join columns before the columns of a link
+test('with listed join fields a column of a table that is not enabled stays refused', async (t) => {
   const listed = await start(t, { observed: { webApiFetchJoinFields: 'listed', evidence: 'Invented fixture' } });
   assert.deepEqual((await listed({ batch: '<attribute name="x_code"/>' })).slice(0, 2), [403, '90040101']);
 });
 
-// @test-kind security: a join compares two values as a condition does, so a key no relationship uses would tell which values a table that is not enabled holds; not recorded
-test('a join on a column no relationship uses is refused on a table that is not enabled', async (t) => {
+// @test-kind security+observation: recorded live 2026-12-22, two equal runs: an outer link from an enabled table may join a table that is not enabled on two text columns, while a column of it stays refused; an inner link and a join below such a table were not recorded and stay refused, because they compare the value as a condition does
+test('a join on a column no relationship uses is accepted only as an outer link from an enabled table', async (t) => {
   const read = await start(t);
-  const probe = (from, to) => read({ root: `<link-entity name="x_batch" from="${from}" to="${to}" alias="p"/>` });
-  assert.deepEqual(await probe('x_code', 'x_code'), refused('x_code', 'x_batch'));
-  assert.deepEqual(names(await probe('x_batchid', 'x_batchref')), [['O1', 'yes', undefined]]);
-  const below = await read({ batch: '<link-entity name="x_label" from="x_flag" to="x_code" alias="p"/>' });
-  assert.deepEqual(below, refused('x_code', 'x_batch'));
+  const probe = (from, to, type = '', inner = '') =>
+    read({ root: `<link-entity name="x_batch" from="${from}" to="${to}" alias="p"${type}>${inner}</link-entity>` });
+  const outer = ' link-type="outer"';
+  const row = [['O1', 'yes', undefined]];
+  assert.deepEqual(names(await probe('x_code', 'x_code', outer)), row);
+  for (const inner of ['<attribute name="x_code"/>', condition('x_code', 'B1')])
+    assert.deepEqual(await probe('x_code', 'x_code', outer, inner), refused('x_code', 'x_batch'));
+  for (const type of ['', ' link-type="inner"', ' link-type="exists"'])
+    assert.deepEqual(await probe('x_code', 'x_code', type), refused('x_code', 'x_batch'), type);
+  assert.deepEqual(names(await probe('x_batchid', 'x_batchref')), row);
+  for (const type of ['', outer]) {
+    const below = `<link-entity name="x_label" from="x_flag" to="x_code" alias="p"${type}/>`;
+    assert.deepEqual(await read({ batch: below }), refused('x_code', 'x_batch'), type);
+  }
+  const listed = await start(t, { observed: { webApiFetchJoinFields: 'listed', evidence: 'Invented fixture' } });
+  const strict = await listed({
+    root: `<link-entity name="x_batch" from="x_code" to="x_code" alias="p"${outer}/>`,
+  });
+  assert.deepEqual(strict.slice(0, 2), [403, '90040101']);
 });
 
 // @test-kind security: a link without columns must not read through a table the visitor has no read permission on; the outer link of dec17-portal scope-item-contact-parent-ab-1797636566155 answered 403 90040120

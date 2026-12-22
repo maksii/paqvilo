@@ -230,9 +230,10 @@ test('C1: a % inside tag arguments does not hide the tag', () => {
   );
   assert.ok(report.webTemplates.some((row) => row.name === 'Alpha'));
   assert.ok(report.forms.some((row) => row.name === 'Second'));
-  const [token] = scanLiquidTokens("{% include 'A' close:'%}' %}tail");
-  assert.equal(token.name, 'include');
-  assert.equal(token.text, "{% include 'A' close:'%}' %}");
+  // A tag ends at its first end mark, also inside a quoted text (recorded 2026-12-22 with an open quote).
+  const [open, next] = scanLiquidTokens("{% if x == 'a %}{% include 'A' %}it's");
+  assert.equal(open.text, "{% if x == 'a %}");
+  assert.equal(next.text, "{% include 'A' %}");
 });
 
 test('C2: web link sets, site markers, entities and the page navigation lookup are extracted', () => {

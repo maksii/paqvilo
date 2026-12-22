@@ -1,4 +1,4 @@
-// @test-kind observation: recorded live 2026-12-22, two identical runs: a `<`, a quote and a bare `&` in a FetchXML attribute value, in Liquid (three texts), and the `<` in the portal Web API, the Dataverse Web API and a plug-in FetchExpression
+// @test-kind observation: recorded live 2026-12-22, two identical runs: a `<`, a quote and a bare `&` in a FetchXML attribute value, in Liquid (three texts), the portal Web API, the Dataverse Web API and a plug-in FetchExpression
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -31,6 +31,7 @@ const LIVE = [
   ['%"quoted"%', `'quoted' is an unexpected token. Expecting white space. ${at(2)}`],
   ['%a&b%', `'%' is an unexpected token. The expected token is ';'. ${at(4)}`],
 ];
+const MALFORMED = ['%<a%', 'a<b', 'a"b', 'a & b'];
 
 test('the text of a malformed value counts its position as the recorded queries do', () => {
   // The recorded queries differ in the value only, which starts at column 131.
@@ -93,12 +94,12 @@ test('a Liquid page shows the text of the XML reader and no rows, and an escaped
     const response = await fetch(`${app.url}/_api/x_orders?fetchXml=${encodeURIComponent(query(value))}`, { headers });
     return [response.status, await response.json()];
   };
-  assert.deepEqual(await api('%<a%'), [
-    500,
-    {
-      error: { code: '9004010A', message: 'An unexpected error occurred while processing the request' },
-    },
-  ]);
+  for (const value of MALFORMED)
+    assert.deepEqual(
+      await api(value),
+      [500, { error: { code: '9004010A', message: 'An unexpected error occurred while processing the request' } }],
+      value,
+    );
   const [status, body] = await api('%&lt;a%');
   assert.deepEqual([status, body.value.length], [200, 1]);
 });
@@ -122,12 +123,15 @@ test('the Dataverse Web API and a plug-in answer Invalid XML, and an escaped val
       },
     });
   const read = (value) => f.request('GET', `/x_orders?fetchXml=${encodeURIComponent(query(value))}`);
-  const { error } = await f.json(await read('%<a%'), 400);
-  assert.deepEqual([error.code, error.message], ['0x80040201', 'Invalid XML.']);
-  assert.throws(
-    () => sdk('%<a%'),
-    (fault) => fault.status === 400 && fault.details.innerCode === '0x80040201' && fault.message === 'Invalid XML.',
-  );
+  for (const value of MALFORMED) {
+    const { error } = await f.json(await read(value), 400);
+    assert.deepEqual([error.code, error.message], ['0x80040201', 'Invalid XML.'], value);
+    assert.throws(
+      () => sdk(value),
+      (fault) => fault.status === 400 && fault.details.innerCode === '0x80040201' && fault.message === 'Invalid XML.',
+      value,
+    );
+  }
   assert.equal((await f.json(await read('%&lt;a%'), 200)).value.length, 1);
   assert.equal(sdk('%&lt;a%').entities.length, 1);
 });

@@ -1,4 +1,4 @@
-// @test-kind observation: hosted Power Pages capture (2026-12-22, recorded twice, enhanced data model, signed-in contact): with the row hidden and the column's client validators removed, the server refuses an empty business-required text column and saves an empty required lookup, on a basic form and on a multistep form; on a basic form it also refuses an empty required choice, date and whole number, and saves the preselected No of a yes/no column; restated on an invented table.
+// @test-kind observation: hosted Power Pages capture (2026-12-22, recorded twice, enhanced data model, signed-in contact): with the row hidden and the column's client validators removed, the server refuses an empty business-required text column and saves an empty required lookup, on a basic form and on a multistep form; both forms also refuse an empty required choice, date and whole number; a basic form refuses an empty memo, email, decimal, float, money, choices and drop-down lookup too, saves an empty required file, and saves the preselected No of a yes/no column; restated on an invented table.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { nativeFormControlIds } from '../lib/native-postback.mjs';
@@ -80,6 +80,16 @@ const RECORDED_KINDS = [
 ].map((field) => ({ ...field, required: true }));
 const KIND_VALUES = { x_depotcode: 'N-7', x_size: '1', x_due: '2026-12-22T00:00:00.0000000', x_count: '3' };
 
+test('webform: a required choice, date and whole number are refused on a step too', async (t) => {
+  const { app, orders } = await requiredColumnsSite(t, { fields: RECORDED_KINDS });
+  for (const { name, label } of RECORDED_KINDS) {
+    const { status, html } = await submit(app, 'webform', { ...KIND_VALUES, [name]: '' });
+    assert.equal(status, 200, name);
+    assert.deepEqual(summaryOf(html), { header: true, entries: [`${label} is a required field.`] });
+  }
+  assert.deepEqual(orders(), []);
+});
+
 test('a required choice, date and whole number are refused like text, one line per column in form order', async (t) => {
   const { app, orders } = await requiredColumnsSite(t, { fields: RECORDED_KINDS });
   const all = await submit(app, 'entityform', { x_size: '', x_due: '', x_count: '' });
@@ -144,8 +154,24 @@ test('a required yes/no column posts its preselected No and is saved as false', 
   );
 });
 
-// @test-kind contract: a column kind without a capture is refused when its required value is missing, whatever the page did with its validators; the rule is a table by control kind (form-service.mjs).
-test('a post without another kind of required column is still refused', async (t) => {
+test('a required file column has no validator and is saved empty', async (t) => {
+  const { app, orders } = await requiredColumnsSite(t, {
+    fields: [{ name: 'x_scan', type: 'file', dataverseType: 'file', label: 'Scan', required: true }],
+  });
+  const form = await (await fetch(app.url + '/')).text();
+  assert.match(form, /x_scan/);
+  assert.match(form, /RequiredFieldValidatorx_depotcode/);
+  assert.doesNotMatch(form, /RequiredFieldValidatorx_scan/);
+  const { status, html } = await submit(app, 'entityform', { x_depotcode: 'N-7' });
+  assert.equal(status, 200);
+  assert.match(html, /Order received/);
+  assert.deepEqual(
+    orders().map((row) => row.x_scan ?? null),
+    [null],
+  );
+});
+
+test('a post without another kind of required column is refused', async (t) => {
   const kinds = [
     { name: 'x_notes', type: 'textarea', dataverseType: 'memo', label: 'Notes' },
     { name: 'x_mail', type: 'email', label: 'Mail' },
