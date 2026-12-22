@@ -3,6 +3,7 @@
 import path from 'node:path';
 import { codeAppSettings } from './code-app-settings.mjs';
 import { companionLogFile } from './companion-log.mjs';
+import { nodeHeapSetting, preStartSetting, startupTimeoutSetting } from './launch-settings.mjs';
 import { personaStartPath } from './persona-path.mjs';
 
 const id = (value) => typeof value === 'string' && /^[a-z0-9][a-z0-9._-]*$/i.test(value);
@@ -210,7 +211,12 @@ export function startupProfiles(value, label, base, outbound) {
         'operations',
         'dataverse',
         'companionServices',
+        'startupTimeout',
+        'preStart',
+        'nodeHeapMb',
       ]);
+      startupTimeoutSetting(profile.startupTimeout, at + '.startupTimeout');
+      nodeHeapSetting(profile.nodeHeapMb, at + '.nodeHeapMb');
       for (const key of ['preset', 'defaultPersona', 'deploymentProfile'])
         if (profile[key] !== undefined && !id(profile[key])) throw new Error(at + '.' + key + ' must be an ID.');
       if (profile.startPath !== undefined) personaStartPath(profile.startPath, at + '.startPath');
@@ -227,7 +233,18 @@ export function startupProfiles(value, label, base, outbound) {
           ? undefined
           : launchEnvironment(profile.environmentVariables, at + '.environmentVariables');
       const services = companions(profile.companionServices ?? [], at + '.companionServices', base, outbound);
-      return [name, { ...profile, name, datasets, environmentVariables, companionServices: services }];
+      const preStart = preStartSetting(profile.preStart, at + '.preStart', base);
+      return [
+        name,
+        {
+          ...profile,
+          name,
+          datasets,
+          environmentVariables,
+          companionServices: services,
+          ...(preStart && { preStart }),
+        },
+      ];
     }),
   );
 }

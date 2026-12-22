@@ -7,6 +7,7 @@ import { renderSettings } from '../../mirage/lib/render-settings.mjs';
 import fsSync from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -14,7 +15,13 @@ import YAML from 'yaml';
 import { catalogueNotFound, loadCatalogue, loadConfig, loadDevTargets, mirageOnlySite } from '../config.mjs';
 import { sourceSelectionText } from '../source-reports.mjs';
 import { catalogueStateFile, sourceBinding } from '../../mirage/lib/source-state.mjs';
-import { additionalPortalOptions, sharedStartupSettings } from '../../mirage/lib/shared-organization.mjs';
+import {
+  additionalPortalOptions,
+  launchSettingsOf,
+  sharedStartupSettings,
+} from '../../mirage/lib/shared-organization.mjs';
+import { nodeHeapOption } from '../../mirage/lib/launch-settings.mjs';
+import { PRE_START_INTERRUPTED, preStartRunner } from '../pre-start.mjs';
 import { runtimePort } from '../../mirage/lib/runtime-port.mjs';
 import { RUNTIME_KINDS } from '../../mirage/lib/runtime-config.mjs';
 import { RUNTIME_ALIVE, RUNTIME_READY, runtimeStartupEvent } from '../startup-progress.mjs';
@@ -1594,7 +1601,8 @@ async function standaloneConfiguration(values, action) {
   let standaloneProject = null;
   if (values.project && !values.config && !values.site && (action !== 'stop' || isFile(values.project))) {
     const { loadProjectConfig } = await import('../../mirage/lib/project-config.mjs');
-    const candidate = await loadProjectConfig(values.project);
+    // A preStart command may create the sources; start and dev check them after it.
+    const candidate = await loadProjectConfig(values.project, { checkSources: !['start', 'dev'].includes(action) });
     if (candidate.runtime?.kind !== 'power-pages') standaloneProject = candidate;
   }
   if (!values.project && (values.config || values.site)) {
@@ -1617,9 +1625,9 @@ async function standaloneConfiguration(values, action) {
   return null;
 }
 
-async function loadProject(file) {
+async function loadProject(file, options) {
   const { loadProjectConfig } = await import('../../mirage/lib/project-config.mjs');
-  return loadProjectConfig(path.resolve(file));
+  return loadProjectConfig(path.resolve(file), options);
 }
 
 /** A Ctrl+C during Code App start-up is an interrupt: it prints one line and returns true. Other errors return false. */
@@ -2238,6 +2246,7 @@ async function launchIdentity(cfg, args, projectInfo = null) {
       solutionRoots: [...solutionRoots],
       solutionOrder: projectInfo?.solutionOrder ?? solutionOrderOf(cfg),
       requestedPort: String(args.port ?? DEFAULT_PORT),
+      nodeHeapMb: nodeHeapOption(args['node-heap']) ?? null,
       render: renderSettings(cfg.mirageConfig?.render),
       personaContexts: cfg.mirageConfig?.personaContexts ?? { maxInstances: 4 },
       identityProvider: cfg.mirageConfig?.identityProvider ?? {},
@@ -2308,7 +2317,8 @@ function identityMatches(left, right) {
     Boolean(left.allowLiveWrites) === Boolean(right.allowLiveWrites) &&
     left.solutionOrder === right.solutionOrder &&
     JSON.stringify(left.solutionRoots ?? []) === JSON.stringify(right.solutionRoots ?? []) &&
-    String(left.requestedPort ?? '') === String(right.requestedPort ?? ''),
+    String(left.requestedPort ?? '') === String(right.requestedPort ?? '') &&
+    (left.nodeHeapMb ?? null) === (right.nodeHeapMb ?? null),
   );
 }
 
@@ -2398,7 +2408,8 @@ export async function start(
 }
 
 /* NOSONAR */ async function startRuntime(cfg, args, paths, startup) {
-  const started = startup.now() - (args.startup?.elapsedMs ?? 0);
+  // The preStart commands are not part of the start-up that the time limits bound.
+  const started = startup.now() - (args.startup?.elapsedMs ?? 0) + (args.preStartMs ?? 0);
   args.startup?.phase('source discovery', cfg.siteName);
   const port = String(runtimePort(args.port, DEFAULT_PORT));
   const timeout = args['startup-timeout'] === undefined ? DEFAULT_STARTUP_TIMEOUT : Number(args['startup-timeout']);
@@ -2543,7 +2554,9 @@ export async function start(
       ...(args['source-profile'] ? { explicitSourceProfile: args['source-profile'] } : {}),
       ...(cfg.configFile ? { site: cfg.catalogueSite ?? cfg.siteName } : {}),
     });
-    child = startup.spawnRuntime(process.execPath, [cli, ...values], {
+    // On the command line, where it wins over NODE_OPTIONS.
+    const heap = identity.nodeHeapMb ? [`--max-old-space-size=${identity.nodeHeapMb}`] : [];
+    child = startup.spawnRuntime(process.execPath, [...heap, cli, ...values], {
       cwd: cfg.configDir ?? process.cwd(),
       detached: true,
       stdio: ['ignore', logHandle.fd, logHandle.fd],
@@ -2786,7 +2799,7 @@ export async function start(
         `Mirage did not become ready within the ${STARTUP_ABSOLUTE_CAP} ms start-up cap${portMessage}. See startup log: ${log}`,
       );
     throw new Error(
-      `Mirage reported no start-up progress for ${startup.now() - lastProgress} ms${portMessage} (--startup-timeout ${timeout} ms). See startup log: ${log}`,
+      `Mirage reported no start-up progress for ${startup.now() - lastProgress} ms${portMessage} (--startup-timeout ${timeout} ms, or mirage.startupTimeout). See startup log: ${log}`,
     );
   } catch (error) {
     error.writesFiles = [log, paths.ownershipFile].filter((file) => fsSync.existsSync(file));
@@ -2835,6 +2848,10 @@ export async function createStateFolder(folder, { mkdir = fs.mkdir } = {}) {
   }
 }
 
+const HEAP_EXHAUSTED = /heap out of memory|Reached heap limit/;
+const HEAP_ADVICE =
+  'It ran out of heap memory: raise the limit with --node-heap <MB> or mirage.nodeHeapMb (without them NODE_OPTIONS=--max-old-space-size=<MB> applies).';
+
 async function exitedBeforeReady(log, logRoot) {
   const output = await readLocalFile(log, { root: logRoot, encoding: 'utf8' }).catch(() => '');
   // The runtime's start-up progress records stay in the log for progress consumers; the message keeps what it said.
@@ -2844,7 +2861,8 @@ async function exitedBeforeReady(log, logRoot) {
     .join('\n')
     .trim();
   const details = said ? '\n' + said.slice(-3000) : '';
-  return new Error(`Mirage exited before it became ready. See startup log: ${log}${details}`);
+  const heap = HEAP_EXHAUSTED.test(output) ? ` ${HEAP_ADVICE}` : '';
+  return new Error(`Mirage exited before it became ready.${heap} See startup log: ${log}${details}`);
 }
 
 /**
@@ -3739,7 +3757,15 @@ function portClashes(plans) {
 export function catalogueStartPlans(entries, args, selected = null) {
   // Every runtime reads its site's mirage settings from the catalogue this command resolved,
   // and live writes are allowed for all of them or none.
-  const shared = pick(args, ['startup-timeout', 'config', 'repo', 'allow-live-writes', 'startup']);
+  const shared = pick(args, [
+    'startup-timeout',
+    'node-heap',
+    'no-pre-start',
+    'config',
+    'repo',
+    'allow-live-writes',
+    'startup',
+  ]);
   // --port, --state, --preset and --solution-root belong to the selected site's runtime.
   const own = pick(args, SELECTED_SITE_OPTIONS);
   return entries.map((entry) => {
@@ -3776,6 +3802,46 @@ function projectStartPlans(cfg, effective, portals) {
     cfg: { ...cfg, catalogueSite: cfg.catalogueSite ?? cfg.siteName, siteName: portal.id, sourceDir: portal.sourceDir },
     args: { ...effective, portal: portal.id, port: String(base === 0 ? 0 : base + index) },
   }));
+}
+
+/**
+ * Runs the preStart commands of a start and adds the configured launch settings to its options, where an option given
+ * on the command line stays. The project is read without its sources, which a command may create.
+ */
+async function prepareLaunch(cfg, args, runPreStart) {
+  const project = args.project ? await loadProject(args.project, { checkSources: false }) : null;
+  const settings = await launchSettingsOf(cfg, args, project);
+  if (settings.startupTimeout !== null) args['startup-timeout'] ??= String(settings.startupTimeout);
+  if (settings.nodeHeapMb !== null) args['node-heap'] ??= String(settings.nodeHeapMb);
+  if (args['no-pre-start'] !== true && settings.preStart.length) args.preStartMs = await runPreStart(settings.preStart);
+}
+
+const preStartOf = (args, paths) =>
+  preStartRunner({
+    progress: args.startup,
+    groups: childGroupRecorder(ownershipFolder(paths)),
+    openLog: async () => {
+      await createStateFolder(paths.logRoot);
+      return path.join(paths.logRoot, `startup-${Date.now()}-${randomBytes(6).toString('hex')}.log`);
+    },
+  });
+
+/** Prepares each plan in turn; sites that share a command run it once. */
+async function preparePlans(plans, args, paths) {
+  const runPreStart = preStartOf(args, paths);
+  for (const plan of plans) {
+    if (plan.error) continue;
+    try {
+      await prepareLaunch(plan.cfg, plan.args, runPreStart);
+    } catch (error) {
+      if (error.code === PRE_START_INTERRUPTED) throw error;
+      plan.error = error;
+    }
+  }
+  // The other sites waited for these commands too.
+  const total = plans.reduce((sum, plan) => sum + (plan.args?.preStartMs ?? 0), 0);
+  for (const plan of plans) if (plan.args) plan.args.preStartMs = total;
+  return plans;
 }
 
 /** Starts (or reuses) every planned Mirage at once; a portal that fails does not stop the others. */
@@ -3936,10 +4002,11 @@ async function runPortals({ cfg, args, action, plans, paths, initialSite, host =
       `switch      ${portalSessions.length} local Mirage portal(s) and ${live} live target(s) in the panel's portal selector`,
     );
     console.log('stop        Ctrl+C here or close the browser: the browser and the Mirages started here stop');
+    const first = portalSessions.find((portal) => portal.site === initialSite) ?? portalSessions[0];
     const { default: runDev } = await import('./dev.mjs');
     return await withMirageDebugOutput(
       portalSessions.map((portal) => portal.session),
-      () => runDev(selection.initial, { ...args, devSelection: selection }),
+      () => runDev(selection.initial, { ...args, ...pick(first.args, ['startup-timeout']), devSelection: selection }),
     );
   } finally {
     await stopStarted(portals, paths, host.stop, { alive: host.alive, host });
@@ -4179,7 +4246,7 @@ const foregroundNote = (foreground) => {
     cfg,
     args,
     action,
-    plans: catalogueStartPlans(entries, args, cfg.siteName),
+    plans: await preparePlans(catalogueStartPlans(entries, args, cfg.siteName), args, paths),
     paths,
     initialSite: cfg.siteName,
     host,
@@ -4753,6 +4820,7 @@ const VALUE_CHOICES = {
 
 /** The values of every action's options, checked before an action reads or writes anything. */
 function validateOptionValues(args) {
+  nodeHeapOption(args['node-heap']);
   if (args.port !== undefined) runtimePort(args.port, DEFAULT_PORT);
   if (
     args['dataverse-port'] !== undefined &&
@@ -4816,6 +4884,7 @@ function validateAllowedOptions(args, action, allowedOptions) {
     return 0;
   }
   const effective = catalogueArgs(cfg, args, { requireProject: action !== 'stop' });
+  if (['start', 'dev'].includes(action)) await prepareLaunch(cfg, effective, preStartOf(args, paths));
   if (['start', 'dev', 'stop'].includes(action) && effective.project && !effective.portal) {
     const project =
       action === 'stop' ? await selectedProjectOf(effective.project, paths) : await loadProject(effective.project);

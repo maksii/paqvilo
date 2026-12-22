@@ -141,7 +141,10 @@ Mirage and model-driven projects
                     observed native PCF paths to declared Solution component resources
   --local-simulation model-driven: loopback-only panel workflow; no remote targets
   --startup-timeout <ms> mirage start/dev and model-driven dev: longest start-up silence without progress
-                    (default: 120000; absolute cap 600000 ms)
+                    (default: mirage.startupTimeout for start/dev, else 120000; absolute cap 600000 ms)
+  --node-heap <MB>  mirage start/dev: heap limit of the runtime's Node process
+                    (default: mirage.nodeHeapMb, else NODE_OPTIONS or Node's own limit)
+  --no-pre-start    mirage start/dev: do not run the mirage.preStart commands
   --allow-live-writes mirage dev/start: let the runtime send create, update and delete
                     requests to the live environment once _sim's live-writes switch is on
                     (default: off; without it no live write can leave the runtime)

@@ -181,6 +181,8 @@ paqvilo mirage stop --site portal
   choices only. Each browser still signs in locally and retains its own cookies. `runtime.startupPreset` in
   `mirage start --json` reports the selected profile, path, persona and installed slice IDs for that profile.
   `appliedDatasets` identifies the ones this listener added during startup.
+- `startupTimeout`, `preStart` and `nodeHeapMb` in a profile replace the site's
+  [start commands and limits](../../docs/configuration.md#start-commands-and-limits).
 - The selected deployment profile, environment values and [operation modes](operations.md) are launch defaults.
   Existing explicit administration overrides and pins still win. The launch defaults do not overwrite those settings.
 

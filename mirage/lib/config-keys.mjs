@@ -21,6 +21,7 @@ import { validateLocalOverrides } from './local-overrides.mjs';
 import { pcfSettings } from './pcf-sources.mjs';
 import { isLoopbackUrl } from './loopback-url.mjs';
 import { implicitGrantSettings } from './implicit-grant-settings.mjs';
+import { nodeHeapSetting, preStartSetting, startupTimeoutSetting } from './launch-settings.mjs';
 
 const PACK_ID = /^[a-z0-9][a-z0-9._-]*$/;
 const PRESET_ID = /^[\w.-]+$/;
@@ -314,6 +315,26 @@ export const MIRAGE_SETTINGS = Object.freeze({
     },
     resolve: (value) => (Number.isInteger(value) ? value : null),
     fallback: null,
+  },
+  // Read by the command that starts the runtime (launchChoices). They never decide whether a running one is reused,
+  // except the heap, which the start command compares itself.
+  startupTimeout: {
+    scopes: ['catalogue', 'project'],
+    option: null,
+    doc: 'Longest start-up silence of mirage start and dev in milliseconds (1000 to 600000, default 120000).',
+    parse: startupTimeoutSetting,
+  },
+  preStart: {
+    scopes: ['catalogue', 'project'],
+    option: null,
+    doc: 'Trusted commands (argument lists) that mirage start and dev run first; a failure stops the start.',
+    parse: preStartSetting,
+  },
+  nodeHeapMb: {
+    scopes: ['catalogue', 'project'],
+    option: null,
+    doc: "Heap limit of the runtime's Node process in MB (256 to 1048576).",
+    parse: nodeHeapSetting,
   },
   companionServices: {
     scopes: ['project'],
@@ -831,11 +852,29 @@ export function runtimeIdentity(options = {}) {
         : value;
   }
   // A changed companion command or a different dataset must never reuse the previous profile's process.
-  if (options.startupProfile)
+  if (options.startupProfile) {
+    // The launch settings of a profile change how a runtime is started, not what it serves.
+    const { startupTimeout, preStart, nodeHeapMb, ...profile } = options.startupProfile; // NOSONAR: left out of the hash
     identity.startupProfile = createHash('sha256')
-      .update(JSON.stringify(stable(options.startupProfile)))
+      .update(JSON.stringify(stable(profile)))
       .digest('hex');
+  }
   return identity;
+}
+
+/**
+ * The launch settings of one site: the startup profile, else the project file, else the catalogue site. A command-line
+ * option replaces them where the command reads it.
+ */
+export function launchChoices(args = {}, { project = null, catalogue = null } = {}) {
+  const profiles = catalogue?.profiles ?? {};
+  const profile = Object.hasOwn(profiles, args.profile ?? '') ? profiles[args.profile] : null;
+  const choice = (key) => profile?.[key] ?? project?.[key] ?? catalogue?.[key] ?? null;
+  return {
+    startupTimeout: choice('startupTimeout'),
+    nodeHeapMb: choice('nodeHeapMb'),
+    preStart: choice('preStart') ?? [],
+  };
 }
 
 /** Where the startup preset comes from: the command line, the project file, the catalogue site, or none. */
