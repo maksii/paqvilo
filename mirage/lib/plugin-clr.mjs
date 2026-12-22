@@ -164,7 +164,7 @@ function clrTimeout(descriptor) {
   const value = descriptor.timeoutMs;
   if (value !== undefined && (!Number.isSafeInteger(value) || value <= 0))
     fail('CLR timeoutMs must be a positive safe integer in milliseconds.');
-  return descriptor.debug === true
+  return descriptor.debug === true || descriptor.debuggedHost === true
     ? CLR_DEBUG_TIMEOUT_MS
     : Math.max(100, Math.min(value ?? CLR_MAX_TIMEOUT_MS, CLR_MAX_TIMEOUT_MS));
 }
@@ -367,18 +367,17 @@ async function readClrBytes(handle) {
   }
   return Buffer.concat(chunks, total);
 }
-function readClrBytesSync(fd) {
-  const chunks = [];
+/** The bytes of an open file of `size` bytes, read into one buffer: every call of a plug-in reads its files again. */
+function readClrBytesSync(fd, size) {
+  // One byte more, so a file that grew since is noticed.
+  const buffer = Buffer.allocUnsafe(size + 1);
   let total = 0;
   for (;;) {
-    const buffer = Buffer.allocUnsafe(Math.min(65536, CLR_FILE_LIMIT - total + 1));
-    const bytesRead = syncFs.readSync(fd, buffer, 0, buffer.length, null);
-    if (!bytesRead) break;
+    const bytesRead = syncFs.readSync(fd, buffer, total, buffer.length - total, null);
+    if (!bytesRead) return buffer.subarray(0, total);
     total += bytesRead;
-    if (total > CLR_FILE_LIMIT) fail('Trusted CLR bytes changed after preparation.', 'LocalPluginSourceChanged', 409);
-    chunks.push(buffer.subarray(0, bytesRead));
+    if (total > size) fail('Trusted CLR bytes changed after preparation.', 'LocalPluginSourceChanged', 409);
   }
-  return Buffer.concat(chunks, total);
 }
 /** Canonical spelling may differ on Windows; link components other than system links remain forbidden. */
 export async function canonicalClrDirectory(directory) {
@@ -450,7 +449,7 @@ function readClrFileSync(file) {
       named = syncFs.lstatSync(file, { bigint: true });
     if (named.isSymbolicLink() || !stat.isFile() || stat.size > CLR_FILE_LIMIT || !sameFile(stat, named))
       fail('Trusted CLR bytes changed after preparation.', 'LocalPluginSourceChanged', 409);
-    return readClrBytesSync(fd);
+    return readClrBytesSync(fd, Number(stat.size));
   } finally {
     syncFs.closeSync(fd);
   }
@@ -1010,7 +1009,8 @@ export function pluginRuntimeDescriptors(packs = []) {
     fail(error.message);
   }
   const descriptors = new Map([...collected].map(([key, { value }]) => [key, value]));
-  // One step's symbol declaration must not split the shared assembly/static state of its other steps.
+  // One step's symbol declaration must not split the shared assembly/static state of its other steps, and a breakpoint
+  // of one step holds every step in their host: the deadline of another one must not end the debugged process.
   const groups = new Map();
   for (const entry of descriptors) {
     const key = clrRuntimeFilesKey(entry[1]);
@@ -1022,9 +1022,11 @@ export function pluginRuntimeDescriptors(packs = []) {
       ...new Set(entries.flatMap(([, value]) => (Array.isArray(value?.symbols) ? value.symbols : []))),
     ].sort((left, right) => left.localeCompare(right));
     if (!symbols.length) continue;
+    const sharesHost = (value) => value?.persistentHost !== false;
+    const debugged = entries.some(([, value]) => value?.debug === true && sharesHost(value));
     for (const [key, value] of entries)
       if (value && (value.symbols === undefined || Array.isArray(value.symbols)))
-        descriptors.set(key, { ...value, symbols });
+        descriptors.set(key, { ...value, symbols, ...(debugged && sharesHost(value) ? { debuggedHost: true } : {}) });
   }
   return descriptors;
 }
@@ -2422,14 +2424,21 @@ function verifyClrRuntimeFiles(runtime) {
     syncFs.readdirSync(runtime.directory).some((name) => !runtime.allowedFiles.includes(name))
   )
     fail('CLR cache directory or dependencies changed.', 'LocalPluginSourceChanged', 409);
+  // Each check walks every parent folder, and most files share one: a folder is checked once per call.
+  const checked = new Set([runtime.directory]);
+  const checkFolderOf = (file) => {
+    const folder = path.dirname(file);
+    if (!checked.has(folder)) canonicalClrDirectorySync(folder);
+    checked.add(folder);
+  };
   const verified = [];
   for (const file of runtime.files) {
-    canonicalClrDirectorySync(path.dirname(file.path));
+    checkFolderOf(file.path);
     const bytes = readClrFileSync(file.path);
     if (sha(bytes) !== file.sha256)
       fail('Trusted CLR bytes changed after preparation.', 'LocalPluginSourceChanged', 409);
     if (file.sourcePath) {
-      canonicalClrDirectorySync(path.dirname(file.sourcePath));
+      checkFolderOf(file.sourcePath);
       if (sha(readClrFileSync(file.sourcePath)) !== file.sha256)
         fail('Trusted CLR bytes changed after preparation.', 'LocalPluginSourceChanged', 409);
     }
@@ -2858,7 +2867,13 @@ function* executePooledClr(runtime, input, options, verified) {
   if (session) {
     session.active++;
     session.backlog.set(invocationId, []);
-    port1.postMessage({ kind: 'invoke', invocationId, input: invocation, timeout });
+    port1.postMessage({
+      kind: 'invoke',
+      invocationId,
+      input: invocation,
+      timeout,
+      debuggedHost: runtime.descriptor.debuggedHost === true,
+    });
   }
   // The step's time starts when its host is ready to serve (the worker arms its own timer then), not while it starts.
   let ready = session ? session.ready : false;

@@ -858,7 +858,8 @@ This replaces the entire policy for subsequent invocations, including pooled wor
 the state shows the resolved URL. Invalid targets return HTTP 400 and leave the prior policy intact. Send the previous
 object to restore it, `{"pluginOutbound":{"rewrites":[]}}` to clear all rewrites or `{"pluginOutbound":null}` to restore
 startup settings. These changes last until shutdown. Mirage excludes `DOTNET_STARTUP_HOOKS` and HTTP proxy overrides
-from its internal SDK and compiler commands. Plug-in worker processes still inherit the caller's environment.
+from its internal SDK and compiler commands. A plug-in host inherits the caller's environment. On .NET Framework it does
+not get `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY`: the Azure SDK would set such a proxy as its own.
 
 Modern .NET applies the policy when the HTTP handler starts a request, whatever proxy the plug-in sets.
 
@@ -1002,9 +1003,10 @@ share one symbol set and host.
 5. To rebuild, stop Mirage, build, start again and attach to the new PID. A changed DLL or PDB is refused by a prepared
    runtime, so stale bytes never run.
 
-Debug mode gives the invocation a 30-minute deadline instead of the 2-minute one, so turn it off for timing and parity
-checks. All identity, privilege, transaction, integrity, depth and ownership checks stay on. Closing Mirage ends a host
-waiting for the debugger.
+Debug mode gives the invocation a 30-minute deadline instead of the 2-minute one. The other descriptors that share its
+host get the same deadline, because a breakpoint stops the whole host. Turn debug mode off for timing and parity checks.
+All identity, privilege, transaction, integrity, depth and ownership checks stay on. Closing Mirage ends a host waiting
+for the debugger.
 
 ### Daily edit, build and debug loop
 

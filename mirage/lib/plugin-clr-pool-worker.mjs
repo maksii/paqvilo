@@ -92,13 +92,13 @@ readline.createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line'
   }
   send(message);
 });
-const isInvocation = ({ invocationId, timeout, input }) =>
+const isInvocation = ({ invocationId, timeout, input, debuggedHost }) =>
   typeof invocationId === 'string' &&
   invocationId !== '' &&
   !active.has(invocationId) &&
   Number.isInteger(timeout) &&
   timeout >= 100 &&
-  timeout <= (input?.debug === true ? 30 * 60_000 : 120_000);
+  timeout <= (input?.debug === true || debuggedHost === true ? 30 * 60_000 : 120_000);
 port.on('message', (message) => {
   if (closed) return;
   if (message.kind === 'cancel') return stop();

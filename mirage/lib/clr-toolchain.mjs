@@ -175,11 +175,15 @@ export function clrHostCommand(launcher, executable, args) {
 /**
  * The environment of a host process. Under modern .NET the sandbox's UTC clock is the process time zone (TZ=UTC): .NET
  * reads it for TimeZoneInfo.Local and DateTime.Now, also after a plug-in clears the cached zone; the host checks it.
- * The host formats with cultures, so it never runs in .NET's invariant mode, whatever the calling environment sets. The
- * .NET Framework host pins UTC itself and gets the environment unchanged.
+ * The host formats with cultures, so it never runs in .NET's invariant mode, whatever the calling environment sets.
+ *
+ * The .NET Framework host pins UTC itself. It gets the environment without the proxy variables: the Azure SDK reads them
+ * and sets a proxy of its own, for which .NET Framework does not ask the host's HTTP check about the destination. A
+ * proxy on this computer would then forward the request. A plug-in reaches loopback only, so no proxy helps it.
  */
 export function clrHostEnvironment(launcher, env = process.env) {
-  if (!launcher) return env;
+  if (!launcher)
+    return Object.fromEntries(Object.entries(env).filter(([key]) => !/^(?:HTTP|HTTPS|ALL)_PROXY$/i.test(key)));
   return {
     ...env,
     TZ: 'UTC',

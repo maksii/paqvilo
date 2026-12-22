@@ -307,6 +307,63 @@ test('a plug-in that sets its own proxy or none still reaches loopback only', { 
   assert.equal(shared.denied.length, CLR_FRAMEWORK ? 1 : 0);
 });
 
+// Takes its proxy from the variable, as the pipeline of the Azure SDK does.
+const shellProxySource = `using System;
+using System.Net;
+using System.Net.Http;
+using Microsoft.Xrm.Sdk;
+[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+namespace Invented.WidgetRules {
+ public sealed class Validate : IPlugin {
+  public void Execute(IServiceProvider services) {
+   var context = (IPluginExecutionContext)services.GetService(typeof(IPluginExecutionContext));
+   var target = (Entity)context.InputParameters["Target"];
+   var proxy = Environment.GetEnvironmentVariable("HTTP_PROXY");
+   using (var handler = new HttpClientHandler()) {
+    if (proxy != null) handler.Proxy = new WebProxy(proxy);
+    using (var client = new HttpClient(handler)) target["fx_note"] = client.GetStringAsync((string)target["fx_title"]).GetAwaiter().GetResult();
+   }
+  }
+ }
+}`;
+
+// @test-kind security: a proxy of the shell that started Mirage does not carry a plug-in's request past the loopback check
+test('a plug-in that reads the proxy of the shell still reaches loopback only', { skip: CLR_SKIP }, async (t) => {
+  const fixture = await uploadedPlugin(t, shellProxySource);
+  const { origin, worker } = await service(t);
+  const received = [];
+  worker.on('message', (request) => received.push(request.url));
+  const before = process.env.HTTP_PROXY;
+  process.env.HTTP_PROXY = origin;
+  t.after(() => {
+    if (before === undefined) delete process.env.HTTP_PROXY;
+    else process.env.HTTP_PROXY = before;
+  });
+  const app = await createSimulator(fixture);
+  ownedFixture(t).add(() => app.close());
+  const send = async (url) => {
+    const response = await fetch(app.url + '/_api/fx_widgets', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', __RequestVerificationToken: app.csrf },
+      body: JSON.stringify({ fx_title: url }),
+    });
+    await response.text();
+    return response.status;
+  };
+  assert.equal(await send('http://vault.contoso.invalid/secrets'), 400);
+  assert.deepEqual(
+    app
+      .state()
+      .diagnostics.filter((note) => note.code === 'PLUGIN_CLR_OUTBOUND_DENIED')
+      .map((note) => note.message.replace(/^.*: /, '')),
+    ['CLR plug-in HTTP permits loopback only. Refused http://vault.contoso.invalid/secrets'],
+  );
+  // The proxy answers this one; it is also the proof that nothing arrived before it.
+  assert.equal(await send(origin + 'local'), 204);
+  assert.equal(received.length, 1);
+  assert.match(received[0], /\/local$/);
+});
+
 // @test-kind contract: a separate service acknowledges the CLR step before it needs the simulator's HTTP listeners.
 test(
   'a service can acknowledge sync and async creates, then read and update the same table',

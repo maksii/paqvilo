@@ -38,11 +38,18 @@ function wrapClrWorkers(entry, workerData = {}, exits = []) {
   };
 }
 
+// Stops the clock of the main thread, so no deadline of a step or a host start can end its wait: only a report can.
+function stopClock(t) {
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+}
+
 // No toolchain required. The worker or launcher fails before it can read the executable.
 for (const persistentHost of [false, true])
   for (const awaitIo of [false, true])
-    test(`a broken ${persistentHost ? 'pooled' : 'fresh'} CLR worker fails immediately (${awaitIo ? 'awaitIo' : 'sync'})`, async (t) => {
+    test(`a broken ${persistentHost ? 'pooled' : 'fresh'} CLR worker ends its step by its failure, not by a deadline (${awaitIo ? 'awaitIo' : 'sync'})`, async (t) => {
       t.after(() => closeClrHostPool());
+      stopClock(t);
       const runtime = await silentHostRuntime(t, { persistentHost }, null);
       const root = path.dirname(runtime.directory);
       runtime.launcher = path.join(root, 'missing-launcher.exe');
@@ -80,7 +87,6 @@ for (const persistentHost of [false, true])
         if (source) await fs.writeFile(file, source);
         const workers = [];
         const restore = file ? wrapClrWorkers(pathToFileURL(file), {}, workers) : null;
-        const started = performance.now();
         try {
           await assert.rejects(
             async () => executeClrPlugin(runtime, {}, { store: {}, awaitIo }),
@@ -92,8 +98,6 @@ for (const persistentHost of [false, true])
               return true;
             },
           );
-          const elapsed = performance.now() - started;
-          assert.ok(elapsed < 2000, `${message} took ${elapsed} ms`);
         } finally {
           restore?.();
         }
@@ -120,6 +124,7 @@ test('one worker failure rejects every waiting pooled invocation with its origin
     });
   `,
   );
+  stopClock(t);
   const workers = [];
   t.after(wrapClrWorkers(pathToFileURL(entry), {}, workers));
   t.after(() => closeClrHostPool());
@@ -129,9 +134,7 @@ test('one worker failure rejects every waiting pooled invocation with its origin
       message: 'shared worker failure',
       stack: /concurrent-worker\.mjs/,
     });
-  const started = performance.now();
   await Promise.all([invoke(), invoke()]);
-  assert.ok(performance.now() - started < 2000);
   assert.equal(workers.length, 1);
   await Promise.all(workers);
   assert.deepEqual(clrHostPoolStatus(), []);
