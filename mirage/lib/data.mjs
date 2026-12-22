@@ -6,7 +6,7 @@ import { dirname, join, resolve, basename } from 'node:path';
 import { createHash } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isDeepStrictEqual, types as utilTypes } from 'node:util';
-import { cloneStateData } from './state-clone.mjs';
+import { cloneStateData, cloneStateInSteps } from './state-clone.mjs';
 import { clusteredRows } from './dataverse-aggregates.mjs';
 import fsSync from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -2615,14 +2615,65 @@ export class DataStore {
   /** Serialize reads that may invoke backend plugin writes. Pure reads do not
    * change the persisted state or its revision. Invoke this only at a request
    * boundary; nested SDK reads already use their caller's synchronous frame. */
-  readOperation(fn, { allowPluginCallback = false } = {}) {
+  readOperation(fn, { allowPluginCallback = false, duringCommit = false } = {}) {
     // A companion can query the portal before its caller returns. The request keeps a read boundary
     // of its own for observer writes and sees the committed snapshot, as the organization Web API does.
     if (allowPluginCallback) {
       const callback = this.tryPluginCallback(fn, { read: true });
       if (callback) return callback;
     }
-    return this.transact(fn, { skipSaveIfUnchanged: true, cloneResult: false, lazyReadSnapshot: true });
+    const queued = () => this.transact(fn, { skipSaveIfUnchanged: true, cloneResult: false, lazyReadSnapshot: true });
+    return this.#stepped && !this.inTransaction() ? this.#readBeside(fn, queued, duringCommit) : queued();
+  }
+  // The transaction that composes a new state in steps (transact `inSteps`), from its call until it settles.
+  #stepped;
+  /**
+   * A read while such a transaction runs: it sees the committed state, which nothing changes until the commit replaces
+   * it, instead of waiting for the whole transaction. Once the commit is being written only a `duringCommit` read (its
+   * caller checks afterwards that the state is still current) starts here. A read that turns out to write is run again
+   * from the queue.
+   */
+  async #readBeside(fn, queued, duringCommit) {
+    const stepped = this.#stepped;
+    await stepped.started;
+    if (stepped.frame.closed || (stepped.frame.committing && !duringCommit)) return queued();
+    const frame = { store: this, working: this._state, readOnly: true, writes: false };
+    const refuse = () => {
+      frame.writes = true;
+      throw new DataError('This read changes data and has to wait for the running transaction.', 409, 'ReadNeedsQueue');
+    };
+    const answer = await this.withOperationContext(
+      async () => {
+        frame.parent = transactionFrames.getStore();
+        transactionFrames.enterWith(frame);
+        this.stateTracker = null;
+        this.rowTransaction = null;
+        this.committedEventCandidates = [];
+        this.pluginInTransaction = false;
+        this.pluginRollbackBoundary = { backup: null, eventCount: 0, ensureSnapshot: refuse };
+        this.isolatedCount = (this.isolatedCount ?? 0) + 1;
+        try {
+          const value = await fn();
+          frame.writes ||= this.committedEventCandidates.length > 0;
+          return { value };
+        } catch (error) {
+          return { error };
+        } finally {
+          this.isolatedCount -= 1;
+          frame.closed = true;
+          frame.working = null;
+        }
+      },
+      { fresh: true },
+    );
+    if (frame.writes) return queued();
+    if (answer.error) throw answer.error;
+    return answer.value;
+  }
+  /** True inside a read that runs beside a transaction (readOperation): it reads the state `revision` names. */
+  readsCommitted() {
+    const frame = this.isolatedCount ? transactionFrameOf(this) : null;
+    return Boolean(frame?.readOnly) && frame.working === this._state;
   }
   /**
    * Resolve provider reads before the synchronous query engine evaluates and authorizes the rows. `params` are the OData
@@ -3002,6 +3053,11 @@ export class DataStore {
     countWork(this, 'stateCopies', 1);
     return cloneInternal(state);
   }
+  /** The same copy in short steps (state-clone.mjs), for the transaction that holds the write queue meanwhile. */
+  copyStateInSteps(state) {
+    countWork(this, 'stateCopies', 1);
+    return cloneStateInSteps(state, { forkTables: true });
+  }
   /** A rollback backup of the state as it is now: lazy while this transaction tracks the state, else a whole copy. */
   backupState() {
     const tracker = this.stateTracker;
@@ -3090,6 +3146,8 @@ export class DataStore {
    * only the tables and mappings the transaction reaches (state-tracking.mjs) instead of the whole state. A reference to
    * a row, table or mapping kept from before the transaction is outside that backup, so a callback that may use one
    * must not ask for it. Without it a plain transaction copies the whole state first, as it always did.
+   * `inSteps: true` copies the state of an isolated transaction in short steps, so requests that read the committed state
+   * are answered meanwhile.
    */
   transact(
     fn,
@@ -3104,6 +3162,7 @@ export class DataStore {
       pluginVisible = true,
       sdkRequest = false,
       tracked = false,
+      inSteps = false,
       [callbackQueue]: owner = this,
     } = {},
   ) {
@@ -3116,6 +3175,8 @@ export class DataStore {
     const active = transactionFrameOf(this);
     if ((nested || active?.working) && active?.store === this && !active.closed)
       return (async () => {
+        // A read beside a transaction joins further reads; anything else needs the queue.
+        if (active.readOnly && !(skipSaveIfUnchanged && lazyReadSnapshot)) this.ensureReadSnapshot();
         const result = await fn();
         return cloneResult ? clone(result) : result;
       })();
@@ -3130,6 +3191,9 @@ export class DataStore {
     }
     this.contendReadLeases();
     const frame = { store: this, working: null, initializing: privateInitialization };
+    const stepped = isolated && inSteps ? { frame, ...Promise.withResolvers() } : null;
+    if (stepped) this.#stepped = { frame, started: stepped.promise };
+    const ownStep = this.#stepped;
     // Queued and running transactions (transactionPending): an independent read does not queue behind one.
     this.transactionsQueued = (this.transactionsQueued ?? 0) + 1;
     const run = owner.queue.then(() =>
@@ -3161,7 +3225,9 @@ export class DataStore {
           // and publishes it at commit. It is O(state) per changeset, a write that bypasses
           // transact is lost at commit, and an independent plugin commit inside it persists
           // the working copy. Use a change overlay before batch relies on any of these.
-          if (isolated) frame.working = privateInitialization ? this._state : this.copyState(this._state);
+          stepped?.resolve();
+          if (isolated && inSteps && !privateInitialization) frame.working = await this.copyStateInSteps(this._state);
+          else if (isolated) frame.working = privateInitialization ? this._state : this.copyState(this._state);
           // A tracked or journaled transaction on the committed state records what it hands out (state-tracking.mjs):
           // a tracked one backs up only the tables and mappings it reached, a journaled one only the mappings (its rows
           // are journaled). Every other transaction copies as before.
@@ -3401,6 +3467,8 @@ export class DataStore {
     owner.queue = run.catch(() => {});
     const settled = () => {
       this.transactionsQueued--;
+      stepped?.resolve();
+      if (stepped && this.#stepped === ownStep) this.#stepped = null;
     };
     run.then(settled, settled);
     return run;
@@ -3583,6 +3651,37 @@ export class DataStore {
     else rows.splice(index, 1);
     if (indexes?.size)
       for (const [name, entry] of indexes) if (!entry.removed(rows, index, removed)) indexes.delete(name);
+    complete?.();
+  }
+  /**
+   * Brings the rows of a table to `next`, in that order, through the row operations of the running transaction. Rows of
+   * the table that `next` contains are left alone; the others are removed, written or inserted at their place.
+   */
+  arrangeRows(table, next, keyOf) {
+    const rows = (this.state.tables[table] ??= []),
+      wanted = new Set(next.map(keyOf));
+    for (let index = rows.length - 1; index >= 0; index--)
+      if (!wanted.has(keyOf(rows[index]))) this.removeRow(table, rows, index);
+    next.forEach((row, index) => {
+      if (index < rows.length && keyOf(rows[index]) === keyOf(row)) {
+        if (rows[index] !== row) this.writeRow(table, rows, index, row);
+        return;
+      }
+      const moved = rows.findIndex((other, position) => position > index && keyOf(other) === keyOf(row));
+      if (moved >= 0) this.removeRow(table, rows, moved);
+      this.insertRowAt(table, rows, index, row);
+    });
+    while (rows.length > next.length) this.removeRow(table, rows, rows.length - 1);
+  }
+  insertRowAt(table, rows, index, row) {
+    if (index === rows.length) return this.insertRow(table, rows, row);
+    assertPluginExecutionActive(this);
+    this.stateTracker?.reach('tables', table);
+    const complete = this.beforeRowMembershipChange?.(table, rows, row, index);
+    if (this.rowTransaction) this.rowTransaction.insert(table, rows, index, row);
+    else rows.splice(index, 0, row);
+    // The cached indexes know rows appended at the end, not in between: the next lookup builds them again.
+    this.rowIndexes?.delete(rows);
     complete?.();
   }
   /**

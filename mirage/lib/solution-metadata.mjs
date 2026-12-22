@@ -750,25 +750,39 @@ function selectFormTabs(tree, definition, lcid) {
     fingerprint: fingerprint.digest('hex'),
     contentFingerprint: solutionContentFingerprint(scan.layers, { lcid, files: candidates, sideHashes }),
   };
-  if (portal) {
-    const applied = applySolutionMetadata(portal, metadata);
-    return {
-      ...metadata,
-      ...applied,
-      summary: {
-        sources: metadata.roots,
-        layers: schema.layers.length,
-        filesRead: metadata.filesRead,
-        forms: metadata.forms.length,
-        views: metadata.views.length,
-        resolved: applied.counts,
-        unresolved: applied.diagnostics.filter((d) =>
-          /UNRESOLVED|MAPPING_ERROR|SYSTEMFORM_INELIGIBLE_TYPE/.test(d.code),
-        ).length,
-      },
-    };
-  }
-  return metadata;
+  return portal ? withPortalLayouts(portal, metadata) : metadata;
+}
+
+// The findings of the Solution files alone, by the findings list of a result that also holds the portal's.
+const solutionFindings = new WeakMap();
+
+function withPortalLayouts(portal, metadata) {
+  const applied = applySolutionMetadata(portal, metadata);
+  solutionFindings.set(applied.diagnostics, metadata.diagnostics);
+  return {
+    ...metadata,
+    ...applied,
+    summary: {
+      sources: metadata.roots,
+      layers: metadata.layers.length,
+      filesRead: metadata.filesRead,
+      forms: metadata.forms.length,
+      views: metadata.views.length,
+      resolved: applied.counts,
+      unresolved: applied.diagnostics.filter((d) => /UNRESOLVED|MAPPING_ERROR|SYSTEMFORM_INELIGIBLE_TYPE/.test(d.code))
+        .length,
+    },
+  };
+}
+
+/**
+ * The result of importSolutionMetadata for a portal whose forms, lists or steps changed, from the Solution metadata
+ * already imported: no Solution file is read. The portal has to name the same tables (portalMetadataEntities).
+ */
+export function reapplySolutionMetadata(portal, metadata) {
+  const diagnostics = solutionFindings.get(metadata.diagnostics);
+  // Without Solutions nothing was matched with the portal.
+  return diagnostics ? withPortalLayouts(portal, { ...metadata, diagnostics }) : metadata;
 }
 
 function formSchema(form, definition, metadata, dependencyDepth = 0) {

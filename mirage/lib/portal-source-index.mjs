@@ -6,6 +6,7 @@ import { componentIdentity, componentContent } from '../../lense/portal-model.mj
 import { portalField, effectiveSnippetRecords } from './importer.mjs';
 import { createModelDrivenMetadataIndex } from '../../lense/model-driven-metadata.mjs';
 import { readLocalFileSync, realLocalPath } from '../../lense/local-file.mjs';
+import { runInSteps } from './cooperative.mjs';
 
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 const configurationGuards = new WeakMap();
@@ -255,16 +256,21 @@ function indexComponentSchemas(metadata, add) {
   }
 }
 
-function indexWebFiles(portal, add) {
+function webFileText(resource, portal, cache) {
+  const root = resource.root ?? portal.sourceDir;
+  const read = () => {
+    const bytes = readLocalFileSync(resource.file, { root, maxBytes: 8 * 1024 * 1024 });
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  };
+  return cache ? cache.derive(resource.file, `text:${root}`, read) : read();
+}
+
+function indexWebFiles(portal, add, cache) {
   const diagnostics = [];
   for (const resource of portal.webFiles ?? []) {
     if (!indexableWebFile(resource)) continue;
     try {
-      const bytes = readLocalFileSync(resource.file, {
-        root: resource.root ?? portal.sourceDir,
-        maxBytes: 8 * 1024 * 1024,
-      });
-      const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+      const text = webFileText(resource, portal, cache);
       add(
         resource.metadata ?? { id: resource.id, kind: 'webfile', name: resource.name, _file: resource.file },
         '$content',
@@ -355,15 +361,45 @@ function portalSourceRevision(sourceRevision, portal, profileId, sources) {
   );
 }
 
-function updateSourceEditorRefs(sources, revision, portal) {
-  const targets = sourceEditorTargets(sources.values());
+// What a source's editor reference depends on besides the bytes of its file. A record a deployment profile patched also
+// depends on the profile's files, so its reference is computed in every build (null).
+function editorRefKey(source) {
+  if (!source.file || !source.sourceDir || trustedProfileFiles.has(source)) return null;
+  const guard = configurationGuards.get(source);
+  if (Object.keys(guard?.profiles ?? {}).length) return null;
+  return `ref:${source.id}:${source.contentRevision}:${guard?.sourceRevision ?? ''}:${guard?.unbacked ?? ''}`;
+}
+
+// The files one step of an index build opens before it can hand control back (buildPortalSourceIndexInSteps).
+const FILES_PER_STEP = 25;
+
+function* updateSourceEditorRefs(sources, revision, portal, cache) {
+  const unknown = new Map();
   for (const source of sources.values()) {
     source.sourceRevision = revision;
+    const key = cache && editorRefKey(source);
+    const known = key ? cache.recall(source.file, key) : undefined;
+    if (known === undefined) {
+      if (!unknown.has(source.file)) unknown.set(source.file, []);
+      unknown.get(source.file).push([source, key]);
+    } else if (known !== null) source.ref = known;
+  }
+  const files = [...unknown.values()];
+  for (let start = 0; start < files.length; start += FILES_PER_STEP) {
+    setSourceEditorRefs(files.slice(start, start + FILES_PER_STEP).flat(), portal, cache);
+    yield;
+  }
+}
+
+function setSourceEditorRefs(entries, portal, cache) {
+  const targets = sourceEditorTargets(entries.map(([source]) => source));
+  for (const [source, key] of entries) {
     const target = targets.get(source);
     if (target)
       source.ref = target.externalProfile
         ? '_profiles/' + hash(target.file).slice(0, 24) + '/' + path.basename(target.file)
         : path.relative(portal.sourceDir, target.file).replaceAll('\\', '/');
+    if (key) cache.remember(source.file, key, source.ref ?? null);
   }
 }
 
@@ -480,23 +516,40 @@ function portalSourceSnapshot({ report, sources, metadataIndex, portal }) {
     .map(({ text: _text, file, sourceDir: _root, ...ref }) => ({ ...ref, ...(file ? { sourceFile: file } : {}) }));
 }
 
-/** Effective exported identities. Paths and array positions are locators, never record identity. */
-export function buildPortalSourceIndex({
+/** The language an index is built for: `languageId`, else the one the import selected, else the website's default. */
+export const sourceIndexLanguage = (portal, languageId) =>
+  norm(languageId ?? portal.selectedLanguageId ?? portalField(portal.website ?? {}, 'defaultlanguage'));
+
+/**
+ * Effective exported identities. Paths and array positions are locators, never record identity.
+ * `cache` (a SourceIndexCache) keeps what this build read from unchanged files for the next one.
+ */
+export function buildPortalSourceIndex(options) {
+  const steps = sourceIndexSteps(options);
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
+}
+
+/** The same index, built in short steps: other work of this process runs between them. */
+export const buildPortalSourceIndexInSteps = (options) => runInSteps(sourceIndexSteps(options));
+
+function* sourceIndexSteps({
   portal,
   metadata = {},
   codeCatalogue,
   sourceRevision,
   languageId,
   profileId,
+  cache = null,
 } = {}) {
+  cache?.begin();
   const sources = new Map(),
     records = new Map(),
     snippets = new Map(),
     templates = new Map();
   const identityDiagnostics = [];
-  const language = norm(
-    languageId ?? portal.selectedLanguageId ?? portalField(portal.website ?? {}, 'defaultlanguage'),
-  );
+  const language = sourceIndexLanguage(portal, languageId);
   const lcid = portal.selectedLcid ?? 1033;
   const fieldBodies = new Map();
   const addContext = { portal, profileId, lcid, sources, records, identityDiagnostics, fieldBodies };
@@ -507,10 +560,10 @@ export function buildPortalSourceIndex({
   indexPageScripts(portal, add);
   const effectiveSnippets = indexSnippets(portal, language, fieldOrigin, add, records, snippets);
   indexComponentSchemas(metadata, add);
-  const resourceDiagnostics = indexWebFiles(portal, add);
+  const resourceDiagnostics = indexWebFiles(portal, add, cache);
   indexDataRecords(portal, add);
   const revision = portalSourceRevision(sourceRevision, portal, profileId, sources);
-  updateSourceEditorRefs(sources, revision, portal);
+  yield* updateSourceEditorRefs(sources, revision, portal, cache);
   const pcf = codeCatalogue
     ? {
         controls: [...codeCatalogue.controls].map(([name, control]) => ({

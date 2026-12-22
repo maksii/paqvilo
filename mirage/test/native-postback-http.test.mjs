@@ -1,4 +1,5 @@
 // @test-kind contract: the native postback HTTP transport (postback, JSON, attach-file staging and CSRF) answers as the Paqvilo runtime designs it.
+import { actionDuringPublication } from './support/source-refresh-gate.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -470,8 +471,8 @@ test('a filtered state action refuses a stale button request and updates only th
   assert.notEqual(app.store.state.tables.sample[0].statecode, 1);
 });
 
-test('a local state action rolls back when a source publication starts during its write', async (t) => {
-  const { app, root } = await fixture(t, { actionSettings: { Actions: [{ Type: 'DeactivateAction' }] } });
+test('a local state action writes nothing when a source publication overlaps it', async (t) => {
+  const { app } = await fixture(t, { actionSettings: { Actions: [{ Type: 'DeactivateAction' }] } });
   const actionRequest = () =>
     fetch(app.url + '/__sim/forms/entityform/second/submit', {
       method: 'POST',
@@ -483,38 +484,7 @@ test('a local state action rolls back when a source publication starts during it
         query: { secondrow: 'second-row' },
       }),
     });
-  const wrote = Promise.withResolvers();
-  const release = Promise.withResolvers();
-  const publishing = Promise.withResolvers();
-  t.signal.addEventListener('abort', release.resolve, { once: true });
-  const records = app.store.recordPipeline;
-  const update = records.updateInternal.bind(records);
-  const updateMock = t.mock.method(records, 'updateInternal', async (...args) => {
-    const value = await update(...args);
-    wrote.resolve();
-    await release.promise;
-    return value;
-  });
-  const formSource = path.join(root, 'Second.basicform.yml');
-  const readFile = fs.readFile.bind(fs);
-  const readMock = t.mock.method(fs, 'readFile', (file, ...args) => {
-    if (path.resolve(String(file)).toLowerCase() === formSource.toLowerCase()) publishing.resolve();
-    return readFile(file, ...args);
-  });
-
-  const pending = actionRequest();
-  let reload;
-  try {
-    await Promise.race([wrote.promise, pending.then(() => assert.fail('The action never entered its write'))]);
-    reload = app.reload();
-    await Promise.race([publishing.promise, reload.then(() => assert.fail('Reload never read the form source'))]);
-  } finally {
-    release.resolve();
-  }
-  const response = await pending;
-  await reload;
-  updateMock.mock.restore();
-  readMock.mock.restore();
+  const response = await actionDuringPublication(t, { app, start: actionRequest });
   assert.equal(response.status, 409);
   assert.equal((await response.json()).error.code, 'SourceRefreshConflict');
   assert.notEqual(app.store.state.tables.sample[1].statecode, 1);

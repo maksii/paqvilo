@@ -9,7 +9,7 @@ import { fixedClock } from '../lib/runtime-clock.mjs';
 import { signInHeaders } from '../testing.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { sourceFixture } from './fixtures/source-site.mjs';
-import { reloadDuringHandler } from './support/source-refresh-gate.mjs';
+import { actionDuringPublication } from './support/source-refresh-gate.mjs';
 
 const id = (n) => `53200000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const SITE = id(1),
@@ -259,9 +259,9 @@ test('Basic Form WorkflowAction renders and runs only its admitted exact Solutio
   );
 });
 
-test('Basic Form workflow with a renewed browser session rolls back if source publication overlaps execution', async (t) => {
+test('Basic Form workflow with a renewed browser session leaves no trace if a source publication overlaps it', async (t) => {
   const clock = fixedClock();
-  const { app, root, post, runs } = await fixture(t, clock);
+  const { app, post, runs } = await fixture(t, clock);
   const name = authCookieName(new URL(app.url).port);
   const applicationCookie = (response) =>
     response.headers
@@ -308,11 +308,9 @@ test('Basic Form workflow with a renewed browser session rolls back if source pu
     definition.syncworkflowlogonfailure = true;
   });
 
-  const refused = await reloadDuringHandler(t, {
+  const refused = await actionDuringPublication(t, {
     app,
-    sourcePath: path.join(root, portalForm),
     start: () => post({}, session(renewed)),
-    label: 'form',
   });
   assert.equal(refused.status, 409);
   assert.equal((await refused.json()).error.code, 'SourceRefreshConflict');

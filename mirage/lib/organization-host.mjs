@@ -1528,9 +1528,12 @@ function hostCatalogues(c) {
       value;
     return () => {
       const next = [store.revision, overrides(), Boolean(c.organization), c.epoch, ...[c.sourcesKey()].flat()];
-      if (store.isolatedCount || !key || next.some((part, index) => part !== key[index])) {
+      // Requests outside the isolated transaction read the committed state, which the revision identifies.
+      const isolated = store.isolatedCount && store.inTransaction() && !store.readsCommitted();
+      if (isolated) return build();
+      if (!key || next.some((part, index) => part !== key[index])) {
         value = build();
-        key = store.isolatedCount ? null : next;
+        key = next;
       }
       return value;
     };
@@ -1814,13 +1817,16 @@ function hostLifecycle(c) {
       return c.extensions;
     },
     /** Reads the project canvas.sources once (canvas-source.mjs readCanvasSources); their records join the inventory. */
-    async loadCanvas() {
+    /** `publish` puts the read sources in use: at once by default, at its commit for a reload's transaction. */
+    async loadCanvas({ publish = (use) => use() } = {}) {
       const result = await readCanvasSources(c.config.canvas?.sources ?? [], {
         projectRoot: c.projectRoot ?? process.cwd(),
       });
-      Object.assign(c.canvas, result);
+      publish(() => {
+        Object.assign(c.canvas, result);
+        c.epoch++;
+      });
       for (const entry of result.diagnostics) diagnostic(entry);
-      c.epoch++;
       return c.canvas;
     },
     /** Throws when refreshSources() could not read the custom APIs or duplicate rules of these Solution layers. */

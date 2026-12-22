@@ -843,7 +843,8 @@ export async function handleWebApi(req, res, url, deps) {
     await route(req, res, url, cache ? { ...deps, json: cache.capture(deps.json) } : deps);
   } catch (cause) {
     cache?.discard();
-    if (res.headersSent) throw cause;
+    // The caller binds the request to the published sources and runs it again.
+    if (res.headersSent || cause?.code === 'SourceRefreshConflict') throw cause;
     const response = webApiErrorResponse(cause, webApiErrorOptions(req, url, deps));
     deps.onError?.(cause, response);
     // An observed file download refusal is sent with its length, as hosted session F1 captured it (API-04g).
@@ -1213,6 +1214,7 @@ async function dispatchRead(t) {
   };
   await t.store.readOperation(
     async () => {
+      t.deps.requireSources?.();
       await preparePortalRead(t, () => dispatch(buffered));
       if (response?.status === 200 && !response.raw) attachments = captureAttachments(t, response.body);
     },

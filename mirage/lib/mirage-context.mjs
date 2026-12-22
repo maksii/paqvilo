@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { resolveDeploymentProfiles, loadDeploymentProfiles } from './deployment-profiles.mjs';
 import { scanSolutionSources, buildSolutionSchema } from './solution-schema.mjs';
 import { sourceDirectoryDigest } from './solution-cache.mjs';
+import { PortalSourceCache } from './portal-source-cache.mjs';
 import { runtimeOptions, configuredSettingKeys } from './config-keys.mjs';
 
 const immutable = (value) => {
@@ -39,6 +40,7 @@ function createBoundSimulator(context, settings) {
     loaded,
     portal,
     portalDigest,
+    portalSources,
     solutionScan,
     solutionSchema,
     metadata,
@@ -70,6 +72,7 @@ function createBoundSimulator(context, settings) {
             sourceDir,
             portal,
             portalDigest,
+            portalSources,
             solutionScan,
             solutionSchema,
             solutionData: metadata,
@@ -179,11 +182,13 @@ function assertProfileConfiguration(selected, profileConfig) {
   assertProfileConfiguration(selected, profileConfig);
   const activeProfiles = sourceDir ? await loadDeploymentProfiles(profileConfig) : null;
   phase('context-portal-import');
+  const portalSources = new PortalSourceCache();
   portal ??= sourceDir
     ? await importPortal(sourceDir, {
         deploymentProfile: activeProfiles.pagesFile ? activeProfiles.profile : selected?.deploymentProfile,
         deploymentProfileFile: activeProfiles.pagesFile,
         dataModel: selected?.dataModel ?? cfg.mirageConfig?.dataModel,
+        sources: portalSources,
       })
     : undefined;
   const portalDigest = sourceDir ? await sourceDirectoryDigest(sourceDir) : undefined;
@@ -223,6 +228,7 @@ function assertProfileConfiguration(selected, profileConfig) {
           loaded,
           portal,
           portalDigest,
+          portalSources,
           solutionScan,
           solutionSchema,
           metadata,

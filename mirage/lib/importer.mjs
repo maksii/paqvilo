@@ -149,8 +149,11 @@ export const normalizePortalPath = (value) => {
 };
 
 const IO_CONCURRENCY = 32;
+// Listing a folder and resolving a path hold no file open between turns of the event loop.
+const LOOKUP_CONCURRENCY = 1024;
 /** Source files in name order (lense/directory-files.mjs), with the importer's skip policy. */
-const walk = (dir) => directoryFiles(dir, { skip: new Set(['.git', '.portalconfig']), concurrency: IO_CONCURRENCY });
+const walk = (dir) =>
+  directoryFiles(dir, { skip: new Set(['.git', '.portalconfig']), concurrency: LOOKUP_CONCURRENCY });
 // Text sources are prefetched concurrently; reads fall back to disk for other files.
 async function read(file, contents) {
   if (contents?.has(file)) return contents.get(file);
@@ -162,8 +165,19 @@ async function read(file, contents) {
 }
 const TEXT_SOURCE =
   /(?:\.ya?ml|\.(?:copy|summary|source|value)\.html|\.custom_(?:css\.css|javascript\.js)|powerpagecomponent\.xml|powerpagesites\.xml)$/i;
-async function prefetch(files) {
+// The text files that can lie beside a record's YAML file, by record kind.
+const SIDECARS = {
+  webpage: ['copy.html', 'custom_css.css', 'custom_javascript.js', 'summary.html'],
+  webtemplate: ['source.html'],
+  contentsnippet: ['value.html'],
+  weblinkset: ['copy.html'],
+  basicform: ['custom_javascript.js'],
+  list: ['custom_javascript.js'],
+  advancedformstep: ['custom_javascript.js'],
+};
+async function prefetch(files, sources) {
   const selected = files.filter((file) => TEXT_SOURCE.test(file));
+  if (sources) return sources.texts(selected);
   const contents = await mapLimit(selected, IO_CONCURRENCY, async (file) => {
     try {
       return await fs.readFile(file, 'utf8');
@@ -373,6 +387,21 @@ function restoreNameText(rows, text) {
       row[key] = (YAML.isScalar(value) && value.source) || String(row[key]);
     }
   });
+}
+
+function yamlSourceRows(text, file) {
+  let rows,
+    duplicateKeys = [];
+  try {
+    rows = YAML.parse(text);
+  } catch (error) {
+    if (!/Map keys must be unique/.test(error.message)) throw error;
+    duplicateKeys = duplicateYamlDiagnostics(text, file);
+    rows = YAML.parse(text, { uniqueKeys: false });
+  }
+  if (!Array.isArray(rows)) rows = [rows];
+  restoreNameText(rows, text);
+  return { rows, duplicateKeys, sourceRevision: sourceRevisionOf(text) };
 }
 
 function enhancedComponentRecord(file, xml, siteIds) {
@@ -628,6 +657,8 @@ function effectiveProfileChanges(changes, profile) {
  * model (PAC 2.13.1 also downloads enhanced data model sites with adx_ keys, so set dataModel for
  * them), and short-key YAML, which does not record it, defaults to the enhanced data model with
  * a DATA_MODEL_ASSUMED diagnostic (code sites require it).
+ *
+ * `sources` (a PortalSourceCache) keeps what this import read and parsed for the next one.
  */
 /* NOSONAR: single-pass routine, splitting it would change shared state */ export async function importPortal(
   sourceDir = requiredArgument('importPortal(sourceDir, options)', 'a portal source directory'),
@@ -638,6 +669,7 @@ function effectiveProfileChanges(changes, profile) {
     deploymentProfileFile,
     dataModel: requestedDataModel,
     cache = null,
+    sources = null,
     git = gitQueries,
     recordOverrides = {},
   } = {},
@@ -676,7 +708,8 @@ function effectiveProfileChanges(changes, profile) {
     return cache ? cache.remember(file, 'git-commit@1', head, () => git.commitTime(file)) : git.commitTime(file);
   };
   const files = compiledOnly ? [] : await walk(sourceDir);
-  const contents = await prefetch(files);
+  const contents = await prefetch(files, sources);
+  const derive = (file, text, key, compute) => (sources ? sources.derive(file, text, key, compute) : compute());
   const enhanced = files.some((f) => path.basename(f) === 'powerpagecomponent.xml');
   const records = [];
   const diagnostics = [...layoutNotes];
@@ -717,8 +750,12 @@ function effectiveProfileChanges(changes, profile) {
     for (const file of files.filter((f) => path.basename(f) === 'powerpagecomponent.xml')) {
       const xml = await read(file, contents);
       try {
-        const record = enhancedComponentRecord(file, xml, siteIds);
-        if (record) records.push(record);
+        const component = derive(file, xml, 'component', () => {
+          const ids = [];
+          return { record: enhancedComponentRecord(file, xml, ids), ids };
+        });
+        siteIds.push(...component.ids);
+        if (component.record) records.push(component.record);
       } catch (error) {
         diagnostics.push({
           code: 'invalid-enhanced-content',
@@ -740,18 +777,9 @@ function effectiveProfileChanges(changes, profile) {
       const kind = originalKind === 'webpagerule' ? 'webpageaccesscontrolrule' : originalKind;
       try {
         const text = await read(file, contents);
-        let rows;
-        try {
-          rows = YAML.parse(text);
-        } catch (error) {
-          if (!/Map keys must be unique/.test(error.message)) throw error;
-          diagnostics.push(...duplicateYamlDiagnostics(text, file));
-          rows = YAML.parse(text, { uniqueKeys: false });
-        }
-        if (!Array.isArray(rows)) rows = [rows];
-        restoreNameText(rows, text);
         // Every row of a multi-record file shares the file's revision.
-        const sourceRevision = sourceRevisionOf(text);
+        const { rows, duplicateKeys, sourceRevision } = derive(file, text, 'rows', () => yamlSourceRows(text, file));
+        diagnostics.push(...duplicateKeys);
         for (const row of rows) {
           if (!row || typeof row !== 'object') continue;
           const record = {
@@ -908,6 +936,18 @@ function effectiveProfileChanges(changes, profile) {
     if (value) origins[fallbackField] = { value, file: sidecar, sidecar: true };
     return value || String(localized(fallback, lcid));
   }
+  // A sidecar the listing lacks (most records have none) is looked up on disk. All those lookups start together: one after
+  // the other, each would take a turn of a process that also answers requests.
+  const absent = enhanced
+    ? []
+    : records.flatMap((record) =>
+        (SIDECARS[record.kind] ?? [])
+          .map((suffix) => `${String(record._file ?? '').replace(/\.ya?ml$/i, '')}.${suffix}`)
+          .filter((sidecar) => !contents.has(sidecar)),
+      );
+  await mapLimit([...new Set(absent)], LOOKUP_CONCURRENCY, async (sidecar) =>
+    sidecars.set(sidecar, await read(sidecar, contents)),
+  );
   const pageBindings = (record) => ({
     pageTemplateId: id(field(record, 'pagetemplateid')),
     formId: id(field(record, 'entityformid', field(record, 'entityform'))),
@@ -1045,7 +1085,7 @@ function effectiveProfileChanges(changes, profile) {
   const webFiles = [];
   const webFileRecords = byKind('webfile');
   // Attachment lookups are independent; resolve them concurrently, then keep record order.
-  const attachments = await mapLimit(webFileRecords, IO_CONCURRENCY, async (r) => {
+  const attachments = await mapLimit(webFileRecords, LOOKUP_CONCURRENCY, async (r) => {
     if (r._suppliedFile) return r._suppliedFile.file;
     if (enhanced)
       return r._attachment?.name
