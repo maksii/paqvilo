@@ -576,6 +576,9 @@ export function webApiPolicy(portal, store, entity, { expansion = false, wildcar
       // A wildcard allow-list can't prove that a written column is absent:
       // the first row written to an empty table introduces its columns.
       if (write && fields.has('*')) return;
+      // Nor can it for a standard table, whose built-in description is partial: its read ends in the refusal of the list
+      // (hosted-f7-sharepoint-reads s0:locations-by-regarding, 403 90040122).
+      if (everyColumn && !wildcardExempt && standardTableDef(mapping.logicalName)) return;
       known =
         fields.has(column) ||
         fields.has(physical) ||

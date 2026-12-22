@@ -252,6 +252,36 @@ test('a star beside a column is ignored and a star alone refuses reads after the
   assert.deepEqual([unknown.status, error(unknown)?.code, error(unknown)?.cdscode], [400, '9004010D', '0x80048d19']);
 });
 
+// @test-kind observation: two hosted Power Pages sites, recorded 2026-12-23, two runs: without a table permission an unlisted column in $select (collection and row), $filter, $orderby, /$count, one property and FetchXML answer 403 90040120; only a column the table does not have answers first, 400 9004010A, in FetchXML 500; invented schema and data, not a replay case
+test('a missing table permission is reported before the column list and after an unknown column', async (t) => {
+  const row = `/_api/x_cards(${G(1)})`;
+  const fetched = (column) =>
+    '/_api/x_cards?fetchXml=' +
+    encodeURIComponent(`<fetch><entity name="x_card"><attribute name="${column}"/></entity></fetch>`);
+  const unlisted = [
+    '/_api/x_cards?$select=x_rank',
+    '/_api/x_cards?$select=x_name&$filter=x_rank eq 1',
+    '/_api/x_cards?$select=x_name&$orderby=x_rank',
+    '/_api/x_cards/$count?$filter=x_rank eq 1',
+    `${row}?$select=x_rank`,
+    `${row}/x_rank`,
+    fetched('x_rank'),
+  ];
+  for (const fields of ['x_name', 'x_name,*', '*']) {
+    const initial = state();
+    initial.permissions = initial.permissions.filter(({ entity }) => entity !== 'x_card');
+    const settings = { ...SETTINGS, 'Webapi/x_card/fields': fields };
+    const call = await startPortalSite(t, { settings, initial, name: `order-${fields.length}` });
+    const answered = async (route) => {
+      const answer = await call(route);
+      return [answer.status, error(answer)?.code];
+    };
+    for (const route of unlisted) assert.deepEqual(await answered(route), [403, '90040120'], `${fields} ${route}`);
+    assert.deepEqual(await answered('/_api/x_cards?$select=x_missing'), [400, '9004010A'], fields);
+    assert.deepEqual(await answered(fetched('x_missing')), [500, '9004010A'], fields);
+  }
+});
+
 test('a money value without a currency needs no Append on the currency the platform stamps', async (t) => {
   const initial = state();
   initial.mappings.x_card.fields.x_price = { dataverseType: 'money' };

@@ -264,6 +264,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - A `*` beside a column in `Webapi/<table>/fields` is ignored: `x_name,*` works as `x_name`. Correct tests that expect
   403 `90040122`. A list that is only `*` still refuses reads so, but only after an unknown column, a missing row and a
   missing table permission.
+- A portal read without a table permission answers 403 `90040120` also when it names a column that the list does not
+  enable. Correct tests that expect `90040101`.
 - To set `ownerid@odata.bind` on the portal, give the web role a table permission with Append on the user or team table,
   and Append To on the written table.
 - The portal Web API accepts a lookup bind or a lookup's `$ref` that names another existing entity set. Correct tests

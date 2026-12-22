@@ -958,7 +958,8 @@ throwing:
 A `*` beside a column in `Webapi/<table>/fields` is ignored: `x_name,*` and `*,x_name` answer every request as `x_name`
 does. A list that is only `*` refuses each read with 403 `90040122` ("You are unauthorized to process this request."),
 after an unknown column (400 `9004010A`), a missing row (404) and a missing table permission (403 `90040120`). It refuses
-no write: every column can be written, and an unknown one fails in Dataverse (400 `9004010D`).
+no write: every column can be written, and an unknown one fails in Dataverse (400 `9004010D`). With any list, a missing
+table permission is reported before a column that the list does not name.
 
 For a table exported as a custom activity, each inherited `activitypointer` column (`activityid`, `subject`,
 `description` and the others) a request names is checked against `Webapi/activitypointer/fields`, whatever the table's

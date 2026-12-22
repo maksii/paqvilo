@@ -1349,7 +1349,7 @@ function assertPortalReadQuery(t) {
 function assertOwnTableRead(t, kind, params) {
   const read = pick(params, kind === 'entity' ? ['$select', '$expand'] : ['$filter']);
   if (kind === 'entity') assertKeyedQuery(t, params);
-  else t.policy.assertQuery(read);
+  else assertListedQuery(t, t.mapping, () => t.policy.assertQuery(read));
   if (kind === 'count') {
     assertTableReadable(t, t.mapping);
     t.policy.assertWildcard();
@@ -1460,6 +1460,8 @@ function assertMemberRead(t) {
     !t.store.rules(related.logicalName, 'read', t.deps.identity).length
   )
     throw readDenied(t.store, related.logicalName);
+  // So is one of the table itself for one of its properties (recorded live 2026-12-23, two sites).
+  if (!rel) assertTableReadable(t, mapping);
   t.policy.assertWildcard();
   if (rel?.many === false && sameTable) return;
   // Following a nested child page still checks read access first. The denial names the navigation.
@@ -2305,11 +2307,25 @@ function assertPlatformTop(top) {
   }
 }
 
+/**
+ * Runs `check`, the column checks of a query. A missing table permission is reported before a column that the list does not
+ * name, and after a column that the table does not have (recorded live 2026-12-23, two sites: $select, $filter, $orderby and
+ * /$count with an unlisted column answered 403 90040120).
+ */
+function assertListedQuery(t, mapping, check) {
+  try {
+    check();
+  } catch (error) {
+    if (error?.code === 'WebApiFieldNotEnabled') assertTableReadable(t, mapping);
+    throw error;
+  }
+}
+
 function assertCollectionQuery(t, mapping, policy, params) {
   // A table with no listed column checks its read permission before the $select columns (dec17-portal
   // enabled-false-and-denied after.a and after.b: enabled, no fields setting, no permission answered 403 90040120).
   if (!policy.fields.length) assertTableReadable(t, mapping);
-  policy.assertQuery(params);
+  assertListedQuery(t, mapping, () => policy.assertQuery(params));
   const apply = params.has('$apply');
   const top = params.get('$top');
   // A $top that is no whole number is refused before the permissions, one the platform refuses after them (live 2026-12-17).
@@ -2769,8 +2785,16 @@ async function getFetch(t) {
   // Return 403 90040120 when any table the query reads (root or link-entity) has no read permission for the caller,
   // instead of silently empty joins, before the Web API settings of those tables (dec17-portal spare-more
   // fetchxml-link-entity-no-permission, runs a and b: a link to a table without settings or permission answered 403).
+  // Only a query that cannot be read, as one with an unknown column, fails before them (recorded live 2026-12-23, two sites).
+  let project, refusal;
+  try {
+    project = prepareFetchProjection(t, deps, store, xml, mapping, nativePolicy);
+  } catch (error) {
+    if (error?.code === 'WebApiFetchXmlUnreadable') throw error;
+    refusal = error;
+  }
   if (!nativePolicy) admitReadableFetchTables(store, xml, deps);
-  const project = prepareFetchProjection(t, deps, store, xml, mapping, nativePolicy);
+  if (refusal) throw refusal;
   const queryFault = portalFetchQueryFault(store, xml, deps.metadata);
   if (queryFault) throw queryFault;
   const counted = url.searchParams.get('$count') === 'true';
@@ -2977,7 +3001,7 @@ async function entityResponse(
 // fullname) answered 403 90040120 for contact, whose columns the site never enables; 90040101 while the grant existed).
 function assertKeyedQuery(t, params) {
   try {
-    t.policy.assertQuery(params);
+    assertListedQuery(t, t.mapping, () => t.policy.assertQuery(params));
   } catch (error) {
     if (
       error?.code === 'WebApiFieldNotEnabled' &&
