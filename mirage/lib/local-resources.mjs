@@ -4,6 +4,7 @@ import { parse } from 'parse5';
 import { isLoopbackUrl } from './loopback-url.mjs';
 import { readLocalFile } from '../../lense/local-file.mjs';
 import { documentAnchors, insertAt, scriptMarker } from './document-injection.mjs';
+import { TELEMETRY_SCRIPTS } from './telemetry-stand-ins.mjs';
 
 // Where the runtime serves local stand-ins for external page resources: `<root><entry number>/<element>`.
 const LOCAL_RESOURCE_ROOT = '/_sim-local/resources/';
@@ -11,21 +12,30 @@ const CLIENT = LOCAL_RESOURCE_ROOT + 'client.js';
 const MAX_ENTRIES = 200;
 const MAX_BYTES = 32 * 1024 * 1024;
 
-// Well-known public services that `standIn` answers with an empty local resource, as host and path prefixes.
+// Well-known public services that `standIn` answers locally, as host and path prefixes. A script of these addresses gets
+// the named one of TELEMETRY_SCRIPTS. The Application Insights loader knows all of its hosts, and tries the next one when
+// the SDK does not load. Pages only frame the report services: nothing in the page waits for their content.
 const STAND_INS = {
-  telemetry: [
-    'js.monitor.azure.com/',
-    'az416426.vo.msecnd.net/',
-    'www.googletagmanager.com/',
-    'www.google-analytics.com/',
-    'www.clarity.ms/',
-  ],
-  'report-embed': [
-    'app.powerbi.com/reportEmbed',
-    'app.powerbi.com/dashboardEmbed',
-    'app.powerbi.com/rdlEmbed',
-    'app.powerbi.com/view',
-  ],
+  telemetry: {
+    'js.monitor.azure.com/': 'application-insights',
+    'js.cdn.applicationinsights.io/': 'application-insights',
+    'js.cdn.monitor.azure.com/': 'application-insights',
+    'js0.cdn.applicationinsights.io/': 'application-insights',
+    'js0.cdn.monitor.azure.com/': 'application-insights',
+    'js2.cdn.applicationinsights.io/': 'application-insights',
+    'js2.cdn.monitor.azure.com/': 'application-insights',
+    'az416426.vo.msecnd.net/': 'application-insights',
+    'www.googletagmanager.com/': '',
+    'www.google-analytics.com/': 'google-analytics',
+    'ssl.google-analytics.com/': 'google-analytics',
+    'www.clarity.ms/': 'clarity',
+  },
+  'report-embed': {
+    'app.powerbi.com/reportEmbed': '',
+    'app.powerbi.com/dashboardEmbed': '',
+    'app.powerbi.com/rdlEmbed': '',
+    'app.powerbi.com/view': '',
+  },
 };
 const EMPTY = {
   script: ['text/javascript; charset=utf-8', '/* Local stand-in: the external script is not loaded. */\n'],
@@ -34,6 +44,8 @@ const EMPTY = {
     'text/html; charset=utf-8',
     '<!doctype html><html lang="en"><title>Local stand-in</title><p>The external content is not loaded locally.</p></html>\n',
   ],
+  // What a page script requests from a stand-in's address: the Application Insights loader reads its integrity file.
+  data: ['application/json; charset=utf-8', '{}\n'],
 };
 const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const escapeAttribute = (value) => value.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
@@ -82,9 +94,9 @@ export function localResourceSettings(value, label = 'localResources', base = un
 }
 
 // The local address of an external URL: `{ index, path }`, or null when no entry maps it. `rules` holds one
-// [text, isPrefix] list per entry, without the scheme and its default port. A URL configured without a query matches any
-// query; the page's own query and fragment stay, so a framed file can read them. Runs here and, as its own text, in the
-// page (clientScript): it uses nothing but its arguments.
+// [text, isPrefix, script name] list per entry, without the scheme and its default port. A URL configured without a
+// query matches any query; the page's own query and fragment stay, so a framed file can read them. Runs here and, as its
+// own text, in the page (clientScript): it uses nothing but its arguments.
 function localAddress(rules, root, tag, value) {
   const external = /^\s*(https?:)?\/\/(.*)$/is.exec(String(value ?? ''));
   const url = external && URL.parse((external[1] ?? 'https:') + '//' + external[2].trim());
@@ -95,12 +107,14 @@ function localAddress(rules, root, tag, value) {
     index = rules.findIndex((list) =>
       list.some(([text, prefix]) => (prefix ? target.startsWith(text) : text === target)),
     );
-  return index < 0 ? null : { index, path: `${root}${index}/${tag}${url.search}${url.hash}` };
+  if (index < 0) return null;
+  const script = tag === 'script' && rules[index].find(([text, prefix]) => prefix && target.startsWith(text))?.[2];
+  return { index, path: `${root}${index}/${tag}${script ? '/' + script : ''}${url.search}${url.hash}` };
 }
 
 const rulesOf = (entry) =>
   entry.standIn
-    ? STAND_INS[entry.standIn].map((text) => [text, true])
+    ? Object.entries(STAND_INS[entry.standIn]).map(([text, script]) => [text, true, script])
     : [[entry.url.replace(/^https?:\/\//, ''), false]];
 
 // The text with each [start, end, replacement] applied. Runs here and in the page.
@@ -166,6 +180,24 @@ function markupRewriter(attributes, local, replace) {
       if (integrity) edits.push([integrity.start, integrity.end, '']);
     }
     return replace(text, edits);
+  };
+}
+
+// A page can require that the address of a script is an object of a trusted type, and name the policies that may create
+// one. So the page's own policies give the local address: each checks the external one as before.
+function installPolicies(root, local) {
+  const factory = globalThis.trustedTypes;
+  if (!factory) return; // An older browser.
+  const createPolicy = factory.createPolicy;
+  Object.getPrototypeOf(factory).createPolicy = function (name, rules) {
+    const create = rules?.createScriptURL;
+    if (typeof create !== 'function') return createPolicy.call(this, name, rules);
+    const createScriptURL = (value, ...rest) => {
+      if (value.startsWith(root)) return value; // What the policy named `default` gets for a mapped string.
+      const url = create(value, ...rest);
+      return local('script', url) ?? url;
+    };
+    return createPolicy.call(this, name, Object.create(rules, { createScriptURL: { value: createScriptURL } }));
   };
 }
 
@@ -279,10 +311,10 @@ function installInPage(rules, root, address, attributes) {
   const local = (element, name, value) => {
     const tag = element.localName;
     if (attributes[tag] !== name) return value;
-    const found = address(rules, root, tag, value);
-    if (!found) return value;
-    element.removeAttribute('integrity');
-    return found.path;
+    const path = address(rules, root, tag, value)?.path;
+    // An object of a trusted type has the local address already (installPolicies).
+    if (path || String(value).startsWith(root)) element.removeAttribute('integrity');
+    return path ?? value;
   };
   const setAttribute = Element.prototype.setAttribute;
   Element.prototype.setAttribute = function (name, value) {
@@ -313,6 +345,26 @@ function installInPage(rules, root, address, attributes) {
       },
     });
   }
+}
+
+// Requests that page scripts make to a stand-in's address. Those to the address of a mapped file stay external.
+function installRequests(rules, root, address) {
+  const standIns = rules.map((list) => list.filter(([, prefix]) => prefix));
+  const local = (url) => address(standIns, root, 'data', url)?.path;
+  const { fetch, XMLHttpRequest } = globalThis;
+  globalThis.fetch = function (...args) {
+    const path = local(args[0]?.url ?? args[0]);
+    return path ? fetch.call(this, path) : fetch.apply(this, args);
+  };
+  const open = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function (...args) {
+    const path = local(args[1]);
+    return open.apply(this, path ? ['GET', path, ...args.slice(2)] : args);
+  };
+  const sendBeacon = Navigator.prototype.sendBeacon;
+  Navigator.prototype.sendBeacon = function (...args) {
+    return local(args[0]) ? true : sendBeacon.apply(this, args);
+  };
 }
 
 // The text without the `integrity` attribute: the stand-in has other bytes than the external file.
@@ -358,7 +410,7 @@ export function createLocalResources(entries, { projectRoot, mime, diagnostics, 
           code: 'LOCAL_RESOURCE_STAND_IN',
           severity: 'info',
           standIn: entry.standIn,
-          message: `Pages get an empty local stand-in for external ${entry.standIn} URLs.`,
+          message: `Pages get a local stand-in for external ${entry.standIn} URLs; nothing is sent.`,
         });
       return;
     }
@@ -400,9 +452,11 @@ export function createLocalResources(entries, { projectRoot, mime, diagnostics, 
 const rules = ${JSON.stringify(rules)}, root = ${JSON.stringify(LOCAL_RESOURCE_ROOT)}, attributes = ${JSON.stringify(SOURCE_ATTRIBUTE)};
 const address = ${localAddress};
 const local = (tag, value) => address(rules, root, tag, value)?.path ?? null;
+(${installPolicies})(root, local);
 (${installMarkup})((${markupRewriter})(attributes, local, ${replaceAt}));
 (${installInPage})(rules, root, address, attributes);
 (${installAdoption})(attributes, local);
+${entries.some((entry) => entry.standIn) ? `(${installRequests})(rules, root, address);` : ''}
 }
 `;
 
@@ -427,14 +481,16 @@ const local = (tag, value) => address(rules, root, tag, value)?.path ?? null;
   async function answer(pathname) {
     if (!entries.length || !pathname.startsWith(LOCAL_RESOURCE_ROOT)) return null;
     if (pathname === CLIENT) return { status: 200, contentType: EMPTY.script[0], body: Buffer.from(clientScript()) };
-    const [, number, element] =
-      /^(\d{1,3})\/(script|link|iframe)$/.exec(pathname.slice(LOCAL_RESOURCE_ROOT.length)) ?? [];
+    const [, number, element, script] =
+      /^(\d{1,3})\/(script|link|iframe|data)(?:\/([a-z-]+))?$/.exec(pathname.slice(LOCAL_RESOURCE_ROOT.length)) ?? [];
     const entry = entries[number];
     if (!entry) return null;
-    if (!entry.standIn) return fileAnswer(entry);
+    if (!entry.standIn) return script || element === 'data' ? null : fileAnswer(entry);
+    const scripts =
+      entry.standIn === 'telemetry' && element === 'script' ? TELEMETRY_SCRIPTS : { '': EMPTY[element][1] };
+    if (!Object.hasOwn(scripts, script ?? '')) return null;
     reportReplaced(entry);
-    const [contentType, body] = EMPTY[element];
-    return { status: 200, contentType, body: Buffer.from(body) };
+    return { status: 200, contentType: EMPTY[element][0], body: Buffer.from(scripts[script ?? '']) };
   }
 
   return {

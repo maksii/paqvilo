@@ -1,4 +1,6 @@
 import fs from 'node:fs/promises';
+import syncFs from 'node:fs';
+import path from 'node:path';
 import { readLocalFile } from '../../lense/local-file.mjs';
 import { portalField } from './portal-field.mjs';
 import { validBlobContainer } from './storage-settings.mjs';
@@ -20,6 +22,31 @@ export function webFileBlobKey(asset, name) {
   )
     return null;
   return `webfiles/by-address/${container}/${Buffer.from(parts.join('/')).toString('hex')}`;
+}
+
+/**
+ * A web file of an imported portal has its bytes in a file (`file`), in memory (`content`: a deployment profile's pages
+ * section gave them), or in neither (a cloud blob). Everything that reads the source of a web file uses these helpers.
+ */
+export const hasWebFileSource = (asset) => Boolean(asset?.file || asset?.content);
+
+/** The name whose extension tells the type of a web file's source. */
+export const webFileSourceName = (asset) => asset.file ?? asset.fileName ?? '';
+
+/** The bytes of a web file's source, for inspection rather than for a response (readWebFileSource). */
+export const webFileBytes = async (asset) => asset.content ?? (await fs.readFile(asset.file));
+
+export const webFileBytesSync = (asset) => asset.content ?? syncFs.readFileSync(asset.file);
+
+/**
+ * The path of a web file's source in evidence: relative to the folder it has to stay in, which is the export or the
+ * folder of the profile that names it; null for a file that leaves that folder. Bytes in memory have only a name.
+ */
+export function webFileSourcePath(portal, asset) {
+  if (asset.content) return asset.fileName;
+  const root = syncFs.realpathSync(asset.root ?? portal.sourceDir ?? path.dirname(asset.file));
+  const relative = path.relative(root, syncFs.realpathSync(asset.file));
+  return relative.startsWith('..') || path.isAbsolute(relative) ? null : relative.replaceAll('\\', '/');
 }
 
 /** A source path that no longer names a file: deleted, or replaced by a folder, since the portal was loaded. */

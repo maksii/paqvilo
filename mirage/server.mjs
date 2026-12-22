@@ -92,7 +92,13 @@ import {
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readLocalFile } from '../lense/local-file.mjs';
-import { readWebFileSource, webFileBlobKey, webFileSourcePaths } from './lib/web-file-source.mjs';
+import {
+  hasWebFileSource,
+  readWebFileSource,
+  webFileBlobKey,
+  webFileSourceName,
+  webFileSourcePaths,
+} from './lib/web-file-source.mjs';
 import { createWebFileCdn, observedCdn } from './lib/web-file-cdn.mjs';
 import { onProjectCodeFault } from './lib/project-code-watch.mjs';
 import { packHandlerAnswer } from './lib/pack-handler-answer.mjs';
@@ -10472,7 +10478,9 @@ async function startSimulator(options) {
     }
     if (asset && !deniedRoute) {
       const name = String(
-        asset.metadata?.filename ?? asset.metadata?._attachment?.name ?? path.basename(asset.file ?? asset.url),
+        asset.metadata?.filename ??
+          asset.metadata?._attachment?.name ??
+          path.basename(webFileSourceName(asset) || asset.url),
       );
       const cdn = webFileCdn(portal, asset, name, {
         req,
@@ -10517,9 +10525,12 @@ async function startSimulator(options) {
         const source = await cdn.read(() => cloudWebFile(asset, name, url.pathname));
         return sendFile(source.body, asset.mimeType || mime(name), source.headers);
       }
-      if (!asset.file) throw error('Web file has no exported attachment.', 404, 'WEB_FILE_SOURCE_MISSING');
-      const { root, file } = await webFileSourcePaths(asset.root ?? portal.sourceDir, asset.file, url.pathname);
-      const relative = path.relative(root, file);
+      if (!hasWebFileSource(asset)) throw error('Web file has no exported attachment.', 404, 'WEB_FILE_SOURCE_MISSING');
+      // Bytes from a deployment profile need no file; `file` is then null.
+      const { root, file } = asset.content
+        ? { root: null, file: null }
+        : await webFileSourcePaths(asset.root ?? portal.sourceDir, asset.file, url.pathname);
+      const relative = file === null ? '' : path.relative(root, file);
       if (relative.startsWith('..') || path.isAbsolute(relative))
         throw error('Asset escaped the export directory.', 403);
       const stylesheet = await resolveObservedStylesheet(portal, asset, config().shellProfile?.observedStylesheets, {
@@ -10547,12 +10558,13 @@ async function startSimulator(options) {
           'x-sim-source-sha256': observed.baseline.sourceSha256,
           'x-sim-observed-sha256': observed.baseline.sha256,
         });
-      const sourceBytes = await cdn.read(() => readWebFileSource(file, root, url.pathname));
+      const sourceBytes = await cdn.read(() => asset.content ?? readWebFileSource(file, root, url.pathname));
       const originalBody = sourceBytes.body;
       let body = originalBody;
       let generatedDebugUrl = null;
-      const contentType = asset.mimeType || mime(file),
-        kind = assetKind(contentType, file);
+      const typeName = file ?? asset.fileName;
+      const contentType = asset.mimeType || mime(typeName),
+        kind = assetKind(contentType, typeName);
       let jsonPayload = false;
       if (kind === 'script') {
         try {
@@ -10562,7 +10574,9 @@ async function startSimulator(options) {
           /* Non-JSON content follows the ordinary response or script path below. */
         }
       }
-      const scriptDebugging = sourceMaps && kind === 'script' && !jsonPayload;
+      // The maps name the file a debugger can open.
+      const mapped = sourceMaps && file !== null;
+      const scriptDebugging = mapped && kind === 'script' && !jsonPayload;
       // The browser compares installed worker script bytes during updates. Keep that request on the authored variant.
       if (scriptDebugging && req.headers['service-worker'] !== 'script') {
         body = withFileSourceMap(body, file);
@@ -10570,7 +10584,7 @@ async function startSimulator(options) {
           generatedDebugUrl = pathToFileURL(file).href;
           body = Buffer.concat([body, Buffer.from('\n//# sourceURL=' + pathToFileURL(file).href + '\n')]);
         }
-      } else if (sourceMaps && kind === 'stylesheet' && !body.toString('utf8').includes('sourceMappingURL=')) {
+      } else if (mapped && kind === 'stylesheet' && !body.toString('utf8').includes('sourceMappingURL=')) {
         const text = body.toString('utf8');
         body = Buffer.concat([
           body,

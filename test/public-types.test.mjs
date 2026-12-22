@@ -68,6 +68,19 @@ test('an export without a declaration fails the check and is named', async (t) =
   assert.match(output, /onlyDeclared: "preflight"/);
 });
 
+test('a pages module of a deployment profile has a type, with its web file content', async (t) => {
+  const module = (content) => `import type { PagesModule } from 'paqvilo/mirage';
+export default (({ portal, profile }) => ({
+  adx_contentsnippet: [{ adx_contentsnippetid: 'greeting', adx_value: profile + portal.sourceDir }],
+  adx_webfile: [{ adx_webfileid: 'app', filecontent: ${content} }],
+})) satisfies PagesModule;`;
+  for (const content of ["'app.js'", "{ text: 'one' }", "{ base64: 'b25l' }"]) {
+    const { status, output } = await check(t, module(content));
+    assert.equal(status, 0, output);
+  }
+  assert.notEqual((await check(t, module("{ bytes: 'one' }"))).status, 0);
+});
+
 /** The declared type of the options argument of a call, written as in the refusal of an unknown option. */
 function optionsType(module, call) {
   const [, constructed, name, list] = /^(new )?(\w+)\((.*)\)$/.exec(call);

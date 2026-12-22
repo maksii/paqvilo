@@ -112,6 +112,47 @@ test('a URL with the default port of its scheme is the URL without it, and a con
   assert.equal(await answer.text(), 'window.lib = "local";');
 });
 
+test('every telemetry service gets its own stand-in, and only named scripts are answered', async (t) => {
+  const { app, sourceDir } = await site(t, [
+    { url: 'https://cdn.contoso.test/lib.js', file: 'local/lib.js' },
+    { standIn: 'telemetry' },
+  ]);
+  const scripts = {
+    'js.monitor.azure.com/scripts/b/ai.3.gbl.min.js': '/application-insights',
+    'js.cdn.applicationinsights.io/scripts/b/ai.3.gbl.min.js': '/application-insights',
+    'js.cdn.monitor.azure.com/scripts/b/ai.3.gbl.min.js': '/application-insights',
+    'js0.cdn.applicationinsights.io/scripts/b/ai.3.gbl.min.js': '/application-insights',
+    'js0.cdn.monitor.azure.com/scripts/b/ai.3.gbl.min.js': '/application-insights',
+    'js2.cdn.applicationinsights.io/scripts/b/ai.3.gbl.min.js': '/application-insights',
+    'js2.cdn.monitor.azure.com/scripts/b/ai.3.gbl.min.js': '/application-insights',
+    'az416426.vo.msecnd.net/scripts/a/ai.0.js': '/application-insights',
+    'www.googletagmanager.com/gtag/js?id=G-1': '?id=G-1',
+    'www.google-analytics.com/analytics.js': '/google-analytics',
+    'ssl.google-analytics.com/ga.js': '/google-analytics',
+    'www.clarity.ms/tag/contoso': '/clarity',
+  };
+  await fs.writeFile(
+    path.join(sourceDir, 'web-templates/Main.webtemplate.source.html'),
+    `<html><head>${Object.keys(scripts)
+      .map((source) => `<script src="https://${source}"></script>`)
+      .join('')}</head><body></body></html>`,
+  );
+  await app.reload();
+  const html = await (await fetch(app.url + '/')).text();
+  assert.deepEqual(
+    Array.from(html.matchAll(/src="\/_sim-local\/resources\/1\/script([^"]*)"/g), (match) => match[1]),
+    Object.values(scripts),
+  );
+  const answer = async (name) => {
+    const response = await fetch(app.url + '/_sim-local/resources/' + name);
+    return [response.status, response.headers.get('content-type'), await response.text()];
+  };
+  assert.match((await answer('1/script/application-insights'))[2], /^\/\* Local stand-in/);
+  assert.deepEqual(await answer('1/data'), [200, 'application/json; charset=utf-8', '{}\n']);
+  for (const name of ['1/script/other', '1/script/constructor', '1/link/clarity', '0/script/clarity', '0/data'])
+    assert.equal((await answer(name))[0], 404, name);
+});
+
 // The page's side runs here on the few element members it uses; test-browser/local-resources.test.mjs runs it in a browser.
 test('an element a page script creates is mapped by its property, setAttribute and setAttributeNS', async (t) => {
   const { app } = await site(t, MAP);
@@ -164,6 +205,9 @@ test('an element a page script creates is mapped by its property, setAttribute a
     ),
     document: { implementation: { createHTMLDocument() {} } },
     URL,
+    fetch() {},
+    XMLHttpRequest: markupType(),
+    Navigator: markupType(),
   };
   vm.runInNewContext(await (await fetch(app.url + '/_sim-local/resources/client.js')).text(), page);
   const url = 'https://cdn.contoso.test/lib.js',

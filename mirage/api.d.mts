@@ -89,6 +89,21 @@ export interface Portal extends JsonObject {
   diagnostics: Diagnostic[];
 }
 
+/** The bytes of a web file in a `pages` profile: a path below the folder of the profile file, or the content itself. */
+export type WebFileContent = string | { text: string } | { base64: string };
+/** The record patches of a `pages` profile, by table name. A module can also return `filecontent` for `adx_webfile`. */
+export type PagesPatches = Record<string, Array<JsonObject & { filecontent?: WebFileContent }>>;
+/** The default export of a `pages` module of a deployment profile. */
+export type PagesModule = (context: {
+  /**
+   * The portal as the export and the profile files before the module make it. An entry of `webFiles` has its bytes in
+   * the file `file`, or in `content` (a Buffer) when an earlier profile file computed them.
+   */
+  portal: Portal;
+  /** The name of the active profile. */
+  profile: string;
+}) => PagesPatches | Promise<PagesPatches>;
+
 /** What selects a site or project by name, with the settings its files hold. */
 export interface ConfigurationSelection {
   /** Catalogue file: a path or a file URL. Pass `site` with it. */
