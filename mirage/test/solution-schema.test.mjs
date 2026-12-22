@@ -11,6 +11,7 @@ import {
   fieldDefinition,
   classifySolutionPath,
   parseSchemaDocument,
+  SCHEMA_PARSER_ID,
 } from '../lib/solution-schema.mjs';
 import { importSolutionData, applySolutionData, solutionSeedRows, sourceRecordId } from '../lib/solution-data.mjs';
 import { pluralizeEntitySetName, standardTable } from '../lib/solution-standard.mjs';
@@ -613,6 +614,34 @@ test('Solution JSON with a byte order mark gives the facts of the same file with
   assert.throws(() => parseSchemaDocument(utf16, variable), {
     message: 'environmentvariablevalues.json is saved as UTF-16. Save it as UTF-8.',
   });
+  const marked = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(openApi, 'utf16le')]).toString('utf8');
+  assert.throws(() => parseSchemaDocument(marked, connector), {
+    message: 'Connectors/sample_api_openapidefinition.json is saved as UTF-16. Save it as UTF-8.',
+  });
+  assert.throws(() => parseSchemaDocument(Buffer.from(openApi, 'utf16le').toString('utf8'), connector), {
+    message:
+      'Connectors/sample_api_openapidefinition.json holds UTF-16 text or other NUL characters. Save it as UTF-8.',
+  });
+});
+
+test('facts that an earlier parser cached without the value behind a byte order mark are parsed again', async (t) => {
+  const root = await tree(t, {
+    'environmentvariabledefinitions/sample_ServiceUrl/environmentvariablevalues.json':
+      '\uFEFF{"environmentvariablevalues":{"environmentvariablevalue":{"value":"https://service.example"}}}',
+  });
+  const cacheFile = path.join(root, '..', path.basename(root) + '-cache.json');
+  t.after(() => fs.rm(cacheFile, { force: true }));
+  const values = (scan) =>
+    scan.layers.flatMap((layer) => layer.documents.flatMap((item) => item.facts.envValues ?? []));
+  const scan = await scanSolutionSources([root], { cacheFile });
+  await scan.cache.save();
+  const expected = values(scan);
+  assert.equal(expected[0].value, 'https://service.example');
+  const saved = await fs.readFile(cacheFile, 'utf8');
+  const earlier = saved.replaceAll(SCHEMA_PARSER_ID, 'schema@29').replace('"https://service.example"', 'null');
+  assert.notEqual(earlier, saved);
+  await fs.writeFile(cacheFile, earlier);
+  assert.deepEqual(values(await scanSolutionSources([root], { cacheFile })), expected);
 });
 
 test('Web API tables receive complete column metadata on their mapping; user mappings stay untouched', async (t) => {

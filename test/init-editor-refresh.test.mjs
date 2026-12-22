@@ -86,6 +86,19 @@ test('configuration-driven shortcuts follow browser settings and drift proposals
   assert.deepEqual(developmentScriptDrift({ scripts: expected, sites: ['beta'] }), []);
 });
 
+test('editor refresh replaces a generated file that only gained a byte order mark', async (t) => {
+  const fx = await fixture(t);
+  await refreshEditor(fx.directory, { processEnv: {} });
+  const file = path.join(fx.directory, '.vscode/tasks.json');
+  const body = await fs.readFile(file, 'utf8');
+  await fs.writeFile(file, '\uFEFF' + body);
+  const report = await refreshEditor(fx.directory, { processEnv: {} });
+  assert.deepEqual(report.conflicts, []);
+  assert.deepEqual(report.created, []);
+  assert.ok(report.updated.includes('.vscode/tasks.json'));
+  assert.equal(await fs.readFile(file, 'utf8'), body);
+});
+
 test('editor refresh and a repeated init read a package.json with a byte order mark and name one that does not parse', async (t) => {
   const fx = await fixture(t);
   const file = path.join(fx.directory, 'package.json');

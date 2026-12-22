@@ -235,13 +235,21 @@ const TOOL_VARIABLES = new Set([
   'PAQVILO_CONTAINER_RELAY_LOG',
 ]);
 
+/**
+ * The variables of a .env file. In double quotes the format reads \n as a line break. No setting holds one: it is a
+ * Windows path such as "D:\new site", so both characters are kept. A real line break in a quoted value stays one.
+ */
 function readEnvFile(file, readText) {
-  const text = readText?.(file) ?? fs.readFileSync(file, 'utf8');
+  const saved = readText?.(file) ?? fs.readFileSync(file, 'utf8');
+  let text;
   try {
-    return parseEnv(savedText(text, file));
+    text = savedText(saved, file);
   } catch (error) {
     throw configurationError(error.message);
   }
+  // A NUL character parts the two for the parser; savedText lets none of the file's own through.
+  const variables = parseEnv(text.replaceAll(String.raw`\n`, '\\\0n'));
+  return Object.fromEntries(Object.entries(variables).map(([key, value]) => [key, value.replaceAll('\0', '')]));
 }
 
 /** The .env next to the config file, with the shell's PAQVILO_* variables laid over it. */
@@ -259,11 +267,9 @@ export function readEnvSettings(configDir, processEnv = process.env, readText) {
       if (TOOL_VARIABLES.has(key)) continue;
       // Profile identity/path spelling is significant. In particular, trimming a quoted
       // directory ending in a space could silently select a different existing profile.
-      const text = ['PAQVILO_PROFILE', 'PAQVILO_USER_DATA_DIR', 'PAQVILO_PROFILE_DIRECTORY'].includes(key)
+      out[key] = ['PAQVILO_PROFILE', 'PAQVILO_USER_DATA_DIR', 'PAQVILO_PROFILE_DIRECTORY'].includes(key)
         ? String(value)
         : String(value).trim();
-      // In double quotes .env reads \n as a line break. No setting holds one: it is a path such as "D:\new site".
-      out[key] = source === '.env' ? text.replaceAll('\n', String.raw`\n`) : text;
       origin[key] = source;
     }
   }

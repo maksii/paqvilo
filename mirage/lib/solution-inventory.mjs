@@ -20,6 +20,7 @@ import { readCanvasSource, canvasInventoryRecord } from './canvas-source.mjs';
 import { compileOpenApi, compileConnector } from './custom-connector.mjs';
 import { dotnetSdk, SDK_MISSING } from './custom-connector-script.mjs';
 import { modernFlowFacts } from './flow-yaml.mjs';
+import { savedText } from '../../lense/local-file.mjs';
 
 export const CANVAS_MSAPP_LIMIT = 32 * 1024 * 1024;
 export const TEXT_LIMIT = 16 * 1024 * 1024;
@@ -856,6 +857,8 @@ function parsedInventoryEntry(file, text, component, name, size) {
 
 function populateDataEntryFacts(extra, text, file, component, name, size, textLimit) {
   if (text == null || !(size <= textLimit)) return null; // NOSONAR: the negated comparison preserves NaN behavior
+  // UTF-16 parses to nothing: the file is refused by name, not listed without its content. A modern flow says so itself.
+  if (component !== 'modernflow' && DATA.test(file)) text = savedText(text, file);
   if (component === 'connector') {
     Object.assign(extra, connectorFacts(text, file));
     return null;

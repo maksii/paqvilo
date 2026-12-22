@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { DEV_PROBLEM_MATCHER, STANDALONE_PROBLEM_MATCHER } from './dev-messages.mjs';
 import { assertScaffoldPath } from './scaffold.mjs';
-import { readPackageManifest } from './local-file.mjs';
+import { readPackageManifest, stripByteOrderMark } from './local-file.mjs';
 import { catalogueFolders, loadCatalogue, resolveMirageConfig } from './config.mjs';
 import { resolveCatalogue } from './resolved-catalogue.mjs';
 import { loadProjectConfig } from '../mirage/lib/project-config.mjs';
@@ -24,7 +24,7 @@ function owned(value) {
 }
 function unedited(body) {
   try {
-    const { paqvilo, ...value } = JSON.parse(body);
+    const { paqvilo, ...value } = JSON.parse(stripByteOrderMark(body));
     return paqvilo?.scaffold === 1 && paqvilo.generatedHash === digest(value);
   } catch {
     return false;

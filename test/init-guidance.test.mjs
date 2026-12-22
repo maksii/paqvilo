@@ -64,6 +64,13 @@ test('the scaffold marker warning runs the check script in the project and names
   const shown = process.platform === 'win32' ? directory.replaceAll('\\', '/') : directory;
   assert.ok(elsewhere.includes(` init --check ${shown}.`), elsewhere);
   assert.doesNotMatch(elsewhere, /npm run/);
+  // Editors write a byte order mark into package.json: the project keeps its warning.
+  const manifest = path.join(directory, 'package.json');
+  await fs.writeFile(manifest, '\uFEFF' + (await fs.readFile(manifest, 'utf8')));
+  assert.equal(
+    scaffoldWarning(directory, directory),
+    'Project scaffold has unfinished markers; run npm run check:scaffold.',
+  );
 });
 
 test('init --ready hints run the project scripts from the project folder', async (t) => {
