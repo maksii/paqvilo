@@ -955,10 +955,10 @@ export function localOrganizationService(store, profile, records, { diagnostic =
                 : records.createInternal(context(), entity, values, { ...options, writeOptions, postWriteEffects }),
             )
         : undefined;
-      const authorizeRow = (op, row, previous) => {
+      const authorizeRow = (op, row, previous, written) => {
         if (previous) authorize(entity, op, previous);
         authorize(entity, op, row);
-        writeGraph(row, entity);
+        writeGraph(written, entity);
       };
       const execute = awaitIo ? executeBulkRecordsAsync : executeBulkRecords;
       const savepoint = awaitIo ? (run) => store.sdkMutationAsync(run) : (run) => store.sdkMutation(run);

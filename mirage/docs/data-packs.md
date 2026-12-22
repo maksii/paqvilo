@@ -105,6 +105,11 @@ business unit) in the columns their table declares (Solution attributes or mappi
 own tables are left alone. Values a row carries are kept. A pack-binding context without a site (no Solution metadata)
 leaves rows as written.
 
+Write a choice as its option number, the form a write stores. A preset row may also hold the pair
+`{ value: 1, label: 'Male' }`: reads, filters, sorting and plug-ins use its `value`, and an update of another column,
+`UpdateMultiple` included, keeps the pair. Two limits apply. A `groupby` answers the pair as stored, and an SDK write
+accepts only the number.
+
 ### Web-role assignments in a preset
 
 ```js

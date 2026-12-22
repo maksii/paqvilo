@@ -7826,9 +7826,9 @@ export function createRecordHandlers({
       bypassCustomAsync: c.bypassCustomAsync === true,
       bypassStepIds: c.bypassStepIds,
       systemParameters: c.systemParameters,
-      authorize: (operation, values, previous) => {
+      authorize: (operation, values, previous, written) => {
         authorize(c, mapping.logicalName, operation, mapping, previous ?? values);
-        authorizeLookups(c, mapping, values);
+        authorizeLookups(c, mapping, written);
       },
       write: async (_update, id, data, options) => {
         if (!update) {
