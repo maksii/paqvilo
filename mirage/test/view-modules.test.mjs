@@ -1499,6 +1499,19 @@ test('keyboard: / focuses the search, ↑/↓ move between activities, Enter ope
   }
 });
 
+test('the search of the Log stream and of Findings looks in values as they are written, not in property names', async () => {
+  const ctx = activityContext();
+  const shown = async (tab, q) => {
+    activity.route(ctx, new URLSearchParams({ tab, q }));
+    await activity.load(ctx);
+    return activity.render(ctx);
+  };
+  assert.match(await shown('log', 'portal-import'), /Imported the portal export/);
+  assert.doesNotMatch(await shown('log', '"category":'), /Imported the portal export/);
+  assert.match(await shown('findings', 'cascade reparent'), /CASCADE_REPARENT_NOT_SIMULATED/);
+  assert.doesNotMatch(await shown('findings', '"code":'), /CASCADE_REPARENT_NOT_SIMULATED/);
+});
+
 test('Log stream: server history and Live lines merge by sequence; findings fold; lines open their activity (defect 4)', async () => {
   const ctx = activityContext();
   activity.route(ctx, new URLSearchParams({ tab: 'log' }));

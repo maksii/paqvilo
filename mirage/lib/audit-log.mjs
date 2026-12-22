@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
+import { valueContains } from '../admin/record-list.mjs';
 import { QUOTE, quotedValue, redactMarkup } from './secret-text.mjs';
 
 // Names that mark a credential. `sharedaccesskey` must not match `sharedaccesskeyname`, nor `authvalue` the flag
@@ -664,6 +665,6 @@ function matchesAuditEntry(entry, filter) {
     (!to || entry.startedAt <= to) &&
     (!pathFilter || entry.path.toLowerCase().includes(pathFilter)) &&
     (!entities || entities.has(String(entry.entity ?? '').toLowerCase())) &&
-    (!search || JSON.stringify(entry).toLowerCase().includes(search))
+    (!search || valueContains(entry, search))
   );
 }

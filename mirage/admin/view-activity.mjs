@@ -13,6 +13,7 @@
 // what it shows (a key per part), and an answer is kept only while it still matches (a generation per part).
 import * as kit from './ui-kit.mjs';
 import { HELP } from './help-content.mjs';
+import { valueContains } from './record-list.mjs';
 import { viewCommon } from './view-common.mjs';
 
 const ID = 'activity';
@@ -2773,7 +2774,7 @@ function streamLines(d, recent) {
         (!types || types.includes(line.type)) &&
         (!Number.isFinite(from) || Date.parse(line.time) >= from) &&
         (!Number.isFinite(to) || Date.parse(line.time) <= to) &&
-        (!q || JSON.stringify(line).toLowerCase().includes(q)),
+        (!q || valueContains(line, q)),
     )
     .sort((a, b) => b.sequence - a.sequence);
 }
@@ -2926,7 +2927,7 @@ function findingsPanel(ctx, d) {
     (item) =>
       (!Number.isFinite(from) || !item.time || Date.parse(item.time) >= from) &&
       (!Number.isFinite(to) || !item.time || Date.parse(item.time) <= to) &&
-      (!q || JSON.stringify(item).toLowerCase().includes(q)),
+      (!q || valueContains(item, q)),
   );
   if (!items.length)
     return `<p class="ui-help">${answer.diagnostics?.length ? 'No finding matches these filters.' : 'No finding: nothing was observed at startup or during a request.'}</p>`;

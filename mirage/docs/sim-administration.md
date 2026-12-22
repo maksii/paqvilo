@@ -1042,7 +1042,8 @@ compare two activities. Copy the address to share the current filters and select
   `auditKind` or `httpStatus` also displays the audit. Use **Tools > Download request audit (JSON)** to save it.
 
 The request audit keeps its own sequence windows and backs `connectRuntime().audit`. Each entry names its activity
-by `traceId`.
+by `traceId`. The search of the audit, of the log lines and of the findings looks in values as they are written, such as
+`<entity name="account">`, not in property names.
 
 #### Find the source of a rendered page
 

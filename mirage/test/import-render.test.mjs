@@ -223,6 +223,31 @@ test('header queries own custom audience rules and invalid presentation rows are
   assert.equal(result.diagnostics.find((entry) => entry.code === 'HEADER_NOTIFICATION_QUERY_INVALID')?.count, 3);
 });
 
+test('a page with more than 100 authored notifications still renders and reports the ones it does not list', async (t) => {
+  registerShellConventions('presentation-fixture', { headerNotificationQuery: 'Authored notices' });
+  const header = '<header><ul><li class="userProfileHolder">Profile</li></ul></header>';
+  const notifications = Array.from({ length: 130 }, (_, n) => ({
+    notificationText: `Authored ${n + 1}.`,
+    visible: true,
+    severity: 'info',
+  }));
+  const dir = await fixture(t, {
+    ...standard,
+    'web-templates/header/Header.webtemplate.source.html': header,
+    'web-templates/notices/Notices.webtemplate.yml': 'adx_webtemplateid: authored-notices\nadx_name: Authored notices',
+    'web-templates/notices/Notices.webtemplate.source.html': JSON.stringify({ notifications }),
+  });
+  const profile = observedHeaderNotifications(
+    '<li class="userProfileHolder"><a href="#"><svg><path d="M0 0"/></svg><span class="notificationsCount">99</span></a></li>',
+    { headerSource: header, origin: 'https://example.invalid' },
+  );
+  const renderer = createPortalRenderer(await importPortal(dir), { shellProfile: { headerNotifications: profile } });
+  const result = await renderer.renderPage('/work/', { user: { id: 'current', roles: [] } });
+  assert.equal(result.status, 200);
+  assert.match(result.html, /notificationsCount[^>]*>130</);
+  assert.equal(result.diagnostics.find((entry) => entry.code === 'HEADER_NOTIFICATION_LIMIT')?.count, 30);
+});
+
 test('portal date formats support single numeric tokens and literal text', async (t) => {
   const renderer = createPortalRenderer(await importPortal(await fixture(t, standard)));
   assert.equal(

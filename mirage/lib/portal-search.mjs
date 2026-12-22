@@ -125,6 +125,22 @@ function resultUrl(portal, logicalName, id) {
   return `${page.url}${page.url.includes('?') ? '&' : '?'}id=${encodeURIComponent(id)}`;
 }
 
+const FRAGMENT_LENGTH = 200;
+const FRAGMENT_LEAD = 60; // text shown before a match that the first characters do not hold
+
+// The part of a value a fragment shows: its first characters, or, when the first match ends after them, the text from a word
+// shortly before that match. The hosted choice of the part is not observed.
+function fragmentWindow(hit, words, search) {
+  const match = words.find(([word]) => search.highlight(word.toLowerCase()));
+  const late = match && match.index + match[0].length > FRAGMENT_LENGTH;
+  let start = late ? words.find(({ index }) => index >= match.index - FRAGMENT_LEAD).index : 0;
+  if (late && match.index + match[0].length > start + FRAGMENT_LENGTH) start = match.index;
+  let end = Math.min(hit.length, start + FRAGMENT_LENGTH);
+  // A character of two code units is not cut in half.
+  if (end < hit.length && /[\uD800-\uDBFF]/.test(hit[end - 1])) end--;
+  return { start, end };
+}
+
 function fragmentOf(values, search) {
   const hit = values.find((value) =>
     value
@@ -134,13 +150,18 @@ function fragmentOf(values, search) {
   );
   if (!hit) return null;
   // Matches are found in the raw text and each segment is escaped on its own, so an entity is never split.
-  return hit
-    .slice(0, 200)
-    .split(/([\p{L}\p{N}]+)/u)
-    .map((segment, index) =>
-      index % 2 && search.highlight(segment.toLowerCase()) ? `<em>${html(segment)}</em>` : html(segment),
-    )
-    .join('');
+  const words = [...hit.matchAll(/[\p{L}\p{N}]+/gu)];
+  const { start, end } = fragmentWindow(hit, words, search);
+  let shown = '';
+  let from = start;
+  for (const { 0: word, index } of words) {
+    if (index < start) continue;
+    if (index >= end) break;
+    const text = html(hit.slice(index, Math.min(end, index + word.length)));
+    shown += html(hit.slice(from, index)) + (search.highlight(word.toLowerCase()) ? `<em>${text}</em>` : text);
+    from = index + word.length;
+  }
+  return shown + html(hit.slice(from, end));
 }
 
 function searchRowHit(row, logicalName, mapping, columns, clauses, { search, template, portal }) {

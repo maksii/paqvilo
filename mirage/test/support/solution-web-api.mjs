@@ -75,7 +75,7 @@ export const relationshipsXml = (relationships) =>
 
 /**
  * Starts a simulator over files (Solution-relative path -> text) with clock (epoch ms, fixed) and returns
- * { call, request, close, base }. call(route, init) returns { status, body } for JSON. request(route, init)
+ * { call, request, close, base, store }. call(route, init) returns { status, body } for JSON. request(route, init)
  * returns the raw Response from /api/data/v9.2/<route> as the same application user.
  */
 export async function solutionWebApi(files, { clock } = {}) {
@@ -139,7 +139,7 @@ export async function solutionWebApi(files, { clock } = {}) {
       const text = await response.text();
       return { status: response.status, body: text ? JSON.parse(text) : null };
     };
-    return { call, request, close, base };
+    return { call, request, close, base, store: sim.store };
   } catch (error) {
     await close();
     throw error;

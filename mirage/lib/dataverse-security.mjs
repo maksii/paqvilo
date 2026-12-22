@@ -1884,6 +1884,36 @@ function buAdmits(idx, depth, rowBu, anchorBu) {
   return depth >= DEPTH.Deep ? chainOf(idx, anchorBu).has(rowBu) : rowBu === anchorBu;
 }
 
+// Whether a grant of `depth`, held from business unit `anchor`, covers a role grant of `mask` that reaches from `unit`.
+function depthCovers(idx, depth, anchor, mask, unit) {
+  if (depth === RECORD_FILTER_DEPTH || depth < DEPTH.Basic) return false;
+  if (depth >= DEPTH.Global) return true;
+  if (mask > depth) return false;
+  return mask < DEPTH.Local || buAdmits(idx, depth, unit, anchor);
+}
+
+/**
+ * Whether the user holds a role grant ({ name, mask, recordFilterId, unit }) itself or through a team. A team role of team
+ * privileges only is no privilege of the member. A record-filter grant is covered by the same filter or by Global depth.
+ */
+function holdsGrant(idx, user, { name, mask, recordFilterId, unit }) {
+  const uid = key(user.systemuserid),
+    { direct, team, filtered } = grantsOf(idx, uid),
+    own = key(refId((idx.users.get(uid) ?? user).businessunitid)),
+    byFilter = mask === RECORD_FILTER_DEPTH && Boolean(recordFilterId);
+  return spellingsOf(idx, name).some(
+    (spelling) =>
+      depthCovers(idx, direct.get(spelling) ?? 0, own, mask, unit) ||
+      (byFilter && filtered.get(spelling)?.has(recordFilterId)) ||
+      (team.get(spelling) ?? []).some(
+        (grant) =>
+          !grant.teamOnly &&
+          (depthCovers(idx, grant.depth, grant.bu, mask, unit) ||
+            (byFilter && grant.depth === RECORD_FILTER_DEPTH && grant.recordFilterId === recordFilterId)),
+      ),
+  );
+}
+
 // A direct grant admits a row: Basic = the user's own rows and rows owned by its teams; Local/Deep = by the user's business unit; Global = all.
 function directAdmits(idx, user, depth, row) {
   if (depth >= DEPTH.Global) return true;
@@ -2417,6 +2447,34 @@ export function createPrincipals(store, settings = {}) {
           .filter(([name]) => callerMap.has(name))
           .map(([name, depth]) => [name, Math.min(depth, callerMap.get(name))]),
       );
+    },
+
+    /**
+     * What roles give a member of business unit `unit` (default: each role's own unit), as missingGrants reads it:
+     * [{ id, name, mask, recordFilterId, unit }]. Privileges the organization does not list (localonly) are left out.
+     */
+    roleGrants(roleIds, unit = null) {
+      const index = idx();
+      return [...roleIds].map(key).flatMap((roleId) => {
+        const from = key(unit ?? refId(index.roles.get(roleId)?.businessunitid));
+        return (index.grants.get(roleId) ?? [])
+          .filter((g) => index.privNames.has(g.privilegeId) && !index.localPrivileges.has(g.privilegeId))
+          .map((g) => ({
+            id: g.privilegeId,
+            name: index.privNames.get(g.privilegeId),
+            mask: g.mask,
+            recordFilterId: g.recordFilterId,
+            unit: from,
+          }));
+      });
+    },
+
+    /** The grants the user may not hand on: those it does not hold at that depth and business unit. Under impersonation both users need them. */
+    missingGrants(user, grants) {
+      requireSubject(user);
+      const index = idx();
+      const parties = user.impersonator ? [user, user.impersonator] : [user];
+      return grants.filter((grant) => !parties.every((party) => holdsGrant(index, party, grant)));
     },
 
     /** The 403 privilege refusal for `user`, stating the user's own role and privilege counts and the table's object type code. */

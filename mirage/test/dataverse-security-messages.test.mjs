@@ -87,7 +87,12 @@ async function setup({ standard = false } = {}) {
     principals,
     records: createRecordHandlers({ store, change, principals, clock: () => CLOCK }),
     registry: { register: (op) => ops.push(op) },
-    recordHooks: { add: (name, fn) => (hooks[name] = fn) },
+    recordHooks: {
+      add: (name, fn) => {
+        const earlier = hooks[name];
+        hooks[name] = earlier ? (...write) => (earlier(...write), fn(...write)) : fn;
+      },
+    },
     systemJob: async (job, work) => {
       jobs.push({ ...job, message: await work() });
       return job.name;
@@ -1038,12 +1043,12 @@ test('SetBusinessSystemUser moves an owned row the caller cannot read, stamps th
   const admin = userOf(store, ADMIN_OID),
     basic = userOf(store, BASIC_OID),
     norole = noRoleOf(store);
-  // The caller holds prvWriteUser at Basic depth only: it reads no widget, so it cannot write the basic user's widget.
+  // The caller holds prvWriteUser only: it reads no widget, so it cannot write the basic user's widget.
   const writer = await makeRole(store, 'UserWriter');
   const grant = await call('AddPrivilegesRole', {
     user: admin,
     target: on(store, 'role', 'roleid', writer),
-    body: { Privileges: [{ Depth: 'Basic', PrivilegeId: pid(store, 'prvWriteUser') }] },
+    body: { Privileges: [{ Depth: 'Global', PrivilegeId: pid(store, 'prvWriteUser') }] },
   });
   assert.equal(grant.status, 204);
   await store.transact(() =>
@@ -1855,6 +1860,7 @@ test("CreateRoleWithPrivilegeCheckerRun builds a role from the run's privilege-c
     checktype,
   });
   await store.transact(() => {
+    store.state.tables.privilegecheckerrun.push({ privilegecheckerrunid: RUN, name: 'Run' });
     const logs = store.state.tables.privilegecheckerlog;
     logs.push(log('local', readWidget, { depth: 1 }), log('deep', readWidget, { depth: 2 }));
     logs.push(log('refused-check', writeWidget, { depth: 3, checktype: 2 }), log('depth-4', writeWidget, { depth: 4 }));

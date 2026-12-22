@@ -419,6 +419,7 @@ import {
 import { dataverseHostStatus, dataverseSettings, managedIdentityStatusReader } from './lib/dataverse-settings.mjs';
 import { baseCurrencyRow, uuidV5, createApplicationUser } from './lib/dataverse-security.mjs';
 import { organizationRecord } from './lib/organization-context.mjs';
+import { withoutLinkTokens } from './lib/dataverse-security-messages2.mjs';
 import { portalApplicationUserName } from './lib/plugin-portal-caller.mjs';
 import { ensureCertificate } from './lib/dataverse-tls.mjs';
 import { changeWithBody, requestChunks } from './lib/http-body.mjs';
@@ -6467,7 +6468,8 @@ async function startSimulator(options) {
     if (await environmentRoutes(req, res, url)) return;
     if (await packStateRoutes(req, res, url)) return;
     if (method === 'GET' && relative === '/state/export') {
-      // Credential material never leaves the runtime: password hashes are dropped and secrets keep only hint and expiry.
+      // Credential material never leaves the runtime: password hashes and shared-link tokens are dropped and secrets keep
+      // only hint and expiry.
       // Plain table rows stream in place under a read lease rather than from a second full copy.
       return store.exportState(
         (chunks) =>
@@ -6493,6 +6495,7 @@ async function startSimulator(options) {
               snapshot.dataverse = {
                 ...snapshot.dataverse,
                 passwords: undefined,
+                sharedLinks: withoutLinkTokens(snapshot.dataverse.sharedLinks),
                 applications: (snapshot.dataverse.applications ?? []).map(({ secrets, ...app }) => ({
                   ...app,
                   secrets: (secrets ?? []).map(({ id, hint, expiresOn }) => ({ id, hint, expiresOn })),
@@ -9310,6 +9313,7 @@ async function startSimulator(options) {
     // The chart tag's data service (lib/portal-chart-builder.mjs), read by the platform chart script.
     if (url.pathname.toLowerCase() === CHART_BUILDER_PATH && req.method === 'GET' && config().mode !== 'live') {
       const identity = currentIdentity();
+      const lcid = requestLocale(req, url)?.lcid ?? 1033;
       const answer = await chartBuilderAnswer({
         chartId: url.searchParams.get('chartId'),
         viewId: url.searchParams.get('viewId'),
@@ -9320,7 +9324,8 @@ async function startSimulator(options) {
           Boolean(identity?.admin) ||
           store.state.settings.permissionMode === 'permissive' ||
           store.rules(table, 'read', identity).length > 0,
-        fetchXml: (xml) => localPortalFetch(xml, identity),
+        fetchXml: (xml) => localPortalFetch(xml, identity, { language: { lcid } }),
+        lcid,
         entityMetadata: (table) =>
           organization?.metadata?.retrieveEntityResponse(table, 'Attributes Relationships')?.EntityMetadata ?? null,
         diagnostic: recordDiagnostic,

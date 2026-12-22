@@ -1059,6 +1059,15 @@ local token matcher: no distributed index, Lucene, fuzzy matching, boosting or p
 - Teams and hierarchy: `AddMembersTeam`, `RemoveMembersTeam`, `AddUserToRecordTeam`, `RemoveUserFromRecordTeam`,
   `SetBusinessSystemUser`, `SetParentSystemUser`, `RetrieveBusinessHierarchyBusinessUnit`. Access-team lifecycle is
   described in [Dataverse queries](dataverse-parity.md#access-team-membership).
+- A message that changes a user, a team or a role needs write access to that row, as an ordinary update does. A caller
+  gives or takes a role, or a place in a team with roles, only when it holds every privilege of those roles at the same
+  depth ([Assign a security role](https://learn.microsoft.com/power-platform/admin/assign-security-roles)); otherwise the
+  answer is 403 with code `0x80048d3b`. The status and the text of these refusals are not recorded.
+- A business unit, account, contact or user cannot become its own ancestor: the answer is 400 with code `0x80041d21`,
+  `0x80040507`, `0x8004050a` or `0x80041d25`. The messages are Learn's; the status is not recorded.
+- Shared links: only the answer of `GenerateSharedLink` holds the token that `GrantAccessUsingSharedLink` takes. Table
+  reads do not show it, and a state export leaves it out. A reset of the state, `RevokeSharedLink` and the deletion of the
+  link's `team` row each end the link.
 - Entra users: `RetrieveAadUserRoles`, `RetrieveAadUserPrivileges`. Sharing: `RetrieveSharedPrincipalsAndAccess`,
   `RetrieveAccessOrigin`.
 - Field security: profiles, field permissions, field sharing and masking rules; `RetrievePrincipalAttributePrivileges`.

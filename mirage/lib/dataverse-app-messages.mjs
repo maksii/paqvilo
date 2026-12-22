@@ -9,6 +9,14 @@ import { contextUrl } from './dataverse-odata.mjs';
 
 const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
 const sameId = (a, b) => key(a) === key(b);
+// Solution component type codes of the tables whose rows an app component names.
+const SOURCE_TYPES = { savedquery: 26, workflow: 29, systemform: 60, sitemap: 62 };
+// The table, id and component type of a component reference; the type is NaN when the reference names none.
+function componentReference(entry) {
+  const logical = String(entry['@odata.type'] ?? '').replace(/^#?Microsoft\.Dynamics\.CRM\./, '');
+  const type = Number(entry.componenttype ?? SOURCE_TYPES[logical] ?? (logical === 'entity' ? 1 : Number.NaN));
+  return { logical, id: idOf(entry.objectid ?? entry), type };
+}
 
 const tableOf = (store, logical) => (store.state.tables[logical] ??= []);
 const invalid = (message, innerCode = '0x80040203') => new DataError(message, 400, 'InvalidRequest', { innerCode });
@@ -91,22 +99,19 @@ function operations(api) {
         const args = argsOf(c),
           app = appOf(idOf(args.AppId));
         if (!Array.isArray(args.Components)) throw invalid('Components must be a collection.');
-        const sourceTypes = { savedquery: 26, workflow: 29, systemform: 60, sitemap: 62 };
         // Validate every source before changing membership. The ids/type codes are platform solution component codes.
         // The native validation errors and duplicate-add behavior are not known; local membership is idempotent.
         const selected = args.Components.map((entry) => {
           if (!entry || typeof entry !== 'object') throw invalid('Each component must be an entity reference.');
-          const logical = String(entry['@odata.type'] ?? '').replace(/^#?Microsoft\.Dynamics\.CRM\./, '');
-          const sourceId = idOf(entry.objectid ?? entry);
-          const type = Number(entry.componenttype ?? sourceTypes[logical] ?? (logical === 'entity' ? 1 : Number.NaN));
+          const { logical, id: sourceId, type } = componentReference(entry);
           let exists = componentsOf(store.state).some(
             (component) => component.type === type && sameId(component.id, sourceId),
           );
           if (logical === 'entity')
             exists ||= (api.metadata?.entities() ?? []).some((table) => sameId(table.MetadataId, sourceId));
-          const sourceLogical = sourceTypes[logical]
+          const sourceLogical = SOURCE_TYPES[logical]
             ? logical
-            : Object.keys(sourceTypes).find((name) => sourceTypes[name] === type);
+            : Object.keys(SOURCE_TYPES).find((name) => SOURCE_TYPES[name] === type);
           if (sourceLogical) {
             const mapping = store.resolveMapping(sourceLogical);
             const row = rowOf(store, sourceLogical, mapping.idColumn, sourceId);
@@ -194,23 +199,25 @@ function operations(api) {
           ['Components', 'Collection(mscrm.crmbaseentity)'],
         ],
       },
-      // Removes the components named (by appmodulecomponentid or objectid) from the app. The native match key is a guess.
+      // Removes the components named from the app: by appmodulecomponentid, else by the reference AddAppComponents takes, whose
+      // type must match when it has one. The native match key is a guess.
       handle: async (c) => {
         need(c, 'appmodule', 'Write');
         const args = argsOf(c);
         const app = appOf(idOf(args.AppId));
         const names = Array.isArray(args.Components) ? args.Components : [];
-        const ids = new Set(
-          names
-            .flatMap((entry) => [idOf(entry?.appmodulecomponentid), idOf(entry?.objectid)])
-            .filter(Boolean)
-            .map(key),
-        );
+        const selectors = names.filter(Boolean).map((entry) => {
+          const own = idOf(entry.appmodulecomponentid);
+          if (own) return (row) => sameId(row.appmodulecomponentid, own);
+          const { id, type } = componentReference(entry);
+          return (row) =>
+            Boolean(id) && sameId(row.objectid, id) && (Number.isNaN(type) || Number(row.componenttype) === type);
+        });
         await write(() => {
           const rows = tableOf(store, 'appmodulecomponent');
           for (let i = rows.length - 1; i >= 0; i -= 1) {
             if (!sameId(idOf(rows[i].appmoduleidunique), uniqueOf(app))) continue;
-            if (ids.has(key(rows[i].appmodulecomponentid)) || ids.has(key(rows[i].objectid))) {
+            if (selectors.some((selects) => selects(rows[i]))) {
               const source = store.state.dataverse?.sourceSolutionComponents;
               const sourceKey = `appmodulecomponent/${key(rows[i].appmodulecomponentid)}`;
               if (source?.baseline[sourceKey]) source.overlays[sourceKey] = null;

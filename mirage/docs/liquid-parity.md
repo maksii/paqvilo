@@ -481,8 +481,9 @@ access permissions](https://learn.microsoft.com/en-us/power-pages/security/websi
   [Content access levels](https://learn.microsoft.com/en-us/power-pages/templates/dynamics-365-apps/manage-knowledge-articles-content-levels).
 - Each result has `entity`, `fragment`, `id`, `logical_name`, `number`, `score`, `title` and `url`. The URL comes from
   the site marker `<logicalname>_SearchResultPage` (`Case` for incident, `Knowledge Article` for knowledgearticle) with
-  `?id=`, and is empty without a marker. The fragment is the first matching value, cut at 200 characters, with each
-  matching word in `<em>` and escaped segment by segment.
+  `?id=`, and is empty without a marker. The fragment is up to 200 characters of the first matching value, with each
+  matching word in `<em>` and escaped segment by segment. It is the start of the value, or a part around the first match
+  when that match comes later; which part the hosted search shows then is not recorded.
 - Parameters read: `query`, `filter` (`+column:value` and `-column:value` only; others answer 501
   `PORTAL_SEARCH_FILTER_UNSUPPORTED`), `logical_names`, `page` and `page_size` (default 10, at most 1000). Every page of
   each indexed view is read, so `approximate_total_hits` counts the matching rows the visitor may read.
@@ -566,10 +567,13 @@ chart (`Entities/<table>/Visualizations/`) and view (`mirage/lib/portal-chart-bu
 answer:
 
 - `FetchXml` is the chart's aggregate fetch with the view's root filters added, written as the platform writes it (two
-  spaces, CRLF, ` />`); `OuterQuery.Query` is the chart's own fetch. A view's `link-entity` filters are not added.
+  spaces, CRLF, ` />`); `OuterQuery.Query` is the chart's own fetch. The linked tables of a view and its conditions on
+  them are not added, so such a chart can count rows outside the view; `PORTAL_CHART_VIEW_LINKS_SKIPPED` names the chart
+  and the view.
 - `DataJson` is `for(;;);` and the aggregate rows the visitor may read: `RowId`, `RowType` (the table's object type
-  code), each column alias with its text and `<alias>_Value` with its value; a measure's text has two decimals. `Data`
-  holds the same rows as platform entity records.
+  code), each column alias with its text and `<alias>_Value` with its value; a measure's text has two decimals. The text
+  of a group is the label of a choice or Yes/No column in the visitor's site language, or the name of a lookup's row; it
+  is the value itself when there is no label. `Data` holds the same rows as platform entity records.
 - `Query`, `ChartDefinition.Fetch` and `ChartDefinition.DataDescription` are the merged fetch as the platform's query
   object. Its mapped values are the captured ones and the `fetch.xsd` orders they belong to (aggregates `count`,
   `countcolumn`, `sum`, `avg`, `min`, `max`; filters `and`, `or`; condition `eq`); another operator is null and

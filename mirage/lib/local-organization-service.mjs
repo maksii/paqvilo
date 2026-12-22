@@ -499,6 +499,8 @@ export function localOrganizationService(store, profile, records, { diagnostic =
       ? (store.recordPipeline?.organizationApi?.principals?.byId(profile.onBehalfOfUserId) ?? null)
       : null,
     method: 'SDK',
+    // SYSTEM and an explicit local grant are not limited by the security roles of the user the write names.
+    rolesApply: Boolean(profile.dataverseSecurity) && profile.dataverseSecurity !== 'system',
     headers: {},
     bypassCustomPlugins: requestOptions.bypassCustomPlugins === true,
     bypassCustomAsync: requestOptions.bypassCustomAsync === true,
