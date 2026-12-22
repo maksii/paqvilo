@@ -2,10 +2,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { parseSetting } from '../mirage/lib/config-keys.mjs';
+import { startCompanions } from '../mirage/lib/companion-services.mjs';
 import { captureCompanionStderr } from '../mirage/lib/companion-stderr.mjs';
+import { makeTemporaryDirectory, ownedFixture, removeFixtureDirectory } from '../mirage/testing/owned-fixture.mjs';
 import { workspace } from './mirage-stop-workspace.mjs';
 
 const worker = { name: 'worker', command: [process.execPath, 'start.mjs'], port: 0 };
@@ -82,6 +85,49 @@ test('capture redacts split, encoded and cross-service credentials before clippi
   assert.equal(capture.text(), '');
   assert.equal(stream.listenerCount('data'), 0);
   stream.end();
+});
+
+const report = `
+import fs from 'node:fs';
+import http from 'node:http';
+fs.writeFileSync('environment.json', JSON.stringify(process.env));
+http.createServer((request, response) => response.end()).listen(process.env.PORT, '127.0.0.1');
+`;
+
+test('a companion gets the program folders and the machine names of its runtime, and none of its credentials', async (t) => {
+  const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-companion-env-'));
+  ownedFixture(t).remove(() => removeFixtureDirectory(directory));
+  await fs.writeFile(path.join(directory, 'start.mjs'), report);
+  const kept = [
+    ...['ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432', 'ProgramData', 'NUGET_PACKAGES'],
+    ...['OS', 'PROCESSOR_ARCHITECTURE', 'NUMBER_OF_PROCESSORS'],
+  ];
+  const credentials = [
+    ...['NuGetPackageSourceCredentials_contoso', 'NUGET_API_KEY', 'VSS_NUGET_EXTERNAL_FEED_ENDPOINTS'],
+    ...['CTSO_TOKEN', 'AZURE_STORAGE_CONNECTION_STRING'],
+  ];
+  for (const name of [...kept, ...credentials]) {
+    if (Object.hasOwn(process.env, name)) continue;
+    process.env[name] = 'invented value of ' + name;
+    ownedFixture(t).add(() => delete process.env[name]);
+  }
+  const service = { ...parse({ env: { MSBUILDDISABLENODEREUSE: '0' } }), dir: directory };
+  const companions = await startCompanions([service], {
+    attach: async () => {},
+    onFailure() {},
+    onRestoreFailure() {},
+  });
+  await companions.close();
+  const received = JSON.parse(await fs.readFile(path.join(directory, 'environment.json'), 'utf8'));
+  // The case of a name can differ between two Windows processes.
+  const values = new Map(Object.entries(received).map(([name, value]) => [name.toUpperCase(), value]));
+  for (const name of kept) assert.equal(values.get(name.toUpperCase()), process.env[name], name);
+  for (const name of credentials) assert.equal(values.has(name.toUpperCase()), false, name);
+  if (process.platform === 'win32')
+    for (const name of ['SystemDrive', 'windir', 'USERNAME'])
+      assert.equal(values.get(name.toUpperCase()), process.env[name]);
+  assert.equal(values.get('DOTNET_CLI_USE_MSBUILD_SERVER'), '0');
+  assert.equal(values.get('MSBUILDDISABLENODEREUSE'), '0', 'the env of the service wins');
 });
 
 const script = `

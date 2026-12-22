@@ -99,6 +99,7 @@ test('on Windows the wrapper runs the command and is released when it reports th
   assert.equal(options.file, process.execPath);
   assert.match(options.args[0], /code-app-dev-wrapper\.mjs$/);
   assert.equal(options.shell, false);
+  assert.equal(options.detached, true, 'the wrapper outlives a killed start, so it can end the command');
   assert.equal(options.stdio.at(-1), 'ipc');
   assert.deepEqual(sent, [{ command: ['tool.exe', 'a b'], verbatim: false, cwd: directory }]);
   assert.equal(child.connected, false);

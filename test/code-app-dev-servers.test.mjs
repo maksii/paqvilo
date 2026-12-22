@@ -410,6 +410,35 @@ async function startWrappedFake(message) {
   return { child, starting };
 }
 
+test('a dev server gets no shared .NET build server unless the shell or the configuration asks for one', async () => {
+  const names = ['MSBUILDDISABLENODEREUSE', 'DOTNET_CLI_USE_MSBUILD_SERVER', 'UseSharedCompilation'];
+  const launched = async (inheritedEnv, env) => {
+    let options;
+    const app = {
+      name: 'ctso-net',
+      dir: os.tmpdir(),
+      localAppUrl: 'http://127.0.0.1:5390/',
+      devServer: { command: ['dotnet', 'run'], env },
+    };
+    const notStarted = new Error('not started');
+    const spawnChild = (file, args, given) => {
+      options = given;
+      throw notStarted;
+    };
+    await assert.rejects(
+      startCodeAppDevServers([app], { output: () => {}, connect: refuseAll, inheritedEnv, spawnChild }),
+      notStarted,
+    );
+    return names.map((name) => options.env[name]);
+  };
+  assert.deepEqual(await launched({}, {}), ['1', '0', 'false']);
+  assert.deepEqual(await launched({ MSBUILDDISABLENODEREUSE: '0' }, { UseSharedCompilation: 'true' }), [
+    '0',
+    '0',
+    'true',
+  ]);
+});
+
 test('a wrapped launch reports its exit as the startup failure and sends the command once', async () => {
   const { child, starting } = await startWrappedFake({ type: 'exit', code: 3 });
   await assert.rejects(starting, (error) => error.message.startsWith('Code app wrapped dev server exited (3)'));

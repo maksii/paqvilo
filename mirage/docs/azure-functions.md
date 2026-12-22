@@ -77,7 +77,7 @@ companionServices:
   gets tokens for it.
 - `outbound: loopback-only` refuses calls to other hosts.
 - `stdin: pipe` ends the host and its worker when the runtime is killed. Without it, the next start or stop of the runtime
-  ends them.
+  ends them on macOS and Linux; on Windows they end with the runtime either way.
 - `env` replaces settings of `local.settings.json`, here with the local [storage endpoints](azure-sdk-endpoints.md).
 
 ## Service Bus

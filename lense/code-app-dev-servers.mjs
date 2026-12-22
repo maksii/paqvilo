@@ -218,6 +218,14 @@ function watchStartupChild(app, child, wrapped, isClosing, onFailure, tail) {
   return () => failure;
 }
 
+// A .NET build otherwise leaves an MSBuild server and a compiler server running, which answer the user's later builds with
+// the environment of this child. MSBuild reads the last name as a build property.
+const NO_BUILD_SERVERS = {
+  MSBUILDDISABLENODEREUSE: '1',
+  DOTNET_CLI_USE_MSBUILD_SERVER: '0',
+  UseSharedCompilation: 'false',
+};
+
 function startConfiguredChild(
   app,
   command,
@@ -231,6 +239,7 @@ function startConfiguredChild(
   const child = spawnChild(launch.file, [...launch.args, ...(group?.args ?? [])], {
     cwd,
     env: {
+      ...NO_BUILD_SERVERS,
       ...inheritedEnv,
       ...group?.env,
       ...app.devServer.env,
@@ -238,7 +247,9 @@ function startConfiguredChild(
       PAQVILO_CODE_APP: app.name,
     },
     shell: false,
-    detached: platform !== 'win32',
+    // POSIX: the child leads its process group. Windows: the wrapper stays out of the job that ends with this process, so
+    // it outlives a killed owner and ends the tree it started.
+    detached: true,
     windowsHide: true,
     stdio: launch.wrapped ? [stdin, 'pipe', 'pipe', 'ipc'] : [stdin, 'pipe', 'pipe'],
   });

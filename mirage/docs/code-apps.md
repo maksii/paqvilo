@@ -228,16 +228,18 @@ an online session.
   that never answers; the error names the app, origin and bound.
 
 Mirage supplies `PAQVILO_MIRAGE_URL` (the actual origin, also with `--port 0`) and `PAQVILO_CODE_APP` to each server it
-starts. The app must serve its fixed `localAppUrl` and proxy the bridge to Mirage. Two `devServer` apps on the same
-loopback listener are refused at start. A URL that already answers is reused and stays user-owned, as do entries without
-`devServer`. The session waits for its servers before opening the browser, prefixes their bounded logs with the app name
-(Vite's "points to missing source files" warnings for `node_modules` are hidden), and on exit stops only the servers it
-started and its owned browser. If the session itself is killed, its runtime ends these servers and stops. If the runtime
-is killed too, the next `mirage start`, `mirage dev` or `mirage stop` ends them. `mirage stop` for the project ends the
-session the same way and exits 0; an attached browser keeps running and only the page the command opened is closed. A
-server that fails readiness or exits fails the start and owned resources are cleaned up. Shutdown waits for each owned
-server's stdout and stderr to close; if it reports streams that did not close, look for descendants holding inherited
-handles. Keep dev commands in the foreground.
+starts. A .NET build in such a server starts no shared build server, unless your shell or `env` sets
+`MSBUILDDISABLENODEREUSE`, `DOTNET_CLI_USE_MSBUILD_SERVER` or `UseSharedCompilation`. The app must serve its fixed
+`localAppUrl` and proxy the bridge to Mirage. Two `devServer` apps on the same loopback listener are refused at start. A
+URL that already answers is reused and stays user-owned, as do entries without `devServer`. The session waits for its
+servers before opening the browser, prefixes their bounded logs with the app name (Vite's "points to missing source
+files" warnings for `node_modules` are hidden), and on exit stops only the servers it started and its owned browser. If
+the session itself is killed, its runtime ends these servers and stops; on Windows they end with the session. On macOS
+and Linux, if the runtime is killed too, the next `mirage start`, `mirage dev` or `mirage stop` ends them. `mirage stop`
+for the project ends the session the same way and exits 0; an attached browser keeps running and only the page the
+command opened is closed. A server that fails readiness or exits fails the start and owned resources are cleaned up.
+Shutdown waits for each owned server's stdout and stderr to close; if it reports streams that did not close, look for
+descendants holding inherited handles. Keep dev commands in the foreground.
 
 ## Run the invented example
 

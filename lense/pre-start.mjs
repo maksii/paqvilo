@@ -82,7 +82,7 @@ export function preStartRunner({
         cwd: entry.cwd,
         env: { ...process.env, ...group?.env },
         shell: false,
-        detached: platform !== 'win32',
+        detached: true, // On Windows too: the wrapper outlives a killed start and ends its tree (code-app-dev-servers.mjs).
         windowsHide: true,
         stdio: launch.wrapped ? ['ignore', handle, handle, 'ipc'] : ['ignore', handle, handle],
       });
