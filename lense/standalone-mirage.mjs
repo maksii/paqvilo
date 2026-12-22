@@ -24,8 +24,10 @@ export function standaloneMirageConfiguration(project, args = {}, options = {}) 
   const configDir = project ? path.dirname(project.configFile) : process.cwd();
   const catalogueFile = args.config ?? path.join(configDir, 'paqvilo.config.yml');
   const catalogue =
-    args.config || existsSync(catalogueFile) ? loadCatalogue({ config: catalogueFile, repo: args.repo }) : null;
-  const settings = catalogue?.settings.values ?? readEnvSettings(configDir).values;
+    args.config || existsSync(catalogueFile)
+      ? loadCatalogue({ config: catalogueFile, repo: args.repo }, options.env)
+      : null;
+  const settings = catalogue?.settings.values ?? readEnvSettings(configDir, options.env).values;
   const selectedSite =
     args.site ?? settings.PAQVILO_SITE ?? catalogue?.root.defaultSite ?? Object.keys(catalogue?.sites ?? {})[0];
   if (

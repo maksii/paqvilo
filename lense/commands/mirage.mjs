@@ -1493,9 +1493,9 @@ export async function mirageCommandConfiguration(
   if (values.project && action !== 'stop' && !isFile(values.project))
     throw new Error(`--project file not found: ${path.resolve(values.project)}. Pass an existing file.`);
   if (values.pick && !values.project) await pick?.(values);
-  const standalone = await standaloneConfiguration(values, action);
+  const standalone = await standaloneConfiguration(values, action, env);
   if (standalone) return standalone;
-  const bare = await bareFolderConfiguration(values, action);
+  const bare = await bareFolderConfiguration(values, action, env);
   if (bare) return bare;
   // stop selects the runtimes recorded for the selection, so the selected sources need not exist (as for status).
   const cfg = await withProjectBrowser(values, action, (browser) =>
@@ -1549,7 +1549,7 @@ async function whoamiSelection(values, env) {
     return null;
   }
   if (!values.config && !values.site && !values.env && !isFile(path.resolve('paqvilo.config.yml'))) return null;
-  const standalone = await standaloneConfiguration(values, 'whoami');
+  const standalone = await standaloneConfiguration(values, 'whoami', env);
   try {
     if (!standalone)
       return await loadConfig(catalogueOptions(values), env, { checkSource: false, resolveSources: false });
@@ -1714,13 +1714,13 @@ async function statusConfiguration(values, env) {
  * the selection: stop and status select this folder's runtimes started without a catalogue site (siteName null), and
  * every other action is refused as a missing catalogue. Null when the selection names a catalogue or a source.
  */
-async function bareFolderConfiguration(values, action) {
+async function bareFolderConfiguration(values, action, env) {
   const local = path.resolve('paqvilo.config.yml');
   if (values.config || values.project || values.source || isFile(local)) return null;
   if (action !== 'stop' || values.site)
     throw catalogueNotFound(local, { alternatives: '--config <catalogue>, --project <file> or --runtime <kind>' });
   const { standaloneMirageConfiguration } = await import('../standalone-mirage.mjs');
-  return { ...standaloneMirageConfiguration(null, values), siteName: null };
+  return { ...standaloneMirageConfiguration(null, values, { env }), siteName: null };
 }
 
 /** The standalone project that --project names, with its browser settings for dev, the one action that opens a browser. */
@@ -1735,11 +1735,11 @@ async function selectedStandaloneProject(values, action) {
 }
 
 /** A standalone runtime's own configuration when the selection names one, else null. */
-async function standaloneConfiguration(values, action) {
-  const options = { resolveSources: action !== 'stop' && action !== 'whoami' };
+async function standaloneConfiguration(values, action, env) {
+  const options = { resolveSources: action !== 'stop' && action !== 'whoami', env };
   const standaloneProject = await selectedStandaloneProject(values, action);
   if (!values.project && (values.config || values.site)) {
-    const catalogue = loadCatalogue(catalogueOptions(values)),
+    const catalogue = loadCatalogue(catalogueOptions(values), env),
       name =
         values.site ??
         catalogue.settings.values.PAQVILO_SITE ??

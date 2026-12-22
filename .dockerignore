@@ -10,6 +10,7 @@
 !bin/
 !lense/
 !mirage/*.mjs
+!mirage/*.d.mts
 !mirage/lib/
 !mirage/admin/
 !mirage/testing/
