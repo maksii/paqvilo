@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { isAlive as processAlive } from '../../lense/process-identity.mjs';
 
 const hashOf = (identity) =>
   createHash('sha256')
@@ -45,15 +46,6 @@ const integrity = (message) => Object.assign(new Error(message), { code: 'StateI
 const OWNER = '.record-owner.json';
 /** A temporary file name in a record directory, attributed to this process. */
 export const temporaryRecordName = (kind) => process.pid + '-' + randomUUID() + '.' + kind;
-const processAlive = (pid) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    // A reused live PID is conservatively retained.
-    return error.code !== 'ESRCH';
-  }
-};
 
 // Open first, then compare the path with the opened handle. Reads remain bound
 // to that handle even if the name changes after validation.
@@ -93,7 +85,7 @@ function readLease(file) {
 
 /** Remove temporaries that no live process can still use: those of an exited
  * process, and unattributed (earlier) ones while no other live process holds a
- * lease here. A lease that cannot be read counts as live. */
+ * lease here. A lease that cannot be read counts as live, and so does a reused PID. */
 function removeStaleTemporaries(directory, { isAlive = processAlive } = {}) {
   const names = fs.readdirSync(directory);
   const otherLive = hasOtherLiveLease(names, directory, isAlive);

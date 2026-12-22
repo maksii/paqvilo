@@ -76,6 +76,34 @@ test(
   },
 );
 
+test('an interrupted command is stopped once it has exited, whatever still answers for its group', async (t) => {
+  // On Linux a group answers signal 0 while an ended process that nobody collects is left in it. Which of its processes
+  // still run is judged by the stop (code-app-dev-stop.mjs), so nothing here may wait for that answer.
+  const probes = [];
+  t.mock.method(process, 'kill', (pid, signal) => {
+    probes.push([pid, signal]);
+    throw Object.assign(new Error('Invented end of the group'), { code: 'ESRCH' });
+  });
+  const source = Object.assign(new EventEmitter(), { stdin: null });
+  const child = Object.assign(new EventEmitter(), { pid: 4321, connected: false });
+  const stopped = [];
+  const { run, directory } = await fixture(t, {
+    platform: 'linux',
+    source,
+    spawnChild: () => {
+      setImmediate(() => source.emit('SIGINT'));
+      return child;
+    },
+    stop: async (given, ended) => {
+      child.emit('exit', null, 'SIGTERM');
+      stopped.push(given.pid, await ended);
+    },
+  });
+  await assert.rejects(run([{ command: ['tool', 'a'], cwd: directory }]), { code: PRE_START_INTERRUPTED });
+  assert.deepEqual(stopped, [4321, { code: null, signal: 'SIGTERM' }]);
+  assert.deepEqual(probes, []);
+});
+
 test('on Windows the wrapper runs the command and is released when it reports the end', async (t) => {
   const sent = [];
   let options;

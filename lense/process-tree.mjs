@@ -8,6 +8,8 @@ import { endRecordedWindowsProcess } from './process-identity.mjs';
 const POLL_MS = 100;
 // A hang guard: a killed process ends at once unless the system cannot end it.
 const KILL_HANG_GUARD_MS = 10_000;
+// The kernel's flag, in /proc/<pid>/stat, of a process that is shutting down.
+const PF_EXITING = 0x4;
 
 function posixProcesses(environment) {
   const columns = 'pid=,ppid=,pgid=,stat=,lstart=' + (environment ? ',command=' : '');
@@ -26,6 +28,7 @@ function posixProcesses(environment) {
         ppid: Number(ppid),
         pgid: Number(pgid),
         ended: stat.startsWith('Z'),
+        ending: stat.includes('E'),
         // lstart has five words: weekday, month, day, time and year.
         started: rest.slice(0, 5).join(' '),
         marked: Boolean(environment) && line.includes(environment),
@@ -43,6 +46,7 @@ function linuxProcess(pid, environment) {
       ppid: Number(fields[1]),
       pgid: Number(fields[2]),
       ended: fields[0] === 'Z',
+      ending: (Number(fields[6]) & PF_EXITING) !== 0,
       started: fields[19],
       marked: Boolean(environment) && linuxEnvironment(pid).includes(environment),
     };
@@ -60,7 +64,8 @@ function linuxEnvironment(pid) {
 }
 
 /**
- * The processes of a POSIX system: { pid, ppid, pgid, started, ended, marked }. `ended` ones wait for their parent.
+ * The processes of a POSIX system: { pid, ppid, pgid, started, ended, ending, marked }. `ended` ones wait for their
+ * parent. An `ending` one runs no more code: the system is closing what it held, its connections before its number.
  * `marked` tells whether the process has the entry `environment` ("NAME=value") in its environment, which is only
  * searched, never reported; macOS hides the environment of some programs.
  */

@@ -97,11 +97,12 @@ export async function groupMembers(group) {
 }
 
 /**
- * Whether a process has ended and only waits for its parent to collect it. Such a process still answers signal 0 and keeps
- * its start time; in a container whose first process collects nothing it stays for as long as the container runs.
+ * Whether a process is over although it still answers signal 0 with its start time: it has ended and waits for its
+ * parent to collect it, or the system is still closing it. A killed command loses its connections first, and by them its
+ * runtime learns of the kill, so the runtime can ask here while the command is in that last state.
  */
-const uncollected = async (pid) =>
-  process.platform !== 'win32' && (await processTable()).some((row) => row.pid === pid && row.ended);
+const over = async (pid) =>
+  process.platform !== 'win32' && (await processTable()).some((row) => row.pid === pid && (row.ended || row.ending));
 
 /** Whether one of these processes has the marker in its environment. The environment is only searched, never reported. */
 async function carriesMarker(pids, marker) {
@@ -120,7 +121,7 @@ async function carriesMarker(pids, marker) {
 const systemProcesses = {
   platform: process.platform,
   alive: isAlive,
-  uncollected,
+  over,
   identityOf: processIdentityAsync,
   members: groupMembers,
   carriesMarker,
@@ -211,10 +212,10 @@ export const leftoverGroupCount = (stateDir) =>
 
 /** Whether the owner still runs. An identity that cannot be read is not evidence that it ended. */
 async function ownerRuns(owner, processes) {
-  if (!processes.alive(owner.pid) || (await processes.uncollected(owner.pid))) return false;
-  if (!owner.identity) return true;
-  const identity = await processes.identityOf(owner.pid);
-  return identity === null || identity === owner.identity;
+  if (!processes.alive(owner.pid) || (await processes.over(owner.pid))) return false;
+  const identity = owner.identity ? await processes.identityOf(owner.pid) : null;
+  // Null also when the owner ended between these questions.
+  return identity === null ? processes.alive(owner.pid) : identity === owner.identity;
 }
 
 /**

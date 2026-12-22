@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { hashStateFile } from './state-stream.mjs';
 import { requiredArgument } from './required-argument.mjs';
-import { isForeignHost, lockHost } from '../../lense/process-identity.mjs';
+import { isAlive, isForeignHost, lockHost } from '../../lense/process-identity.mjs';
 
 /** The discovery file name of a runtime. */
 export const SESSION_FILE = /^session-\d+\.json$/;
@@ -23,15 +23,6 @@ function discoveryDirectories(stateFile) {
 const samePath = (left, right) => {
   const normalize = (value) => (process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value));
   return normalize(left) === normalize(right);
-};
-const running = (pid) => {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (cause) {
-    return cause.code === 'EPERM';
-  }
 };
 
 /** The parsed discovery file, or null when it is gone or not complete yet. */
@@ -94,7 +85,7 @@ export const usedOnOtherHost = async (stateFile, options) =>
  */
 export async function assertOfflineState(
   stateFile,
-  { directory, isRunning = running, operation = 'importing reference records', host, isForeign, ...unknown } = {},
+  { directory, isRunning = isAlive, operation = 'importing reference records', host, isForeign, ...unknown } = {},
 ) {
   assertKnownOptions('assertOfflineState(stateFile, options)', unknown, [
     'directory',

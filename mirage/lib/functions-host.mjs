@@ -23,6 +23,7 @@ import { findRoute } from './functions-routes.mjs';
 import { decodeMessage, encodeMessage, typedData } from './functions-protobuf.mjs';
 import { GRPC, grpcError } from './functions-rpc.mjs';
 import { startFunctionsWorker } from './functions-worker.mjs';
+import { isAlive } from '../../lense/process-identity.mjs';
 
 // Named by this host for its worker, or belonging to this process only.
 const HOST_OWNED = new Set(['PORT', 'MIRAGE_CSRF', 'FUNCTIONS_WORKER_RUNTIME', 'FUNCTIONS_APPLICATION_DIRECTORY']);
@@ -253,7 +254,7 @@ const WORK_PREFIX = 'paqvilo-functions-';
 function workFolder(parent = os.tmpdir()) {
   for (const name of fs.readdirSync(parent)) {
     const pid = Number(/^paqvilo-functions-(\d+)-/.exec(name)?.[1] ?? 0);
-    if (!pid || alive(pid)) continue;
+    if (!pid || isAlive(pid)) continue;
     try {
       fs.rmSync(path.join(parent, name), { recursive: true, force: true });
     } catch {
@@ -261,14 +262,6 @@ function workFolder(parent = os.tmpdir()) {
     }
   }
   return fs.mkdtempSync(path.join(parent, `${WORK_PREFIX}${process.pid}-`));
-}
-function alive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code !== 'ESRCH';
-  }
 }
 
 /** A TimeSpan of host.json, `hh:mm:ss` or `d.hh:mm:ss`, in milliseconds. */
