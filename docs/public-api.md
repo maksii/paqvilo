@@ -454,7 +454,8 @@ try {
 `contactId` for an anonymous visitor (membership roles are the default). `timeoutMs` (0–300000, default
 30000; 0 = none) bounds each request. Methods: `session()`, `signIn(contactId, { roles })`, `signOut()`,
 `setRoles(rolesOrNull)`, `request(path, fetchOptions)`, `json(path, { method, body, headers, signal })`
-(returns `{ status, traceId, auditId, body }`), `witness({ tables })` and `close()`. Web API writes get the verification header
+(returns `{ status, traceId, auditId, body }`; an answer that is not JSON is an error with the code
+`PortalResponseNotJson` that names the path, status and content type), `witness({ tables })` and `close()`. Web API writes get the verification header
 automatically; identity changes and `close()` refuse while the visitor has pending requests. Requests are
 confined to portal paths on loopback, cannot override identity headers and refuse live runtime execution.
 Session descriptions omit cookie values.
@@ -502,6 +503,38 @@ unique strings of 1–160 characters; `statusOnly` and `unordered` must be boole
 
 ## Acceptance runners
 
+- A `runAcceptance` flow takes `name`, `mode` (`local` or `live`), `steps`, `allowedHttpStatuses` and
+  `allowQuickViewReloads`. The keys of a step depend on its `action`; `description`, `timeout`, `mutation` and
+  `frame` go with every action. A key the action does not read, an empty check or a locator with two ways to find
+  its element is refused before a browser starts, with the flow, the step and the closest known key: a misspelt check
+  would otherwise pass without checking anything. Keep notes in `description`. Entries of `expectedConsole` and
+  `expectedPageErrors` are checked the same way. An element is found by one of `selector`, `role` (with `name`),
+  `label` or `text`; `exact: false` widens the last three.
+
+  | Action                                   | Keys (optional ones in parentheses)                                                                    |
+  | ---------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+  | `navigate`                               | `path`, (`status`, default 200; `waitUntil`: `load` or `domcontentloaded`)                             |
+  | `url`                                    | `path`, (`queryName` with `value`; `waitUntil`)                                                        |
+  | `load`, `settle`                         | none                                                                                                   |
+  | `click`                                  | an element                                                                                             |
+  | `reveal`                                 | `selector`, `trigger` (an object that finds the control to click)                                      |
+  | `fill`, `type`, `select`                 | an element, `value`                                                                                    |
+  | `check`                                  | an element, (`checked`, default `true`)                                                                |
+  | `visible`                                | an element, (`visible`, default `true`)                                                                |
+  | `text`                                   | an element, `value`; no `value` is needed when `text`, `label` or `role` with `name` finds the element |
+  | `value`                                  | an element, `value`, (`contains: true` for a part of it)                                               |
+  | `richtext`, `richtextText`               | `field`, `value`, (`mode`: `native` or `adapter`)                                                      |
+  | `record`, `waitRecord`, `rememberRecord` | `entity`, (`fields`, `contains`, `count`, default 1; `variable`, `idColumn`)                           |
+  | `identity`                               | (`contactId`, `roles`, `waitUntil`)                                                                    |
+  | `preset`                                 | `id`                                                                                                   |
+  | `screenshot`                             | (`name`)                                                                                               |
+
+- A window that a local flow opens is watched like the page itself: its page errors, console errors and failed
+  requests fail the flow, which waits for the window to settle and closes it at the end. The flow lists these windows
+  in `openedPages` (and `openedPageErrors`). A window sent to another host is listed with its refused documents and
+  does not fail the flow.
+- A link that the browser saves as a file is no failed request, in the page or in a new window: the page lists it in
+  `downloads`. `observeContext` does the same.
 - `runAcceptance({ timeout })` (default 15000 ms) is each step's action deadline; a step's own positive
   `timeout`, larger than `navigationCommitReserveMs`, replaces it for that step.
 - `runAcceptance({ expectedConsole })` lists console messages the reference site also logs, each

@@ -1,5 +1,6 @@
 import { assertKnownOptions } from '../lib/known-options.mjs';
 import { randomUUID } from 'node:crypto';
+import { cookieJar } from './cookie-jar.mjs';
 import { runtimeOrigin } from './runtime.mjs';
 import { requiredArgument } from '../lib/required-argument.mjs';
 import { runtimeFailure } from './transport-failure.mjs';
@@ -8,47 +9,6 @@ const failure = (message, code, status) => Object.assign(new Error(message), { c
 const methods = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
 const publicSession = (value) =>
   Object.fromEntries(Object.entries(value ?? {}).filter(([key]) => !['cookie', 'csrf'].includes(key)));
-function cookieOptions(attributes) {
-  return new Map(
-    attributes.map((attribute) => {
-      const index = attribute.indexOf('=');
-      return index < 0
-        ? [attribute.trim().toLowerCase(), '']
-        : [attribute.slice(0, index).trim().toLowerCase(), attribute.slice(index + 1).trim()];
-    }),
-  );
-}
-
-function acceptCookie(entry, target, cookies) {
-  const [pair, ...attributes] = entry.split(';'),
-    at = pair.indexOf('=');
-  if (at < 1 || pair.length > 16384) return;
-  const name = pair.slice(0, at).trim(),
-    value = pair.slice(at + 1).trim();
-  if (!/^[!#$%&'*+.^_`|~\da-z-]+$/i.test(name)) return;
-  const options = cookieOptions(attributes);
-  if (
-    options.has('secure') ||
-    (options.has('domain') && options.get('domain').replace(/^\./, '').toLowerCase() !== target.hostname.toLowerCase())
-  )
-    return;
-  const defaultPath = target.pathname.slice(0, target.pathname.lastIndexOf('/')) || '/',
-    path = options.get('path')?.startsWith('/') ? options.get('path') : defaultPath,
-    key = name + '|' + path;
-  const maxAge =
-    options.has('max-age') && /^-?\d+$/.test(options.get('max-age')) ? Number(options.get('max-age')) : null;
-  let expires;
-  if (maxAge !== null) expires = Date.now() + maxAge * 1000;
-  else if (options.has('expires')) expires = Date.parse(options.get('expires'));
-  else expires = null;
-  if (expires !== null && expires <= Date.now()) {
-    cookies.delete(key);
-    return;
-  }
-  if (cookies.size >= 64 && !cookies.has(key))
-    throw failure('Portal visitor exceeded its cookie bound.', 'PortalCookieLimit');
-  cookies.set(key, { name, value, path, expires: Number.isFinite(expires) ? expires : null });
-}
 // The body stream of a response with its failures named. It takes the response's own stream at the first read only, so a
 // caller that merely looks at body still reads it with text() or clones the response.
 function namedStream(ownBody, named) {
@@ -90,6 +50,25 @@ function nameBodyFailures(response, named) {
     });
   }
   return response;
+}
+
+/**
+ * The JSON of an answer. Another body is an error that says what answered `request`, without repeating the body: a
+ * page can hold personal data.
+ */
+async function jsonOf(response, request, code) {
+  const text = await response.text();
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    const { status } = response;
+    const contentType = response.headers.get('content-type')?.split(';', 1)[0].trim() || 'no content type';
+    const answer = text ? `${contentType}, which is not JSON` : 'an empty body instead of JSON';
+    throw Object.assign(new Error(`${request} answered HTTP ${status} with ${answer}.`, { cause: error }), {
+      code,
+      status,
+    });
+  }
 }
 
 function portalRoute(origin, route) {
@@ -159,28 +138,11 @@ export async function createPortalSession(
   // timeoutMs 0 sets no client deadline, as for connectRuntime: the caller's signal alone ends a request then. A caller
   // that waits for real work (a test under its runner's own guard) uses it, so a busy host never fails a request.
   const clientDeadline = () => (timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : null);
-  const cookies = new Map();
+  const cookies = cookieJar();
   let csrf = '',
     active = 0,
     changing = false,
     closed = false;
-  const cookieHeader = (url) => {
-    const now = Date.now(),
-      pathname = new URL(url).pathname;
-    for (const [key, item] of cookies) if (item.expires !== null && item.expires <= now) cookies.delete(key);
-    return [...cookies.values()]
-      .filter(
-        (item) => pathname === item.path || pathname.startsWith(item.path.endsWith('/') ? item.path : item.path + '/'),
-      )
-      .sort((a, b) => b.path.length - a.path.length)
-      .map((item) => `${item.name}=${item.value}`)
-      .join('; ');
-  };
-  const acceptCookies = (response, url) => {
-    const returned = response.headers.getSetCookie?.() ?? [response.headers.get('set-cookie')].filter(Boolean),
-      target = new URL(url);
-    for (const entry of returned) acceptCookie(entry, target, cookies);
-  };
   const check = () => {
     if (closed) throw failure('Portal session is closed.', 'PortalSessionClosed');
   };
@@ -211,11 +173,11 @@ export async function createPortalSession(
       headers.has('x-paqvilo-local-only')
     )
       throw failure('Session identity and local-only controls are owned by the client.', 'SessionHeaderOverride');
-    const cookie = cookieHeader(url);
+    const cookie = cookies.header(url);
     if (cookie) headers.set('cookie', cookie);
     headers.set('x-paqvilo-local-only', 'true');
     const response = await send(url, { ...init, method, headers, redirect: 'manual' }, [signal, init.signal]);
-    acceptCookies(response, url);
+    cookies.accept(response, url);
     return response;
   };
   const administration = async (route, { method = 'GET', body } = {}) => {
@@ -225,7 +187,7 @@ export async function createPortalSession(
     };
     // Administration's CSRF header is internal, separate from arbitrary portal headers.
     const url = `${origin}/_sim/api${route}`,
-      cookie = cookieHeader(url),
+      cookie = cookies.header(url),
       response = await send(
         url,
         {
@@ -236,14 +198,17 @@ export async function createPortalSession(
         },
         [signal],
       );
-    const value = await response.json();
-    if (!response.ok)
+    const value = await jsonOf(response, 'The local session control', 'PortalSessionControlFailed');
+    if (!response.ok) {
+      const message = value?.error?.message;
+      const detail = message ? `: ${message}` : '.';
       throw failure(
-        `Local session control failed with HTTP ${response.status}.`,
+        `Local session control failed with HTTP ${response.status}${detail}`,
         value?.error?.code ?? 'PortalSessionControlFailed',
         response.status,
       );
-    acceptCookies(response, url);
+    }
+    cookies.accept(response, url);
     return value;
   };
   const change = async (fn) => {
@@ -322,6 +287,7 @@ export async function createPortalSession(
     async json(route, { body, ...init } = {}) {
       const headers = new Headers(init.headers);
       if (body !== undefined) headers.set('content-type', 'application/json');
+      const method = String(init.method ?? 'GET').toUpperCase();
       const response = await client.request(route, {
         ...init,
         headers,
@@ -332,7 +298,10 @@ export async function createPortalSession(
         // The trace (runtime.trace.tree, audit({ traceId })) and the audit entry (audit({ correlationId })) of the request.
         traceId: response.headers.get('x-trace-id'),
         auditId: response.headers.get('x-sim-trace-id'),
-        body: response.status === 204 ? null : await response.json(),
+        body:
+          response.status === 204
+            ? null
+            : await jsonOf(response, `${method} ${new URL(route, origin).pathname}`, 'PortalResponseNotJson'),
       };
     },
     close() {

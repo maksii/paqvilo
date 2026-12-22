@@ -107,7 +107,7 @@ export const TOOL_HELP = {
       samples: 'Folder that holds clones of the public sample sites.',
       portal: 'Portal of --project or sample of --samples (default: all).',
       sites: 'Catalogue sites to validate.',
-      env: 'Environment of one of the --sites.',
+      env: 'Environment of one of the selected catalogue sites.',
       repo: catalogueHelp.repo,
       out: 'Directory of the reports (default: .paqvilo/portal-matrix/<time>).',
       only: 'Run only these stages: import, bootstrap, liquid, webapi, sweep, scaffold, runtime, serve.',
@@ -120,9 +120,11 @@ export const TOOL_HELP = {
       preset: "Data preset for one portal's empty-state sweep and runtime.",
       'use-state': "Sweep a copy of the developer's state instead of an empty one.",
       json: 'Print the JSON report instead of the Markdown summary.',
-      strict: 'Exit 1 on errors, failed requests or checks and unexplained import differences.',
+      strict:
+        'Exit 1 on errors, failed requests or checks and unexplained import differences, and 2 when a page sweep ' +
+        'selected no page. Liquid errors are listed only; render-sweep --strict fails on them.',
     },
-    exit: '0 completed; 1 findings with --strict; 2 invocation or runtime error.',
+    exit: '0 completed; 1 findings with --strict; 2 no page selected with --strict, or an invocation or runtime error.',
   },
   'parity-suite': {
     purpose: 'Compare routes, visitors and scenarios of a local runtime with the reference portal.',

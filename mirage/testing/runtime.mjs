@@ -2,6 +2,7 @@ import { assertKnownOptions } from '../lib/known-options.mjs';
 import { sourceBinding } from '../lib/source-state.mjs';
 import { requiredArgument } from '../lib/required-argument.mjs';
 import path from 'node:path';
+import { cookieJar } from './cookie-jar.mjs';
 import { createPortalSession } from './sessions.mjs';
 import { createPersonaSession } from './personas.mjs';
 import { eventLineParts } from './event-line.mjs';
@@ -214,7 +215,11 @@ export async function connectRuntime({
     }
   }
   origin = runtimeOrigin(origin);
-  let cookie = '';
+  const cookies = cookieJar();
+  const cookieHeaders = (url) => {
+    const cookie = cookies.header(url);
+    return cookie ? { cookie } : {};
+  };
   const transportDiagnostics = [];
   const configuration = async (assign) => {
     try {
@@ -247,8 +252,6 @@ export async function connectRuntime({
       !(captureReport && response.status === 409 && value?.shellProfile && Array.isArray(value.failures))
     )
       throw requestError(response.status, value);
-    const returnedCookie = response.headers.get('set-cookie');
-    if (returnedCookie) cookie = returnedCookie.split(';', 1)[0];
     return value;
   };
   // The administration token of the connected runtime, read once from its status. A runtime restarted at the same origin
@@ -272,20 +275,21 @@ export async function connectRuntime({
     (options.method ?? 'GET') === 'GET' ? send(route, options) : withToken((token) => send(route, options, token));
   const send = async (
     route,
-    { method = 'GET', body, captureReport = false, timeoutMs: requestTimeoutMs = timeoutMs },
+    { method = 'GET', body, captureReport = false, timeoutMs: requestTimeoutMs = timeoutMs, received },
     token,
   ) => {
     if (!Number.isInteger(requestTimeoutMs) || requestTimeoutMs < 0 || requestTimeoutMs > 2147483647)
       throw new Error('timeoutMs must be an integer from 0 to 2147483647 (0 disables the client timeout)');
     const deadline = requestTimeoutMs > 0 ? AbortSignal.timeout(requestTimeoutMs) : undefined;
     const limit = { deadline, timeoutMs: requestTimeoutMs };
+    const url = `${origin}/_sim/api${route}`;
     try {
       const response = await reach(
-        `${origin}/_sim/api${route}`,
+        url,
         {
           method,
           headers: {
-            ...(cookie ? { cookie } : {}),
+            ...cookieHeaders(url),
             ...(token ? { 'x-sim-csrf': token } : {}),
             ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
           },
@@ -298,7 +302,10 @@ export async function connectRuntime({
       if (response.status === 204) return null;
       // A body that is not JSON reads as null; a connection lost mid-body is RuntimeConnectionLost.
       const text = await bodyOf(response, 'text', limit);
-      return decodeResponse(response, text, captureReport);
+      const value = decodeResponse(response, text, captureReport);
+      // `received` is the jar of one call: its answer's cookies, whatever other calls of this handle receive meanwhile.
+      for (const jar of [cookies, received]) jar?.accept(response, url);
+      return value;
     } catch (cause) {
       if (captureReport && deadline?.aborted)
         throw Object.assign(
@@ -318,8 +325,12 @@ export async function connectRuntime({
   const setPortalValue = (section, name, value) =>
     configuration(async () => {
       const existing = await request(`/${section}`);
-      return existing.some((item) => item.id === name)
-        ? request(`/${section}/${encodeURIComponent(name)}`, { method: 'PATCH', body: { value } })
+      // The portal reads these names in any letter case: a value the runtime lists in another case is the same one.
+      const item =
+        existing.find(({ id }) => id === name) ??
+        existing.find(({ id }) => id.toLowerCase() === String(name).toLowerCase());
+      return item
+        ? request(`/${section}/${encodeURIComponent(item.id)}`, { method: 'PATCH', body: { value } })
         : request(`/${section}`, { method: 'POST', body: { name, value } });
     });
   // A write through a browser context, whose cookie jar receives the session cookie.
@@ -358,8 +369,9 @@ export async function connectRuntime({
     // format json (the default) and otlp answer the parsed document; ndjson answers the { trace, spans } lines.
     async export(filters = {}) {
       const query = traceQuery(filters);
-      const response = await reach(`${origin}/_sim/api/trace/export${query}`, {
-        headers: cookie ? { cookie } : {},
+      const url = `${origin}/_sim/api/trace/export${query}`;
+      const response = await reach(url, {
+        headers: cookieHeaders(url),
         redirect: 'error',
       });
       const text = await bodyOf(response, 'text');
@@ -398,8 +410,9 @@ export async function connectRuntime({
           const query = new URLSearchParams({ channels: 'trace' });
           if (events) query.set('events', [].concat(events).join(',')); // NOSONAR: preserve concat spreadability semantics
           if (traceId) query.set('traceId', traceId);
-          const response = await reach(`${origin}/_sim/events?${query}`, {
-            headers: { accept: 'text/event-stream', ...(cookie ? { cookie } : {}) },
+          const url = `${origin}/_sim/events?${query}`;
+          const response = await reach(url, {
+            headers: { accept: 'text/event-stream', ...cookieHeaders(url) },
             redirect: 'error',
             signal: controller.signal,
           });
@@ -472,13 +485,8 @@ export async function connectRuntime({
     // The activity export bundle (GET /_sim/api/activity/export?format=bundle): its documents in order, each with `kind`
     // (bundle, activity | otlp, audit, log, finding, evidence, end). filters: any trace filter, traces (ndjson | otlp), limit.
     async exportBundle(filters = {}) {
-      const response = await reach(
-        `${origin}/_sim/api/activity/export${traceQuery({ ...filters, format: 'bundle' })}`,
-        {
-          headers: cookie ? { cookie } : {},
-          redirect: 'error',
-        },
-      );
+      const url = `${origin}/_sim/api/activity/export${traceQuery({ ...filters, format: 'bundle' })}`;
+      const response = await reach(url, { headers: cookieHeaders(url), redirect: 'error' });
       const text = await bodyOf(response, 'text');
       if (!response.ok) throw requestError(response.status, /^\s*\{/.test(text) ? JSON.parse(text) : null);
       return text
@@ -527,8 +535,9 @@ export async function connectRuntime({
         );
       const body = { contactId, ...(roles !== undefined ? { roles } : {}) };
       if (context) return contextWrite(context, '/session/sign-in', body, 'Local sign-in');
-      await request('/session/sign-in', { method: 'POST', body });
-      return { cookie };
+      const received = cookieJar();
+      await request('/session/sign-in', { method: 'POST', body, received });
+      return { cookie: received.header(origin) };
     },
     async signOut(context = null) {
       if (!context) return request('/session/sign-out', { method: 'POST', body: {} });

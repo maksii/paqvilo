@@ -83,7 +83,9 @@ Mutations need the administration token in `x-sim-csrf`. Unknown controls, inval
 answer 400 `InvalidPlatformSetting`, other keys in an import 400 `InvalidExperimentPreset`, and a site value that is not
 a string or `null` 400 `InvalidPortalOverride`, before anything persists. Saving an existing id answers 409; a runtime
 holds at most 100 saved presets (413 after that). Individual site values use the `portal-settings` and `portal-snippets`
-routes, where `DELETE` resets an override and a `null` PATCH removes the effective value.
+routes, where `DELETE` resets an override and a `null` PATCH removes the effective value. The portal reads the names of site
+settings and content snippets in any letter case, so an override in another case changes the exported value and is listed
+under the exported name; `POST` of a name that exists in another case answers 409.
 
 `connectRuntime` from `paqvilo/mirage/testing` wraps these routes with the token: `platformSettings`,
 `setPlatformSettings`, `resetPlatformSetting`, `siteSettings`, `setSiteSetting`, `resetSiteSetting`, `setSnippet`,

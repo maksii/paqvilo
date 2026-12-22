@@ -1,5 +1,9 @@
 // The console messages and page errors an acceptance run or a context observation expects, each with its evidence.
 import { urlPath } from './acceptance-evidence.mjs';
+import { assertKnownOptions } from './known-options.mjs';
+
+const PAGE_ERROR_KEYS = ['message', 'script', 'sourceFile', 'page', 'evidence', 'flow', 'id'];
+const CONSOLE_KEYS = ['message', 'evidence', 'id'];
 
 /**
  * The script named by an error stack's first frame with an http(s) or file: URL: `script` is a served path;
@@ -56,6 +60,8 @@ export function validateExpectedPageErrors(entries) {
   if (!Array.isArray(entries)) throw new Error('expectedPageErrors must be an array.');
   const byKey = new Map();
   for (const [index, entry] of entries.entries()) {
+    // An ignored key, such as a misspelt flow, would make the entry excuse more than its author wrote.
+    assertKnownOptions(`expectedPageErrors[${index}]`, entry ?? {}, PAGE_ERROR_KEYS);
     const {
       message,
       script,
@@ -90,6 +96,7 @@ export function validateExpectedConsole(entries, { text = (message) => message }
   if (!Array.isArray(entries)) throw new Error('expectedConsole must be an array.');
   const byMessage = new Map();
   for (const [index, entry] of entries.entries()) {
+    assertKnownOptions(`expectedConsole[${index}]`, entry ?? {}, CONSOLE_KEYS);
     const { message, evidence, id = `expected-console-${index + 1}` } = entry ?? {};
     if (typeof message !== 'string' || !message.trim())
       throw new Error(`expectedConsole[${index}] needs the exact console message text.`);
