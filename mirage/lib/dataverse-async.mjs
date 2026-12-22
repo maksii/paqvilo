@@ -14,6 +14,7 @@
 // span and end in one `rows` event, never one span per row.
 import { METHODS } from 'node:http';
 import { DataError } from './data-error.mjs';
+import { nextOccurrence, parseBulkDeleteRecurrence, parseRecurrence } from './dataverse-job-recurrence.mjs';
 import { fromBulkDeleteJson, toFetchXml } from './dataverse-soap-query.mjs';
 import { dataverseIdentity, ownerColumns } from './dataverse-security.mjs';
 import { dataverseError, parseDataverseRoute, parsePrefer } from './dataverse-odata.mjs';
@@ -59,6 +60,7 @@ const TRANSITIONS = {
 // next row (Canceling ends Canceled, Pausing ends Suspended). Both are Locked statuses; the native order of writes is a guess.
 const TRANSITIONAL = { '2>3': CANCELING, '2>1': PAUSING };
 const JOB_WRITABLE = new Set(['statecode', 'statuscode', 'postponeuntil']);
+const NO_COLUMNS = new Set();
 const STATUS_OPTIONS = [
   { value: 0, label: 'Waiting For Resources', state: 0 },
   { value: 10, label: 'Waiting', state: 1 },
@@ -360,15 +362,44 @@ function afterCommit(store, action) {
   else action();
 }
 
+// The schedule columns a write of a job may change, with the write completed as a hosted environment does for a waiting
+// recurring bulk delete (recorded 2026-12-22, two runs): null changes nothing; a start time moves the next run to it, and one
+// without a pattern ends the recurrence. A pattern on a job without one is refused.
+function scheduleColumns(data, existing) {
+  const pattern = data.recurrencepattern || null;
+  if (pattern !== null && !existing.recurrencepattern)
+    throw invalid('Cannot update job because it is not a recurring job.', 'InvalidRequest', {
+      innerCode: '0x80044168',
+    });
+  if (!existing.submission || ![STATE.Ready, STATE.Suspended].includes(Number(existing.statecode))) return NO_COLUMNS;
+  if (data.postponeuntil === null) delete data.postponeuntil;
+  if (pattern === null) delete data.recurrencepattern;
+  else parseBulkDeleteRecurrence(pattern);
+  if (!existing.recurrencepattern) return NO_COLUMNS;
+  // What a null start time does is not recorded: it stays refused.
+  if (data.recurrencestarttime == null) return new Set(['recurrencepattern']);
+  data.postponeuntil = data.recurrencestarttime;
+  data.recurrencepattern = pattern;
+  return new Set(['recurrencepattern', 'recurrencestarttime']);
+}
+
+// Refuses the columns a write of a job may not change.
+function checkJobColumns(data, existing) {
+  const schedule = scheduleColumns(data, existing);
+  for (const key of Object.keys(data)) {
+    if (!JOB_WRITABLE.has(key) && !schedule.has(key))
+      throw invalid(
+        `The system job field '${key}' cannot be changed through the Web API. Only statecode, statuscode and postponeuntil can, and the recurrence of a waiting bulk delete that recurs.`,
+      );
+  }
+  // The runs of a COUNT are counted again from the job whose pattern was written.
+  if (data.recurrencepattern) data.submission = JSON.stringify({ ...JSON.parse(existing.submission), runs: 1 });
+}
+
 // Checks an update against the transition table and fills the status the transition writes. `running` is whether the job
 // has a live run: a cancel or pause of a running job writes its transitional status (see TRANSITIONAL).
 function checkJobUpdate(data, existing, running) {
-  for (const key of Object.keys(data)) {
-    if (!JOB_WRITABLE.has(key))
-      throw invalid(
-        `The system job field '${key}' cannot be changed through the Web API. Only statecode, statuscode and postponeuntil can.`,
-      );
-  }
+  checkJobColumns(data, existing);
   if (!('statecode' in data) && !('statuscode' in data)) return;
   const from = Number(existing.statecode);
   const to = 'statecode' in data ? Number(data.statecode) : from;
@@ -390,63 +421,6 @@ function checkJobUpdate(data, existing, running) {
   }
   data.statecode = to;
   data.statuscode = status;
-}
-
-// The RFC 2445 subset documented for RecurrencePattern: FREQ HOURLY, DAILY, WEEKLY or MONTHLY, with an optional INTERVAL.
-// ponytail: COUNT, UNTIL, BYDAY, BYMONTHDAY, BYMONTH and YEARLY are not documented for Dataverse, so they are refused.
-// The refusal's native message and code are not known.
-const FREQUENCIES = new Set(['HOURLY', 'DAILY', 'WEEKLY', 'MONTHLY']);
-function parseRecurrence(text) {
-  if (!text) return null;
-  const parts = Object.fromEntries(
-    String(text)
-      .split(';')
-      .filter(Boolean)
-      .map((part) => part.split('=').map((item) => item.trim().toUpperCase())),
-  );
-  const interval = parts.INTERVAL === undefined ? 1 : Number(parts.INTERVAL);
-  const documented = Object.keys(parts).every((key) => key === 'FREQ' || key === 'INTERVAL');
-  if (!documented || !FREQUENCIES.has(parts.FREQ) || !Number.isInteger(interval) || interval < 1) {
-    throw new DataError(
-      'Only FREQ=HOURLY, DAILY, WEEKLY or MONTHLY with an INTERVAL is simulated for RecurrencePattern.',
-      501,
-      'NotImplemented',
-    );
-  }
-  return { freq: parts.FREQ, interval };
-}
-
-const STEP_MS = { HOURLY: 3_600_000, DAILY: 86_400_000, WEEKLY: 7 * 86_400_000 };
-const LAST_TIME = Date.UTC(9999, 11, 31, 23, 59, 59); // the last time a Dataverse date holds
-// `months` after `start` (epoch ms). A month without the start's day takes its last day (a local choice: what Dataverse
-// does with such a month is not recorded).
-function monthsAfter(start, months) {
-  const at = new Date(start),
-    day = at.getUTCDate();
-  at.setUTCDate(1);
-  at.setUTCMonth(at.getUTCMonth() + months);
-  const days = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth() + 1, 0)).getUTCDate();
-  return at.setUTCDate(Math.min(day, days));
-}
-/**
- * The first occurrence after `after` (epoch ms) of the pattern that starts at `start`, or null when it lies beyond the last
- * date Dataverse holds. Every occurrence is counted from the start, so a short month does not move the ones after it.
- */
-function nextOccurrence(start, after, { freq, interval }) {
-  const occurrence =
-    freq === 'MONTHLY'
-      ? (count) => monthsAfter(start, count * interval)
-      : (count) => start + count * interval * STEP_MS[freq];
-  const from = new Date(start),
-    to = new Date(after);
-  const passed =
-    freq === 'MONTHLY'
-      ? (to.getUTCFullYear() - from.getUTCFullYear()) * 12 + to.getUTCMonth() - from.getUTCMonth()
-      : (after - start) / STEP_MS[freq];
-  let count = Math.max(1, Math.floor(passed / interval));
-  while (occurrence(count) <= after) count += 1;
-  const next = occurrence(count);
-  return next <= LAST_TIME ? new Date(next).toISOString() : null;
 }
 
 // The QueryExpression model of a QuerySet item. DataSource is not part of the query model: the job reads it (see collectIds).
@@ -687,6 +661,24 @@ async function invokeOutcome(op, call, decimals) {
   }
 }
 
+// A waiting bulk delete job is not deleted: 0x8004416a, and 0x80044f02 after its cancel (recorded 2026-12-22, once; the texts
+// are those of Learn, Web service error codes). ponytail: how long a canceled job stays refused is not recorded, so one that
+// never ran always is; one that ran can be deleted once its cancel has completed. Jobs of other kinds were not recorded.
+function checkJobDelete(existing) {
+  if (!existing.submission) return;
+  const status = Number(existing.statuscode);
+  if (status === CANCELING || (status === STATUS.Canceled && existing.startedon == null))
+    throw invalid(
+      "You can't cancel or delete this system job because it's required by the system. You can only pause, resume, or postpone this job.",
+      'InvalidRequest',
+      { innerCode: '0x80044f02' },
+    );
+  if (isCompleted(existing)) return;
+  throw invalid('Cannot delete async operation unless it is in Completed state.', 'InvalidRequest', {
+    innerCode: '0x8004416a',
+  });
+}
+
 function checkBulkSystemWrite(operation) {
   if (operation !== 'create' && operation !== 'update') return;
   throw invalid('The bulk deletion operation is written by the system and is read-only.'); // Native message and status not known.
@@ -803,6 +795,17 @@ export async function install(
       () => task().catch((error) => api.log?.('dataverse async task failed', { message: error?.message })),
       delayMs,
     );
+  // jobId -> the token of its latest planned start: a job whose time was moved starts at the new time only, and once.
+  const planned = new Map();
+  const planStart = (jobId, delayMs = 0) => {
+    const token = {};
+    planned.set(jobId, token);
+    defer(async () => {
+      if (planned.get(jobId) !== token) return;
+      planned.delete(jobId);
+      await start(jobId);
+    }, delayMs);
+  };
   const isCustomApi = (name) => store.tableRows('customapi').some((row) => row.uniquename === name);
   const active = new Map(); // jobId -> the token of the run allowed to continue; a newer run supersedes older ones
   activeRuns.set(api, active);
@@ -831,7 +834,7 @@ export async function install(
       store.state.tables.bulkdeleteoperation.push(operation);
     });
     if (staged) stageJob(store, `job:${jobId}`, { kind: 'bulk-delete', asyncOperationId: jobId });
-    defer(() => start(jobId), waitFor(api.clock(), postponeuntil));
+    planStart(jobId, waitFor(api.clock(), postponeuntil));
     return jobId;
   }
 
@@ -880,7 +883,7 @@ export async function install(
       store.insertRow('bulkdeleteoperation', store.state.tables.bulkdeleteoperation, operation);
     });
     stageJob(store, `job:${jobId}`, { kind: 'bulk-delete', asyncOperationId: jobId });
-    afterCommit(store, () => defer(() => start(jobId), waitFor(api.clock(), options.postponeuntil)));
+    afterCommit(store, () => planStart(jobId, waitFor(api.clock(), options.postponeuntil)));
     return jobId;
   }
 
@@ -1122,7 +1125,7 @@ export async function install(
     const waited = awaitsStart(row);
     if (row?.statecode !== STATE.Ready && !waited) return;
     const wait = waitFor(api.clock(), row.postponeuntil);
-    if (wait > 0) return defer(() => start(jobId), wait);
+    if (wait > 0) return planStart(jobId, wait);
     if (waited)
       await setRow('asyncoperation', jobId, { statecode: STATE.Ready, statuscode: STATUS.WaitingForResources });
     const submission = JSON.parse(row.submission);
@@ -1302,16 +1305,16 @@ export async function install(
     finishBulkDeleteSpan(span, done);
     // A recurring job queues its next occurrence once this one has completed (a cancelled or paused one does not recur).
     if (owned && done?.statecode === STATE.Completed && done.statuscode !== STATUS.Canceled && done.recurrencepattern) {
-      const rule = parseRecurrence(done.recurrencepattern);
-      // Counted from the start of the pattern, which each occurrence hands on, so the cadence does not drift. Occurrences a
-      // late or resumed job has already passed are skipped; native handling of them is not known.
-      const own = done.recurrencestarttime ?? stamp();
-      const patternStart = submission.patternStart ?? own;
-      const after = Math.max(Date.parse(own), api.clock());
-      const at = nextOccurrence(Date.parse(patternStart), after, rule);
+      // A job saved by an earlier release keeps its pattern, also one in lower case or with another frequency than daily.
+      const rule = parseRecurrence(done.recurrencepattern.toUpperCase());
+      const { runs = 1 } = JSON.parse(done.submission);
+      const own = Date.parse(done.recurrencestarttime ?? stamp());
+      // ponytail: COUNT is read as RFC 2445 defines it (the first run counts); a hosted job's last run is not recorded.
+      const last = rule.count !== null && runs >= rule.count;
+      const at = last ? null : nextOccurrence(own, Math.max(own, api.clock()), rule);
       if (at)
         await enqueue(
-          { ...submission, patternStart },
+          { ...submission, runs: runs + 1 },
           {
             name: done.name,
             postponeuntil: at,
@@ -1349,7 +1352,7 @@ export async function install(
       if (!body || typeof body !== 'object' || !Array.isArray(body.QuerySet) || body.QuerySet.length === 0) {
         throw invalid('QuerySet is required and must list at least one query.');
       }
-      const recurrence = parseRecurrence(body.RecurrencePattern);
+      const recurrence = parseBulkDeleteRecurrence(body.RecurrencePattern);
       // ponytail: SendEmailNotification and the recipients are accepted and ignored.
       for (const item of body.QuerySet) {
         queryOf(item); // refuses unsupported keys
@@ -1376,7 +1379,7 @@ export async function install(
       const body = ctx.body ?? {};
       if (!Array.isArray(body.QuerySet) || body.QuerySet.length === 0)
         throw invalid('QuerySet is required and must list at least one query.');
-      const recurrence = parseRecurrence(body.RecurrencePattern);
+      const recurrence = parseBulkDeleteRecurrence(body.RecurrencePattern);
       const querySet = body.QuerySet.map((query) => {
         const item = sdkQuerySetItem(store, query);
         const mapping = store.resolveMapping(item.EntityName);
@@ -1677,7 +1680,8 @@ export async function install(
     if (operation !== 'update') return;
     const before = Number(existing?.statecode);
     checkJobUpdate(data, existing, active.has(existing.asyncoperationid));
-    // Resume: the job starts again on the next tick, if the write survives (a rollback leaves it Suspended and start() does nothing).
+    // Resume: a system job starts again on the next tick, if the write survives (a rollback leaves it Suspended and its start
+    // does nothing); a bulk delete is planned once the write committed (afterWrite).
     if (before === STATE.Suspended && Number(data.statecode) === STATE.Ready) {
       // The resuming request stages the run (its trace shows the job it restarted).
       if (existing.submission) {
@@ -1686,7 +1690,6 @@ export async function install(
           asyncOperationId: existing.asyncoperationid,
           resumed: true,
         });
-        defer(() => start(existing.asyncoperationid));
       } else if (systemStarts.has(existing.asyncoperationid)) defer(systemStarts.get(existing.asyncoperationid));
     }
   }
@@ -1697,6 +1700,7 @@ export async function install(
     if (operation === 'delete') {
       const run = liveRuns.get(c.requestId);
       if (run && !run.live()) throw invalid('The bulk delete run stopped before this row was deleted.');
+      if (mapping.logicalName === 'asyncoperation') checkJobDelete(existing);
       return;
     }
     const logical = mapping.logicalName;
@@ -1730,6 +1734,9 @@ export async function install(
     // A cancel, pause or resume of a bulk delete job shows on its operation row too.
     const row = rowOf(store, 'asyncoperation', id);
     if (row?.submission) mirrorState(row);
+    // A resumed job, or one whose time was moved, starts at the time its row has now.
+    if (row?.submission && operation === 'update' && (row.statecode === STATE.Ready || awaitsStart(row)))
+      afterCommit(store, () => planStart(row.asyncoperationid, waitFor(api.clock(), row.postponeuntil)));
     settleAfterCommit(store);
     afterCommit(store, () => forgetIfDone(id));
   });
@@ -1748,7 +1755,7 @@ export async function install(
   });
   // An organization starts them after its composition is committed (dataverse-organization.mjs resume).
   const startSaved = () => {
-    for (const id of resumed) defer(() => start(id));
+    for (const id of resumed) planStart(id);
   };
   if (api.savedWork) api.savedWork.push(startSaved);
   else startSaved();
@@ -1765,7 +1772,7 @@ export function describe() {
     kind: 'dataverse-extension',
     level: 'behaviour',
     reason:
-      'BulkDelete system jobs and background operations run on the local scheduler; only FREQ HOURLY, DAILY, WEEKLY or MONTHLY recurrences are simulated.',
+      'BulkDelete system jobs and background operations run on the local scheduler; a bulk delete recurs by days only, as online.',
     operations: [
       {
         name: 'RetrieveCascadeAssignAsyncJobId',

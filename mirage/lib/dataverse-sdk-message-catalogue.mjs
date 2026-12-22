@@ -5,16 +5,23 @@
 // and UpsertMultipleLegacy. isprivate agrees with the second filter catalogue wherever both list a message. Messages a
 // Microsoft solution installs (msdyn_, adx_, msft_, AI..., search..., Mcp..., Pva...) are environment content: they come from
 // the exported Solution or a project's evidence-backed observed.sdkMessages, never from here.
+// The rows of the messages in CATEGORIES were read from the sdkmessage table of a hosted environment (2026-12-22, two runs); their
+// isprivate and workflowsdkstepenabled were not read.
 // Row: [name, sdkmessageid, isprivate, availability, autotransact, workflowsdkstepenabled, none allowed, none availability];
 // the last two only for a message with a 'none' (no table) sdkmessagefilter, iscustomprocessingstepallowed and availability.
 /** @type {Array<[string, string, number, number, number, number, number?, number?]>} */
 const ROWS = [
+  ['AddMembers', '88bdbb1b-ea3e-db11-86a7-000a3a5473e8', 0, 0, 1, 0],
+  ['AddPrivileges', '89bdbb1b-ea3e-db11-86a7-000a3a5473e8', 0, 0, 1, 0],
+  ['AddToQueue', '364af1c9-8436-4bf6-8952-82615b072380', 0, 2, 1, 0],
   ['ApplyRecordCreationAndUpdateRule', 'b8c5bc44-f2cb-4a1a-99b0-f35802de0a6a', 0, 0, 0, 0, 1, 0],
   ['Archive', 'd1b4b049-36f7-4788-93e1-21fa36b3a544', 1, 2, 1, 0],
   ['Assign', '8cbdbb1b-ea3e-db11-86a7-000a3a5473e8', 0, 0, 1, 0],
+  ['AssignUserRoles', '8dbdbb1b-ea3e-db11-86a7-000a3a5473e8', 0, 0, 1, 0],
   ['Associate', '16e7c888-3b24-448b-b7da-ebfe9b681762', 0, 2, 1, 0, 1, 2],
   ['AssociateEntities', 'cb166e09-debd-4926-aa7f-b1f889092621', 0, 2, 1, 0, 0, 2],
   ['AutoMapEntity', '3dbebb1b-ea3e-db11-86a7-000a3a5473e8', 0, 0, 1, 0, 0, 0],
+  ['Book', '8ebdbb1b-ea3e-db11-86a7-000a3a5473e8', 0, 0, 0, 0],
   ['BulkArchive', '87a84fbd-5d5c-42a0-a270-bddebee1f9f5', 1, 2, 1, 0],
   ['BulkDelete', '73e7c10f-73e3-4c1b-8f55-86a0058ebf7a', 0, 0, 1, 0, 0, 0],
   ['BulkDetectDuplicates', 'e0bdbb1b-ea3e-db11-86a7-000a3a5473e8', 0, 0, 1, 0, 0, 0],
@@ -46,6 +53,7 @@ const ROWS = [
   ['DeleteEntityKey', '3cd16758-c382-45a8-bc4f-57ebf0418da5', 0, 0, 0, 0, 0, 0],
   ['DeleteFile', '09175438-88df-4f81-9837-0665498f9745', 0, 2, 0, 0, 0, 0],
   ['DeleteMultiple', '3a2f175d-d34f-41ca-94f2-8ec927d1c9e9', 0, 2, 1, 0],
+  ['DeleteOpenInstances', '92a2b665-f36d-4ebd-b5e7-6e6fa8b2aa36', 0, 2, 1, 0],
   ['DeleteOptionSet', '3c1639b4-c6de-44b8-8200-f3a2d04dd5c9', 0, 0, 0, 0, 0, 0],
   ['DeleteOptionValue', '8078e0ea-44d4-429f-848c-4b007a7a1cf3', 0, 0, 0, 0, 0, 0],
   ['DeleteRelationship', 'd7f9c125-b040-4ab9-9b41-9fdec5a5162d', 0, 0, 0, 0, 0, 0],
@@ -77,6 +85,7 @@ const ROWS = [
   ['GetValidReferencingEntities', '8cddaf68-f151-49dd-8d48-592b85770729', 0, 0, 0, 0, 0, 0],
   ['GrantAccess', 'c5bdbb1b-ea3e-db11-86a7-000a3a5473e8', 0, 0, 1, 0],
   ['GrantAccessUsingSharedLink', '380dcff4-1c99-4508-8020-a76292101156', 0, 0, 1, 0, 0, 2],
+  ['Handle', 'c6bdbb1b-ea3e-db11-86a7-000a3a5473e8', 0, 2, 1, 0],
   ['Import', 'c7bdbb1b-ea3e-db11-86a7-000a3a5473e8', 0, 0, 0, 0, 1, 0],
   ['ImportAll', 'c8bdbb1b-ea3e-db11-86a7-000a3a5473e8', 0, 0, 0, 0, 1, 0],
   ['ImportCardTypeSchema', '68851753-49d1-4394-ab13-42c255d6cbfc', 0, 2, 0, 0, 0, 0],
@@ -114,8 +123,13 @@ const ROWS = [
   ['PurgeRetainedContent', 'b7398baf-088d-4a42-8f14-1fdae647dc39', 0, 2, 1, 0],
   ['QueueUpdateRibbonClientMetadata', '2af46a50-115b-4184-b99e-c6fc772ad0e1', 0, 0, 0, 0, 0, 0],
   ['ReactivateEntityKey', 'b39e5c34-9e92-4f24-a052-4a091a94b936', 0, 0, 0, 0, 0, 0],
+  ['RemoveMembers', 'e9bdbb1b-ea3e-db11-86a7-000a3a5473e8', 0, 0, 1, 0],
+  ['RemovePrivilege', 'eabdbb1b-ea3e-db11-86a7-000a3a5473e8', 0, 0, 1, 0],
+  ['RemoveUserRoles', 'eebdbb1b-ea3e-db11-86a7-000a3a5473e8', 0, 0, 1, 0],
+  ['ReplacePrivileges', 'f0bdbb1b-ea3e-db11-86a7-000a3a5473e8', 0, 0, 1, 0],
   ['ReplicateAssociate', 'b8a2d3e4-5f6a-4b7c-8d9e-0f1a2b3c4d5e', 0, 2, 1, 0, 1, 2],
   ['ReplicateDisassociate', '4b5c6d7e-8f9a-4b0c-1d2e-3f4a5b6c7d8e', 0, 2, 1, 0, 1, 2],
+  ['Reschedule', 'f1bdbb1b-ea3e-db11-86a7-000a3a5473e8', 0, 0, 0, 0],
   ['ResetUserFilters', '410b5511-15b9-4b41-983f-d1fce3d756ee', 0, 2, 1, 0, 0, 2],
   ['Retain', '96db29d8-db5f-4b63-ae1d-2e9a9f222261', 0, 2, 1, 0],
   ['Retrieve', 'f2bdbb1b-ea3e-db11-86a7-000a3a5473e8', 0, 2, 0, 0],
@@ -182,6 +196,7 @@ const ROWS = [
   ['RevokeAccess', '11bebb1b-ea3e-db11-86a7-000a3a5473e8', 0, 0, 1, 0],
   ['RevokeSharedLink', 'f5c12946-c5ce-4adc-906b-2c0693ea3ca6', 0, 2, 1, 0, 0, 2],
   ['RollbackRetain', '9d8b5bbb-f49b-4d3b-8628-0b01f259ef75', 0, 2, 1, 0],
+  ['Route', '13bebb1b-ea3e-db11-86a7-000a3a5473e8', 0, 2, 1, 0],
   ['Search', '14bebb1b-ea3e-db11-86a7-000a3a5473e8', 0, 0, 1, 0, 0, 0],
   ['SetAutoNumberSeed', '22d53ed0-4290-49ad-b34d-086fb7413177', 0, 0, 1, 0, 0, 0],
   ['SetDataEncryptionKey', 'a4cfedcb-2ed4-4858-8403-9e02eb13c42e', 0, 0, 1, 0, 0, 0],
@@ -218,7 +233,24 @@ const ROWS = [
   ['WhoAmI', '26bebb1b-ea3e-db11-86a7-000a3a5473e8', 0, 2, 0, 0, 0, 2],
 ];
 
-/** name -> { id, isprivate, availability, autotransact, workflowsdkstepenabled, none: [allowed, availability] | null } */
+// categoryname, where it was read (2026-12-22); the other messages' value is not recorded.
+const CATEGORIES = {
+  AddMembers: 'None',
+  AddPrivileges: 'None',
+  AddToQueue: 'AddToQueue',
+  AssignUserRoles: 'None',
+  Book: 'Schedule',
+  DeleteOpenInstances: 'RecurringSeries',
+  Handle: 'Queued',
+  RemoveMembers: 'None',
+  RemovePrivilege: 'None',
+  RemoveUserRoles: 'None',
+  ReplacePrivileges: 'None',
+  Reschedule: 'Schedule',
+  Route: 'Queued',
+};
+
+/** name -> { id, isprivate, availability, autotransact, workflowsdkstepenabled, categoryname, none: [allowed, availability] | null } */
 export const PLATFORM_SDK_MESSAGES = Object.freeze(
   Object.fromEntries(
     ROWS.map(([name, id, isprivate, availability, autotransact, workflow, allowed, noneAvailability]) => [
@@ -229,6 +261,7 @@ export const PLATFORM_SDK_MESSAGES = Object.freeze(
         availability,
         autotransact: autotransact === 1,
         workflowsdkstepenabled: workflow === 1,
+        categoryname: CATEGORIES[name] ?? null,
         none: allowed === undefined ? null : Object.freeze([allowed === 1, noneAvailability]),
       }),
     ]),
@@ -240,16 +273,11 @@ export const PLATFORM_SDK_MESSAGES = Object.freeze(
 // the message catalogue capture records them. Private ones are flagged.
 export const PLATFORM_MESSAGES_UNRECORDED = Object.freeze([
   'AddChannelAccessProfilePrivileges',
-  'AddMembers',
   'AddPrincipalToQueue',
-  'AddPrivileges',
   'AddRecurrence',
-  'AddToQueue',
   'AddUserToRecordTeam',
   'AppendRelatedParty',
-  'AssignUserRoles',
   'BackgroundSend',
-  'Book',
   'CheckIncoming',
   'CheckPromote',
   'CloneMobileOfflineProfile',
@@ -260,14 +288,12 @@ export const PLATFORM_MESSAGES_UNRECORDED = Object.freeze([
   'CreateInstance',
   'CreateKnowledgeArticleTranslation',
   'CreateKnowledgeArticleVersion',
-  'DeleteOpenInstances',
   'DeliverImmediatePromote',
   'DeliverIncoming',
   'DeliverPromote',
   'DetachFromQueue',
   'ExecuteById',
   'GenerateSocialProfile',
-  'Handle',
   'ImmediateBook',
   'PickFromQueue',
   'PublishTheme',
@@ -275,12 +301,8 @@ export const PLATFORM_MESSAGES_UNRECORDED = Object.freeze([
   'Recalculate',
   'ReleaseToQueue',
   'RemoveFromQueue',
-  'RemoveMembers',
   'RemoveParent',
-  'RemovePrivilege',
   'RemoveUserFromRecordTeam',
-  'RemoveUserRoles',
-  'ReplacePrivileges',
   'ReplicateAssign',
   'ReplicateCreate',
   'ReplicateDelete',
@@ -288,7 +310,6 @@ export const PLATFORM_MESSAGES_UNRECORDED = Object.freeze([
   'ReplicateModifyAccess',
   'ReplicateRevokeAccess',
   'ReplicateUpdate',
-  'Reschedule',
   'Restore',
   'RetrieveAllChildUsers',
   'RetrieveChannelAccessProfilePrivileges',
@@ -299,7 +320,6 @@ export const PLATFORM_MESSAGES_UNRECORDED = Object.freeze([
   'RetrieveUnpublishedMultiple',
   'RetrieveUserQueues',
   'RetrieveUserSettings',
-  'Route',
   'RouteTo',
   'Send',
   'SendFromTemplate',
@@ -327,11 +347,15 @@ export const CUSTOMIZED_PLATFORM_MESSAGES = new Set(
 
 // Requests (OrganizationRequest.RequestName, the Web API action name) whose sdkmessage has another name: the native filter
 // catalogues list AddMembers, RemoveMembers, SetParent, SetBusiness, RetrieveAllChildUsers, ReassignObjects, Publish,
-// PublishAll, Send, DeliverIncoming and DeliverPromote, and no row for the request name. Steps register on the sdkmessage and
+// PublishAll, Send, DeliverIncoming and DeliverPromote, and no row for the request name; the sdkmessage table has AddPrivileges,
+// RemovePrivilege and ReplacePrivileges and none of the three role request names (2026-12-22, two runs). Steps register on the sdkmessage and
 // a request's pipeline runs under it.
 const REQUEST_MESSAGES = Object.freeze({
   AddMembersTeam: 'AddMembers',
   RemoveMembersTeam: 'RemoveMembers',
+  AddPrivilegesRole: 'AddPrivileges',
+  RemovePrivilegeRole: 'RemovePrivilege',
+  ReplacePrivilegesRole: 'ReplacePrivileges',
   SetParentTeam: 'SetParent',
   SetParentSystemUser: 'SetParent',
   SetBusinessSystemUser: 'SetBusiness',
@@ -343,5 +367,7 @@ const REQUEST_MESSAGES = Object.freeze({
   DeliverIncomingEmail: 'DeliverIncoming',
   DeliverPromoteEmail: 'DeliverPromote',
 });
+/** The request names that are no sdkmessage. */
+export const REQUEST_NAMES = Object.freeze(Object.keys(REQUEST_MESSAGES));
 /** The sdkmessage a request runs under. */
-export const requestMessage = (name) => REQUEST_MESSAGES[name] ?? name;
+export const requestMessage = (name) => (Object.hasOwn(REQUEST_MESSAGES, name) ? REQUEST_MESSAGES[name] : name);

@@ -269,15 +269,6 @@ test('unsupported submissions are refused before any job exists', async () => {
   const t = await setup();
   assert.equal((await failure(t.submit({ QuerySet: [] }))).status, 400);
   assert.equal((await failure(t.submit({ QuerySet: [{ ...retire(2), Bogus: 1 }] }))).status, 400);
-  assert.equal((await failure(t.submit({ QuerySet: [retire(2)], RecurrencePattern: 'FREQ=YEARLY' }))).status, 501);
-  assert.equal(
-    (await failure(t.submit({ QuerySet: [retire(2)], RecurrencePattern: 'FREQ=DAILY;COUNT=3' }))).status,
-    501,
-  );
-  assert.equal(
-    (await failure(t.submit({ QuerySet: [retire(2)], RecurrencePattern: 'FREQ=WEEKLY;BYDAY=MO' }))).status,
-    501,
-  );
   assert.equal((await failure(t.submit({ QuerySet: [{ ...retire(2), DataSource: 'archive' }] }))).status, 400);
   assert.equal(t.store.state.tables.asyncoperation.length, 0);
 });
@@ -868,14 +859,14 @@ test('a recurring run paused mid-run stops at its next row, queues no occurrence
   );
 });
 
-test('RecurrencePattern: FREQ=HOURLY repeats by INTERVAL hours, and RecurrenceStartTime is the submission time when there is no StartDateTime', async () => {
+test('RecurrencePattern: FREQ=DAILY repeats by INTERVAL days, and RecurrenceStartTime is the submission time when there is no StartDateTime', async () => {
   const t = await setup();
   await t.widget('Old A', 2);
-  const { JobId } = (await t.submit({ QuerySet: [retire(2)], RecurrencePattern: 'FREQ=HOURLY;INTERVAL=3' })).body;
+  const { JobId } = (await t.submit({ QuerySet: [retire(2)], RecurrencePattern: 'FREQ=DAILY;INTERVAL=3' })).body;
   assert.equal(job(t, JobId).recurrencestarttime, new Date(START).toISOString());
   await t.flush();
   const next = t.store.state.tables.asyncoperation.find((row) => row.asyncoperationid !== JobId);
-  assert.equal(next.postponeuntil, new Date(START + 3 * 3600e3).toISOString());
+  assert.equal(next.postponeuntil, new Date(START + 3 * DAY).toISOString());
   assert.equal(next.recurrencestarttime, next.postponeuntil);
 });
 
@@ -895,72 +886,182 @@ test('RecurrenceStartTime is the StartDateTime when given, and a late run skips 
   assert.equal(next.recurrencestarttime, next.postponeuntil);
 });
 
-// Runs a monthly job from its submission: each run at its own time; returns the days of the next occurrences.
-async function monthlyRuns(start, { pattern = 'FREQ=MONTHLY', runs = 4, startTime = null, before = () => {} } = {}) {
+const codeOf = (error) => [error.status, dataverseError(error, {}).body.error.code, error.message];
+const recurring = async (t, RecurrencePattern, more = {}) =>
+  (await t.submit({ QuerySet: [retire(1)], RecurrencePattern, ...more })).body.JobId;
+const waitingDaily = (t, more) =>
+  recurring(t, 'FREQ=DAILY', { StartDateTime: new Date(t.time.now + DAY).toISOString(), ...more });
+const NOT_DAILY = [400, '0x8004d2a0', 'Bulk Delete and Duplicate Detection recurrence must be specified as daily.'];
+const badRule = (message) => [400, '0x80040246', message];
+const BAD_INTERVAL = badRule('INTERVAL part must be an integer between 1 and 2147483647.');
+
+// @test-kind observation: BulkDelete requests with these recurrence patterns, recorded 2026-12-22, two runs
+test('BulkDelete takes a daily pattern and refuses every other one before any job exists', async () => {
   const t = await setup();
-  t.time.now = Date.parse(start);
-  await t.submit({
-    QuerySet: [retire(1)],
-    RecurrencePattern: pattern,
-    ...(startTime ? { StartDateTime: startTime } : {}),
-  });
-  await t.flush();
-  const days = [];
-  for (let run = 0; run < runs; run++) {
-    const next = t.store.state.tables.asyncoperation.at(-1);
-    days.push(next.postponeuntil);
-    await before(t, next, run);
-    t.time.now = Math.max(t.time.now, Date.parse(next.postponeuntil));
-    await t.flush();
+  for (const pattern of [
+    '',
+    'FREQ=DAILY',
+    'FREQ=DAILY;',
+    'FREQ=DAILY;INTERVAL=1',
+    'FREQ=DAILY;INTERVAL=3',
+    'FREQ=DAILY;COUNT=2',
+  ])
+    assert.equal(job(t, await recurring(t, pattern)).recurrencepattern, pattern || null, pattern);
+  const jobs = t.store.state.tables.asyncoperation.length;
+  for (const [pattern, expected] of [
+    ...['MINUTELY', 'HOURLY', 'WEEKLY', 'MONTHLY', 'YEARLY'].map((frequency) => [`FREQ=${frequency}`, NOT_DAILY]),
+    ['FREQ=MONTHLY;BYMONTHDAY=1', badRule("'BYMONTHDAY' is not a supported rule part")],
+    ['FREQ=DAILY;UNTIL=20271231T000000Z', badRule("'UNTIL' is not a supported rule part")],
+    ['FREQ=DAILY;BYHOUR=3', badRule("'BYHOUR' is not a supported rule part")],
+    ['freq=DAILY', badRule("'freq' is not a supported rule part")],
+    [
+      'FREQ=DAILY;BYDAY=MO',
+      badRule('BYDAY must be used in conjunction with FREQ=WEEKLY. Actual pattern.Frequency: Daily'),
+    ],
+    ...['0', '-1', 'x'].map((interval) => [`FREQ=DAILY;INTERVAL=${interval}`, BAD_INTERVAL]),
+    ['INTERVAL=1', badRule('Recurrence rule must have FREQ part. Actual value pattern.Frequency: None')],
+    ['FREQ=SOMETIMES', badRule("'SOMETIMES' is not a supported frequency")],
+    ['nonsense', badRule("Each rule part must be a name-value pair separated by '='. Actual number of fragments: 1")],
+  ])
+    assert.deepEqual(codeOf(await failure(recurring(t, pattern))), expected, pattern);
+  assert.equal(t.store.state.tables.asyncoperation.length, jobs);
+});
+
+// @test-kind observation: PATCH of the schedule columns of a waiting daily bulk delete job, recorded 2026-12-22, two runs
+test('a PATCH moves the next run of a waiting recurring job, or ends its recurrence', async () => {
+  const t = await setup();
+  const patch = (id, body) => t.send('PATCH', PATCH_JOB(id), { body });
+  const schedule = (id) => {
+    const row = job(t, id);
+    return [row.recurrencepattern, Date.parse(row.recurrencestarttime), Date.parse(row.postponeuntil)];
+  };
+  const id = await waitingDaily(t);
+  const due = t.time.now + DAY;
+  const at = (days) => new Date(t.time.now + days * DAY).toISOString();
+  assert.equal((await patch(id, { postponeuntil: at(5) })).status, 204);
+  assert.deepEqual(schedule(id), ['FREQ=DAILY', due, t.time.now + 5 * DAY]);
+  for (const body of [{ postponeuntil: null }, { recurrencepattern: null }, { recurrencepattern: '' }]) {
+    assert.equal((await patch(id, body)).status, 204);
+    assert.deepEqual(schedule(id), ['FREQ=DAILY', due, t.time.now + 5 * DAY], JSON.stringify(body));
   }
-  return days.map((at) => at.slice(0, 10));
-}
-// @test-kind unproven: what Dataverse does with a month that lacks the day is not recorded; the last day is a local choice
-test('a monthly recurrence keeps its day, and takes the last day of a month without it', async () => {
-  assert.deepEqual(await monthlyRuns('2027-01-31T10:00:00Z'), ['2027-02-28', '2027-03-31', '2027-04-30', '2027-05-31']);
-  assert.deepEqual(await monthlyRuns('2028-01-30T10:00:00Z', { runs: 2 }), ['2028-02-29', '2028-03-30']);
-  assert.deepEqual(await monthlyRuns('2027-01-15T10:00:00Z', { runs: 2 }), ['2027-02-15', '2027-03-15']);
-  assert.deepEqual(await monthlyRuns('2027-12-31T10:00:00Z', { pattern: 'FREQ=MONTHLY;INTERVAL=2', runs: 3 }), [
-    '2028-02-29',
-    '2028-04-30',
-    '2028-06-30',
-  ]);
-  assert.deepEqual(await monthlyRuns('2028-02-29T10:00:00Z', { pattern: 'FREQ=MONTHLY;INTERVAL=12', runs: 4 }), [
-    '2029-02-28',
-    '2030-02-28',
-    '2031-02-28',
-    '2032-02-29',
+  const both = { recurrencepattern: 'FREQ=DAILY;INTERVAL=3', recurrencestarttime: at(2) };
+  assert.equal((await patch(id, both)).status, 204);
+  assert.deepEqual(schedule(id), ['FREQ=DAILY;INTERVAL=3', t.time.now + 2 * DAY, t.time.now + 2 * DAY]);
+  for (const frequency of ['WEEKLY', 'MONTHLY'])
+    assert.deepEqual(codeOf(await failure(patch(id, { recurrencepattern: `FREQ=${frequency}` }))), NOT_DAILY);
+  assert.equal((await patch(id, { recurrencestarttime: at(3) })).status, 204);
+  assert.deepEqual(schedule(id), [null, t.time.now + 3 * DAY, t.time.now + 3 * DAY]);
+  const single = await recurring(t, '');
+  assert.deepEqual(codeOf(await failure(patch(single, { recurrencepattern: 'FREQ=DAILY' }))), [
+    400,
+    '0x80044168',
+    'Cannot update job because it is not a recurring job.',
   ]);
 });
 
-test('a late monthly run skips the occurrences already past and still keeps the day of the pattern', async () => {
-  const late = await monthlyRuns('2027-01-31T10:00:00Z', {
-    runs: 3,
-    before: (t, _next, run) => {
-      if (run === 0) t.time.now = Date.parse('2027-04-15T00:00:00Z');
-    },
-  });
-  assert.deepEqual(late, ['2027-02-28', '2027-04-30', '2027-05-31']);
-  // A job saved without the start of its pattern goes on from its own start time.
-  const saved = await monthlyRuns('2027-01-31T10:00:00Z', {
-    runs: 2,
-    before: (_t, next, run) => {
-      if (run > 0) return;
-      const { patternStart, ...submission } = JSON.parse(next.submission);
-      assert.equal(patternStart, '2027-01-31T10:00:00.000Z');
-      next.submission = JSON.stringify(submission);
-    },
-  });
-  assert.deepEqual(saved, ['2027-02-28', '2027-03-28']);
+test('a job whose next run was moved runs once, at the new time', async () => {
+  const t = await setup();
+  await t.widget('Old', 1);
+  const id = await waitingDaily(t);
+  const patch = (body) => t.send('PATCH', PATCH_JOB(id), { body });
+  const at = (hours) => new Date(t.time.now + hours * 3600e3).toISOString();
+  await patch({ postponeuntil: at(48) });
+  await patch({ recurrencepattern: 'FREQ=DAILY;INTERVAL=2', recurrencestarttime: at(1) });
+  t.time.now += 3600e3;
+  await t.flush();
+  assert.equal(job(t, id).statecode, 3, 'an earlier time does not wait for the first one');
+  const [, next, ...more] = t.store.state.tables.asyncoperation;
+  assert.deepEqual([next.postponeuntil, more.length], [at(48), 0]);
+  t.time.now += DAY;
+  await t.flush();
+  assert.equal(t.store.state.tables.asyncoperation.length, 2, 'the times it had before start nothing');
+});
+
+test('COUNT ends the recurrence after that many runs', async () => {
+  const t = await setup();
+  await recurring(t, 'FREQ=DAILY;COUNT=2');
+  for (let day = 0; day < 4; day++) {
+    await t.flush();
+    t.time.now += DAY;
+  }
+  assert.deepEqual(
+    t.store.state.tables.asyncoperation.map((row) => row.statecode),
+    [3, 3],
+  );
+});
+
+// A job whose saved row has `pattern` and starts at `start` runs at `now`: the days of its next `runs` occurrences.
+async function savedRuns(pattern, start, now, runs = 1) {
+  const t = await setup();
+  t.time.now = Date.parse(now);
+  Object.assign(job(t, await recurring(t, 'FREQ=DAILY')), { recurrencepattern: pattern, recurrencestarttime: start });
+  const days = [];
+  for (let run = 0; run < runs; run++) {
+    await t.flush();
+    const { postponeuntil } = t.store.state.tables.asyncoperation.at(-1);
+    days.push(postponeuntil.slice(0, 10));
+    t.time.now = Date.parse(postponeuntil);
+  }
+  return days;
+}
+// @test-kind observation: the next run of a hosted recurring job (yearly patterns on a rollup job, daily), recorded 2026-12-22, two runs; here a saved job row carries the pattern
+test('the next run moves period by period, skips missed periods and keeps the day of a short month', async () => {
+  const leapDay = '2024-02-29T10:00:00.000Z',
+    now = '2026-12-22T12:00:00Z';
+  assert.deepEqual(await savedRuns('FREQ=YEARLY', leapDay, now), ['2027-02-28']);
+  assert.deepEqual(await savedRuns('FREQ=YEARLY;INTERVAL=2', leapDay, now), ['2028-02-28']);
+  assert.deepEqual(await savedRuns('FREQ=YEARLY;INTERVAL=4', leapDay, now), ['2028-02-29']);
+  assert.deepEqual(await savedRuns('FREQ=DAILY', '2026-12-20T10:00:00.000Z', now), ['2026-12-23']);
+});
+
+test('a job that an earlier release saved with another pattern goes on with it', async () => {
+  const start = '2027-01-31T10:00:00.000Z';
+  assert.deepEqual(await savedRuns('FREQ=MONTHLY', start, start, 3), ['2027-02-28', '2027-03-28', '2027-04-28']);
+  assert.deepEqual(await savedRuns('freq=weekly;interval=2', start, start, 2), ['2027-02-14', '2027-02-28']);
+  assert.deepEqual(await savedRuns('FREQ=HOURLY;INTERVAL=36', start, start, 2), ['2027-02-01', '2027-02-03']);
+});
+
+// @test-kind observation: DELETE of a waiting bulk delete job, and of one after its cancel was sent, answered these codes, recorded 2026-12-22, once; the texts are those of Learn (Web service error codes)
+test('a waiting bulk delete job is not deleted, also not after its cancel', async () => {
+  const t = await setup();
+  const remove = (id) => t.send('DELETE', PATCH_JOB(id));
+  const id = await waitingDaily(t);
+  assert.deepEqual(codeOf(await failure(remove(id))).slice(0, 2), [400, '0x8004416a']);
+  assert.equal((await t.send('PATCH', PATCH_JOB(id), { body: { statecode: 3 } })).status, 204);
+  assert.deepEqual(codeOf(await failure(remove(id))).slice(0, 2), [400, '0x80044f02']);
+  assert.equal(job(t, id).statuscode, 32);
+});
+
+test('a bulk delete job that ran is deleted once it has completed, also a canceled one', async () => {
+  const t = await setup();
+  const remove = (id) => t.send('DELETE', PATCH_JOB(id));
+  const finished = await recurring(t, '');
+  await t.flush();
+  await t.widget('Old', 1);
+  const held = holdDelete(t, 1);
+  const running = await recurring(t, '');
+  const run = t.flush();
+  await held.reached;
+  await t.send('PATCH', PATCH_JOB(running), { body: { statecode: 3 } });
+  assert.equal(job(t, running).statuscode, 22);
+  assert.deepEqual(codeOf(await failure(remove(running))).slice(0, 2), [400, '0x80044f02']);
+  held.release();
+  await run;
+  assert.equal(job(t, running).statuscode, 32);
+  for (const done of [running, finished]) {
+    assert.equal((await remove(done)).status, 204);
+    assert.equal(job(t, done), undefined);
+  }
 });
 
 test('a recurrence whose next occurrence lies beyond the last date runs once', async () => {
   const t = await setup();
   const logged = [];
   t.api.log = (...entry) => logged.push(entry);
-  for (const pattern of ['FREQ=MONTHLY;INTERVAL=99999999999', 'FREQ=DAILY;INTERVAL=99999999999']) {
+  for (const pattern of ['FREQ=MONTHLY;INTERVAL=2147483647', 'FREQ=DAILY;INTERVAL=2147483647']) {
     const jobs = t.store.state.tables.asyncoperation.length;
-    const { JobId } = (await t.submit({ QuerySet: [retire(1)], RecurrencePattern: pattern })).body;
+    const JobId = await recurring(t, 'FREQ=DAILY');
+    job(t, JobId).recurrencepattern = pattern;
     await t.flush();
     assert.equal(job(t, JobId).statuscode, 30);
     assert.equal(t.store.state.tables.asyncoperation.length, jobs + 1);
