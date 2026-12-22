@@ -613,7 +613,8 @@ On first run Mirage writes the stored bytes, with the package's other `lib/` ass
 into an owned directory under the project's ignored `.paqvilo/plugin-assemblies`, and compiles the host there. Steps on
 the same content share it; changed content is prepared again; a deleted step, assembly or package closes its runtime and
 removes the directory. Only the stored bytes (with the package's assemblies) and the SDK are loaded, and every run
-re-checks the prepared files' hashes.
+re-checks the prepared files' hashes. The project folder may be reached through a link, such as a Windows junction. A link
+in the project's own path to that directory is refused.
 
 A stop removes the directories of its runtime. A killed runtime leaves them, and the next start removes them. An
 `owner-<tag>.json` file beside them records the host, PID and start time of their process, so the directories of a running
@@ -623,8 +624,9 @@ start of the computer.
 `Microsoft.Xrm.Sdk.dll` is found through `PAQVILO_XRM_SDK` (a path; a missing file fails rather than falling back), then
 the newest `microsoft.crmsdk.coreassemblies/<version>/lib/net462` in the NuGet packages folder (`NUGET_PACKAGES`, else
 `~/.nuget/packages`), then the toolkit checkout's `.paqvilo/ci/sdk-reference/reference/lib/net462` (restored by
-`npm run ci:prepare`). A `Microsoft.Crm.Sdk.Proxy.dll` beside it is supplied too. Microsoft assemblies are not
-distributed with the toolkit.
+`npm run ci:prepare`). A `Microsoft.Crm.Sdk.Proxy.dll` beside it is supplied too. Use version 9.0.2.49 or later of the
+package: the host implements `IPluginExecutionContext4`, which older versions such as 9.0.2.42 do not have. Microsoft
+assemblies are not distributed with the toolkit.
 
 The host is a small C# program. On Windows the .NET Framework 4 compiler builds it and it runs on the .NET Framework, as
 Dataverse runs plug-ins. On macOS and Linux a [.NET SDK](https://dot.net) 10 or later builds it and it runs on .NET 10
@@ -664,6 +666,11 @@ A classic (unpackaged) assembly referencing `Newtonsoft.Json` gets version 13.0.
 looks in the NuGet global packages folder and uses the .NET SDK to restore that pinned package if absent. For offline
 use, or on Windows without a .NET SDK, restore it ahead of time. Windows uses the `net45` DLL and modern .NET uses
 `net6.0`. A package continues to supply its own dependencies.
+
+A reference to an older version of the SDK, of an assembly in the package or of this `Newtonsoft.Json` binds the version
+that is supplied, so a plug-in built with an earlier SDK runs unchanged and a package needs no binding redirects. A
+reference to a newer version than the supplied one is refused. An assembly .NET Framework has itself, such as
+`System.Net.Http`, comes from there and not from the package.
 
 An explicit sandbox folder replaces the default. Use an empty folder to disable it, or put your required
 `Newtonsoft.Json.dll` there along with any other dependencies. Set
@@ -717,7 +724,8 @@ the operating system's TLS versions (`SecurityProtocol` is `SystemDefault`).
 When the assembly cannot run (no SDK, neither .NET Framework nor a .NET 10 SDK, host compilation failure, a type that
 cannot load or construct) the step fails with 400 `0x80040224` naming the type and assembly (local wording), its
 operation rolls back, and `PLUGIN_CLR_LOAD_FAILED` records the cause. Choose mock or disabled in `/_sim/` to run without
-the CLR host.
+the CLR host. On Windows the compiled host is a new, unsigned program. When a policy or an antivirus blocks it,
+`PLUGIN_CLR_HOST_REFUSED` records its path.
 
 ## Original assembly registration
 

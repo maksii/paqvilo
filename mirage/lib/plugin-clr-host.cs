@@ -470,7 +470,25 @@ public static class PaqviloPluginHost {
  static readonly Dictionary<string,Assembly> Plugins=new Dictionary<string,Assembly>(StringComparer.Ordinal);
  static Assembly LoadPlugin(string file){var full=Path.GetFullPath(file);lock(Plugins){Assembly loaded;if(!Plugins.TryGetValue(full,out loaded))Plugins[full]=loaded=new PluginLoadContext().LoadFromAssemblyPath(full);return loaded;}}
 #else
- static Assembly LoadPlugin(string file){return Assembly.LoadFrom(file);}
+ // UnsafeLoadFrom: LoadFrom refuses a file on a share whose server name has a dot, which Windows counts as the Internet.
+ // The file is a verified copy of an assembly the project already trusts.
+ static Assembly LoadPlugin(string file){return Assembly.UnsafeLoadFrom(file);}
+ // The simple names of the assemblies of a pluginSandboxAssemblies folder: a reference to one binds its exact version only.
+ static volatile string[] ExactVersions=new string[0];
+ // .NET Framework binds a strong-named reference to its exact version. An application redirects older references to the
+ // version it ships in its configuration file (Learn: "Redirect assembly versions"), but a plug-in has none: the sandbox
+ // supplies the SDK in its own version and extracts the assemblies of a plug-in package beside the plug-in (Learn: "Build
+ // and package plug-in code"; it does not say how the sandbox treats versions). Here a reference accepts a newer version
+ // of the same assembly beside the host, as on modern .NET.
+ // This event is raised only for a reference .NET Framework could not bind itself. A configuration file would come first
+ // and put a package's System.Net.Http, which can have its own transport, in place of the one the HTTP check covers.
+ static Assembly ResolveNewer(object sender,ResolveEventArgs request){
+  var wanted=new AssemblyName(request.Name);if(wanted.Version==null||ExactVersions.Contains(wanted.Name,StringComparer.OrdinalIgnoreCase))return null;
+  var file=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,wanted.Name+".dll");AssemblyName found;
+  try{found=AssemblyName.GetAssemblyName(file);}catch(Exception){return null;}
+  return found.Version>wanted.Version&&Token(found)==Token(wanted)?Assembly.Load(found):null;
+ }
+ static string Token(AssemblyName name){return BitConverter.ToString(name.GetPublicKeyToken()??new byte[0]);}
 #endif
  static EntityImageCollection Images(object value){var result=new EntityImageCollection();foreach(var pair in Map(value))result[pair.Key]=(Entity)Decode(pair.Value);return result;}
  public static int Main(string[] args){
@@ -492,6 +510,9 @@ public static class PaqviloPluginHost {
   System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
 #endif
   Input=new StreamReader(Console.OpenStandardInput(),new System.Text.UTF8Encoding(false));Output=new StreamWriter(Console.OpenStandardOutput(),new System.Text.UTF8Encoding(false));Console.SetOut(TextWriter.Null);Console.SetError(TextWriter.Null);
+#if !PAQVILO_CORECLR
+  AppDomain.CurrentDomain.AssemblyResolve+=ResolveNewer;
+#endif
   SandboxCulture();InstallOutboundPolicy();Send(new {kind="ready"});
   // The reader routes SDK answers to their waiting callers and runs every invocation on its own thread, so a nested Execute
   // enters this process while its caller waits in an SDK call (native depth: nested steps run on the same worker process).
@@ -771,6 +792,9 @@ public static class PaqviloPluginHost {
   InvocationLease lease=null;bool pluginExecuting=false;var invocationId=Get(input,"invocationId") as string;try{
    PinUtc();InstallSandboxCultures();var context=Map(Get(input,"context")).ToDictionary(p=>p.Key,p=>Decode(p.Value));context["InputParameters"]=Decode(Get(input,"inputParameters"));context["OutputParameters"]=Decode(Get(input,"outputParameters"));context["SharedVariables"]=Decode(Get(input,"sharedVariables"));context["PreEntityImages"]=Images(Get(input,"preImages"));context["PostEntityImages"]=Images(Get(input,"postImages"));
    Outbound.Value=new OutboundPolicy(invocationId,Get(input,"outboundRewrites"));
+#if !PAQVILO_CORECLR
+   ExactVersions=Array(Get(input,"exactAssemblies")).Cast<string>().ToArray();
+#endif
    lease=new InvocationLease(context,invocationId);var assembly=LoadPlugin(Str(input,"assembly"));var expected=Str(input,"expectedAssemblyName");if(expected.Length>0&&assembly.GetName().Name!=expected)throw Unsupported("CLR assembly identity differs from the exported registration.");var type=assembly.GetType(Str(input,"typeName"),true);
    // Debug is a trusted local descriptor opt-in. Gate before construction so constructor and Execute breakpoints bind.
    if(Object.Equals(Get(input,"debug"),true)&&!Debugger.IsAttached){Send(new {kind="debug-wait",invocationId=invocationId,pid=Process.GetCurrentProcess().Id});while(!Debugger.IsAttached)Thread.Sleep(50);}

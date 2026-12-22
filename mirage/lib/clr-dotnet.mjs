@@ -202,6 +202,10 @@ const dotnetCompilerArguments = (inputs) => [
   ...inputs.compile.map((reference) => '/reference:' + reference),
 ];
 
+// The compiler splits an unquoted value at a comma or a semicolon and reads `name=` as an alias. The SDK reference lies
+// below the project folder, whose name can have them.
+const referenceArgument = (reference) => '/reference:' + (/[,;=]/.test(reference) ? `"${reference}"` : reference);
+
 /**
  * Runs the SDK's C# compiler: `target` (exe or library) into `out` from `sources`, against the .NET reference assemblies
  * and `references` (paths), with `defines`.
@@ -218,7 +222,7 @@ export function dotnetCompile(
       '/target:' + target,
       ...defines.map((name) => '/define:' + name),
       '/out:' + out,
-      ...references.map((reference) => '/reference:' + reference),
+      ...references.map(referenceArgument),
       ...sources,
     ],
     {

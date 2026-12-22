@@ -258,6 +258,41 @@ for (const persistentHost of [false, true])
     },
   );
 
+// Windows reports a program that a policy blocks as EPERM or EACCES, or as UNKNOWN for an error Node has no name for.
+for (const persistentHost of [false, true])
+  for (const refusal of ['EPERM', 'EACCES', 'UNKNOWN'])
+    test(`a ${persistentHost ? 'pooled' : 'fresh'} CLR host the system does not let start (${refusal}) is named with the likely cause`, async (t) => {
+      const runtime = await silentHostRuntime(t, { persistentHost }, null);
+      runtime.launcher = null;
+      const workers = [],
+        notes = [];
+      const restore = wrapClrWorkers('./fixtures/clr-spawn-refused-worker.mjs', { refusal }, workers);
+      try {
+        assert.throws(
+          () => executeClrPlugin(runtime, {}, { store: {}, diagnostic: (note) => notes.push(note) }),
+          (error) => {
+            assert.equal(error.status, 503);
+            assert.equal(error.code, 'LocalPluginHostUnavailable');
+            // Callers of the API get the message: it names the file without its local path.
+            assert.equal(
+              error.message,
+              `spawn ${refusal} (invented refusal): the system refused to start Silent.exe. An application control policy or an antivirus may block this program.`,
+            );
+            assert.match(error.stack, /clr-spawn-refused-worker\.mjs/);
+            return true;
+          },
+        );
+      } finally {
+        restore();
+      }
+      await Promise.all(workers);
+      const [refused, ...others] = notes.filter((note) => note.code === 'PLUGIN_CLR_HOST_REFUSED');
+      assert.equal(others.length, 0);
+      assert.equal(refused.severity, 'error');
+      assert.ok(refused.message.includes(path.dirname(runtime.directory)), 'the diagnostic has the whole path');
+      assert.deepEqual(clrHostPoolStatus(), []);
+    });
+
 for (const persistentHost of [false, true])
   test(
     `a ${persistentHost ? 'pooled' : 'fresh'} CLR step whose host is ready after the step's timeout still runs`,
