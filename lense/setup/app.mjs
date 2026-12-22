@@ -1599,15 +1599,16 @@ let previewTimer = null,
   previewPolling = false,
   previewWrite = false,
   previewActionVersion = 0;
+const PREVIEW_DONE = { start: 'started', restart: 'restarted with your saved settings', stop: 'stopped' };
+function previewDoneText(operation) {
+  const owner = quickUi.otherOwner(operation, quickTarget());
+  return `Preview${owner ? ` of ${owner}` : ''} ${PREVIEW_DONE[operation.action]}.`;
+}
 function handlePreviewTransition(before, now) {
   if (before !== 'running' || now === 'running') return null;
   if (now === 'done') {
     restartHint = false;
-    notice(
-      { start: 'Preview started.', restart: 'Preview restarted with your saved settings.', stop: 'Preview stopped.' }[
-        preview.operation.action
-      ] ?? 'Done.',
-    );
+    notice(previewDoneText(preview.operation));
   }
   if (liveRuntime()) return 'reload';
   dashboard = null;
@@ -1887,12 +1888,13 @@ async function previewAction(action, pid) {
   const previousOperation = preview?.operation ?? null;
   previewWrite = true;
   previewActionVersion++;
-  // The step shows the operation at once, before the runner answers.
+  const site = target.project ? null : target.id;
+  // The step shows the operation at once, before the runner answers. A cancel can end the start of another project.
   preview = {
     ...preview,
     operation: {
+      ...(cancel ? previousOperation : { site }),
       action,
-      site: target?.project ? null : target?.id,
       state: 'running',
       step: previewStep(action),
       at: new Date().toISOString(),
@@ -1904,15 +1906,11 @@ async function previewAction(action, pid) {
     const data = await request('/_setup/api/preview', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Paqvilo-Setup-CSRF': state.csrf },
-      body: JSON.stringify({
-        action,
-        site: target?.project ? null : target?.id,
-        pid: pid ? Number(pid) : undefined,
-      }),
+      body: JSON.stringify({ action, site: cancel ? undefined : site, pid: pid ? Number(pid) : undefined }),
     });
     preview = { ...preview, operation: data.operation };
     previewError = '';
-    if (cancel) notice('Preview stopped.');
+    if (cancel) notice(previewDoneText(data.operation));
   } catch (error) {
     preview = { ...preview, operation: previousOperation };
     // A start that goes on shows no error in its step.

@@ -500,9 +500,9 @@ export async function createSetupHandler(options = {}) {
       else if (pathname === '/_setup/api/preview' && req.method === 'POST') {
         verified(req, origin);
         const { action, site = null, pid } = await body(req);
-        // A configuration file has one operation at a time, so a cancel names no target.
+        // One operation at a time runs for all sites and configuration files of the folder, so a cancel names its PID.
         if (action === 'cancel') {
-          respond(res, 200, { operation: await cancelPreviewStart(store.file) });
+          respond(res, 200, { operation: await cancelPreviewStart(store.file, pid) });
           return true;
         }
         remember(await store.snapshot());

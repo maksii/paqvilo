@@ -76,6 +76,8 @@ A start can take as long as its `preStart` commands need; the
 [time limit of a start](configuration.md#start-commands-and-limits) does not count them. **Cancel start** ends a running
 start, its `preStart` command and the runtime it began. A stop that takes longer than three minutes is shown as failed,
 while the preview still finishes its work and ends.
+One operation runs at a time for all projects and settings files in a folder. The page of another project names the one
+that is starting, also on the button, for example **Cancel start of alpha**.
 
 On Windows, you can paste a folder from **Copy as path** into the folder fields; its quotes are removed.
 
@@ -129,15 +131,15 @@ are redacted in the guided view. The document editor edits every setting and can
 
 ### API
 
-| Route                                                        | Purpose                                                                                                            |
-| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
-| `GET /_setup/api/status`                                     | Findings, stages, planned topology and `settingsCatalogue` (every editable key)                                    |
-| `GET /_setup/api/quick`                                      | Exports found in the folder                                                                                        |
-| `GET /_setup/api/folders?path=`                              | One folder of the folder picker (read-only)                                                                        |
-| `GET /_setup/api/port`                                       | A free local port                                                                                                  |
-| `GET /_setup/api/preview`                                    | Running previews of this configuration and the last operation                                                      |
-| `POST /_setup/api/preview`                                   | `{ action: start \| stop \| restart, site }`, or `{ action: cancel }` to end a running start; setup token required |
-| `GET /_setup/api/runtime/{dashboard,status,packs,preflight}` | Read-only relay to a Mirage preview on a loopback origin                                                           |
+| Route                                                        | Purpose                                                                                                                                                             |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /_setup/api/status`                                     | Findings, stages, planned topology and `settingsCatalogue` (every editable key)                                                                                     |
+| `GET /_setup/api/quick`                                      | Exports found in the folder                                                                                                                                         |
+| `GET /_setup/api/folders?path=`                              | One folder of the folder picker (read-only)                                                                                                                         |
+| `GET /_setup/api/port`                                       | A free local port                                                                                                                                                   |
+| `GET /_setup/api/preview`                                    | Running previews of this configuration and the last operation                                                                                                       |
+| `POST /_setup/api/preview`                                   | `{ action: start \| stop \| restart, site }`, or `{ action: cancel, pid }` with the `pid` of the running start (`409` when it is another one); setup token required |
+| `GET /_setup/api/runtime/{dashboard,status,packs,preflight}` | Read-only relay to a Mirage preview on a loopback origin                                                                                                            |
 
 ## During a preview
 

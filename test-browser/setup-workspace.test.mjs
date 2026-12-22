@@ -864,7 +864,39 @@ test('Quick setup cancels a running start and offers the start again', async (t)
   await cancel.click();
   await setupNotice(page, 'Preview stopped.');
   await page.locator('#quick-run [data-preview=start]').waitFor();
-  assert.deepEqual(posted, Array(2).fill({ action: 'cancel', site: 'example' }));
+  assert.deepEqual(posted, Array(2).fill({ action: 'cancel', pid: 101 }));
+});
+
+// @test-kind contract: a start of another project says whose it is, on the button that ends it too.
+test('Quick setup names the start of another project before it cancels it', async (t) => {
+  const server = await quickProject(t);
+  const page = await newPage(t, server.url);
+  const polls = await holdPreviewPolls(t, page);
+  const at = new Date().toISOString();
+  const posted = [];
+  await page.route('**/_setup/api/preview', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    posted.push(route.request().postDataJSON());
+    await route.fulfill({ json: { operation: { action: 'stop', site: 'example', state: 'done', step: 'stop', at } } });
+  });
+  await page.goto(server.url);
+  await opened(page);
+  const running = { action: 'start', site: 'example', state: 'running', step: 'start', pid: 101, at };
+  const run = page.locator('#quick-run');
+  const cancel = (name) => run.getByRole('button', { name, exact: true });
+  await polls.handled((data) => ({ ...data, operation: running }));
+  await cancel('Cancel start').waitFor();
+  await page.locator('#quick-site').selectOption('other');
+  await run.getByText('Starting the preview of example…').waitFor();
+  assert.equal(await cancel('Cancel start').count(), 0);
+  await cancel('Cancel start of example').click();
+  await setupNotice(page, 'Preview of example stopped.');
+  await run.locator('.quick-busy').waitFor({ state: 'detached' });
+  assert.deepEqual(posted, [{ action: 'cancel', pid: 101 }]);
+  const elsewhere = { ...running, site: null, file: 'second.project.json', otherFile: true };
+  await polls.handled((data) => ({ ...data, operation: elsewhere }));
+  await run.getByText('Starting the preview of second.project.json…').waitFor();
+  await cancel('Cancel start of second.project.json').waitFor();
 });
 
 test('a preview poll during a Stop press cannot retarget the click to a different profile', async (t) => {

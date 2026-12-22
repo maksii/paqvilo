@@ -721,13 +721,19 @@ function liveRunStep(state, esc) {
   return null;
 }
 
+/** The site or configuration file that an operation belongs to when it is not the project shown, else null. */
+export function otherOwner({ site = null, file, otherFile }, target) {
+  if (!otherFile && site === (target?.project ? null : (target?.id ?? null))) return null;
+  return [site, otherFile && file].filter(Boolean).join(' in ') || 'another project';
+}
+
 function operationFailure(operation, target, esc) {
   const reason = String(operation?.message ?? '')
     .replace(/\{[^{}]*\}/g, ' ')
     .replace(/See startup log:\s*\S+/, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  if (operation?.state !== 'failed' || operation.site !== (target.project ? null : target.id)) return '';
+  if (operation?.state !== 'failed' || otherOwner(operation, target)) return '';
   const verb = operation.step === 'stop' ? 'stop' : 'start';
   const details =
     reason !== operation.message
@@ -811,12 +817,15 @@ function renderRunStep({ state, esc, target, session, operation, restartHint, pr
     return '<p class="quick-busy" role="status"><span class="quick-spinner" aria-hidden="true"></span>Checking whether your project is running…</p>';
   if (operation?.state === 'running') {
     const stopping = operation.step === 'stop';
+    // It can belong to another project of this folder: a cancel here ends that start.
+    const owner = otherOwner(operation, target);
+    const whose = owner ? ` of ${owner}` : '';
     // The preStart commands of a project can take any time. An operation without a PID has not begun yet.
     const cancel =
       !stopping && operation.pid
-        ? '<div class="toolbar"><button type="button" class="button" data-preview="cancel">Cancel start</button></div>'
+        ? `<div class="toolbar"><button type="button" class="button" data-preview="cancel" data-preview-pid="${esc(operation.pid)}">Cancel start${esc(whose)}</button></div>`
         : '';
-    return `<p class="quick-busy" role="status"><span class="quick-spinner" aria-hidden="true"></span>${esc(stopping ? 'Stopping the preview…' : 'Starting the preview… this can take a minute.')}</p>${cancel}`;
+    return `<p class="quick-busy" role="status"><span class="quick-spinner" aria-hidden="true"></span>${esc(stopping ? `Stopping the preview${whose}…` : `Starting the preview${whose}… this can take a minute.`)}</p>${cancel}`;
   }
   // A failed start shows its reason without the startup log lines; the full message stays one click away.
   const failed = operationFailure(operation, target, esc);

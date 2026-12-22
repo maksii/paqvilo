@@ -10,10 +10,11 @@ import { runMirageStep, stopSelectedPreview } from './preview-step.mjs';
 const [target, action, flag, file, site, encoded, , token] = process.argv.slice(2);
 const identity = token ? `token:${token}` : processIdentity(process.pid);
 const selection = JSON.parse(encoded ?? 'null');
+const owner = { site: site || null, file: path.basename(file) };
 const record = (value) =>
   fs.writeFileSync(
     target,
-    JSON.stringify({ action, site: site || null, pid: process.pid, identity, at: new Date().toISOString(), ...value }),
+    JSON.stringify({ action, ...owner, pid: process.pid, identity, at: new Date().toISOString(), ...value }),
   );
 
 const options = selection ? ['--portals', 'selected', '--source-profile', selection.profile] : [];

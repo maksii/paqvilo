@@ -426,14 +426,18 @@ async function runnerAlive({ pid, at }, { platform = process.platform, startTime
   return !(await recordedPidReused(pid, Date.parse(at), { platform, startTimeOf }));
 }
 /**
- * The last start, stop or restart: { action, site, state: running | done | failed, step, message, at }. `system` replaces
- * how the runner's process is read (platform, startTimeOf).
+ * The last start, stop or restart: { action, site, file, state: running | done | failed, step, message, at }. The folder
+ * has one record for all its configuration files: `file` is the name of the one it belongs to, and `otherFile` says that
+ * this is not the given one. Such an operation is shown only while it runs. A record of an earlier version names no file.
+ * `system` replaces how the runner's process is read (platform, startTimeOf).
  */
 export async function previewOperation(file, system = {}) {
   try {
     const value = await readOperation(file);
+    const alive = value.state === 'running' && (await runnerAlive(value, system));
+    if (value.file && !samePath(value.file, path.basename(file))) return alive ? { ...value, otherFile: true } : null;
     // A runner that died without a final record failed; a failure older than the configuration file no longer describes it.
-    if (value.state === 'running' && !(await runnerAlive(value, system)))
+    if (value.state === 'running' && !alive)
       return { ...value, state: 'failed', message: value.message ?? 'The preview operation stopped unexpectedly.' };
     const saved = await fs.stat(file).then(
       (stat) => stat.mtimeMs,
@@ -481,6 +485,7 @@ export async function runPreviewOperation({ kind, file, site = null, action, sel
   const record = {
     action,
     site,
+    file: path.basename(file),
     state: 'running',
     step: action === 'restart' ? 'stop' : action,
     pid: child.pid,
@@ -509,19 +514,23 @@ async function endRunner({ pid, identity }) {
 }
 
 /**
- * Ends the running start, also the one of a restart, with everything it began: a preStart command, the runtime and its
- * services. The operation then reads as a stop that is done.
+ * Ends the running start of runner `pid`, also the one of a restart, with everything it began: a preStart command, the
+ * runtime and its services. The operation then reads as a stop that is done. The start can belong to another site or
+ * another configuration file of the folder; the page names it.
  */
-export async function cancelPreviewStart(file) {
+export async function cancelPreviewStart(file, pid) {
   const current = await previewOperation(file);
   const starting = (operation) => operation?.state === 'running' && operation.step === 'start';
   const ended = () => Object.assign(new Error('The preview is no longer starting.'), { status: 409 });
   if (!starting(current)) throw ended();
+  if (current.pid !== pid)
+    throw Object.assign(new Error('Another preview is starting now. Nothing was cancelled.'), { status: 409 });
   await endRunner(current);
   // The start can end by itself before it is stopped: its own record stays. A record cut off by the stop is replaced.
   const left = await readOperation(file).catch(() => current);
   if (!starting(left) || left.pid !== current.pid) throw ended();
-  const record = { action: 'stop', site: current.site, state: 'done', step: 'stop', at: new Date().toISOString() };
+  const { site, file: owner, otherFile } = current;
+  const record = { action: 'stop', site, file: owner, state: 'done', step: 'stop', at: new Date().toISOString() };
   await fs.writeFile(operationFile(file), JSON.stringify(record));
-  return record;
+  return { ...record, otherFile };
 }
