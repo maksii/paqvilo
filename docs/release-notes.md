@@ -105,7 +105,8 @@ Then check the lists below for what your project uses.
   body.
 - Public functions refuse an option they do not know, or one that would have no effect, with a `TypeError` that
   [names it](public-api.md). Before, it was ignored. Correct or remove the option and check the test around it: for
-  example `createPortalSession({ contact })` was an anonymous visitor. An entry of `additionalPortals` is checked too.
+  example `createPortalSession({ contact })` was an anonymous visitor. An entry of `additionalPortals` is checked too, and
+  so are the functions of `paqvilo/dataverse`.
 - Do not pass the parsed options of your own command line to `loadCatalogue`, `loadConfig`, `loadDevTargets` or
   `resolveCatalogue`: pass only the selection options they accept, and `checkSource` and `resolveSources` in the third
   argument of `loadConfig` and `loadDevTargets`. `resolveMirageConfig` takes `{ configDir, sourceRoot, sourceDir }`, not
@@ -143,8 +144,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 
 - Literal FetchXML `ne` and `neq` now match stored nulls in numeric, money, Boolean and choice columns. `not-like`,
   `not-begin-with`, `not-end-with` and `not-in` return rows with an empty column too. Add a `not-null` condition where
-  a page or plug-in must not get them. In the Dataverse Web API's `fetchXml` and in plug-in queries, a condition on a
-  column that column security hides now matches no row, also with `null` and `not-null`.
+  a page or plug-in must not get them. In the Dataverse Web API's `fetchXml`, in plug-in queries and in reads of a
+  portal visitor under enhanced authorization, a condition on a column that column security hides now matches no row,
+  also with `null` and `not-null`.
 - FetchXML that is not well-formed is refused, such as a `<` in an attribute value. Write `&lt;`.
 - A scoped portal read returns each row once. Remove code that filters repeated rows and correct tests that count
   them. The finding `PERMISSION_QUERY_DISTINCT_FORCED` replaces `PERMISSION_QUERY_ROW_MULTIPLICATION`.

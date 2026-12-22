@@ -2,6 +2,7 @@ import { readInputJson } from './input-file.mjs';
 import { randomUUID } from 'node:crypto';
 import { digest } from './manifest.mjs';
 import { privateJson } from './connection.mjs';
+import { assertKnownOptions } from '../../mirage/lib/known-options.mjs';
 import { requiredArgument } from '../../mirage/lib/required-argument.mjs';
 
 const identifier = /^[a-z][a-z0-9_]*$/i,
@@ -377,8 +378,9 @@ function businessKeyFields(record, key, ctx) {
 }
 export async function planData(
   input = requiredArgument('planData(catalogue, { client })', 'a data catalogue object'),
-  { client } = {},
+  { client, ...unknown } = {},
 ) {
+  assertKnownOptions('planData(catalogue, options)', unknown, ['client']);
   const c = validateCatalogue(input);
   if (!client)
     return {
@@ -395,8 +397,14 @@ export async function planData(
 }
 export async function applyData(
   input = requiredArgument('applyData(catalogue, { client, journalFile })', 'a data catalogue object'),
-  { client, expectedOrganisationId, journalFile, onProgress = () => {} },
+  { client, expectedOrganisationId, journalFile, onProgress = () => {}, ...unknown },
 ) {
+  assertKnownOptions('applyData(catalogue, options)', unknown, [
+    'client',
+    'expectedOrganisationId',
+    'journalFile',
+    'onProgress',
+  ]);
   const identity = await client.verify(expectedOrganisationId),
     ctx = await context(input, client),
     plan = await planWithContext(ctx);
@@ -491,8 +499,9 @@ export async function applyData(
 }
 export async function compareData(
   input = requiredArgument('compareData(catalogue, { client })', 'a data catalogue object'),
-  { client },
+  { client, ...unknown },
 ) {
+  assertKnownOptions('compareData(catalogue, options)', unknown, ['client']);
   const ctx = await context(input, client),
     records = [],
     associations = [];
@@ -536,8 +545,9 @@ function pageFetchXml(xml, page, count, cookie) {
 }
 export async function retrieveFetchXml(
   client = requiredArgument('retrieveFetchXml(client, { entitySet, fetchXml })', 'a Dataverse client'),
-  { entitySet, fetchXml, pageSize = 50, maxPages = 2000 },
+  { entitySet, fetchXml, pageSize = 50, maxPages = 2000, ...unknown },
 ) {
+  assertKnownOptions('retrieveFetchXml(client, options)', unknown, ['entitySet', 'fetchXml', 'pageSize', 'maxPages']);
   const rows = [],
     pages = [];
   let cookie;
@@ -564,8 +574,9 @@ export async function retrieveFetchXml(
 }
 export async function runDataQueries(
   input = requiredArgument('runDataQueries(catalogue, { client })', 'a data catalogue object'),
-  { client },
+  { client, ...unknown },
 ) {
+  assertKnownOptions('runDataQueries(catalogue, options)', unknown, ['client']);
   const ctx = await context(input, client),
     results = [];
   const resolve = (value) =>

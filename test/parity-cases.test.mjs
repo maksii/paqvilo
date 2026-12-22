@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import {
@@ -1038,6 +1039,28 @@ export default async function run() {
 }
 `;
 
+// The first case takes a while to open its listener, as one that opens a site. The listener holds the event loop until
+// the session is closed.
+const LISTENING_ADAPTER = `import http from 'node:http';
+import { setTimeout as pause } from 'node:timers/promises';
+export async function open() {
+  let server;
+  return {
+    async run() {
+      await pause(200);
+      server = http.createServer();
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      return { kind: 'number', value: 3 };
+    },
+    async close() {
+      if (!server) return;
+      console.log('session closed');
+      await new Promise((resolve) => server.close(resolve));
+    },
+  };
+}
+`;
+
 const FAILING_OPEN_ADAPTER = `export async function open() {
   globalThis.parityTestLog.push(['open']);
   throw new Error('session unavailable');
@@ -1116,6 +1139,40 @@ test('replayParityDirectory: a stateful adapter is opened once per file, shared 
   assert.equal(outcomes.get(`${SURFACE}/${SUITE}#add`), null);
   assert.equal(outcomes.get(`${SURFACE}/${SUITE}#list`), null);
   assert.deepEqual(globalThis.parityTestLog, [['open', SURFACE], ['run', '1+2'], ['run', 'list'], ['close']]);
+});
+
+test('replayParityDirectory: a name filter that skips the other cases still closes the opened session', (t) => {
+  const root = tempDir(t);
+  // Several files and adapters: node:test calls an `after` hook once, as soon as every test it knows has ended. Hooks of
+  // skipped files must not take the hook of the running case with them.
+  const surfaces = Array.from({ length: 12 }, (_, index) => `demo-${String(index).padStart(2, '0')}`);
+  for (const surface of surfaces) {
+    for (let index = 0; index < 4; index++) writeCaseFile(root, validFile({ surface, suite: `suite-${index}` }));
+    writeAdapter(root, surface, LISTENING_ADAPTER);
+  }
+  const file = path.join(root, 'replay.test.mjs');
+  fs.writeFileSync(
+    file,
+    `import { replayParityDirectory } from ${JSON.stringify(new URL('../mirage/testing/parity-cases.mjs', import.meta.url).href)};
+await replayParityDirectory({
+  cases: new URL('./cases/', import.meta.url),
+  adapters: new URL('./adapters/', import.meta.url),
+});
+`,
+  );
+  // The child is a test run of its own, not a file of this one.
+  const { NODE_TEST_CONTEXT: _context, ...env } = process.env;
+  for (const surface of [surfaces[0], surfaces[4], surfaces[11]]) {
+    const run = spawnSync(
+      process.execPath,
+      ['--test-reporter=tap', `--test-name-pattern=^${surface}/suite-1#add$`, file],
+      { env, encoding: 'utf8', timeout: 20_000 },
+    );
+    assert.equal(run.error, undefined, `the replay of ${surface} did not end: ${run.stdout}`);
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.match(run.stdout, /^# pass 1$/m);
+    assert.equal(run.stdout.match(/session closed/g)?.length, 1);
+  }
 });
 
 test('replayParityDirectory: a rejected open fails every case of the file without reopening', async (t) => {

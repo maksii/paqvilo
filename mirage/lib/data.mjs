@@ -6149,6 +6149,11 @@ export class DataStore {
           : undefined,
       // A portal Web API all lambda is false over an empty collection (odata-query.mjs lambda).
       lambdaAllNeedsRows: options.portalRequest === true,
+      // The columns the visitor's field security profiles hide: (row) => hidden?, or null. No condition of a visitor matches
+      // one (odata-query.mjs, fetchxml-engine.mjs), so `null` and a negated condition do not tell which rows it is hidden in.
+      hiddenColumn: portalMask
+        ? (mapping, column) => maskOf(mapping.logicalName)?.hiddenColumn?.(column) ?? null
+        : undefined,
       readRows,
       related,
       navigate: (mapping, row, name) => {
@@ -9849,7 +9854,7 @@ export class DataStore {
       (options.liquidTag === true || options.authoredPortalFetchXml === true) &&
       !plan.dataverseIdentity;
     const visibleRow = this.portalAuthorization?.rowReader?.(identity) ?? ((_logical, row) => row);
-    // The column security of the caller, which a Dataverse Web API or SDK read passes.
+    // The column security of the caller, which a Dataverse Web API or SDK read passes; a visitor's is ctx.hiddenColumn.
     const callerMask = options.portalRequest === true ? null : (options.backendRowsMask ?? null);
     // A lookup's virtual name column (<lookup>name, <lookup>yominame) reads the referenced row's current name, in
     // conditions and orders as in the projection (contact ParentCustomerIdName is a readable column, Microsoft Learn contact
@@ -9894,9 +9899,11 @@ export class DataStore {
             attribute,
             row[mapping.idColumn],
           ) !== false),
-      // Dataverse Web API and SDK queries. A portal query with a hidden column is not recorded: it keeps reading the column
-      // as empty, and only `null` and `not-in` match it.
-      hiddenColumn: (mapping, attribute) => callerMask?.(mapping.logicalName)?.hiddenColumn?.(attribute) ?? null,
+      // Recorded for Dataverse Web API and SDK queries. A visitor under enhanced authorization follows the same rule.
+      hiddenColumn: (mapping, attribute) =>
+        callerMask
+          ? (callerMask(mapping.logicalName)?.hiddenColumn?.(attribute) ?? null)
+          : (ctx.hiddenColumn?.(mapping, attribute) ?? null),
       permissionLink: (node) => permissionLinkNodes.has(node),
       permissionTerminalConditions: options.permissionQuery?.generatedTerminalConditions ?? [],
       nativePagingCookies:

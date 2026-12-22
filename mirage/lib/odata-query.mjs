@@ -574,7 +574,8 @@ function pathNavigation(currentMapping, currentRow, head, ctx) {
 
 /**
  * Compile an AST into a predicate over store rows.
- * ctx: { mapping, navigate(mapping,row,name) -> {mapping,value,many}, definition(logical,attr), identity, settings, now }
+ * ctx: { mapping, navigate(mapping,row,name) -> {mapping,value,many}, definition(logical,attr), identity, settings, now,
+ *        hiddenColumn?(mapping,attr) -> (row) => whether column security hides it, or null }
  */
 export function compileODataPredicate(ast, mapping, ctx) {
   const settings = ctx.settings ?? {};
@@ -624,7 +625,11 @@ export function compileODataPredicate(ast, mapping, ctx) {
         definition: { dataverseType: 'lookup' },
       };
     }
-    return { value: columnValue(currentRow, head), definition: ctx.definition(currentMapping.logicalName, head) };
+    return {
+      value: columnValue(currentRow, head),
+      definition: ctx.definition(currentMapping.logicalName, head),
+      hidden: ctx.hiddenColumn?.(currentMapping, head)?.(currentRow) === true,
+    };
   };
   const collection = (segments, row, rowMapping, scope) => {
     let [head, ...rest] = segments;
@@ -706,7 +711,40 @@ export function compileODataPredicate(ast, mapping, ctx) {
     const fn = compile(node);
     return ['path', 'literal', 'call'].includes(node.type) ? (row, m, s) => truthOf(fn(row, m, s)) : fn;
   };
-  /* NOSONAR: single-pass routine, splitting it would change shared state */ const compile = (node) => {
+  // Whether a condition reads a hidden column of the row, inside a function call or a nested lambda included.
+  const readsHidden = (node) => {
+    if (node.type === 'path')
+      return (row, rowMapping, scope) => resolvePath(node.segments, row, rowMapping, scope).hidden === true;
+    if (node.type === 'crm') {
+      const segments = [
+        ...(node.variable ? [node.variable] : []),
+        ...String(node.params.PropertyName.value).split('/'),
+      ];
+      return readsHidden({ type: 'path', segments });
+    }
+    if (node.type === 'lambda') {
+      const body = node.body ? readsHidden(node.body) : () => false;
+      return (row, rowMapping, scope) => {
+        const { rows, mapping: target } = collection(node.path, row, rowMapping, scope);
+        return rows.some((item) =>
+          body(item, target, new Map([...scope, [node.variable, { row: item, mapping: target }]])),
+        );
+      };
+    }
+    const parts = [node.left, node.right, node.operand, ...(node.args ?? []), ...(node.values ?? [])]
+      .filter((part) => part?.type)
+      .map(readsHidden);
+    return (row, rowMapping, scope) => parts.some((part) => part(row, rowMapping, scope));
+  };
+  // A condition on a column that column security hides from the caller is unknown, `eq null`, `ne` and a negated condition
+  // included, so no row matches it; another branch of an `or` still can.
+  const compile = (node) => {
+    const condition = compileNode(node);
+    if (!ctx.hiddenColumn || !['compare', 'in', 'string', 'crm'].includes(node.type)) return condition;
+    const hidden = readsHidden(node);
+    return (row, rowMapping, scope) => (hidden(row, rowMapping, scope) ? null : condition(row, rowMapping, scope));
+  };
+  /* NOSONAR: single-pass routine, splitting it would change shared state */ const compileNode = (node) => {
     switch (node.type) {
       case 'literal':
         return () => node.value;
