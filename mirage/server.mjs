@@ -6695,6 +6695,7 @@ export async function createSimulator(options) {
           if (kind === 'mappings' || kind === 'presets') editKeyedConfiguration(target, request, generatedPresets);
           else editListedConfiguration(target, request, portal);
         };
+        if (kind === 'permissions') assertPermissionTable(body);
         edit(state);
         await saveState(state, { rebase: edit });
         void json(
@@ -6708,6 +6709,19 @@ export async function createSimulator(options) {
     }
     throw adminEndpointNotFound();
   }
+  // A local table permission names a table of this runtime, or * for every table.
+  const assertPermissionTable = (body) => {
+    const entity = body?.entity;
+    if (entity === undefined || entity === '*') return;
+    try {
+      store.resolveMapping(entity);
+    } catch (error_) {
+      throw Object.assign(error(`Unknown permission table ${JSON.stringify(entity)}.`, 400, 'UnknownEntity'), {
+        parameter: 'entity',
+        cause: error_,
+      });
+    }
+  };
   // Site tables (lib/site-tables.mjs): read-only site components and web
   // role memberships derived from the export and local personas, rebuilt whenever
   // the portal or the store state object is replaced.

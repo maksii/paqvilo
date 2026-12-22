@@ -245,6 +245,17 @@ const pathOnly = (value) => {
  * an audit entry's whatever the wall clock did between them. Exact to the microsecond for years of uptime. */
 export const hostMonotonicMs = () => Number(process.hrtime.bigint()) / 1e6;
 const positive = (value, fallback, max) => Math.min(max, Math.max(1, Number.parseInt(value, 10) || fallback));
+// A page or page size: `fallback` when absent, refused when it is not an integer from 1 to `max`.
+const pageNumber = (key, value, fallback, max) => {
+  if (value === undefined || value === null || value === '') return fallback;
+  if (/^\d+$/.test(String(value)) && Number(value) >= 1 && Number(value) <= max) return Number(value);
+  const range = max === Number.MAX_SAFE_INTEGER ? 'from 1' : `from 1 to ${max}`;
+  throw Object.assign(new RangeError(`${key} must be an integer ${range}.`), {
+    status: 400,
+    code: 'InvalidAuditFilter',
+    parameter: key,
+  });
+};
 // The trace ids one traceId filter may list (a page of Activities joins its audit entries in one call).
 const MAX_TRACE_IDS = 200;
 const AUDIT_KINDS = new Set(['api', 'liquid-fetchxml', 'form', 'page', 'entity-read', 'entity-query']);
@@ -499,9 +510,9 @@ export class AuditLog {
   list(filters = {}) {
     const get = (key) => (filters instanceof URLSearchParams ? filters.get(key) : filters[key]);
     const rows = this.filtered(filters),
-      pageSize = positive(get('pageSize'), 25, 100);
+      pageSize = pageNumber('pageSize', get('pageSize'), 25, 100);
     const pageCount = Math.max(1, Math.ceil(rows.length / pageSize));
-    const page = positive(get('page'), 1, pageCount);
+    const page = Math.min(pageCount, pageNumber('page', get('page'), 1, Number.MAX_SAFE_INTEGER));
     const summary = { success: 0, error: 0, denied: 0, pending: 0 };
     for (const row of this.entries) summary[row.outcome]++;
     return {

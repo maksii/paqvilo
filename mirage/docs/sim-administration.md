@@ -416,7 +416,24 @@ more specific code has the code of its status: `InvalidRequest` (400), `Forbidde
 body field names it in `parameter` (for example `/logs`, `/audit`, `/render-sources`, `/activity/export`,
 `/verification-witness` without `tables`, and a non-boolean `applyConfiguration` of a preset apply). The boolean query
 parameters `?strict` (`/preflight`) and `?summary` (`/state`) take `true` or `1` and `false` or `0` (empty or absent is
-false); any other value answers 400 `InvalidQueryParameter`. On the portal address, refusals of `/__sim/api`, native
+false); any other value answers 400 `InvalidQueryParameter`.
+
+The record, permission, audit and trace routes refuse input they do not know with 400 and its `parameter`:
+
+- A query parameter the route does not read (`?pagesize=5`): `InvalidQueryParameter`. An OData parameter alias (`@name`)
+  is accepted on `/records/<table>`.
+- A number that is not an integer in range: `page` from 1, `pageSize` 1 to 100 (1 to 200 for traces), `$top` and `$skip`
+  from 0. A page past the end still answers the last one.
+- A column the table does not have, in a row body, in an OData option (`$filter`, `$select`, `$orderby`, `$expand`,
+  `$apply`), in FetchXML or in `sort`: `UnknownColumn`. This applies to platform tables and to tables whose columns are
+  declared or imported. Columns of a declared mapping, imported metadata, a relationship or a stored row are known, and
+  `adx_` and `mspp_` columns are always accepted. To use another column, add it to the `fields` of the table mapping. A
+  custom table without column metadata, or one a Solution exports only in part, accepts any column.
+- A table permission whose `entity` is neither a table of the runtime nor `*`: `UnknownEntity`.
+
+A record that does not exist answers 404 `NotFound`.
+
+On the portal address, refusals of `/__sim/api`, native
 form posts, pack endpoints and any request whose `Accept` names JSON but not HTML use this envelope; a missing
 `/_sim/<asset>` answers plain text, and other portal paths an HTML page.
 
