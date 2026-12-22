@@ -46,6 +46,12 @@ e-mail drafts, business process flow instances, `GenerateSocialProfile`) use the
 
 ## Navigation binding
 
+The navigation of a single-table lookup decides which table an `@odata.bind` ID is read in. The entity set in the link only
+has to exist: `"x_region@odata.bind": "/accounts(<region id>)"` links the region. This was recorded on the Dataverse Web
+API (create, update, update in a change set) and the portal Web API (create, update). Mirage reports such a link as
+`BIND_ENTITY_SET_UNEXPECTED` in the diagnostics list, because it is usually a mistake. An entity set that does not exist
+answers 400 `0x80060888` on the Dataverse Web API and 500 `9004010A` on the portal, and nothing is written.
+
 An `@odata.bind` names a navigation property, case-sensitively. A name no relationship declares (a column name, another
 casing) answers 400 `0x80048d19` "An undeclared property … which only has property annotations in the payload …" on
 every surface and stores nothing; the portal `/_api` answers it in its generic 400 `9004010A` envelope. The system

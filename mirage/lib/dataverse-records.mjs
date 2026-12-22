@@ -45,6 +45,7 @@ import {
   notInTarget,
   parseEntityReference,
   parseFetchXml,
+  reportBindSet,
   uncheckedLookup,
   withUpsertClassificationIndex,
   xmlCharacterProblem,
@@ -5929,9 +5930,10 @@ export function createRecordHandlers({
     }
     const ref = bindReference(c, data[key], (set) => mappingForSet(set, unrecognizedSegment), assertLinkSegment);
     const rel = navigationOf(mapping, nav);
-    // A lookup with one target reads the key on that target, whatever set of the service the link names.
+    // A lookup with one target reads the key on that target, whatever set of the service the link names (Web API and portal
+    // Web API, recorded live 2026-12-22: a create, an update and an update in a change set).
     const http = c.dataverseHttpReader && !c.portal;
-    if (http && rel?.many === false && rel.entity) ref.set = store.resolveMapping(rel.entity).entitySet;
+    if ((http || c.portal) && rel?.many === false && rel.entity) ref.set = store.resolveMapping(rel.entity).entitySet;
     const target = mappingForSet(ref.set);
     ref.id = linkKeyColumns(target, ref.id, {
       native: http,
@@ -5954,8 +5956,25 @@ export function createRecordHandlers({
       return { entity: target.logicalName, field: rel?.from ?? nav, id: guidKey(ref.id) };
   }
   function bindsOf(c, mapping, data, existing, earlier) {
-    for (const key of Object.keys(data)) bindOne(c, mapping, data, existing, key, earlier);
+    for (const key of Object.keys(data)) {
+      const link = data[key];
+      bindOne(c, mapping, data, existing, key, earlier);
+      if (key.endsWith(BIND) && typeof link === 'string') reportLinkSet(c, mapping, key.slice(0, -BIND.length), link);
+    }
     return data;
+  }
+  function reportLinkSet(c, mapping, nav, link) {
+    const rel = navigationOf(mapping, nav);
+    if (!(c.dataverseHttpReader || c.portal) || rel?.many !== false || !rel.entity) return;
+    const expected = store.resolveMapping(rel.entity);
+    if (link.startsWith(`/${expected.entitySet}(`)) return;
+    reportBindSet(
+      store,
+      mapping,
+      nav,
+      mappingForSet(bindReference(c, link, (set) => mappingForSet(set)).set),
+      expected,
+    );
   }
 
   // Owner of a write as { id, logical_name }: the ownerid bind on a create, or the ownerid the store coerced from a bind on an update.

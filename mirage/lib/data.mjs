@@ -6754,8 +6754,12 @@ export class DataStore {
         // writes.r9-attachment-create-with-body binds objectid_activitypointer to /activitypointers(<email>), read back as an email).
         const activity = target.logicalName === ACTIVITY_VIEW ? this.activityOf(reference.id) : null;
         if (activity) target = activity.mapping;
-        if (relationship && relationship.entity !== target.logicalName && !activity)
-          throw new DataError(`Lookup binding target does not match navigation ${navigation}`, 400, 'InvalidLookup');
+        if (relationship && relationship.entity !== target.logicalName && !activity) {
+          // The navigation decides the table. The set of the link only has to exist (dataverse-records.mjs bindOne).
+          const expected = this.resolveMapping(relationship.entity);
+          reportBindSet(this, mapping, navigation, target, expected);
+          target = expected;
+        }
         const hit =
           isElastic(target) && !reference.id.includes('=')
             ? this.get(
@@ -9489,6 +9493,22 @@ function project(row, select) {
     }
   }
   return Object.fromEntries(out);
+}
+
+/** Reports a lookup bind whose link names the entity set of another table; Dataverse accepts it without a trace. */
+export function reportBindSet(store, mapping, navigation, named, expected) {
+  if (named.logicalName === expected.logicalName) return;
+  store.onFinding?.({
+    code: 'BIND_ENTITY_SET_UNEXPECTED',
+    severity: 'warning',
+    table: mapping.logicalName,
+    navigation,
+    entitySet: named.entitySet,
+    expectedEntitySet: expected.entitySet,
+    message:
+      `${navigation}@odata.bind on ${mapping.logicalName} names the entity set ${named.entitySet}, but the lookup points to ` +
+      `${expected.entitySet}. Dataverse reads the ID in ${expected.entitySet} and ignores the name.`,
+  });
 }
 
 /**
