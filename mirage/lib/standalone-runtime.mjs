@@ -52,6 +52,7 @@ import { createDataverseAdmin } from './dataverse-admin.mjs';
 import { stringifyExactJson } from './exact-numeric.mjs';
 import { uuidV5 } from './dataverse-security.mjs';
 import { runtimePort } from './runtime-port.mjs';
+import { OWN_ORIGIN } from './runtime-origin.mjs';
 import { modelDrivenSettings } from './model-driven-settings.mjs';
 import { clientExtensionCatalogue } from './model-driven-resources.mjs';
 import { ensureCertificate } from './dataverse-tls.mjs';
@@ -1268,7 +1269,7 @@ function profileDefaultLocation({ setup, project }) {
     startupPhase('listener');
     await new Promise((resolve, reject) => {
       server.once('error', reject);
-      server.listen(port, host, () => {
+      server.listen(options[OWN_ORIGIN]?.listenOptions?.() ?? { host, port }, () => {
         server.off('error', reject);
         resolve();
       });

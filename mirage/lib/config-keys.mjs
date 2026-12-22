@@ -20,6 +20,7 @@ import { contentPolicyDefaults } from './content-policy-defaults.mjs';
 import { validateLocalOverrides } from './local-overrides.mjs';
 import { pcfSettings } from './pcf-sources.mjs';
 import { isLoopbackUrl } from './loopback-url.mjs';
+import { destinationAtOrigin } from './runtime-origin.mjs';
 import { implicitGrantSettings } from './implicit-grant-settings.mjs';
 
 const PACK_ID = /^[a-z0-9][a-z0-9._-]*$/;
@@ -80,8 +81,17 @@ function pluginPrefix(input, label, target) {
   return url.href;
 }
 
+// The origin of a runtime that does not listen yet: any loopback origin proves the rest of the prefix.
+const UNBOUND_ORIGIN = 'http://127.0.0.1:0';
+
+/** `${origin}/…` names the runtime's own origin. A configuration read before it listens keeps the text it checked. */
+function outboundDestination(input, label, origin) {
+  const url = pluginPrefix(destinationAtOrigin(input, origin ?? UNBOUND_ORIGIN), label, true);
+  return origin || destinationAtOrigin(input, UNBOUND_ORIGIN) === input ? url : input;
+}
+
 /** A rule replaces a complete origin and path prefix. The CLR host checks the resulting destination again. */
-export function pluginOutboundSettings(value, label = 'pluginOutbound') {
+export function pluginOutboundSettings(value, label = 'pluginOutbound', { origin } = {}) {
   if (value == null) return undefined;
   if (
     !isPlainObject(value) ||
@@ -98,7 +108,10 @@ export function pluginOutboundSettings(value, label = 'pluginOutbound') {
     const field = label + '.rewrites[' + index + ']';
     if (!isPlainObject(rule) || Object.keys(rule).some((key) => !['from', 'to'].includes(key)))
       throw new Error(field + ' accepts only from and to');
-    return { from: pluginPrefix(rule.from, field + '.from', false), to: pluginPrefix(rule.to, field + '.to', true) };
+    return {
+      from: pluginPrefix(rule.from, field + '.from', false),
+      to: outboundDestination(rule.to, field + '.to', origin),
+    };
   });
   return { allow: 'loopback', rewrites, ...(value.entraAuthority && { entraAuthority: value.entraAuthority }) };
 }

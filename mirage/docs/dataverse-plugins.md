@@ -750,6 +750,23 @@ The first matching external HTTP(S) prefix wins. Use a trailing slash for each p
 fragments. The destination must be loopback. In this example a POST to `/tenant/oauth2/v2.0/token` keeps its path,
 query and form body. The stand-in receives request credentials, so use only local test credentials.
 
+A destination that starts with `${origin}/` names the runtime's own origin, also when `port: 0` assigns it. A plug-in can
+then call a [pack endpoint](data-packs.md#endpoints-operators-and-shell-conventions) of the same runtime:
+
+```yaml
+pluginOutbound:
+  rewrites:
+    - from: https://functions.invalid/
+      to: ${origin}/__sim/hook/
+environmentVariables:
+  contoso_ServiceUrl: ${origin}/__sim/hook/
+```
+
+`environmentVariables` of the project, of `createSimulator` and of a persona context accept `${origin}` anywhere in a
+value. Mirage resolves it at each start, before it writes the variable rows. Portals that share an organization use the
+first portal's origin. A persona instance uses its own. In a companion service, `${origin}` names
+[the service](data-packs.md#companion-services) instead.
+
 With the Organization Web API enabled, `entraAuthority: local` adds a final rewrite from
 `https://login.microsoftonline.com/` to the current local authority, including its assigned port. Use the local
 tenant ID and development credentials. Explicit rewrites take precedence.
@@ -757,11 +774,11 @@ tenant ID and development credentials. Explicit rewrites take precedence.
 To attach a service after startup, read `config.pluginOutbound` from `GET /_sim/api/state?summary=1`, then send
 `PATCH /_sim/api/config` with the administration CSRF header and JSON such as
 `{"pluginOutbound":{"mode":"loopback","rewrites":[{"from":"https://identity.invalid/","to":"http://127.0.0.1:8181/"}]}}`.
-This replaces the entire policy for subsequent invocations, including pooled workers. Invalid targets return HTTP 400
-and leave the prior policy intact. Send the previous object to restore it, `{"pluginOutbound":{"rewrites":[]}}`
-to clear all rewrites or `{"pluginOutbound":null}` to restore startup settings. These changes last until shutdown.
-Mirage excludes `DOTNET_STARTUP_HOOKS` and HTTP proxy overrides from its internal SDK and compiler commands.
-Plug-in worker processes still inherit the caller's environment.
+This replaces the entire policy for subsequent invocations, including pooled workers. `${origin}/` works here too, and
+the state shows the resolved URL. Invalid targets return HTTP 400 and leave the prior policy intact. Send the previous
+object to restore it, `{"pluginOutbound":{"rewrites":[]}}` to clear all rewrites or `{"pluginOutbound":null}` to restore
+startup settings. These changes last until shutdown. Mirage excludes `DOTNET_STARTUP_HOOKS` and HTTP proxy overrides
+from its internal SDK and compiler commands. Plug-in worker processes still inherit the caller's environment.
 
 Modern .NET applies the policy when the HTTP handler starts a request. Windows .NET Framework applies it through
 the default proxy decision. Windows bypasses this decision for addresses it identifies as loopback, including

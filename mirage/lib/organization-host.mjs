@@ -1247,7 +1247,7 @@ function assembleOrganizationHost(c, options) {
       if (!Object.hasOwn(patch, 'pluginOutbound')) return null;
       let next;
       try {
-        next = pluginOutboundSettings(patch.pluginOutbound) ?? startupPolicy;
+        next = pluginOutboundSettings(patch.pluginOutbound, undefined, { origin: c.localOrigin?.() }) ?? startupPolicy;
       } catch (error) {
         throw fail(error.message, 400);
       }

@@ -2,6 +2,7 @@
 // providers. A request may suspend during an SDK call and resume after another site served a request.
 import { isDeepStrictEqual } from 'node:util';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { OWN_ORIGIN } from './runtime-origin.mjs';
 
 export function sharedOrganizationHost() {
   const scopes = new AsyncLocalStorage();
@@ -171,6 +172,8 @@ export function sharedPortalOptions(primary, portal) {
     'importedSources',
   ])
     options[key] = portal[key];
+  // The socket belongs to the first portal, whose origin the shared settings name.
+  if (options[OWN_ORIGIN]) options[OWN_ORIGIN] = { written: options[OWN_ORIGIN].written };
   return { ...options, port: portal.port ?? 0, preset: null, initial: undefined };
 }
 
