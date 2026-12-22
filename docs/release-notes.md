@@ -69,6 +69,14 @@ Then check the lists below for what your project uses.
   by its position. The finding lines of the `bootstrap-report` text now start with the severity and the code.
 - In JSON, `ok` is `true` exactly when the command exits with 0. A strict report with findings has `ok: false` and no
   `error`. Check `error` for a command that could not run.
+- `mirage start`, `dev` and `serve` refuse a repeated single-value option; the last value no longer wins. Remove the
+  extra value from a command or script. Existing npm scripts keep working: `npm run start -- --preset alt` still
+  replaces the preset of the script. Replace `npm run mirage:dev:debug -- --debug-port <n>` by
+  `npm run mirage:dev -- --debug-port <n>`. A script runner other than npm may need the option removed from the script.
+- `mirage inspect` refuses an unknown `--preset-mode`, and so does `mirage serve`. With `--json` its failures now have
+  the codes of `lense mirage inspect`: `invalid_argument`, `configuration_error` or `command_failed` instead of
+  `MIRAGE_FAILED`. A missing `--config` file is `CONFIG_NOT_FOUND` in every Mirage command. `lense mirage inspect` now
+  also refuses `--portal` without `--project`, and `--source` or `--solution-root` beside `--project`.
 - `mirage demo` refuses a repeated option, and the `mirage capture-*` commands refuse `--preset` also with `--help`.
   Give each option once and pass `--preset` to `mirage serve`.
 - A file named `<name>.local.yml`, `.local.yaml` or `.local.json` beside a version 2 project file is now read and checked

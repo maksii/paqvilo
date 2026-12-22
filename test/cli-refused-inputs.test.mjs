@@ -18,6 +18,7 @@ import { TOOL_OPTIONS, parseToolArgs } from '../mirage/tool-options.mjs';
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import { cli, runMirage, runtimeHost } from './helpers/mirage-in-process.mjs';
 import { contosoCatalogue, smallPortal } from './helpers/small-portal.mjs';
+import { npmCliPath } from '../scripts/npm-cli.mjs';
 import { writeGeneratedSolution } from '../mirage/test/support/generated-solution.mjs';
 
 test('inspect refuses an unknown startup preset and lists the available ones', async (t) => {
@@ -154,4 +155,67 @@ test('inspect of a portal site reads the Solutions of --solution-root', async (t
   );
   assert.deepEqual(JSON.parse(none.stdout).solutionLayers, []);
   assert.deepEqual(JSON.parse(none.stdout).diagnostics, []);
+});
+
+// Under an npm script only what the script itself gives once is a default: npm names the script in the environment.
+const underScript = (script, args, event = 'start') =>
+  parseOptions(
+    { args, options: LENSE_OPTIONS, allowPositionals: true },
+    { scriptDefaults: () => true, env: { npm_lifecycle_event: event, npm_lifecycle_script: script } },
+  ).values;
+const ONCE = '--preset may be given only once';
+const START = 'paqvilo mirage start --preset base';
+
+test('one value after -- replaces the one the npm script gives', () => {
+  const twice = ['--preset', 'base', '--preset', 'alt'];
+  assert.equal(underScript(START, twice).preset, 'alt');
+  assert.equal(underScript('paqvilo mirage start --preset=base', twice).preset, 'alt');
+  assert.equal(underScript(`node build.mjs && ${START}`, twice).preset, 'alt');
+  assert.equal(underScript(START, ['--state', 'a.json', ...twice]).state, 'a.json');
+});
+
+test('a repeated value that is not the npm script’s default is refused with the command to run', () => {
+  const values = (...names) => names.flatMap((name) => ['--preset', name]);
+  const correction = `${ONCE}. Run: npm run start -- --preset <value>`;
+  for (const [script, args, message, event] of [
+    // Twice after `--`, or once in the script that calls this one and once after `--`.
+    [START, values('base', 'a', 'b'), correction],
+    ['paqvilo mirage start', values('a', 'b'), correction],
+    // Twice in the script itself, in another command of it, as part of another name, or outside a script.
+    [`${START} --preset other`, values('base', 'other'), ONCE],
+    [`${START} && node report.mjs`, values('a', 'b'), ONCE],
+    ['paqvilo mirage start --preset-mode always', values('a', 'b'), correction],
+    ['node --test', values('a', 'b'), ONCE],
+    [undefined, values('a', 'b'), ONCE],
+    ['paqvilo mirage start', values('a', 'b'), ONCE, 'my script'],
+  ])
+    assert.throws(() => underScript(script, args, event), { code: 'invalid_argument', message }, String(script));
+});
+
+test('npm run replaces the preset of a script, also through a second script, and names the script for a third value', async (t) => {
+  const { directory, write } = smallPortal(t);
+  const serve = `node ${JSON.stringify(cli)} mirage serve --site contoso --port 0 --preset base-preset`;
+  write('package.json', {
+    private: true,
+    scripts: { start: serve, 'start:alt': 'npm run start -- --preset alt-preset' },
+  });
+  // The presets do not exist, so the refusal names the one that was selected and nothing starts.
+  const npm = async (...args) => {
+    const child = spawn(process.execPath, [npmCliPath(process.execPath, process.env), 'run', ...args], {
+      cwd: directory,
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    let stderr = '';
+    child.stderr.setEncoding('utf8').on('data', (chunk) => (stderr += chunk));
+    await once(child, 'close');
+    return stderr;
+  };
+  // One after another: they share the state file of the site.
+  assert.match(await npm('start'), /Preset 'base-preset' not found/);
+  assert.match(await npm('start', '--', '--preset', 'typed-preset'), /Preset 'typed-preset' not found/);
+  assert.match(await npm('start:alt'), /Preset 'alt-preset' not found/);
+  assert.match(
+    await npm('start:alt', '--', '--preset', 'typed-preset'),
+    /--preset may be given only once\. Run: npm run start -- --preset <value>/,
+  );
 });

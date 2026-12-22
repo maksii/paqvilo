@@ -1,6 +1,14 @@
 // Direct command syntax, independent of runtime setup or input discovery.
 import { MIRAGE_INSPECT_OPTIONS } from '../lense/cli-options.mjs';
-import { dataAction, joinNegativeValues, parseRaw } from './tool-options.mjs';
+import { RUNTIME_KINDS, choiceMessage } from './lib/runtime-config.mjs';
+import { SIMULATION_LEVELS } from './lib/simulation-settings.mjs';
+import {
+  assertPathOptions,
+  assertSourceProfileFlags,
+  dataAction,
+  joinNegativeValues,
+  parseRaw,
+} from './tool-options.mjs';
 
 // The options each direct Mirage command accepts: the parser refuses any other, and its help lists exactly these.
 const sourceOptions = [
@@ -177,10 +185,44 @@ export function parseMirageOptions(argv) {
   return parseRaw(
     { args: joinNegativeValues(argv, options), allowPositionals: true, tokens: true, options },
     {
-      allowOverrides: ([command = 'serve']) => command === 'serve',
+      scriptDefaults: ([command = 'serve']) => command === 'serve',
       accepted: ([command = 'serve']) => MIRAGE_COMMAND_OPTIONS[command],
     },
   );
+}
+
+// The input files and directories a command names must exist; checked after the option and value checks, before reading.
+const INPUT_PATHS = {
+  config: 'file',
+  project: 'file',
+  source: 'dir',
+  repo: 'dir',
+  'solution-root': 'dir',
+  scenario: 'file',
+  'pack-module': 'module',
+};
+export const assertInputPaths = (args) => assertPathOptions(args, INPUT_PATHS);
+
+/** The options with a fixed list of values. The refusal names the option; one of a configured value names its key. */
+const VALUE_CHOICES = {
+  runtime: RUNTIME_KINDS,
+  simulation: SIMULATION_LEVELS,
+  'preset-mode': ['bootstrap', 'always'],
+  'data-model': ['standard', 'enhanced'],
+};
+export function assertValueChoices(args) {
+  for (const [option, choices] of Object.entries(VALUE_CHOICES))
+    if (args[option] !== undefined && !choices.includes(args[option]))
+      throw new Error(choiceMessage(`--${option}`, choices, args[option]));
+}
+
+/** Refuses options that select a source in two ways, or a part of a source that is not selected. */
+export function assertSourceSelection(args) {
+  assertSourceProfileFlags(args);
+  if (args['source-profile'] && args['source-profile'] !== 'default' && args.source && !args.site)
+    throw new Error('--source-profile with --source requires --site to select the remaining components.');
+  if (args.portal && !args.project) throw new Error('--portal selects a portal from --project.');
+  if (args.project && args.source) throw new Error('Use either --project or --source, not both.');
 }
 
 export function checkMirageSyntax({ positionals, tokens, values }) {

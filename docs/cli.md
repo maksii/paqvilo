@@ -74,10 +74,13 @@ MSYS_NO_PATHCONV=1 npx --no-install paqvilo lense resources --site portal --page
 - String options accept `--option=value`, which is how to pass a value beginning with `-` (`--search=--help`).
 - `--` ends options: later arguments are positional, never help or JSON flags
   (`paqvilo init --name portal-project -- ./-portal`).
-- Repeatable options collect all values (`--solution-root A --solution-root B`). On `mirage start`, `mirage dev`
-  and `mirage serve`, the last value of a single-value option wins. For example, when a script supplies
-  `--preset base`, `npm run start -- --preset alt` selects `alt`. The same rule applies to `--state`.
-  Other commands refuse duplicates with `--X may be given only once` ([argument errors](#argument-errors)).
+- Repeatable options collect all values (`--solution-root A --solution-root B`). Every other option is given once: a
+  repeat is refused with `--X may be given only once` ([argument errors](#argument-errors)).
+- An npm script that starts a Mirage (`mirage start`, `dev` or `serve`) can hold defaults. An option after `--` replaces
+  the same option of the script. For example, with `"start": "paqvilo mirage start --preset base"`,
+  `npm run start -- --preset alt` selects `alt`. This applies to one value after `--` and to a script that gives the
+  option once. When a second script already passes the option on, as `mirage:dev:debug` does with `--debug-port`, call
+  the first script instead: `npm run mirage:dev -- --debug-port 9333`. The refusal names that command.
 - Relative `--config` paths resolve from the current directory (for `init [dir]`, from that project directory); export
   roots follow the catalogue rules ([configuration](configuration.md)). `--repo` or `PAQVILO_REPO` selects the portal
   checkout.
@@ -205,11 +208,15 @@ workspace that creates that file. Other argument errors keep the code of their c
 | Lense commands, Mirage lifecycle (`init`, `start`, `status`, `stop`), `analyze` | `invalid_argument`                                                    |
 | `paqvilo init`, `setup`, `doctor --setup`                                       | `INIT_FAILED`, `SETUP_FAILED`, `SETUP_CHECK_FAILED`                   |
 | `paqvilo dataverse <command>`                                                   | `DATAVERSE_COMMAND_FAILED`                                            |
-| Direct Mirage commands and public tools                                         | `MIRAGE_FAILED`                                                       |
+| Other direct Mirage commands and public tools                                   | `MIRAGE_FAILED`                                                       |
 | A public Mirage tool's `--help` with an invalid argument beside it              | `INVALID_ARGUMENT`                                                    |
 | `mirage trace`                                                                  | `InvalidArguments` ([request tracing](../mirage/docs/tracing.md#cli)) |
 
 A rejected duplicate option is `invalid_argument`.
+
+`paqvilo mirage inspect` and `paqvilo lense mirage inspect` give the same failure the same exit status, code and
+message: `invalid_argument` for a wrong option or value, `configuration_error` for a catalogue or project that cannot be
+used and `command_failed` for a failure of the inspection itself, beside the codes that name their cause.
 
 ### Errors about names, files and ports
 
