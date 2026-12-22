@@ -181,6 +181,17 @@ function postedChoices(value) {
   return value;
 }
 
+// What a lookup postback that cannot be bound was about: the column, the table written, the tables the form posted and
+// the many-to-one relationships the column has in the mappings (a missing one is the usual cause).
+function lookupContext(field, mapping, entities, relationships) {
+  const quoted = entities.filter(Boolean).map((name) => `'${name.slice(0, LOGICAL_NAME_LIMIT)}'`);
+  const posted = quoted.length ? [...new Set(quoted)].slice(0, 4).join(', ') : 'none';
+  const candidates = relationships.map(([navigation, relation]) => `${navigation} (${relation.entity})`);
+  return `column '${field.name}' of table '${mapping?.logicalName}', posted lookup table ${posted}; candidate relationships: ${
+    candidates.join(', ') || 'none'
+  }`;
+}
+
 function applyNativeLookup(field, value, posted, descriptor, mapping, submission, store) {
   const relationships = Object.entries(mapping?.relationships ?? {}).filter(
     ([, relation]) => relation.many === false && relation.from === field.name,
@@ -190,7 +201,9 @@ function applyNativeLookup(field, value, posted, descriptor, mapping, submission
   const postedEntities = wire
     ? posted.filter(([name]) => name === wire + '_entityname').map(([, text]) => text)
     : [submission.context.lookups?.[field.name]?.entity ?? ''];
-  if (postedEntities.length > 1) throw new NativePostbackError('Ambiguous native lookup target');
+  const refusal = (reason) =>
+    new NativePostbackError(`${reason}: ${lookupContext(field, mapping, postedEntities, relationships)}.`);
+  if (postedEntities.length > 1) throw refusal('Ambiguous native lookup target');
   // An unselected native lookup posts both hidden controls as empty.
   const entities = postedEntities.filter((text) => text !== '');
   const targets = entities.length
@@ -198,7 +211,7 @@ function applyNativeLookup(field, value, posted, descriptor, mapping, submission
     : relationships;
   if (value == null) {
     if (!relationships.length || (entities.length && !targets.length))
-      throw new NativePostbackError('Native lookup target is unresolved');
+      throw refusal('Native lookup target is unresolved');
     // A polymorphic column has several navigation names but one stored
     // value. Clearing each navigation separately supplies the same column
     // twice; use the source-bound column's explicit null instead.
@@ -206,7 +219,7 @@ function applyNativeLookup(field, value, posted, descriptor, mapping, submission
     else submission.body.values[field.name] = null;
     return;
   }
-  if (targets.length !== 1) throw new NativePostbackError('Native lookup target is unresolved');
+  if (targets.length !== 1) throw refusal('Native lookup target is unresolved');
   const [navigation, relation] = targets[0],
     target = store.resolveMapping(relation.entity);
   delete submission.body.values[field.name];

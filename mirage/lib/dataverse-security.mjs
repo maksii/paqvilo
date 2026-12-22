@@ -9,6 +9,7 @@ import { cascadeAction } from './relationship-cascade.mjs';
 import { guidKey } from './dataverse-values.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { uuidV5 } from './uuid-v5.mjs';
+import { untrackedMember } from './state-tracking.mjs';
 import { RECORD_FILTER_DEPTH, recordFilterAdmits } from './record-filter.mjs';
 
 export { uuidV5 };
@@ -1259,10 +1260,13 @@ export function stampSeededOwnership(store, settings, { schema } = {}) {
     const owner = ownerColumns(store, { id: systemId, logical_name: 'systemuser' });
     let changed = 0;
     for (const { logical, own } of tableInfo(store, schema)) {
-      const rows = store.state.tables[logical];
+      // Looking hands no table out (state-tracking.mjs): only one with a row to fill counts as taken by this transaction.
+      const rows = untrackedMember(store.state.tables, logical);
       if (TABLE_DEFS[logical] || !rows?.length) continue;
       const columns = seededOwnershipColumns(store, schema, logical, own);
-      if (columns) changed += stampSeededRows(rows, columns, user, owner);
+      if (!columns) continue;
+      if (rows.some((row) => lacksSeededOwnership(row, columns, user, owner)))
+        changed += stampSeededRows(store.state.tables[logical], columns, user, owner);
     }
     return changed;
   });
@@ -1272,7 +1276,7 @@ export function stampSeededOwnership(store, settings, { schema } = {}) {
 function seededOwnershipColumns(store, schema, logical, own) {
   // Only columns the table declares (mapping fields or field metadata, Solution attributes): a seeded row never gains
   // a column its table does not have.
-  const mapping = store.state.mappings[logical];
+  const mapping = untrackedMember(store.state.mappings, logical);
   // The simulated platform's own tables (dataverseOnly stand-ins: message catalogue, solutions, processes, custom
   // APIs) are seeded by the runtime, not by a dataset; a table made through the metadata API is a business table.
   if (mapping?.dataverseOnly === true && mapping.dataverseMetadata?.createdByMetadataApi !== true) return null;
@@ -1296,15 +1300,16 @@ function missingSeededOwnership(row, { created, modified, ownedRow, declared }, 
   return missing;
 }
 
+const lacksSeededOwnership = (row, ...seeded) =>
+  Boolean(row) && typeof row === 'object' && Object.keys(missingSeededOwnership(row, ...seeded)).length > 0;
+
 // Fills the missing creator and owner columns of a table's rows in place; returns the number of rows changed.
 function stampSeededRows(rows, columns, user, owner) {
   let changed = 0;
   for (let index = 0; index < rows.length; index++) {
     const row = rows[index];
-    if (!row || typeof row !== 'object') continue;
-    const missing = missingSeededOwnership(row, columns, user, owner);
-    if (!Object.keys(missing).length) continue;
-    rows[index] = { ...row, ...structuredClone(missing) };
+    if (!lacksSeededOwnership(row, columns, user, owner)) continue;
+    rows[index] = { ...row, ...structuredClone(missingSeededOwnership(row, columns, user, owner)) };
     changed++;
   }
   return changed;

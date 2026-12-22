@@ -30,7 +30,7 @@ test('debug events omit payloads and query values, preserve failures and isolate
     requests = [];
   globalThis.fetch = async (url, init) => {
     requests.push({ url, init });
-    if (url.endsWith('/status')) return new Response('{}');
+    if (url.includes('/api/status')) return new Response('{}');
     if (url.endsWith('/context')) return new Response('{}', { headers: { 'x-sim-csrf': 'private-token' } });
     if (init.method === 'PATCH') return new Response('{"error":{"message":"private-message"}}', { status: 403 });
     return new Response('{"value":[]}');

@@ -81,4 +81,7 @@ parentheses, `and`, `or` and `not`. Invalid filters, unsupported query functions
 return 501. Narrow large queries with a filter. This provider excludes continuation tokens, batch operations,
 typed EDM annotations, authentication and hosted envelope fidelity.
 
+Processes can use the same tables, with continuation, batches and typed values, through the
+[Azure SDK endpoints](azure-sdk-endpoints.md).
+
 Run `node --test mirage/test/connector-azure-tables.test.mjs` from the repository root to exercise the HTTP-triggered flow.

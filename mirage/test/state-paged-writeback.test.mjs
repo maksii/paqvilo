@@ -140,7 +140,7 @@ test('state-returning admin routes stream stored tables and answer summaries wit
   assert.equal(summary.body.data, undefined, 'A summary carries no table rows');
   assert.equal(summary.body.status.tableCounts.item, 3000);
   assert.equal(summary.body.config.permissionMode, 'permissive');
-  const full = await post('/reload');
+  const full = await post('/reload?full=1');
   assert.equal(full.status, 200);
   assert.equal(full.body.data.item.length, 3000);
   assert.deepEqual(full.body.data.item[2999], sim.store.state.tables.item[2999]);

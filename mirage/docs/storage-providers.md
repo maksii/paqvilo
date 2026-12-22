@@ -9,6 +9,7 @@ SharePoint documents) go through one small storage contract instead of the state
 | in-memory                   | `mirage/lib/storage-memory.mjs`     | Real implementation used in place of `local-disk` when a runtime has no state directory.     |
 | `azurite`                   | `mirage/lib/storage-azurite.mjs`    | Real Blob REST client for an Azurite you run; refuses non-loopback endpoints. Never started. |
 | `pack:<packId>/<name>`      | your pack's `storageProviders`      | Your implementation, checked by the shared contract suite.                                   |
+| Azure SDK clients           | [endpoints](azure-sdk-endpoints.md) | Loopback Blob, Queue and Table endpoints that serve these providers to other processes.      |
 | Azure Storage, other clouds | none                                | Refused: every endpoint must be loopback.                                                    |
 
 `mirage/lib/storage-provider.mjs` holds the contract (`ProviderError`, `validateKey`, `assertProvider`, `guardProvider`,
@@ -31,6 +32,7 @@ whose `id` is the configured id) and the operations it declares:
 | `sas(key, { permission: 'r' \| 'w' \| 'rw', expiresOn })`, `verifySas(url, opts)`  | Signed URL and its server-side check (`{ key, permission, expiresOn }`).                                                                                                          |
 | `close()`                                                                          | Releases handles; later calls answer `Unavailable`.                                                                                                                               |
 | `preflight({ signal, progress })` (optional)                                       | `{ ready, reason? }`. Without it the provider is reported declared (`placeholder`), never satisfied.                                                                              |
+| `readSync(key)` (optional)                                                         | The whole object as a Buffer, at once. A plug-in handler's `downloadFile` needs it. Local disk and in memory have it; Azurite cannot.                                             |
 
 **Preflight probes** run under an idle guard: a probe that makes no progress for 30 seconds
 (`PREFLIGHT_IDLE_TIMEOUT_MS`) ends `unknown` with `PROVIDER_PREFLIGHT_TIMEOUT`; each `progress()` call restarts the

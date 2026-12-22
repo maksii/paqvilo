@@ -1221,6 +1221,9 @@ export function summaryLink(fieldId, message, linksEnabled, focusId = fieldId) {
   return `<a href='#${attr(labelId)}' onclick='javascript:scrollToAndFocus("${attr(jsText(fieldId + '_label'))}","${attr(jsText(focusId))}");return false;' ${referenceControlAttribute(fieldId)}>${message} </a>`;
 }
 
+/** The stock date picker's format message. The platform leaves its second placeholder unfilled (hosted captures). */
+export const dateFormatMessage = (label) => `${label} must have a valid date format. Example: {1}`;
+
 /** Native validators (ASP.NET ids, Page_Validators expandos) for one field. */
 function fieldValidators(field, { linksEnabled, numberCopyLocale }) {
   // CellTemplate instantiates validators unless the field itself is read-only; a read-only
@@ -1275,7 +1278,7 @@ function fieldValidators(field, { linksEnabled, numberCopyLocale }) {
     integer: ['IntegerValidator', nativeNumberFormatMessage(field, numberCopyLocale, 'integer')],
     decimal: ['FloatValidator', nativeNumberFormatMessage(field, numberCopyLocale, 'decimal')],
     double: ['FloatValidator', nativeNumberFormatMessage(field, numberCopyLocale, 'double')],
-    datetime: ['DateFormatValidator', `${label} must have a valid date format.`],
+    datetime: ['DateFormatValidator', dateFormatMessage(label)],
   }[field.control];
   const formatValidator = format && {
     id: `${format[0]}${id}`,

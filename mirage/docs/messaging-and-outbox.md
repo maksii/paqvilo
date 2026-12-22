@@ -38,8 +38,12 @@ transaction, so the message rolls back with it.
   `deadLetter: false`.
 - A `scheduledEnqueueTime` hides the message until due. Time comes from the injected clock, else the store's, so a
   test can move a fixed clock to expire locks and release scheduled messages.
-- Not modelled: a topic is one entity with one implicit subscription; no rules, filters, sessions, auto-forwarding or
-  time-to-live. The descriptor is `message-bus:local` at `behaviour`.
+- `queues` and `topics` declare entities with their own delivery limit, lock time and subscription filters:
+  [Service Bus entities](azure-sdk-endpoints.md#service-bus-entities). An undeclared topic is one entity with one implicit
+  subscription. Sessions, SQL filters and auto-forwarding are not modelled. The descriptor is `message-bus:local` at
+  `behaviour`.
+- Processes with an Azure SDK client can use the same entities through the
+  [Service Bus endpoint](azure-sdk-endpoints.md).
 
 ## Queue message fields
 
@@ -115,14 +119,15 @@ per kind, and the normalized result parses again unchanged. A refusal names the 
 `Unknown sites.example.mirage.providers.messaging.sb key 'retry' for kind servicebus-emulator` or
 `sites.example.mirage.providers.messaging.sb.connectionString is required (env:NAME)`.
 
-| Key                                         | Values                                                                                                                                                            |
-| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `providers.messaging.<id>.kind`             | Required: `local-queue`, `servicebus-emulator` or `pack:<packId>/<name>`. An undeclared `local` id is added as `local-queue` with the default retry.              |
-| `providers.messaging.<id>.retry`            | `local-queue` and pack kinds: `maxAttempts` 1–100, `backoffMs` at most 32 delays of 0–86400000, `deadLetter`. Not for the emulator: its `config.json` owns those. |
-| `providers.messaging.<id>.lockDurationMs`   | `local-queue` only; 1000–300000.                                                                                                                                  |
-| `providers.messaging.<id>.connectionString` | Required for `servicebus-emulator`; `env:NAME` only. The endpoint must be `sb://` on loopback with `UseDevelopmentEmulator=true`.                                 |
-| `providers.messaging.<id>.amqpPort`         | `servicebus-emulator` only; default 5672. The port in `Endpoint` is the management port, not used for AMQP.                                                       |
-| `providers.messaging.endpoints`             | `{ '<serviceendpoint id or name>': '<provider id>/<entity>' }`; the provider id must be declared.                                                                 |
+| Key                                          | Values                                                                                                                                                            |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `providers.messaging.<id>.kind`              | Required: `local-queue`, `servicebus-emulator` or `pack:<packId>/<name>`. An undeclared `local` id is added as `local-queue` with the default retry.              |
+| `providers.messaging.<id>.retry`             | `local-queue` and pack kinds: `maxAttempts` 1–100, `backoffMs` at most 32 delays of 0–86400000, `deadLetter`. Not for the emulator: its `config.json` owns those. |
+| `providers.messaging.<id>.lockDurationMs`    | `local-queue` only; 1000–300000.                                                                                                                                  |
+| `providers.messaging.<id>.queues`, `.topics` | `local-queue` only: [declared entities](azure-sdk-endpoints.md#service-bus-entities).                                                                             |
+| `providers.messaging.<id>.connectionString`  | Required for `servicebus-emulator`; `env:NAME` only. The endpoint must be `sb://` on loopback with `UseDevelopmentEmulator=true`.                                 |
+| `providers.messaging.<id>.amqpPort`          | `servicebus-emulator` only; default 5672. The port in `Endpoint` is the management port, not used for AMQP.                                                       |
+| `providers.messaging.endpoints`              | `{ '<serviceendpoint id or name>': '<provider id>/<entity>' }`; the provider id must be declared.                                                                 |
 
 `api.providers.messaging` is `{ bus, buses, settings, organizationUri }`: `bus` is the default (local) bus; `buses`
 holds every declared provider by id (`local-queue` ids share the local table, a `servicebus-emulator` id is the core
@@ -157,6 +162,36 @@ The outbox captures messages as rows of `paqvilo_outboxentry` and keeps the newe
   `factory({ name, clock, ids, own })` returns a function or `{ observe(entry), settle?(), close?() }`. An observer sees
   each entry after its transaction commits and cannot replace or veto it; its error is `OUTBOX_HANDLER_FAILED`. A
   `pack:` kind naming no pack with `outboxHandlers` fails host start with `PROVIDER_NOT_REGISTERED`.
+
+### Connector send actions
+
+A connection with `provider: outbox` records the send actions of a flow (or a canvas or code app) in the outbox. It
+needs no pack and no credentials. **Nothing is sent.**
+
+```yaml
+connections:
+  x_chat: { connector: shared_teams, provider: outbox, evidence: Invented local capture }
+  x_mail: { connector: shared_office365, provider: outbox, evidence: Invented local capture }
+```
+
+The key is the logical name of the flow's connection reference, the connection ID a deployment profile binds, or the
+connector ID for an action without a reference. Read the entries with `GET /_sim/api/outbox?channel=teams`.
+
+| Connector          | Channel   | Actions (operation IDs)                                                                                                                                                                                                                                                                                                                                                     |
+| ------------------ | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `shared_teams`     | `teams`   | `PostMessageToConversation`, `PostCardToConversation`, `ReplyWithMessageToConversation`, `ReplyWithCardToConversation`, `PostMessageToSelf`, `PostMessageToChannel`, `PostMessageToChannelV2`, `PostMessageToChannelV3`, `PostReplyToMessage`, `PostReplyToMessageV2`, `PostChannelNotification`, `PostUserNotification`, `PostChannelAdaptiveCard`, `PostUserAdaptiveCard` |
+| `shared_office365` | `outlook` | `SendEmailV2`, `SendEmail`, `SharedMailboxSendEmailV2`, `SharedMailboxSendEmail`                                                                                                                                                                                                                                                                                            |
+| `shared_outlook`   | `outlook` | `SendEmailV2`, `SendEmail`                                                                                                                                                                                                                                                                                                                                                  |
+| `shared_sendmail`  | `email`   | `SendEmailV3`, `SendEmail`                                                                                                                                                                                                                                                                                                                                                  |
+
+- **Teams.** `to` holds the chat recipients, or `<team id>/<channel id>` for a channel post. `from` is the "Post as"
+  value. A card is stored as its JSON text. The action answers `{ id }` with the entry ID.
+- **Mail.** `to`, `cc` and `bcc` are split at `;` (the Mail connector also at `,`). Attachments follow the
+  [attachment rules](#outbox). The action answers no content.
+- **Failures.** A send without a recipient, message or (mail) subject fails with 400 and records nothing.
+- Other actions of these connectors, the ones that wait for a response included, stay unsupported. Mock or disable
+  them, or serve them with a [pack connector](operations.md#connections-and-connectors).
+- An entry joins the run's transaction, so a failed transaction records nothing.
 
 ### Email outbox
 

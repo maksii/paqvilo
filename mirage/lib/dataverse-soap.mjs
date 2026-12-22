@@ -7,6 +7,7 @@ import { DataError } from './data-error.mjs';
 import { bypassStepIds as parseBypassStepIds } from './plugin-bypass.mjs';
 import { assertPluginMessageAdmission } from './plugin-message-admission.mjs';
 import { runEntryMessage } from './plugin-platform-messages.mjs';
+import { retrievePrincipalAccess } from './dataverse-principal-access.mjs';
 
 // The service's own built-in messages without a plug-in pipeline (record messages run theirs in the record handlers).
 const SOAP_UNPIPELINED = new Set([
@@ -44,6 +45,7 @@ import { queryExpressionXml, recordCountsXml, resultsetXml, rolePrivilegesXml } 
 import { managedPropertyName, relationshipsOf } from './dataverse-standard.mjs';
 import { resultsOf } from './dataverse-soap-registry.mjs';
 import { associationRequestBinding } from './plugin-association.mjs';
+import { assertParentCustomer, lookupReferenceTable } from './reference-target.mjs';
 import { captureSdkResponseAsync } from './plugin-response.mjs';
 import { soapSdkResults } from './dataverse-soap-sdk-values.mjs';
 import { withPluginRequestTag } from './plugin-request-tag.mjs';
@@ -84,6 +86,10 @@ export const SOAP_MESSAGES = Object.freeze([
   'ExecuteTransaction',
   'ExecuteFetch',
   'UpdateMultiple',
+  'CreateMultiple',
+  'UpsertMultiple',
+  'DeleteMultiple',
+  'RetrievePrincipalAccess',
   'RetrieveTotalRecordCount',
   'RetrieveUserPrivileges',
 ]);
@@ -164,18 +170,23 @@ function valueOf(node) {
   }
 }
 
+// The generic OrganizationRequest names its message in RequestName, and WCF omits its i:type when the runtime type is
+// the declared one. A typed request carries the message in its type (or element) name.
+function messageOf(node) {
+  const type = typeKey(node);
+  const generic = !type || type.name === 'OrganizationRequest';
+  const named = generic ? kidText(node, NS.a, 'RequestName') : null;
+  if (type?.name === 'OrganizationRequest') return named;
+  return named || (type?.name ?? node.name).replace(/Request$/, '');
+}
+
 // An OrganizationRequest (Execute's request, or one item of a collection): the message name and its Parameters.
-// The generic OrganizationRequest names its message in RequestName; typed requests carry it in their type name.
 function requestOf(node) {
   const suppliedId = kid(node, NS.a, 'RequestId');
   const requestId = !suppliedId || isNilNode(suppliedId) ? undefined : suppliedId.text.trim();
   if (requestId !== undefined && !GUID.test(requestId))
     throw invalid('OrganizationRequest.RequestId requires a GUID value.');
-  const type = typeKey(node);
-  const name =
-    type?.name === 'OrganizationRequest'
-      ? kidText(node, NS.a, 'RequestName')
-      : (type?.name ?? node.name).replace(/Request$/, '');
+  const name = messageOf(node);
   const params = new Map();
   for (const pair of kids(node, NS.a, 'Parameters')) {
     const key = kidText(pair, NS.b, 'key');
@@ -406,6 +417,7 @@ async function web(
       bypassCustomAsync: s.bypassCustomAsync === true,
       bypassStepIds: s.bypassStepIds ?? [],
       systemParameters: s.systemParameters,
+      sdkReferences: true,
       sdkQuery,
       sdkColumns,
       sdkTarget,
@@ -449,14 +461,21 @@ async function captureSoapResponse(s, operation, entity, execute) {
 }
 
 // Lookup columns are set through their navigation (the relationship whose lookup is the column).
-function lookupNav(store, mapping, attribute) {
+// A lookup to several tables has a navigation for each: the one to `table` is taken.
+function lookupNav(store, mapping, attribute, table) {
   const relationships = relationshipsOf(store, mapping.logicalName, mapping.relationships);
   if (relationships[attribute]?.many === false) return attribute;
-  return (
-    Object.keys(relationships).find(
-      (nav) => relationships[nav].many === false && relationships[nav].from === attribute,
-    ) ?? attribute
+  const navigations = Object.keys(relationships).filter(
+    (nav) => relationships[nav].many === false && relationships[nav].from === attribute,
   );
+  return navigations.find((nav) => relationships[nav].entity === table) ?? navigations[0] ?? attribute;
+}
+
+/** The table a lookup reference is looked up in, with the navigation to it. */
+function lookupReference(s, mapping, name, reference) {
+  const table = lookupReferenceTable(s.api.store, mapping, name, reference.logicalName);
+  assertParentCustomer(mapping, name, mappingOf(s.api, table).logicalName);
+  return { table, nav: lookupNav(s.api.store, mapping, name, table) };
 }
 
 // A decimal or Money lexeme is parsed as the Web API parses its JSON number: no digit goes through Number.
@@ -508,14 +527,17 @@ function attributesJson(s, entity) {
 }
 
 function writeAttributeJson(s, entity, mapping, out, name, value) {
-  const nav = lookupNav(s.api.store, mapping, name);
+  const { store } = s.api;
   if (value?.type === 'EntityReference') {
-    if (value.id == null && !value.keyAttributes?.size) out[`${nav}@odata.bind`] = null;
+    if (value.id == null && !value.keyAttributes?.size) out[`${lookupNav(store, mapping, name)}@odata.bind`] = null;
     else if (!value.logicalName) throw invalid(`The lookup ${name} names no entity.`, '0x80048d19');
-    else out[`${nav}@odata.bind`] = `/${setOf(s.api, value.logicalName)}(${recordKey(s.api, value, 'lookup')})`;
+    else {
+      const { table, nav } = lookupReference(s, mapping, name, value);
+      out[`${nav}@odata.bind`] = `/${setOf(s.api, table)}(${recordKey(s.api, value, 'lookup')})`;
+    }
   } else if (value == null) {
-    const lookup = fieldKind(s.api.store.fieldDefinition(entity.logicalName, name, s.api.metadataFields)) === 'lookup';
-    if (lookup) out[`${nav}@odata.bind`] = null;
+    const lookup = fieldKind(store.fieldDefinition(entity.logicalName, name, s.api.metadataFields)) === 'lookup';
+    if (lookup) out[`${lookupNav(store, mapping, name)}@odata.bind`] = null;
     else out[name] = null;
   } else out[name] = jsonValue(value, name);
 }
@@ -725,18 +747,80 @@ async function updateRow(s, entity) {
   });
 }
 
-async function updateRows(s, entities) {
-  const tables = new Set(entities.map((entity) => entity.logicalName));
-  if (tables.size !== 1) throw invalid('UpdateMultiple requires the parameter Targets with the rows of one table.');
-  const mapping = mappingOf(s.api, entities[0].logicalName);
-  await web(s, 'POST', `${mapping.entitySet}/Microsoft.Dynamics.CRM.UpdateMultiple`, {
-    body: {
-      Targets: entities.map((entity) => ({
-        ...plainOf(s, entity),
-        [mapping.idColumn]: requireId(s.api, entity, 'UpdateMultiple'),
-      })),
-    },
+// The bulk messages are the Web API actions of the same names, bound to the one table their targets name.
+function bulkAction(s, message, targets, rowOf) {
+  const tables = new Set(targets.map((target) => target.logicalName));
+  if (tables.size !== 1) throw invalid(`${message} requires the parameter Targets with the rows of one table.`);
+  const mapping = mappingOf(s.api, targets[0].logicalName);
+  return web(s, 'POST', `${mapping.entitySet}/Microsoft.Dynamics.CRM.${message}`, {
+    body: { Targets: targets.map((target) => rowOf(mapping, target)) },
+    query: partitionQuery(s),
   });
+}
+
+const updateRows = (s, entities) =>
+  bulkAction(s, 'UpdateMultiple', entities, (mapping, entity) => ({
+    ...plainOf(s, entity),
+    [mapping.idColumn]: requireId(s.api, entity, 'UpdateMultiple'),
+  }));
+
+// How a bulk target's key attributes name its row. A key holding the primary key (an elastic row's id and partitionid,
+// which the SDK sends as strings) is the row's own columns; any other key is addressed as Upsert addresses it.
+function bulkKey(mapping, target) {
+  const keys = target.keyAttributes;
+  if (keys.has(mapping.idColumn))
+    return Object.fromEntries([...keys].map(([name, item]) => [name, item?.value ?? item]));
+  return { '@odata.id': `${mapping.entitySet}(${keyPredicate(target)})` };
+}
+
+// A row to create or upsert: named by its key attributes, as Upsert, else by its own id when it has one.
+function bulkRow(s, mapping, entity) {
+  const row = plainOf(s, entity);
+  if (entity.keyAttributes?.size) Object.assign(row, bulkKey(mapping, entity));
+  else if (entity.id && entity.id !== EMPTY_GUID) row[mapping.idColumn] = entity.id;
+  return row;
+}
+
+async function createRows(s, entities) {
+  const result = await bulkAction(s, 'CreateMultiple', entities, (mapping, entity) => bulkRow(s, mapping, entity));
+  return writeSoapReply(s, 'CreateMultiple', new Map([['Ids', { type: 'GuidArray', values: result.body.Ids ?? [] }]]));
+}
+
+async function upsertRows(s, entities) {
+  const result = await bulkAction(s, 'UpsertMultiple', entities, (mapping, entity) => bulkRow(s, mapping, entity));
+  const values = result.upserted.map(
+    ({ created, id }) =>
+      new Map([
+        ['RecordCreated', { type: 'boolean', value: created }],
+        ['Target', { type: 'EntityReference', logicalName: entities[0].logicalName, id }],
+      ]),
+  );
+  return writeSoapReply(s, 'UpsertMultiple', new Map([['Results', { type: 'UpsertResponses', values }]]));
+}
+
+async function deleteRows(s, references) {
+  await bulkAction(s, 'DeleteMultiple', references, (mapping, target) =>
+    target.keyAttributes?.size
+      ? bulkKey(mapping, target)
+      : { [mapping.idColumn]: requireId(s.api, target, 'DeleteMultiple') },
+  );
+  // The SDK has no DeleteMultipleResponse class, so the answer is a plain OrganizationResponse.
+  return { ...writeSoapReply(s, 'DeleteMultiple'), responseType: 'OrganizationResponse' };
+}
+
+async function principalAccessReply(s, target, principal) {
+  if (!['systemuser', 'team', 'organization'].includes(principal.logicalName))
+    throw invalid('RetrievePrincipalAccess requires a Principal that is a user, a team or the organization.');
+  const rights = await retrievePrincipalAccess(s.api, {
+    logical: mappingOf(s.api, target.logicalName).logicalName,
+    rowId: requireId(s.api, target, 'RetrievePrincipalAccess'),
+    subjectTable: principal.logicalName,
+    subjectId: requireId(s.api, principal, 'RetrievePrincipalAccess principal'),
+    context: s,
+  });
+  // The data contract writes a flags value as space-separated names.
+  const value = rights.split(', ').join(' ');
+  return reply('RetrievePrincipalAccess', new Map([['AccessRights', { type: 'AccessRights', value }]]), NS.g);
 }
 
 const fetchResultset = (s, rows) =>
@@ -832,7 +916,7 @@ async function relate(s, target, relationship, related, remove) {
       binding.navigation,
       binding.related.values.map((ref) => ref.id),
       {
-        associationParameters: parameters,
+        associationParameters: { ...parameters, RelatedEntities: binding.related },
         writeOptions: { sdkResponseToken, ...(s.partitionId == null ? {} : { partitionId: s.partitionId }) },
       },
     );
@@ -971,6 +1055,10 @@ const REQUIRED_INPUTS = {
   ExecuteTransaction: ['Requests'],
   ExecuteFetch: ['FetchXml'],
   UpdateMultiple: ['Targets'],
+  CreateMultiple: ['Targets'],
+  UpsertMultiple: ['Targets'],
+  DeleteMultiple: ['Targets'],
+  RetrievePrincipalAccess: ['Target', 'Principal'],
   RetrieveTotalRecordCount: ['EntityNames'],
   RetrieveUserPrivileges: ['UserId'],
   RetrieveEntity: [['LogicalName', 'MetadataId']],
@@ -984,6 +1072,10 @@ const REQUIRED_TYPES = {
   Retrieve: { Target: 'EntityReference' },
   RetrieveMultiple: { Query: ['QueryExpression', 'QueryByAttribute', 'Fetch'] },
   UpdateMultiple: { Targets: 'EntityCollection' },
+  CreateMultiple: { Targets: 'EntityCollection' },
+  UpsertMultiple: { Targets: 'EntityCollection' },
+  DeleteMultiple: { Targets: 'EntityReferenceCollection' },
+  RetrievePrincipalAccess: { Target: 'EntityReference', Principal: 'EntityReference' },
 };
 
 function validateRequiredInputs(name, params) {
@@ -1030,6 +1122,10 @@ function prepareRequest(base, name, params) {
     Upsert: ['Target'],
     Assign: ['Target', 'Assignee'],
     SetState: ['EntityMoniker', 'State', 'Status'],
+    CreateMultiple: ['Targets'],
+    UpsertMultiple: ['Targets'],
+    DeleteMultiple: ['Targets'],
+    RetrievePrincipalAccess: ['Target', 'Principal'],
   }[name];
   const optional = new Set([
     'tag',
@@ -1193,6 +1289,14 @@ async function runRequestCore(base, { name, params }) {
     case 'UpdateMultiple':
       await updateRows(s, p('Targets').entities);
       return reply(name);
+    case 'CreateMultiple':
+      return createRows(s, p('Targets').entities);
+    case 'UpsertMultiple':
+      return upsertRows(s, p('Targets').entities);
+    case 'DeleteMultiple':
+      return deleteRows(s, p('Targets').values);
+    case 'RetrievePrincipalAccess':
+      return principalAccessReply(s, p('Target'), p('Principal'));
     case 'ExecuteFetch': {
       // Deprecated: a RetrieveMultiple answered as resultset text.
       const rows = await retrieveMany(s, { type: 'Fetch', xml: p('FetchXml').value });

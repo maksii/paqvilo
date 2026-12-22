@@ -50,7 +50,7 @@ async function reserve(signal) {
 function interpolate(value, urls, name, identity) {
   // Substitute once: neither a supplied credential nor an interpolated URL is itself a template.
   return value.replace(
-    /\$\{(?:([\w-]+)\.)?(origin|clientId|clientSecret|tenantId|authorityUrl)\}/g,
+    /\$\{(?:([\w-]+)\.)?(origin|clientId|clientSecret|tenantId|authorityUrl|storageConnectionString|serviceBusConnectionString)\}/g,
     (_, key, field) => {
       if (field !== 'origin') {
         if (key || !identity?.[field])
@@ -97,11 +97,17 @@ function serviceApp(service, urls, owner, context, revocations, plan) {
       clientSecret: credentials.MIRAGE_CLIENT_SECRET,
       tenantId: context.dataverse?.tenantId,
       authorityUrl: context.dataverse?.authority,
+      storageConnectionString: context.azure?.MIRAGE_AZURE_STORAGE_CONNECTION_STRING,
+      serviceBusConnectionString: context.azure?.MIRAGE_SERVICEBUS_CONNECTION_STRING,
     });
   merge(plan.values, environment(service.environmentVariables));
   for (const [schema, template] of Object.entries(service.environmentVariables)) {
-    if (template?.includes('${clientSecret}'))
-      plan.secretBindings.set(schema, { secret: credentials.MIRAGE_CLIENT_SECRET, value: plan.values[schema] });
+    const secret = Object.entries({
+      clientSecret: credentials.MIRAGE_CLIENT_SECRET,
+      storageConnectionString: context.azure?.MIRAGE_AZURE_STORAGE_CONNECTION_STRING,
+      serviceBusConnectionString: context.azure?.MIRAGE_SERVICEBUS_CONNECTION_STRING,
+    }).find(([field]) => template?.includes(`\${${field}}`))?.[1];
+    if (secret) plan.secretBindings.set(schema, { secret, value: plan.values[schema] });
   }
   merge(plan.rules, service.pluginRules);
   merge(plan.operations, resolve(service.operations));
@@ -117,6 +123,7 @@ function serviceApp(service, urls, owner, context, revocations, plan) {
     MIRAGE_DATAVERSE_ORIGIN: context.dataverse?.origin ?? '',
     MIRAGE_AUTHORITY_URL: context.dataverse?.authority ?? '',
     MIRAGE_TENANT_ID: context.dataverse?.tenantId ?? '',
+    ...context.azure,
     ...credentials,
   };
   return {

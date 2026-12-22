@@ -7,6 +7,7 @@ import { organizationRecord } from './organization-context.mjs';
 import { DataError } from './data-error.mjs';
 import { ownershipTypeName, uuidV5 } from './dataverse-security.mjs';
 import { standardTableDef } from './dataverse-standard.mjs';
+import { customMessageRows, processActionRows } from './custom-process-actions.mjs';
 import { SDK_MESSAGES, pluginUnsupported } from './exported-plugins.mjs';
 import {
   CUSTOMIZED_PLATFORM_MESSAGES,
@@ -354,9 +355,9 @@ function assemblyFacts(assembly) {
 // name and every custom API (private ones flagged). A name outside the catalogue takes server-only availability and the
 // default flags.
 function messageRows(store, org, names, availability) {
-  const apis = store.state.tables.customapi ?? [];
+  const apis = customMessageRows(store);
   const privateApis = new Set(apis.filter((api) => api.isprivate === true).map((api) => api.uniquename));
-  const apiNames = new Set(apis.map((api) => api.uniquename));
+  const apiNames = new Set(store.tableRows('customapi').map((api) => api.uniquename));
   const platformNames = new Set([...Object.keys(PLATFORM_MESSAGES), ...UNRECORDED_MESSAGES]);
   const all = new Set([...platformNames, ...names, ...apis.map((api) => api.uniquename).filter(Boolean)]);
   return [...all].map((name) => {
@@ -425,7 +426,7 @@ function filterRows(store, org, availability) {
   }
   for (const [message, [allowed, available]] of Object.entries(NONE_FILTERS))
     rows.push(filter(message, 'none', allowed, available));
-  for (const api of store.state.tables.customapi ?? []) rows.push(customApiFilterRow(org, api));
+  for (const api of customMessageRows(store)) rows.push(customApiFilterRow(org, api));
   return rows;
 }
 
@@ -679,11 +680,12 @@ function stepFromRow(store, row, images) {
   return { ...step, unsupported: pluginUnsupported(step) };
 }
 
-// The API's extension policy belongs to its message, including an unbound API.
+// The API's extension policy belongs to its message, including an unbound API. A draft process action keeps its contract: its
+// name answers as an unknown operation, not as a message whose steps cannot run.
 function customApiContract(store, name) {
-  const api = store
-    .tableRows('customapi')
-    .find((row) => String(row.uniquename).toLowerCase() === String(name).toLowerCase());
+  const api = [...store.tableRows('customapi'), ...processActionRows(store, { drafts: true })].find(
+    (row) => String(row.uniquename).toLowerCase() === String(name).toLowerCase(),
+  );
   return api
     ? {
         customApi: {
@@ -796,10 +798,17 @@ export function overlayRegisteredSteps(plugins, store) {
 function upsert(store, logical, idColumn, rows, { fresh = false } = {}) {
   store.state.tables[logical] ??= [];
   const table = store.state.tables[logical];
-  const ids = new Set(rows.map((row) => String(row[idColumn]).toLowerCase()));
-  for (let i = table.length - 1; i >= 0; i--)
-    if (ids.has(String(table[i][idColumn]).toLowerCase())) store.removeRow(logical, table, i);
-  for (const row of rows) store.insertRow(logical, table, fresh ? row : structuredClone(row));
+  const idOf = (row) => String(row[idColumn]).toLowerCase(),
+    next = new Map(rows.map((row) => [idOf(row), row])),
+    kept = new Set();
+  // A row that is the same already keeps its place: a later seed of the same catalogue then changes nothing.
+  for (let i = table.length - 1; i >= 0; i--) {
+    const id = idOf(table[i]);
+    if (!next.has(id)) continue;
+    if (!kept.has(id) && isDeepStrictEqual(table[i], next.get(id))) kept.add(id);
+    else store.removeRow(logical, table, i);
+  }
+  for (const row of rows) if (!kept.has(idOf(row))) store.insertRow(logical, table, fresh ? row : structuredClone(row));
 }
 
 // Seeds sdkmessage and sdkmessagefilter, then the Solution rows when given. Runs inside a store transaction.
@@ -1412,7 +1421,7 @@ function validateStepWebhookConfig(store, handler, val) {
 }
 
 function validateStepMessage(store, messageName, stage, mode, staged, val, stepId) {
-  const customApi = store.tableRows('customapi').find((row) => row.uniquename === messageName);
+  const customApi = customMessageRows(store).find((row) => row.uniquename === messageName);
   if (customApi) {
     const policy = Number(customApi.allowedcustomprocessingsteptype ?? 0);
     if (policy === 0) throw fail('Custom Sdkmessageprocessingsteps are not allowed for this message.', '0x80090307');
@@ -1534,7 +1543,7 @@ function rememberedApiNames(store) {
   const kept = (store.state.dataverse?.customApiMessages ?? []).filter(
     (name) => name && stepped.has(String(messageId(name)).toLowerCase()),
   );
-  return [...new Set([...store.tableRows('customapi').map((api) => api.uniquename), ...kept])];
+  return [...new Set([...customMessageRows(store).map((api) => api.uniquename), ...kept])];
 }
 
 // A custom API is a message: creating one (Web API, SOAP, the Plug-in Registration Tool) gives it its sdkmessage row and
@@ -1544,8 +1553,7 @@ function rememberedApiNames(store) {
 function syncCustomApiMessages(api, released = []) {
   const { store } = api;
   const current = new Set(
-    store
-      .tableRows('customapi')
+    customMessageRows(store)
       .map((row) => row.uniquename)
       .filter(Boolean),
   );
@@ -1576,7 +1584,7 @@ function syncCustomApiMessages(api, released = []) {
 function hasUnsteppedKeptName(store) {
   const kept = store.state.dataverse?.customApiMessages ?? [];
   if (kept.length === 0) return false;
-  const current = new Set(store.tableRows('customapi').map((api) => api.uniquename));
+  const current = new Set(customMessageRows(store).map((api) => api.uniquename));
   const stepped = steppedMessageIds(store);
   return kept.some((name) => name && !current.has(name) && !stepped.has(String(messageId(name)).toLowerCase()));
 }
@@ -1595,6 +1603,16 @@ function syncAfterStepDelete(api) {
 // record write runs, with the removed names as previous names; a message a step still uses stays.
 export function releaseCustomApiMessages(api, names) {
   syncCustomApiMessages(api, names);
+}
+
+/**
+ * An activated custom process action is a message like a custom API: after workflow rows were seeded or written, its message
+ * and filter are added, or removed when no step uses them. The rows are synced only when the set of actions changed.
+ */
+export function syncProcessActionMessages(api) {
+  const remembered = new Set(api.store.state.dataverse?.customApiMessages ?? []);
+  if (processActionRows(api.store).some((row) => !remembered.has(row.uniquename)) || hasUnsteppedKeptName(api.store))
+    syncCustomApiMessages(api);
 }
 
 // Registered by dataverse-extensions.mjs. Seeds the messages and filters; the hooks validate the seven registration tables.

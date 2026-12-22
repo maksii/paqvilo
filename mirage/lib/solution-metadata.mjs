@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import {
@@ -7,7 +6,6 @@ import {
   solutionSideFileHashes,
 } from './solution-content-fingerprint.mjs';
 import { InvalidAssembly, inspectAssembly } from './clr-assembly-reader.mjs';
-import { parseSetting } from './config-keys.mjs';
 import { readLocalFileSync, realLocalPath } from '../../lense/local-file.mjs';
 import { portalField as field } from './importer.mjs';
 import { formMetadataApplies } from './portal-field.mjs';
@@ -23,6 +21,8 @@ import {
 import { scanSolutionSources, buildSolutionSchema, tableFields } from './solution-schema.mjs';
 import { mapLimit } from './solution-cache.mjs';
 import { importSolutionPlugins, pluginUnsupported, resolvePluginSourceFiles } from './exported-plugins.mjs';
+import { requiredArgument } from './required-argument.mjs';
+import { pluginBuildSourceCheck } from './plugin-build-sources.mjs';
 import { matchingSystemForms, portalFormEligible } from './system-form-selection.mjs';
 import { advancedFormGraph } from './advanced-form-graph.mjs';
 import { standardFields } from './dataverse-standard.mjs';
@@ -1107,6 +1107,34 @@ const ASSEMBLY_LIMIT = 16 * 1024 * 1024;
 const registeredToken = (assembly) =>
   /(?:^|,)\s*PublicKeyToken\s*=\s*([^,\s]+)/i.exec(assembly.fullName ?? '')?.[1]?.toLowerCase();
 
+/**
+ * The plug-in assemblies the Solutions register, by name: `{ id, name, version, publicKeyToken, sourceFile, binaryPath }`.
+ * `publicKeyToken` is null for an unsigned assembly and for a registration without its full name.
+ */
+export async function readSolutionPluginAssemblies(
+  roots = requiredArgument('readSolutionPluginAssemblies(roots)', 'a Solution folder or ZIP, or a list of them'),
+  { order = 'explicit' } = {},
+) {
+  const scan = await scanSolutionSources([roots].flat(), { order });
+  try {
+    return importSolutionPlugins(scan.layers)
+      .assemblies.map((assembly) => {
+        const token = registeredToken(assembly);
+        return {
+          id: assembly.id,
+          name: assembly.name,
+          version: assembly.version,
+          publicKeyToken: token === 'null' ? null : (token ?? null),
+          sourceFile: assembly.sourceFile,
+          binaryPath: assembly.binaryPath,
+        };
+      })
+      .sort((left, right) => left.name.localeCompare(right.name, 'en') || left.id.localeCompare(right.id, 'en'));
+  } finally {
+    scan.cache?.release();
+  }
+}
+
 // Pin the DLL itself to the selected worktree. A link replacing the entire builds
 // directory would pass the usual confinement check against the folder.
 function selectedBuildPath(root, file) {
@@ -1214,6 +1242,18 @@ function reportInvalidAssemblyBuild(plugins, assembly, build, name) {
     assemblyId: assembly.id,
     file: build.file,
     message: `The local plug-in assembly build ${build.file} ${build.invalid}; ${used}.`,
+  });
+}
+
+// The step then runs the exported file, which may be older than the sources.
+function reportMissingAssemblyBuild(plugins, assembly, folder) {
+  const file = path.join(folder, `${assembly.name}.dll`);
+  plugins.diagnostics.push({
+    code: 'PLUGIN_ASSEMBLY_BUILD_MISSING',
+    severity: 'warning',
+    assemblyId: assembly.id,
+    file,
+    message: `The registered plug-in assembly ${assembly.name} has no local build ${file}; its exported content is used when the Solution has it. Build it into that folder and reload Mirage.`,
   });
 }
 
@@ -1352,63 +1392,14 @@ export async function validateSelectedPluginBuilds(
   }
 }
 
-// Only timestamps are inspected. The configured source folders form one build unit, so a change to shared code
-// warns for every older local DLL. Ignore generated output and links even when the checkout is the source folder.
-function* pluginSourceFiles(folder) {
-  const pending = [folder];
-  let count = 0;
-  while (pending.length) {
-    const current = pending.pop();
-    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-      if (++count > 100_000) throw new Error('source tree exceeds 100000 entries');
-      const file = path.join(current, entry.name);
-      if (entry.isDirectory() && !/^(?:bin|obj|node_modules|\..*)$/i.test(entry.name)) pending.push(file);
-      if (entry.isFile() && /\.cs$/i.test(entry.name)) yield file;
-    }
-  }
-}
-
-function scanPluginSource(folder, diagnostics, newest) {
-  try {
-    for (const file of pluginSourceFiles(folder)) {
-      const { mtimeMs } = fs.lstatSync(file);
-      if (!newest || mtimeMs > newest.mtimeMs) newest = { file, mtimeMs, sourceRoot: folder };
-    }
-  } catch (error) {
-    diagnostics.push({
-      code: 'PLUGIN_ASSEMBLY_SOURCES_UNAVAILABLE',
-      severity: 'warning',
-      sourceRoot: folder,
-      message: `Cannot check plug-in source timestamps in ${folder}: ${error.message}`,
-    });
-  }
-  return newest;
-}
-
-function latestPluginSource(sources, diagnostics) {
-  const folders = parseSetting('pluginAssemblySources', sources);
-  const roots = new Set(Array.isArray(folders) ? folders : [folders]);
-  let newest = null;
-  for (const root of roots) newest = scanPluginSource(root, diagnostics, newest);
-  return newest;
-}
-
 function attachSolutionAssemblyContent(plugins, layers, buildsFolder, selectedPluginRoot, sources) {
   const digest = createHash('sha256').update(plugins.fingerprint ?? '');
   if (selectedPluginRoot != null) plugins.selectedBuilds = [];
   const context = { plugins, layers, layerFiles: exportedAssemblyFiles(), digest };
-  const latest = buildsFolder && sources != null && latestPluginSource(sources, plugins.diagnostics);
+  const checkSources = buildsFolder && sources != null && pluginBuildSourceCheck(sources, plugins.diagnostics);
   for (const { assembly, build } of assemblyBuilds(plugins, buildsFolder, selectedPluginRoot)) {
-    if (latest && build?.bytes && latest.mtimeMs > fs.statSync(build.file, { throwIfNoEntry: false })?.mtimeMs)
-      plugins.diagnostics.push({
-        code: 'PLUGIN_ASSEMBLY_BUILD_STALE',
-        severity: 'warning',
-        assemblyId: assembly.id,
-        sourceRoot: latest.sourceRoot,
-        sourceFile: latest.file,
-        file: build.file,
-        message: `Plug-in source ${latest.file} is newer than ${build.file}. Rebuild the assembly and reload Mirage.`,
-      });
+    if (checkSources && build?.bytes) checkSources(assembly, build);
+    if (buildsFolder && !build && assembly.name) reportMissingAssemblyBuild(plugins, assembly, buildsFolder);
     attachAssemblyContent(assembly, build, context);
   }
   plugins.fingerprint = digest.digest('hex');

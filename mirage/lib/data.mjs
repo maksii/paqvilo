@@ -24,6 +24,8 @@ import {
   nativeFormPartyTarget,
   takeNativeFormContactAssociation,
 } from './native-form-association.mjs';
+import { recordPresetRules } from './pack-rules.mjs';
+import { ruleApplies } from './rule-switches.mjs';
 import { builtinPresets, resolvePreset, compactBuiltinPresets, applyPresetSections } from './presets.mjs';
 // Preset functions live in presets.mjs; these re-exports keep existing imports working.
 export { resolvePreset, compactBuiltinPresets };
@@ -66,13 +68,16 @@ import { RowTransaction, validateRowIndex, assignRowValues } from './row-transac
 import {
   LazyBackup,
   StateTracker,
+  detachMember,
   restorePartInPlace,
   stateTrackingChecks,
+  untracked,
   untrackedEntries,
 } from './state-tracking.mjs';
 import { jsonChunks, stateDigest } from './state-stream.mjs';
 import { belongsToActivity, stampActivityAddresses } from './dataverse-activity-parties.mjs';
-import { initializationFingerprint, initializationDelta, initializationEntries } from './state-initialization.mjs';
+import { StartupBaseline } from './startup-baseline.mjs';
+import { deltaTables, durableState, journalEntries, sectionDelta, stateDelta } from './state-delta.mjs';
 import { validatePersonaCatalog } from './persona-catalog.mjs';
 import {
   platformValues,
@@ -217,17 +222,23 @@ class PromotedBackup {
     this.transaction = transaction;
     this.whole = whole; // stateTrackingChecks: the whole-copy result this backup must equal
   }
+  // Undoes the journal on a state of the backup: the tables the journal wrote become private copies first.
+  #undone(state) {
+    for (const table of new Set(this.transaction.entries.map((entry) => entry.table)))
+      if (own(state.tables, table)) detachMember(state.tables, table, cloneInternal);
+    return this.transaction.rollback(state);
+  }
   restore() {
     const state = this.transaction.rollback(this.backup.restore());
-    // The journal hands its own section copies to the state it restores: detach them, so it can restore again.
-    for (const key of Object.keys(this.transaction.metadata))
-      if (Object.hasOwn(state, key)) state[key] = cloneInternal(state[key]);
     if (this.whole && !privateRecordEqual(state, this.whole))
       throw new Error('State tracking: a promoted backup differs from the whole copy');
     return state;
   }
   view() {
-    return this.restore();
+    return this.#undone(this.backup.view());
+  }
+  readersState() {
+    return this.#undone(this.backup.readersState());
   }
   equals(state) {
     return privateRecordEqual(state, this.restore());
@@ -251,7 +262,8 @@ const closeBackup = (backup) => {
   if (lazy instanceof LazyBackup) lazy.close();
 };
 const restoreOf = (backup) => (lazyBackup(backup) ? backup.restore() : cloneInternal(backup));
-const backupState = (backup) => (lazyBackup(backup) ? backup.restore() : backup);
+// As restoreOf, for a caller that never changes a whole copy.
+const restoredBase = (backup) => (lazyBackup(backup) ? backup.restore() : backup);
 const backupView = (backup) => (lazyBackup(backup) ? backup.view() : backup);
 const unchangedSince = (state, backup) =>
   lazyBackup(backup) ? backup.equals(state) : privateRecordEqual(state, backup);
@@ -428,6 +440,20 @@ function applyLaneChanges(store, changes, committed) {
   store.rowIndexes = null;
 }
 
+// The files a lane's SDK calls put on their rows or released: a row holds only its file's id, the content is kept beside
+// the tables.
+function applyLaneFiles(state, base, committed) {
+  const before = base.dataverse?.files ?? {},
+    after = committed.dataverse?.files ?? {};
+  for (const id of Object.keys(before)) if (!Object.hasOwn(after, id)) delete state.dataverse?.files?.[id];
+  for (const [id, entry] of Object.entries(after)) {
+    if (Object.hasOwn(before, id)) continue;
+    state.dataverse ??= {};
+    state.dataverse.files ??= {};
+    state.dataverse.files[id] = cloneStateData(entry);
+  }
+}
+
 function applyLaneChange(store, change, rows) {
   const index = rows.findIndex((row) => change.keyOf(row) === change.key);
   if (change.create) {
@@ -458,10 +484,22 @@ function callbackConflict() {
   throw new DataError('A concurrent Web API request changed data in use by the plug-in.', 409, 'StateConflict');
 }
 
-function rebasePluginRow(store, { base, pending, merged }, { table, key, keyOf, remove }) {
-  const matches = (row) => keyOf(row) === key;
-  const rows = (merged.tables[table] ??= []);
-  const index = rows.findIndex(matches);
+// The rows of a merged table, private to the merge; the row objects stay the ones of the committed state until replaced.
+function mergedRows({ merged, owned }, table) {
+  if (!owned.has(table)) {
+    owned.add(table);
+    const rows = merged.tables[table];
+    if (!rows) merged.tables[table] = [];
+    else merged.tables[table] = pagedRecordsOf(rows) ? cloneInternal(rows) : rows.slice();
+  }
+  return merged.tables[table];
+}
+
+function rebasePluginRow(store, merge, { table, key, keyOf, remove }) {
+  const { base, pending, merged } = merge,
+    matches = (row) => keyOf(row) === key,
+    rows = mergedRows(merge, table),
+    index = rows.findIndex(matches);
   if (!key || !privateRecordEqual(base.tables[table]?.find(matches), rows[index])) callbackConflict();
   if (remove) {
     rows.splice(index, 1);
@@ -480,8 +518,13 @@ function rebasePluginRow(store, { base, pending, merged }, { table, key, keyOf, 
   store.rowIndexes?.delete(rows);
 }
 
-function rebaseAfterCallbacks(store, base, pending, committed) {
-  const merged = store.copyState(committed);
+/**
+ * The committed state with the waiting transaction's own changes. It shares what neither side changed (and the side that
+ * did) with `committed` and `pending`: only a fork of it (StateTracker.fork) or a copy may be changed.
+ */
+function rebaseAfterCallbacks(store, ...states) {
+  const [base, pending, committed] = states.map(untracked),
+    merged = { ...committed, tables: { ...committed.tables } };
   // Two creates may initialize the same empty file map. Identical settings edits can instead be two
   // allocations of the same sequence number, so never coalesce settings.
   for (const section of new Set([...Object.keys(base), ...Object.keys(pending)])) {
@@ -489,10 +532,11 @@ function rebaseAfterCallbacks(store, base, pending, committed) {
       continue;
     if (section !== 'settings' && privateRecordEqual(pending[section], committed[section])) continue;
     if (!privateRecordEqual(base[section], committed[section])) callbackConflict();
-    if (Object.hasOwn(pending, section)) merged[section] = cloneInternal(pending[section]);
+    if (Object.hasOwn(pending, section)) merged[section] = pending[section];
     else delete merged[section];
   }
-  for (const change of laneChanges(base, pending)) rebasePluginRow(store, { base, pending, merged }, change);
+  const merge = { base, pending, merged, owned: new Set() };
+  for (const change of laneChanges(base, pending)) rebasePluginRow(store, merge, change);
   if (pending.rowVersion != null) merged.rowVersion = Math.max(merged.rowVersion ?? 0, pending.rowVersion);
   return merged;
 }
@@ -1467,6 +1511,11 @@ export function reconcilePermissionDiagnostics(state) {
   state.simulator.importDiagnostics = existing;
   return state;
 }
+// A loaded state with the findings of this start (state-delta.mjs durableSection: the file keeps none).
+function withFindings(state, importDiagnostics) {
+  if (!state?.simulator || typeof state.simulator !== 'object') return state;
+  return { ...state, simulator: { ...state.simulator, importDiagnostics: [...importDiagnostics] } };
+}
 function normalizeState(
   state,
   presetLibrary = builtinPresets,
@@ -1508,8 +1557,19 @@ function validateStateShape(result) {
     throw new DataError('Unknown associationPermissions mode');
 }
 
+/** One check for each part of a stored state that a preset can replace: the entry of a list, or [name, value] of a map. */
+export const STATE_ENTRY_CHECKS = Object.freeze({
+  plugins: (rule, ids) => validatePlugin(rule, ids),
+  permissions: (rule) => validatePermissionRule(rule),
+  datasetPermissions: (entry) => validateStatePermissions({ permissions: [], datasetPermissions: single(entry) }),
+  tables: (entry) => validateStateTables({ tables: single(entry) }),
+  mappings: (entry) => validateStateMappings({ mappings: single(entry) }),
+  personaCatalog: (catalog) => validatePersonaCatalog(catalog, 'State'),
+});
+const single = (entry) => Object.fromEntries([entry]);
+
 function validateStateTables(result) {
-  for (const [name, rows] of Object.entries(result.tables)) {
+  for (const [name, rows] of untrackedEntries(result.tables)) {
     safeName(name);
     if (!Array.isArray(rows)) throw new DataError(`Table ${name} must be an array`);
     if (pagedRecordsOf(rows)) continue;
@@ -1519,13 +1579,13 @@ function validateStateTables(result) {
 }
 
 /* NOSONAR: single-pass routine, splitting it would change shared state */ function validateStateMappings(result) {
-  for (const [name, m] of Object.entries(result.mappings)) {
+  for (const [name, m] of untrackedEntries(result.mappings)) {
     safeName(name);
     if (m.entitySet) safeName(m.entitySet);
     if (m.idColumn) safeName(m.idColumn);
   }
   const entitySets = new Set();
-  for (const [name, m] of Object.entries(result.mappings)) {
+  for (const [name, m] of untrackedEntries(result.mappings)) {
     if (m.entitySet) {
       if (entitySets.has(m.entitySet)) throw new DataError(`Duplicate entitySet ${m.entitySet}`);
       entitySets.add(m.entitySet);
@@ -2001,6 +2061,15 @@ export class DataStore {
   // its startup preset. A failed switch must preserve a previous file or its absence.
   #deferFirstCheckpoint;
   #callbackWrites;
+  // What the journal holds until the host's start completes (startup-baseline.mjs), and whether a stage left its save
+  // to a later one.
+  #startup = null;
+  #startupUnsaved = false;
+  #startupDelta = null;
+  #compaction = null;
+  #compacting = null;
+  #compactionTimer = null;
+  #compactionStopped = false;
   constructor({
     file = null,
     state = emptyState(),
@@ -2106,43 +2175,57 @@ export class DataStore {
     this.tableRevisions ??= new Map();
     for (const table of tables) this.tableRevisions.set(table, (this.tableRevisions.get(table) ?? 0) + 1);
   }
-  async init({ restoredState, restoredStorage } = {}) {
+  /**
+   * `prepare(state)` sees the loaded state before it is validated and answers `{ state, save }`: the state to use, and
+   * whether to write it back at once (pack-rules.mjs brings stored pack rules in line with the loaded packs there). It
+   * must not change the state it is given. `importDiagnostics` are the findings about the current sources: those of an
+   * earlier start are not taken from the file.
+   */
+  async init({
+    restoredState,
+    restoredStorage,
+    importDiagnostics = [],
+    prepare = (state) => ({ state, save: false }),
+  } = {}) {
+    const restore = (loaded) => {
+      const prepared = prepare(loaded);
+      const state = withFindings(prepared.state, importDiagnostics);
+      this.state = normalizeState(state, this.presetLibrary, this.platformConfig, true);
+      return prepared.save;
+    };
     if (this.storageAdapter) {
-      this.state = normalizeState(
-        await this.storageAdapter.load(this.state),
-        this.presetLibrary,
-        this.platformConfig,
-        true,
-      );
+      if (restore(await this.storageAdapter.load(this.state))) await this.save();
       return this;
     }
-    if (this.file) {
-      this.ensureStorage();
-      // A lock left by a writer that has ended is reclaimed (and reported) at start; any other lock stays.
-      await recoverWriterLock(this.file, { onReclaim: (entry) => this.reportLockRecovery(entry) });
-      try {
-        if (restoredState !== undefined) {
-          if (!(restoredStorage instanceof StateStorage) || restoredStorage.file !== this.file)
-            throw new TypeError('Restored state must use this file storage.');
-          await restoredStorage.assertUnchanged();
-          this.storage = restoredStorage;
-        }
-        this.state = normalizeState(
-          restoredState ?? (await this.storage.load()),
-          this.presetLibrary,
-          this.platformConfig,
-          true,
-        );
-        this.persistedDigest = this.storage.digest;
-        if (this.storage.recordSession) this.recordSession = this.storage.recordSession;
-      } catch (error) {
-        // A missing state file is the only "no saved state yet" case; missing record pages are not.
-        if (error.code !== 'ENOENT' || fsSync.existsSync(this.file)) throw error;
-        this.persistedDigest = null;
-        await this.save();
-      }
-    }
+    if (this.file) await this.restoreFile(restore, { restoredState, restoredStorage });
     return this;
+  }
+  /** Load the state file through `restore`, or write the initial state when there is none. */
+  async restoreFile(restore, { restoredState, restoredStorage }) {
+    this.ensureStorage();
+    // A lock left by a writer that has ended is reclaimed (and reported) at start; any other lock stays.
+    await recoverWriterLock(this.file, { onReclaim: (entry) => this.reportLockRecovery(entry) });
+    try {
+      if (restoredState !== undefined) {
+        if (!(restoredStorage instanceof StateStorage) || restoredStorage.file !== this.file)
+          throw new TypeError('Restored state must use this file storage.');
+        await restoredStorage.assertUnchanged();
+        this.storage = restoredStorage;
+      }
+      const loaded = restoredState ?? (await this.storage.load());
+      // Before anything changes the state: the first stage of a start then writes what it changed, once.
+      this.storage.noteSections(loaded);
+      this.#openStartupBaseline(loaded);
+      const changed = restore(loaded);
+      this.persistedDigest = this.storage.digest;
+      if (this.storage.recordSession) this.recordSession = this.storage.recordSession;
+      if (changed) await this.save();
+    } catch (error) {
+      // A missing state file is the only "no saved state yet" case; missing record pages are not.
+      if (error.code !== 'ENOENT' || fsSync.existsSync(this.file)) throw error;
+      this.persistedDigest = null;
+      await this.save();
+    }
   }
   recordContext() {
     return { records: recordSources(() => this.ensureRecordSession()) };
@@ -2162,6 +2245,8 @@ export class DataStore {
     return this.recordSession;
   }
   closeRecordStorage() {
+    this.#endCompaction();
+    this.#closeStartupBaseline();
     clearInterval(this.recordRetirementTimer);
     this.recordRetirementTimer = null;
     const errors = [];
@@ -2378,13 +2463,13 @@ export class DataStore {
     );
     return selected;
   }
-  async save() {
+  async save({ checkpoint = false } = {}) {
     assertPluginExecutionActive(this);
     if (this.#deferFirstCheckpoint) return;
     const frame = transactionFrameOf(this);
-    if (frame?.store === this && frame.initializing && !frame.closed && !frame.committing) return;
+    if (frame?.store === this && frame.initializing && !frame.closed && (!frame.committing || frame.deferSave)) return;
     try {
-      return await this.#saveState();
+      return await this.#saveState(this.state, { checkpoint });
     } catch (error) {
       // A failed publication is never a business rejection. In particular it
       // must not retry and retain elastic/independent writes in the catch path.
@@ -2395,14 +2480,53 @@ export class DataStore {
       throw Object.assign(new Error(error?.message ?? String(error), { cause: error }), { persistenceFailure: true });
     }
   }
-  // Row journals carry changed sections directly from the live store. Apply the same launch-only projection
-  // as a full checkpoint, and use a checkpoint if the projected variable table itself was edited.
-  async *#projectedRowChanges(state) {
-    for await (const entry of this.rowTransaction.changes())
-      yield entry.op === 'section' ? { ...entry, value: state[entry.key] } : entry;
+  /** A plain view of `state` as the file keeps it: without launch-only values and findings made again at every start. */
+  #keptState(state) {
+    const plain = untracked(state);
+    return durableState(this.companionScope?.project?.(plain) ?? plain);
   }
-  /* NOSONAR */ async #saveState(selectedState = this.state) {
-    if (this.companionScope?.project) selectedState = this.companionScope.project(selectedState);
+  // The row operations of the current transaction, and its changed sections as `state` (#keptState) holds them.
+  async *#rowOperations(state) {
+    const transaction = this.rowTransaction;
+    for await (const entry of transaction.changes()) {
+      if (entry.op !== 'section') {
+        yield entry;
+        continue;
+      }
+      // A projected section (companionScope) is not the one the transaction began on.
+      const value = state[entry.key],
+        before = value === entry.value ? transaction.sectionBefore(entry.key) : undefined;
+      yield* sectionDelta(entry.key, before, value, this.storage.sections);
+    }
+  }
+  /** The journal operations of the commit in progress, or null when it writes a checkpoint. */
+  #journalOperations(state) {
+    if (!this.storage.journal || !this.storage.canAppend(state)) return null;
+    const rows = this.rowTransaction;
+    // Until a start completes, only its baseline knows what the file holds.
+    if (!this.#startup) {
+      // A row journal of the projected variable table names rows the file does not hold.
+      if (rows && !(this.companionScope?.project && rows.touchedTables().has('environmentvariablevalue')))
+        return this.#rowOperations(state);
+      if (!this.#deltaBaseline()) return null;
+    }
+    const changes =
+      this.#startupDelta ??
+      stateDelta(this.#keptState(this.#startup?.view() ?? this.#deltaBaseline()), state, {
+        file: this.storage.sections,
+      });
+    this.deltaTables = deltaTables(changes);
+    return journalEntries(changes);
+  }
+  // A committing transaction that did not journal its rows still knows the durable state it began on: its persistence
+  // backup. A replacement of the state (a preset, an import) and a callback that may write anything have none to compare.
+  #deltaBaseline() {
+    const boundary = this.pluginRollbackBoundary;
+    if (!boundary?.deltaCommit || !boundary.persistenceBackup || transactionFrameOf(this)?.store !== this) return null;
+    return backupView(boundary.persistenceBackup);
+  }
+  /* NOSONAR */ async #saveState(liveState = this.state, { compaction = null, checkpoint = compaction !== null } = {}) {
+    const selectedState = this.#keptState(liveState);
     if (this.storageAdapter) {
       const started = performance.now();
       // An unpromoted row transaction names the tables it wrote, so the adapter rehashes only those.
@@ -2440,7 +2564,7 @@ export class DataStore {
         this.recordSession = migrated.session;
         let published = false;
         try {
-          await this.#saveState(migrated.state);
+          await this.#saveState(migrated.state, { compaction, checkpoint });
           published = migrated.publish();
           if (published) {
             this.storage.recordSession = migrated.session;
@@ -2456,7 +2580,7 @@ export class DataStore {
           }
         }
         // Records changed while the copy was saved: copy the live tables again.
-        return this.#saveState(selectedState);
+        return this.#saveState(liveState, { compaction, checkpoint });
       }
     }
     // The writer lock (transactional-files.mjs) names this process; a lock whose writer has ended is reclaimed first.
@@ -2473,36 +2597,16 @@ export class DataStore {
         temp = lockCompanion(this.file, lock.owner, 'tmp');
 
         await this.storage.assertUnchanged();
-        const initialization = transactionFrameOf(this);
-        if (
-          this.storage.journal &&
-          this.storage.canAppend(selectedState) &&
-          initialization?.store === this &&
-          !initialization.closed &&
-          initialization.initializationDelta
-        ) {
-          await this.storage.appendChanges(initializationEntries(initialization.initializationDelta), {
-            state: selectedState,
-          });
+        this.deltaTables = null;
+        const operations = checkpoint ? null : this.#journalOperations(selectedState);
+        // A journal that may not grow further asks for a checkpoint (StateStorage#limitBytes).
+        if (operations && (await this.storage.appendChanges(operations, { state: selectedState })) !== false) {
           this.persistedDigest = this.storage.digest;
           this.recordSave(performance.now() - saveStarted, 'journal');
           return;
         }
-        if (
-          this.storage.journal &&
-          this.storage.canAppend(selectedState) &&
-          this.rowTransaction &&
-          !(this.companionScope?.project && this.rowTransaction.touchedTables().has('environmentvariablevalue'))
-        ) {
-          const changes = this.companionScope?.project
-            ? this.#projectedRowChanges(selectedState)
-            : this.rowTransaction.changes();
-          await this.storage.appendChanges(changes, { state: selectedState });
-          this.persistedDigest = this.storage.digest;
-          this.recordSave(performance.now() - saveStarted, 'journal');
-          return;
-        }
-        const prepared = await this.storage.prepareCheckpoint(temp, selectedState);
+        const prepared = await this.storage.prepareCheckpoint(temp, selectedState, { signal: compaction });
+        compaction?.throwIfAborted();
         // Recheck immediately before replacement to catch non-cooperating edits
         // made while the temporary snapshot was being prepared.
         await this.storage.assertUnchanged();
@@ -2510,7 +2614,8 @@ export class DataStore {
         syncDirectory(dirname(this.file));
         await this.storage.checkpointCommitted(prepared);
         this.persistedDigest = this.storage.digest;
-        this.recordSave(performance.now() - saveStarted, 'checkpoint');
+        if (compaction) this.lastCompaction = { durationMs: performance.now() - saveStarted };
+        else this.recordSave(performance.now() - saveStarted, 'checkpoint');
       })();
     } catch (error) {
       writeFailed = true;
@@ -2532,6 +2637,73 @@ export class DataStore {
     }
     if (writeFailed) throw writeFailure;
     if (cleanupFailure) throw cleanupFailure;
+    this.#openStartupBaseline();
+    this.#scheduleCompaction();
+  }
+  /**
+   * Until the start completes, every stage and save is compared with what the file holds: from here on, `state`. A plain
+   * JSON file has no journal to add to; its stages compare digests (transact).
+   */
+  #openStartupBaseline(state = this._state) {
+    this.#startup?.close();
+    this.#startup =
+      this.unpublished && this.storage?.journal
+        ? new StartupBaseline(state, { ...this.#tracking(), copy: (whole) => this.copyState(whole) })
+        : null;
+  }
+  #closeStartupBaseline() {
+    this.#startup?.close();
+    this.#startup = null;
+  }
+  #tracking() {
+    return {
+      clone: cloneInternal,
+      equal: privateRecordEqual,
+      count: (kind, value) => this.countBackupCopy(kind, value),
+    };
+  }
+  /**
+   * A journal grows with every commit. Once its transactions take half the bytes they may, the checkpoint is rewritten
+   * in an idle moment, without holding the process open. A transaction requested meanwhile ends the rewrite and runs.
+   */
+  #scheduleCompaction() {
+    if (this.#compactionTimer || this.#compactionStopped || this.unpublished || !this.storage?.compactionDue) return;
+    this.#compactionTimer = setTimeout(() => {
+      this.#compactionTimer = null;
+      if (this.transactionPending()) this.#scheduleCompaction();
+      else this.#compacting = this.#compactWhenIdle();
+    }, this.storage.compactionIdleMs);
+    this.#compactionTimer.unref();
+  }
+  async #compactWhenIdle() {
+    const controller = new AbortController();
+    this.#compaction = controller;
+    try {
+      await this.readLease(async (lease) => {
+        lease.onContention = () => controller.abort();
+        if (lease.contended) controller.abort();
+        controller.signal.throwIfAborted();
+        if (this.storage?.compactionDue) await this.#saveState(this._state, { compaction: controller.signal });
+      });
+      this.compactionError = null;
+    } catch (error) {
+      // The journal stays valid and complete. A changed or locked file is reported by the next write that meets it.
+      if (!controller.signal.aborted) this.compactionError = error;
+      else this.#scheduleCompaction();
+    } finally {
+      this.#compaction = null;
+    }
+  }
+  /** Ends idle compaction for good and waits for one in progress; a host awaits it before it closes the store. */
+  async stopCompaction() {
+    this.#compactionStopped = true;
+    this.#endCompaction();
+    await this.#compacting;
+  }
+  #endCompaction() {
+    clearTimeout(this.#compactionTimer);
+    this.#compactionTimer = null;
+    this.#compaction?.abort();
   }
   reportLockRecovery(entry) {
     this.lockRecoveries.push(entry);
@@ -2925,8 +3097,10 @@ export class DataStore {
   }
   /** Only a host-owned store with no published readers may initialize in place.
    * Nested saves are deferred; a failed stage discards this store and leaves its
-   * durable checkpoint authoritative. Public transactions retain isolation. */
-  initialize(fn, { publishFirstCheckpoint = false } = {}) {
+   * durable checkpoint authoritative. Public transactions retain isolation.
+   * `deferSave: true` is for a stage that a later one completes: a start that resets and adds again what the file
+   * already holds is compared with the file once, by the first later stage without it. */
+  initialize(fn, { publishFirstCheckpoint = false, deferSave = false } = {}) {
     if (!this.unpublished || this.initializationFailed)
       throw new Error('Private initialization requires an unpublished, usable store.');
     const firstCheckpoint = this.#deferFirstCheckpoint && publishFirstCheckpoint;
@@ -2936,6 +3110,7 @@ export class DataStore {
       cloneResult: false,
       skipSaveIfUnchanged: !firstCheckpoint || this.persistedDigest !== null,
       privateInitialization: !this.storageAdapter,
+      deferSave: deferSave && !this.storageAdapter,
     });
   }
   isInitializing() {
@@ -2944,8 +3119,11 @@ export class DataStore {
   }
   completeInitialization() {
     if (this.#deferFirstCheckpoint) throw new Error('The first checkpoint has not been published.');
+    if (this.#startupUnsaved) throw new Error('A stage of this start left its save to a later one.');
     this.unpublished = false;
-    this.initializationFingerprintCache = null;
+    this.startupDigest = null;
+    this.#closeStartupBaseline();
+    this.#scheduleCompaction();
   }
   // A read hook that may run arbitrary plug-in code first captures its rollback
   // snapshot. Metadata consumers may reuse read inputs only before that point.
@@ -3027,10 +3205,19 @@ export class DataStore {
     if (this._state === writes.base) return;
     this.rowIndexes = null;
     const committed = this._state,
-      independent = boundary.independentCommit ? boundary.backup : null;
+      independent = boundary.independentCommit ? boundary.backup : null,
+      pending = frame.working;
     boundary.persistenceBackup = boundary.backup = committed;
+    boundary.deltaCommit = true;
     if (independent) boundary.backup = rebaseAfterCallbacks(this, writes.base, backupView(independent), committed);
-    if (succeeded) frame.working = rebaseAfterCallbacks(this, writes.base, frame.working, committed);
+    if (succeeded)
+      frame.working = this.#workingCopy(frame, rebaseAfterCallbacks(this, writes.base, pending, committed));
+  }
+  // A private copy of `state` for the transaction to work on; `state` itself stays as it is (StateTracker.fork).
+  #workingCopy(frame, state) {
+    frame.tracker?.release();
+    frame.tracker = this.stateTracker = StateTracker.fork(state, this.#tracking());
+    return frame.tracker?.state ?? this.copyState(state);
   }
   promoteRowTransaction() {
     if (!this.rowTransaction) return;
@@ -3075,6 +3262,7 @@ export class DataStore {
       pluginVisible = true,
       sdkRequest = false,
       tracked = false,
+      deferSave = false,
       [callbackQueue]: owner = this,
     } = {},
   ) {
@@ -3100,52 +3288,35 @@ export class DataStore {
       isolated = true;
     }
     this.contendReadLeases();
-    const frame = { store: this, working: null, initializing: privateInitialization };
+    const frame = { store: this, working: null, initializing: privateInitialization, deferSave, tracker: null };
     // Queued and running transactions (transactionPending): an independent read does not queue behind one.
     this.transactionsQueued = (this.transactionsQueued ?? 0) + 1;
     const run = owner.queue.then(() =>
       this.withOperationContext(
         /* NOSONAR: single-pass routine, splitting it would change shared state */ async () => {
           assertPluginExecutionActive(this);
-          let initializationDigest = null;
+          let startupDigest = null;
           try {
-            if (privateInitialization && this.file) {
-              if (
-                this.initializationFingerprintCache?.file === this.file &&
-                this.initializationFingerprintCache.digest === this.persistedDigest
-              )
-                initializationDigest = this.initializationFingerprintCache.value;
-              else if (!this.storage?.journal) initializationDigest = stateDigest(this._state, { sortKeys: true });
-              else initializationDigest = await initializationFingerprint(this._state);
-            }
+            if (privateInitialization) startupDigest = this.#startupDigestNow();
           } catch (error) {
             frame.closed = true;
-            this.initializationFailed = true;
-            this.unpublished = false;
-            this._state = emptyState();
-            this.initializationFingerprintCache = null;
+            this.#failStartup();
             throw error;
           }
           frame.parent = transactionFrames.getStore();
           transactionFrames.enterWith(frame);
-          // ponytail: an isolated transaction works on a full clone of the committed state
-          // and publishes it at commit. It is O(state) per changeset, a write that bypasses
-          // transact is lost at commit, and an independent plugin commit inside it persists
-          // the working copy. Use a change overlay before batch relies on any of these.
-          if (isolated) frame.working = privateInitialization ? this._state : this.copyState(this._state);
+          // An isolated transaction works on a private copy of the committed state and publishes it at commit: a fork that
+          // copies the tables and mappings it takes. A write that bypasses transact is lost at commit, and an
+          // independent plugin commit inside it persists the working copy.
+          const previousTracker = this.stateTracker;
+          this.stateTracker = null;
+          if (privateInitialization) frame.working = this._state;
+          else if (isolated) frame.working = this.#workingCopy(frame, this._state);
           // A tracked or journaled transaction on the committed state records what it hands out (state-tracking.mjs):
           // a tracked one backs up only the tables and mappings it reached, a journaled one only the mappings (its rows
           // are journaled). Every other transaction copies as before.
-          const previousTracker = this.stateTracker,
-            tracker =
-              isolated || privateInitialization || lazyReadSnapshot || !(tracked || incremental)
-                ? null
-                : StateTracker.install(this._state, {
-                    clone: cloneInternal,
-                    equal: privateRecordEqual,
-                    count: (kind, value) => this.countBackupCopy(kind, value),
-                  });
-          this.stateTracker = tracker;
+          else if (!lazyReadSnapshot && (tracked || incremental))
+            frame.tracker = this.stateTracker = StateTracker.install(this._state, this.#tracking());
           // Arbitrary extension callbacks retain the established full rollback
           // boundary. Core CRUD/declarative handlers use the bounded undo journal.
           // The isolated state getter activates inside the callback below. Journal the same working copy from
@@ -3165,13 +3336,18 @@ export class DataStore {
             sdkRequest,
             independentCommit: false,
             eventCount: 0,
+            // Whether the commit may journal its difference from persistenceBackup (#deltaBaseline).
+            deltaCommit: tracked || incremental || isolated,
           };
           boundary.persistenceBackup = boundary.backup;
           if (lazyReadSnapshot)
             boundary.ensureSnapshot = () => {
               if (boundary.backup !== null) return;
-              boundary.backup = this.copyState();
+              // Code that may write runs from here on: what it takes is copied first.
+              frame.tracker ??= this.stateTracker = StateTracker.install(this._state, this.#tracking());
+              boundary.backup = this.backupState();
               boundary.persistenceBackup = boundary.backup;
+              boundary.deltaCommit = true;
             };
           const previousBoundary = this.pluginRollbackBoundary,
             previousTransaction = this.pluginInTransaction;
@@ -3183,7 +3359,9 @@ export class DataStore {
           frame.isolate = () => {
             if (frame.callbacks || privateInitialization || !boundary.persistenceBackup) return;
             if (!isolated) {
-              const committed = this.copyState(backupView(boundary.persistenceBackup));
+              const committed = lazyBackup(boundary.persistenceBackup)
+                ? boundary.persistenceBackup.readersState()
+                : this.copyState(boundary.persistenceBackup);
               frame.working = this._state;
               this._state = committed;
               this.isolatedCount++;
@@ -3214,22 +3392,12 @@ export class DataStore {
             this.restorePluginTraceLogs(boundary);
             const staged = this.stageOnCommit(this.committedEventCandidates);
             // The callback and the commit stagers have written everything: the containers are plain data for the save.
-            tracker?.release();
-            const journalInitialization = initializationDigest && typeof initializationDigest === 'object';
-            if (journalInitialization) {
-              const delta = await initializationDelta(initializationDigest, this.state);
-              frame.initializationDelta = delta.changes;
-              frame.initializationFingerprint = delta.fingerprint;
-            }
+            frame.tracker?.release();
             if (
               staged.length ||
               !skipSaveIfUnchanged ||
               boundary.independentCommit ||
-              (privateInitialization &&
-                (initializationDigest === null ||
-                  (journalInitialization
-                    ? frame.initializationDelta.length > 0
-                    : stateDigest(this.state, { sortKeys: true }) !== initializationDigest))) ||
+              (privateInitialization && this.#startupChanged(startupDigest, frame)) ||
               (boundary.backup !== null && !unchangedSince(this.state, boundary.backup))
             ) {
               frame.committing = true;
@@ -3252,20 +3420,15 @@ export class DataStore {
               if (rowTransaction && !rowTransaction.promoted && !isolated) changed = rowTransaction.touchedTables();
               else if (!rowTransaction && boundary.persistenceBackup instanceof LazyBackup)
                 changed = boundary.persistenceBackup.changedTables(this.state);
+              else if (this.deltaTables) changed = this.deltaTables;
+              this.deltaTables = null;
               this.committed(changed);
               // Section copies the journal commit proved unchanged seed the next row transaction (RowTransaction reuse).
               const reusable = rowTransaction && !isolated ? rowTransaction.reusableSections() : null;
               if (reusable) this.sectionSnapshot = { ...reusable, revision: this.revision };
             } else if (privateInitialization && this.file) await this.storage.assertUnchanged();
             if (isolated) this._state = frame.working;
-            // A deferred save has not advanced the durable baseline. The next stage must
-            // include every intervening change, including earlier journal deltas.
-            if (journalInitialization || (this.#deferFirstCheckpoint && initializationDigest))
-              this.initializationFingerprintCache = {
-                file: this.file,
-                digest: this.persistedDigest,
-                value: this.#deferFirstCheckpoint ? initializationDigest : frame.initializationFingerprint,
-              };
+            if (privateInitialization) this.#startupStageEnded(startupDigest, frame);
             this.dispatchCommittedEvents(this.committedEventCandidates);
             this.afterStagedCommit(staged);
             for (const note of boundary.commitNotes ?? [])
@@ -3279,10 +3442,25 @@ export class DataStore {
             return cloneResult ? clone(result) : result;
           } catch (error) {
             if (!rowTransaction?.promoted) rowTransaction?.rollback();
-            tracker?.release();
+            frame.tracker?.release();
             this.rowIndexes = null;
             const rollback = error.persistenceFailure ? boundary.persistenceBackup : boundary.backup;
-            if (!privateInitialization && rollback !== null) this.state = restoreOf(rollback);
+            // Elastic main operations commit independently, even inside a failed changeset or a failed PostOperation.
+            // An isolated request (SOAP or custom API) can run PreValidation outside its transaction: keep those
+            // completed SDK writes and events together. A visible changeset still rolls back as a unit. Trace facts are
+            // platform diagnostics, not business writes.
+            const keepElastic = Boolean(boundary.elasticWrites?.size),
+              keepIndependent = boundary.independentCommit && (!isolated || !pluginVisible),
+              keepTraces = Boolean(boundary.pluginTraceRows?.size);
+            const retaining =
+              !privateInitialization && !error.persistenceFailure && (keepElastic || keepIndependent || keepTraces);
+            if (!privateInitialization && rollback !== null) {
+              // Retained rows are added to a fork: the durable state shares what the transaction never reached.
+              if (isolated || (retaining && lazyBackup(rollback)))
+                this.state = this.#workingCopy(frame, restoredBase(rollback));
+              else this.state = restoreOf(rollback);
+            }
+            if (retaining) this.#openRetention(frame, boundary);
             this.afterTransactionRollback?.();
             for (const note of boundary.rollbackNotes ?? [])
               try {
@@ -3291,69 +3469,30 @@ export class DataStore {
                 /* a note never changes the failure */
               }
             if (privateInitialization) {
-              this.initializationFailed = true;
-              this.unpublished = false;
-              this._state = emptyState();
-              this.initializationFingerprintCache = null;
+              this.#failStartup();
               throw error;
             }
-            // Trace facts are platform diagnostics, not business writes. Their own
-            // failed transaction journal must never replay aborted target changes.
-            const traceRetentionBackup = boundary.pluginTraceRows?.size ? cloneInternal(this.state) : null;
-            if (traceRetentionBackup) this.rowTransaction = null;
-            const retainedTraces = !error.persistenceFailure && this.restorePluginTraceLogs(boundary);
-            // An isolated request (SOAP or custom API) can run PreValidation outside its transaction.
-            // Keep those completed SDK writes and events together. A visible changeset still rolls back as a unit.
-            const keepIndependent = boundary.independentCommit && (!isolated || !pluginVisible);
-            const retained = keepIndependent ? this.committedEventCandidates.slice(0, boundary.eventCount) : [];
-            // Elastic main operations commit independently, even inside a failed changeset or a failed PostOperation.
-            // Restore only those rows after rollback: earlier standard-table writes remain transactional.
-            if (!error.persistenceFailure && boundary.elasticWrites?.size) {
-              const retentionBackup = cloneInternal(this.state);
+            if (!retaining) throw error;
+            const retainedTraces = this.restorePluginTraceLogs(boundary);
+            if (keepElastic || keepIndependent || retainedTraces)
               try {
-                for (const { mapping, row, removed } of boundary.elasticWrites.values()) {
-                  const rows = (this.state.tables[mapping.logicalName] ??= []);
-                  const index = this.rowIndex(mapping, rows, recordKey(mapping, row));
-                  if (removed) {
-                    if (index >= 0) rows.splice(index, 1);
-                  } else if (index >= 0) rows[index] = clone(row);
-                  else rows.push(clone(row));
-                }
-                this.state.rowVersion = Math.max(this.state.rowVersion ?? 0, boundary.elasticVersion ?? 0);
-                const events = [...new Set([...retained, ...(boundary.elasticEvents ?? [])])],
-                  staged = this.stageOnCommit(events);
-                await this.save();
-                this.committed();
-                if (isolated) this._state = frame.working;
-                this.dispatchCommittedEvents(events);
-                this.afterStagedCommit(staged);
+                const events = keepIndependent ? this.committedEventCandidates.slice(0, boundary.eventCount) : [];
+                await this.#commitRetained(
+                  frame,
+                  isolated,
+                  keepElastic ? this.#restoreElasticWrites(boundary, events) : events,
+                );
               } catch (saveError) {
-                this.state = backupState(boundary.persistenceBackup ?? traceRetentionBackup ?? retentionBackup);
+                if (!isolated) this.state = restoreOf(boundary.persistenceBackup);
                 this.rowIndexes = null;
-                if (traceRetentionBackup) throw traceRetentionError(error, saveError);
+                if (keepTraces) throw traceRetentionError(error, saveError);
                 throw saveError;
               }
-            } else if (!error.persistenceFailure && (keepIndependent || retainedTraces)) {
-              try {
-                const staged = this.stageOnCommit(retained);
-                await this.save();
-                this.committed();
-                if (isolated) this._state = frame.working;
-                this.dispatchCommittedEvents(retained);
-                this.afterStagedCommit(staged);
-              } catch (saveError) {
-                if (boundary.persistenceBackup !== null) this.state = backupState(boundary.persistenceBackup);
-                else if (traceRetentionBackup) this.state = traceRetentionBackup;
-                this.rowIndexes = null;
-                if (traceRetentionBackup) throw traceRetentionError(error, saveError);
-                throw saveError;
-              }
-            }
             throw error;
           } finally {
             if (rowTransaction?.promoted || (!rowTransaction && (!skipSaveIfUnchanged || boundary.backup !== null)))
               this.rowIndexes = null;
-            tracker?.release();
+            frame.tracker?.release();
             this.stateTracker = previousTracker;
             this.rowTransaction = previousRows;
             this.pluginRollbackBoundary = previousBoundary;
@@ -3362,8 +3501,7 @@ export class DataStore {
             if (isolated) this.isolatedCount -= 1;
             frame.closed = true;
             frame.working = null;
-            frame.initializationDelta = null;
-            frame.initializationFingerprint = null;
+            frame.tracker = null;
           }
         },
         { fresh: true },
@@ -3376,25 +3514,92 @@ export class DataStore {
     run.then(settled, settled);
     return run;
   }
+  // What a rolled-back transaction keeps is journaled as the difference from the durable state, never as the row journal
+  // of the transaction itself: that one holds the aborted writes.
+  #openRetention(frame, boundary) {
+    this.rowTransaction = null;
+    if (!this.stateTracker?.covers(this.state)) {
+      frame.tracker = this.stateTracker = StateTracker.install(this.state, this.#tracking());
+      boundary.persistenceBackup ??= this.backupState();
+    }
+    boundary.deltaCommit = true;
+  }
+  /** Puts back the elastic rows of a rolled-back transaction and answers the events to keep with `events`. */
+  #restoreElasticWrites(boundary, events) {
+    for (const { mapping, row, removed } of boundary.elasticWrites.values()) {
+      const rows = (this.state.tables[mapping.logicalName] ??= []),
+        index = this.rowIndex(mapping, rows, recordKey(mapping, row));
+      if (removed) {
+        if (index >= 0) rows.splice(index, 1);
+      } else if (index >= 0) rows[index] = clone(row);
+      else rows.push(clone(row));
+    }
+    this.state.rowVersion = Math.max(this.state.rowVersion ?? 0, boundary.elasticVersion ?? 0);
+    return [...new Set([...events, ...(boundary.elasticEvents ?? [])])];
+  }
+  async #commitRetained(frame, isolated, events) {
+    const staged = this.stageOnCommit(events);
+    frame.tracker?.release();
+    await this.save();
+    this.committed();
+    if (isolated) this._state = frame.working;
+    this.dispatchCommittedEvents(events);
+    this.afterStagedCommit(staged);
+  }
+  /** The digest a plain JSON file's stage is compared with; a journal has a baseline instead (#openStartupBaseline). */
+  #startupDigestNow() {
+    if (!this.file || this.#startup) return null;
+    const cached = this.startupDigest;
+    if (cached?.file === this.file && cached.digest === this.persistedDigest) return cached.value;
+    return stateDigest(this.#keptState(this._state), { sortKeys: true });
+  }
+  /** Whether a stage has to save. A stage that leaves this to a later one only counts as a change of the state. */
+  #startupChanged(digest, { deferSave }) {
+    if (deferSave) return true;
+    if (this.#startup) {
+      this.#startupDelta = stateDelta(this.#keptState(this.#startup.view()), this.#keptState(this.state), {
+        file: this.storage.sections,
+      });
+      return this.#startupDelta.length > 0;
+    }
+    return digest === null || stateDigest(this.#keptState(this.state), { sortKeys: true }) !== digest;
+  }
+  #startupStageEnded(digest, { deferSave }) {
+    this.#startupDelta = null;
+    this.#startupUnsaved = deferSave;
+    // An unsaved stage has not advanced the durable state: the next one is compared with the same digest.
+    this.startupDigest =
+      digest !== null && (deferSave || this.#deferFirstCheckpoint)
+        ? { file: this.file, digest: this.persistedDigest, value: digest }
+        : null;
+  }
+  #failStartup() {
+    this.initializationFailed = true;
+    this.unpublished = false;
+    this._state = emptyState();
+    this.startupDigest = null;
+    this.#startupDelta = null;
+    this.#closeStartupBaseline();
+  }
   /** Rewrite a streamed checkpoint without copying the in-memory state. Queued
    * with writes; call during an idle period to bound append-journal disk usage. */
   compact() {
     this.contendReadLeases();
     const run = this.queue.then(async () => {
       const oldSession = this.recordSession ?? this.storage?.recordSession;
-      if (!oldSession) return this.save();
-      const compacted = await compactRecordGraph(this.state, oldSession.directory, oldSession.ownerKey);
-      if (!compacted) return this.save();
+      if (!oldSession) return this.save({ checkpoint: true });
+      const compacted = await compactRecordGraph(untracked(this.state), oldSession.directory, oldSession.ownerKey);
+      if (!compacted) return this.save({ checkpoint: true });
       let published = false;
       try {
-        await this.#saveState(compacted.state);
+        await this.#saveState(compacted.state, { checkpoint: true });
         // Records changed while the checkpoint was written: keep and persist the live tables.
-        if (!compacted.publish()) return await this.#saveState();
+        if (!compacted.publish()) return await this.#saveState(this.state, { checkpoint: true });
         published = true;
         this.recordSession = compacted.session;
         if (this.storage) this.storage.recordSession = compacted.session;
         this.sectionSnapshot = null;
-        this.initializationFingerprintCache = null;
+        this.startupDigest = null;
         this.retiredRecordSessions ??= new Set();
         this.retiredRecordSessions.add(oldSession);
         this.scheduleRecordRetirement();
@@ -3457,7 +3662,7 @@ export class DataStore {
         lock = taken;
         await this.storage.assertUnchanged();
       }
-      const encoded = encodeRecordReferences({ op: 'section', key: 'state', value: this.state });
+      const encoded = encodeRecordReferences({ op: 'section', key: 'state', value: untracked(this.state) });
       const published = new Set(
         (encoded.recordRefs ?? []).flatMap((reference) => reference.table.files.map((file) => file.name)),
       );
@@ -3715,20 +3920,25 @@ export class DataStore {
    * a copy of the committed state, so the step sees its own writes while other operations do not. When the read ends
    * (closeReadLane) the rows its SDK writes left, its committed events and its trace rows commit in one transaction queued
    * behind the open ones, rebased onto the state they leave: created rows are inserted, changed columns set, deleted rows
-   * removed. ponytail: the rebase diffs the lane's tables against the state it started from (O(state) per lane, only for
-   * a read whose step writes) and keeps last-writer-wins columns; a row another transaction deleted meanwhile is not
-   * recreated by a column change. */
+   * removed. ponytail: the lane copies the state once (O(state) per lane, only for a read whose step writes) and keeps
+   * last-writer-wins columns; a row another transaction deleted meanwhile is not recreated by a column change. */
   openReadLane() {
     if (this.pluginReadOnly !== true || this.pluginRollbackBoundary || this.pluginReadLane) return;
-    const base = this._state,
-      frame = { store: this, working: this.copyState(base), initializing: false, parent: transactionFrames.getStore() },
+    // What the lane began on is a backup of its own copy: other requests go on changing the committed state in place, and
+    // a row they add meanwhile is not one the lane removed.
+    const working = this.copyState(this._state),
+      tracker = StateTracker.install(working, this.#tracking()),
+      base = tracker?.backup() ?? this.copyState(working),
+      frame = { store: this, working, initializing: false, parent: transactionFrames.getStore() },
       boundary = { backup: null, independentCommit: false, eventCount: 0, parent: null };
     const lane = {
       base,
+      tracker,
       frame,
       boundary,
       previous: {
         frame: frame.parent,
+        stateTracker: this.stateTracker,
         rowTransaction: this.rowTransaction,
         committedEventCandidates: this.committedEventCandidates,
       },
@@ -3738,6 +3948,7 @@ export class DataStore {
     this.pluginReadLane = lane;
     this.pluginRollbackBoundary = boundary;
     this.pluginReadOnly = false;
+    this.stateTracker = tracker;
     this.rowTransaction = null;
     this.committedEventCandidates = [];
   }
@@ -3749,6 +3960,7 @@ export class DataStore {
     if (!lane || lane === previous || lane.closed) return;
     lane.closed = true;
     const { boundary, frame } = lane,
+      base = backupView(lane.base),
       committed = boundary.independentCommit ? backupView(boundary.backup) : null,
       events = failure
         ? (this.committedEventCandidates ?? []).slice(0, boundary.eventCount)
@@ -3761,6 +3973,7 @@ export class DataStore {
     this.pluginReadLane = previous ?? null;
     this.pluginRollbackBoundary = null;
     this.pluginReadOnly = true;
+    this.stateTracker = lane.previous.stateTracker;
     this.rowTransaction = lane.previous.rowTransaction;
     this.committedEventCandidates = lane.previous.committedEventCandidates;
     this.rowIndexes = null;
@@ -3771,13 +3984,15 @@ export class DataStore {
         } catch {
           /* a note never changes the failure */
         }
-    const changes = committed ? laneChanges(lane.base, committed) : [];
+    const changes = committed ? laneChanges(base, committed) : [];
+    lane.tracker?.release();
     if (!changes.length && !events.length && !traces.length) return;
     const commit = this.withOperationContext(
       () =>
         this.transact(
           () => {
             applyLaneChanges(this, changes, committed);
+            if (changes.length) applyLaneFiles(this.state, base, committed);
             for (const row of traces) {
               const rows = (this.state.tables.plugintracelog ??= []);
               if (!rows.some((value) => value.plugintracelogid === row.plugintracelogid))
@@ -3785,7 +4000,7 @@ export class DataStore {
             }
             this.committedEventCandidates.push(...events);
           },
-          { skipSaveIfUnchanged: true },
+          { skipSaveIfUnchanged: true, tracked: true },
         ),
       { fresh: true },
     );
@@ -7079,7 +7294,7 @@ export class DataStore {
     const secondary = [];
     for (const p of this.state.plugins.filter(
       (p) =>
-        p.enabled !== false &&
+        ruleApplies(this, p) &&
         // A delayed rule applies from its own job once the write committed (rule-followups.mjs).
         !p.after &&
         (p.entity === entity || p.entity === '*') &&
@@ -8913,6 +9128,7 @@ export class DataStore {
         () => {
           const fileRows = owned ? Object.entries(this.state.tables ?? {}).filter(([table]) => owned(table)) : [];
           applyPresetSections(this.state, preset, { owned: true });
+          recordPresetRules(this.state, name, preset, [generatedPresets, builtinPresets]);
           if (fileRows.length) this.state.tables ??= {};
           for (const [table, rows] of fileRows) this.state.tables[table] = rows;
           this.state = normalizeState(this.state, this.presetLibrary, this.platformConfig, true);

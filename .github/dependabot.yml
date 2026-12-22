@@ -72,6 +72,7 @@ updates:
         update-types: ['version-update:semver-major']
   - package-ecosystem: nuget
     directories:
+      - /mirage/test-sdk/azure-clients/Gate
       - /mirage/test-sdk/cert-auth/Gate
       - /mirage/test-sdk/serviceclient/Gate
       - /mirage/test-sdk/webapi-samples/Gate

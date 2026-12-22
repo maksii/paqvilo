@@ -190,6 +190,15 @@ export const flowRules = [
     'Check the exact action identity and scope; source analysis cannot validate dynamic action references.',
   ),
   rule(
+    'FLOW-EXPR-003',
+    'Escaped expression stays text',
+    'hint',
+    'reliability',
+    'An action input starts with @@item(, @@body( or @@outputs(. The doubled @ is an escape: the flow writes this text literally, with one @ removed, and does not evaluate it.',
+    'To evaluate the expression, start it with a single @ (in the designer, enter it as an expression). Keep @@ only when the literal text is intended.',
+    { confidence: 'medium' },
+  ),
+  rule(
     'FLOW-SOURCE-003',
     'Workflow analysis budget reached',
     'hint',
@@ -547,6 +556,52 @@ function credentialInputs(action, context) {
   }
 }
 
+const escapedExpression = /^@@(?:item|body|outputs)\s*\(/i;
+const guid = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i;
+// A source-authored name shown in a finding stays short and on one line.
+const shown = (name) =>
+  String(name)
+    .replace(/\p{Cc}+/gu, ' ')
+    .slice(0, 80);
+
+// The flow as its export names it, else its file name without the Solution's trailing id.
+function flowName(document, entry) {
+  const named = document.properties?.displayName ?? document.name;
+  if (nonempty(named) && !armExpression(named) && !guid.test(named)) return shown(named);
+  const file = entry.file
+    .split('/')
+    .at(-1)
+    .replace(/\.[^.]*$/, '');
+  return shown(file.replace(new RegExp(`-${guid.source}$`, 'i'), ''));
+}
+
+// Every string of an action's inputs, in maps and arrays too, with its path below the action.
+function* inputStrings(action) {
+  const pending = [{ owner: action, key: 'inputs', path: 'inputs', depth: 0 }];
+  for (let count = 0; pending.length && count < nodeLimit; count++) {
+    const { owner, key, path, depth } = pending.pop();
+    const value = owner[key];
+    if (typeof value === 'string') yield { owner, key, path, value };
+    if (value === null || typeof value !== 'object' || depth >= 64) continue;
+    const listed = Array.isArray(value);
+    for (const member of Object.keys(value).reverse())
+      pending.push({
+        owner: value,
+        key: listed ? Number(member) : member,
+        path: listed ? `${path}[${member}]` : `${path}.${shown(member)}`,
+        depth: depth + 1,
+      });
+  }
+}
+
+function escapedInputs(action, name, { flow, emit, at }) {
+  for (const { owner, key, path, value } of inputStrings(action)) {
+    if (!escapedExpression.test(value)) continue;
+    const detail = `Flow '${flow}', action '${shown(name)}', input ${path}.`;
+    emit('FLOW-EXPR-003', at(owner, key), `actions.${shown(name)}.${path}`, undefined, detail);
+  }
+}
+
 // `here()` is the location of the action itself: its member in the enclosing scope or trigger map.
 function inspectAction(action, context, here) {
   const { references, emit, at } = context;
@@ -592,6 +647,7 @@ function inspectActionScope(actions, names, context) {
   for (const [name, action] of Object.entries(actions)) {
     names.add(name);
     if (!inspectAction(action, context, () => at(actions, name))) continue;
+    escapedInputs(action, name, context);
     if (invalidAfter(action, actions)) emit('FLOW-GRAPH-001', at(action, 'runAfter'), 'runAfter');
     children.push(...nestedScopes(action, context));
   }
@@ -664,7 +720,7 @@ function inspectFlow(document, entry, context) {
     emit('FLOW-DEF-001', arm ? at(document.properties, 'definition') : source);
     return !flow.partial;
   }
-  const workflow = { ...context, references, arm };
+  const workflow = { ...context, references, arm, flow: flowName(document, entry) };
   inspectTriggers(definition, workflow);
   const names = collectActions(definition, source, workflow);
   inspectFlowExpressions(definition, names, source, emit, limited, at, budget);

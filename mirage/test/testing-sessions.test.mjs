@@ -155,12 +155,12 @@ test(
     assert.equal(Object.hasOwn(description, 'cookie'), false);
     assert.doesNotMatch(JSON.stringify(sessions[0]), /cookie|csrf/);
     const readEvidence = await sessions[1].json('/_api/widgets?$select=widgetid');
-    assert.ok(readEvidence.traceId);
-    const audit = await runtime.audit({ correlationId: readEvidence.traceId, contactId: contacts[1].contactid });
+    assert.ok(readEvidence.auditId);
+    const audit = await runtime.audit({ correlationId: readEvidence.auditId, contactId: contacts[1].contactid });
     assert.ok(audit.items.length);
     assert.ok(audit.items.every((item) => item.identity.contactId === contacts[1].contactid));
     assert.deepEqual(
-      (await runtime.exportAudit({ correlationId: readEvidence.traceId, contactId: contacts[1].contactid })).items,
+      (await runtime.exportAudit({ correlationId: readEvidence.auditId, contactId: contacts[1].contactid })).items,
       audit.items,
     );
     assert.ok(Array.isArray((await runtime.diagnostics()).diagnostics));
@@ -439,6 +439,28 @@ test('a session with timeoutMs 0 sets no client deadline: its request outlives o
   held[0]();
   assert.deepEqual((await waiting).body, { answered: true });
   await assert.rejects(createPortalSession({ origin, fetchImpl, timeoutMs: -1 }), { code: 'InvalidPortalSession' });
+});
+
+test("a visitor's json() names its trace and its audit entry apart", async (t) => {
+  const { app } = await fixture(t);
+  const runtime = await connectRuntime({ origin: app.url });
+  const visitor = await runtime.createSession({});
+  ownedFixture(t).add(() => visitor.close());
+  const { status, traceId, auditId } = await visitor.json('/_api/widgets');
+  assert.equal(status, 403, 'an anonymous visitor has no table permission');
+  assert.notEqual(traceId, auditId);
+  const tree = await runtime.trace.tree(traceId);
+  assert.ok(tree.spans.length > 0, 'the trace id finds the retained spans');
+  const entries = (await runtime.audit({ traceId })).items;
+  assert.deepEqual(
+    entries.map((entry) => entry.id),
+    [auditId],
+    'the trace id finds the audit entry that auditId names',
+  );
+  await runtime.trace.configure({ level: 'off' });
+  const untraced = await visitor.json('/_api/widgets');
+  assert.equal(untraced.traceId, null);
+  assert.ok(untraced.auditId, 'the audit log does not depend on tracing');
 });
 
 test('session bootstrap reads cheap current status while verification still walks implementation files', async (t) => {

@@ -436,6 +436,7 @@ async function install(api, { storage, diagnostic } = {}) {
       released: release,
       hold: (key) => hold(state, key),
       holdWrite: (key) => holdWrite(api, state, key),
+      moveInline: (fileId) => trackEffect(state, moveInlineFile(api, state, fileId)),
       missing: (logical, id, key) => reportMissing(state, logical, id, key),
       failed: (logical, id, key) => putFailed(state, logical, id, key),
     });
@@ -595,7 +596,7 @@ function trackEffect(state, work) {
       report(state, {
         severity: 'warning',
         code: 'STORAGE_MOVE_FAILED',
-        message: `A note body was not moved to its storage provider: ${error.message}`,
+        message: `Inline content was not moved to its storage provider: ${error.message}`,
       }),
     )
     .finally(() => state.effects.delete(effect));
@@ -617,7 +618,40 @@ async function moveToProvider(api, state, pending) {
         () => false,
       )
     )
-      moved = await state.detached(() => store.transact(() => swapInline(store, logical, id, column, key, value)));
+      moved = await state.detached(() =>
+        store.transact(() => swapInline(store, logical, id, column, key, value), { tracked: true }),
+      );
+  } finally {
+    unhold();
+  }
+  if (!moved) released(api, state, [key]);
+}
+
+// Deferred move of a file a synchronous SDK call uploaded: its committed entry swaps the inline bytes for the key once the
+// put succeeded. After a failed put the bytes stay in state, where every read finds them, and the next start moves them.
+async function moveInlineFile(api, state, fileId) {
+  const { store } = api,
+    entryOf = () => store.state.dataverse?.files?.[fileId],
+    entry = entryOf(),
+    key = fileKey(fileId);
+  if (!state.files || entry?.data == null) return;
+  const { data, mimeType } = entry,
+    unhold = hold(state, key);
+  let moved;
+  try {
+    await state.files.put(key, Buffer.from(data, 'base64'), { contentType: mimeType });
+    moved = await state.detached(() =>
+      store.transact(
+        () => {
+          const current = entryOf();
+          if (current?.data !== data) return false;
+          current.key = key;
+          delete current.data;
+          return true;
+        },
+        { tracked: true },
+      ),
+    );
   } finally {
     unhold();
   }

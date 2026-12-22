@@ -1,7 +1,9 @@
+// @test-kind contract: a stop closes the runtime once, cleans up its discovery file and reports the right exit status
 import { makeTemporaryDirectory } from '../mirage/testing/owned-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
+import { spawn } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -40,3 +42,31 @@ test('detached runtime survives stdin EOF and explicit stop closes once and remo
   assert.equal(owner.listenerCount('SIGTERM'), 0);
   assert.equal(input.listenerCount('data'), 0);
 });
+
+const interruptedWhileExiting = `
+import { registerRuntimeShutdown } from ${JSON.stringify(new URL('../mirage/lib/runtime-shutdown.mjs', import.meta.url).href)};
+registerRuntimeShutdown({ close: async () => {}, discovery: process.argv[1], input: null });
+// The launcher's copy of the Ctrl+C arrives after the runtime has closed, while the process exits.
+process.on('exit', () => {
+  process.kill(process.pid, 'SIGINT');
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+});
+setInterval(() => {}, 1000);
+process.emit('SIGINT', 'SIGINT');
+`;
+
+// One Ctrl+C can reach the runtime twice; a clean stop must still report success.
+test(
+  'a repeated signal that arrives while the closed runtime exits does not change its exit status',
+  { skip: process.platform === 'win32' && 'Windows has no signal that a process handles like a POSIX one' },
+  async (t) => {
+    const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-shutdown-exit-'));
+    t.after(() => fs.rm(directory, { recursive: true, force: true }));
+    const child = spawn(
+      process.execPath,
+      ['--input-type=module', '--eval', interruptedWhileExiting, path.join(directory, 'owned.json')],
+      { stdio: 'inherit' },
+    );
+    assert.deepEqual(await once(child, 'close'), [0, null]);
+  },
+);

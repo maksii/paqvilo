@@ -15,6 +15,7 @@ import { createRequestContext, currentRequest, runWithRequest } from './request-
 //    row's statecode, which workflowsWithActivation copies onto the exported flow map (the portal trigger path reads that map).
 import { clockFunction, stampMs, systemClock, systemIds } from './runtime-clock.mjs';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { DataError } from './data-error.mjs';
 import { createPayloadReader } from './dataverse-payload-reader.mjs';
 import { invokeTrustedHandler } from './trusted-handler-invocation.mjs';
@@ -24,6 +25,8 @@ import { FAILED_STEP_CODE, parseClassicWorkflow, runClassicWorkflow } from './cl
 import { portalCallerUserId } from './plugin-portal-caller.mjs';
 import { organizationPrincipalContext } from './dataverse-principal-context.mjs';
 import { solutionLayerFiles } from './solution-content-fingerprint.mjs';
+import { processActionMessage } from './custom-process-actions.mjs';
+import { syncProcessActionMessages } from './dataverse-plugin-registration.mjs';
 import { contextUrl, dataverseError } from './dataverse-odata.mjs';
 import { ownerColumns, uuidV5 } from './dataverse-security.mjs';
 import { committedJobs, encodeEvent, liveJob, stageCommittedJobs, traceJob } from './committed-work.mjs';
@@ -173,7 +176,7 @@ function workflowFiles(layer, diagnostic) {
   }
 }
 
-function workflowFact(file, byName) {
+function workflowFact(file, byName, publisherPrefix) {
   const name = file.name.slice(file.name.indexOf('/') + 1);
   if (!/\.data\.xml$/i.test(name)) return null;
   let xml;
@@ -189,7 +192,7 @@ function workflowFact(file, byName) {
   const xamlName = fieldOf(node, 'XamlFileName') ?? (/\.json$/i.test(stem) ? null : stem);
   const xaml = companionText(byName, xamlName);
   const json = companionText(byName, fieldOf(node, 'JsonFileName') ?? (/\.json$/i.test(stem) ? stem : null));
-  return {
+  const fact = {
     id,
     // The definition's file in its Solution (its XAML, else its data.xml; the same in a folder or a ZIP), for reports.
     sourceFile: ((xaml !== null && companionFile(byName, xamlName)) || file).name,
@@ -218,13 +221,15 @@ function workflowFact(file, byName) {
     xaml,
     clientdata: json,
   };
+  const messageName = processActionMessage(fact, publisherPrefix);
+  return messageName ? { ...fact, messageName } : fact;
 }
 
-function workflowFacts(files) {
+function workflowFacts(files, publisherPrefix) {
   const byName = new Map(files.map((file) => [file.name.slice(file.name.indexOf('/') + 1).toLowerCase(), file]));
   const facts = [];
   for (const file of files) {
-    const fact = workflowFact(file, byName);
+    const fact = workflowFact(file, byName, publisherPrefix);
     if (fact) facts.push(fact);
   }
   return facts;
@@ -241,7 +246,7 @@ export async function readSolutionWorkflows(layers = [], { diagnostic = () => {}
     if (!layer.dir) continue;
     const files = workflowFiles(layer, diagnostic);
     if (files) {
-      for (const fact of workflowFacts(files)) facts.push(fact);
+      for (const fact of workflowFacts(files, layer.publisherPrefix)) facts.push(fact);
     }
   }
   return facts;
@@ -270,16 +275,29 @@ function rowsOfFacts(facts, organizationId) {
   return rows;
 }
 
-function removeWorkflowRows(store, table, ids, gone, counts) {
+// The rows a seed still has to insert, by id. A stored row that equals one of them stays where it is.
+class PendingRows {
+  constructor(rows) {
+    this.rows = new Set(rows);
+    this.byId = Map.groupBy(rows, (row) => bare(row.workflowid));
+  }
+  keeps(id, stored) {
+    const same = this.byId.get(id)?.find((row) => this.rows.has(row) && isDeepStrictEqual(row, stored));
+    return same !== undefined && this.rows.delete(same);
+  }
+}
+
+// `replaced` collects the ids of the definitions that lost a row to a differing one.
+function removeWorkflowRows(store, table, { ids, gone, pending, replaced }, counts) {
   for (let index = table.length - 1; index >= 0; index -= 1) {
     const row = table[index],
       id = bare(row.workflowid),
-      parent = Number(row.type) === TYPE.activation ? lookupId(row.parentworkflowid) : null;
-    if (ids.has(id) || (parent && ids.has(parent))) store.removeRow('workflow', table, index);
-    else if (gone.has(id) || (parent && gone.has(parent))) {
-      store.removeRow('workflow', table, index);
-      if (!parent) counts.removed += 1;
-    }
+      parent = Number(row.type) === TYPE.activation ? lookupId(row.parentworkflowid) : null,
+      seeded = [id, parent].find((value) => ids.has(value));
+    if (seeded ? pending.keeps(id, row) : !gone.has(id) && !gone.has(parent)) continue;
+    store.removeRow('workflow', table, index);
+    if (seeded) replaced.add(seeded);
+    else if (!parent) counts.removed += 1;
   }
 }
 
@@ -299,7 +317,8 @@ function activationRowOf(definition, id, activationId) {
   };
 }
 
-// Solution rows win on reseed: a Solution definition's row, and the activation rows of a Solution definition, are replaced.
+// Solution rows win on reseed: a Solution definition's row, and the activation rows of a Solution definition, are replaced
+// when they differ. An unchanged row is not written, so a restart without source changes leaves the table as it is.
 // A definition an earlier seed wrote (state.dataverse.sourceSeeded.workflow) that is gone from the sources is removed with its
 // activation rows, as a Solution upgrade removes absent components. Returns { added, changed, removed }.
 function seedWorkflows(store, facts) {
@@ -322,12 +341,23 @@ function seedWorkflows(store, facts) {
   const present = new Set(
     table.filter((row) => Number(row.type) !== TYPE.activation).map((row) => bare(row.workflowid)),
   );
-  removeWorkflowRows(store, table, ids, gone, counts);
+  const pending = new PendingRows(rowsOfFacts(facts, organizationId)),
+    replaced = new Set();
+  removeWorkflowRows(store, table, { ids, gone, pending, replaced }, counts);
   // A gone definition whose row the Solution data import already dropped still counts once (its activation was removed above).
   countMissingWorkflows(gone, present, counts);
-  for (const fact of facts) counts[present.has(fact.id) ? 'changed' : 'added'] += 1;
-  for (const row of rowsOfFacts(facts, organizationId)) store.insertRow('workflow', table, structuredClone(row));
+  for (const row of pending.rows) {
+    replaced.add(lookupId(row.parentworkflowid) || bare(row.workflowid));
+    store.insertRow('workflow', table, structuredClone(row));
+  }
+  for (const id of ids) {
+    if (!present.has(id)) counts.added += 1;
+    else if (replaced.has(id)) counts.changed += 1;
+  }
   seeded.workflow = [...ids];
+  dataverse.processActionMessages = Object.fromEntries(
+    facts.filter((fact) => fact.messageName).map((fact) => [fact.id, fact.messageName]),
+  );
   return counts;
 }
 
@@ -1881,9 +1911,13 @@ export function workflowExtension(config = {}) {
     return facts;
   };
   const factsOf = (store, facts = solutionFacts()) => withInvitationProcesses(store, facts);
+  // Workflow rows change no column metadata: one metadata projection serves every row the seed removes and inserts.
+  const seedRows = (api, facts) =>
+    (api.readMetadata ?? ((fn) => fn()))(() => seedWorkflows(api.store, indexBypass(api, facts)));
   const seed = (api) =>
     api.store.transact(() => {
-      seedWorkflows(api.store, indexBypass(api, factsOf(api.store)));
+      seedRows(api, factsOf(api.store));
+      syncProcessActionMessages(api);
     });
   return {
     name: 'dataverse-workflows',
@@ -1907,7 +1941,9 @@ export function workflowExtension(config = {}) {
     },
     /** Reseeds definitions and activations from facts inside the caller's transaction; returns { workflow: { added, changed, removed } }. */
     sync(api, facts = solutionFacts()) {
-      return { workflow: seedWorkflows(api.store, indexBypass(api, factsOf(api.store, facts))) };
+      const workflow = seedRows(api, factsOf(api.store, facts));
+      syncProcessActionMessages(api);
+      return { workflow };
     },
     /** Indexes the current facts again: a transaction that held a sync rolled back. */
     index: (api) => void indexBypass(api, factsOf(api.store)),
@@ -1926,7 +1962,10 @@ export function workflowExtension(config = {}) {
         noteWrite(c, mapping, info);
       });
       api.recordHooks.add('afterWrite', (c, mapping, info) => {
-        if (mapping.logicalName === 'workflow') syncActivation(api, info.operation, info.id);
+        if (mapping.logicalName === 'workflow') {
+          syncActivation(api, info.operation, info.id);
+          syncProcessActionMessages(api);
+        }
         return afterWriteTriggers(api, settings, c, mapping, info);
       });
       // Background runs are durable committed jobs (committed-work.mjs): the stager writes their Ready rows inside the

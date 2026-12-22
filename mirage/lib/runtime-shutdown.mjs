@@ -1,15 +1,38 @@
 import fs from 'node:fs/promises';
 import { onShutdownSignals, shutdownSignalCounter } from '../../lense/signal-forwarding.mjs';
 
+/**
+ * Keeps a shutdown signal that arrives while a runtime with running companion services still starts: without a listener
+ * it would end the process at once and leave the services behind. registerRuntimeShutdown takes it over (`held`);
+ * `release()` stops listening and answers the signal that arrived, or null. The third signal forces the exit.
+ */
+export function holdShutdownSignals({ owner = process, exit = (code) => owner.exit(code) } = {}) {
+  let arrived = null;
+  const onFirst = (signal) => {
+    arrived = signal;
+  };
+  const write = (line) => owner.stderr?.write(`${line}\n`);
+  const stopListening = onShutdownSignals(shutdownSignalCounter({ onFirst, write, exit }), { source: owner });
+  return {
+    release() {
+      stopListening();
+      return arrived;
+    },
+  };
+}
+
 /** Register shutdown only for the runtime and discovery path created by this command. */
 export function registerRuntimeShutdown({
   close,
   discovery,
+  held = null,
   owner = process,
   input = owner.stdin,
   exit = (code) => owner.exit(code),
 }) {
-  let stopping, release;
+  let stopping,
+    release,
+    exiting = false;
   const dispose = () => {
     release();
     input?.removeListener('data', data);
@@ -36,17 +59,26 @@ export function registerRuntimeShutdown({
         if (closeError) throw closeError;
       });
       // A repeated signal (Ctrl+C in a terminal, forwarded once more by the launcher) must not end the process while it
-      // still cleans up, so the signals stay handled until the runtime has closed.
-      void stopping.then(release, release);
+      // still cleans up, so the signals stay handled until the runtime has closed. When this module also ends the
+      // process they stay handled to its last moment: a copy that arrives while it exits would change the exit status.
+      const releaseUnlessExiting = () => {
+        if (!exiting) release();
+      };
+      void stopping.then(releaseUnlessExiting, releaseUnlessExiting);
     }
     return stopping;
   };
+  const finish = (code) => {
+    exit(code);
+    release();
+  };
   const requested = () => {
+    exiting = true;
     stop().then(
-      () => exit(0),
+      () => finish(0),
       (error) => {
         owner.stderr?.write(`${error.message}\n`);
-        exit(1);
+        finish(1);
       },
     );
   };
@@ -56,6 +88,7 @@ export function registerRuntimeShutdown({
   const write = (line) => owner.stderr?.write(`${line}\n`);
   release = onShutdownSignals(shutdownSignalCounter({ onFirst: requested, write, exit }), { source: owner });
   input?.on('data', data);
+  if (held?.release()) requested();
   // Detached `mirage start` uses ignored stdin, which ends immediately. Only an
   // explicit stop command or process signal owns shutdown; EOF is not a stop.
   return { stop, dispose };

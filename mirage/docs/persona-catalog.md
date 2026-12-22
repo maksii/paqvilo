@@ -174,7 +174,9 @@ writing streams without one whole-state JSON string.
 `GET /__sim/api/personas` preserves identity/permission/web-role/membership fields. With a catalogue it adds
 version/enabled, joined personas, groups/subgroup counts, other/total/skipped/diagnostics, contexts/scenarios, effective
 `catalog`, `stateCatalog`, `catalogDigest`, source `scope`, session and owned runtimes. Without one, `personas` keeps
-the legacy shape. Catalogue values are local admin data; do not put secrets in fixture catalogues.
+the legacy shape. Under a [startup profile](data-packs.md#startup-profiles) with `personaGroups`, the report lists only
+those groups, and `groupFilter: { showingAll, hidden }` counts the hidden personas; `?personaGroups=all` lists all of
+them (`sim.personas({ allGroups: true })`). A key or scenario works whether or not its group is listed. Catalogue values are local admin data; do not put secrets in fixture catalogues.
 
 | API                                       | Operation                                                                                                                                           |
 | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |

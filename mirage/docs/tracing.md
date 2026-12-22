@@ -353,9 +353,9 @@ A classic workflow's `trace()` lines are events on its `workflow` span and its r
 | `X-Sim-Parent-Trace`   | inbound   | The span the request belongs under: a span id or an earlier request's audit id.                                             |
 | `X-Sim-Trace-Id`       | inbound   | An audit id: without `X-Sim-Parent-Trace`, the request joins under the span that names that audit entry.                    |
 | `X-Sim-Parent-Request` | inbound   | The span (or audit id) of the request a new activity follows; the root keeps its own trace and links with `parent-request`. |
-| `X-Trace-Id`           | response  | The request's trace id, on every host (none at level `off`).                                                                |
+| `X-Trace-Id`           | response  | The request's trace id, on every host (none at level `off`); a visitor's `json()` returns it as `traceId`.                  |
 | `X-Sim-Span-Id`        | response  | The request's root span id.                                                                                                 |
-| `X-Sim-Trace-Id`       | response  | The request's audit entry id on the Power Pages host (`connectRuntime` sessions read it as `traceId`).                      |
+| `X-Sim-Trace-Id`       | response  | The request's audit entry id on the Power Pages host (a visitor's `json()` returns it as `auditId`).                        |
 
 Only UUID-shaped values count; anything else is ignored and the request starts a new trace. A retained parent decides
 the trace over a different `X-Trace-Id`. An unknown parent with a retained `X-Trace-Id` joins one level under that
@@ -619,6 +619,7 @@ answer. A failure prints `{ schemaVersion: 1, ok: false, command, error: { code,
 | `RuntimeUnreachable`    | 1    | `No Mirage runtime answers at <origin>, the given origin; …`, `No Mirage runtime answers at <origin>; start one or pass --origin.`, or no running runtime is discovered for the `--project` file.                                                                             |
 | `RuntimeNotMirage`      | 1    | Something other than a Mirage runtime answers at the origin; select the runtime with `--origin`, `--project` or `--config FILE --site ID`.                                                                                                                                    |
 | `RuntimeConnectionLost` | 1    | The runtime closed the connection before the response completed.                                                                                                                                                                                                              |
+| `RuntimeTimeout`        | 1    | The runtime did not answer within the client deadline.                                                                                                                                                                                                                        |
 | `TraceNotFound`         | 1    | `No retained trace has the id <id>. …` or `No retained trace matches the filters.`; traces live in memory, so ids from before a restart or `clear` are gone.                                                                                                                  |
 | `AmbiguousTraceId`      | 1    | `<prefix> begins <n> retained trace ids; give more characters.`                                                                                                                                                                                                               |
 | `InvalidTraceFilter`    | 2    | A filter, sort, format or limit is refused; `parameter` names it.                                                                                                                                                                                                             |

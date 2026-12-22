@@ -94,6 +94,23 @@ test('checkout-relative plug-in source paths prefer selected builds, then soluti
   assert.deepEqual(mirageConfig.pluginAssemblySources, [path.join(repo, 'src'), path.join(stage, 'src')]);
 });
 
+// @test-kind contract: the object form of pluginAssemblySources follows a selected worktree as the list form does
+test('excluded plug-in source folders follow the selected checkout with the folders', async (t) => {
+  const { configDir, dev, site, save, resolve } = project(t);
+  site.mirage.pluginAssemblySources = {
+    folders: ['main/src', { sourceRoot: 'src' }],
+    exclude: { sourceRoot: 'src/tests' },
+    compare: 'content',
+  };
+  save();
+  const { mirageConfig } = await resolve({ 'source-profile': 'development' });
+  assert.deepEqual(mirageConfig.pluginAssemblySources, {
+    folders: [path.join(configDir, 'main/src'), path.join(dev, 'src')],
+    exclude: path.join(dev, 'src/tests'),
+    compare: 'content',
+  });
+});
+
 test('checkout aliases preserve the selected Solution worktree even for missing source folders', async (t) => {
   const { configDir, repo, dev, site, save, resolve } = project(t);
   const alias = path.join(configDir, 'alias');

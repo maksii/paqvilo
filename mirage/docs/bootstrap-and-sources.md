@@ -41,7 +41,7 @@ metadata and packs supply project behaviour. State writes follow the
   stay as they were too.
 - Every Solution re-scan (a reload, or a deployment-profile change through `PUT /_sim/api/environment/profiles`) is
   compared with the last accepted scan. A new error (for example `SOLUTION_ROOT_READ_FAILED` for a root renamed during a
-  checkout, or `SOLUTION_XML_INVALID`) rejects it with 409 `SOURCE_RELOAD_REJECTED`: portal, metadata, environment
+  checkout, or `SOLUTION_XML_INVALID`) rejects it with 409 `SOURCE_RELOAD_REJECTED` (`SourceReloadRejected` in the API answer): portal, metadata, environment
   variables and registrations stay as they were, the watcher records `RELOAD_FAILED`, and the rejected scan never
   becomes the baseline. An error already present at startup does not block later reloads.
 - A change reported while a reload reads the sources gets a reload of its own, also when the first one failed (a

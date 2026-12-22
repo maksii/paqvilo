@@ -464,8 +464,8 @@ function verifyPkce(entry, verifier) {
       .map(([key, value]) => `<input type="hidden" name="${escapeHtml(key)}" value="${escapeHtml(value)}">`)
       .join('');
     const action = `/${provider.slug}/${route}`,
-      report = chooserReport(personaCatalog(), list);
-    const parameters = new URLSearchParams(query);
+      parameters = new URLSearchParams(query),
+      report = chooserReport(personaCatalog(parameters), list);
     for (const [key, value] of Object.entries({ ...extras, ...params })) if (value) parameters.set(key, value);
     if (parameters.get('view') === 'picker') return chooserResults(report, parameters, action, chooserWork);
     const policy = siteAdmission(params)

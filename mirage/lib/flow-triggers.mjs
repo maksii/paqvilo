@@ -15,6 +15,7 @@ import { authorizeGrant, validateServiceProfile } from './local-organization-ser
 import { committedJobs, detached, jobOrigin, jobParent, liveJob, stageCommittedJobs } from './committed-work.mjs';
 import { systemIds, storeScheduler } from './runtime-clock.mjs';
 import { registerPackExport } from './pack-exports.mjs';
+import { customMessageRows } from './custom-process-actions.mjs';
 import { createRequestContext, runWithRequest } from './request-context.mjs';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 const definitionOf = (workflow) => workflow?.definition?.properties?.definition ?? workflow?.definition?.definition;
@@ -248,7 +249,7 @@ function checkTriggerActivation(item, workflow, record) {
     operationKey: item.key,
     sourceActivation: workflow.active ?? null,
     sourceFile: workflow.file,
-    message: 'User selected local activation; exported activation remains unchanged.',
+    message: 'The local configuration activates this flow; exported activation remains unchanged.',
   });
 }
 function triggerSelectColumnsMatch(trigger, event, store) {
@@ -637,7 +638,7 @@ export function createFlowTriggerRunner({
     const catalog = named(host.catalog),
       category = named(host.category);
     if (!catalog || !category || !same(category.parentcatalogid, catalog.catalogid)) return false;
-    const api = rows('customapi').find((r) => same(r.uniquename, message));
+    const api = customMessageRows(store).find((r) => same(r.uniquename, message));
     return (
       Boolean(api) &&
       rows('catalogassignment').some(

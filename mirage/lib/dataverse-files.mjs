@@ -20,6 +20,7 @@ import {
   preferenceApplied,
 } from './dataverse-odata.mjs';
 import { formattedValue, guidKey } from './dataverse-values.mjs';
+import { standardFields } from './dataverse-standard.mjs';
 import { contentDisposition, fileColumnDisposition, fileColumnNameHeader } from './response-headers.mjs';
 import { authorizeGrant, validateServiceProfile } from './local-organization-service.mjs';
 import { denied as fieldDenied } from './dataverse-fls.mjs';
@@ -335,11 +336,27 @@ const kindOf = (def) => {
   const type = String(def?.dataverseType ?? def?.columnMetadata?.type ?? '').toLowerCase();
   return type === 'file' || type === 'image' ? type : null;
 };
+// A standard table's own file and image columns. A Solution that customises the table exports only the columns it adds
+// or changes, so these are in neither part of its mapping.
+const standardMedia = new Map();
+function standardMediaColumns(logical) {
+  if (!standardMedia.has(logical))
+    standardMedia.set(
+      logical,
+      Object.entries(standardFields(logical)).filter(([, def]) => kindOf(def)),
+    );
+  return standardMedia.get(logical);
+}
 /**
  * A table's columns by logical name: Solution-imported columns live in mapping.fieldMetadata, project mappings and
- * API-created columns in mapping.fields (which wins for a column in both).
+ * API-created columns in mapping.fields (which wins for a column in both). A standard table's file and image columns
+ * the mapping does not state come last, so the mapping's own columns keep their order (audit column numbers).
  */
-export const columnsOf = (mapping) => ({ ...mapping?.fieldMetadata, ...mapping?.fields });
+export const columnsOf = (mapping) => {
+  const columns = { ...mapping?.fieldMetadata, ...mapping?.fields };
+  for (const [column, def] of standardMediaColumns(mapping?.logicalName)) columns[column] ??= def;
+  return columns;
+};
 const NOTE_TABLES = new Set(['annotation', 'activitymimeattachment']);
 const fileColumn = (mapping, column) => {
   const def = columnsOf(mapping)[column],
@@ -1535,8 +1552,73 @@ export function install(api) {
     return { statusCode: answer.status ?? 204, body: {} };
   }
   const downloadFile = (c, target) => download(c, target);
+
+  /**
+   * The same content for a synchronous SDK call (a trusted plug-in handler's organization service,
+   * local-organization-service.mjs `file`), which has checked the row access and holds the savepoint: { operation:
+   * 'download' | 'upload' | 'delete', entity, id, column, fileName, bytes, contentType }. A download answers { fileName,
+   * contentType, content } (base64), or null for an empty column. The size, type, name and column security checks are the
+   * Web API's. The call cannot wait for a storage provider: an upload keeps its bytes in state and the storage routing
+   * moves them once the transaction has committed; a download reads a provider through its readSync.
+   */
+  function fileContentSyncInternal(c, { operation, entity, id, column, fileName = null, bytes, contentType = null }) {
+    const mapping = store.resolveMapping(entity);
+    const found = fileColumn(mapping, column);
+    if (!found) throw invalid(`'${column}' is not a file or image column of ${mapping.logicalName}.`);
+    const row = recordOf(store, mapping, id);
+    authorizeColumn(c, mapping, column, operation === 'download' ? 'read' : 'update', id);
+    if (operation === 'download') return heldContent(filesRead(store)[row[column]]);
+    const entry = operation === 'upload' ? uploadedEntry(mapping, id, found, { fileName, bytes, contentType }) : null;
+    if (!entry && row[column] == null) return null;
+    store.promoteRowTransaction();
+    const current = recordOf(store, mapping, id),
+      fileId = fileUuid(),
+      released = [];
+    if (entry) place(store, current, column, found.kind, entry, fileId, released);
+    else release(store, current, column, found.kind, released);
+    api.records.touchInternal(c, mapping.logicalName, current);
+    store.onCommit(() => {
+      if (released.length) storage()?.released(released);
+      if (entry && routed(fileKey(fileId))) storage().moveInline?.(fileId);
+    });
+    return null;
+  }
+  function heldContent(entry) {
+    if (!entry) return null;
+    const facts = { fileName: entry.name, contentType: entry.mimeType };
+    if (entry.data != null) return { ...facts, content: entry.data };
+    const provider = storage()?.files;
+    if (!provider?.readSync)
+      throw new DataError(
+        'The storage provider that holds the file has no synchronous read (readSync).',
+        501,
+        'SdkFileDownloadUnsupported',
+      );
+    return { ...facts, content: provider.readSync(entry.key).toString('base64') };
+  }
+  function uploadedEntry(mapping, id, { column, kind, def }, { fileName, bytes, contentType }) {
+    if (typeof fileName !== 'string' || !fileName) throw invalid('A file name is required.');
+    if (!(bytes instanceof Uint8Array)) throw invalid('The file content must be a Buffer or a Uint8Array.');
+    if (kind === 'file') assertExtensionAllowed(store.state, fileName);
+    const body = Buffer.from(bytes);
+    const entry = prepared({
+      logical: mapping.logicalName,
+      id,
+      column,
+      kind,
+      def,
+      name: fileName,
+      size: body.length,
+      head: body,
+      mimeType: contentType,
+      now: clock(),
+    });
+    entry.data = body.toString('base64');
+    return entry;
+  }
   fileContentInternal.kindOf = (entity, column) => fileColumn(store.resolveMapping(entity), column)?.kind ?? null;
   api.records.fileContentInternal = fileContentInternal;
+  api.records.fileContentSyncInternal = fileContentSyncInternal;
 
   // Synchronous without a storage route; a routed write returns the provider puts' promise (awaited inside the write).
   function beforeWriteImage(c, { mapping, operation, data, existing, files, puts, column, def }) {

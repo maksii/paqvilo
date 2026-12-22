@@ -85,7 +85,9 @@ npx --no-install paqvilo mirage preflight --config ./paqvilo.config.yml --site p
 npx --no-install paqvilo mirage preflight --source ./portal-export --solution-root ./solutions/Core --json
 ```
 
-The command resolves inputs like `serve`, loads the sources once and starts no listener. `composeHostDescription()`
+The command resolves inputs like `serve`, loads the sources once and starts no listener. With `--profile` it uses the
+settings of that startup profile, `nodeHeapMb` included. It runs no
+[`preStart` command](../../docs/configuration.md#start-commands-and-limits): create generated sources first. `composeHostDescription()`
 composes the host over an in-memory store exactly as a running host of that configuration does, so its records match
 `GET /_sim/api/preflight` of that host. Differences: operation modes are the source defaults (no `/_sim/` overrides).
 The startup preset (`--preset`, else the site's `mirage.preset`) is applied first, so rows it seeds resolve as on a
@@ -234,6 +236,8 @@ the source diagnostic); `canvas:rendering` (`CANVAS_RENDERING_BASELINE`, level `
 every app is readable and every control renders locally.
 
 An unreachable local service declared `required: true` is `blocking` in every mode, even outside a scenario's scope.
+So is `state:pack-rules`, a saved state with a rule that the loaded packs cannot run. Other differences between the state
+and the packs are `diagnostics` ([changed packs and kept state](data-packs.md#changed-packs-and-kept-state)).
 Any other requirement is `blocking` only when it is in scope, not satisfied, and a scenario or `--strict` asks for
 blocking. Without a scenario every requirement is in scope; with one, unused unsupported features do not block.
 `diagnostics` holds pack export diagnostics, `CAPABILITY_REQUIRES_UNREGISTERED`, deployment-profile diagnostics, the
@@ -241,6 +245,27 @@ loader failures behind `solution-source` rows and the findings behind `portal:` 
 
 The report never contains configured values: secrets, connection strings and connection ids appear only as present or
 absent, and a probe message names the variable or loopback origin, never its value.
+
+### Flow grants
+
+A `cloud-flow` row of a flow with Dataverse steps carries `details`, the grants its flow identity needs (a pack
+`flowIdentities` entry or a connection principal; a local user's roles cover them instead):
+
+```json
+{
+  "grants": [
+    { "entity": "x_item", "operations": ["read", "update"] },
+    { "entity": "x_item_tag", "operations": ["create"] },
+    { "message": "x_Echo", "operations": ["execute"] }
+  ],
+  "unresolved": [{ "action": "Get_a_row", "reason": "The table is not known." }]
+}
+```
+
+The list covers the row trigger's table, the tables each action reads or writes (lookup binds, `$expand` and FetchXML
+tables, both sides of a relationship and its intersect table) and the messages of bound and unbound actions. Mocked and
+disabled actions need none. A table, relationship or action name that an expression decides is in `unresolved`. Grants
+that only the run can require (cascades, plug-ins) are not listed.
 
 ### Exit codes
 

@@ -33,6 +33,7 @@ import { isConnectorDataverseSpan } from './connector-definition.mjs';
 import { handoffPluginResponse } from './plugin-response.mjs';
 import { executeBulkRecordsAsync } from './plugin-bulk.mjs';
 import { associationRequestBinding, navigationRole } from './plugin-association.mjs';
+import { missingLookup, missingReference } from './reference-target.mjs';
 import { recordToSdkEntity, recordToSdkReadEntity } from './plugin-clr.mjs';
 import { objectTypeCode, relationshipSchemaName, unreadableField } from './dataverse-metadata.mjs';
 import { odataToSdkQuery } from './plugin-query.mjs';
@@ -1813,6 +1814,16 @@ function storedQueryWithinTop(c) {
   const params = c.url?.searchParams;
   if (!params?.has('$top') || !(params.has('savedQuery') || params.has('userQuery'))) return false;
   return !(Number(params.get('$top')) > c.prefer?.maxPageSize); // NOSONAR: <= differs when $top is not a number or no page size is preferred (NaN, undefined)
+}
+
+// The ids a CreateMultiple write answers: the plug-in output parameter when the pipeline has one.
+function createdIds(result) {
+  const outputs = result.outputParameters?.values;
+  if (!outputs) return result.ids;
+  if (!Object.hasOwn(outputs, 'Ids')) return undefined;
+  if (outputs.Ids?.$type !== 'GuidArray' || !Array.isArray(outputs.Ids.values))
+    throw new DataError('CreateMultiple output Ids requires a typed Guid array.', 501, 'LocalPluginOutputUnsupported');
+  return outputs.Ids.values.map((value) => (typeof value === 'string' ? value : value.value));
 }
 
 // The document of a FetchXML query; malformed XML is an invalid request.
@@ -5906,6 +5917,7 @@ export function createRecordHandlers({
     // writes.r9-attachment-create-with-body.absent-parent: objecttypecode email names Entity 'email').
     const typed = target.logicalName === ACTIVITY_VIEW && store.state.mappings[String(data.objecttypecode ?? '')];
     if (typed && standardTableDef(typed.logicalName)?.isActivity) throw notFoundRecord(typed.logicalName, ref.id);
+    if (c.sdkReferences) throw missingLookup(mapping, rel?.from ?? nav, target, ref.id);
     throw notFoundRecord(target.logicalName, ref.id);
   }
   function authorizeOwnerBind(c, mapping, nav, existing) {
@@ -7420,6 +7432,7 @@ export function createRecordHandlers({
     const targets = targetsOf(c);
     refuseBulkTargets(mapping, route.name, targets);
     const ids = [],
+      upserted = [],
       failures = [];
     let firstError;
     for (const [index, target] of targets.entries()) {
@@ -7456,9 +7469,11 @@ export function createRecordHandlers({
               );
               await afterWrite(item, mapping, { operation: 'delete', id: key.row[mapping.idColumn] });
             } else {
-              await upsertNow(item, mapping, key, target, {
-                ifMatch: route.name === 'UpdateMultiple' ? '*' : undefined,
-              });
+              upserted.push(
+                await upsertNow(item, mapping, key, target, {
+                  ifMatch: route.name === 'UpdateMultiple' ? '*' : undefined,
+                }),
+              );
             }
           }
         });
@@ -7478,7 +7493,7 @@ export function createRecordHandlers({
           status: 200,
           body: { '@odata.context': contextFor(c, 'Microsoft.Dynamics.CRM.CreateMultipleResponse'), Ids: ids },
         }
-      : { status: 204 };
+      : { status: 204, upserted };
   }
 
   /* NOSONAR: retain original await boundaries for concurrent operations */ async function boundAction(call) {
@@ -7517,7 +7532,8 @@ export function createRecordHandlers({
       });
       const creates = [],
         updates = [],
-        created = new Set();
+        created = new Set(),
+        rowIds = [];
       withUpsertClassificationIndex(store, mapping, targets, texts, () => {
         for (const [index, target] of targets.entries()) {
           // Repeated rows follow the delegated operation: UpdateMultiple keeps the first write and CreateMultiple fails
@@ -7526,8 +7542,10 @@ export function createRecordHandlers({
           const key = texts[index] ? lookupKey(c, mapping, texts[index]) : { row: null, alternate: null };
           const values = { ...(key.row ? null : key.alternate), ...target };
           delete values['@odata.id'];
-          if (key.row) updates.push({ ...values, [mapping.idColumn]: key.row[mapping.idColumn] });
-          else {
+          if (key.row) {
+            rowIds[index] = key.row[mapping.idColumn];
+            updates.push({ ...values, [mapping.idColumn]: rowIds[index] });
+          } else {
             creates.push(values);
             created.add(index);
           }
@@ -7538,17 +7556,23 @@ export function createRecordHandlers({
       // UpdateMultiple, whose message input carries ConcurrencyBehavior; both in its transaction, request and correlation,
       // under it as ParentContext (recorded native bulk).
       const main = upsertMultipleOperation(c, mapping, targets, texts, (index) => created.has(index));
+      let newIds = [];
       await runWrite(async () => {
         const previousMain = store.pluginMainOperation;
         store.pluginMainOperation = main;
         try {
-          if (creates.length) await bulkWrite(c, false, creates, { delegated: true });
+          if (creates.length) newIds = createdIds(await bulkWrite(c, false, creates, { delegated: true })) ?? [];
           if (updates.length) await bulkWrite(c, true, updates, { concurrencyBehavior: 0, delegated: true });
         } finally {
           store.pluginMainOperation = previousMain;
         }
       });
-      return { status: 204 };
+      // The Web API answers 204; the SOAP service builds the message's UpsertResponse results from the outcomes.
+      let next = 0;
+      const upserted = targets.map((_, index) =>
+        created.has(index) ? { created: true, id: newIds[next++] } : { created: false, id: rowIds[index] },
+      );
+      return { status: 204, upserted };
     }
     throw noResource(c);
   }
@@ -7718,20 +7742,7 @@ export function createRecordHandlers({
     const raw = standardTargets(c);
     const result = await runWrite(() => bulkWrite(c, update, raw));
     if (update) return { status: 204 };
-    const outputs = result.outputParameters?.values;
-    let ids = result.ids;
-    if (outputs) {
-      ids = undefined;
-      if (Object.hasOwn(outputs, 'Ids')) {
-        if (outputs.Ids?.$type !== 'GuidArray' || !Array.isArray(outputs.Ids.values))
-          throw new DataError(
-            'CreateMultiple output Ids requires a typed Guid array.',
-            501,
-            'LocalPluginOutputUnsupported',
-          );
-        ids = outputs.Ids.values.map((value) => (typeof value === 'string' ? value : value.value));
-      }
-    }
+    const ids = createdIds(result);
     return {
       status: 200,
       body: {
@@ -7871,9 +7882,9 @@ export function createRecordHandlers({
       bypassCustomAsync: c.bypassCustomAsync === true,
       bypassStepIds: c.bypassStepIds,
       systemParameters: c.systemParameters,
-      authorize: (operation, values, previous) => {
+      authorize: (operation, values, previous, written) => {
         authorize(c, mapping.logicalName, operation, mapping, previous ?? values);
-        authorizeLookups(c, mapping, values);
+        authorizeLookups(c, mapping, written);
       },
       write: async (_update, id, data, options) => {
         if (!update) {
@@ -8160,10 +8171,10 @@ export function createRecordHandlers({
     return bindsOf(c, mapping, data, existing);
   }
   // The stored row a write addresses, as the hooks' `existing`; the store write itself checks the caller's identity.
-  const existingRow = (mapping, id, partitionId) => {
+  const existingRow = (mapping, id, partitionId, missing = (table, key) => notFoundRecord(table.logicalName, key)) => {
     const rows = store.tableRows(mapping.logicalName);
     const row = rows[store.rowIndex(mapping, rows, id, partitionId === undefined ? {} : { partitionId })];
-    if (!row) throw notFoundRecord(mapping.logicalName, id);
+    if (!row) throw missing(mapping, id);
     return cloneStateData(row);
   };
 
@@ -8374,6 +8385,9 @@ export function createRecordHandlers({
     let mapping = store.resolveMapping(logical);
     const operation = associate ? 'associate' : 'disassociate';
     const { partitionId, sdkResponseToken, portalRequest } = extra;
+    // An SDK request's related reference has the SDK's own refusal (reference-target.mjs).
+    const relatedRow = (table, relatedId) =>
+      existingRow(table, relatedId, relatedPartitionId, suppliedParameters ? missingReference : undefined);
     let existing = existingRow(mapping, id, partitionId ?? undefined);
     let rowId = existing[mapping.idColumn];
     let rel = null,
@@ -8387,7 +8401,7 @@ export function createRecordHandlers({
           'InvalidAssociation',
         );
       target = store.resolveMapping(rel.entity);
-      const related = relatedIds.map((relatedId) => existingRow(target, relatedId, relatedPartitionId));
+      const related = relatedIds.map((relatedId) => relatedRow(target, relatedId));
       if (c.user && !authorized) {
         authorize(c, mapping.logicalName, rel.many === false ? 'append' : 'appendto', mapping, existing);
         for (const row of related)
@@ -8541,7 +8555,7 @@ export function createRecordHandlers({
         relatedIds = effective.related.values.map((reference) => reference.id);
         existing = existingRow(mapping, rowId, partitionId ?? undefined);
         target = store.resolveMapping(rel.entity);
-        const related = relatedIds.map((relatedId) => existingRow(target, relatedId, relatedPartitionId));
+        const related = relatedIds.map((relatedId) => relatedRow(target, relatedId));
         if (c.user && !authorized) {
           authorize(c, mapping.logicalName, rel.many === false ? 'append' : 'appendto', mapping, existing);
           for (const row of related)
