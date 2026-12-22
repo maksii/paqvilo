@@ -257,7 +257,7 @@ Uncaptured trigger headers or status metadata and secret parameters are not inve
 independently committed top-level PreValidation SDK write keeps its events. Each accepted run is a Ready
 `asyncoperation` row (System Event) holding the event, run FIFO by the store's durable job runner together with
 asynchronous plug-in steps ([Dataverse plug-ins](dataverse-plugins.md)); the row is removed when the run ends, and Ready
-rows resume once after a restart. The queue never drops runs: past 100 queued runs (and each further 100) it records
+rows resume once after a restart, at the end of the start. The queue never drops runs: past 100 queued runs (and each further 100) it records
 `FLOW_TRIGGER_BACKLOG`. Recursive plug-in and flow chains are bounded (depth 8 by default, at most 16) and drain
 before reload or stop. Job errors are separate from the original response. Tests drive the queue with a manual
 scheduler (`createScheduler({ clock: fixedClock(), manual: true })` as the organization runtime's `scheduler`) and
@@ -720,7 +720,7 @@ so a rolled-back execution keeps its `Failed` row.
   `wait = { kind: 'delay' | 'approval' | 'webhook' | 'child', id, actionPath, until?, timeoutAt?, assignedTo? }`.
   Timers run on the store's scheduler (`runDue()`/`advance(ms)` when manual): a delay ends `Succeeded`, a timeout ends
   the action and any pending approval `TimedOut` so `runAfter: ['TimedOut']` branches can run. Waits are re-armed
-  after a restart. A waiting action also suspends inside `Foreach` (concurrent included) and `Until`; only a run
+  at the end of the next start, and one that ended meanwhile resumes then. A waiting action also suspends inside `Foreach` (concurrent included) and `Until`; only a run
   without a run store answers 501 `FlowSuspendNotWired`: mock or disable it.
 - **Resume** is deterministic replay. Non-secret parameter values are frozen when the run starts, `Secret` parameters
   are resolved again. `resume(runId, outcome)` answers `{ steps, journal, input, parameters, replay, processId,

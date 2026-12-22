@@ -66,7 +66,7 @@ function fixtureState() {
 
 // The api object the extension sees, built from the real store, record handlers and principals. Scheduled tasks are
 // queued with their due time; flush() runs the ones due on the test clock (time.now), as the next ticks would.
-async function setup({ pageSize, state, retained = false } = {}) {
+async function setup({ pageSize, state, retained = false, savedWork } = {}) {
   const store = new DataStore({ state: state ?? fixtureState() });
   const time = { now: START };
   const tasks = [];
@@ -82,6 +82,7 @@ async function setup({ pageSize, state, retained = false } = {}) {
     principals: null,
     records: null,
     addRoute: (match, handler) => routes.push({ match, handler }),
+    ...(savedWork ? { savedWork } : {}),
   };
   await install(api, {
     schedule: (task, delayMs = 0) => tasks.push({ task, due: time.now + delayMs }),
@@ -435,6 +436,22 @@ test('after a restart, install resumes a Ready and a Locked job from their rows'
   await restarted.flush();
   assert.equal(job(restarted, ready).statecode, 3);
   assert.equal(job(restarted, locked).statecode, 3);
+  assert.deepEqual(widgetNames(restarted), []);
+});
+
+// @test-kind contract: a starting host queues the bulk deletes of an earlier process once its plug-in steps are ready
+test('an organization queues saved bulk deletes when it resumes its saved work, not at install', async () => {
+  const t = await setup();
+  await t.widget('Old A', 2);
+  const { JobId } = (await t.submit({ QuerySet: [retire(2)] })).body;
+  const savedWork = [];
+  const restarted = await setup({ state: t.store.state, savedWork });
+  await restarted.flush();
+  assert.equal(job(restarted, JobId).statecode, 0);
+  assert.equal(widgetNames(restarted).length, 1);
+  for (const start of savedWork) start();
+  await restarted.flush();
+  assert.equal(job(restarted, JobId).statecode, 3);
   assert.deepEqual(widgetNames(restarted), []);
 });
 

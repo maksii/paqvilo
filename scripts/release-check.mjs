@@ -329,6 +329,7 @@ export const REQUIRED_RELEASE_FILES = [
   'mirage/lib/exported-plugins.mjs',
   'mirage/lib/liquid-source.mjs',
   'mirage/lib/plugin-clr.mjs',
+  'mirage/lib/clr-cache-owner.mjs',
   'mirage/lib/plugin-clr-pool-worker.mjs',
   'mirage/lib/plugin-clr-worker.mjs',
   'mirage/lib/plugin-clr-worker-monitor.mjs',

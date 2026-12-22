@@ -187,12 +187,13 @@ export async function createOrganizationRuntime(options) {
     // business dataset, even during an unchanged-state restart. No listener is
     // published until this commits; failed composition restores the old state.
     const compose = async () => (organization = await composeOrganizationRuntime(options));
-    if (options.initializing) return await options.store.initialize(compose, { deferSave: options.deferSave });
-    return await options.store.transact(compose, {
-      isolated: true,
-      cloneResult: false,
-      skipSaveIfUnchanged: true,
-    });
+    const composed = options.initializing
+      ? await options.store.initialize(compose, { deferSave: options.deferSave })
+      : await options.store.transact(compose, { isolated: true, cloneResult: false, skipSaveIfUnchanged: true });
+    // Saved work never starts inside the composition: its save lets jobs run before the caller's steps and runners exist.
+    // A runtime host passes `resume: false` and resumes at the end of its own start.
+    if (options.resume !== false) composed.resume();
+    return composed;
   } catch (error) {
     if (organization) await organization.close().catch(() => {});
     else {
@@ -356,6 +357,8 @@ async function composeOrganizationRuntime({
     ids,
     scheduler,
     limits,
+    // What the extensions start again after a restart (resume below).
+    savedWork: [],
     tdsPort: null,
     log,
     addRoute: (match, handler, { anonymous = false } = {}) => {
@@ -523,8 +526,6 @@ async function composeOrganizationRuntime({
   bindGlobalMetadataEpoch(store, () =>
     store.observed?.webApiGlobalMetadataVersion == null ? undefined : metadata.etag().slice(1, -1),
   );
-  // Ready committed-event jobs saved before a restart run once the organization (and its registrations) exists.
-  store.committedJobs?.resume();
   pendingSchedulers.delete(store);
 
   return {
@@ -549,6 +550,11 @@ async function composeOrganizationRuntime({
     organizationId,
     environmentId,
     requests: () => [],
+    /** Starts the jobs an earlier process saved: committed jobs, then the asynchronous service's own. */
+    resume() {
+      store.committedJobs?.resume();
+      for (const start of api.savedWork.splice(0)) start();
+    },
     runOwned,
     runAtomic: (fn, options) => runAtomic(api, fn, options),
     read: (fn) =>

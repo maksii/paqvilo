@@ -527,8 +527,9 @@ Dataverse API off the job row is only the queue entry and is removed when the ru
   new root operation of the originating request at the job's Depth + 1.
 - **Limits.** Runs are never dropped: past each 100 queued runs a `PLUGIN_ASYNC_BACKLOG` diagnostic is recorded. Only
   the depth guard (`PLUGIN_ASYNC_LIMIT`, Depth 12) skips runs.
-- **Restart.** Ready jobs live in the state file and resume when an organization starts on it (`backend.resume()`
-  re-scans). A job left Locked by an interrupted process returns to Ready with `COMMITTED_JOB_RECOVERED`; this is
+- **Restart.** Ready jobs live in the state file. Mirage runs them once, at the end of the next start, when the plug-in
+  steps, the flow run store, the listeners and the companion services of every site are ready. The same moment continues
+  saved bulk deletes and flow waits. A start that fails leaves them for the next one. A job left Locked by an interrupted process returns to Ready with `COMMITTED_JOB_RECOVERED`; this is
   at-least-once, so an external effect may repeat. `settleCommittedWork` (reload, stop, `backend.settle()`) waits for
   queued jobs and due scheduler tasks; with a manual scheduler it waits only for running work, and a job blocked on a
   not-yet-due task is finished by the `advance(ms)` that makes it due.
@@ -595,6 +596,11 @@ into an owned directory under the project's ignored `.paqvilo/plugin-assemblies`
 the same content share it; changed content is prepared again; a deleted step, assembly or package closes its runtime and
 removes the directory. Only the stored bytes (with the package's assemblies) and the SDK are loaded, and every run
 re-checks the prepared files' hashes.
+
+A stop removes the directories of its runtime. A killed runtime leaves them, and the next start removes them. An
+`owner-<tag>.json` file beside them records the host, PID and start time of their process, so the directories of a running
+one stay. A directory of an older Mirage has no such record. It is removed once it is a week old and older than the last
+start of the computer.
 
 `Microsoft.Xrm.Sdk.dll` is found through `PAQVILO_XRM_SDK` (a path; a missing file fails rather than falling back), then
 the newest `microsoft.crmsdk.coreassemblies/<version>/lib/net462` in the NuGet packages folder (`NUGET_PACKAGES`, else
