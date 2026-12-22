@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { emptyState } from '../lib/data.mjs';
+import { createMetadataService } from '../lib/dataverse-metadata.mjs';
 import { orderODataProperties } from '../lib/odata-property-order.mjs';
 import { fetchXml } from './support/dataverse-query-rules.mjs';
 import { jsonRequests, signedInDataverse } from './support/signed-in-dataverse.mjs';
@@ -114,6 +115,45 @@ test('more rows of a collection read look up no more table metadata and enumerat
     assert.ok(few.scans > 0, name);
     assert.equal(many.scans, few.scans, name);
   }
+});
+
+test('the columns of a loaded Solution schema are defined once, and again for the object an edit yields', () => {
+  let defined = 0;
+  const schemaWith = (maxLength) => ({
+    tables: {
+      x_order: {
+        name: 'x_order',
+        schemaComplete: true,
+        idColumn: 'x_orderid',
+        attributes: {
+          x_orderid: { name: 'x_orderid', type: 'primarykey' },
+          x_name: {
+            name: 'x_name',
+            type: 'nvarchar',
+            maxLength,
+            get labels() {
+              defined++;
+              return {};
+            },
+          },
+        },
+      },
+    },
+    relationships: {},
+    targets: {},
+    optionSets: {},
+  });
+  let schema = schemaWith(80);
+  const metadata = createMetadataService({ organizationId: PARENT, schema: () => schema });
+  const lengthOf = () => metadata.attributes('x_order').find(({ LogicalName }) => LogicalName === 'x_name').MaxLength;
+  assert.equal(lengthOf(), 80);
+  const once = defined;
+  assert.ok(once > 0);
+  assert.ok(Object.hasOwn(metadata.recordFields('x_order'), 'x_name'));
+  assert.ok(metadata.httpPropertyOrder('x_order').includes('x_name'));
+  assert.equal(defined, once);
+  schema = schemaWith(120);
+  assert.equal(lengthOf(), 120);
 });
 
 test('rows that share one property order array have it checked and ranked once', () => {
