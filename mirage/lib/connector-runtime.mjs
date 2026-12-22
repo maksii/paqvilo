@@ -913,6 +913,7 @@ async function sendLoopback({ method, url, headers, body }, context) {
     answer = readContent(new Uint8Array(bytes), response.headers.get('content-type'), {
       exact: context.caller === 'flow',
       raw: context.rawContent === true,
+      flow: context.httpAction === true && context.caller === 'flow',
     });
   } catch {
     fail('ProviderFailed', 'The local http service answered with invalid JSON.');
@@ -941,10 +942,14 @@ function httpProvider() {
     connectors: ['http'],
     operations: ['Http'],
     capability: capability('http', { operations: ['Http'], requires: ['loopback-network'] }),
-    invoke: (request, context) => sendLoopback(httpRequest(request, context.settings), context),
+    invoke: (request, context) =>
+      sendLoopback(httpRequest(request, context.settings), { ...context, httpAction: true }),
     async poll(location, request, context) {
       const statusUrl = statusUrlOf(location, request);
-      return { ...(await sendLoopback(pollRequest(statusUrl, context.settings), context)), statusUrl };
+      return {
+        ...(await sendLoopback(pollRequest(statusUrl, context.settings), { ...context, httpAction: true })),
+        statusUrl,
+      };
     },
   };
 }

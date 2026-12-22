@@ -193,8 +193,10 @@ test('formatDateTime applies standard and custom .NET formats for en-us', () => 
   assert.equal(value("@formatDateTime('2026-01-02T03:04:05Z', 'D', 'en-us')"), 'Friday, January 2, 2026');
   assert.equal(value("@formatDateTime('2026-01-02T15:04:05Z', 'h:mm tt')"), '3:04 PM');
   invalid("@formatDateTime('2026-01-02T03:04:05Z', 'Q')");
+  assert.equal(value("@formatDateTime('2026-01-02T03:04:05Z', 'D', 'de-de')"), 'Freitag, 2. Januar 2026');
+  // The Thai culture counts years in another calendar.
   assert.throws(
-    () => value("@formatDateTime('2026-01-02T03:04:05Z', 'yyyy', 'de-de')"),
+    () => value("@formatDateTime('2026-01-02T03:04:05Z', 'yyyy', 'th-th')"),
     (error) => error.status === 501 && error.code === 'LocalFlowUnsupported',
   );
 });

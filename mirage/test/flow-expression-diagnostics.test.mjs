@@ -221,24 +221,28 @@ test('argument type errors answer 400 LocalFlowExpression, and unimplemented or 
 
 test('the flow contract reports an unsupported function in any expression of an unmocked action', () => {
   const unsupported = {
-    inputs: { type: 'Compose', inputs: "@dataUriToBinary('yyyy-MM-dd')" },
-    interpolated: { type: 'Compose', inputs: "Stamp @{dataUriToBinary('yyyy')}" },
+    inputs: { type: 'Compose', inputs: "@inventedFunction('yyyy-MM-dd')" },
+    interpolated: { type: 'Compose', inputs: "Stamp @{inventedFunction('yyyy')}" },
     conditionObject: {
       type: 'If',
-      expression: { equals: ["@dataUriToBinary('yyyy')", '2026'] },
+      expression: { equals: ["@inventedFunction('yyyy')", '2026'] },
       actions: { Reply: { type: 'Response', inputs: { body: 'ok' } } },
     },
-    foreach: { type: 'Foreach', foreach: "@dataUriToBinary('yyyy')", actions: {} },
+    foreach: { type: 'Foreach', foreach: "@inventedFunction('yyyy')", actions: {} },
     select: {
       type: 'Select',
-      inputs: { from: '@createArray(1)', select: { value: "@dataUriToBinary('yyyy')" } },
+      inputs: { from: '@createArray(1)', select: { value: "@inventedFunction('yyyy')" } },
     },
   };
   for (const [name, action] of Object.entries(unsupported)) {
     const d = flowWithAction(name, action);
     const inspected = inspectFlowDefinition(d);
     assert.equal(inspected.supported, false, name);
-    assert.match(inspected.errors.join('\n'), new RegExp(`Unsupported expression in ${name}: .*dataUriToBinary`), name);
+    assert.match(
+      inspected.errors.join('\n'),
+      new RegExp(`Unsupported expression in ${name}: .*inventedFunction`),
+      name,
+    );
     assert.equal(inspectFlowDefinition(d, { [name]: { mode: 'mock' } }).supported, true, name);
     assert.equal(inspectFlowDefinition(d, { [name]: { mode: 'disabled' } }).supported, true, name);
   }
