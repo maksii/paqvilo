@@ -52,7 +52,7 @@ test('query inventory accepts any portal source path and reports static bounds p
       assert.equal(result.status, 0, result.stderr);
       assert.equal(result.stderr, '');
     }
-    assert.deepEqual(JSON.parse(json.stdout), inventory);
+    assert.deepEqual(JSON.parse(json.stdout), { schemaVersion: 1, ok: true, ...inventory });
     assert.match(text.stdout, /^Imported web templates \(standard\): 2$/m);
     assert.match(text.stdout, /^Unresolved or dynamic blocks: 1$/m);
   } finally {

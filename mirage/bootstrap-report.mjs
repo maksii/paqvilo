@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { reportResult } from '../lense/cli-contract.mjs';
 import { startedAsProgram, reportCliError } from './cli-output.mjs';
 import { assertReportOutput } from './lib/report-output.mjs';
 /**
@@ -38,6 +39,7 @@ import {
   countBy,
   diagnosticLines,
   formatStandaloneReport,
+  formatSummary,
   originDiagnostics,
   pairs,
   pluginLines,
@@ -46,6 +48,7 @@ import {
   reportTableSizes,
   sortObject,
   standaloneReport,
+  summarizedReport,
   tableSizeLines,
 } from './lib/source-report.mjs';
 import {
@@ -57,6 +60,7 @@ import { STANDARD_LOOKUP_TARGETS } from './lib/solution-standard.mjs';
 import { applyObserved, signInPath } from './lib/redirects.mjs';
 import { assertPortalSource } from './lib/source-dialect.mjs';
 import { assertProjectOutput } from './lib/project-output.mjs';
+import { printableText } from '../lense/printable.mjs';
 
 const id = (value) =>
   String(typeof value === 'object' && value ? (value.id ?? '') : (value ?? ''))
@@ -685,9 +689,10 @@ export function formatReport(report) {
     `Web API tables enabled: ${s.webApiTables}; with complete column metadata: ${report.webApiSettings.filter((w) => w.schemaComplete).length}`,
   );
   lines.push(...pluginLines(report), ...tableSizeLines(report.tableSizes), ...diagnosticLines(report));
-  add(
-    `Timings: portal ${s.timings.portalMs} ms, solutions ${s.timings.solutionsMs} ms (cache hits ${s.timings.cache.hits}, misses ${s.timings.cache.misses}), model ${s.timings.modelMs} ms`,
-  );
+  if (s.timings)
+    add(
+      `Timings: portal ${s.timings.portalMs} ms, solutions ${s.timings.solutionsMs} ms (cache hits ${s.timings.cache.hits}, misses ${s.timings.cache.misses}), model ${s.timings.modelMs} ms`,
+    );
   return lines.join('\n');
 }
 
@@ -709,13 +714,22 @@ if (isMain) {
         inputFiles: [inputs.configFile, args.config, args.project, inputs.stateFile],
       });
     const report = await bootstrapReport(inputs, { noCache: args['no-cache'], allFields: args['all-fields'] });
+    // Two runs over the same sources print the same report: when it ran and how long it took are printed on request.
+    if (!args.timings) {
+      delete report.generatedAt;
+      delete report.summary.timings;
+    }
+    const json = JSON.stringify(reportResult(report), null, 2);
     if (args.output) {
       const output = path.resolve(args.output);
       assertProjectOutput(output);
       await fs.mkdir(path.dirname(output), { recursive: true });
-      await fs.writeFile(output, JSON.stringify(report, null, 2) + '\n');
+      await fs.writeFile(output, json + '\n');
     }
-    console.log(args.json ? JSON.stringify(report, null, 2) : formatReport(report));
+    if (args.summary) {
+      const short = summarizedReport(report);
+      console.log(args.json ? JSON.stringify(reportResult(short), null, 2) : printableText(formatSummary(short)));
+    } else console.log(args.json ? json : printableText(formatReport(report)));
   } catch (error) {
     reportCliError(error);
     process.exitCode = 1;

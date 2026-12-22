@@ -1,4 +1,5 @@
 // Copy an explicitly requested, invented project and run the normal Mirage browser lifecycle.
+import { printableText } from '../printable.mjs';
 import { isEntryPoint } from '../entry-point.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -8,6 +9,7 @@ import { constants, cpSync } from 'node:fs';
 import { assertScaffoldPath, prepareScaffoldDirectory } from '../scaffold.mjs';
 import { followLauncher, ownedChildOptions } from '../launcher-link.mjs';
 import { endOnLostReader, forwardTerminationSignals } from '../signal-forwarding.mjs';
+import { helpText } from '../cli-contract.mjs';
 import { DEMO_OPTIONS, parseOptions } from '../cli-options.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -237,9 +239,18 @@ Close the browser or press Ctrl+C to stop.
   --headless             No browser window
   --debug-port <n>       Debugger port of the launched browser
   --scaffold             Prepare the project and VS Code workspace without starting a browser
+  --json                 print this help as JSON (with --help)
   --help, -h             Show this help`;
 
-export const parseDemoOptions = (args) => parseOptions({ args, options: DEMO_OPTIONS });
+/** The demo's options. It prints no JSON result, so `--json` belongs to its help only. */
+export function parseDemoOptions(args) {
+  const parsed = parseOptions({ args, options: { ...DEMO_OPTIONS, json: { type: 'boolean' } } });
+  if (parsed.values.json && !parsed.values.help)
+    throw Object.assign(new Error('--json is not supported by mirage demo; it prints the help as JSON with --help.'), {
+      code: 'unsupported_option',
+    });
+  return parsed;
+}
 
 // Every demo start resets the data to the sample; the catalogue's bootstrap mode keeps state for `npm run dev`.
 const DEMO_PRESET_ARGUMENTS = Object.freeze(['--preset', 'example-demo', '--preset-mode', 'always']);
@@ -248,7 +259,7 @@ async function runDemo() {
   const { values, positionals } = parseDemoOptions(process.argv.slice(2));
   if (positionals.length) throw new Error('demo accepts options only; use --dir <path> to choose its folder');
   if (values.help) {
-    console.log(DEMO_HELP);
+    console.log(helpText(DEMO_HELP, values.json));
     return;
   }
   validateDemoOptions(values);
@@ -308,7 +319,7 @@ if (isEntryPoint(import.meta.url)) {
   followLauncher();
   endOnLostReader();
   /* NOSONAR: module-level promise chain must not block evaluation */ runDemo().catch((error) => {
-    console.error(`Mirage demo: ${error.message}`);
+    console.error(printableText(`Mirage demo: ${error.message}`));
     process.exitCode = 1;
   });
 }

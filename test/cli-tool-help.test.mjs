@@ -15,11 +15,13 @@ const guard = new URL('./cli-help-guard.mjs', import.meta.url).href;
 // Derive argument types independently from public help, rather than importing private parser tables: [name, takes a
 // value, repeatable].
 const documentedOptions = (name) =>
-  [...mirageToolHelp(name).matchAll(/^ {2}--([\w-]+)( \S+)? {2}(.+)$/gm)].map(([, key, value, text]) => [
-    key,
-    Boolean(value),
-    /\brepeatable\)/.test(text),
-  ]);
+  [
+    ...mirageToolHelp(name)
+      .replaceAll(helpOnly, '')
+      .matchAll(/^ {2}--([\w-]+)( \S+)? {2}(.+)$/gm),
+  ].map(([, key, value, text]) => [key, Boolean(value), /\brepeatable\)/.test(text)]);
+// The --json line of a tool without a JSON result: the option belongs to its help only.
+const helpOnly = / {2}--json {2}print this help as JSON \(with --help\)$/gm;
 const examples = {
   'bootstrap-report': ['--config', 'missing.yml', '--solution-root', 'one', '--solution-root', 'two', '--all-fields'],
   'render-sweep': ['--source', 'missing', '--solution-root', 'one', '--solution-root', 'two', '--strict'],
@@ -55,6 +57,7 @@ const examples = {
   'verify-storage': ['--json'],
   'capture-shell': ['--config', 'missing.yml', '--no-rich-text', '--strict'],
   trace: ['show', 'invented-id', '--config', 'missing.yml'],
+  operations: ['set', 'plugin-step:invented', '--mode', 'placeholder', '--config', 'missing.yml'],
 };
 
 const helpFlags = (name, args) => [
@@ -132,7 +135,14 @@ test(
         for (const flags of helpFlags(name, args)) {
           const result = await run(name, flags);
           assert.equal(result.status, 0, `${name} ${flags.join(' ')}: ${result.stderr}`);
-          assert.equal(result.stdout, mirageToolHelp(name) + '\n');
+          if (flags.includes('--json'))
+            assert.deepEqual(JSON.parse(result.stdout), {
+              schemaVersion: 1,
+              command: 'help',
+              ok: true,
+              usage: mirageToolHelp(name),
+            });
+          else assert.equal(result.stdout, mirageToolHelp(name) + '\n');
           assert.equal(result.stderr, '');
         }
       }),

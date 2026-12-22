@@ -65,10 +65,6 @@ test('public project inspect/start/reuse/stop works without any portal or catalo
     'stop',
     '--project',
     project,
-    '--runtime',
-    'model-driven',
-    '--state',
-    started.stateKey,
     '--port',
     new URL(started.url).port,
   ]);
@@ -112,16 +108,8 @@ test('catalogue standalone lifecycle needs no source or environment and stops on
     'stop',
     '--config',
     config,
-    '--repo',
-    directory,
     '--site',
     'first',
-    '--portals',
-    'selected',
-    '--runtime',
-    'model-driven',
-    '--state',
-    first.stateKey,
     '--port',
     new URL(first.url).port,
   ]);
@@ -191,6 +179,7 @@ test('projectless stop hints retain runtime, Solution and state selectors withou
   }
 });
 
+// @test-kind contract: the printed stop command stops exactly the runtime that was started with another kind than its file declares
 test('project and catalogue stop hints replay explicit runtime overrides instead of the declared kind', async (t) => {
   const { directory, toolkit } = await standalone(t, 'paqvilo-overridden-stop-');
   const project = path.join(directory, 'organization.json'),
@@ -216,7 +205,8 @@ test('project and catalogue stop hints replay explicit runtime overrides instead
       ['--config', catalogue, '--site', 'invented'],
     ].map(async (selection) => {
       const active = await run(['mirage', 'start', ...selection, '--runtime', 'dataverse-api', '--port', '0']);
-      assert.ok(stopArguments(active.stop).includes('dataverse-api'));
+      // The port names the runtime, whatever kind its file declares.
+      assert.deepEqual(stopArguments(active.stop).slice(-2), ['--port', new URL(active.url).port]);
       const stopped = await run(stopArguments(active.stop));
       assert.deepEqual(
         stopped.stopped.map((entry) => entry.pid),

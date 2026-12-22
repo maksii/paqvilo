@@ -8,6 +8,22 @@ const SCHEMA_VERSION = 1;
 export const optionArguments = (args) => (args.includes('--') ? args.slice(0, args.indexOf('--')) : args);
 export const jsonRequested = (args) => optionArguments(args).includes('--json');
 
+/**
+ * The JSON document of a finished command: the envelope, then the command's own fields where they always were. `ok` is
+ * true exactly when the command exits 0.
+ */
+export const reportResult = (report, ok = true) => ({ schemaVersion: SCHEMA_VERSION, ok, ...report });
+
+/** The errors of an inspected source: its `invalid...` findings, each of which makes the inspection exit 1. */
+export const inspectionErrors = (findings) =>
+  findings
+    .filter((item) => typeof item?.code === 'string' && item.code.startsWith('invalid'))
+    .map((item) => ({ ...item, message: item.message ?? item.reason ?? `Source inspection reported ${item.code}` }));
+
+/** The text of a help screen, or its JSON document beside `--json`. */
+export const helpText = (usage, json) =>
+  json ? JSON.stringify({ schemaVersion: SCHEMA_VERSION, command: 'help', ok: true, usage }) : usage;
+
 /** The error of a failed command, with the name that was probably meant when the failure knows one. */
 export const errorDetails = (error, code = error.code, message = error.message ?? String(error)) => ({
   code,

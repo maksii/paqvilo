@@ -16,9 +16,10 @@ When parsing JSON, call the CLI directly because `npm run` adds a preamble to st
 To check syntax without starting a session, request help for the exact action. For example,
 `paqvilo lense agent events --help` lists the event options and `paqvilo mirage data scaffold --help` those of that
 action; without the action the help covers every action of the command. Tool help also gives the defaults and the exit
-status. Lense command help also accepts
-`--json` when the command itself is interactive. For example, `paqvilo lense dev --help --json`
-returns a help document with `command`, `ok` and `usage`. It does not start a browser.
+status. Every help accepts `--json`, also of a command that is interactive or prints text only. For example,
+`paqvilo lense dev --help --json` returns `{ schemaVersion, command: "help", ok, usage }`. It does not start a browser.
+`--version` (or `-v`) after `paqvilo`, `paqvilo lense`, `paqvilo mirage` or `paqvilo dataverse` prints the toolkit
+version.
 Help checks option names and actions. A successful help request does not validate paths, credentials
 or the values required to run the command.
 
@@ -29,9 +30,9 @@ or the values required to run the command.
 | `paqvilo lense <command>`                       | `dev`, `list`, `use`, `map`, `status`, `verify`, `doctor`, `analyze`, `audit`, `resources`, `agent`, `model-driven inspect\|dev`                                                                                                                                                                                                              | [Lense](lense.md), [model-driven](model-driven-actions.md) |
 | `paqvilo mirage demo`                           | Copy the populated sample and open it                                                                                                                                                                                                                                                                                                         | [Demo](demo.md)                                            |
 | `paqvilo mirage init\|dev\|start\|status\|stop` | Catalogue-driven Mirage lifecycle; runs through the Lense CLI and shares its catalogue and browser options                                                                                                                                                                                                                                    | [Mirage](../mirage/README.md)                              |
-| `paqvilo mirage whoami`                         | Which Mirage serves a loopback address (`--url`, else the site's Mirage port or `--env`): version, instance and name, site, sources' Git branch, container; exits 1 when no Mirage answered                                                                                                                                                   | [Runtime identity](../mirage/docs/runtime-identity.md)     |
+| `paqvilo mirage whoami`                         | Which Mirage serves a loopback address (`--url`, else the site's Mirage port or `--env`): version, instance and name, site, sources' Git branch, container, and what it runs (profile, persona, plug-in mode, companions, state file); exits 1 when no Mirage answered                                                                        | [Runtime identity](../mirage/docs/runtime-identity.md)     |
 | `paqvilo mirage <command>`                      | `serve`, `inspect`, `render`, `data generate\|scaffold`, `preflight`, `capture-stylesheets`, `capture-snippet-composition`                                                                                                                                                                                                                    | [Mirage](../mirage/README.md)                              |
-| `paqvilo mirage <tool>`                         | Public tools: `bootstrap-report`, `render-sweep`, `liquid-inventory`, `webapi-inventory`, `portal-matrix`, `parity-suite`, `baseline-suite`, `liquid-conformance`, `acceptance`, `enrich-reference`, `reference-parity`, `query-inventory`, `verify`, `verify-storage`, `capture-shell`, `trace`                                              | [Mirage reference](../mirage/docs/README.md)               |
+| `paqvilo mirage <tool>`                         | Public tools: `bootstrap-report`, `render-sweep`, `liquid-inventory`, `webapi-inventory`, `portal-matrix`, `parity-suite`, `baseline-suite`, `liquid-conformance`, `acceptance`, `enrich-reference`, `reference-parity`, `query-inventory`, `verify`, `verify-storage`, `capture-shell`, `trace`, `operations`                                | [Mirage reference](../mirage/docs/README.md)               |
 | `paqvilo init [dir]`                            | Generate an empty consumer project; `--check`, `--ready`, `--refresh-editor` maintain it                                                                                                                                                                                                                                                      | [Project scaffold](project-scaffold.md)                    |
 | `paqvilo setup`                                 | Serve the local `/_setup/` workspace (`lense setup` and `mirage setup` are aliases)                                                                                                                                                                                                                                                           | [Setup](setup.md)                                          |
 | `paqvilo doctor --setup`                        | Check installed dependencies, Node and Git, and that the browser named by `--browser`, `--config` or `./paqvilo.config.yml` is installed; with none of these, or with an unreadable `./paqvilo.config.yml`, it reports the browser as not checked and why. An explicit `--config` that cannot be read fails. `doctor` without `--setup` fails | [Getting started](getting-started.md)                      |
@@ -87,14 +88,31 @@ MSYS_NO_PATHCONV=1 npx --no-install paqvilo lense resources --site portal --page
 ## Output and exit status
 
 Human reports and help go to stdout; errors go to stderr. With `--json`, results and errors are JSON on stdout; progress
-from long-running commands can still appear on stderr, so capture the streams separately. Report schemas are
-command-specific. Check `$LASTEXITCODE` (PowerShell) or `$?` (POSIX) immediately: a parseable report alone is not
-success.
+from long-running commands can still appear on stderr, so capture the streams separately. Check `$LASTEXITCODE`
+(PowerShell) or `$?` (POSIX) immediately: a parseable report alone is not success.
 
 ```sh
 npx --no-install paqvilo lense resources --config './My Portal/paqvilo.config.yml' --limit 100 --offset 0 --json > resources.json 2> resources-errors.log
 npx --no-install paqvilo mirage preflight --project './My Portal/mirage.project.yml' --json > preflight.json 2> preflight-errors.log
 ```
+
+Every JSON document has the same two fields, followed by those of the command:
+
+| Document | Fields                                                                                                     |
+| -------- | ---------------------------------------------------------------------------------------------------------- |
+| Result   | `schemaVersion` (1), `ok`, then the command's own report. `ok` is `true` exactly when the exit status is 0 |
+| Failure  | `schemaVersion`, `ok: false`, `error: { code, message }`, with `error.suggestion` when a name was mistyped |
+| Help     | `schemaVersion`, `command: "help"`, `ok: true`, `usage`                                                    |
+
+A result with `ok: false` and no `error` is a complete report whose findings fail the command, such as a blocking
+`preflight` or a strict inventory. Lense and Mirage lifecycle commands add `command`, `offline`, `writesFiles` and
+`errors` ([JSON envelope](lense.md#json-envelope)); `mirage inspect` prints the same fields. `mirage render-sweep --ci`
+prints one line per persona, `mirage baseline-suite` one line per scenario before its result and `mirage trace export`
+the exported traces, all without these fields. A failed
+`node scripts/ensure-dependencies.mjs --check --json` has its message as text in `error`.
+
+`mirage bootstrap-report` and `lense doctor` print the same report for the same sources. With `--timings` they also
+report when they ran and how long they took: `generatedAt` and `summary.timings`, or `elapsedMs` per site.
 
 A reader may close the output early (`paqvilo mirage preflight --json | head`). The command then ends without an error
 message and keeps its own exit status. `mirage serve` and other commands that run until you stop them shut down, as after
@@ -110,7 +128,7 @@ Ctrl+C, the next time they print something.
 | Lense `dev`, `model-driven dev`; Mirage `demo`, `dev`                                               | Interactive sessions. For structured output use `lense agent` with a running session or `mirage start --json` for a local runtime.                                                             |
 | Mirage `init`, `start`, `status`, `whoami`, `stop`                                                  | `--json` supported. Failure 1. `start` returns once the runtime is ready and prints its stop command.                                                                                          |
 | Mirage `stop`                                                                                       | Also 2 when a selected runtime could not be verified and may still be running (`unverified` in the report).                                                                                    |
-| Mirage `inspect`                                                                                    | JSON report, with or without `--json`; failure 1.                                                                                                                                              |
+| Mirage `inspect`                                                                                    | JSON report, with or without `--json`, the same as `lense mirage inspect`; failure 1.                                                                                                          |
 | Mirage `preflight`                                                                                  | `--json` supported; 0 nothing blocking in scope, 1 blocking requirements, 2 invalid invocation or configuration.                                                                               |
 | Mirage `data`                                                                                       | JSON report; failure 1.                                                                                                                                                                        |
 | Mirage `serve`                                                                                      | JSON readiness report; `--json` also makes errors JSON. Progress on stderr. Failure 1.                                                                                                         |
@@ -118,13 +136,42 @@ Ctrl+C, the next time they print something.
 | Mirage `liquid-conformance`                                                                         | `--json` or `--markdown` (giving both is a usage error, exit 2); `--out FILE` writes the report and leaves stdout empty; invocation/runtime errors 2.                                          |
 | Mirage `bootstrap-report`, `webapi-inventory`, `query-inventory`, `capture-shell`, `verify-storage` | `--json` supported; failure 1. `capture-shell --strict` also fails on unresolved captures.                                                                                                     |
 | Mirage `trace`                                                                                      | `--json` prints `{ schemaVersion, ok, command, result }` (`watch`: one per line); a refused filter or setting exits 2, other failures 1. See [request tracing](../mirage/docs/tracing.md#cli). |
+| Mirage `operations`                                                                                 | `--json` prints `{ schemaVersion, ok, command, origin, ... }`; failure 1. See [operations](../mirage/docs/operations.md#from-the-command-line).                                                |
 | Dataverse commands                                                                                  | Success reports are JSON. `--json` also sends failures to stdout, otherwise text on stderr. Failure 1; failed data comparisons/queries or non-ready alternate keys 2.                          |
+
+### Findings
+
+`analyze`, `lense doctor`, `lense audit`, `mirage bootstrap-report`, `mirage preflight` and `mirage liquid-inventory`
+list their findings in one order: errors, then warnings, then hints, and within a severity by file and position. The
+finding lists of the JSON reports have the same order. `lense list` prints its sites as before; its problems are
+findings in `--summary` only.
+
+- `--summary` (these commands and `lense list`) prints the verdict, the number of findings per severity and per code,
+  and the first errors. With `--json` each site or report has a `findingSummary`:
+  `{ total, counts: { error, warning, hint }, codes, errors, omittedErrors }`. `counts` and `codes` cover every finding.
+  `omittedErrors` is the number of errors that are not listed. The long lists (findings, resources, tables,
+  requirements, resolved settings) are left out.
+- A summary stays below 50 KB, also with `--all`. It lists at most 25 errors for all sites together, one per site in
+  turn, with texts of at most 240 characters. When not every site fits, those with errors go first. `totals` of
+  `analyze`, `lense doctor` and `lense audit` covers the whole report:
+  `{ sites, omittedSites, findings, counts, omittedFindings }`, and the text ends with the same numbers. `lense list`
+  has `omittedSites`. Use `--site` for the rest.
+- `--min-severity error|warning|hint` (`analyze`, `lense doctor`) leaves out the findings below that severity. The text
+  says how many. The JSON names it in `minSeverity`, and `analysis.counts` still counts every finding. It cannot be
+  combined with `--summary`.
+- Neither option changes the exit status. A report written with `--output` or `--out` is always complete.
+- `doctor` breaks long lines at spaces: at the width of the terminal, or at 200 characters when the output is redirected.
+
+```sh
+npx --no-install paqvilo analyze --all --summary --json
+npx --no-install paqvilo lense doctor --all --mirage --min-severity error
+```
 
 ### Argument errors
 
 An unknown command or subcommand is one stderr line naming it and the valid choices, exit 1, also with `--help`
 (`paqvilo`, `lense`, `lense model-driven`, `lense mirage`, `mirage`, `mirage data`, `mirage trace`,
-`mirage baseline-suite`, `dataverse`):
+`mirage operations`, `mirage baseline-suite`, `dataverse`):
 
 ```text
 paqvilo: Unknown command "bogus". Choose lense, mirage, dataverse, analyze, init, setup or doctor. Run paqvilo --help for options.
@@ -192,7 +239,8 @@ On a Node.js version older than 26.13.1, every command prints the found and the 
   `--solution-root`, the catalogue or discovery, and reports them in `solutionLayers`, `solutionData`,
   `solutionMetadata` and `diagnostics`.
 - `--state FILE` is used as given by `mirage start` and `mirage serve`. Only a `mirage serve --project` that runs several
-  portals at once gives each its own folder: `DIR/FILE` becomes `DIR/<portal>/FILE`.
+  portals at once gives each its own folder: `DIR/FILE` becomes `DIR/<portal>/FILE`. `mirage preflight` without
+  `--portal` checks the file of the default portal there.
 - Argument mistakes are rejected before source reads or startup where the command can check them independently; Mirage
   `data --rows` and `--count` are checked even when the selected catalogue or project is missing.
 - `resources`: 100 results at offset 0 by default; `--limit` is 1–500.

@@ -29,7 +29,15 @@ for (const command of MIRAGE_CORE_COMMANDS)
     assert.equal(help.code, 0, help.stderr);
     assert.match(help.stdout, new RegExp(`^paqvilo mirage ${command}: `));
     assert.doesNotMatch(help.stdout, /Power Pages local mirage/, 'not the generic help');
-    assert.deepEqual(optionsIn(help.stdout), [...MIRAGE_COMMAND_OPTIONS[command], 'help'].sort());
+    // --json beside --help is accepted everywhere; a command without a JSON result lists it for its help only.
+    assert.deepEqual(optionsIn(help.stdout), [...new Set([...MIRAGE_COMMAND_OPTIONS[command], 'help', 'json'])].sort());
+    const json = await mirage([command, '--help', '--json']);
+    assert.deepEqual(JSON.parse(json.stdout), {
+      schemaVersion: 1,
+      command: 'help',
+      ok: true,
+      usage: help.stdout.replace(/\n$/, ''),
+    });
     // Every listed option is accepted: an unlisted one is refused by the same parser.
     const refused = await mirage([command, '--invented-option']);
     assert.notEqual(refused.code, 0);

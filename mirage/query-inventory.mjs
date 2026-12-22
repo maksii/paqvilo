@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { reportResult } from '../lense/cli-contract.mjs';
 import { startedAsProgram, reportCliError } from './cli-output.mjs';
 import { parseToolArgs } from './tool-options.mjs';
 import { assertToolOptions, toolArguments } from './tool-registry.mjs';
@@ -7,6 +8,7 @@ import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { importPortal } from './lib/importer.mjs';
+import { printable } from '../lense/printable.mjs';
 
 function literalLinkMetrics(body) {
   let depth = 0,
@@ -119,9 +121,9 @@ async function main(args) {
   assertToolOptions('query-inventory', values);
   const { portal, json } = values;
   const result = await inventoryPortalQueries(portal);
-  if (json) console.log(JSON.stringify(result, null, 2));
+  if (json) console.log(JSON.stringify(reportResult(result), null, 2));
   else {
-    console.log(`Portal source: ${result.portalRoot}`);
+    console.log(printable(`Portal source: ${result.portalRoot}`));
     console.log(`Imported web templates (${result.format}): ${result.sourceFiles}`);
     console.log(`Source fingerprint: ${result.sourceFingerprint}`);
     console.log(`Literal FetchXML blocks: ${result.literalFetchXmlBlocks}`);

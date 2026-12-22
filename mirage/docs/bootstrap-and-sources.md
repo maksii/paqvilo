@@ -93,7 +93,8 @@ Solution layers, tables, relationships, environment variables, plug-in assemblie
   no configuration of this runtime can run. When a pack cannot be loaded the report says so
   (`PLUGIN_STEP_HANDLERS_UNRESOLVED`) and judges the steps from the Solution files.
 - `diagnostics` lists a finding once. `origin` names the stage that found it: `portal`, `solution`, `metadata` or
-  `bootstrap`, or `configuration` for a standalone project or profile file.
+  `bootstrap`, or `configuration` for a standalone project or profile file. Each has a `severity`, and errors come first.
+  `--summary` prints only the counts and the errors ([findings](../../docs/cli.md#findings)).
 
 ## Solution inventory
 

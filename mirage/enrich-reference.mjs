@@ -1,3 +1,5 @@
+import { printableText } from '../lense/printable.mjs';
+import { reportResult } from '../lense/cli-contract.mjs';
 import { startedAsProgram } from './cli-output.mjs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -139,9 +141,9 @@ if (startedAsProgram(import.meta.url)) {
           throw new Error('State file changed during reference reads; enrichment was not applied.');
       },
     });
-    console.log(JSON.stringify(report, null, 2));
+    console.log(JSON.stringify(reportResult(report), null, 2));
   } catch (cause) {
-    console.error(cause.message);
+    console.error(printableText(cause.message));
     process.exitCode = 1;
   }
 }

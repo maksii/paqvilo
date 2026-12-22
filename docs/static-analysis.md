@@ -52,6 +52,9 @@ and `coverage.exhaustedLimits` before relying on a report.
 - **Warning:** a concrete risk or inconsistency to review; intended configurations may be valid.
 - **Hint:** a possible improvement, missing context or unresolved dependency.
 
+Findings are listed errors first. `--summary` prints only the counts and the errors, and `--min-severity` leaves out the
+findings below a severity ([findings](cli.md#findings)). Neither changes the gate.
+
 Findings carry a stable rule ID, severity, category, confidence, source-relative location, explanation,
 remediation and references. Messages omit source excerpts, setting values, action names, source URLs and
 parser error text (`FLOW-EXPR-003` names the flow, action and input it is about); paths and validated metadata

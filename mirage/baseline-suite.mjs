@@ -1,4 +1,5 @@
-import { unknownNameError } from '../lense/cli-contract.mjs';
+import { printableText } from '../lense/printable.mjs';
+import { reportResult, unknownNameError } from '../lense/cli-contract.mjs';
 import { startedAsProgram } from './cli-output.mjs';
 import {
   validateScenarioId,
@@ -1000,9 +1001,13 @@ async function runCaptureAction({ action, values, matrix, matrixFile, outDir, on
     path.join(outDir, `run-${label}-${startedAt.replaceAll(':', '')}.json`),
     JSON.stringify(run, null, 2),
   );
-  console.log(JSON.stringify({ run: path.join(outDir, `run-${label}.json`), totals: run.totals }));
   if (run.totals.error) process.exitCode = 2;
   else process.exitCode = run.totals.failed || run.totals.blockedWrites ? 1 : 0;
+  console.log(
+    JSON.stringify(
+      reportResult({ run: path.join(outDir, `run-${label}.json`), totals: run.totals }, process.exitCode === 0),
+    ),
+  );
 }
 
 async function runCompareAction({ action, values, matrix, outDir, only }) {
@@ -1058,19 +1063,18 @@ async function runCompareAction({ action, values, matrix, outDir, only }) {
   await ensureCaptureDestination(outDir, outDir, { files: ['report.json', 'summary.md'] });
   await fs.writeFile(path.join(outDir, 'report.json'), JSON.stringify(report, null, 2));
   await fs.writeFile(path.join(outDir, 'summary.md'), summaryMarkdown(report));
-  console.log(
-    JSON.stringify({
-      report: path.join(outDir, 'report.json'),
-      totals: report.totals,
-      topSignatures: report.bySignature.slice(0, 10),
-    }),
-  );
   process.exitCode = report.totals.fail || report.totals.error ? 1 : 0;
+  const written = {
+    report: path.join(outDir, 'report.json'),
+    totals: report.totals,
+    topSignatures: report.bySignature.slice(0, 10),
+  };
+  console.log(JSON.stringify(reportResult(written, process.exitCode === 0)));
 }
 
 if (startedAsProgram(import.meta.url)) {
   /* NOSONAR: module-level promise chain must not block evaluation */ main().catch((error) => {
-    console.error(error.message);
+    console.error(printableText(error.message));
     process.exitCode = 1;
   });
 }

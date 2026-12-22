@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { reportResult } from '../lense/cli-contract.mjs';
 import { startedAsProgram, reportCliError } from './cli-output.mjs';
 import { assertReportOutput } from './lib/report-output.mjs';
 import { assertProjectOutput } from './lib/project-output.mjs';
@@ -28,6 +29,8 @@ import path from 'node:path';
 import { importPortal } from './lib/importer.mjs';
 import { createPortalRenderer } from './lib/liquid.mjs';
 import { Block, Variable } from './lib/liquid-engine.mjs';
+import { findingSummary, sortFindings, summaryLines } from '../lense/findings.mjs';
+import { printableText } from '../lense/printable.mjs';
 
 const WORD = String.raw`\p{L}\p{Mn}\p{Nd}\p{Pc}`;
 const TAG_NAME = new RegExp(String.raw`^\s*([${WORD}]+)\s*([\s\S]*)$`, 'u');
@@ -657,7 +660,7 @@ export async function inventoryPortal(portal, { includeInactive = false, include
     objects: objectList,
     properties: propertyList,
     includes: includeList,
-    syntaxErrors,
+    syntaxErrors: sortFindings(syntaxErrors),
     undefinedObjects: objectList.filter((entry) => entry.status === 'undefined').map((entry) => entry.name),
     unknownTags: tagList.filter((entry) => entry.status === 'unknown').map((entry) => entry.name),
     unknownFilters: filterList.filter((entry) => entry.status === 'unknown').map((entry) => entry.name),
@@ -788,6 +791,77 @@ function filterInventoryStatus(entry, engine) {
   return { status };
 }
 
+/** What each kind of finding of the inventory means, worst first. */
+const FINDING_KINDS = {
+  syntaxError: ['error', 'LIQUID_SYNTAX_ERROR'],
+  unknownTag: ['error', 'LIQUID_TAG_UNKNOWN'],
+  unsupported: ['error', 'LIQUID_UNSUPPORTED'],
+  missingInclude: ['warning', 'LIQUID_INCLUDE_MISSING'],
+  unknownFilter: ['warning', 'LIQUID_FILTER_UNKNOWN'],
+  undefinedObject: ['hint', 'LIQUID_OBJECT_UNDEFINED'],
+};
+const PRINTED_SYNTAX_ERRORS = 20;
+
+/** The findings of an inventory; those about a name carry the first place that uses it. */
+function inventoryFindings(report) {
+  const finding = (kind, message, { source, line } = {}) => {
+    const [severity, code] = FINDING_KINDS[kind];
+    return { severity, code, message, source, line };
+  };
+  const named = (kind, names, entries, text) =>
+    names.map((name) => {
+      const entry = entries.find((item) => item.name === name);
+      return finding(kind, `${text}: ${name} x${entry.count}`, entry.examples[0]);
+    });
+  return sortFindings([
+    ...report.syntaxErrors.map((error) => finding('syntaxError', error.message, error)),
+    ...named('unknownTag', report.unknownTags, report.tags, 'Unknown tag'),
+    ...report.unsupported.map((entry) =>
+      finding('unsupported', `Unsupported ${entry.kind}: ${entry.name} x${entry.count}`, entry.examples[0]),
+    ),
+    ...named('missingInclude', report.missingIncludes, report.includes, 'Missing include'),
+    ...named('unknownFilter', report.unknownFilters, report.filters, 'Unknown filter'),
+    ...named('undefinedObject', report.undefinedObjects, report.objects, 'Undefined root'),
+  ]);
+}
+
+/** What --summary keeps of an inventory: the totals, and the findings as counts and errors. */
+const summarizedInventory = (report) => ({
+  portal: report.portal,
+  format: report.format,
+  sources: report.sources,
+  totals: report.totals,
+  findingSummary: findingSummary(inventoryFindings(report)),
+});
+
+const usesText = (entry) => {
+  const places = entry.examples.map((example) => `${example.source}:${example.line}`).join(', ');
+  return `${entry.name} x${entry.count} (${places})`;
+};
+
+/** The findings in the order of their severity: errors, warnings, then names that are nil on both platforms. */
+function findingLines(report) {
+  const { syntaxErrors, unknownTags, unsupported, missingIncludes, unknownFilters, undefinedObjects } = report;
+  const lines = [`Syntax errors: ${syntaxErrors.length}`];
+  for (const error of syntaxErrors.slice(0, PRINTED_SYNTAX_ERRORS)) {
+    const message = error.message.replace(/\s+/g, ' ');
+    const shown = message.length > 200 ? `${message.slice(0, 200)}...` : message;
+    lines.push(`  ${error.source}: ${shown}`);
+  }
+  if (syntaxErrors.length > PRINTED_SYNTAX_ERRORS)
+    lines.push(`  ${syntaxErrors.length - PRINTED_SYNTAX_ERRORS} more: see --json`);
+  if (unknownTags.length) lines.push(`Unknown tags (parse errors on both platforms): ${unknownTags.join(', ')}`);
+  lines.push(`Unsupported: ${unsupported.length ? '' : 'none'}`);
+  for (const entry of unsupported) lines.push(`  ${entry.kind} ${usesText(entry)}`);
+  if (missingIncludes.length) lines.push(`Missing includes: ${missingIncludes.join(', ')}`);
+  for (const name of unknownFilters) {
+    const entry = report.filters.find((filter) => filter.name === name);
+    lines.push(`Unknown filter (input returned unchanged on both platforms): ${usesText(entry)}`);
+  }
+  if (undefinedObjects.length) lines.push(`Undefined roots (nil on both platforms): ${undefinedObjects.join(', ')}`);
+  return lines;
+}
+
 function summarize(report) {
   const lines = [];
   const count = (list, status) => list.filter((entry) => entry.status === status).length;
@@ -804,30 +878,15 @@ function summarize(report) {
     `Objects: ${report.objects.length} distinct roots, ${report.totals.objects} references (global ${count(report.objects, 'global')}, contextual ${count(report.objects, 'contextual')}, local ${count(report.objects, 'local')}, undefined ${count(report.objects, 'undefined')}, unsupported ${count(report.objects, 'unsupported')})`,
     `Properties: ${report.properties.length} distinct first-level members (${count(report.properties, 'unsupported')} unsupported)`,
     `Includes: ${report.includes.length} distinct targets (${report.missingIncludes.length} missing)`,
-    `Syntax errors: ${report.syntaxErrors.length}`,
   );
-  for (const error of report.syntaxErrors.slice(0, 20)) {
-    const message = error.message.replace(/\s+/g, ' ');
-    const shown = message.length > 200 ? `${message.slice(0, 200)}...` : message;
-    lines.push(`  ${error.source}: ${shown}`);
-  }
-  if (report.missingIncludes.length) lines.push(`Missing includes: ${report.missingIncludes.join(', ')}`);
-  if (report.unknownTags.length)
-    lines.push(`Unknown tags (parse errors on both platforms): ${report.unknownTags.join(', ')}`);
-  for (const name of report.unknownFilters) {
-    const entry = report.filters.find((filter) => filter.name === name);
-    const exampleList = entry.examples.map((example) => `${example.source}:${example.line}`).join(', ');
-    lines.push(`Unknown filter (input returned unchanged on both platforms): ${name} x${entry.count} (${exampleList})`);
-  }
-  if (report.undefinedObjects.length)
-    lines.push(`Undefined roots (nil on both platforms): ${report.undefinedObjects.join(', ')}`);
-  lines.push(`Unsupported: ${report.unsupported.length ? '' : 'none'}`);
-  for (const entry of report.unsupported) {
-    const exampleList = entry.examples.map((example) => `${example.source}:${example.line}`).join(', ');
-    lines.push(`  ${entry.kind} ${entry.name} x${entry.count} (${exampleList})`);
-  }
-  return lines.join('\n');
+  return [...lines, ...findingLines(report)].join('\n');
 }
+
+const summaryText = (summary) =>
+  [
+    `Liquid inventory: ${summary.portal} (${summary.format}), ${summary.sources.total} Liquid sources`,
+    ...summaryLines(summary.findingSummary),
+  ].join('\n');
 
 async function main(argv = process.argv.slice(2)) {
   const options = parseToolArgs('liquid-inventory', argv);
@@ -851,12 +910,19 @@ async function main(argv = process.argv.slice(2)) {
     includeInactive: options['include-inactive'],
     includeSources: options.sources,
   });
+  const exitCode = options.strict && report.unsupported.length ? 1 : 0;
+  const json = JSON.stringify(reportResult(report, exitCode === 0), null, 2);
   if (options.out) {
     await fs.mkdir(path.dirname(path.resolve(options.out)), { recursive: true });
-    await fs.writeFile(options.out, JSON.stringify(report, null, 2));
+    await fs.writeFile(options.out, json);
   }
-  console.log(options.json ? JSON.stringify(report, null, 2) : summarize(report));
-  return options.strict && report.unsupported.length ? 1 : 0;
+  if (options.summary) {
+    const short = summarizedInventory(report);
+    console.log(
+      options.json ? JSON.stringify(reportResult(short, exitCode === 0), null, 2) : printableText(summaryText(short)),
+    );
+  } else console.log(options.json ? json : printableText(summarize(report)));
+  return exitCode;
 }
 
 if (startedAsProgram(import.meta.url))

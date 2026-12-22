@@ -2,7 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { describeMirage, identifyMirage, identitySummary, printable } from '../lense/mirage-identity.mjs';
+import { describeMirage, identifyMirage, identitySummary } from '../lense/mirage-identity.mjs';
+import { printable } from '../lense/printable.mjs';
 import { IDENTITY_PATH } from '../mirage/lib/runtime-identity.mjs';
 import { mirageTarget, whoami, whoamiAddress, whoamiSiteWarning } from '../lense/commands/mirage.mjs';
 import { logServedBy } from '../lense/commands/dev.mjs';

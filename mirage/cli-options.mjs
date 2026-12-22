@@ -1,4 +1,5 @@
 // Direct command syntax, independent of runtime setup or input discovery.
+import { MIRAGE_INSPECT_OPTIONS } from '../lense/cli-options.mjs';
 import { dataAction, joinNegativeValues, parseRaw } from './tool-options.mjs';
 
 // The options each direct Mirage command accepts: the parser refuses any other, and its help lists exactly these.
@@ -17,15 +18,7 @@ const sourceOptions = [
 ];
 const runtimeOptionNames = ['runtime', 'simulation'];
 export const MIRAGE_COMMAND_OPTIONS = Object.freeze({
-  inspect: [
-    ...sourceOptions,
-    ...runtimeOptionNames,
-    'deployment-profile',
-    'preset',
-    'preset-mode',
-    'apply-configuration',
-    'json',
-  ],
+  inspect: MIRAGE_INSPECT_OPTIONS,
   preflight: [
     ...sourceOptions,
     ...runtimeOptionNames,
@@ -37,6 +30,7 @@ export const MIRAGE_COMMAND_OPTIONS = Object.freeze({
     'pack-module',
     'scenario',
     'strict',
+    'summary',
     'json',
   ],
   serve: [
@@ -166,6 +160,7 @@ const MIRAGE_OPTIONS = {
   // preflight: a scenario JSON file { id, requires: [...] } scopes blocking; --strict blocks on every unsatisfied requirement.
   scenario: { type: 'string' },
   strict: { type: 'boolean' },
+  summary: { type: 'boolean' },
   'no-watch': { type: 'boolean' },
   // Live create, update and delete requests are impossible without this runtime flag.
   'allow-live-writes': { type: 'boolean' },
@@ -195,7 +190,8 @@ export function checkMirageSyntax({ positionals, tokens, values }) {
   // Defaults are not evidence that an option was supplied: inspect only parser tokens.
   const matrix = MIRAGE_COMMAND_OPTIONS;
   const isCapture = ['capture-stylesheets', 'capture-snippet-composition'].includes(command);
-  const allowed = new Set([...matrix[command], 'help']);
+  // Every help screen can be printed as JSON, also of a command without a JSON result.
+  const allowed = new Set([...matrix[command], 'help', ...(values.help ? ['json'] : [])]);
   for (const token of tokens) {
     if (token.kind === 'option' && !allowed.has(token.name))
       throw Object.assign(

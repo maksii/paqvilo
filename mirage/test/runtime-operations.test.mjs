@@ -1,62 +1,11 @@
 // @test-kind contract: docs/public-api.md (Connect to a running local runtime) and mirage/docs/operations.md (Change several operations at once): the testing client lists and changes operations and plug-in rules, and answers receipts.
 import assert from 'node:assert/strict';
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import test from 'node:test';
-import { createSimulator } from '../server.mjs';
-import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { connectRuntime } from '../testing/runtime.mjs';
-import { buildAssembly } from './clr-assembly-fixture.mjs';
-import { disableSteps, pluginFixture, pluginId } from './plugin-fixture.mjs';
 import { FLOW_KEY, startAdminHosts } from './support/admin-hosts.mjs';
+import { step, uploadedSteps } from './support/uploaded-steps.mjs';
 
-const UPLOADED_TYPE = 'Invented.WidgetRules.Validate';
-const PLAIN_TYPE = 'Invented.PlainRules.Check';
-const step = (n) => `plugin-step:${pluginId(n)}`;
 const modes = async (runtime) => Object.fromEntries((await runtime.operations()).map(({ key, mode }) => [key, mode]));
-
-// An assembly image that declares the type stands in for compiled bytes: no step runs in these tests.
-const assemblyXml = (id, type, { file } = {}) => {
-  const name = type.slice(0, type.lastIndexOf('.'));
-  const content = file ? `<FileName>/PluginAssemblies/${name}/${name}.dll</FileName>` : '';
-  return `<PluginAssembly PluginAssemblyId="{${pluginId(id)}}"><Name>${name}</Name><Version>1.0.0.0</Version><IsolationMode>2</IsolationMode><SourceType>0</SourceType>${content}<PluginTypes><PluginType PluginTypeId="{${pluginId(id + 1)}}"><TypeName>${type}</TypeName></PluginType></PluginTypes></PluginAssembly>`;
-};
-
-// Steps 3 to 9 run the uploaded assembly and step 10 is disabled; step 11 belongs to an assembly without content.
-async function uploadedSteps(t, options = {}) {
-  const fixture = await pluginFixture(t);
-  const initial = { ...fixture.app.store.snapshot(), ...options.state };
-  await fixture.app.close();
-  const write = async (type, id, dll) => {
-    const name = type.slice(0, type.lastIndexOf('.'));
-    const folder = path.join(fixture.solution, 'PluginAssemblies', name);
-    await fs.mkdir(folder, { recursive: true });
-    await fs.writeFile(path.join(folder, `${name}.xml`), assemblyXml(id, type, { file: dll }));
-    if (dll) await fs.writeFile(path.join(folder, `${name}.dll`), dll);
-  };
-  await write(
-    UPLOADED_TYPE,
-    1,
-    buildAssembly({
-      name: 'Invented.WidgetRules',
-      typeRefs: ['System.Object', 'Microsoft.Xrm.Sdk.IPlugin'],
-      typeDefs: [{ full: UPLOADED_TYPE, base: 'System.Object', interfaces: ['Microsoft.Xrm.Sdk.IPlugin'] }],
-    }),
-  );
-  await write(PLAIN_TYPE, 21);
-  const plain = path.join(fixture.solution, 'SdkMessageProcessingSteps', `${pluginId(11)}.xml`);
-  await fs.writeFile(plain, (await fs.readFile(plain, 'utf8')).replace(pluginId(2), pluginId(22)));
-  await disableSteps(fixture.solution, 10, 10);
-  const sim = await createSimulator({
-    sourceDir: fixture.portal,
-    solutionRoots: [fixture.solution],
-    initial,
-    watch: false,
-    ...options.simulator,
-  });
-  ownedFixture(t).add(() => sim.close());
-  return { sim, runtime: await connectRuntime({ origin: sim.url }) };
-}
 
 test('operations() lists the inventory and setOperation() changes and resets one on both hosts', async (t) => {
   const [portal, standalone] = await startAdminHosts(t);

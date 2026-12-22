@@ -52,11 +52,24 @@ Then check the lists below for what your project uses.
 - Every command refuses an empty option value. In a script, leave the option out when its variable is unset.
 - A `dry-run` runtime reports `stateFile: null`. A script that passes it to `mirage stop --state` reads `stateKey`
   instead, or stops by `--project`, `--site` or `--port`.
+- `mirage stop` ends a runtime only when its record confirms every option you give, also `--repo` or `PAQVILO_REPO`,
+  `--env` and `--source-profile`. Correct a script that relied on an option being ignored. Stop runtimes of the earlier
+  version before you upgrade, or stop them without `--env`: their record does not name the environment.
+- The stop command that `start` and `dev` print names only what is needed. A script that reads `--state`, `--runtime`,
+  `--source` or `--repo` from it reads `stateFile`, `runtime` and `sourceDir` of `--json` instead.
 - Stop the Mirage that holds a state before you run `render-sweep` on that state.
 - With `mirage.profiles`, run `paqvilo init --refresh-editor` and apply the proposed `mirage:dev` script updates.
 - `analyze` has new Azure checks: `PP-AI-001` to `PP-AI-003`, `PP-SEC-005`, more headers in `FLOW-SEC-002` and Logic
   Apps in ARM templates. Finding counts can change, and a CI run with `--fail-on warning` can start to fail.
 - `bootstrap-report` lists each finding once. Update a script that counts findings.
+- `generatedAt` and `summary.timings` of `mirage bootstrap-report` and `elapsedMs` of `lense doctor` are printed only
+  with `--timings`. Add it to a script that reads them.
+- Reports list errors first, then warnings, then hints, in JSON and text. Select a finding by rule, code or file, not
+  by its position. The finding lines of the `bootstrap-report` text now start with the severity and the code.
+- In JSON, `ok` is `true` exactly when the command exits with 0. A strict report with findings has `ok: false` and no
+  `error`. Check `error` for a command that could not run.
+- `mirage demo` refuses a repeated option, and the `mirage capture-*` commands refuse `--preset` also with `--help`.
+  Give each option once and pass `--preset` to `mirage serve`.
 
 #### Tests and administration clients
 
@@ -143,6 +156,15 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   [start-up limit, commands before a start and the heap](configuration.md#start-commands-and-limits).
 - Errors name what they are about and what to do next, and a mistyped command or option names the closest one.
   `--help` lists exactly the options a command accepts.
+- Every `--json` result has `schemaVersion` and `ok`, with the other fields where they were, and `--help --json` works for
+  every command ([JSON documents](cli.md#output-and-exit-status)). `paqvilo dataverse --version` prints the toolkit version.
+- `mirage inspect` and `lense mirage inspect` accept the same options and print the same report. With `--project`, it
+  names the sources it cannot read.
+- `mirage status`, `start`, `dev` and `whoami` show [what a runtime runs](../mirage/docs/toolkit-integration.md#what-status-shows):
+  profile, persona, plug-in mode, companions, uptime and version, in JSON under `running`. `status` names the settings
+  that changed since the start and says when a restart is needed. `whoami` also shows the state file.
+- The printed stop command keeps working after you edit the runtime kind, source or project of the site, or rename the
+  site: `mirage stop` with `--port` selects the runtime recorded there.
 - `mirage inspect` checks the same startup preset and settings as `mirage preflight` and reads the same Solutions.
   `paqvilo mirage` passes Node options such as `--import` to the program it starts.
 - `--browser-profile` selects the browser profile in every command.
@@ -171,6 +193,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - `GET /_sim/api/openapi.json` describes every administration route. A known route answers a wrong method with 405,
   and a missing record with 404. Every diagnostic has a severity.
 - `connectRuntime` can read and change operations and plug-in rules.
+- `mirage operations list` shows the steps, flows and server logic of a running runtime with their effective mode, and
+  `mirage operations set` [changes one or every uploaded step](../mirage/docs/operations.md#from-the-command-line).
 
 #### Data packs, profiles and state
 
@@ -252,6 +276,11 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 
 #### Checks and reports
 
+- `--summary` on `analyze`, `lense doctor`, `lense audit`, `lense list`, `mirage preflight`, `bootstrap-report` and
+  `liquid-inventory` prints the verdict, the counts and the errors only. `--min-severity` on `analyze` and `lense doctor`
+  leaves out lower findings. Exit codes do not change.
+- `mirage bootstrap-report` and `lense doctor` print the same report for the same sources.
+- Text reports print names, messages and paths of a source without control characters.
 - `mirage preflight` reports a missing .NET SDK and a stale or missing plug-in build, and accepts a standalone project
   without Solutions. `PLUGIN_STEP_UNSUPPORTED` names only the steps that this configuration cannot run.
 - `analyze` hints at a flow input that starts with an escaped expression, such as `@@item(` (`FLOW-EXPR-003`).

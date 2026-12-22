@@ -13,7 +13,8 @@ import { urlKey } from '../portal-model.mjs';
 import { compareWebFile } from '../online.mjs';
 import { gitDirectories } from '../git.mjs';
 import { panelVisibilityNotice, servedByLocalMirage } from '../panel.mjs';
-import { describeMirage, printable } from '../mirage-identity.mjs';
+import { describeMirage } from '../mirage-identity.mjs';
+import { printable } from '../printable.mjs';
 import { guardShutdownSignals, onShutdownSignals, shutdownSignalCounter } from '../signal-forwarding.mjs';
 import { startupProgress, startupWaitOptions, waitForStartupPage } from '../startup-progress.mjs';
 

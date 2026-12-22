@@ -240,7 +240,7 @@ export function createRuntimeAdminRouter({
           if (c.method !== 'GET' || c.relative !== '/status') return false;
           const summary = queryFlag(c.url.searchParams, 'summary');
           // An asynchronous status provider resolves before its chunks are encoded.
-          const value = await status();
+          const value = await status({ summary });
           if (summary) return c.answer(controlStatus(value));
           return c.answer(value, statusChunks ? { chunks: statusChunks(value) } : undefined);
         }),

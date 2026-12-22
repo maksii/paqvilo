@@ -73,7 +73,7 @@ report's `runtime.capabilities` is `summary()` itself, so every entry there is a
 
 ```text
 paqvilo mirage preflight (--project FILE [--portal ID] | --config FILE --site ID [--env ID] | --source DIR [--solution-root DIR ...])
-                         [--runtime power-pages|model-driven|dataverse-api] [--preset ID] [--scenario FILE] [--strict] [--json]
+                         [--runtime power-pages|model-driven|dataverse-api] [--preset ID] [--scenario FILE] [--strict] [--summary] [--json]
 ```
 
 Choose the example that matches your project, catalogue entry or exported sources. Replace the sample paths and site ID
@@ -84,6 +84,9 @@ npx --no-install paqvilo mirage preflight --project ./mirage.project.yml --json
 npx --no-install paqvilo mirage preflight --config ./paqvilo.config.yml --site portal --strict
 npx --no-install paqvilo mirage preflight --source ./portal-export --solution-root ./solutions/Core --json
 ```
+
+The text lists blocking requirements and errors first, then the other unsatisfied requirements and warnings. `--summary`
+prints only the counts and those errors ([findings](../../docs/cli.md#findings)).
 
 The command resolves inputs like `serve`, loads the sources once and starts no listener. With `--profile` it uses the
 settings of that startup profile, `nodeHeapMb` included. It runs no

@@ -84,6 +84,7 @@ export const runtimeEntries = [
   'mirage/verify-storage.mjs',
   'mirage/capture-shell.mjs',
   'mirage/trace.mjs',
+  'mirage/operations.mjs',
   'mirage/lib/persona-chooser-client.mjs',
   'mirage/dataverse-parity.mjs',
   'mirage/lib/sharepoint-contract.mjs',

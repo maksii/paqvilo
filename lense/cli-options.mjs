@@ -167,6 +167,9 @@ export const LENSE_OPTIONS = {
   'refresh-rules': { type: 'boolean' },
   'apply-configuration': { type: 'boolean' },
   'solution-root': { type: 'string', multiple: true },
+  'solution-order': { type: 'string' },
+  'data-model': { type: 'string' },
+  'deployment-profile': { type: 'string' },
   'startup-timeout': { type: 'string' },
   'node-heap': { type: 'string' },
   'no-pre-start': { type: 'boolean' },
@@ -177,8 +180,11 @@ export const LENSE_OPTIONS = {
   strict: { type: 'boolean' },
   mirage: { type: 'boolean' },
   'lint-profiles': { type: 'boolean' },
+  timings: { type: 'boolean' },
   'fail-on': { type: 'string' },
   'analysis-limit': { type: 'string', multiple: true },
+  summary: { type: 'boolean' },
+  'min-severity': { type: 'string' },
   json: { type: 'boolean' },
   help: { type: 'boolean', short: 'h' },
 };
@@ -224,6 +230,9 @@ export const LENSE_COMMAND_OPTIONS = {
     'lint-profiles',
     'fail-on',
     'analysis-limit',
+    'timings',
+    'summary',
+    'min-severity',
     'json',
   ],
   analyze: [
@@ -237,10 +246,12 @@ export const LENSE_COMMAND_OPTIONS = {
     'all',
     'fail-on',
     'analysis-limit',
+    'summary',
+    'min-severity',
     'json',
   ],
-  list: [...selection, ...browserSelection, 'cdp-url', 'portals', 'settings', 'json'],
-  audit: [...selection, 'all', 'strict', 'json'],
+  list: [...selection, ...browserSelection, 'cdp-url', 'portals', 'settings', 'summary', 'json'],
+  audit: [...selection, 'all', 'strict', 'summary', 'json'],
   use: ['config', 'repo', 'site', 'env'],
   resources: [...selection, 'json', 'page', 'kind', 'search', 'changed', 'limit', 'offset'],
   agent: [
@@ -302,6 +313,9 @@ export const LENSE_COMMAND_OPTIONS = {
     'refresh-rules',
     'apply-configuration',
     'solution-root',
+    'solution-order',
+    'data-model',
+    'deployment-profile',
     'startup-timeout',
     'node-heap',
     'no-pre-start',
@@ -372,7 +386,31 @@ export const DATAVERSE_COMMAND_OPTIONS = {
  * so an action refuses every option its help does not list. start opens no browser; init and stop take what selects
  * the runtime they write or stop.
  */
-const mirageOptions = (excluded) => LENSE_COMMAND_OPTIONS.mirage.filter((option) => !excluded.includes(option));
+// How inspect reads the sources; start and dev take these from the catalogue or the project file.
+const sourceReadingOptions = ['solution-order', 'data-model', 'deployment-profile'];
+const mirageOptions = (excluded) =>
+  LENSE_COMMAND_OPTIONS.mirage.filter((option) => ![...sourceReadingOptions, ...excluded].includes(option));
+/** The options of `paqvilo mirage inspect` and of `paqvilo lense mirage inspect`: one command in two forms. */
+export const MIRAGE_INSPECT_OPTIONS = Object.freeze([
+  'config',
+  'repo',
+  'site',
+  'env',
+  'source',
+  'source-profile',
+  'project',
+  'portal',
+  'solution-root',
+  'solution-order',
+  'data-model',
+  'deployment-profile',
+  'runtime',
+  'simulation',
+  'preset',
+  'preset-mode',
+  'apply-configuration',
+  'json',
+]);
 export const MIRAGE_ACTION_OPTIONS = {
   init: [
     'site',
@@ -410,20 +448,7 @@ export const MIRAGE_ACTION_OPTIONS = {
   dev: mirageOptions(['out', 'force', 'json']),
   status: ['config', 'site', 'env', 'source-profile', 'project', 'repo', 'json'],
   whoami: ['url', 'config', 'site', 'env', 'json'],
-  inspect: [
-    'config',
-    'repo',
-    'site',
-    'env',
-    'source',
-    'source-profile',
-    'project',
-    'portal',
-    'solution-root',
-    'runtime',
-    'simulation',
-    'json',
-  ],
+  inspect: MIRAGE_INSPECT_OPTIONS,
   stop: [
     'site',
     'env',

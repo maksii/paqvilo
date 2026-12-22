@@ -1,5 +1,5 @@
 /** Public CLI tools, their programs and their argument contracts. */
-import { unknownNameError } from '../lense/cli-contract.mjs';
+import { helpText, unknownNameError } from '../lense/cli-contract.mjs';
 import { assertToolPaths } from './tool-options.mjs';
 import { TOOL_HELP, toolHelp } from './tool-help.mjs';
 /** The arguments after each tool's name, as its usage line shows them. */
@@ -37,7 +37,7 @@ export function toolArguments(name) {
   const end = args.indexOf('--');
   const options = end < 0 ? args : args.slice(0, end);
   if (!options.includes('--help') && !options.includes('-h')) return args;
-  process.stdout.write(mirageToolHelp(name));
+  process.stdout.write(options.includes('--json') ? helpText(mirageToolHelp(name), true) + '\n' : mirageToolHelp(name));
   return process.exit(0);
 }
 const stripBracketGroups = (text) => {

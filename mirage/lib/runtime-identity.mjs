@@ -24,7 +24,7 @@ const GIT_TTL_MS = 10_000;
 const GIT_WAIT_MS = 2_000;
 
 let version;
-const toolkitVersion = () =>
+export const toolkitVersion = () =>
   (version ??= JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version);
 
 /** The instance name from PAQVILO_MIRAGE_NAME, or null; a name that is not a short printable label is refused. */
@@ -148,17 +148,19 @@ export function createRuntimeIdentity({
     pid: process.pid,
     container,
   });
+  const uptimeSeconds = () => Math.max(0, Math.floor((now() - startedAt) / 1000));
   return {
     id,
     name,
     instance,
+    uptimeSeconds,
     async document({ listener, origins = {}, runtime = {} } = {}) {
       const [sources, project] = await Promise.all([sourcesGit(), projectRoot ? projectGit() : null]);
       return {
         schemaVersion: IDENTITY_SCHEMA_VERSION,
         service: 'mirage',
         toolkit: { name: 'paqvilo', version: toolkitVersion() },
-        instance: { ...instance(), uptimeSeconds: Math.max(0, Math.floor((now() - startedAt) / 1000)) },
+        instance: { ...instance(), uptimeSeconds: uptimeSeconds() },
         runtime: { kind, site, listener, ...runtime, origins },
         sources: sourceDir ? { folder: path.basename(sourceDir), git: sources } : null,
         project: projectRoot

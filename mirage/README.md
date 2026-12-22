@@ -43,6 +43,7 @@ never reads it.
 | `data`           | `data scaffold` and `data generate` write local datasets ([data packs](docs/data-packs.md))    |
 | `preflight`      | Reports missing prerequisites for a scenario ([preflight](docs/capabilities-and-preflight.md)) |
 | `trace`          | Reads the activity of a running runtime ([request tracing](docs/tracing.md))                   |
+| `operations`     | Lists or changes operation modes ([operations](docs/operations.md#from-the-command-line))      |
 
 `paqvilo mirage --help` lists the other tools (render, inventories, parity and verification runners), `--state-dir` and
 the `setup` alias; every command answers `--help` with its own options.
@@ -62,12 +63,14 @@ Run lifecycle commands with the same catalogue or `--project` that started the s
 running before `dev` keeps running when the browser closes. A multi-portal catalogue runs one runtime per site, each
 with its own state and session cookie.
 
-`start` prints a stop command. Copy it exactly: it keeps the project or catalogue selectors and runtime overrides (port,
-state), and an encoded `node -e` form preserves characters the shell would otherwise interpret. A long command refers to
-a payload file in the runtime's ownership state directory under ignored `.paqvilo/`; replay checks its size and digest
-and fails if the file is missing or changed. Keep that directory under your own control. If a printed command no longer
-works, run `status` with the same selectors and stop the runtime by its `--state` file and actual `--port` (port `0`
-cannot identify an older session).
+`start` prints a stop command. It is the shortest one that selects only what was started: the project or catalogue,
+the site or portal, the actual `--port`, and `--state`, `--runtime`, `--source` or `--repo` only where `stop` would
+select something else without them. Copy it exactly: an encoded `node -e` form preserves characters the shell would
+otherwise interpret. A long command refers to a payload file in the runtime's ownership state directory under ignored
+`.paqvilo/`; replay checks its size and digest and fails if the file is missing or changed. Keep that directory under
+your own control. A printed command keeps working when you edit the catalogue or the project file after the start, for
+example the site's runtime kind, source or project: `--port` with the site or project selects the recorded runtime. This
+also works after you renamed or removed the site. A stop selects no runtime whose record contradicts an option you give.
 
 ## Addresses and sign-in
 

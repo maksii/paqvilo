@@ -15,6 +15,7 @@ const sources = new Map(
     '../lense/cli-contract.mjs',
     '../lense/cli-envelope.mjs',
     '../lense/cli-options.mjs',
+    '../lense/printable.mjs',
     '../lense/startup-progress.mjs',
     '../lense/signal-forwarding.mjs',
     '../mirage/tool-registry.mjs',

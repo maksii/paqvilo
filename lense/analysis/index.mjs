@@ -10,6 +10,7 @@ import { appRules, analyzeApps } from './app-rules.mjs';
 import { flowRules, analyzeFlows } from './flow-rules.mjs';
 import { capabilityCoverage } from './capabilities.mjs';
 import { nativeRules, analyzeNative } from './native-rules.mjs';
+import { sortFindings } from '../findings.mjs';
 
 const sourceRule = {
   id: 'PAQ-SOURCE-001',
@@ -180,13 +181,7 @@ export function analyzeProject(
       .reduce((sum, domain) => sum + (domain.recognized ?? 0), 0);
   if (!recognized && input.stats.files && input.complete)
     input.skipped.push({ file: '.', reason: 'no-recognized-platform-sources' });
-  findings.sort(
-    (a, b) =>
-      a.file.localeCompare(b.file, 'en') ||
-      a.line - b.line ||
-      a.column - b.column ||
-      a.ruleId.localeCompare(b.ruleId, 'en'),
-  );
+  const sorted = sortFindings(findings.toSorted((a, b) => a.ruleId.localeCompare(b.ruleId, 'en')));
   const counts = { error: 0, warning: 0, hint: 0 };
   for (const finding of findings) counts[finding.severity]++;
   const complete =
@@ -212,7 +207,7 @@ export function analyzeProject(
     scope:
       'Declared local Power Platform source roots and bounded in-memory Solution/Canvas packages; no project code, native tools or live services executed.',
     counts,
-    findings,
+    findings: sorted,
     capabilities: capabilityCoverage(domains),
     coverage: {
       ...input.stats,

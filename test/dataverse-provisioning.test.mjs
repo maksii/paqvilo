@@ -25,6 +25,7 @@ import {
   tokenProvider,
 } from '../lense/dataverse/connection.mjs';
 import { tempDir, loopbackServer } from './fixture.mjs';
+import { dataverseCli, dataverseResult } from './helpers/dataverse-cli.mjs';
 
 const CLI_HANG_GUARD_MS = 170_000; // hang guard only: a blocked synchronous child cannot be ended by the test runner
 
@@ -309,6 +310,8 @@ async function serverFixture(t) {
         );
         return send(res, 200, {});
       } else if (route === 'PublishXml') return send(res, 200, {});
+      else if (route === 'ExportSolution')
+        return send(res, 200, { ExportSolutionFile: Buffer.from('PK invented').toString('base64') });
       else return send(res, 400, { error: { message: 'unsupported fixture route' } });
       res.writeHead(204, {
         'OData-EntityId': `http://${req.headers.host}/api/data/v9.2/${route}(${id})`,
@@ -490,6 +493,32 @@ test('solution scoping replaces IncludeAll membership without deleting metadata 
   const posts = state.requests.filter((r) => r.method === 'POST').length;
   assert.equal((await scopeSolutionRoots(manifest, client)).changedRoots, 0);
   assert.equal(state.requests.filter((r) => r.method === 'POST').length, posts);
+});
+
+// @test-kind contract: docs/cli.md (output and exit status): a manifest command against a connection prints `schemaVersion` and an `ok` that says what its exit status says
+test('every manifest command against a connection prints its result with the envelope', async (t) => {
+  const { state, client } = await serverFixture(t);
+  const { file, write, run } = await dataverseCli(t, { origin: client.origin, organisationId: state.organisationId });
+  const manifest = await write('manifest.json', fixtureManifest());
+  const result = async (command, status, ...args) => {
+    const answer = await run(command, ...args);
+    assert.equal(answer.status, status, `${command}: ${answer.stdout}${answer.stderr}`);
+    return dataverseResult(assert, answer);
+  };
+  assert.equal((await result('verify', 0)).organisationId, state.organisationId);
+  assert.equal((await result('inspect', 0)).organisationId, state.organisationId);
+  assert.ok((await result('plan', 0, '--manifest', manifest)).summary.create > 0);
+  const applied = await result('apply', 0, '--manifest', manifest, '--out', file('apply-journal.json'));
+  assert.equal(applied.state, 'Created');
+  assert.equal((await result('keys', 2, '--manifest', manifest)).ready, false, 'a pending key fails the command');
+  state.tables.get('tst_node').Keys[0].EntityKeyIndexStatus = 'Active';
+  assert.equal((await result('keys', 0, '--manifest', manifest)).ready, true);
+  await result('publish', 0, '--manifest', manifest);
+  await result('audit-lookups', 0, '--manifest', manifest);
+  const scoped = await result('scope-solutions', 0, '--manifest', manifest, '--out', file('scope-journal.json'));
+  assert.equal(scoped.changedRoots, 0);
+  const exported = await result('export', 0, '--solution', 'FictionalSchema', '--out', file('schema.zip'));
+  assert.equal(exported.solutionName, 'FictionalSchema');
 });
 
 // @test-kind security+contract: drift and organisation mismatch block writes before mutation
