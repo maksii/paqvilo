@@ -4,7 +4,7 @@ import path from 'node:path';
 import { hashStateFile } from './state-stream.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { isForeignHost, lockHost } from '../../lense/process-identity.mjs';
-import { nearestRealPath, samePath } from '../../lense/local-file.mjs';
+import { canonicalPath, nearestRealPath, onOtherServer, samePath } from '../../lense/local-file.mjs';
 
 /** The discovery file name of a runtime. */
 export const SESSION_FILE = /^session-\d+\.json$/;
@@ -54,6 +54,18 @@ async function sessionFiles(directory) {
   }
 }
 
+/** A state path as text for comparison. */
+const spelled = (file) => (process.platform === 'win32' ? path.resolve(file).toLowerCase() : path.resolve(file));
+
+/**
+ * Whether a runtime recorded `stateFile` as `recorded`. A recorded path on another server is compared as text only: that
+ * server may be gone, and this tool, which works offline, would wait for it.
+ */
+const recordsState = (recorded, stateFile) =>
+  onOtherServer(recorded)
+    ? [spelled(stateFile), canonicalPath(stateFile)].includes(spelled(recorded))
+    : samePath(recorded, stateFile);
+
 /**
  * The discovery file in `candidate` of a runtime that may use `stateFile`, or null. A runtime stamped with another
  * host than `host` may be running there: its PID says nothing here, so it counts as using the state.
@@ -65,12 +77,13 @@ async function candidateUsesState(candidate, stateFile, isRunning, host, isForei
     const states = [session.stateFile, ...(session.portals ?? []).map((portal) => portal.stateFile)].filter(
       (value) => typeof value === 'string',
     );
-    if (!states.some((value) => samePath(value, stateFile))) continue;
     const elsewhere = typeof session.host === 'string' && session.host !== host;
+    // The paths of a runtime that ended here are not looked up.
+    if (!elsewhere && !isRunning(session.pid)) continue;
+    if (!states.some((value) => recordsState(value, stateFile))) continue;
     // A container that ended took its processes with it; a process of its PID here is another one.
-    const foreign = elsewhere && isForeign(session.host, host);
-    if (foreign || (!elsewhere && isRunning(session.pid)))
-      return { file: path.join(candidate, file), host: foreign ? session.host : null };
+    if (elsewhere && !isForeign(session.host, host)) continue;
+    return { file: path.join(candidate, file), host: elsewhere ? session.host : null };
   }
   return null;
 }

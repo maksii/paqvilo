@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { jsonErrorLocation } from '../mirage/lib/json-diagnostics.mjs';
 
@@ -26,8 +27,39 @@ export function canonicalPath(file) {
   return process.platform === 'win32' ? real.toLowerCase() : real;
 }
 
-/** Whether two spellings name one file or folder. */
-export const samePath = (a, b) => Boolean(a && b) && canonicalPath(a) === canonicalPath(b);
+/**
+ * Whether `file` lies on a share of another computer, by its spelling alone. A drive letter mapped to one is not seen. Asking
+ * a server that does not answer holds the whole process until Windows gives up, which takes about twenty seconds.
+ */
+export function onOtherServer(file) {
+  const server = /^\\\\(?:\?\\UNC\\)?([^\\?.][^\\]*)/i.exec(path.resolve(file))?.[1].toLowerCase();
+  return (
+    Boolean(server) && !['localhost', os.hostname().toLowerCase()].includes(server) && !/^127(?:\.\d+){3}$/.test(server)
+  );
+}
+
+/** The volume and number the file system keeps `file` under, or null for a missing file or one without a number. */
+function fileNumber(file) {
+  const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+  return stat?.ino ? identity(stat) : null;
+}
+
+/**
+ * Whether two spellings name one file or folder. A share of this computer keeps its own spelling of a path, so two existing
+ * paths are also compared by the number of the file. Numbers of different computers say nothing about each other.
+ */
+export function samePath(a, b) {
+  if (!a || !b) return false;
+  const paths = [canonicalPath(a), canonicalPath(b)];
+  if (paths[0] === paths[1]) return true;
+  if (paths.some(onOtherServer)) return false;
+  try {
+    const [first, second] = paths.map(fileNumber);
+    return first !== null && first === second;
+  } catch {
+    return false;
+  }
+}
 
 // Read-only, never following a final link. The mode only applies to a created file, and these flags never create one.
 const READ_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
