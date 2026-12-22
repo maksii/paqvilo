@@ -202,7 +202,8 @@ function requestOf(node) {
   if (requestId !== undefined && !GUID.test(requestId))
     throw invalid('OrganizationRequest.RequestId requires a GUID value.');
   const name = messageOf(node);
-  const untyped = [undefined, 'OrganizationRequest'].includes(typeKey(node)?.name);
+  const type = typeKey(node);
+  const untyped = [undefined, 'OrganizationRequest'].includes(type?.name);
   const params = new Map();
   for (const pair of kids(node, NS.a, 'Parameters')) {
     const key = kidText(pair, NS.b, 'key');
@@ -210,8 +211,17 @@ function requestOf(node) {
     const declaredEntity = key === 'Target' && ENTITY_TARGET_MESSAGES.has(name);
     params.set(key, declaredEntity ? decodeDeclaredEntity(value) : valueOf(value));
   }
-  return { name, params, requestId, untyped };
+  return { name, params, requestId, untyped, responseClass: responseClassOf(type) };
 }
+
+// The SDK's message assembly has a response class for each request class, also for a message without results: a client casts
+// the answer of its DeleteOpenInstancesRequest to DeleteOpenInstancesResponse.
+const responseClassOf = (type) =>
+  type?.uri === NS.g && type.name.endsWith('Request') ? type.name.replace(/Request$/, 'Response') : null;
+const withResponseClass = (result, { responseClass }) =>
+  responseClass && result.responseType === 'OrganizationResponse'
+    ? { ...result, responseType: responseClass, namespace: NS.g }
+    : result;
 
 // Body operations: the SDK element children are named after the parameters, so they are mapped to the Execute names.
 function bodyRequest(name, node) {
@@ -1142,7 +1152,9 @@ function runTaggedRequest(base, request) {
       // The batch wrapper and each member own separate request metadata. A nil
       // member RequestId must not inherit its wrapper's authored identifier.
       store.pluginRequestId = request.requestId;
-      return withPluginRequestTag(store, tagged, () => runRequestCore(base, request));
+      return withPluginRequestTag(store, tagged, async () =>
+        withResponseClass(await runRequestCore(base, request), request),
+      );
     },
     { fresh: true },
   );

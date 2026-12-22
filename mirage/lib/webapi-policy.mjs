@@ -6,6 +6,7 @@ import {
   fieldKind,
   GUID_PATTERN,
   isDateOnlyField,
+  isLookupProperty,
   portalDateOnly,
   portalMonthFirstDate,
   parseDateValue,
@@ -598,12 +599,7 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
   const projectedFetch = (name) => {
     if (allowedFetch(name)) return true;
     const logical = /^_(.+)_value$/.exec(name)?.[1];
-    return Boolean(
-      logical &&
-      (fieldKind(definitionOf(logical)) === 'lookup' ||
-        Object.values(mapping.relationships ?? {}).some((item) => item.many === false && item.from === logical)) &&
-      allowedFetch(logical),
-    );
+    return Boolean(logical && isLookupProperty(mapping, logical, definitionOf(logical)) && allowedFetch(logical));
   };
   // Dataverse's display columns that Solution metadata does not list: <lookup>name and <choice|state|status>name.
   const virtualName = (name) => {
@@ -693,9 +689,7 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
     name !== mapping.idColumn &&
     !/^_.+_value$/.test(name) &&
     !['file', 'image'].includes(String(definitionOf(name)?.dataverseType ?? '').toLowerCase()) &&
-    (Boolean(relation(name)) ||
-      fieldKind(definitionOf(name)) === 'lookup' ||
-      Object.values(mapping.relationships ?? {}).some((item) => item.many === false && item.from === name));
+    (Boolean(relation(name)) || isLookupProperty(mapping, name, definitionOf(name)));
   // A Customer column (a lookup to account or contact); an Owner column is none (dec17-portal
   // r2-probe-window-ab-1797640660728 owner-and-system-lookups-annotations:get, $select=<name>,ownerid answered 200).
   const customerColumn = (name) =>

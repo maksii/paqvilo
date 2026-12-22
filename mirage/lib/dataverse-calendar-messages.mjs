@@ -27,6 +27,7 @@ import { partyListMasks, standardPartyLists } from './dataverse-standard.mjs';
 import { organizationRecord } from './organization-context.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
 import { TIME_ZONE_DEFINITIONS, TIME_ZONE_IDS } from './platform-time-zones.mjs';
+import { cloneStateData } from './state-clone.mjs';
 
 const MIN = 60000;
 const DAY = 86400000;
@@ -44,7 +45,7 @@ const END = { noEnd: 1, occurrences: 2, endDate: 3 };
 // TimeCode enum 0 Available, 1 Busy, 2 Unavailable, 3 Filter.
 const TIME_CODE = { Available: 0, Busy: 1, Unavailable: 2, Filter: 3 };
 const BUSY = TIME_CODE.Busy;
-// appointment InstanceTypeCode 2 is Recurring Instance (documented); 1 (series master) and 3 (exception) are a guess.
+// appointment_instancetypecode: Recurring Master, Recurring Instance and Recurring Exception.
 const INSTANCE = { master: 1, instance: 2, exception: 3 };
 // SubCode 7 is Appointment.
 const SUBCODE_APPOINTMENT = 7;
@@ -885,9 +886,12 @@ async function setParties(api, c, logical, activityId, parties) {
   });
 }
 
-// Conflicts of the given attendees with the window, as ErrorInfo-shaped entries (ErrorInfoList, ResourceList).
+// Conflicts of the given attendees with the window, as ErrorInfo-shaped entries (ErrorInfoList, ResourceList). Only the
+// scheduling apps find them (their commitment table holds the schedule): without them an attendee who is busy at that hour
+// is booked all the same (recorded 2026-12-22, two runs).
 function conflictsFor(store, attendeeIds, startMs, endMs, exceptActivity) {
   const errors = [];
+  if (!store.state.mappings?.commitment) return errors;
   for (const resourceId of attendeeIds) {
     const clash = busyBlocks(store, resourceId, startMs, endMs, exceptActivity);
     if (clash.length) errors.push({ ErrorCode: ERROR_RESOURCE_BUSY, ResourceList: [{ ResourceId: resourceId }] });
@@ -895,11 +899,15 @@ function conflictsFor(store, attendeeIds, startMs, endMs, exceptActivity) {
   return errors;
 }
 
-const validationResult = (activityId, errors) => ({
-  ActivityId: activityId,
-  TraceInfo: { ErrorInfoList: errors },
+const NO_ERRORS = { ErrorInfoList: [] };
+// `trace` is the TraceInfo of a success: each message has its own.
+const validationResult = (activityId, errors, trace = NO_ERRORS) => ({
   ValidationSuccess: errors.length === 0,
+  ActivityId: activityId,
+  TraceInfo: errors.length ? { ErrorInfoList: errors } : trace,
 });
+// The TraceInfo of a rescheduled series: one empty entry (recorded 2026-12-22, two runs).
+const SERIES_TRACE = { ErrorInfoList: [{ ErrorCode: '', ResourceList: [] }] };
 
 // ---- series ----
 
@@ -1019,6 +1027,7 @@ function describeRule(rule) {
 // A message's checks, reads and writes run in one transaction: another caller's write cannot come between them, and a refusal
 // leaves nothing behind.
 const write = (api, fn) => api.change(() => api.store.transact(fn, { isolated: true }));
+const timeOf = (api) => api.clock?.() ?? Date.now();
 const callerRef = (c) => ref('systemuser', c.user.systemuserid);
 // The caller's right on a row, or on the table without one. A message works on the rows the caller could write directly.
 const allow = (api, c, logical, operation, row = undefined) =>
@@ -1037,8 +1046,8 @@ const respond = (c, name, payload) => ({
   status: 200,
   body: { '@odata.context': contextUrl(c.origin, c.version, `Microsoft.Dynamics.CRM.${name}Response`), ...payload },
 });
-const scheduled = (c, name, activityId, errors) =>
-  respond(c, name, { Notifications: [], ValidationResult: validationResult(activityId, errors) });
+const scheduled = (c, name, { activityId, errors, trace }) =>
+  respond(c, name, { Notifications: [], ValidationResult: validationResult(activityId, errors, trace) });
 
 // Scheduling keeps an appointment's times to the millisecond, the text its own rows have always had; every read answers
 // whole seconds.
@@ -1105,7 +1114,9 @@ function windowOf(store, { logical, row }) {
 
 /**
  * Book: a new appointment or series is written when no attendee conflicts. A conflict answers 200 with ValidationSuccess
- * false and writes nothing. A missing or reversed time fails with the documented 0x80060914.
+ * false and writes nothing. An appointment has the window a create of it has: no end ends it at its start, and no times or an
+ * end before the start are refused as there (recorded 2026-12-22, two runs). A series without times or with reversed ones
+ * fails with the documented 0x80060914.
  */
 async function book(api, c) {
   const args = argsOf(c);
@@ -1113,27 +1124,26 @@ async function book(api, c) {
   const columns = activityColumns(args);
   const logical = typed ?? (columns.recurrencepatterntype === undefined ? APPOINTMENT : SERIES);
   allow(api, c, logical, 'create');
-  const { startMs, endMs } =
-    logical === SERIES
-      ? newRule(columns)
-      : { startMs: optionalInstant(columns.scheduledstart), endMs: optionalInstant(columns.scheduledend) };
-  if (startMs === null || endMs === null || (logical === APPOINTMENT && endMs <= startMs)) throw schedulingInvalid();
+  const { startMs, endMs } = logical === SERIES ? newRule(columns) : appointmentWindow(columns);
   const ownId = idOf(columns.activityid);
-  const { activityId, errors } = await write(api, async () => {
+  const booked = await write(api, async () => {
     const parties = partiesIn(api, c, logical, columns) ?? [];
     const errors = conflictsFor(api.store, resourceIds(parties), startMs, endMs, { id: ownId, logical });
     if (errors.length) return { activityId: ownId ?? ZERO_GUID, errors };
     if (logical === SERIES) return { activityId: await createSeries(api, c, columns, parties), errors };
-    const activityId = await writeMessageRecord(api, c, APPOINTMENT, {
-      ...ownColumns(APPOINTMENT, columns),
-      scheduledstart: iso(startMs),
-      scheduledend: iso(endMs),
-    });
+    const activityId = await writeMessageRecord(api, c, APPOINTMENT, ownColumns(APPOINTMENT, columns));
     keepTimes(api.store, activityId, startMs, endMs);
     await setParties(api, c, APPOINTMENT, activityId, parties);
     return { activityId, errors };
   });
-  return scheduled(c, 'Book', activityId, errors);
+  return scheduled(c, 'Book', { ...booked, trace: null });
+}
+
+// The window of a new appointment. The write refuses an absent or a reversed one, which takes no time here.
+function appointmentWindow(columns) {
+  const startMs = optionalInstant(columns.scheduledstart);
+  const endMs = optionalInstant(columns.scheduledend);
+  return { startMs: startMs ?? endMs, endMs: endMs ?? startMs };
 }
 
 /** Reschedule: moves an appointment or a series after the conflict check of Book; a conflict writes nothing. */
@@ -1144,82 +1154,205 @@ async function reschedule(api, c) {
   const id = c.target?.id ?? targetId(args.Target) ?? idOf(args.activityid) ?? idOf(args.id);
   allow(api, c, typed ?? APPOINTMENT, 'write');
   if (!id) throw schedulingInvalid();
-  const { activityId, errors } = await write(api, async () => {
+  const moved = await write(api, async () => {
     const activity = storedActivity(store, id, typed);
     const { logical, row } = activity;
     allow(api, c, logical, 'write', row);
     const { activityid, ...columns } = activityColumns(args);
-    const stored = windowOf(store, activity);
-    // A time that is not given stays. A series names its window by starttime and endtime.
-    const startMs = optionalInstant(columns.scheduledstart ?? columns.starttime) ?? stored.startMs;
-    const endMs = optionalInstant(columns.scheduledend ?? columns.endtime) ?? stored.endMs;
-    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) throw schedulingInvalid();
+    const window = movedWindow(columns, windowOf(store, activity));
     const parties = partiesIn(api, c, logical, columns, activity);
     const attendees = parties ? resourceIds(parties) : attendeesOf(store, row.activityid, logical);
-    const errors = conflictsFor(store, attendees, startMs, endMs, { id: row.activityid, logical });
+    const errors = conflictsFor(store, attendees, window.startMs, window.endMs, { id: row.activityid, logical });
     if (errors.length) return { activityId: row.activityid, errors };
-    if (logical === SERIES) await moveSeries(api, c, row, columns, { startMs, endMs });
-    else {
-      const times = { scheduledstart: iso(startMs), scheduledend: iso(endMs) };
-      const changes = { ...ownColumns(APPOINTMENT, columns), ...times };
-      await writeMessageRecord(api, c, APPOINTMENT, changes, row.activityid);
-      keepTimes(store, row.activityid, startMs, endMs);
+    if (logical === SERIES) {
+      await rescheduleSeries(api, c, row, { columns, window, parties });
+      return { activityId: row.activityid, errors, trace: SERIES_TRACE };
     }
-    if (parties) await setParties(api, c, logical, row.activityid, parties);
+    const times = { scheduledstart: iso(window.startMs), scheduledend: iso(window.endMs) };
+    await writeMessageRecord(api, c, APPOINTMENT, { ...ownColumns(APPOINTMENT, columns), ...times }, row.activityid);
+    keepTimes(store, row.activityid, window.startMs, window.endMs);
+    if (parties) await setParties(api, c, APPOINTMENT, row.activityid, parties);
     return { activityId: row.activityid, errors };
   });
-  return scheduled(c, 'Reschedule', activityId, errors);
+  return scheduled(c, 'Reschedule', moved);
+}
+
+// A time that is not given stays. A series names its window by starttime and endtime, or by its duration.
+function movedWindow(columns, stored) {
+  const startMs = optionalInstant(columns.scheduledstart ?? columns.starttime) ?? stored.startMs;
+  const givenEnd = optionalInstant(columns.scheduledend ?? columns.endtime);
+  const endMs = givenEnd ?? (columns.duration == null ? stored.endMs : startMs + Number(columns.duration) * MIN);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) throw schedulingInvalid();
+  return { startMs, endMs, moved: startMs !== stored.startMs || endMs !== stored.endMs };
 }
 
 /**
- * Moves a series: its rule takes the new times and every other recurrence column the caller named; the pattern's days stay
- * unless the caller named them. The open instances already made that still stand at their occurrence move with it. One that
- * was moved on its own, is an exception or is closed keeps its time, but stands for the moved occurrence, so that
- * occurrence is not made again; so do the deleted ones. An instance on a day the new pattern leaves out stays as it is.
+ * Reschedules a series (recorded 2026-12-22, two runs). A change of its times or its pattern makes its instances again
+ * (regenerateSeries). Any other change is written to the series and to its plain instances. No change writes nothing.
  */
-async function moveSeries(api, c, master, columns, { startMs, endMs }) {
+async function rescheduleSeries(api, c, master, { columns, window, parties }) {
+  const rule = ruleOf(api.store, master);
+  if (!rule) throw schedulingInvalid();
+  if (window.moved || patternChanges(master, rule, columns)) {
+    await regenerateSeries(api, c, master, { columns, window, parties });
+    return;
+  }
+  if (Object.keys(columns).length) await writeSeriesText(api, c, master, { columns, parties });
+}
+
+const WINDOW_COLUMNS = new Set(['starttime', 'endtime', 'duration']);
+// Whether the caller names a recurrence column, or the series' time zone, with another value than the series has. A client
+// may send every column of the series it read.
+function patternChanges(master, rule, columns) {
+  const zone = columns.utcconversiontimezonecode;
+  if (zone != null && Number(zone) !== Number(master.utcconversiontimezonecode ?? UTC_CODE)) return true;
+  return Object.entries(ruleColumns(columns)).some(([name, value]) => {
+    if (WINDOW_COLUMNS.has(name)) return false;
+    const was = rule[name] ?? master[name];
+    if (was == null) return Boolean(value);
+    if (name.endsWith('date')) return instantOf(value, name) !== Date.parse(was);
+    return String(value) !== String(was);
+  });
+}
+
+/**
+ * Makes the instances of a series again by its new times or pattern. The finished ones stay with a second series, which is
+ * canceled and ends with the last of them; every other one is deleted, whatever its state, exceptions too. The new ones
+ * follow the new pattern from its first day, past days included. A deleted occurrence stays deleted.
+ */
+async function regenerateSeries(api, c, master, { columns, window, parties }) {
   const { store } = api;
   const stored = ruleOf(store, master);
-  if (!stored) throw schedulingInvalid();
   const rule = {
     ...ruleColumns(stored),
     ...ruleColumns(columns),
-    starttime: iso(startMs),
-    endtime: iso(endMs),
-    duration: Math.round((endMs - startMs) / MIN),
+    starttime: iso(window.startMs),
+    endtime: iso(window.endMs),
+    duration: Math.round((window.endMs - window.startMs) / MIN),
   };
   checkRule(rule);
+  const nowMs = timeOf(api);
+  const instances = instancesOf(store, master).map((row) => ({ id: row.activityid, row, ...instanceWindow(row) }));
+  const finished = instances.filter(({ endMs }) => endMs <= nowMs);
+  const replaced = instances.filter((instance) => !finished.includes(instance));
+  // Every row is checked before the first one changes, so a refusal leaves the series as it was.
+  for (const { row } of finished) allow(api, c, APPOINTMENT, 'write', row);
+  for (const { row } of replaced) allow(api, c, APPOINTMENT, 'delete', row);
+  allow(api, c, APPOINTMENT, 'create');
+  // An occurrence that is over but has no row yet belongs to the finished ones too.
+  const unmade = isOpen(master) ? upcoming(api, master, nowMs) : [];
+  const kept = [...finished, ...unmade];
+  let groupid;
+  if (kept.length) {
+    allow(api, c, SERIES, 'create');
+    groupid = master.groupid ?? ref(SERIES, master.activityid);
+    const history = await endedCopy(api, c, master, { groupid, endMs: Math.max(...kept.map(({ endMs }) => endMs)) });
+    for (const { id } of finished) await updated(api, c, APPOINTMENT, id, { seriesid: history });
+    await makeInstances(api, c, seriesOf(store, history), unmade);
+  }
+  for (const { id } of replaced) await removed(api, c, APPOINTMENT, id);
+
   const next = {
     ...master,
     utcconversiontimezonecode: columns.utcconversiontimezonecode ?? master.utcconversiontimezonecode,
   };
   const moved = occurrenceMoves({ master, rule: stored }, { master: next, rule });
-  const changes = instancesOf(store, master).flatMap((row) => instanceMove(row, moved, endMs - startMs));
-  // Every row is checked before the first one changes.
-  for (const { row } of changes) allow(api, c, APPOINTMENT, 'write', row);
   const deleted = [...deletedOccurrences(master)].map((occurrence) => moved(occurrence) ?? occurrence);
   await writeMessageRecord(api, c, SERIES, { ...ownColumns(SERIES, columns), ...rule }, master.activityid);
   const ruleid = idOf(master.ruleid);
   if (ruleid && stored !== master) await updated(api, c, 'recurrencerule', ruleid, rule);
   await updated(api, c, SERIES, master.activityid, {
-    scheduledstart: iso(startMs),
-    scheduledend: iso(endMs),
+    scheduledstart: iso(window.startMs),
+    scheduledend: iso(window.endMs),
     deletedexceptionslist: JSON.stringify(deleted.map(iso)),
+    ...(groupid ? { groupid } : {}),
   });
-  for (const { row, data } of changes) await updated(api, c, APPOINTMENT, row.activityid, data);
+  if (parties) await setParties(api, c, SERIES, master.activityid, parties);
+  const series = seriesOf(store, master.activityid);
+  await makeInstances(api, c, series, upcoming(api, series));
 }
 
-function instanceMove(row, moved, durationMs) {
-  const was = occurrenceStart(row);
-  const startMs = moved(was);
-  if (startMs === null) return [];
-  const data = { originalstartdate: iso(startMs) };
-  const follows =
-    isOpen(row) && Number(row.instancetypecode) !== INSTANCE.exception && Date.parse(row.scheduledstart) === was;
-  if (follows) Object.assign(data, { scheduledstart: iso(startMs), scheduledend: iso(startMs + durationMs) });
-  const changes = Object.entries(data).some(([name, value]) => Date.parse(row[name]) !== Date.parse(value));
-  return changes ? [{ row, data }] : [];
+const instanceWindow = (row) => ({ startMs: Date.parse(row.scheduledstart), endMs: Date.parse(row.scheduledend) });
+
+// The columns of a series that its ended copy has of its own.
+const COPY_LEAVES_OUT = new Set([
+  'activityid',
+  'createdon',
+  'createdby',
+  'createdonbehalfby',
+  'modifiedon',
+  'modifiedby',
+  'modifiedonbehalfby',
+  'overriddencreatedon',
+  'importsequencenumber',
+  'versionnumber',
+  'globalobjectid',
+  'ruleid',
+]);
+/**
+ * The second series that keeps the finished instances of a rescheduled one: the series as it was, canceled (2/4) and ended
+ * (recorded 2026-12-22, two runs). Both name the same group (Learn "Update a recurring appointment"). Returns its id.
+ */
+async function endedCopy(api, c, master, { groupid, endMs }) {
+  const { store } = api;
+  const stored = ruleOf(store, master);
+  const parties = copiedParties(store, master.activityid, SERIES);
+  const columns = Object.fromEntries(Object.entries(master).filter(([name]) => !COPY_LEAVES_OUT.has(name)));
+  const owner = ownerColumns(store, master.ownerid ?? callerRef(c));
+  const { ruleid } = await created(api, c, 'recurrencerule', { ...ruleColumns(stored), ...owner });
+  const { activityid } = await created(api, c, SERIES, {
+    ...cloneStateData(columns),
+    ...owner,
+    ruleid: ref('recurrencerule', ruleid),
+    groupid,
+    effectiveenddate: iso(endMs),
+    ...CANCELED,
+  });
+  await setParties(api, c, SERIES, activityid, parties);
+  return activityid;
 }
+
+// An exception is an instance that was made one, or was moved on its own (Learn "Create a recurring appointment exception":
+// "An exception is created when you either update or delete an instance").
+const isException = (row) =>
+  Number(row.instancetypecode) === INSTANCE.exception || Date.parse(row.scheduledstart) !== occurrenceStart(row);
+
+/**
+ * Writes the other columns and the parties of a series, and hands them on to its plain open instances: an exception keeps
+ * its own, and so does an instance whose value differs from the series' one.
+ */
+async function writeSeriesText(api, c, master, { columns, parties }) {
+  const { store } = api;
+  const before = cloneStateData(Object.fromEntries(SHARED_COLUMNS.map((name) => [name, master[name]])));
+  const plain = instancesOf(store, master)
+    .filter((row) => isOpen(row) && !isException(row))
+    .map((row) => ({ id: row.activityid, row: cloneStateData(row) }));
+  const guests = partyText(copiedParties(store, master.activityid, SERIES));
+  const invited = plain.filter(({ id }) => partyText(copiedParties(store, id, APPOINTMENT)) === guests);
+  const own = ownColumns(SERIES, columns);
+  if (Object.keys(own).length) await writeMessageRecord(api, c, SERIES, own, master.activityid);
+  if (parties) await setParties(api, c, SERIES, master.activityid, parties);
+  const after = seriesOf(store, master.activityid);
+  const changed = SHARED_COLUMNS.filter((name) => !sameValue(before[name], after[name]));
+  for (const { id, row } of plain) {
+    const names = changed.filter((name) => sameValue(row[name], before[name]));
+    if (!names.length) continue;
+    allow(api, c, APPOINTMENT, 'write', row);
+    const data = Object.fromEntries(names.map((name) => [name, after[name] ?? null]));
+    await updated(api, c, APPOINTMENT, id, cloneStateData(data));
+  }
+  for (const { id, row } of parties ? invited : []) {
+    allow(api, c, APPOINTMENT, 'write', row);
+    await setParties(api, c, APPOINTMENT, id, parties);
+  }
+}
+const valueText = (value) => (value !== null && typeof value === 'object' ? key(value) : String(value ?? ''));
+const sameValue = (left, right) => valueText(left) === valueText(right);
+const partyText = (parties) =>
+  parties
+    .map((party) => `${party.participationtypemask}:${key(party.partyid)}:${party.addressused ?? ''}`)
+    .toSorted((left, right) => left.localeCompare(right))
+    .join();
 
 /** Validate: whether each appointment's or series' attendees are free at its time, itself left out. */
 function validate(api, c) {
@@ -1297,30 +1430,61 @@ async function createInstance(api, c) {
   const SeriesCanBeExpanded = await write(api, async () => {
     const master = seriesOf(store, targetId(args.Target) ?? c.target?.id);
     allow(api, c, SERIES, 'write', master);
+    // A series that was ended has no further occurrences.
+    if (!isOpen(master)) return false;
     const pending = [];
-    for (const occurrence of seriesOccurrences(store, master, 0, Date.parse('2100-01-01T00:00:00Z'))) {
+    for (const occurrence of seriesOccurrences(store, master, 0, LATEST)) {
       if (!occurrence.materialized) pending.push(occurrence);
       // One more than asked for says whether the series can be expanded further.
       if (pending.length > count) break;
     }
-    const owner = ownerColumns(store, master.ownerid ?? callerRef(c));
-    const parties = copiedParties(store, master.activityid, SERIES);
-    for (const { startMs, endMs } of pending.slice(0, count)) {
-      const { activityid } = await created(api, c, APPOINTMENT, {
-        ...sharedColumns(master),
-        ...owner,
-        scheduledstart: iso(startMs),
-        scheduledend: iso(endMs),
-        seriesid: master.activityid,
-        originalstartdate: iso(startMs),
-        instancetypecode: INSTANCE.instance,
-      });
-      keepTimes(store, activityid, startMs, endMs);
-      await setParties(api, c, APPOINTMENT, activityid, parties);
-    }
+    await makeInstances(api, c, master, pending.slice(0, count));
     return pending.length > count;
   });
   return respond(c, 'CreateInstance', { SeriesCanBeExpanded });
+}
+
+const LATEST = Date.parse('2100-01-01T00:00:00Z');
+// The instances a series gets at once, by the organization's own settings where it has them: every occurrence that has begun,
+// back to the past expansion window (months), and the next ones up to the number made synchronously (Learn "Recurring
+// appointment partial expansion model"). The defaults are a local choice. CreateInstance makes the later ones.
+const EXPANSION = { pastexpansionwindow: 3, recurrenceexpansionsynchcreatemax: 15 };
+function upcoming(api, master, untilMs = LATEST) {
+  const organization = organizationRecord(api.store);
+  const [months, next] = Object.entries(EXPANSION).map(([name, fallback]) =>
+    isPositive(organization?.[name]) ? Number(organization[name]) : fallback,
+  );
+  const nowMs = timeOf(api);
+  const from = new Date(nowMs);
+  from.setUTCMonth(from.getUTCMonth() - months);
+  const occurrences = [];
+  let ahead = 0;
+  for (const occurrence of seriesOccurrences(api.store, master, from.getTime(), LATEST)) {
+    if (occurrence.startMs > nowMs) ahead += 1;
+    if (ahead > next || occurrence.endMs > untilMs) break;
+    if (!occurrence.materialized) occurrences.push(occurrence);
+  }
+  return occurrences;
+}
+
+// Makes the instance of each occurrence, with the series' text, regarding record, parties and owner. Returns their ids.
+async function makeInstances(api, c, master, occurrences) {
+  const { store } = api;
+  const owner = ownerColumns(store, master.ownerid ?? callerRef(c));
+  const parties = copiedParties(store, master.activityid, SERIES);
+  for (const { startMs, endMs } of occurrences) {
+    const { activityid } = await created(api, c, APPOINTMENT, {
+      ...sharedColumns(master),
+      ...owner,
+      scheduledstart: iso(startMs),
+      scheduledend: iso(endMs),
+      seriesid: master.activityid,
+      originalstartdate: iso(startMs),
+      instancetypecode: INSTANCE.instance,
+    });
+    keepTimes(store, activityid, startMs, endMs);
+    await setParties(api, c, APPOINTMENT, activityid, parties);
+  }
 }
 
 /**
@@ -1359,40 +1523,52 @@ async function createException(api, c) {
   return respond(c, 'CreateException', { id: isDeleted ? ZERO_GUID : id });
 }
 
-// The status reason an appointment takes with each state (the platform's default for it).
-const STATE_STATUS = new Map([
-  [0, 1],
-  [1, 3],
-  [2, 4],
-  [3, 5],
+const CANCELED = { statecode: 2, statuscode: 4 };
+// What an open instance that stays becomes by StateOfPastInstances: completed as an exception, or canceled. Every other value
+// leaves it as it is (recorded 2026-12-22, two runs).
+const PAST_STATES = new Map([
+  [1, { statecode: 1, statuscode: 3, instancetypecode: INSTANCE.exception }],
+  [2, CANCELED],
 ]);
 
 /**
- * DeleteOpenInstances: deletes the open instances starting on or after SeriesEndDate, and moves the open ones already past to
- * StateOfPastInstances. The past-instance state mapping and the boundary are a guess.
+ * DeleteOpenInstances ends a series at SeriesEndDate (recorded 2026-12-22, two runs). An instance stays only when its own end
+ * is at or before that time. Every later one is deleted, whatever its state and wherever it was moved. The open ones that
+ * stay take StateOfPastInstances, and the series is canceled with the end of the last one as its effective end.
  */
 async function deleteOpenInstances(api, c) {
   const { store } = api;
   const args = argsOf(c);
   allow(api, c, SERIES, 'write');
   const seriesEndMs = instantOf(args.SeriesEndDate, 'SeriesEndDate');
-  const statecode = integerOf(args.StateOfPastInstances, 'StateOfPastInstances');
-  if (!STATE_STATUS.has(statecode)) throw invalid('StateOfPastInstances must be 0, 1, 2 or 3.');
-  const nowMs = api.clock?.() ?? Date.now();
+  const state = PAST_STATES.get(integerOf(args.StateOfPastInstances, 'StateOfPastInstances'));
   await write(api, async () => {
     const master = seriesOf(store, targetId(args.Target) ?? c.target?.id);
     allow(api, c, SERIES, 'write', master);
-    const open = instancesOf(store, master).filter(isOpen);
-    const deletes = open.filter((row) => Date.parse(row.scheduledstart) >= seriesEndMs);
-    const closes = open.filter(
-      (row) => !deletes.includes(row) && Date.parse(row.scheduledend) < nowMs && row.statecode !== statecode,
-    );
+    const stays = (row) => instanceWindow(row).endMs <= seriesEndMs;
+    const rows = instancesOf(store, master);
     // Every row is checked before the first one changes, so a refusal leaves the series as it was.
-    for (const row of deletes) allow(api, c, APPOINTMENT, 'delete', row);
-    for (const row of closes) allow(api, c, APPOINTMENT, 'write', row);
-    for (const { activityid } of deletes) await removed(api, c, APPOINTMENT, activityid);
-    for (const { activityid } of closes)
-      await updated(api, c, APPOINTMENT, activityid, { statecode, statuscode: STATE_STATUS.get(statecode) });
+    for (const row of rows) if (!stays(row)) allow(api, c, APPOINTMENT, 'delete', row);
+    for (const row of rows) if (state && stays(row) && isOpen(row)) allow(api, c, APPOINTMENT, 'write', row);
+    // An occurrence before the end that has no row yet stays too.
+    const unmade = isOpen(master) ? upcoming(api, master, seriesEndMs) : [];
+    if (unmade.length) allow(api, c, APPOINTMENT, 'create');
+    await makeInstances(api, c, master, unmade);
+    const instances = instancesOf(store, master).map((row) => ({
+      id: row.activityid,
+      open: isOpen(row),
+      stays: stays(row),
+      endMs: instanceWindow(row).endMs,
+    }));
+    for (const instance of instances) {
+      if (!instance.stays) await removed(api, c, APPOINTMENT, instance.id);
+      else if (state && instance.open) await updated(api, c, APPOINTMENT, instance.id, { ...state });
+    }
+    const ends = instances.filter((instance) => instance.stays).map(({ endMs }) => endMs);
+    await updated(api, c, SERIES, master.activityid, {
+      ...CANCELED,
+      ...(ends.length ? { effectiveenddate: iso(Math.max(...ends)) } : {}),
+    });
   });
   return { status: 204 };
 }

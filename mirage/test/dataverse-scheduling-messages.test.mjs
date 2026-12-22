@@ -274,7 +274,8 @@ test('Reschedule moves an appointment by its Target', async () => {
   await admin.send('POST', '/Reschedule', { Target: appointmentTarget(UNKNOWN, slot(day, '18:00', '19:00')) }, 404);
 });
 
-test('Reschedule moves a series’ occurrences and the instances that stand at them', async () => {
+// @test-kind observation: recorded 2026-12-22, two runs: new times for a series that lies ahead delete every instance, the exception and the completed one too, and make new ones; that a deleted occurrence stays deleted is Paqvilo's own rule
+test('Reschedule makes the instances of a series again at the new times', async () => {
   const attendee = await contact('Team');
   const id = await bookSeries(admin, '2027-04-05', { occurrences: 5 }, [party(attendee, 5)]);
   await createInstances(admin, id, 4);
@@ -292,17 +293,15 @@ test('Reschedule moves a series’ occurrences and the instances that stand at t
     Target: seriesTarget(id, { starttime: at('2027-04-05', '09:30'), endtime: at('2027-04-05', '11:00') }),
   });
   assert.equal(succeeded(moved), true);
-  const at2 = (activityid) => [
-    minute(row('appointment', activityid).scheduledstart),
-    minute(row('appointment', activityid).scheduledend),
-  ];
-  assert.deepEqual(at2(first), ['2027-04-05T09:30', '2027-04-05T11:00']);
-  assert.deepEqual(at2(second), ['2027-04-06T15:00', '2027-04-06T16:00']);
-  assert.deepEqual(at2(third), ['2027-04-07T09:00', '2027-04-07T10:00']);
+  for (const activityid of [first, second, third]) assert.equal(row('appointment', activityid), undefined);
+  assert.deepEqual(
+    instancesOf(id).map((entry) => [minute(entry.scheduledstart), minute(entry.scheduledend), entry.statecode]),
+    ['2027-04-05', '2027-04-06', '2027-04-07', '2027-04-09'].map((day) => [`${day}T09:30`, `${day}T11:00`, 0]),
+  );
   assert.deepEqual(
     await starts(attendee, '2027-04-04', '2027-04-20'),
-    ['2027-04-05T09:30', '2027-04-06T15:00', '2027-04-09T09:30'],
-    'the moved, completed and deleted occurrences are not made again',
+    ['2027-04-05T09:30', '2027-04-06T09:30', '2027-04-07T09:30', '2027-04-09T09:30'],
+    'the deleted occurrence is not made again',
   );
   const { recurrencerule } = store.state.tables;
   const rule = recurrencerule.find((entry) => entry.ruleid === row('recurringappointmentmaster', id).ruleid.id);
@@ -461,6 +460,7 @@ test('one refused instance leaves the rest of a series unchanged', async () => {
   assert.equal(instancesOf(series).length, 0);
 });
 
+// @test-kind observation: recorded 2026-12-22, two runs: the kept instances are completed, and any StateOfPastInstances answers 204
 test('DeleteOpenInstances closes the past instances with the state’s status reason', async () => {
   const series = await bookSeries(admin, '2024-02-05');
   await createInstances(admin, series, 4);
@@ -481,7 +481,7 @@ test('DeleteOpenInstances closes the past instances with the state’s status re
     'POST',
     '/DeleteOpenInstances',
     { Target: seriesTarget(series), SeriesEndDate: at('2024-02-07', '00:00'), StateOfPastInstances: 9 },
-    400,
+    204,
   );
 });
 

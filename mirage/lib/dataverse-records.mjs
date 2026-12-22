@@ -3572,7 +3572,7 @@ export function createRecordHandlers({
     const reference = heldReference(c, item, target, id);
     delete row[item.navigation];
     const name = referenceColumn(rel, item);
-    c.formatter.writeLookup(row, mapping, name, id, `_${name}_value`);
+    writeReference(c, row, mapping, name, id);
     return Object.assign(orderODataProperties(row, propertyOrderOf(c, mapping)), { [item.navigation]: reference });
   }
   // A joined query reads the version of a row with all its columns, and not beside named ones (live open22 parent.*).
@@ -3583,19 +3583,25 @@ export function createRecordHandlers({
   // The owner columns all read the stored owner, each under its own name.
   const referenceColumn = (rel, item) =>
     ['ownerid', 'owninguser', 'owningteam'].includes(item.navigation) ? item.navigation : rel.from;
+  // The value of a column that a relationship reads, beside its expansion: a lookup property with its annotations, or the
+  // plain property of a uniqueidentifier column (an instance's seriesid).
+  function writeReference(c, row, mapping, column, value) {
+    if (fieldKind(readDefinition(mapping, column)) === 'guid') row[column] = value;
+    else if (readsNatively(c)) c.formatter.writeLookup(row, mapping, column, value, `_${column}_value`);
+    else row[`_${column}_value`] = value;
+  }
   // An expanded lookup read as a reference: the lookup value beside the reference to its row.
   function shapeExpandedReference(c, mapping, rel, formatted, item, value, target) {
     if (readsNatively(c)) {
       const id = referencedId(c, mapping, formatted, rel, item, value);
-      const name = referenceColumn(rel, item);
-      c.formatter.writeLookup(formatted, mapping, name, id, `_${name}_value`);
+      writeReference(c, formatted, mapping, referenceColumn(rel, item), id);
       formatted[item.navigation] = readsRows(c.bound ?? [])
         ? heldReference(c, item, target, id)
         : referenceTo(c, item, target, id);
       return;
     }
     const id = value[target.idColumn];
-    formatted[`_${rel.from}_value`] = id;
+    writeReference(c, formatted, mapping, rel.from, id);
     formatted[item.navigation] = { '@odata.id': entityUrl(c.origin, c.version, target.entitySet, id) };
   }
   // The inverse collection of a lookup is empty on a keyed read. A collection read
@@ -3688,7 +3694,7 @@ export function createRecordHandlers({
     ) {
       // A lookup to another table of a polymorphic column keeps its value beside the empty reference.
       const id = referencedId(c, mapping, formatted, rel, item, null);
-      if (id != null) c.formatter.writeLookup(formatted, mapping, rel.from, id, `_${rel.from}_value`);
+      if (id != null) writeReference(c, formatted, mapping, rel.from, id);
     }
   }
   // A short page of expanded rows: a collection read links to it, a keyed read to the next page of its expansions.
@@ -3823,17 +3829,8 @@ export function createRecordHandlers({
       rel.to &&
       rel.from &&
       child[`_${rel.to}_value`] === undefined
-    ) {
-      if (c.dataverseHttpReader && !c.portal)
-        c.formatter.writeLookup(
-          child,
-          store.resolveMapping(rel.entity),
-          rel.to,
-          row[rel.from] ?? null,
-          `_${rel.to}_value`,
-        );
-      else child[`_${rel.to}_value`] = row[rel.from] ?? null;
-    }
+    )
+      writeReference(c, child, store.resolveMapping(rel.entity), rel.to, row[rel.from] ?? null);
     if (!collection && rel.intersect && rel.entity === mapping.logicalName)
       shapePeerCollections(c, mapping, child, item);
     if (item.select) return;

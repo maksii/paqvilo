@@ -282,7 +282,8 @@ function operations(api) {
   // The appointment is booked by the Book handler from the Target's own fields. The Exchange attachment parameters are ignored.
   async function immediateBook(c) {
     const booked = await handlerOf('Book')({ ...c, body: { ...argsOf(c).Target }, params: {} });
-    return { ValidationResult: booked.body.ValidationResult, Notifications: [] };
+    const { TraceInfo, ...result } = booked.body.ValidationResult;
+    return { ValidationResult: { ...result, TraceInfo: TraceInfo ?? { ErrorInfoList: [] } }, Notifications: [] };
   }
 
   // Only the priced tables have a CalculatePrice processor; any other table is the platform's unsupported-table answer.

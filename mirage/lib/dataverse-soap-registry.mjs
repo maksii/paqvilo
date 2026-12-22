@@ -25,6 +25,12 @@ const CRM_TYPES = new Set([
   'AuditPartitionDetail',
   'RolePrivilege',
   'PrivilegeDepth',
+  'ValidationResult',
+  'TraceInfo',
+  'ErrorInfo',
+  'ResourceInfo',
+  'BusinessNotification',
+  'BusinessNotificationParameter',
 ]);
 const XRM_TYPES = new Set([
   'Entity',
