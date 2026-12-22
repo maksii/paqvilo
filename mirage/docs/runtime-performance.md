@@ -122,7 +122,9 @@ prove its answer falls back to a scan. Paging behaviour you can observe:
   the next page by one.
 - **FetchXML joins.** When root ordering determines the result, a final unfiltered leaf join can stop materializing
   rows once the page and required counts are covered. The join limit still accounts for the full matching group.
-- **Computed columns** (calculated and formula) evaluate lazily once per row per query.
+- **Computed columns** (calculated and formula) evaluate lazily once per row per query. A query whose text names no
+  computed column of a table reads its rows as stored; one that names a column, returns every column or cannot be judged
+  from its text reads a copy of each row.
 
 Known cost: a table is an ordered array, so deleting k rows from a table of n rows moves up to k·n references (one
 native block move per row), and a single-record Web API GET reads the table once in the response formatter.
