@@ -1574,7 +1574,7 @@ function install(api) {
       ...(entity ? { entity } : {}),
       ...options,
       csdl,
-      handle: (ctx) => handle(api, ctx),
+      handle: handle.bind(null, api),
     });
   op('FetchXmlToQueryExpression', 'function', 'unbound', fetchXmlToQueryExpression, CSDL.FetchXmlToQueryExpression);
   op('QueryExpressionToFetchXml', 'action', 'unbound', queryExpressionToFetchXml, CSDL.QueryExpressionToFetchXml);
@@ -1618,7 +1618,7 @@ function install(api) {
   // Each is unbound and declared from its native signature (the registry builds the CSDL from it). Edm.Untyped stands in
   // for the QueryBase and the RollupType enum, which are not declared here.
   const declare = (name, kind, handle, signature) =>
-    api.registry.register({ name, kind, binding: 'unbound', signature, handle: (ctx) => handle(api, ctx) });
+    api.registry.register({ name, kind, binding: 'unbound', signature, handle: handle.bind(null, api) });
   declare('IncrementKnowledgeArticleViewCount', 'function', incrementViews, {
     params: [
       ['Source', 'mscrm.crmbaseentity'],
@@ -1676,7 +1676,7 @@ function install(api) {
           binding: 'collection',
           entity,
           signature,
-          handle: (c) => onExternalEvent(name)(api, c),
+          handle: onExternalEvent(name).bind(null, api),
         });
         virtualBindings.add(key);
       }

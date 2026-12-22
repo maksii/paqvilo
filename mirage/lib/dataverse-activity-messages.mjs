@@ -178,16 +178,16 @@ async function newEmail(api, ctx, fields) {
 }
 
 // A closed email keeps its subject and text until it is reopened; its other columns can change and it can be deleted
-// (recorded 2026-12-22, two runs: completed, canceled and sent). A delivery writes the text of the message it promotes.
+// (recorded 2026-12-22, two runs: completed, canceled and sent). The messages write it themselves: a delivery the text of the
+// message it promotes, a send the tracking token in the subject.
 const closedEmailText = () =>
   new DataError('Cannot update subject or description unless email is in draft status', 405, 'MethodNotAllowed', {
     innerCode: '0x8004023b',
   });
-const deliveredText = new WeakSet();
+const messageText = new WeakSet();
 const isClosed = (row) => Number(row?.statecode ?? 0) !== 0;
 function checkEmailText(mapping, { operation, data, existing }) {
-  if (mapping.logicalName !== 'email' || operation !== 'update' || !isClosed(existing) || deliveredText.has(data))
-    return;
+  if (mapping.logicalName !== 'email' || operation !== 'update' || !isClosed(existing) || messageText.has(data)) return;
   if ('subject' in data || 'description' in data) throw closedEmailText();
 }
 
@@ -492,17 +492,17 @@ async function deliverPromoteEmail(api, ctx) {
       statecode: 1,
       statuscode: RECEIVED,
     };
-    deliveredText.add(message);
+    messageText.add(message);
     await updated(api, ctx, 'email', ctx.target.id, message);
     await storeAttachments(api, ctx, ctx.target.id, attachments);
   });
   return { status: 200, body: await formatted(api, ctx, 'email', ctx.target.id) };
 }
 
-// GetTrackingTokenEmail: a token for the subject. The token format is a guess (the docs say only "a string").
+// GetTrackingTokenEmail: a token for the subject, in the form SendEmail gives an email; which number it is is a guess.
 async function getTrackingTokenEmail(api, ctx) {
   const subject = textOf(argsOf(ctx), 'Subject') ?? '';
-  const token = `CRM:${String(hashOf(subject) % 10000).padStart(4, '0')}`;
+  const token = `CRM:${String(hashOf(subject) % 1e7).padStart(7, '0')}`;
   return respond(ctx, 'GetTrackingTokenEmail', { TrackingToken: token });
 }
 
@@ -586,9 +586,36 @@ function outboxEntry(api, ctx, email, state) {
   };
 }
 
-// SendEmail (bound to one email): IssueSend moves it to Pending Send or to Sent; TrackingToken is stored when given. An
-// email in any state is sent; one that is already sent answers without a change (recorded 2026-12-22, two runs, for
-// IssueSend false).
+/** The next tracking token of the organization: CRM: and seven digits, as recorded; its numbering is local. */
+export function nextTrackingToken(store) {
+  const used = new Set();
+  let next = 1;
+  for (const { trackingtoken } of store.tableRows('email')) {
+    const digits = /^CRM:(\d{7})$/.exec(String(trackingtoken ?? ''))?.[1];
+    if (!digits) continue;
+    used.add(Number(digits));
+    next = Math.max(next, Number(digits) + 1);
+  }
+  // After the last number the first free one follows.
+  if (next === 1e7) for (next = 1; used.has(next);) next++;
+  return `CRM:${String(next).padStart(7, '0')}`;
+}
+// Without a TrackingToken the send makes one (learn.microsoft.com/dotnet/api/microsoft.crm.sdk.messages.sendemailrequest.
+// trackingtoken) and ends the subject with it, whatever state the email was in (recorded 2026-12-22, two runs). An email that
+// was sent before and reopened keeps the token its subject still ends with.
+function trackedSubject(api, email) {
+  const subject = email.subject ?? '';
+  if (email.trackingtoken && subject.endsWith(` ${email.trackingtoken}`)) return {};
+  const trackingtoken = nextTrackingToken(api.store);
+  // A subject that leaves no room for the token is shortened (a local choice), so that the send does not fail.
+  const room =
+    Number(api.store.fieldDefinition('email', 'subject', api.metadataFields)?.maxLength) - trackingtoken.length - 1;
+  return { trackingtoken, subject: `${room > 0 ? subject.slice(0, room) : subject} ${trackingtoken}` };
+}
+
+// SendEmail (bound to one email): IssueSend moves it to Pending Send or to Sent. A TrackingToken that is given is stored and
+// leaves the subject alone. An email in any state is sent; one that is already sent answers without a change (recorded
+// 2026-12-22, two runs, for IssueSend false).
 // A classic workflow already holds the change slot and transaction of its triggering write.
 export async function sendEmail(api, ctx, { nested = false } = {}) {
   const args = argsOf(ctx);
@@ -597,12 +624,15 @@ export async function sendEmail(api, ctx, { nested = false } = {}) {
   authorize(api, ctx, 'email', 'write', ctx.target.row);
   const outbox = api.providers?.outbox ?? null;
   const send = async () => {
-    if (!issueSend && isSent(rowOf(api, ctx, ctx.target))) return;
-    await updated(api, ctx, 'email', ctx.target.id, {
+    const email = rowOf(api, ctx, ctx.target);
+    if (!issueSend && isSent(email)) return;
+    const sent = {
       ...sendState(issueSend),
       ...(issueSend ? {} : { senton: nowOf(api) }),
-      ...(trackingToken == null ? {} : { trackingtoken: trackingToken }),
-    });
+      ...(trackingToken == null ? trackedSubject(api, email) : { trackingtoken: trackingToken }),
+    };
+    messageText.add(sent);
+    await updated(api, ctx, 'email', ctx.target.id, sent);
     // nested: the entry joins this transaction, so a send that rolls back captures nothing.
     if (outbox)
       await outbox.capture(
@@ -618,7 +648,7 @@ export async function sendEmail(api, ctx, { nested = false } = {}) {
   };
   if (nested) await send();
   else await write(api, send);
-  return respond(ctx, 'SendEmail', { Subject: ctx.target.row.subject ?? null });
+  return respond(ctx, 'SendEmail', { Subject: rowOf(api, ctx, ctx.target).subject ?? null });
 }
 
 // The Target email's columns with its party lists (from, to, cc and bcc, as an SDK request names them) as the collection of
@@ -1395,8 +1425,8 @@ function install(api) {
       binding,
       ...(acceptsTargetReference ? { acceptsTargetReference } : {}),
       ...(binding === 'unbound' ? {} : { entity }),
-      handle: (c) => handle(api, c),
-      ...(sdk ? { sdk: (c) => sdk(api, c) } : {}),
+      handle: handle.bind(null, api),
+      ...(sdk ? { sdk: sdk.bind(null, api) } : {}),
       csdl: csdlOf(kind, name, csdl),
     });
   }

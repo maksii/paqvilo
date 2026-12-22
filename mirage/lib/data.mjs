@@ -157,6 +157,7 @@ import { leadsToOneTable, withOwnerNavigation } from './reference-target.mjs';
 import { handoffPluginResponse } from './plugin-response.mjs';
 import {
   assertPluginExecutionActive,
+  assertTransactionAllowed,
   executionFrames,
   pluginInvocationDepth,
   pluginInvocationSdkParent,
@@ -582,6 +583,12 @@ const rowCountOf = (value) => {
   return value == null ? 0 : 1;
 };
 const own = (obj, key) => Object.hasOwn(obj, key);
+/** An elastic row that an upsert replaces keeps its owner unless the payload names one (recorded 2026-12-22, two runs). */
+function keepOwner(row, previous) {
+  if (!previous || own(row, 'ownerid')) return;
+  for (const name of ['ownerid', 'owninguser', 'owningteam', 'owningbusinessunit'])
+    if (own(previous, name)) row[name] = clone(previous[name]);
+}
 const pluginValueAbsent = (value) => value == null || value === '';
 // A lookup a platform step stamped (the default transaction currency) is no portal visitor's association: the binding
 // checks leave it out on update as on create (dec17-portal r7-spare-config-ab-1797662242300
@@ -3512,6 +3519,7 @@ export class DataStore {
     // Inside an open isolated changeset a plain transact joins it too: every write made while
     // the changeset runs belongs to that changeset (Dataverse changesets are atomic).
     assertPluginExecutionActive(this);
+    assertTransactionAllowed(this);
     const active = transactionFrameOf(this);
     if ((nested || active?.working) && active?.store === this && !active.closed)
       return (async () => {
@@ -9054,6 +9062,7 @@ export class DataStore {
     row.modifiedon = this.recordStamp();
     row.createdon = previous?.createdon ?? row.modifiedon;
     if (previous?.createdby) row.createdby = clone(previous.createdby);
+    keepOwner(row, previous);
     Object.assign(row, this.systemColumnsFor(options.systemColumns, mapping, row));
     const target = clone(row),
       attributes = Object.keys(data);

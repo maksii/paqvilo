@@ -31,6 +31,7 @@ import { isExactNumeric, lexicalNumeric } from './exact-numeric.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { collectPackExport } from './pack-exports.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
+import { fullMetadata } from './dataverse-json-response.mjs';
 import { splitTopLevel } from './odata-query.mjs';
 import { xmlEscapeAttribute } from './fetchxml-engine.mjs';
 import { pluginFailure } from './plugin-fault.mjs';
@@ -638,6 +639,24 @@ const referencedRow = (store, property, value) => ({
   ...rowKeyOf(store, value),
 });
 
+// A lone reference answers as that row. Full metadata adds its table, its address, which has no service root, and the type of
+// its key (recorded 2026-12-22, two runs).
+function loneReference(store, c, property, value) {
+  const set = store.state.mappings[value.logical_name]?.entitySet ?? `${value.logical_name}s`;
+  const context = { '@odata.context': contextUrl(c.origin, c.version, `${set}/$entity`) };
+  if (!fullMetadata(c)) return { ...context, ...referencedRow(store, property, value) };
+  const [[column, id]] = Object.entries(rowKeyOf(store, value));
+  const type = `Microsoft.Dynamics.CRM.${value.logical_name}`;
+  return {
+    ...context,
+    '@odata.type': `#${type}`,
+    '@odata.id': `${set}(${id})`,
+    '@odata.editLink': `${set}(${id})/${type}`,
+    [`${column}@odata.type`]: '#Guid',
+    [column]: id,
+  };
+}
+
 // The outputs by name; an output the handler leaves out is the native default.
 const namedOutputs = (c, properties, outputs, referenceOf) =>
   Object.fromEntries(
@@ -654,13 +673,7 @@ function responseBody(store, c, row, properties, outputs = {}) {
   const single = properties.length === 1 && SINGLE.has(typeOf(properties[0].type)) ? properties[0] : null;
   if (single) {
     const value = outputs[single.uniquename];
-    if (typeOf(single.type) === 'EntityReference' && isReference(value)) {
-      const set = store.state.mappings[value.logical_name]?.entitySet ?? `${value.logical_name}s`;
-      return {
-        '@odata.context': contextUrl(c.origin, c.version, `${set}/$entity`),
-        ...referencedRow(store, single, value),
-      };
-    }
+    if (typeOf(single.type) === 'EntityReference' && isReference(value)) return loneReference(store, c, single, value);
     // Assumed: @odata.context and body of a lone Entity or EntityCollection response.
     const body = { '@odata.context': contextUrl(c.origin, c.version, edmOf(single)) };
     // A lone EntityCollection left without a value answers no body too (live cov5-operations 1797647698206

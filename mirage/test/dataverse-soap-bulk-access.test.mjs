@@ -385,7 +385,7 @@ test('ExecuteTransaction answers plain requests without a type and a failing one
   assert.equal(bad.status, 500, bad.text);
   assert.match(
     bad.text,
-    /<OrganizationServiceFault [^>]*xmlns:o="[^"]*7\.1\/Contracts" i:type="o:ExecuteTransactionFault">/,
+    /<OrganizationServiceFault [^>]*xmlns:a="[^"]*7\.1\/Contracts" i:type="a:ExecuteTransactionFault">/,
   );
   assert.equal(errorCode(bad.text), -2147220989);
   assert.deepEqual(titles('z_item'), ['one', 'two'], 'the transaction kept nothing');

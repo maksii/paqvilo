@@ -414,8 +414,10 @@ delta link of the last page. The first read can also show such a row again on a 
 An elastic table tracks the row of each partition on its own, as recorded. One id can be both changed and deleted in one
 answer, in the order it happened. A `$deletedEntity` entry has only the id, so two partitions' deletes are two equal
 entries, and a client cannot tell from the entry which partition's row is gone. A row that was changed and then deleted
-has one entry, deleted. The changed rows carry every column, whatever `$select` names. Dataverse delivers changes of an
-elastic table about 15 to 30 seconds late. Mirage does not simulate that delay: a change is in the next delta at once.
+has one entry, deleted. A changed row carries every column that has a value, whatever `$select` names, except the owning
+user and team. Dataverse delivers changes of an elastic table about 15 to 30 seconds late. Mirage does not simulate that
+delay: a change is in the next delta at once. A read of an elastic table with `$select` also answers `versionnumber`;
+this is recorded for a filtered list.
 
 | Case                                                                                   | Answer                                                                                              |
 | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
@@ -637,11 +639,16 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   to update the note. A successful commit returns the original `AnnotationId` and the new `FileSizeInBytes`.
 - Download: `$value` (ranged reads included), `InitializeFileBlocksDownload` and `DownloadBlock`. `DeleteFile` clears
   the column.
-- A Web API record write accepts `null` in a file or image column, which removes the content and its name, the file id the row
-  already has, and the id of a temporary upload made by the same caller. The file id of another row answers 400
-  `0x80040203` ("The file id sent for '…' is not the file of this … row. …"): two rows never share a file. These
-  rules and the message are local choices. Over SOAP and in plug-ins a value for a file column is
-  [ignored](#soap-organization-service), as recorded.
+- A value for a file column in a create, update, upsert, deep insert or `*Multiple` message is ignored without an error,
+  whether it is `null`, another row's file id or an unknown id, as recorded over the Web API and
+  [SOAP](#soap-organization-service). The other columns are written, and the row keeps its file. The id of a temporary
+  upload and a `PUT` of the column without a body are ignored too; these two are not recorded. A text that is no id
+  answers 400 `0x80060888`. A `PreOperation` step cannot set a file column either. An upsert that replaces an elastic row
+  still removes its files; this is not recorded. Use an upload, the file messages, `DELETE` of the column or `DeleteFile`
+  to change a file.
+- `null` in an image column of a Web API write removes the image.
+- The portal Web API (`/_api`) and forms keep a local choice for a file column, because no recording exists yet: `null`
+  removes the file, and the file id of another row answers 400 `0x80040203`.
 - Downloads answer `Content-Disposition` with `filename=<name>` when the name is an HTTP token, else a quoted ASCII
   fallback and `filename*=UTF-8''<name>`. `x-ms-file-name` on
   a download is the name when printable ASCII, else its UTF-8 percent-encoding; an upload header in raw UTF-8 bytes is
@@ -740,7 +747,8 @@ is not looked up, so an id without a row answers the same. This holds for a cust
 | Only the reference, without a value     | 204 without a body                                                                                                                    |
 | The reference `Row` and a string `Text` | 200, `{"@odata.context":"…#Microsoft.Dynamics.CRM.x_NameResponse","Text":"…","Row":{"x_rowid":"<id>"}}`; `"Row":null` without a value |
 
-With `odata.metadata=full`, a reference beside another output answers 500 `0x0` "Unable to cast object of type
+With `odata.metadata=full`, a lone reference also has `@odata.type`, `@odata.id` and `@odata.editLink`, both without the
+service root, and the type of its key. A reference beside another output answers 500 `0x0` "Unable to cast object of type
 'Microsoft.OData.Edm.EdmUnknownEntitySet' to type 'Microsoft.OData.Edm.IEdmEntitySet'.", as Dataverse does. The
 operation has run by then.
 
@@ -760,6 +768,11 @@ else the default refusal. Several response shapes and error codes are local choi
 - Power Automate work queues (`EnqueueWorkQueueItem`, `Dequeue`, `ClearWorkQueue` and others): store-backed.
 - Git source control (`ConnectToGit`, `CommitToGit`, `PullChangesFromGit` and others): against the local directory in
   `gitRemoteDirectory`, without network or a git binary.
+- `RunDesktopFlow` stores the handler's outputs as the file of `flowsession.outputs`; read them with
+  `flowsessions(<id>)/outputs/$value`, as
+  [Learn](https://learn.microsoft.com/power-automate/developer/desktop-flow-public-apis) describes. A run whose outputs
+  cannot be stored ends as Failed. `SaveAsDesktopFlow` and `SaveAsDesktopFlowModule` give the copy files of its own.
+- `ExportRetainedData` stores its workbook as a file; read it with `retaineddataexcels(<id>)/excelcontent/$value`.
 - Power Automate desktop flows, Copilot Studio bots, Dynamics 365 application messages, feature controls and
   ALM/analytics probes: partly store-backed; the rest answer a feature-not-enabled or internal-only refusal.
 - Dynamics 365 Sales conversions, store-backed over the tables the project defines: `WinQuote` (an active quote
@@ -836,6 +849,13 @@ These rules are local choices, because the platform's answers are not recorded:
   columns can, the email can be deleted, and after it is reopened its text can be changed again.
 - `SendEmail` with `IssueSend` false completes the email as Sent and sets `senton`. An email that is already sent stays
   as it is.
+- `SendEmail` without a `TrackingToken` makes one, `CRM:` and seven digits, stores it in `trackingtoken` and ends the
+  subject with it: `Your order CRM:0000001`. The response's `Subject` holds it too. The numbering is local, and a subject
+  without room for the token is shortened, also a local choice. A `TrackingToken` in the request, an empty text included,
+  is stored and leaves the subject alone; that case is not recorded.
+- A Web API read that selects the `description` of an email also answers `isunsafe` and `safedescription`, the
+  description inside an HTML document. For a description with markup `safedescription` is null, because Mirage does not
+  reproduce the service's sanitizer.
 
 ### Duplicate detection
 

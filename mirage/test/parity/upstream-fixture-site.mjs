@@ -227,8 +227,8 @@ const mappings = () => ({
   // The tables of the message recordings (paqvilo-developer online-behaviour-parity/flows-messages): an alternate key, a
   // parent whose delete cascades to its child, a table related to itself and an elastic table with change tracking.
   ctso_upkey: {
-    ...table('ctso_upkey', 'ctso_upkeys', { ctso_code: { ...text, displayName: 'Code' } }),
-    alternateKeys: [{ name: 'ctso_upkeycode', displayName: 'Code key', attributes: ['ctso_code'] }],
+    ...table('ctso_upkey', 'ctso_upkeys', { ctso_code: { ...text, label: 'Code' } }),
+    alternateKeys: [{ name: 'ctso_upkeycode', label: 'Code key', attributes: ['ctso_code'] }],
   },
   ctso_upfile: table('ctso_upfile', 'ctso_upfiles', { ctso_doc: { dataverseType: 'file', MaxSizeInKB: 1024 } }),
   ctso_uptop: table('ctso_uptop', 'ctso_uptops'),

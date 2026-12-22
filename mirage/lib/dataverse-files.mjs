@@ -1631,9 +1631,23 @@ export function install(api) {
     entry.data = body.toString('base64');
     return entry;
   }
+  // The files of a row, read before the transaction that copies them to another row with fileContentSyncInternal.
+  async function filesOfRowInternal(entity, id) {
+    const mapping = store.resolveMapping(entity),
+      row = recordOf(store, mapping, id),
+      files = [];
+    for (const { column, kind } of mediaColumns(mapping)) {
+      const entry = kind === 'file' ? heldFile(store, mapping, row, column) : null;
+      if (!entry) continue;
+      const bytes = Buffer.from(await readStoredBytes(api, entry));
+      files.push({ column, fileName: entry.name, contentType: entry.mimeType, bytes });
+    }
+    return files;
+  }
   fileContentInternal.kindOf = (entity, column) => fileColumn(store.resolveMapping(entity), column)?.kind ?? null;
   api.records.fileContentInternal = fileContentInternal;
   api.records.fileContentSyncInternal = fileContentSyncInternal;
+  api.records.filesOfRowInternal = filesOfRowInternal;
 
   // Synchronous without a storage route; a routed write returns the provider puts' promise (awaited inside the write).
   function beforeWriteImage(c, { mapping, operation, data, existing, files, puts, column, def }) {
@@ -1693,11 +1707,21 @@ export function install(api) {
     data[column] = fileId;
   }
 
-  // A file column takes null, which removes its file, and the id of the file it already holds. Any other id is refused: it
-  // would share one file between rows, and the row that loses it would take it from the other. That the file is uploaded to
-  // the row instead is a local choice; no answer is recorded for an id of another row.
-  function beforeWriteFile(c, { mapping, data, existing, column, def }) {
-    if (!data || !Object.hasOwn(data, column)) return;
+  // An ordinary write never changes a file: the value it sends for a file column, the id of any file or null, is accepted
+  // and left out (recorded 2026-12-22, two runs, Web API and SOAP: parity suites upstream-file-column-values). Only the
+  // file routes and messages, a form's upload, a rule's file operations and the internal writers (fileContentSyncInternal)
+  // put a file on a row or remove it. Column security still refuses a secured column.
+  function ignoreFileValue(c, { mapping, operation, data, existing, column }) {
+    const recordId = operation === 'update' ? (existing?.[mapping.idColumn] ?? c?.target?.id) : undefined;
+    const fls = api.fieldSecurity;
+    if (fls && !fls.canWrite(c?.user, mapping.logicalName, column, operation, recordId))
+      throw fieldDenied(operation, c?.user, column, mapping.logicalName);
+    delete data[column];
+  }
+
+  // The site's own Web API and forms (c.portal) have no recording for such a value yet: null removes the file, the id of
+  // the row's own file is kept and any other id is refused, since two rows never share a file.
+  function beforePortalFile(c, { mapping, data, existing, column, def }) {
     if (data[column] == null) {
       data[column] = null;
       return;
@@ -1743,9 +1767,22 @@ export function install(api) {
       puts = [];
     if (existing) noteHeld(mapping, existing, columns);
     for (const { column, kind, def } of columns)
-      if (kind === 'file') beforeWriteFile(c, { mapping, data, existing, column, def });
-      else beforeWriteImage(c, { mapping, operation, data, existing, files, puts, column, def });
+      if (kind !== 'file') beforeWriteImage(c, { mapping, operation, data, existing, files, puts, column, def });
+      else if (data && Object.hasOwn(data, column))
+        (c?.portal ? beforePortalFile : ignoreFileValue)(c, { mapping, operation, data, existing, column, def });
     return puts.length ? Promise.all(puts).then(() => undefined) : undefined;
+  }
+
+  // The row as the plug-in steps left it, before it is stored: a file column that a step set in the Target is ignored too.
+  // A portal write keeps what beforePortalFile let through: null, or a temporary upload that has no row yet.
+  function keepFiles(c, mapping, { row, previous }) {
+    if (!store.pluginPipeline) return;
+    for (const { column, kind } of mediaColumns(mapping)) {
+      if (kind !== 'file' || (row[column] ?? null) === (previous?.[column] ?? null)) continue;
+      if (c?.portal && (row[column] == null || filesRead(store)[row[column]]?.entity === null)) continue;
+      if (previous && Object.hasOwn(previous, column)) row[column] = previous[column];
+      else delete row[column];
+    }
   }
 
   // Runs in the transaction of a create or update, once the row is written. A create stored its images before the record
@@ -2388,6 +2425,7 @@ export function install(api) {
   );
   recordHooks.add('stream', stream);
   recordHooks.add('beforeWrite', beforeWrite);
+  recordHooks.add('mainOperation', keepFiles);
   recordHooks.add('afterWrite', afterWrite);
   recordHooks.add('project', project);
   recordHooks.add('fetchedImages', projectFetchedImages);

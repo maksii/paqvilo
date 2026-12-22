@@ -550,7 +550,7 @@ const CSDL = {
 
 export function install(api) {
   const register = (name, kind, handle, csdl, extra = {}) =>
-    api.registry.register({ name, kind, binding: 'unbound', handle: (ctx) => handle(api, ctx), csdl, ...extra });
+    api.registry.register({ name, kind, binding: 'unbound', handle: handle.bind(null, api), csdl, ...extra });
   register('Merge', 'action', merge, CSDL.Merge, { ownPipeline: true });
   register('InitializeFrom', 'function', initializeFrom, CSDL.InitializeFrom);
   register('CalculateRollupField', 'function', calculateRollupField, CSDL.CalculateRollupField);

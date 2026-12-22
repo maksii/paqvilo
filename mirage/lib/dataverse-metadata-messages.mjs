@@ -519,7 +519,7 @@ function operations(api) {
           ['EntityLogicalName', 'Edm.String'],
         ],
       },
-      handle: (c) => deactivateKey(c),
+      handle: deactivateKey,
     },
     {
       name: 'ReactivateEntityKey',
@@ -530,7 +530,7 @@ function operations(api) {
           ['EntityLogicalName', 'Edm.String'],
         ],
       },
-      handle: (c) => reactivateKey(c),
+      handle: reactivateKey,
     },
     // Publishing: Mirage applies every write at once, so these only check the declared shape (dataverse-metadata-tables.mjs).
     {

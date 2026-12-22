@@ -194,9 +194,9 @@ export function pluginExecutionLifetime(
   store,
   depth = pluginInvocationDepth(store),
   context,
-  { recordHook = false, sdkParentContext } = {},
+  { recordHook = false, sdkParentContext, refuseTransaction = null } = {},
 ) {
-  const frame = { store, parent: executions.getStore(), closed: false, depth, context, recordHook };
+  const frame = { store, parent: executions.getStore(), closed: false, depth, context, recordHook, refuseTransaction };
   let scope;
   return {
     run: (fn) =>
@@ -209,6 +209,10 @@ export function pluginExecutionLifetime(
         return fn();
       }),
     assertActive: () => assertFrameActive(frame),
+    /** The call has answered: work it queued for later opens its own transactions. */
+    answered: () => {
+      frame.refuseTransaction = null;
+    },
     close: (reason = 'completed') => {
       if (frame.closed) return;
       frame.closed = true;
@@ -220,6 +224,14 @@ export function pluginExecutionLifetime(
     },
     snapshot: (value) => (scope ? scope.snapshot(value) : value),
   };
+}
+
+/** A caller that cannot wait (a plug-in's SDK Execute) refuses a store transaction, whose answer is always a promise,
+ * before any of its writes runs: refuseTransaction() is that refusal. */
+export function assertTransactionAllowed(store) {
+  let frame = executions.getStore();
+  while (frame && frame.store !== store) frame = frame.parent;
+  if (frame?.refuseTransaction) throw frame.refuseTransaction();
 }
 
 export function assertPluginExecutionActive(store) {

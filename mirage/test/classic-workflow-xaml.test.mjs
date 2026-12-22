@@ -1838,7 +1838,7 @@ test('SendEmail queues a local draft in the outbox', async (t) => {
   const response = await request('POST', '/x_widgets', { x_name: 'mail' });
   assert.equal(response.status, 204, JSON.stringify(response.json));
   const [email] = store.tableRows('email');
-  assert.equal(email?.subject, 'Workflow message');
+  assert.equal(email?.subject, 'Workflow message CRM:0000001');
   assert.equal(email.statuscode, 6);
   assert.equal(store.tableRows('paqvilo_outboxentry').length, 1);
   const definition = store.tableRows('workflow').find((row) => row.workflowid === WF(85));

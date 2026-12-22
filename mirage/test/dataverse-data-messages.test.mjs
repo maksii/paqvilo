@@ -497,10 +497,9 @@ test('retained export reads the separate datasource and internal retention event
   });
   assert.equal(response.status, 200, JSON.stringify(await response.clone().json()));
   const id = (await response.json()).ExportedExcelId;
-  const workbook = Buffer.from(
-    h.store.state.tables.retaineddataexcel.find((row) => row.retaineddataexcelid === id).excelcontent,
-    'base64',
-  ).toString();
+  const download = await h.get(`/retaineddataexcels(${id})/excelcontent/$value`);
+  assert.equal(download.status, 200);
+  const workbook = await download.text();
   assert.match(workbook, /Archived/);
   assert.doesNotMatch(workbook, /alpha/);
   // Each body names the parameters the message declares Nullable="false": the service refuses a body without them
@@ -1239,4 +1238,27 @@ describe('cascade delete: recycle hand-off is Dataverse-only', () => {
     );
     assert.deepEqual(handed, []);
   });
+});
+
+// @test-kind unproven: no recording sends a file column with Restore; Mirage ignores it as in every other write
+test('Restore ignores a value for a file column', async (t) => {
+  const h = await startServer({
+    extendState: (state) => {
+      state.mappings.contoso_widget.fields.attachment = { dataverseType: 'file' };
+    },
+  });
+  ownedFixture(t).add(() => h.close());
+  h.store.state.tables.recyclebinconfig = [{ name: 'contoso_widget', statecode: 0, isreadyforrecyclebin: true }];
+  assert.equal((await h.send('DELETE', `/contoso_widgets(${WIDGET})`)).status, 204);
+  const restored = await h.send('POST', '/Restore', {
+    Target: {
+      '@odata.type': 'Microsoft.Dynamics.CRM.contoso_widget',
+      contoso_widgetid: WIDGET,
+      name: 'Restored',
+      attachment: '90000000-0000-4000-8000-000000000001',
+    },
+  });
+  assert.equal(restored.status, 200, JSON.stringify(await restored.clone().json()));
+  const row = h.store.state.tables.contoso_widget.find((item) => item.contoso_widgetid === WIDGET);
+  assert.deepEqual([row.name, row.attachment ?? null], ['Restored', null]);
 });

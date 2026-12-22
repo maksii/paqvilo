@@ -469,10 +469,8 @@ test('InitializeFrom and ExportRetainedData answer masked values and refuse a ma
   );
   assert.equal(exported.status, 200, exported.body);
   const id = JSON.parse(exported.body).ExportedExcelId;
-  const workbook = Buffer.from(
-    f.store.state.tables.retaineddataexcel.find((row) => row.retaineddataexcelid === id).excelcontent,
-    'base64',
-  ).toString();
+  const held = f.store.state.tables.retaineddataexcel.find((row) => row.retaineddataexcelid === id).excelcontent;
+  const workbook = Buffer.from(f.store.state.dataverse.files[held].data, 'base64').toString();
   assert.match(workbook, /Archived/);
   assert.doesNotMatch(workbook, /TOP-SECRET/);
   const right = await exportOf(spelled(`<condition attribute="x&#95;secret" operator="eq" value="${SECRET}"/>`));
