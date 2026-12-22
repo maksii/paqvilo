@@ -8,6 +8,27 @@ export function realLocalPath(file) {
   return process.platform === 'win32' ? fs.realpathSync.native(file) : fs.realpathSync(file);
 }
 
+/** The real path of `file`. A part that does not exist yet keeps its name below the real path of its closest folder. */
+export function nearestRealPath(file) {
+  const absolute = path.resolve(file);
+  for (let existing = absolute; ; existing = path.dirname(existing)) {
+    try {
+      return path.join(fs.realpathSync.native(existing), path.relative(existing, absolute));
+    } catch {
+      if (path.dirname(existing) === existing) return absolute;
+    }
+  }
+}
+
+/** A path for comparison: a link, a substituted or mapped drive, a short name and, on Windows, letter case change nothing. */
+export function canonicalPath(file) {
+  const real = nearestRealPath(file);
+  return process.platform === 'win32' ? real.toLowerCase() : real;
+}
+
+/** Whether two spellings name one file or folder. */
+export const samePath = (a, b) => Boolean(a && b) && canonicalPath(a) === canonicalPath(b);
+
 // Read-only, never following a final link. The mode only applies to a created file, and these flags never create one.
 const READ_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
 const OWNER_ONLY = 0o600;

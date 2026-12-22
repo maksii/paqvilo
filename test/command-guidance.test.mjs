@@ -65,7 +65,7 @@ test('hints use the npm script only when it runs the same command, else the paqv
   const other = path.join(cwd, 'other config.yml');
   assert.equal(
     paqviloCommand(['lense', 'list'], { script: 'list', cwd, config: other }),
-    `npx --no-install paqvilo lense list --config ${JSON.stringify(other)}`,
+    `npx --no-install paqvilo lense list --config "${process.platform === 'win32' ? other.replaceAll('\\', '/') : other}"`,
   );
   assert.deepEqual(paqviloPrefix(root), ['node', 'bin/paqvilo.mjs']);
   // The nearest package.json decides, even without paqvilo: a project above it is never reached.

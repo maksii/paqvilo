@@ -57,10 +57,12 @@ function runCli(...args) {
 const json = (result) => JSON.parse(result.stdout);
 /** The arguments after `mirage stop` of a readable single-line stop hint whose arguments need no quoting. */
 function readableStopArguments(hint) {
-  assert.doesNotMatch(hint, /^node -e |[\r\n'"]/, hint);
+  assert.doesNotMatch(hint, /^node -e |[\r\n']/, hint);
   const at = hint.indexOf(' mirage stop ');
   assert.ok(at > 0, hint);
-  return hint.slice(at + ' mirage stop '.length).split(' ');
+  // Windows paths are in double quotes, which every Windows shell reads alike.
+  const words = hint.slice(at + ' mirage stop '.length).match(/"[^"]*"|\S+/g);
+  return words.map((word) => word.replaceAll('"', ''));
 }
 
 /**

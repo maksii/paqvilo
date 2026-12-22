@@ -23,6 +23,7 @@ import { inventoryCounts } from '../model-driven.mjs';
 import { miragePaths } from './mirage.mjs';
 import { GIT_HANG_GUARD_MS, GIT_MISSING_MESSAGE, gitAnswered, gitMissing } from '../git.mjs';
 import { paqviloCommand } from '../command-hint.mjs';
+import { canonicalPath, nearestRealPath, samePath } from '../local-file.mjs';
 import { findingSummary, fittingEntries, plural, summaryLines } from '../findings.mjs';
 
 const chooseLazily = (condition, yes, no) => {
@@ -621,10 +622,18 @@ function printInEffect(inEffect, profileInfo, mirageText) {
 }
 
 function unconfiguredExtracts(catalogue, sites) {
-  const configured = new Set(sites.map((s) => s.source && path.resolve(s.source).toLowerCase()));
-  for (const site of sites)
-    for (const env of site.environments) if (env.source) configured.add(path.resolve(env.source).toLowerCase());
-  return discoverExtracts(catalogue.sourceRoot).filter((dir) => !configured.has(dir.toLowerCase()));
+  // Git answers with real paths, whatever drive or link the project was opened through: compare real paths, and name an
+  // extract below the catalogue folder as that folder is spelled.
+  const configured = new Set();
+  for (const { source } of sites.flatMap((site) => [site, ...site.environments]))
+    if (source) configured.add(canonicalPath(source));
+  const realConfigDir = nearestRealPath(catalogue.configDir);
+  return discoverExtracts(catalogue.sourceRoot)
+    .filter((dir) => !configured.has(canonicalPath(dir)))
+    .map((dir) => {
+      const spelled = path.resolve(catalogue.configDir, path.relative(realConfigDir, dir));
+      return samePath(spelled, dir) ? spelled : dir;
+    });
 }
 
 async function describeSources(catalogue, sites, inEffect, targets, args) {

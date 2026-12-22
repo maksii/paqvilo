@@ -15,7 +15,7 @@ import {
   runPreviewOperation,
 } from './preview.mjs';
 import path from 'node:path';
-import { paqviloCommand, paqviloPrefix } from '../command-hint.mjs';
+import { commandWord, paqviloCommand, paqviloPrefix } from '../command-hint.mjs';
 import { keepIdleConnections } from '../../mirage/lib/idle-connections.mjs';
 import { CONTENT_REQUEST_HEADER } from '../../mirage/lib/loopback-url.mjs';
 
@@ -50,7 +50,6 @@ const BROWSER_FILES = {
 };
 const TYPES = { mjs: 'text/javascript', css: 'text/css', html: 'text/html', svg: 'image/svg+xml' };
 const asset = (pathname) => (Object.hasOwn(BROWSER_FILES, pathname) ? BROWSER_FILES[pathname] : null);
-const quote = (value) => (/^[\w./:\\-]+$/.test(value) ? value : `"${String(value).replaceAll('"', '')}"`);
 // Commands that start a preview this page can be mounted in (the restart command repeats the one that ran).
 const COMMANDS = new Set(['mirage dev', 'mirage start', 'mirage serve', 'lense dev']);
 const SITE = /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/;
@@ -95,14 +94,14 @@ function runningRuntime(options, env = process.env) {
 }
 /** The command that restarts the running preview with the saved configuration, run from the configuration folder. */
 function commandArgs(runtime, store, value) {
-  const name = quote(store.file.split(/[\\/]/).pop());
+  const name = commandWord(store.file.split(/[\\/]/).pop());
   if (store.kind === 'project') return { file: `--project ${name}`, site: '' };
   const ids = (value?.sites ?? []).map((site) => site.id);
   const site =
     runtime?.site && (!ids.length || ids.includes(runtime.site))
       ? runtime.site
       : value?.settings?.defaultSite || ids[0];
-  return { file: `--config ${name}`, site: site ? `--site ${quote(site)}` : '' };
+  return { file: `--config ${name}`, site: site ? `--site ${commandWord(site)}` : '' };
 }
 /**
  * How the page writes commands for the folder this workspace serves (lense/command-hint.mjs): the words that start
@@ -135,9 +134,9 @@ function restartCommand(prefix, runtime, store, value) {
     if (!file) continue;
     // Do not generate a partial command or copy shell metacharacters from a path into one.
     if (!/^[\w./:\\ -]+$/.test(file)) return null;
-    paths += ` --${option} ${quote(file)}`;
+    paths += ` --${option} ${commandWord(file)}`;
   }
-  return `${prefix} ${runtime.command} ${store.kind === 'project' ? '--project' : '--config'} ${quote(store.file)}${siteArg}${envArg}${profileArg}${paths}`;
+  return `${prefix} ${runtime.command} ${store.kind === 'project' ? '--project' : '--config'} ${commandWord(store.file)}${siteArg}${envArg}${profileArg}${paths}`;
 }
 // What the restart comparison covers, named in the banner.
 const RESTART_SCOPE = {

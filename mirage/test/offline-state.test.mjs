@@ -36,6 +36,33 @@ test('offline import refuses active matching single/project state and detects fi
   assert.notEqual(await stateFileFingerprint(state), fingerprint);
 });
 
+test('a running state is refused through every spelling of its path, also before its file exists', async (t) => {
+  const parent = await makeTemporaryDirectory(path.join(os.tmpdir(), 'pp-offline-link-'));
+  t.after(() => fs.rm(parent, { recursive: true, force: true }));
+  const project = path.join(parent, 'project'),
+    discovery = path.join(project, '.paqvilo', 'simulator'),
+    state = path.join(discovery, 'contoso', 'state.json');
+  await fs.mkdir(path.dirname(state), { recursive: true });
+  // One link spells the project, the other the state folder alone: no project folder lies above that spelling.
+  const links = { project: path.join(parent, 'link'), state: path.join(parent, 'state-link') };
+  await fs.symlink(project, links.project, 'junction');
+  await fs.symlink(path.dirname(state), links.state, 'junction');
+  const spellings = [
+    state,
+    path.join(links.project, path.relative(project, state)),
+    path.join(links.state, 'state.json'),
+  ];
+  for (const recorded of spellings.slice(0, 2)) {
+    await fs.writeFile(path.join(discovery, 'session-1.json'), JSON.stringify({ pid: 1, stateFile: recorded }));
+    for (const spelling of spellings)
+      for (const exists of [false, true]) {
+        await (exists ? fs.writeFile(state, '{}') : fs.rm(state, { force: true }));
+        await assert.rejects(assertOfflineState(spelling, { isRunning: () => true }), /Stop the Mirage/, spelling);
+      }
+  }
+  await assertOfflineState(path.join(links.state, 'other.json'), { isRunning: () => true });
+});
+
 test('a runtime discovered with another host stamp counts as using its state, whatever a local PID says', async (t) => {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'pp-offline-foreign-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));

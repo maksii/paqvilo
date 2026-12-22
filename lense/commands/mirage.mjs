@@ -43,7 +43,8 @@ import { START_CHANNEL_ENV, openStartChannel } from '../start-channel.mjs';
 import { ownedRuntimeEnvironment } from '../launcher-link.mjs';
 import { announceStoppingRuntimes, announceWaiting, stopNotice } from '../stop-progress.mjs';
 import { CODE_APP_STARTUP_CANCELLED } from '../code-app-dev-servers.mjs';
-import { readLocalFile } from '../local-file.mjs';
+import { canonicalPath, readLocalFile, samePath } from '../local-file.mjs';
+export { samePath } from '../local-file.mjs';
 import { mirageStopCommand, mirageCommandHint, listenerPort } from '../stop-command.mjs';
 import { paqviloCommand } from '../command-hint.mjs';
 import { inspectionErrors, stateReport, unknownNameError } from '../cli-contract.mjs';
@@ -151,11 +152,6 @@ export const DEFAULT_PATHS = Object.freeze(miragePaths());
 const RECORD_FOLDERS = 'record-folders.json';
 const ownershipFolder = (paths) => path.dirname(path.dirname(paths.ownershipFile));
 
-/** A folder as samePath compares it: its real path, letter case ignored on Windows. */
-const canonicalPath = (value) => {
-  const real = realpath(value);
-  return process.platform === 'win32' ? real.toLowerCase() : real;
-};
 /** The folders of `list` without repeats (by canonical path), first spelling kept. */
 const uniqueFolders = (list) => {
   const seen = new Set();
@@ -252,21 +248,6 @@ const abortable = (promise, signal) => {
 };
 
 const resolved = (value) => (value ? path.resolve(value) : null);
-export const samePath = (a, b) => {
-  if (!a || !b) return false;
-  // Node and Windows temp directories may spell the same source through a
-  // short path or junction. Compare existing filesystem identities first.
-  const canonical = (value) => {
-    try {
-      return fsSync.realpathSync.native(value);
-    } catch {
-      return path.resolve(value);
-    }
-  };
-  const left = canonical(a),
-    right = canonical(b);
-  return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right;
-};
 const isDirectory = (dir) => {
   try {
     return fsSync.statSync(dir).isDirectory();

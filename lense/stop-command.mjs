@@ -29,11 +29,14 @@ export function listenerPort(value) {
 function stopArgument(value, platform) {
   value = String(value);
   if (platform === 'win32') {
-    if (/^[a-z0-9_./:\\-]+$/i.test(value)) return value;
-    // Common quoted paths work in both CMD and PowerShell. Expansion, quote,
-    // control and CRT trailing-backslash cases instead use shell-free argv.
+    // Git Bash drops a backslash outside quotes and reads two of them inside quotes as one: a path is quoted, and one
+    // that starts with two or ends with one is written with slashes, which every shell passes on.
+    if (/^\\\\|\\$/.test(value)) value = value.replaceAll('\\', '/');
+    if (/^[a-z0-9_./:-]+$/i.test(value)) return value;
+    // Common quoted paths work in CMD, PowerShell and Git Bash. Expansion, quote
+    // and control cases instead use shell-free argv.
     // eslint-disable-next-line no-control-regex -- Shell quoting rejects control characters deliberately.
-    if (!value || /["$`%!\x00-\x1f\x7f]/.test(value) || value.endsWith('\\')) return null;
+    if (!value || /["$`%!\x00-\x1f\x7f]/.test(value)) return null;
     return `"${value}"`;
   }
   // Literal POSIX quotes preserve controls, but a copied hint must stay one line.
@@ -102,7 +105,7 @@ function validateCommandArguments(commands, cli) {
     throw new Error('Command arguments require an absolute CLI path and cannot contain NUL bytes.');
 }
 
-/** A copyable stop hint: CMD/PowerShell on Windows, POSIX shells elsewhere. */
+/** A copyable stop hint: CMD, PowerShell and Git Bash on Windows, POSIX shells elsewhere. */
 export function mirageStopCommand(args, options) {
   return mirageCommandHint([['mirage', 'stop', ...args]], options);
 }

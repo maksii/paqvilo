@@ -4,26 +4,26 @@ import path from 'node:path';
 import { hashStateFile } from './state-stream.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { isForeignHost, lockHost } from '../../lense/process-identity.mjs';
+import { nearestRealPath, samePath } from '../../lense/local-file.mjs';
 
 /** The discovery file name of a runtime. */
 export const SESSION_FILE = /^session-\d+\.json$/;
 
 function discoveryDirectories(stateFile) {
   const directories = new Set([path.join(process.cwd(), '.paqvilo/simulator')]);
-  let ancestor = path.dirname(path.resolve(stateFile));
-  while (true) {
-    directories.add(path.join(ancestor, '.paqvilo/simulator'));
-    if (path.basename(ancestor) === '.paqvilo') directories.add(path.join(ancestor, 'simulator'));
-    const parent = path.dirname(ancestor);
-    if (parent === ancestor) break;
-    ancestor = parent;
+  // The project folder may lie above the real folder only: a drive or link can start at the state folder itself.
+  for (const file of [path.resolve(stateFile), nearestRealPath(stateFile)]) {
+    let ancestor = path.dirname(file);
+    while (true) {
+      directories.add(path.join(ancestor, '.paqvilo/simulator'));
+      if (path.basename(ancestor) === '.paqvilo') directories.add(path.join(ancestor, 'simulator'));
+      const parent = path.dirname(ancestor);
+      if (parent === ancestor) break;
+      ancestor = parent;
+    }
   }
   return [...directories];
 }
-const samePath = (left, right) => {
-  const normalize = (value) => (process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value));
-  return normalize(left) === normalize(right);
-};
 const running = (pid) => {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {

@@ -11,6 +11,7 @@ import { writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { inflateRawSync } from 'node:zlib';
 import { mirageStopCommand, mirageCommandHint, listenerPort } from '../lense/stop-command.mjs';
+import { paqviloCommand } from '../lense/command-hint.mjs';
 import { tempDir } from './fixture.mjs';
 import { SCENARIO_HANG_GUARD_MS } from './helpers/bounded-command.mjs';
 
@@ -19,6 +20,8 @@ const shells = process.platform === 'win32' ? ['cmd', 'cmd-delayed', 'powershell
 const cases = [
   {
     values: ['D:\\demo\\model-proof\\mirage.project.yml', 'C:\\', '\\\\invented-host\\share\\'],
+    // Written with slashes where Git Bash would change the backslashes; the same paths to Windows.
+    windowsValues: ['D:\\demo\\model-proof\\mirage.project.yml', 'C:/', '//invented-host/share/'],
     windowsReadable: true,
     posixReadable: true,
   },
@@ -43,7 +46,14 @@ const cases = [
     posixReadable: false,
   },
 ];
-async function capture(command, shell, directory, cli, bashFile, { batch = false, expectedCode = 0 } = {}) {
+async function capture(
+  command,
+  shell,
+  directory,
+  cli,
+  bashFile,
+  { batch = false, expectedCode = 0, pathConversion = false } = {},
+) {
   if (shell === 'git-bash') command = 'npx(){ node "$PAQ_TEST_SHIM" "$@"; }; ' + command;
   const cmd = shell.startsWith('cmd');
   const posix = shell === 'posix' || shell === 'git-bash';
@@ -68,7 +78,7 @@ async function capture(command, shell, directory, cli, bashFile, { batch = false
     env: {
       ...process.env,
       PATH: (posix ? path.join(directory, 'posix-bin') : directory) + path.delimiter + process.env.PATH,
-      ...(shell === 'git-bash' ? { MSYS2_ARG_CONV_EXCL: '*', MSYS_NO_PATHCONV: '1' } : {}),
+      ...(shell === 'git-bash' && !pathConversion ? { MSYS2_ARG_CONV_EXCL: '*', MSYS_NO_PATHCONV: '1' } : {}),
       PAQ_STOP_TEST: 'EXPANSION_MUST_NOT_APPEAR',
       PAQ_TEST_CLI: cli,
       PAQ_TEST_SHIM: path.join(directory, 'shim.mjs'),
@@ -147,20 +157,24 @@ test('Windows and POSIX formatters keep copied hints on one line while retaining
 
 test('printed stop commands preserve literal argv in every native shell without downloads or shell side effects', async (t) => {
   const { directory, cli, bashFile, availableShells } = await collectorFixture(t);
-  for (const { values, windowsReadable, posixReadable } of cases) {
+  for (const { values, windowsValues = values, windowsReadable, posixReadable } of cases) {
     const args = values.flatMap((value) => ['--project', value]);
+    const windowsArgs = windowsValues.flatMap((value) => ['--project', value]);
     // Execute each exact hint. A fixture-owned npx shim forwards to the collector
     // without a network install; fallback hints invoke that same CLI directly.
     // Shells share no state here (the collector only prints), so they run together.
+    // Git Bash runs the POSIX form and, as a Windows shell with its path conversion, the form printed on Windows.
+    const runs = availableShells.map((shell) => [shell, ['posix', 'git-bash'].includes(shell) ? 'linux' : 'win32']);
+    if (bashFile) runs.push(['git-bash', 'win32']);
     await Promise.all(
-      availableShells.map(async (shell) => {
-        const platform = shell === 'posix' || shell === 'git-bash' ? 'linux' : 'win32';
+      runs.map(async ([shell, platform]) => {
+        const windows = platform === 'win32';
         const hint = mirageStopCommand(args, { cli, platform, from: directory });
         assert.doesNotMatch(hint, /[\r\n]/, 'the copyable command remains a single line');
-        assert.equal(hint.startsWith('npx paqvilo '), platform === 'win32' ? windowsReadable : posixReadable);
+        assert.equal(hint.startsWith('npx paqvilo '), windows ? windowsReadable : posixReadable);
         assert.deepEqual(
-          await capture(hint, shell, directory, cli, bashFile),
-          ['mirage', 'stop', ...args],
+          await capture(hint, shell, directory, cli, bashFile, { pathConversion: windows }),
+          ['mirage', 'stop', ...(windows ? windowsArgs : args)],
           shell + ': ' + hint,
         );
       }),
@@ -206,6 +220,35 @@ test('a line-per-command group hint replays each readable command and keeps the 
     /^node -e /,
   );
 });
+
+// @test-kind contract: a suggested command names the catalogue in every Windows shell, whatever its path contains
+test(
+  'a suggested command reaches the catalogue it names from every Windows shell',
+  { skip: process.platform !== 'win32' && 'Command Prompt, PowerShell and Git Bash quoting of Windows paths' },
+  async (t) => {
+    const { directory, cli, bashFile, availableShells } = await collectorFixture(t);
+    const file = 'paqvilo.config.yml';
+    const everywhere = [
+      path.join('D:\\', 'Contoso', file),
+      path.join('D:\\', "Contoso & Co, O'Brien", file),
+      // The share does not exist; the loopback address answers that without a name lookup.
+      path.join('\\\\127.0.0.1\\invented', 'portal', file),
+      path.join('\\\\127.0.0.1\\invented', 'team share', file),
+    ];
+    // Command Prompt has no quotes that keep `$` from PowerShell and Git Bash.
+    const others = [path.join('D:\\', 'Contoso $PAQ_STOP_TEST', file), path.join('D:\\', '`t $(1)', file)];
+    await Promise.all(
+      availableShells.map(async (shell) => {
+        for (const config of shell.startsWith('cmd') ? everywhere : [...everywhere, ...others]) {
+          const hint = paqviloCommand(['lense', 'list'], { config, cwd: directory });
+          const received = await capture(hint, shell, directory, cli, bashFile, { pathConversion: true });
+          assert.deepEqual(received.slice(0, -1), ['lense', 'list', '--config'], `${shell}: ${hint}`);
+          assert.equal(path.resolve(received.at(-1)), config, `${shell}: ${hint}`);
+        }
+      }),
+    );
+  },
+);
 
 test('listener selectors retain default HTTP ports and distinguish an absent listener', () => {
   assert.equal(listenerPort('http://127.0.0.1:80'), '80');

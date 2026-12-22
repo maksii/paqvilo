@@ -60,7 +60,9 @@ test('the scaffold marker warning runs the check script in the project and names
     'Project scaffold has unfinished markers; run npm run check:scaffold.',
   );
   const elsewhere = scaffoldWarning(directory, path.dirname(directory));
-  assert.ok(elsewhere.includes(` init --check ${directory}.`), elsewhere);
+  // A printed Windows path has slashes: Git Bash changes backslashes.
+  const shown = process.platform === 'win32' ? directory.replaceAll('\\', '/') : directory;
+  assert.ok(elsewhere.includes(` init --check ${shown}.`), elsewhere);
   assert.doesNotMatch(elsewhere, /npm run/);
 });
 

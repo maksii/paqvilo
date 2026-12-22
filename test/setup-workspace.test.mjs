@@ -30,6 +30,8 @@ const minimal = {
   defaultSite: 'portal',
   sites: { portal: { source: '.', environments: { dev: 'http://127.0.0.1:8787' }, mirage: { port: 0 } } },
 };
+// A path as a printed command writes it: with slashes on Windows, where Git Bash changes backslashes.
+const shown = (file) => (process.platform === 'win32' ? file.replaceAll('\\', '/') : file);
 // The command prefix the setup server derives for the folder it serves (lense/command-hint.mjs).
 const prefixOf = (directory) => paqviloPrefix(directory).join(' ');
 const prefixPattern = (directory) => RegExp.escape(prefixOf(directory));
@@ -624,7 +626,10 @@ test('restart drift follows the runtime identity and names the restart command',
   const base = new URL(server.url).origin;
   let status = await fetch(base + '/_setup/api/status').then((response) => response.json());
   assert.equal(status.runtime.restartRequired, false);
-  assert.equal(status.runtime.restartCommand, `${prefixOf(directory)} lense dev --config "${filename}" --site portal`);
+  assert.equal(
+    status.runtime.restartCommand,
+    `${prefixOf(directory)} lense dev --config "${shown(filename)}" --site portal`,
+  );
   await fs.appendFile(path.join(directory, '.gitignore'), '/invented-output/\n');
   await fs.appendFile(filename, '# comment only\n');
   status = await fetch(base + '/_setup/api/status').then((response) => response.json());
@@ -677,7 +682,10 @@ test('setup commands start the way paqvilo runs in the served folder and name on
     prefix: 'npx --no-install paqvilo',
     setup: 'npx --no-install paqvilo doctor --setup',
   });
-  assert.equal(value.runtime.restartCommand, `npx --no-install paqvilo lense dev --config ${filename} --site portal`);
+  assert.equal(
+    value.runtime.restartCommand,
+    `npx --no-install paqvilo lense dev --config ${shown(filename)} --site portal`,
+  );
   // The scaffold's check:setup script stands for the setup check once the project defines it as that command.
   manifest.scripts = { 'check:setup': 'paqvilo doctor --setup --config ./paqvilo.config.yml' };
   await fs.writeFile(path.join(directory, 'package.json'), JSON.stringify(manifest));
@@ -932,7 +940,10 @@ test('restart drift names the running site and command, is unknown when the iden
   ownedFixture(t).add(() => first.server.close());
   const status = await fetch(first.base + '/_setup/api/status').then((response) => response.json());
   assert.equal(status.runtime.site, 'beta');
-  assert.equal(status.runtime.restartCommand, `${prefixOf(directory)} mirage serve --config "${filename}" --site beta`);
+  assert.equal(
+    status.runtime.restartCommand,
+    `${prefixOf(directory)} mirage serve --config "${shown(filename)}" --site beta`,
+  );
   assert.equal(status.commandArgs.site, '--site beta');
   assert.match(status.runtime.restartScope, /Mirage runtime/);
   const previous = process.env.MIRAGE_SETUP_RUNTIME;

@@ -30,7 +30,17 @@ function nearestPackage(directory) {
   }
 }
 
-const quoted = (value) => (/^[\w./:\\<>@=-]+$/.test(value) ? value : JSON.stringify(value));
+/**
+ * A word of a printed command. On Windows, where a backslash occurs in paths only, it is written as a slash: Command Prompt,
+ * both PowerShells and Git Bash then pass on the same path, also one on a network share. `$` and a backtick need single
+ * quotes, which Command Prompt alone does not know; no spelling of them fits every shell.
+ */
+export function commandWord(value) {
+  const windows = process.platform === 'win32';
+  const word = windows ? value.replaceAll('\\', '/') : value;
+  if (/^[\w./:\\<>@=-]+$/.test(word)) return word;
+  return windows && /[$`]/.test(word) ? `'${word.replaceAll("'", "''")}'` : JSON.stringify(word);
+}
 
 /**
  * The command line that runs `paqvilo <command...> <extra...>` from `cwd`: the npm script `script` when the nearest
@@ -44,7 +54,7 @@ export function paqviloCommand(command, { script, extra = [], config, cwd = proc
   // The catalogue every command reads by default needs no option.
   if (config && realpath(path.resolve(cwd, config)) === realpath(path.join(cwd, 'paqvilo.config.yml')))
     config = undefined;
-  const options = [...(config ? ['--config', path.resolve(cwd, config)] : []), ...extra].map(quoted);
+  const options = [...(config ? ['--config', path.resolve(cwd, config)] : []), ...extra].map(commandWord);
   const defined = !config && script ? pkg?.manifest?.scripts?.[script] : undefined;
   const words = command.map((word) => word.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)).join(' ');
   if (
