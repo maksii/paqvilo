@@ -204,9 +204,21 @@ function writeLiquidQueryDefaults(tree) {
   for (const element of walk(tree))
     if (element.name === 'condition' && element.attrs.operator === 'neq') element.attrs.operator = 'ne';
 }
+/** The distinct attribute the portal sends: forced under scoped grants, else a default of the lane that asks for one. */
+function writeDistinct({ tree, diagnostics, forceScopedDistinct, defaultDistinct, defaultGlobalDistinct }, grantIds) {
+  const global = grantIds.some((grant) => (grant.scope ?? 'global') === 'global');
+  if (forceScopedDistinct && !global) {
+    if (/^(?:false|0)$/i.test(String(tree.attrs.distinct ?? '')))
+      diagnostics.push({
+        code: 'PERMISSION_QUERY_DISTINCT_FORCED',
+        message:
+          'The query says distinct="false", but the portal sends distinct="true" under a permission that is not Global.',
+      });
+    tree.attrs.distinct = 'true';
+  } else if (defaultDistinct && (defaultGlobalDistinct || !global)) tree.attrs.distinct ??= 'true';
+}
 function finishPermissionQuery(context, permissionGranted, grantIds = []) {
-  const { tree, root, forceScopedDistinct, operation, unscopedCreate, defaultDistinct, defaultGlobalDistinct } =
-    context;
+  const { tree, root, forceScopedDistinct, operation, unscopedCreate } = context;
   if (
     context.normalizeQuery &&
     permissionGranted &&
@@ -222,19 +234,7 @@ function finishPermissionQuery(context, permissionGranted, grantIds = []) {
   const finalLinks = [...walk(tree)].filter((element) => element.name === 'link-entity');
   const permissionLinkCount = context.generatedNodes.size;
   if (context.normalizeQuery && permissionGranted && !(unscopedCreate && operation === 'create')) {
-    if (forceScopedDistinct && !grantIds.some((grant) => (grant.scope ?? 'global') === 'global')) {
-      if (/^(?:false|0)$/i.test(String(tree.attrs.distinct ?? '')))
-        context.diagnostics.push({
-          code: 'PERMISSION_QUERY_DISTINCT_FORCED',
-          message:
-            'The query says distinct="false", but the portal sends distinct="true" under a permission that is not Global.',
-        });
-      tree.attrs.distinct = 'true';
-    } else if (
-      defaultDistinct &&
-      (defaultGlobalDistinct || !grantIds.some((grant) => (grant.scope ?? 'global') === 'global'))
-    )
-      tree.attrs.distinct ??= 'true';
+    writeDistinct(context, grantIds);
     if (context.liquidTag) writeLiquidQueryDefaults(tree);
   }
   return {
