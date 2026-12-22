@@ -799,6 +799,7 @@ export function planFetch(
     zeroCountUsesDefault = false,
     dataverseWebApi = false,
     addsOrderColumns = dataverseWebApi,
+    portalFileNames = false,
     preferredPage = false,
   } = {},
 ) {
@@ -923,6 +924,7 @@ export function planFetch(
     dataverseIdentity,
     dataverseWebApi,
     addsOrderColumns,
+    portalFileNames,
   };
 }
 
@@ -2189,6 +2191,29 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
       };
       if (claim(name, column)) columns.push(column);
     }
+  // The portal's Web API answers the name of a file beside the file: x_file_name for x_file, and after the key of a linked
+  // or aliased one, d.x_file_x_file_name and doc_x_file_name (recorded live 2026-12-22, two equal runs). A file without an
+  // alias in a cross-applied link, or beside its selected name in a link, is not recorded and keeps its answer.
+  const collectFileName = (file) => {
+    const name = `${file.attribute}_name`;
+    const linked = file.alias != null && !file.aliased;
+    if (linked && (file.key !== `${file.alias}.${file.attribute}` || outputKeys.has(`${file.alias}.${name}`))) return;
+    const key = linked || file.aliased ? `${file.key}_${name}` : name;
+    if (outputKeys.has(key)) return;
+    const node = aliasNode(file.alias);
+    const read = readColumn(node, name);
+    const column = {
+      ...file,
+      key,
+      attribute: name,
+      fileNameOf: file.attribute,
+      definition: definition(node, name) ?? { dataverseType: 'nvarchar' },
+      read: (source) => (isEmpty(file.read(source)) ? null : read(source)),
+    };
+    if (claim(key, column)) columns.push(column);
+  };
+  if (plan.portalFileNames && !plan.aggregate)
+    for (const column of columns.filter((item) => item.definition?.dataverseType === 'file')) collectFileName(column);
   const allAttributeAliases = [];
   const collectAll = (node, alias) => {
     const type = node === root ? 'inner' : (node.attrs['link-type'] ?? 'inner');

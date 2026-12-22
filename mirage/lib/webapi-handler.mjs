@@ -2133,12 +2133,13 @@ function shapeNestedCollections(row, specs, keyed, depth = 0) {
   return row;
 }
 
-function shapeEntity(t, policy, mapping, projected, { fill = false, expand = null } = {}) {
+function shapeEntity(t, policy, mapping, projected, { fill = false, expand = null, listed = false } = {}) {
   const specs = Array.isArray(expand) ? expand : parseExpand(expand);
   const formatted = t.formatter.formatEntity(projected, mapping, {
     etag: true,
     expand: specs,
     keyed: t.target?.kind === 'entity',
+    listed,
   });
   if (fill) fillDeclaredColumns(t, formatted, policy, mapping);
   nullProviderLookups(t, mapping, formatted, specs);
@@ -2538,7 +2539,7 @@ async function shapeCollectionRows(t, mapping, rows, { apply, policy, specs, nes
   for (const row of rows) {
     if (apply) value.push(withApplyAnnotations(t.formatter.formatEntity(row, mapping, { etag: false }), row));
     else {
-      const shaped = shapeEntity(t, policy, mapping, row, { expand: specs });
+      const shaped = shapeEntity(t, policy, mapping, row, { expand: specs, listed: true });
       if (nested) value.push(shapeNestedCollections(shaped, specs, false));
       else if (specs.length) value.push(await linkExpandedCollections(t, mapping, shaped, specs));
       else value.push(shaped);
@@ -2670,6 +2671,8 @@ function fetchContext(t, mapping, info, rows) {
       column.alias == null &&
       !column.aliased &&
       !column.aggregate &&
+      // Whether the portal lists the name that came with a file is not recorded.
+      !column.fileNameOf &&
       // As a direct Dataverse read lists it; not recorded for the portal.
       !(column.orderAdded && rows[0]?.[column.key] == null) &&
       !(ignoredNames && t.policy?.virtualName(column.attribute)),
@@ -3466,6 +3469,15 @@ function writeAndRepresent(t, mapping, params, write) {
   );
 }
 
+// The columns a write stores. The value of a file column is left out, but column security still refuses a file column that
+// the visitor's mapped user may not write.
+function prepareRow(t, policy, mapping, body, operation, id) {
+  const prepared = policy.prepareWrite(body, operation);
+  for (const column of policy.fileColumnsOf(body))
+    t.store.portalAuthorization?.assertColumnWrite?.(t.deps.identity, mapping.logicalName, column, operation, id);
+  return prepared;
+}
+
 // A POST to a collection-valued navigation creates the related row and associates it with the addressed one
 // (dec17-portal spare-more2-a-1797640261018 and spare-more2-b-1797640448536 post-to-navigation-collection: POST
 // <set>(<id>)/<one-to-many navigation> with the child's columns answered 204, as Dataverse creates the related row, without
@@ -3480,7 +3492,7 @@ async function createInNavigation(t) {
   const childPolicy = webApiPolicy(policyPortal(store, t.deps), store, childMapping.logicalName);
   const body = await readBody(t);
   assertBindOrigins(t, body, childMapping);
-  const prepared = childPolicy.prepareWrite(body, 'create');
+  const prepared = prepareRow(t, childPolicy, childMapping, body, 'create');
   await writeAndRepresent(t, childMapping, null, async () => {
     const created = await portalCreate(t, childMapping, prepared);
     const row = created.row ?? created;
@@ -3499,7 +3511,7 @@ async function createEntity(t) {
   // and a row the following DELETE removed).
   const body = await readBody(t, { arrayRoot: true });
   assertBindOrigins(t, body);
-  const prepared = policy.prepareWrite(body, 'create');
+  const prepared = prepareRow(t, policy, mapping, body, 'create');
   const params = representationParams(t, mapping);
   const { id, body: represented } = await writeAndRepresent(t, mapping, params, () =>
     portalCreate(t, mapping, prepared),
@@ -3528,13 +3540,13 @@ async function patchEntity(t) {
   if (!exists && ignoresWriteHeaders(t)) throw readNotFound(t, mapping, target.key);
   let write;
   if (exists) {
-    const prepared = policy.prepareWrite(body, 'update');
+    const prepared = prepareRow(t, policy, mapping, body, 'update', located.id);
     write = existingPatchWrite(t, mapping, located.id, prepared, store, deps, options);
   } else {
     assertUpsertKeyIsGuid(located, target.key);
     // Upsert creates the record with the addressed primary or alternate key.
     const keyed = { ...body, ...located.alternate };
-    const prepared = policy.prepareWrite(keyed, 'create');
+    const prepared = prepareRow(t, policy, mapping, keyed, 'create');
     write = missingPatchWrite(t, mapping, located, prepared, store, deps, options);
   }
   const params = representationParams(t, mapping);

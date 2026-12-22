@@ -9921,6 +9921,7 @@ export class DataStore {
       dataverseWebApi: options.dataverseWebApi === true && options.portalRequest !== true,
       addsOrderColumns:
         options.portalRequest === true ? options.authoredPortalFetchXml === true : options.dataverseWebApi === true,
+      portalFileNames: options.portalRequest === true && options.authoredPortalFetchXml === true,
       preferredPage: options.preferredPage === true,
       limits: options.noBackendAdmission
         ? {

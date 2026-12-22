@@ -686,8 +686,27 @@ Not modelled, because the Solution metadata Mirage reads cannot express them: a 
 
 ## Portal Web API file and image columns
 
-Selecting a populated file column through `/_api` also returns its stored name as `<column>_name` when column
-permissions allow it. This does not grant direct access to the name column. An empty file has no companion name.
+A read of a file column through `/_api` also returns its stored name when column permissions allow it. This does not
+grant direct access to the name column. The names below were recorded on 2026-12-22 in two agreeing runs, here for a
+column `x_file`:
+
+| Read                                        | Property of the name   | Without a file |
+| ------------------------------------------- | ---------------------- | -------------- |
+| `$select` on a list                         | `x_file_name`          | `null`         |
+| `$select` on a single row                   | `x_file_name`          | Absent         |
+| `fetchXml`                                  | `x_file_name`          | Absent         |
+| `fetchXml`, column of a link with alias `d` | `d.x_file_x_file_name` | Absent         |
+| `fetchXml`, attribute with the alias `doc`  | `doc_x_file_name`      | Absent         |
+
+Not recorded, and without a name in Mirage: a `fetchXml` read with `<all-attributes/>` where only the file column is
+listed, and an attribute without an alias in a `matchfirstrowusingcrossapply` link. The context URL of a `fetchXml` read
+does not list the name; whether a hosted portal lists it is not recorded. An expanded row leaves the name of an empty
+column out, which is not recorded either.
+
+A value for a file column in the body of a `PATCH` or `POST` is ignored, `null` included: the answer is 204 and the row
+keeps its file (recorded on 2026-12-22, two agreeing runs). The column must still be listed in `Webapi/<table>/fields`,
+and under enhanced authorization column security still refuses a secured column that the visitor may not write. Use the
+routes below to upload or delete a file.
 
 - `PUT` or `PATCH /_api/<set>(<id>)/<column>` uploads the request body, with the file name in the `x-ms-file-name`
   header or, for a name outside ASCII, the `x-ms-file-name` query parameter; it answers 204. An upload without a file
