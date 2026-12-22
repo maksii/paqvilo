@@ -327,6 +327,8 @@ export function createAsyncPluginRunner({
   limits = {},
   acceptedChains = new Set(),
   systemJobs = () => false,
+  // False while the host still composes its steps and handlers: a registered step then looks like a placeholder.
+  ready = () => true,
   // Calibration knob: milliseconds a staged job waits before it may start (an internal start time in the job's data;
   // postponeuntil stays null, as natively). 0 starts it on the next scheduler turn; an organization's default is
   // ASYNC_START_DELAY_MS (dataverse-settings.mjs).
@@ -649,8 +651,10 @@ export function createAsyncPluginRunner({
     }
   };
   // The job span (committed-work.mjs traceJob) parents explicitly by the staging span; the request context names it too.
-  const inContext = (run) => (job) =>
-    traceJob(
+  const inContext = (run) => (job) => {
+    // A step the host has not registered yet is no placeholder: its job stays Ready, with no attempt counted.
+    if (!ready()) return retryCommittedJob;
+    return traceJob(
       store,
       job,
       (span) =>
@@ -663,6 +667,7 @@ export function createAsyncPluginRunner({
         ),
       { name: itemOf(job.payload.itemId)?.name ?? null },
     );
+  };
   // A rethrown transaction failure reaches the job runner, which counts the attempt (committed-work.mjs).
   const unregister = [
     jobs.register('plugin', inContext(runStep), { diagnostic }),

@@ -26,6 +26,7 @@ import { addonHandlers } from './dataverse-addon-common.mjs';
 import { sourceOrganizationExtensions } from './source-organization-extensions.mjs';
 import { createOrganizationRuntime } from './dataverse-organization.mjs';
 import { createOrganizationBackend } from './organization-backend.mjs';
+import { committedJobs } from './committed-work.mjs';
 import {
   startDataverseApi,
   metadataRead,
@@ -1769,6 +1770,10 @@ function sandboxAssemblies(c) {
 /** Step 4: the lifecycle methods: backend, extensions, canvas sources, source refresh, organization, API, overrides, close. */
 function hostLifecycle(c) {
   const { store, handlers, providers, diagnostic, runtimes } = c;
+  // Committed jobs start only when the steps, the runners and the flow run store all exist, whichever a host creates first.
+  // A job that ran earlier would find its CLR step without a handler, or its flow without a run store, and be lost.
+  let runsAttached = false;
+  const ready = () => runsAttached && Boolean(c.backend);
   const lifecycle = {
     async createBackend() {
       c.backend = await createOrganizationBackend({
@@ -1790,12 +1795,14 @@ function hostLifecycle(c) {
         diagnostic,
         scheduler: c.scheduler,
         systemJobs: () => Boolean(c.organization),
+        ready,
         asyncStartDelayMs: () => c.organization?.settings?.asyncStartDelayMs ?? ASYNC_START_DELAY_MS,
         connectors: c.connectors,
         secrets: providers.secrets,
         // Queue and topic service endpoints (contracts 2, 5, 6) deliver through providers.messaging (= api.providers.messaging).
         messaging: () => c.organization?.api?.providers?.messaging ?? providers.messaging ?? null,
       });
+      if (ready()) committedJobs(store).start();
       return c.backend;
     },
     /**
@@ -1873,10 +1880,13 @@ function hostLifecycle(c) {
         throw new Error('pluginOutbound.entraAuthority requires the local Dataverse API listener.');
       await lifecycle.loadExtensions();
       c.installed = c.extensions;
+      // The extensions register job runners before a host that creates its backend later could hold them.
+      committedJobs(store).holdUntil(ready);
       c.organization = await createOrganizationRuntime({
         store,
         initializing,
         deferSave,
+        resume: false,
         settings,
         change,
         schema,
@@ -1893,11 +1903,11 @@ function hostLifecycle(c) {
         ...(c.ids ? { ids: c.ids } : {}),
         ...(c.scheduler ? { scheduler: c.scheduler } : {}),
       });
-      c.flowRuns.attach(c.organization.api);
+      c.flowRuns.attach(c.organization.api, { rearm: false });
+      runsAttached = true;
       for (const { flow, message } of c.handlers.operations.flowIdentities.unresolved())
         diagnostic({ code: 'FLOW_IDENTITY_USER_MISSING', severity: 'warning', processId: flow, message });
-      // Jobs saved before a restart run once the organization exists (the backend created first waits on systemJobs).
-      c.backend?.resume();
+      if (ready()) committedJobs(store).start();
       return c.organization;
     },
     /** Starts the Dataverse API (and managed identity endpoints) over the organization. */
@@ -1943,7 +1953,15 @@ function hostLifecycle(c) {
       await c.backend?.settle();
       await settleProviders(providers);
     },
-    resume: () => c.backend?.resume(),
+    /**
+     * Continues the work an earlier process left: committed jobs, bulk deletes and flow waits. Both hosts call it once, at
+     * the end of their start, when the listeners and companion services that this work may call are ready too.
+     */
+    resume() {
+      if (c.closing) return;
+      c.organization.resume();
+      c.flowRuns.rearm();
+    },
     /**
      * One close order: backend (drains committed work, closes CLR hosts), the host's own CLR runtimes, flow run wait timers,
      * organization, API, managed identity, open trace captures (the trace store's close, only when the host created the

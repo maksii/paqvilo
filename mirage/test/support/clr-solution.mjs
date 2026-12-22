@@ -41,13 +41,10 @@ const stepXml = (types, { n, type, message = 'Create', entity, stage = 40, mode 
   }${entity ? `<PrimaryEntity>${entity}</PrimaryEntity>` : ''}<Stage>${stage}</Stage><Rank>${rank}</Rank><Mode>${mode}</Mode><SupportedDeployment>0</SupportedDeployment><StateCode>0</StateCode><FilteringAttributes>${attributes}</FilteringAttributes></SdkMessageProcessingStep>`;
 
 /**
- * `source` is C# with one class per name in `types`, each extending Step and overriding Run(ctx, svc); `steps` register them
- * (stepXml above); `files` are more files by path relative to the fixture folder (`solution/...`, `portal/...`,
- * `pack.mjs`, a data pack when present); `options` add to the simulator options. Answers `{ app, dir, call, soap }`, where
- * `call(method, suffix, body)` is a Web API request of the signed-in application and `soap(action, envelope)` one to the
- * Organization service.
+ * Writes and compiles the project of clrSolution without starting it. Answers `{ dir, options }`: the simulator options of a
+ * portal over it, for a test that starts it more than once or on another host.
  */
-export async function clrSolution(t, { source, types, steps, files = {}, options = {} }) {
+export async function clrProject(t, { source, types, steps, files = {} }) {
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-clr-solution-'));
   ownedFixture(t).remove(() => removeFixtureDirectory(dir));
   const all = {
@@ -71,17 +68,31 @@ export async function clrSolution(t, { source, types, steps, files = {}, options
   compileClr(path.join(dir, 'Plugins.cs'), path.join(dir, 'solution/PluginAssemblies', NAME, `${NAME}.dll`), {
     references: [clrSdk(), 'System.Net.Http.dll', 'System.Runtime.Serialization.dll'],
   });
-  const app = await createSimulator({
-    sourceDir: path.join(dir, 'portal'),
-    solutionRoots: [path.join(dir, 'solution')],
-    stateFile: path.join(dir, 'state.json'),
-    port: 0,
-    watch: false,
-    uploadedAssemblies: 'clr',
-    dataverse: { enabled: true, port: 0, asyncStartDelayMs: 0 },
-    ...(files['pack.mjs'] ? { dataPacks: [{ id: 'contoso-pack', module: path.join(dir, 'pack.mjs') }] } : {}),
-    ...options,
-  });
+  return {
+    dir,
+    options: {
+      sourceDir: path.join(dir, 'portal'),
+      solutionRoots: [path.join(dir, 'solution')],
+      stateFile: path.join(dir, 'state.json'),
+      port: 0,
+      watch: false,
+      uploadedAssemblies: 'clr',
+      dataverse: { enabled: true, port: 0, asyncStartDelayMs: 0 },
+      ...(files['pack.mjs'] ? { dataPacks: [{ id: 'contoso-pack', module: path.join(dir, 'pack.mjs') }] } : {}),
+    },
+  };
+}
+
+/**
+ * `source` is C# with one class per name in `types`, each extending Step and overriding Run(ctx, svc); `steps` register them
+ * (stepXml above); `files` are more files by path relative to the fixture folder (`solution/...`, `portal/...`,
+ * `pack.mjs`, a data pack when present); `options` add to the simulator options. Answers `{ app, dir, call, soap }`, where
+ * `call(method, suffix, body)` is a Web API request of the signed-in application and `soap(action, envelope)` one to the
+ * Organization service.
+ */
+export async function clrSolution(t, { options = {}, ...project }) {
+  const { dir, options: defaults } = await clrProject(t, project);
+  const app = await createSimulator({ ...defaults, ...options });
   ownedFixture(t).add(() => app.close());
   const appId = clrId(100);
   const created = await fetch(app.url + '/_sim/api/dataverse/applications', {

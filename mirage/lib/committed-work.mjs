@@ -157,7 +157,9 @@ export function committedJobs(store) {
   let seenNow = null;
   let ticking = null,
     kicked = null,
-    closed = false;
+    closed = false,
+    // A host answers false until its organization, plug-in steps and flow run store exist (holdUntil).
+    ready = () => true;
   const scheduler = () => storeScheduler(store);
   const nowMs = () => clockFunction(store.clock ?? systemClock)();
   // A stored date, held across a small backward step of the wall clock (runtime-clock.mjs stampMs).
@@ -176,13 +178,13 @@ export function committedJobs(store) {
   };
   const autoRuns = () => {
     const status = scheduler().status();
-    return !status.manual && !status.closed;
+    return ready() && !status.manual && !status.closed;
   };
   // One scheduled tick at a time: an earlier one replaces a later one (that later one still runs, as a harmless no-op tick).
   // A tick is never a continuation of the task that kicks it (a running tick or job): that task does not await it, so it
   // must not make a manual scheduler count that task as blocked (runtime-clock.mjs) and let settle return mid-job.
   const kick = (delay = 0) => {
-    if (closed) return;
+    if (closed || !ready()) return;
     const due = nowMs() + delay;
     if (kicked !== null && kicked <= due) return;
     kicked = due;
@@ -220,6 +222,7 @@ export function committedJobs(store) {
   };
   // The queued ids not yet tried in this tick and due, in table order (FIFO).
   const scan = (seen) => {
+    if (!ready()) return [];
     const rows = store.state.tables?.asyncoperation ?? [],
       jobs = [];
     for (const id of queued) {
@@ -522,11 +525,23 @@ export function committedJobs(store) {
       const until = timeOf(rows[indexOf(store, rows, id)]?.postponeuntil);
       kick(Number.isFinite(until) ? Math.max(0, until - nowMs()) : 0);
     },
+    /**
+     * Holds every job while `isReady()` is false: no job starts, none is pending (settle and close leave it), and its row stays
+     * Ready. A starting host holds the runner until its registrations are complete, because a job that ran earlier would find
+     * its step without a handler. The host calls start() once isReady() is true.
+     */
+    holdUntil(isReady) {
+      ready = isReady;
+    },
+    /** Runs the jobs that were staged while the runner was held. Jobs of an earlier process wait for resume(). */
+    start() {
+      kick();
+    },
     /** Finds Ready rows saved before a restart (or imported) and starts the runner. A row left Locked (2/20) by a run that
      * did not finish (a crash during a web hook POST, a failed final write) is Ready again: at-least-once, so a web hook may
      * be delivered twice. One COMMITTED_JOB_RECOVERED diagnostic reports the count. */
     resume() {
-      if (closed) return;
+      if (closed || !ready()) return;
       const locked = [];
       for (const row of store.state.tables?.asyncoperation ?? []) {
         const id = row.asyncoperationid,

@@ -1646,7 +1646,12 @@ export async function install(
     }
     for (const row of store.state.tables.backgroundoperation) failInterruptedBackgroundOperation(row, stamp);
   });
-  for (const id of resumed) defer(() => start(id));
+  // An organization starts them after its composition is committed (dataverse-organization.mjs resume).
+  const startSaved = () => {
+    for (const id of resumed) defer(() => start(id));
+  };
+  if (api.savedWork) api.savedWork.push(startSaved);
+  else startSaved();
 }
 
 /** Router hook: resolves to the 202 for a respond-async call to a custom API, or null when the operation runs as usual. */

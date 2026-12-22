@@ -1561,6 +1561,7 @@ function profileDefaultLocation({ setup, project }) {
     bootstrapTimings.startupMs = bootstrapTimings.listenerMs;
     bootstrapTimings.memory = { rss: process.memoryUsage().rss, heapUsed: process.memoryUsage().heapUsed };
     startupPhase('listener-ready');
+    organizationHost.resume();
     return {
       url: localOrigin,
       origin: localOrigin,

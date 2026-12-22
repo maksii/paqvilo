@@ -520,8 +520,9 @@ Dataverse API off the job row is only the queue entry and is removed when the ru
   new root operation of the originating request at the job's Depth + 1.
 - **Limits.** Runs are never dropped: past each 100 queued runs a `PLUGIN_ASYNC_BACKLOG` diagnostic is recorded. Only
   the depth guard (`PLUGIN_ASYNC_LIMIT`, Depth 12) skips runs.
-- **Restart.** Ready jobs live in the state file and resume when an organization starts on it (`backend.resume()`
-  re-scans). A job left Locked by an interrupted process returns to Ready with `COMMITTED_JOB_RECOVERED`; this is
+- **Restart.** Ready jobs live in the state file. Mirage runs them once, at the end of the next start, when the plug-in
+  steps, the flow run store, the listeners and the companion services of every site are ready. The same moment continues
+  saved bulk deletes and flow waits. A start that fails leaves them for the next one. A job left Locked by an interrupted process returns to Ready with `COMMITTED_JOB_RECOVERED`; this is
   at-least-once, so an external effect may repeat. `settleCommittedWork` (reload, stop, `backend.settle()`) waits for
   queued jobs and due scheduler tasks; with a manual scheduler it waits only for running work, and a job blocked on a
   not-yet-due task is finished by the `advance(ms)` that makes it due.

@@ -1118,6 +1118,7 @@ async function createPortalGroup(options, runtime) {
     }
     // All listeners and scoped datasets must be ready before starting any service.
     await group.launchCompanions(group.companionPortals);
+    group.organizationHost.resume();
     return Object.assign(owner, { additionalPortals: members });
   } catch (error_) {
     await owner.close();
@@ -11617,5 +11618,7 @@ async function startSimulator(options) {
   if (portalGroup)
     for (const method of ['state', 'applyPreset', 'preflight', 'signIn', 'reload', 'close'])
       simulator[method] = portalGroup.bind(simulator[method]);
+  // The sites of a shared organization resume its saved work together, once every site is ready (createPortalGroup).
+  else organizationHost.resume();
   return simulator;
 }
