@@ -1655,5 +1655,25 @@
     "/parts/H": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), so a condition does not find the raw characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
     "/parts/E": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), so a condition finds the encoded characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
     "/parts/J": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), and json prints that text without quotation marks around it; Mirage prints the raw text as a JSON string (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-in-raw-blocks#seven-lines:amp": {
+    "/parts/L1": "The site writes its encode filter into the text of a raw block too, so the page prints it with the output; Mirage prints the block as written (recorded 2026-12-22, two runs).",
+    "/parts/L3": "The last assign of the line that starts with params stands after the raw block, so its value is encoded and the block stays as written; Mirage prints the value raw (recorded 2026-12-22, two runs).",
+    "/parts/L5": "In a raw block too the encode filter goes before the first filter of an output, and an output that already has escape stays as written; Mirage prints the block as written (recorded 2026-12-22, two runs).",
+    "/parts/L6": "The last assign of the line that starts with params stands inside the raw block, so the encode filter is written and printed there and the live assign stays raw; Mirage prints the block as written (recorded 2026-12-22, two runs).",
+    "/parts/L7": "The site writes its encode filter into the raw block, and the filtered assign after it is encoded before its own bar, the first after the first assign of the line; Mirage does neither (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-in-raw-blocks#seven-lines:percent-amp": {
+    "/parts/L1": "The site writes its encode filter into the text of a raw block too, so the page prints it with the output; Mirage prints the block as written (recorded 2026-12-22, two runs).",
+    "/parts/L3": "The last assign of the line that starts with params stands after the raw block, so its value is encoded and the block stays as written; Mirage prints the value raw (recorded 2026-12-22, two runs).",
+    "/parts/L5": "In a raw block too the encode filter goes before the first filter of an output, and an output that already has escape stays as written; Mirage prints the block as written (recorded 2026-12-22, two runs).",
+    "/parts/L6": "The last assign of the line that starts with params stands inside the raw block, so the encode filter is written and printed there and the live assign stays raw; Mirage prints the block as written (recorded 2026-12-22, two runs).",
+    "/parts/L7": "The site writes its encode filter into the raw block, and the filtered assign after it is encoded before its own bar, the first after the first assign of the line; Mirage does neither (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-in-raw-blocks#first-line-alone:amp": {
+    "/parts/L1": "The site writes its encode filter into the text of a raw block too, so the page prints it with the output; Mirage prints the block as written (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-in-raw-blocks#first-line-alone:percent-amp": {
+    "/parts/L1": "The site writes its encode filter into the text of a raw block too, so the page prints it with the output; Mirage prints the block as written (recorded 2026-12-22, two runs)."
   }
 }
