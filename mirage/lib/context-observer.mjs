@@ -23,6 +23,9 @@ const POLL_MS = 50;
 // The context reports the requests of a new window before it reports the window's page.
 const MAX_EARLY_EVENTS = 1000;
 const LOST_EVENTS = 'Requests of a new window were not observed: it sent too many before it was reported.';
+const unreported = (count) =>
+  `Requests of a new window were not observed: ${count} request${count === 1 ? ' belongs' : 's belong'} to a window ` +
+  'that was not reported as a page.';
 const REQUEST_EVENTS = ['request', 'response', 'requestfinished', 'requestfailed'];
 
 // A project's script runs with real sessions, so messages pass the audit log's redaction as well.
@@ -183,6 +186,7 @@ function pageReport({ page, observer }, target, { failures, requests, responses 
   return {
     url: safeUrl(page.url()),
     closed: page.isClosed(),
+    crashed: observer.crashed(),
     failures: pendingRequests.length ? [...failures, 'pendingRequests'] : failures,
     ...Object.fromEntries(Object.keys(observedLists()).map((name) => [name, target[name]])),
     unexpectedPageErrors: target.unexpectedPageErrors,
@@ -271,7 +275,8 @@ export async function observeContext(
   for (const page of context.pages()) attach(page);
 
   const all = () => [...entries.values()];
-  const open = () => all().filter(({ page }) => !page.isClosed());
+  // A closed or crashed page answers nothing any more.
+  const open = () => all().filter(({ page, observer }) => !page.isClosed() && !observer.crashed());
   const attachedPages = async () => {
     while (attaching.size) await Promise.all(attaching);
   };
@@ -289,7 +294,10 @@ export async function observeContext(
       const pending = all().flatMap(({ observer }) => observer.activePending());
       // Work that started while another page or a busy element was awaited is waited for too.
       const settled =
-        quiet.every(Boolean) && !busy.length && !pending.length && !attaching.size && activity() === before;
+        quiet.every(Boolean) &&
+        ![busy, pending, early].some((list) => list.length) &&
+        !attaching.size &&
+        activity() === before;
       if (settled || closing || Date.now() >= deadline)
         return {
           settled,
@@ -322,6 +330,7 @@ export async function observeContext(
       ...expectationReport(expected.expectedConsole, expected.expectedPageErrors),
       observationErrors: [
         ...observationErrors,
+        ...(early.length ? [unreported(new Set(early.map(({ request }) => request)).size)] : []),
         ...(unattached ? ['A page could not be observed: the browser did not answer.'] : []),
       ],
     };

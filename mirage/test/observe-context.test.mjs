@@ -83,3 +83,20 @@ test('close() removes every context listener and keeps the last report', async (
   assert.deepEqual(report.unmatchedExpectedConsole, ['no-data']);
   await assert.rejects(observation.settle(), /closed/);
 });
+
+test('requests of a window that never became a page fail the report', async () => {
+  const context = emptyContext();
+  const observation = await observeContext(context, { origin: ORIGIN });
+  const window = {};
+  const request = { frame: () => ({ page: () => window }) };
+  context.emit('request', request);
+  context.emit('requestfailed', request);
+  const { settled } = await observation.settle({ timeout: 0 });
+  assert.equal(settled, false);
+  for (const report of [await observation.result(), await observation.close().then(() => observation.result())]) {
+    assert.ok(report.failures.includes('observationErrors'));
+    assert.deepEqual(report.observationErrors, [
+      'Requests of a new window were not observed: 1 request belongs to a window that was not reported as a page.',
+    ]);
+  }
+});
