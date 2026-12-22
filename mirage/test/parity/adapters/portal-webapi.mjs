@@ -9,6 +9,7 @@
 // The demo's plug-in models (examples/project/pack) run as they ran natively in the recorded site's plug-in steps.
 // Projection: status and the error's code and message (never the inner exception text); a PATCH reads back its field,
 // a POST reads back the new record's fields (then deletes it), a GET lists the queried fields of each row.
+// The upstream-* suites run on their own invented site (upstream-replay.mjs describes their lanes and projections).
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -28,6 +29,7 @@ import {
   writeHostedF7Site,
 } from '../hosted-f7-fixture-site.mjs';
 import { hostedOutput } from '../capture-portal-webapi.mjs';
+import { openUpstreamReplay } from '../upstream-replay.mjs';
 
 const SETS = { account: 'accounts', contact: 'contacts', annotation: 'annotations' };
 const KEYS = { account: 'accountid', contact: 'contactid', annotation: 'annotationid' };
@@ -205,6 +207,7 @@ async function openHostedF7() {
 export async function open(context) {
   if (context?.suite?.startsWith('hosted-f1-')) return openHostedF1();
   if (context?.suite?.startsWith('hosted-f7-')) return openHostedF7();
+  if (context?.suite?.startsWith('upstream-')) return openUpstreamReplay();
   const sourceDir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mirage-replay-portal-webapi-'));
   let app;
   try {
