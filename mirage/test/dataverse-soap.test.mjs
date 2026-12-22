@@ -1167,8 +1167,7 @@ test('a generic OrganizationRequest runs the registered operation its RequestNam
   const id = await createWidget(t, [pair('name', str('w1'))]);
   const res = await t.send(execute('OrganizationRequest', 'Echo', [pair('Target', refValue('widget', id))]));
   assert.equal(res.status, 200, res.body);
-  assert.match(res.body, /i:type="r:OrganizationResponse"/);
-  assert.match(res.body, /<a:ResponseName>Echo<\/a:ResponseName>/);
+  assert.match(res.body, /<svc:ExecuteResult><a:ResponseName>Echo<\/a:ResponseName>/);
   assert.equal(refIdOf(res.body, 'Target'), id, 'the entity reference round-trips through the operation');
   assert.match(res.body, /<b:key>Count<\/b:key><b:value i:type="c:int">2<\/b:value>/);
 });
@@ -1800,9 +1799,9 @@ test('a complex response answers its declared members, typed and in DataContract
       },
     }),
   });
-  const res = await t.send(execute('OrganizationRequest', 'RetrieveAuditPartitionList'));
+  const res = await t.send(execute('RetrieveAuditPartitionListRequest', 'RetrieveAuditPartitionList'));
   assert.equal(res.status, 200, res.body);
-  // The response is the SDK's typed class (crm/2011 Contracts), so the client can cast it.
+  // A typed request is answered with the SDK's typed class (crm/2011 Contracts), so the client can cast it.
   assert.match(
     res.body,
     /<svc:ExecuteResult xmlns:r="http:\/\/schemas\.microsoft\.com\/crm\/2011\/Contracts" i:type="r:RetrieveAuditPartitionListResponse">/,

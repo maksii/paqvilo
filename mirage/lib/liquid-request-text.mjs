@@ -294,9 +294,9 @@ export class RequestFilters {
     this.#asSent = isParameterText(source) && (assigning || Boolean(source.request.asSent));
   }
 
-  /** Whether json writes the text without quotes, as recorded for a value read straight from a request object. */
+  /** Whether json writes a text without quotation marks, as recorded for every form of request and `user` text. */
   get unquotedJson() {
-    return this.#untouched && this.#form === 'direct';
+    return this.#requestText;
   }
 
   #input(name) {
@@ -356,7 +356,7 @@ export class RequestFilters {
     const taken = Array.isArray(input) ? [encodedList ? 'same' : 'plain'] : [textKind(input, this.#safe)];
     for (const [index, value] of values.entries()) taken.push(textKind(value, safeValues[index]));
     if (taken.every((kind) => kind === 'same' || kind === 'both')) return { same: true };
-    // Liquid in the text can change variables, so it is rendered once. json adds quotes of its own.
+    // Liquid in the text can change variables, so it is rendered once. json adds quotes of its own to a list or an object.
     if (name === 'liquid' || (name !== 'json' && !taken.includes('same') && !taken.includes('mixed')))
       return { plain: true };
     try {

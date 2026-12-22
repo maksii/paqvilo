@@ -117,6 +117,10 @@ after an `assign` with a filter, and as an `include` parameter. So `a&b` and `a"
 can change the query. Add `escape` there too: `{{ '%' | append: params.q | escape }}` finds its rows. A value used directly,
 and a plain `assign`, are encoded.
 
+`json` adds no quotation marks around a text of the request or of `user`, in every form of the table, also after an
+`assign`. So `var q = {{ params.q | json }};` is no JavaScript string. A text in a list or an object keeps its marks, and so
+do a literal and a record column.
+
 Some forms differ from the rule:
 
 - **`assign` without a filter.** `{% assign a = params.q %}` stores the encoded text. `{{ a }}`, its filters, `fetchxml`, a

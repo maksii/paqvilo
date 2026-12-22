@@ -529,13 +529,16 @@ answers a SOAP fault (HTTP 500):
   `*Multiple` messages run the Web API actions of the same names: `DeleteMultiple` works on elastic tables only, and
   `UpsertMultiple` answers one `UpsertResponse` (`RecordCreated`, `Target`) for each target. On a standard
   table `DeleteMultiple` faults with -2147220933 (`0x8004023b`) and deletes nothing, as recorded. `CreateMultiple` and
-  `UpsertMultiple` were recorded on standard and elastic tables; the XML of the answers is not compared yet.
+  `UpsertMultiple` were recorded on standard and elastic tables. On an elastic table these three messages answer no
+  `x-ms-session-token`, as recorded; a write of one row does.
 - Queries: `QueryExpression`, `QueryByAttribute` and `FetchExpression`, run as FetchXML.
 - Metadata: `RetrieveEntity`, `RetrieveAttribute`, `RetrieveAllEntities`, `RetrieveOptionSet`,
   `RetrieveAllOptionSets`, `RetrieveRelationship` and `RetrieveMetadataChanges` (typed nested metadata queries and
   deletion stamps).
 - Any registered Web API action or function, named by `RequestName` on a generic `OrganizationRequest`
-  (`ExecuteWorkflowRequest` among them). A generic request without `i:type`, as WCF sends it, is read the same way.
+  (`ExecuteWorkflowRequest` among them). A generic request without `i:type`, as WCF sends it, is read the same way. The
+  `ExecuteResult` of a generic request names no type, as recorded, so the SDK reads it as an `OrganizationResponse`. A
+  typed request gets its typed response.
 
 ### Metadata writes
 
@@ -906,9 +909,9 @@ local token matcher: no distributed index, Lucene, fuzzy matching, boosting or p
     `0x80060888`; without the permission the read answers 200 masked. Rules run as JavaScript regular expressions; one
     that cannot compile reads null with `MASKING_RULE_UNSUPPORTED`. Audit details show masked values; unmasked reads
     write no audit row.
-  - **Unreadable columns in queries** evaluate as null in every operand (`$filter` with navigation paths and lambdas,
-    `$orderby`, `$expand` options, `$apply`, FetchXML conditions, orders and link-entities), so a right and a wrong
-    guess answer alike. An aggregate or `groupby` over one answers 403 `0x8004f508`. Lookups cannot be secured, so joins
+  - **Unreadable columns in queries.** A condition on one matches no row, also `eq null` and a negated one (`$filter`
+    with navigation paths and lambdas, `$expand` options, `$apply`, FetchXML conditions). Orders and joins read it as
+    null, so a right and a wrong guess answer alike. An aggregate or `groupby` over one answers 403 `0x8004f508`. Lookups cannot be secured, so joins
     keep working.
   - **Masked columns in queries.** A masked column the read does not unmask cannot be a filter, order, `groupby`,
     `distinct` or aggregate operand (FetchXML `count`/`countcolumn` excepted) on any route: Web API, FetchXML, the local

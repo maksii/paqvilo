@@ -223,6 +223,30 @@ test('a condition on a column hidden by column security matches no row, and anot
   assert.equal(org.queryExpression(CUST, conditions, 'Or'), NAMED);
 });
 
+test('$filter of the direct Web API on a column hidden by column security matches no row, and $orderby ignores the column', async (t) => {
+  const data = [...secretRows, { x_orderid: id(3), x_name: 'Beta', x_code: 'last', x_secret: 'Aaa' }];
+  const { request, json } = await organization(t, { fields: SECURED, data });
+  const read = async (caller, options) =>
+    codes((await json(await request('GET', `/x_orders?${options}`, undefined, {}, caller), 200)).value);
+  const filtered = (caller, filter) => read(caller, `$orderby=x_code&$filter=${encodeURIComponent(filter)}`);
+  for (const [filter, readable] of [
+    ['x_secret eq null', 'unnamed'],
+    ['x_secret ne null', 'last,named'],
+    ["x_secret ne 'Alpha'", 'last,unnamed'],
+    ["x_secret eq 'Alpha'", NAMED],
+    ["contains(x_secret,'Alph')", NAMED],
+    ["not contains(x_secret,'Alph')", 'last,unnamed'],
+  ]) {
+    assert.equal(await filtered(CUST, filter), '', filter);
+    assert.equal(await filtered(ADMIN, filter), readable, filter);
+  }
+  assert.equal(await filtered(CUST, "x_code eq 'named' or x_secret eq null"), NAMED);
+  assert.equal(await read(CUST, '$orderby=x_secret desc,x_code'), 'last,named,unnamed');
+  assert.equal(await read(ADMIN, '$orderby=x_secret desc,x_code'), 'named,last,unnamed');
+  assert.equal(await read(CUST, '$orderby=x_secret,x_code desc'), 'unnamed,named,last');
+  assert.equal(await read(ADMIN, '$orderby=x_secret,x_code desc'), 'unnamed,last,named');
+});
+
 test('a portal visitor without a profile reads a secured column under the default authorization model', async (t) => {
   const conditions = [
     ...NEGATED.map(([filter]) => filter.replace('x_name', 'x_secret')),

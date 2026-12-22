@@ -366,7 +366,11 @@ function appendNetDateToken(pattern, index, ch, run, parts, fraction, state) {
     case "'":
     case '"': {
       const end = pattern.indexOf(ch, index + 1);
-      if (end < 0) throw formatError();
+      if (end < 0)
+        throw new LiquidError(
+          `Cannot find a matching quote character for the character '${ch}'.`,
+          'System.FormatException',
+        );
       state.out += pattern.slice(index + 1, end);
       return end + 1;
     }

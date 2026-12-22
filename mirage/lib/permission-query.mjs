@@ -122,6 +122,7 @@ export function compilePermissionFetchXml(
     forceScopedDistinct = false,
     seedAliasesFromAuthoredLinks = false,
     liquidTag = false,
+    writeLinkedParents = false,
   } = {},
 ) {
   const tree = parseXmlDocument(xml, { root: 'fetch' });
@@ -185,10 +186,12 @@ export function compilePermissionFetchXml(
     grants = orderPermissionGrants(context, root.attrs.name, grants);
   }
   // The classic API lane constrains each authored linked table using
-  // existential paths to its principal. Liquid only expands the root grants.
-  // These paths come from source permissions, never a recorded query template.
+  // existential paths to its principal. The Liquid tag does so for a table under
+  // Parent permissions of a contact (recorded 2026-12-22). These paths come from
+  // source permissions, never a recorded query template.
   for (const ordinal of linkedPermissionOrdinals)
     compileLinkedPermission(context, ordinal, (entity, selected) => orderPermissionGrants(context, entity, selected));
+  if (writeLinkedParents && grants.length) writeParentPermissions(context);
   if (grants.some((grant) => (grant.scope ?? 'global') === 'global'))
     return finishPermissionQuery(context, true, grants);
   return compileScopedPermissionPaths(context, grants, rank);
@@ -310,6 +313,28 @@ function compileLinkedPermission(context, ordinal, orderedGrants) {
   if (!link) throw new DataError('Authored permission link ordinal is invalid.', 400, 'InvalidPermission');
   const linkedGrants = orderedGrants(link.attrs.name, selectPermissionGrants(context, link.attrs.name, 'read'));
   if (linkedGrants.some((grant) => (grant.scope ?? 'global') === 'global')) return;
+  if (!addLinkedAlternatives(context, link, linkedGrants))
+    throw new DataError('Table permission denies the authored linked table.', 403, 'PermissionDenied', {
+      operation: 'read',
+      table: link.attrs.name,
+    });
+}
+
+/**
+ * Writes the Parent permissions of a joined table into its link, when every grant of the table leads to a contact. Other
+ * scopes were not recorded and stay unwritten; the evaluator checks the rows of the table in both cases.
+ */
+function writeParentPermissions(context) {
+  const leadsToContact = (grant) =>
+    grant.scope === 'parent' && linkedGrantAncestor(grant, context.permissions)?.scope === 'contact';
+  for (const link of context.authoredLinks) {
+    const grants = selectPermissionGrants(context, link.attrs.name, 'read');
+    if (grants.length && grants.every(leadsToContact)) addLinkedAlternatives(context, link, grants);
+  }
+}
+
+/** Adds the filter with one existential path per grant to a link; false when no grant has a path. */
+function addLinkedAlternatives(context, link, linkedGrants) {
   const alternatives = [],
     seen = new Set();
   for (const grant of linkedGrants) {
@@ -323,12 +348,9 @@ function compileLinkedPermission(context, ordinal, orderedGrants) {
     for (const element of walk(result.alternative))
       if (element.name === 'link-entity') context.generatedNodes.add(element);
   }
-  if (!alternatives.length)
-    throw new DataError('Table permission denies the authored linked table.', 403, 'PermissionDenied', {
-      operation: 'read',
-      table: link.attrs.name,
-    });
+  if (!alternatives.length) return false;
   link.children.push(node('filter', { type: 'and' }, [node('filter', { type: 'or' }, alternatives)]));
+  return true;
 }
 
 function linkedAlternative(context, link, grant) {

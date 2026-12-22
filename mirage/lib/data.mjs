@@ -6164,9 +6164,9 @@ export class DataStore {
           : undefined,
       // A portal Web API all lambda is false over an empty collection (odata-query.mjs lambda).
       lambdaAllNeedsRows: options.portalRequest === true,
-      // The columns the visitor's field security profiles hide: (row) => hidden?, or null. No condition of a visitor matches
-      // one (odata-query.mjs, fetchxml-engine.mjs), so `null` and a negated condition do not tell which rows it is hidden in.
-      hiddenColumn: portalMask
+      // The columns column security hides from the caller or the visitor: (row) => hidden?, or null. No condition matches one
+      // (odata-query.mjs, fetchxml-engine.mjs), so `null` and a negated condition do not tell which rows it is hidden in.
+      hiddenColumn: options.backendRowsMask
         ? (mapping, column) => maskOf(mapping.logicalName)?.hiddenColumn?.(column) ?? null
         : undefined,
       readRows,
@@ -9459,6 +9459,18 @@ export class DataStore {
     else if (right === 'appendto') operation = 'appendTo';
     return { operation, unscopedCreate: operation === 'create' };
   }
+  /**
+   * Whether the Liquid tag writes the Parent permissions of a joined table into the query. The path ends at the row of the
+   * visitor's contact: without one in the data the query would lose rows that the permissions allow, so it stays unwritten.
+   */
+  writesLinkedParents(identity, options) {
+    if (options.liquidTag !== true || !identity.contactId || !this.state.mappings.contact) return false;
+    const mapping = this.resolveMapping('contact');
+    const rows =
+      this.primaryKeySubset(mapping, [identity.contactId]) ??
+      this.tableRows('contact').filter((row) => equal(row[mapping.idColumn], identity.contactId));
+    return rows.length > 0;
+  }
   preparePortalFetchXml(xml, identity, options) {
     const webapi = options.profile === 'webapi';
     const linkTypes = webapi ? this.observed?.webApiFetchXmlLinkTypes : this.observed?.liquidFetchXmlLinkTypes;
@@ -9484,6 +9496,7 @@ export class DataStore {
       forceScopedDistinct: !identity.admin,
       seedAliasesFromAuthoredLinks: native,
       liquidTag: options.liquidTag === true,
+      writeLinkedParents: this.writesLinkedParents(identity, options),
       ...this.liquidFetchPermissionOptions(options),
     });
     preview.authoredXml = authoredXml;
@@ -9610,6 +9623,7 @@ export class DataStore {
       forceScopedDistinct: options.portalRequest === true && !identity.admin,
       seedAliasesFromAuthoredLinks: nativeAdmission,
       liquidTag: options.liquidTag === true,
+      writeLinkedParents: this.writesLinkedParents(identity, options),
       ...(options.portalRequest === true ? this.liquidFetchPermissionOptions(options) : {}),
     });
     permissionQuery.authoredXml = authoredXml;

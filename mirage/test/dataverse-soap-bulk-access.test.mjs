@@ -63,11 +63,14 @@ const upserts = (xml) =>
 const responseType = (xml) => /<svc:ExecuteResult[^>]* i:type="r:(\w+)"/.exec(xml)?.[1];
 const errorCode = (xml) => Number(/<ErrorCode>(-?\d+)<\/ErrorCode>/.exec(xml)?.[1]);
 
+const MESSAGE_NAME = /<svc:ExecuteResult><a:ResponseName>(\w+)<\/a:ResponseName>/;
+const SESSION = 'x-ms-session-token';
+
 async function start(t) {
   const { api, store, token } = await signedInDataverse(t, { app: APP, secret: SECRET, state: fixtureState() });
   const web = jsonRequests({ api, token });
-  // The request shape of an SDK message without its own request class.
-  const execute = async (name, parameters) => {
+  // By default the request shape of an SDK message without its own request class.
+  const execute = async (name, parameters, type = 'OrganizationRequest') => {
     const response = await fetch(`${api.origin}/XRMServices/2011/Organization.svc/web`, {
       method: 'POST',
       headers: {
@@ -75,7 +78,7 @@ async function start(t) {
         'content-type': 'text/xml; charset=utf-8',
         soapaction: '"http://schemas.microsoft.com/xrm/2011/Contracts/Services/IOrganizationService/Execute"',
       },
-      body: `<s:Envelope ${HEADER}><s:Body><Execute xmlns="http://schemas.microsoft.com/xrm/2011/Contracts/Services"><request i:type="a:OrganizationRequest"><a:Parameters>${Object.entries(
+      body: `<s:Envelope ${HEADER}><s:Body><Execute xmlns="http://schemas.microsoft.com/xrm/2011/Contracts/Services"><request i:type="a:${type}"><a:Parameters>${Object.entries(
         parameters,
       )
         .map(([key, value]) => pair(key, value))
@@ -93,7 +96,7 @@ test('CreateMultiple answers the ids of the created rows in target order', async
     Targets: entities('z_item', [{ z_title: 'one' }, { id: KNOWN, z_title: 'two' }]),
   });
   assert.equal(answer.status, 200, answer.text);
-  assert.equal(responseType(answer.text), 'CreateMultipleResponse');
+  assert.equal(MESSAGE_NAME.exec(answer.text)?.[1], 'CreateMultiple');
   assert.match(answer.text, /<b:key>Ids<\/b:key><b:value i:type="f:ArrayOfguid">/);
   const ids = guids(answer.text);
   assert.equal(ids[1], KNOWN);
@@ -121,7 +124,7 @@ test('UpsertMultiple answers one UpsertResponse for each target, by id or by alt
     ]),
   });
   assert.equal(answer.status, 200, answer.text);
-  assert.equal(responseType(answer.text), 'UpsertMultipleResponse');
+  assert.equal(MESSAGE_NAME.exec(answer.text)?.[1], 'UpsertMultiple');
   assert.match(answer.text, /<b:key>Results<\/b:key><b:value i:type="a:ArrayOfUpsertResponse">/);
   const added = store.tableRows('z_item').find((row) => row.z_code === 'K2').z_itemid;
   assert.deepEqual(upserts(answer.text), [
@@ -166,9 +169,7 @@ test('elastic rows are upserted and deleted in bulk by id or by their id and par
     Targets: references([['z_event', null, { z_eventid: KNOWN, partitionid: 'p1' }]]),
   });
   assert.equal(answer.status, 200, answer.text);
-  // The SDK has no DeleteMultipleResponse class.
-  assert.equal(responseType(answer.text), 'OrganizationResponse');
-  assert.match(answer.text, /<a:ResponseName>DeleteMultiple<\/a:ResponseName>/);
+  assert.equal(MESSAGE_NAME.exec(answer.text)?.[1], 'DeleteMultiple');
   assert.deepEqual(titles('z_event'), ['second']);
 });
 
@@ -190,7 +191,7 @@ test('RetrievePrincipalAccess answers the rights of the Web API function', async
       Principal: single(table, id),
     });
     assert.equal(overSoap.status, 200, overSoap.text);
-    assert.equal(responseType(overSoap.text), 'RetrievePrincipalAccessResponse');
+    assert.equal(MESSAGE_NAME.exec(overSoap.text)?.[1], 'RetrievePrincipalAccess');
     const rights = /<b:key>AccessRights<\/b:key><b:value i:type="g:AccessRights">([^<]*)</.exec(overSoap.text)?.[1];
     assert.equal(rights, overWeb.json.AccessRights.replaceAll(',', ''), table);
   }
@@ -249,4 +250,47 @@ test('a bulk message refuses targets of two tables or of no table', async (t) =>
   assert.equal(mixed.status, 500, mixed.text);
   assert.match(mixed.text, /DeleteMultiple requires the parameter Targets with the rows of one table/);
   assert.deepEqual(titles('z_item'), []);
+});
+
+// @test-kind observation: recorded live 2026-12-22: the result of Execute with a plain OrganizationRequest names no type, and CreateMultiple, UpsertMultiple and DeleteMultiple on an elastic table answer no session token
+test('a plain OrganizationRequest is answered without a result type, and elastic bulk messages without a session token', async (t) => {
+  const { execute, titles } = await start(t);
+  const rows = (title) => ({ Targets: entities('z_event', [{ id: KNOWN, z_title: title, partitionid: 'p1' }]) });
+  const target = { Targets: references([['z_event', null, { z_eventid: KNOWN, partitionid: 'p1' }]]) };
+  for (const [name, parameters, left] of [
+    ['CreateMultiple', rows('made'), ['made']],
+    ['UpsertMultiple', rows('changed'), ['changed']],
+    ['DeleteMultiple', target, []],
+  ]) {
+    const answer = await execute(name, parameters);
+    assert.equal(answer.status, 200, answer.text);
+    assert.equal(MESSAGE_NAME.exec(answer.text)?.[1], name);
+    assert.ok(!answer.text.includes(SESSION), name);
+    assert.deepEqual(titles('z_event'), left);
+  }
+});
+
+test('a typed request keeps its response type, and one elastic row its session token', async (t) => {
+  const { execute } = await start(t);
+  const bulk = { Targets: entities('z_item', [{ z_title: 'one' }]) };
+  const typed = await execute('CreateMultiple', bulk, 'CreateMultipleRequest');
+  assert.equal(responseType(typed.text), 'CreateMultipleResponse', typed.text);
+  const target = entity('z_event', { id: KNOWN, z_title: 'one', partitionid: 'p1' })
+    .replace('<a:Entity>', '<b:value i:type="a:Entity">')
+    .replace('</a:Entity>', '</b:value>');
+  const single = await execute('Create', { Target: target }, 'CreateRequest');
+  assert.equal(responseType(single.text), 'CreateResponse', single.text);
+  assert.ok(single.text.includes(SESSION));
+});
+
+// @test-kind observation: recorded live 2026-12-22: RetrievePrincipalAccess of a record with an empty id faults with "objectId=Guid.Empty for entity=<table>"
+test('RetrievePrincipalAccess of an empty record id names the table', async (t) => {
+  const { web, execute } = await start(t);
+  const me = (await web('GET', 'WhoAmI')).json;
+  const answer = await execute('RetrievePrincipalAccess', {
+    Target: single('z_item'),
+    Principal: single('systemuser', me.UserId),
+  });
+  assert.equal(answer.status, 500, answer.text);
+  assert.match(answer.text, />objectId=Guid\.Empty for entity=z_item</);
 });

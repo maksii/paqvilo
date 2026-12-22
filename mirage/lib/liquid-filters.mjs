@@ -1536,7 +1536,7 @@ export function createFilters(host = {}) {
       if (isDate(input)) return dateToNetString(input);
       if (input instanceof KeyValuePair && input.silent) return '';
       if (typeof input !== 'string') return jsonSerialize(input, new Set());
-      // Recorded for a value read straight from a request object.
+      // Recorded for text of the request and the user, whatever made it (liquid-request-text.mjs).
       if (this?.encodedFilterSource) return input;
       return `"${input.trim()}"`;
     },

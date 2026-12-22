@@ -282,7 +282,7 @@ test('a filter of an output reads the encoded value, whichever filter comes firs
   const render = site();
   for (const [source, expected] of [
     ['{{ params.q | url_decode }}', `${ONCE}|tail`],
-    ['{{ params.q | url_decode | json }}', `"${ONCE}|tail"`],
+    ['{{ params.q | url_decode | json }}', `${ONCE}|tail`],
     ["{{ params.q | url_decode | append: '' }}", `${ONCE}|tail`],
     ["{{ params.q | url_decode | default: 'x' }}", `${ONCE}|tail`],
     ['{{ params.q | url_decode | escape }}', `${ONCE}|tail`],
@@ -296,7 +296,7 @@ test('url_decode of an output decodes percent-encoded markup after the encoding'
   const render = site();
   const query = { q: '%3Cb%3E"&' };
   assert.equal(await render('{{ params.q | url_decode }}', query), '<b>&quot;&amp;');
-  assert.equal(await render('{{ params.q | url_decode | json }}', query), '"<b>&quot;&amp;"');
+  assert.equal(await render('{{ params.q | url_decode | json }}', query), '<b>&quot;&amp;');
   assert.equal(await render('{{ params.q | url_decode | strip_html }}', query), '&quot;&amp;');
 });
 
@@ -314,14 +314,14 @@ test('a value that an assignment filters, splits or appends prints as sent', asy
   const tail = SENT;
   for (const [source, expected] of [
     ['{% assign x = params.q | url_decode %}{{ x }}', tail],
-    ['{% assign x = params.q | url_decode %}{{ x | json }}', `"${tail}"`],
+    ['{% assign x = params.q | url_decode %}{{ x | json }}', tail],
     ['{% assign a = params.q %}{{ a | url_decode }}', tail],
     ["{% assign d = params.q | url_decode | split: '|' %}{{ d | first }}", `"<&'`],
     ["{% assign d = params.q | url_decode | split: '|' %}{{ d.first }}", `"<&'`],
     ["{% assign d = params.q | url_decode | split: '|' %}{% for x in d %}{{ x }}{% endfor %}", `"<&'tail`],
     ["{% assign p = params.q | split: '|' %}{% capture c %}{{ p[0] }}{% endcapture %}{{ c }}", `"<&'`],
     ["{% assign p = params.w | split: '|' %}{% capture c %}{{ p[0] }}{% endcapture %}{{ c }}", 'a&b'],
-    ["{% assign s = 'x' | append: params.q %}{{ s | json }}", `"x${tail}"`],
+    ["{% assign s = 'x' | append: params.q %}{{ s | json }}", `x${tail}`],
     ["{% assign s = 'x' | append: params.q %}{{ s | strip }}", `x${tail}`],
     ["{% assign s = 'x' | append: params.q %}{% capture c %}{{ s }}{% endcapture %}{{ c }}", `x${tail}`],
     ['{% assign a = params.q %}{% capture c %}{{ a }}{% endcapture %}{{ c | strip }}', tail],
@@ -405,11 +405,11 @@ test('an assigned user column prints as it is stored', async () => {
     [`${name}{{ n | url_decode }}`, USER.name],
     [`${name}{{ n | size }}`, '5'],
     [`${name}{{ n | escape }}`, NAME],
-    [`${name}{{ n | json }}`, `"${USER.name}"`],
+    [`${name}{{ n | json }}`, USER.name],
     [`${name}{% capture c %}{{ n }}{% endcapture %}{{ c }}`, USER.name],
     ['{% assign n = user.marked %}{{ n }}', '<b>&'],
     // Encoded when the text holds a less-than sign.
-    ['{% assign n = user.marked %}{{ n | json }}', '"&lt;b&gt;&amp;"'],
+    ['{% assign n = user.marked %}{{ n | json }}', '&lt;b&gt;&amp;'],
   ])
     assert.equal(await render(source), expected, source);
 });
