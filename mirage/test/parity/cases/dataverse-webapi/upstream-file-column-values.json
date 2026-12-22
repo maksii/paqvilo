@@ -1,0 +1,530 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "dataverse-webapi",
+  "suite": "upstream-file-column-values",
+  "oracle": {
+    "kind": "native",
+    "name": "Dataverse Web API",
+    "version": "9.2",
+    "scope": "A file column written as a value: the file id of another row on a row without and with a file and on a new row, an id no file has, and null on a row with a file: the answer, the column and its download after it. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-file-column-values-a",
+      "sha256": "a8da7f6953a0effe80396badff4456dc423815ccd8eb376795103497efa2e62c",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-file-column-values-b",
+      "sha256": "1d2c503150ca73d71fd8ec42a047c9430be92d6d872527eafdb9c2f63267ec0e",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "empty:foreign-id",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "ctso_upfiles",
+            "body": {
+              "ctso_upfileid": "c5c5c5c5-0000-4000-8000-000000009500",
+              "ctso_name": "one"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_upfiles",
+            "body": {
+              "ctso_upfileid": "c5c5c5c5-0000-4000-8000-000000009501",
+              "ctso_name": "two"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_upfiles",
+            "body": {
+              "ctso_upfileid": "c5c5c5c5-0000-4000-8000-000000009502",
+              "ctso_name": "three"
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009500)/ctso_doc",
+            "file": {
+              "name": "one.txt",
+              "text": "content one"
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009502)/ctso_doc",
+            "file": {
+              "name": "three.txt",
+              "text": "content three"
+            }
+          },
+          {
+            "method": "GET",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009500)?$select=ctso_doc,ctso_doc_name"
+          },
+          {
+            "method": "GET",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009502)?$select=ctso_doc,ctso_doc_name"
+          }
+        ],
+        "request": {
+          "method": "PATCH",
+          "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009501)",
+          "body": {
+            "ctso_doc": "<id 1>"
+          }
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009501)?$select=ctso_doc,ctso_doc_name"
+          },
+          {
+            "method": "GET",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009501)/ctso_doc/$value"
+          },
+          {
+            "method": "GET",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009500)/ctso_doc/$value"
+          }
+        ]
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "body": null,
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "ctso_doc": null,
+              "ctso_upfileid": "c5c5c5c5-0000-4000-8000-000000009501",
+              "ctso_doc_name": null
+            }
+          },
+          {
+            "status": 404,
+            "error": {
+              "code": "0x80040217",
+              "message": "No file attachment found for attribute: ctso_doc EntityId: c5c5c5c5-0000-4000-8000-000000009501."
+            },
+            "body": null
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": "content one"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "filled:foreign-id",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "ctso_upfiles",
+            "body": {
+              "ctso_upfileid": "c5c5c5c5-0000-4000-8000-000000009510",
+              "ctso_name": "one"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_upfiles",
+            "body": {
+              "ctso_upfileid": "c5c5c5c5-0000-4000-8000-000000009511",
+              "ctso_name": "two"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_upfiles",
+            "body": {
+              "ctso_upfileid": "c5c5c5c5-0000-4000-8000-000000009512",
+              "ctso_name": "three"
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009510)/ctso_doc",
+            "file": {
+              "name": "one.txt",
+              "text": "content one"
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009512)/ctso_doc",
+            "file": {
+              "name": "three.txt",
+              "text": "content three"
+            }
+          },
+          {
+            "method": "GET",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009510)?$select=ctso_doc,ctso_doc_name"
+          },
+          {
+            "method": "GET",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009512)?$select=ctso_doc,ctso_doc_name"
+          }
+        ],
+        "request": {
+          "method": "PATCH",
+          "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009512)",
+          "body": {
+            "ctso_doc": "<id 1>"
+          }
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009512)?$select=ctso_doc,ctso_doc_name"
+          },
+          {
+            "method": "GET",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009512)/ctso_doc/$value"
+          },
+          {
+            "method": "GET",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009510)/ctso_doc/$value"
+          }
+        ]
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "body": null,
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "ctso_doc": "<id 2>",
+              "ctso_upfileid": "c5c5c5c5-0000-4000-8000-000000009512",
+              "ctso_doc_name": "three.txt"
+            }
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": "content three"
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": "content one"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "empty:unknown-id",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "ctso_upfiles",
+            "body": {
+              "ctso_upfileid": "c5c5c5c5-0000-4000-8000-000000009520",
+              "ctso_name": "one"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_upfiles",
+            "body": {
+              "ctso_upfileid": "c5c5c5c5-0000-4000-8000-000000009521",
+              "ctso_name": "two"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_upfiles",
+            "body": {
+              "ctso_upfileid": "c5c5c5c5-0000-4000-8000-000000009522",
+              "ctso_name": "three"
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009520)/ctso_doc",
+            "file": {
+              "name": "one.txt",
+              "text": "content one"
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009522)/ctso_doc",
+            "file": {
+              "name": "three.txt",
+              "text": "content three"
+            }
+          },
+          {
+            "method": "GET",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009520)?$select=ctso_doc,ctso_doc_name"
+          },
+          {
+            "method": "GET",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009522)?$select=ctso_doc,ctso_doc_name"
+          }
+        ],
+        "request": {
+          "method": "PATCH",
+          "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009521)",
+          "body": {
+            "ctso_doc": "c5c5c5c5-0000-4000-8000-000000009523"
+          }
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009521)?$select=ctso_doc,ctso_doc_name"
+          },
+          {
+            "method": "GET",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009521)/ctso_doc/$value"
+          }
+        ]
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "body": null,
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "ctso_doc": null,
+              "ctso_upfileid": "c5c5c5c5-0000-4000-8000-000000009521",
+              "ctso_doc_name": null
+            }
+          },
+          {
+            "status": 404,
+            "error": {
+              "code": "0x80040217",
+              "message": "No file attachment found for attribute: ctso_doc EntityId: c5c5c5c5-0000-4000-8000-000000009521."
+            },
+            "body": null
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "filled:null",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "ctso_upfiles",
+            "body": {
+              "ctso_upfileid": "c5c5c5c5-0000-4000-8000-000000009530",
+              "ctso_name": "one"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_upfiles",
+            "body": {
+              "ctso_upfileid": "c5c5c5c5-0000-4000-8000-000000009531",
+              "ctso_name": "two"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_upfiles",
+            "body": {
+              "ctso_upfileid": "c5c5c5c5-0000-4000-8000-000000009532",
+              "ctso_name": "three"
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009530)/ctso_doc",
+            "file": {
+              "name": "one.txt",
+              "text": "content one"
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009532)/ctso_doc",
+            "file": {
+              "name": "three.txt",
+              "text": "content three"
+            }
+          },
+          {
+            "method": "GET",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009530)?$select=ctso_doc,ctso_doc_name"
+          },
+          {
+            "method": "GET",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009532)?$select=ctso_doc,ctso_doc_name"
+          }
+        ],
+        "request": {
+          "method": "PATCH",
+          "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009532)",
+          "body": {
+            "ctso_doc": null
+          }
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009532)?$select=ctso_doc,ctso_doc_name"
+          },
+          {
+            "method": "GET",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009532)/ctso_doc/$value"
+          }
+        ]
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "body": null,
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "ctso_doc": "<id 2>",
+              "ctso_upfileid": "c5c5c5c5-0000-4000-8000-000000009532",
+              "ctso_doc_name": "three.txt"
+            }
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": "content three"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "create:foreign-id",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "ctso_upfiles",
+            "body": {
+              "ctso_upfileid": "c5c5c5c5-0000-4000-8000-000000009540",
+              "ctso_name": "one"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_upfiles",
+            "body": {
+              "ctso_upfileid": "c5c5c5c5-0000-4000-8000-000000009541",
+              "ctso_name": "two"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_upfiles",
+            "body": {
+              "ctso_upfileid": "c5c5c5c5-0000-4000-8000-000000009542",
+              "ctso_name": "three"
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009540)/ctso_doc",
+            "file": {
+              "name": "one.txt",
+              "text": "content one"
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009542)/ctso_doc",
+            "file": {
+              "name": "three.txt",
+              "text": "content three"
+            }
+          },
+          {
+            "method": "GET",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009540)?$select=ctso_doc,ctso_doc_name"
+          },
+          {
+            "method": "GET",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009542)?$select=ctso_doc,ctso_doc_name"
+          }
+        ],
+        "request": {
+          "method": "POST",
+          "path": "ctso_upfiles",
+          "body": {
+            "ctso_upfileid": "c5c5c5c5-0000-4000-8000-000000009543",
+            "ctso_name": "ctso file 4",
+            "ctso_doc": "<id 1>"
+          }
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009543)?$select=ctso_doc,ctso_doc_name"
+          },
+          {
+            "method": "GET",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009543)/ctso_doc/$value"
+          }
+        ]
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "body": null,
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "ctso_doc": null,
+              "ctso_upfileid": "c5c5c5c5-0000-4000-8000-000000009543",
+              "ctso_doc_name": null
+            }
+          },
+          {
+            "status": 404,
+            "error": {
+              "code": "0x80040217",
+              "message": "No file attachment found for attribute: ctso_doc EntityId: c5c5c5c5-0000-4000-8000-000000009543."
+            },
+            "body": null
+          }
+        ]
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

@@ -63,5 +63,99 @@
     "/fault/code": "The organization service answers RetrieveVersion, and ExecuteMultiple and ExecuteTransaction that hold plain requests, over SOAP; Mirage answers that the message is not simulated (recorded 2026-12-22, two runs).",
     "/fault/message": "The organization service answers RetrieveVersion, and ExecuteMultiple and ExecuteTransaction that hold plain requests, over SOAP; Mirage answers that the message is not simulated (recorded 2026-12-22, two runs).",
     "/fault/index": "The organization service answers RetrieveVersion, and ExecuteMultiple and ExecuteTransaction that hold plain requests, over SOAP; Mirage answers that the message is not simulated (recorded 2026-12-22, two runs)."
+  },
+  "upstream-closed-email#sent:subject": {
+    "/fault/code": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/fault/message": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/after/0/body/senton": "SendEmail stamps senton, with IssueSend false too; Mirage leaves it empty (recorded 2026-12-22, two runs).",
+    "/after/0/body/subject": "SendEmail adds a tracking token to the subject of the email; Mirage leaves the subject as it is (recorded 2026-12-22, two runs).",
+    "/after/0/body/isunsafe": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs).",
+    "/after/0/body/safedescription": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs)."
+  },
+  "upstream-closed-email#sent:send": {
+    "/status": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/result": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/after/0/body/senton": "SendEmail stamps senton, with IssueSend false too; Mirage leaves it empty (recorded 2026-12-22, two runs).",
+    "/after/0/body/subject": "SendEmail adds a tracking token to the subject of the email; Mirage leaves the subject as it is (recorded 2026-12-22, two runs).",
+    "/after/0/body/isunsafe": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs).",
+    "/after/0/body/safedescription": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs).",
+    "/fault": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs)."
+  },
+  "upstream-file-column-values#empty:foreign-id": {
+    "/status": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/result": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/fault": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs)."
+  },
+  "upstream-file-column-values#filled:foreign-id": {
+    "/status": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/result": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/fault": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs)."
+  },
+  "upstream-queue-items#first-queue": {
+    "/status": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/result": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/after/0/body/value": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/fault": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs)."
+  },
+  "upstream-queue-items#other-queue": {
+    "/status": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/result": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/after/0/body/value/0/_queueid_value": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/fault": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs)."
+  },
+  "upstream-queue-items#wrong-source": {
+    "/fault/code": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/fault/message": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs)."
+  },
+  "upstream-upsert-identities#id-only": {
+    "/status": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/result": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/after/0/body/value/0/ctso_name": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/fault": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs)."
+  },
+  "upstream-upsert-identities#key-only": {
+    "/status": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/result": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/after/0/body/value/1/ctso_name": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/fault": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs)."
+  },
+  "upstream-upsert-identities#id-and-other-key": {
+    "/status": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/result": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/after/0/body/value/1/ctso_name": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/fault": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs)."
+  },
+  "upstream-upsert-identities#id-and-own-key": {
+    "/status": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/result": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/after/0/body/value/0/ctso_name": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/fault": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs)."
+  },
+  "upstream-upsert-identities#id-and-unknown-key": {
+    "/fault/code": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/fault/message": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs)."
+  },
+  "upstream-upsert-identities#unknown-id-and-key": {
+    "/fault/code": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/fault/message": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs)."
+  },
+  "upstream-upsert-identities#unknown-id-and-unknown-key": {
+    "/status": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/result": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/after/0/body/value": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/fault": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs)."
+  },
+  "upstream-upsert-identities#id-and-other-key-with-column": {
+    "/status": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/result": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/after/0/body/value/1/ctso_name": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/after/0/body/value/1/ctso_code": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/fault": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs)."
+  },
+  "upstream-upsert-identities#update:id-and-other-key": {
+    "/status": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/result": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/after/0/body/value/1/ctso_name": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs).",
+    "/fault": "The service reads the message of an Execute request without an i:type, a plain OrganizationRequest, from its RequestName; Mirage takes the element name request for it and answers that the message is not simulated (recorded 2026-12-22, two runs)."
   }
 }

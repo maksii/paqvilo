@@ -105,5 +105,166 @@
     "/body/@odata.type": "A custom API whose only output is a reference answers the row with only its key, HTTP 204 for a null reference, and a reference beside other outputs is an object with only the key; Mirage answers an object with id and logical_name (recorded 2026-12-22, two runs).",
     "/body/ctso_upstateid": "A custom API whose only output is a reference answers the row with only its key, HTTP 204 for a null reference, and a reference beside other outputs is an object with only the key; Mirage answers an object with id and logical_name (recorded 2026-12-22, two runs).",
     "/body/Row": "A custom API whose only output is a reference answers the row with only its key, HTTP 204 for a null reference, and a reference beside other outputs is an object with only the key; Mirage answers an object with id and logical_name (recorded 2026-12-22, two runs)."
+  },
+  "upstream-bulk-delete-counts#parent-then-child-query": {
+    "/after/0/body/value/0/failurecount": "A BulkDelete job records no failure for a child that the delete of its parent removed before the job came to it; Mirage records one (recorded 2026-12-22, two runs).",
+    "/after/1/body/value": "A BulkDelete job records no failure for a child that the delete of its parent removed before the job came to it; Mirage records one (recorded 2026-12-22, two runs)."
+  },
+  "upstream-bulk-delete-counts#one-query": {
+    "/after/0/body/value/0/failurecount": "A BulkDelete job counts every row its query found as deleted, also a child that the delete of its parent had removed; Mirage counts and records a failure for the child (recorded 2026-12-22, two runs).",
+    "/after/0/body/value/0/successcount": "A BulkDelete job counts every row its query found as deleted, also a child that the delete of its parent had removed; Mirage counts and records a failure for the child (recorded 2026-12-22, two runs).",
+    "/after/1/body/value": "A BulkDelete job counts every row its query found as deleted, also a child that the delete of its parent had removed; Mirage counts and records a failure for the child (recorded 2026-12-22, two runs)."
+  },
+  "upstream-bulk-delete-counts#one-query-three-children": {
+    "/after/0/body/value/0/failurecount": "A BulkDelete job counts every row its query found as deleted, also a child that the delete of its parent had removed; Mirage counts and records a failure for the child (recorded 2026-12-22, two runs).",
+    "/after/0/body/value/0/successcount": "A BulkDelete job counts every row its query found as deleted, also a child that the delete of its parent had removed; Mirage counts and records a failure for the child (recorded 2026-12-22, two runs).",
+    "/after/1/body/value": "A BulkDelete job counts every row its query found as deleted, also a child that the delete of its parent had removed; Mirage counts and records a failure for the child (recorded 2026-12-22, two runs)."
+  },
+  "upstream-closed-email#draft:send": {
+    "/body/Subject": "SendEmail adds a tracking token to the subject of the email; Mirage leaves the subject as it is (recorded 2026-12-22, two runs).",
+    "/after/0/body/subject": "SendEmail adds a tracking token to the subject of the email; Mirage leaves the subject as it is (recorded 2026-12-22, two runs).",
+    "/after/0/body/senton": "SendEmail stamps senton, with IssueSend false too; Mirage leaves it empty (recorded 2026-12-22, two runs).",
+    "/after/0/body/safedescription": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs).",
+    "/after/0/body/isunsafe": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs)."
+  },
+  "upstream-closed-email#sent:subject": {
+    "/status": "The subject and the description of an email that is not a draft cannot be changed, and the service answers 405; Mirage changes them (recorded 2026-12-22, two runs).",
+    "/error": "The subject and the description of an email that is not a draft cannot be changed, and the service answers 405; Mirage changes them (recorded 2026-12-22, two runs).",
+    "/after/0/body/subject": "The subject and the description of an email that is not a draft cannot be changed, and the service answers 405; Mirage changes them (recorded 2026-12-22, two runs).",
+    "/after/0/body/senton": "SendEmail stamps senton, with IssueSend false too; Mirage leaves it empty (recorded 2026-12-22, two runs).",
+    "/after/0/body/safedescription": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs).",
+    "/after/0/body/isunsafe": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs)."
+  },
+  "upstream-closed-email#sent:send": {
+    "/body/Subject": "SendEmail adds a tracking token to the subject of the email; Mirage leaves the subject as it is (recorded 2026-12-22, two runs).",
+    "/after/0/body/subject": "SendEmail adds a tracking token to the subject of the email; Mirage leaves the subject as it is (recorded 2026-12-22, two runs).",
+    "/after/0/body/senton": "SendEmail stamps senton, with IssueSend false too; Mirage leaves it empty (recorded 2026-12-22, two runs).",
+    "/after/0/body/safedescription": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs).",
+    "/after/0/body/isunsafe": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs)."
+  },
+  "upstream-closed-email#sent:reopen": {
+    "/after/0/body/senton": "SendEmail stamps senton, with IssueSend false too; Mirage leaves it empty (recorded 2026-12-22, two runs).",
+    "/after/0/body/subject": "SendEmail adds a tracking token to the subject of the email; Mirage leaves the subject as it is (recorded 2026-12-22, two runs).",
+    "/after/0/body/isunsafe": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs).",
+    "/after/0/body/safedescription": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs).",
+    "/after/2/body/senton": "SendEmail stamps senton, with IssueSend false too; Mirage leaves it empty (recorded 2026-12-22, two runs).",
+    "/after/2/body/isunsafe": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs).",
+    "/after/2/body/safedescription": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs)."
+  },
+  "upstream-closed-email#completed:subject": {
+    "/status": "The subject and the description of an email that is not a draft cannot be changed, and the service answers 405; Mirage changes them (recorded 2026-12-22, two runs).",
+    "/error": "The subject and the description of an email that is not a draft cannot be changed, and the service answers 405; Mirage changes them (recorded 2026-12-22, two runs).",
+    "/after/0/body/subject": "The subject and the description of an email that is not a draft cannot be changed, and the service answers 405; Mirage changes them (recorded 2026-12-22, two runs).",
+    "/after/0/body/safedescription": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs).",
+    "/after/0/body/isunsafe": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs)."
+  },
+  "upstream-closed-email#completed:description": {
+    "/status": "The subject and the description of an email that is not a draft cannot be changed, and the service answers 405; Mirage changes them (recorded 2026-12-22, two runs).",
+    "/error": "The subject and the description of an email that is not a draft cannot be changed, and the service answers 405; Mirage changes them (recorded 2026-12-22, two runs).",
+    "/after/0/body/description": "The subject and the description of an email that is not a draft cannot be changed, and the service answers 405; Mirage changes them (recorded 2026-12-22, two runs).",
+    "/after/0/body/safedescription": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs).",
+    "/after/0/body/isunsafe": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs)."
+  },
+  "upstream-closed-email#completed:priority": {
+    "/after/0/body/safedescription": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs).",
+    "/after/0/body/isunsafe": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs)."
+  },
+  "upstream-closed-email#completed:send": {
+    "/body/Subject": "SendEmail adds a tracking token to the subject of the email; Mirage leaves the subject as it is (recorded 2026-12-22, two runs).",
+    "/after/0/body/senton": "SendEmail stamps senton, with IssueSend false too; Mirage leaves it empty (recorded 2026-12-22, two runs).",
+    "/after/0/body/subject": "SendEmail adds a tracking token to the subject of the email; Mirage leaves the subject as it is (recorded 2026-12-22, two runs).",
+    "/after/0/body/isunsafe": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs).",
+    "/after/0/body/safedescription": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs)."
+  },
+  "upstream-closed-email#canceled:subject": {
+    "/status": "The subject and the description of an email that is not a draft cannot be changed, and the service answers 405; Mirage changes them (recorded 2026-12-22, two runs).",
+    "/error": "The subject and the description of an email that is not a draft cannot be changed, and the service answers 405; Mirage changes them (recorded 2026-12-22, two runs).",
+    "/after/0/body/subject": "The subject and the description of an email that is not a draft cannot be changed, and the service answers 405; Mirage changes them (recorded 2026-12-22, two runs).",
+    "/after/0/body/isunsafe": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs).",
+    "/after/0/body/safedescription": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs)."
+  },
+  "upstream-closed-email#canceled:send": {
+    "/body/Subject": "SendEmail adds a tracking token to the subject of the email; Mirage leaves the subject as it is (recorded 2026-12-22, two runs).",
+    "/after/0/body/senton": "SendEmail stamps senton, with IssueSend false too; Mirage leaves it empty (recorded 2026-12-22, two runs).",
+    "/after/0/body/subject": "SendEmail adds a tracking token to the subject of the email; Mirage leaves the subject as it is (recorded 2026-12-22, two runs).",
+    "/after/0/body/isunsafe": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs).",
+    "/after/0/body/safedescription": "A read that selects the description of an email also answers safedescription and isunsafe; Mirage answers only the selected columns (recorded 2026-12-22, two runs)."
+  },
+  "upstream-elastic-changes#change-p1": {
+    "/body/value": "The delta of an elastic table has an entry for the row of the partition that changed; Mirage has an entry for every row with that id (recorded 2026-12-22, two runs).",
+    "/after/0/body/value/0/versionnumber": "A read of an elastic table answers versionnumber beside the selected columns; Mirage answers only the selected columns (recorded 2026-12-22, two runs).",
+    "/after/0/body/value/1/versionnumber": "A read of an elastic table answers versionnumber beside the selected columns; Mirage answers only the selected columns (recorded 2026-12-22, two runs)."
+  },
+  "upstream-elastic-changes#delete-p2": {
+    "/after/0/body/value/0/versionnumber": "A read of an elastic table answers versionnumber beside the selected columns; Mirage answers only the selected columns (recorded 2026-12-22, two runs)."
+  },
+  "upstream-elastic-changes#change-p1-delete-p2": {
+    "/body/value": "The delta of an elastic table has an entry for each partition whose row changed or was deleted, in the order of the changes; Mirage has only the last state of the id (recorded 2026-12-22, two runs).",
+    "/after/0/body/value/0/versionnumber": "A read of an elastic table answers versionnumber beside the selected columns; Mirage answers only the selected columns (recorded 2026-12-22, two runs)."
+  },
+  "upstream-elastic-changes#delete-p2-change-p1": {
+    "/body/value": "The delta of an elastic table has an entry for each partition whose row changed or was deleted, in the order of the changes; Mirage has only the last state of the id (recorded 2026-12-22, two runs).",
+    "/after/0/body/value/0/versionnumber": "A read of an elastic table answers versionnumber beside the selected columns; Mirage answers only the selected columns (recorded 2026-12-22, two runs)."
+  },
+  "upstream-elastic-changes#change-both": {
+    "/after/0/body/value/0/versionnumber": "A read of an elastic table answers versionnumber beside the selected columns; Mirage answers only the selected columns (recorded 2026-12-22, two runs).",
+    "/after/0/body/value/1/versionnumber": "A read of an elastic table answers versionnumber beside the selected columns; Mirage answers only the selected columns (recorded 2026-12-22, two runs)."
+  },
+  "upstream-elastic-changes#delete-both": {
+    "/body/value": "The delta of an elastic table has an entry for each partition whose row changed or was deleted, in the order of the changes; Mirage has only the last state of the id (recorded 2026-12-22, two runs)."
+  },
+  "upstream-elastic-changes#change-p1-delete-p1": {
+    "/after/0/body/value/0/versionnumber": "A read of an elastic table answers versionnumber beside the selected columns; Mirage answers only the selected columns (recorded 2026-12-22, two runs)."
+  },
+  "upstream-elastic-changes#columns-of-a-change": {
+    "/body/value": "A changed entry in the delta of an elastic table also holds the owner, creation, change and version columns, although $select names two; Mirage holds the selected columns, for every row with that id (recorded 2026-12-22, two runs)."
+  },
+  "upstream-file-column-values#empty:foreign-id": {
+    "/after/0/body/ctso_doc": "A value written into a file column is accepted and changes nothing; Mirage stores the id, and the row answers the file of the other row (recorded 2026-12-22, two runs).",
+    "/after/1/status": "A value written into a file column is accepted and changes nothing; Mirage stores the id, and the row answers the file of the other row (recorded 2026-12-22, two runs).",
+    "/after/1/error": "A value written into a file column is accepted and changes nothing; Mirage stores the id, and the row answers the file of the other row (recorded 2026-12-22, two runs).",
+    "/after/1/body": "A value written into a file column is accepted and changes nothing; Mirage stores the id, and the row answers the file of the other row (recorded 2026-12-22, two runs)."
+  },
+  "upstream-file-column-values#filled:foreign-id": {
+    "/after/0/body/ctso_doc": "A value written into a file column is accepted and changes nothing; Mirage stores the id, and the row answers the file of the other row (recorded 2026-12-22, two runs).",
+    "/after/1/body": "A value written into a file column is accepted and changes nothing; Mirage stores the id, and the row answers the file of the other row (recorded 2026-12-22, two runs)."
+  },
+  "upstream-file-column-values#empty:unknown-id": {
+    "/after/0/body/ctso_doc": "A value written into a file column is accepted and changes nothing; Mirage stores the id, and the row answers the file of the other row (recorded 2026-12-22, two runs)."
+  },
+  "upstream-file-column-values#filled:null": {
+    "/after/0/body/ctso_doc": "A value written into a file column is accepted and changes nothing; Mirage removes the file for null (recorded 2026-12-22, two runs).",
+    "/after/1/status": "A value written into a file column is accepted and changes nothing; Mirage removes the file for null (recorded 2026-12-22, two runs).",
+    "/after/1/error": "A value written into a file column is accepted and changes nothing; Mirage removes the file for null (recorded 2026-12-22, two runs).",
+    "/after/1/body": "A value written into a file column is accepted and changes nothing; Mirage removes the file for null (recorded 2026-12-22, two runs)."
+  },
+  "upstream-file-column-values#create:foreign-id": {
+    "/after/0/body/ctso_doc": "A value written into a file column is accepted and changes nothing; Mirage stores the id, and the row answers the file of the other row (recorded 2026-12-22, two runs).",
+    "/after/1/status": "A value written into a file column is accepted and changes nothing; Mirage stores the id, and the row answers the file of the other row (recorded 2026-12-22, two runs).",
+    "/after/1/error": "A value written into a file column is accepted and changes nothing; Mirage stores the id, and the row answers the file of the other row (recorded 2026-12-22, two runs).",
+    "/after/1/body": "A value written into a file column is accepted and changes nothing; Mirage stores the id, and the row answers the file of the other row (recorded 2026-12-22, two runs)."
+  },
+  "upstream-queue-items#same-queue": {
+    "/body/QueueItemId": "AddToQueue for a row that is in a queue moves its queue item and answers the same id; Mirage creates a new queue item (recorded 2026-12-22, two runs).",
+    "/after/0/body/value": "AddToQueue for a row that is in a queue moves its queue item and answers the same id; Mirage creates a new queue item (recorded 2026-12-22, two runs)."
+  },
+  "upstream-queue-items#other-queue": {
+    "/body/QueueItemId": "AddToQueue for a row that is in a queue moves its queue item and answers the same id; Mirage creates a new queue item (recorded 2026-12-22, two runs).",
+    "/after/0/body/value": "AddToQueue for a row that is in a queue moves its queue item and answers the same id; Mirage creates a new queue item (recorded 2026-12-22, two runs)."
+  },
+  "upstream-queue-items#right-source": {
+    "/body/QueueItemId": "AddToQueue for a row that is in a queue moves its queue item and answers the same id; Mirage creates a new queue item (recorded 2026-12-22, two runs).",
+    "/after/0/body/value/0/queueitemid": "AddToQueue for a row that is in a queue moves its queue item and answers the same id; Mirage creates a new queue item (recorded 2026-12-22, two runs)."
+  },
+  "upstream-queue-items#wrong-source": {
+    "/status": "AddToQueue refuses a SourceQueue the row is not in and moves nothing; Mirage adds the row to the queue (recorded 2026-12-22, two runs).",
+    "/error": "AddToQueue refuses a SourceQueue the row is not in and moves nothing; Mirage adds the row to the queue (recorded 2026-12-22, two runs).",
+    "/body": "AddToQueue refuses a SourceQueue the row is not in and moves nothing; Mirage adds the row to the queue (recorded 2026-12-22, two runs).",
+    "/after/0/body/value": "AddToQueue refuses a SourceQueue the row is not in and moves nothing; Mirage adds the row to the queue (recorded 2026-12-22, two runs)."
+  },
+  "upstream-queue-items#second-item": {
+    "/status": "A row has one active queue item and the service refuses to create a second; Mirage creates it (recorded 2026-12-22, two runs).",
+    "/error": "A row has one active queue item and the service refuses to create a second; Mirage creates it (recorded 2026-12-22, two runs).",
+    "/after/0/body/value": "A row has one active queue item and the service refuses to create a second; Mirage creates it (recorded 2026-12-22, two runs)."
   }
 }

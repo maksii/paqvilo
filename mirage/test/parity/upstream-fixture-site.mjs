@@ -1,6 +1,6 @@
 // The invented site and organization behind the upstream-* replay suites (paqvilo-developer upstream-feedback-parity,
 // recorded 2026-12-22 on an Enhanced, Bootstrap 5 site with classic table permissions and on its Dataverse organization):
-// seventeen tables under the invented prefix ctso_, the visitor's one web role with its table permissions, the Web API
+// the tables of the invented prefix ctso_, the visitor's one web role with its table permissions, the Web API
 // settings, the seeded rows and the basic and multistep forms the recordings posted. The names have the length of the
 // recorded ones, so a character position in a recorded parse error still holds.
 // One simulator serves the site and its organization. A request takes one of these lanes, as it was recorded:
@@ -15,6 +15,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../../server.mjs';
+import { builtInKey } from '../../lib/dataverse-elastic.mjs';
 import { dispatchSdkCall } from '../../lib/plugin-clr.mjs';
 import { signInHeaders } from '../../testing/session.mjs';
 import { makeTemporaryDirectory, removeFixtureDirectory } from '../../testing/owned-fixture.mjs';
@@ -56,6 +57,12 @@ export const upstreamRows = Object.fromEntries(Object.entries(ROW).map(([key, n]
 const text = { dataverseType: 'nvarchar', maxLength: 200 };
 const lookup = (target) => ({ dataverseType: 'lookup', targets: [target] });
 const one = (column, target) => ({ [column]: { entity: target, from: column, to: `${target}id`, many: false } });
+// The same, for a relationship whose Delete cascades.
+const cascading = (column, target) => {
+  const relationship = one(column, target);
+  relationship[column].cascade = { delete: 'Cascade' };
+  return relationship;
+};
 const STATE = {
   dataverseType: 'state',
   options: [
@@ -217,6 +224,32 @@ const mappings = () => ({
     one('ctso_parent', 'ctso_upparent'),
   ),
   ctso_upelastic: { ...table('ctso_upelastic', 'ctso_upelastics'), tableType: 'Elastic' },
+  // The tables of the message recordings (paqvilo-developer online-behaviour-parity/flows-messages): an alternate key, a
+  // parent whose delete cascades to its child, a table related to itself and an elastic table with change tracking.
+  ctso_upkey: {
+    ...table('ctso_upkey', 'ctso_upkeys', { ctso_code: { ...text, displayName: 'Code' } }),
+    alternateKeys: [{ name: 'ctso_upkeycode', displayName: 'Code key', attributes: ['ctso_code'] }],
+  },
+  ctso_upfile: table('ctso_upfile', 'ctso_upfiles', { ctso_doc: { dataverseType: 'file', MaxSizeInKB: 1024 } }),
+  ctso_uptop: table('ctso_uptop', 'ctso_uptops'),
+  ctso_upsub: table(
+    'ctso_upsub',
+    'ctso_upsubs',
+    { ctso_top: lookup('ctso_uptop') },
+    cascading('ctso_top', 'ctso_uptop'),
+  ),
+  ctso_upnode: table(
+    'ctso_upnode',
+    'ctso_upnodes',
+    { ctso_above: lookup('ctso_upnode') },
+    cascading('ctso_above', 'ctso_upnode'),
+  ),
+  ctso_uptrack: {
+    ...table('ctso_uptrack', 'ctso_uptracks', { partitionid: text }),
+    tableType: 'Elastic',
+    alternateKeys: [builtInKey('ctso_uptrackid')],
+    dataverseMetadata: { ChangeTrackingEnabled: true },
+  },
 });
 
 const ref = (n, logicalName, name) => ({ id: upstreamId(n), logical_name: logicalName, name });
@@ -306,6 +339,12 @@ const tables = () => ({
   ),
   ctso_upkind: [],
   ctso_upelastic: [],
+  ctso_upkey: [],
+  ctso_upfile: [],
+  ctso_uptop: [],
+  ctso_upsub: [],
+  ctso_upnode: [],
+  ctso_uptrack: [],
 });
 
 const READ = ['read'],

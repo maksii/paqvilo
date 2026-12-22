@@ -1,0 +1,600 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "dataverse-webapi",
+  "suite": "upstream-queue-items",
+  "oracle": {
+    "kind": "native",
+    "name": "Dataverse Web API",
+    "version": "9.2",
+    "scope": "AddToQueue for a task that is in no queue, in the same queue and in another one, with the right and with a wrong SourceQueue, and a second queue item created for the task: the answer and the queue items of the task after it. Each case puts the task where the recorded step found it. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-queue-items-a",
+      "sha256": "2b0eae88213190b4d7918d03ca3b0d48036163f3e62c890d0defb5e2b2dc65d7",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-queue-items-b",
+      "sha256": "2cd50c119b3931594eb665d6d2ea328ec89dc24a4615f0a6b319545d5499cc3a",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "first-queue",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "queues",
+            "body": {
+              "queueid": "c5c5c5c5-0000-4000-8000-000000009200",
+              "name": "Queue 1",
+              "queueviewtype": 1
+            }
+          },
+          {
+            "method": "POST",
+            "path": "queues",
+            "body": {
+              "queueid": "c5c5c5c5-0000-4000-8000-000000009201",
+              "name": "Queue 2",
+              "queueviewtype": 1
+            }
+          },
+          {
+            "method": "POST",
+            "path": "queues",
+            "body": {
+              "queueid": "c5c5c5c5-0000-4000-8000-000000009202",
+              "name": "Queue 3",
+              "queueviewtype": 1
+            }
+          },
+          {
+            "method": "POST",
+            "path": "tasks",
+            "body": {
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009203",
+              "subject": "Task"
+            }
+          }
+        ],
+        "request": {
+          "method": "POST",
+          "path": "queues(c5c5c5c5-0000-4000-8000-000000009200)/Microsoft.Dynamics.CRM.AddToQueue",
+          "body": {
+            "Target": {
+              "@odata.type": "Microsoft.Dynamics.CRM.task",
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009203"
+            }
+          }
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "queueitems?$select=queueitemid,_queueid_value,createdon,enteredon,statecode,_workerid_value,modifiedon&$filter=_objectid_value eq c5c5c5c5-0000-4000-8000-000000009203"
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "QueueItemId": "<id 1>"
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": [
+                {
+                  "modifiedon": "<time>",
+                  "_workerid_value": null,
+                  "_queueid_value": "c5c5c5c5-0000-4000-8000-000000009200",
+                  "statecode": 0,
+                  "enteredon": "<time>",
+                  "createdon": "<time>",
+                  "queueitemid": "<id 1>"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "same-queue",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "queues",
+            "body": {
+              "queueid": "c5c5c5c5-0000-4000-8000-000000009210",
+              "name": "Queue 1",
+              "queueviewtype": 1
+            }
+          },
+          {
+            "method": "POST",
+            "path": "queues",
+            "body": {
+              "queueid": "c5c5c5c5-0000-4000-8000-000000009211",
+              "name": "Queue 2",
+              "queueviewtype": 1
+            }
+          },
+          {
+            "method": "POST",
+            "path": "queues",
+            "body": {
+              "queueid": "c5c5c5c5-0000-4000-8000-000000009212",
+              "name": "Queue 3",
+              "queueviewtype": 1
+            }
+          },
+          {
+            "method": "POST",
+            "path": "tasks",
+            "body": {
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009213",
+              "subject": "Task"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "queues(c5c5c5c5-0000-4000-8000-000000009210)/Microsoft.Dynamics.CRM.AddToQueue",
+            "body": {
+              "Target": {
+                "@odata.type": "Microsoft.Dynamics.CRM.task",
+                "activityid": "c5c5c5c5-0000-4000-8000-000000009213"
+              }
+            }
+          }
+        ],
+        "request": {
+          "method": "POST",
+          "path": "queues(c5c5c5c5-0000-4000-8000-000000009210)/Microsoft.Dynamics.CRM.AddToQueue",
+          "body": {
+            "Target": {
+              "@odata.type": "Microsoft.Dynamics.CRM.task",
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009213"
+            }
+          }
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "queueitems?$select=queueitemid,_queueid_value,createdon,enteredon,statecode,_workerid_value,modifiedon&$filter=_objectid_value eq c5c5c5c5-0000-4000-8000-000000009213"
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "QueueItemId": "<id 1>"
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": [
+                {
+                  "modifiedon": "<time>",
+                  "_workerid_value": null,
+                  "_queueid_value": "c5c5c5c5-0000-4000-8000-000000009210",
+                  "statecode": 0,
+                  "enteredon": "<time>",
+                  "createdon": "<time>",
+                  "queueitemid": "<id 1>"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "other-queue",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "queues",
+            "body": {
+              "queueid": "c5c5c5c5-0000-4000-8000-000000009220",
+              "name": "Queue 1",
+              "queueviewtype": 1
+            }
+          },
+          {
+            "method": "POST",
+            "path": "queues",
+            "body": {
+              "queueid": "c5c5c5c5-0000-4000-8000-000000009221",
+              "name": "Queue 2",
+              "queueviewtype": 1
+            }
+          },
+          {
+            "method": "POST",
+            "path": "queues",
+            "body": {
+              "queueid": "c5c5c5c5-0000-4000-8000-000000009222",
+              "name": "Queue 3",
+              "queueviewtype": 1
+            }
+          },
+          {
+            "method": "POST",
+            "path": "tasks",
+            "body": {
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009223",
+              "subject": "Task"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "queues(c5c5c5c5-0000-4000-8000-000000009220)/Microsoft.Dynamics.CRM.AddToQueue",
+            "body": {
+              "Target": {
+                "@odata.type": "Microsoft.Dynamics.CRM.task",
+                "activityid": "c5c5c5c5-0000-4000-8000-000000009223"
+              }
+            }
+          }
+        ],
+        "request": {
+          "method": "POST",
+          "path": "queues(c5c5c5c5-0000-4000-8000-000000009221)/Microsoft.Dynamics.CRM.AddToQueue",
+          "body": {
+            "Target": {
+              "@odata.type": "Microsoft.Dynamics.CRM.task",
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009223"
+            }
+          }
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "queueitems?$select=queueitemid,_queueid_value,createdon,enteredon,statecode,_workerid_value,modifiedon&$filter=_objectid_value eq c5c5c5c5-0000-4000-8000-000000009223"
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "QueueItemId": "<id 1>"
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": [
+                {
+                  "modifiedon": "<time>",
+                  "_workerid_value": null,
+                  "_queueid_value": "c5c5c5c5-0000-4000-8000-000000009221",
+                  "statecode": 0,
+                  "enteredon": "<time>",
+                  "createdon": "<time>",
+                  "queueitemid": "<id 1>"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "right-source",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "queues",
+            "body": {
+              "queueid": "c5c5c5c5-0000-4000-8000-000000009230",
+              "name": "Queue 1",
+              "queueviewtype": 1
+            }
+          },
+          {
+            "method": "POST",
+            "path": "queues",
+            "body": {
+              "queueid": "c5c5c5c5-0000-4000-8000-000000009231",
+              "name": "Queue 2",
+              "queueviewtype": 1
+            }
+          },
+          {
+            "method": "POST",
+            "path": "queues",
+            "body": {
+              "queueid": "c5c5c5c5-0000-4000-8000-000000009232",
+              "name": "Queue 3",
+              "queueviewtype": 1
+            }
+          },
+          {
+            "method": "POST",
+            "path": "tasks",
+            "body": {
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009233",
+              "subject": "Task"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "queues(c5c5c5c5-0000-4000-8000-000000009231)/Microsoft.Dynamics.CRM.AddToQueue",
+            "body": {
+              "Target": {
+                "@odata.type": "Microsoft.Dynamics.CRM.task",
+                "activityid": "c5c5c5c5-0000-4000-8000-000000009233"
+              }
+            }
+          }
+        ],
+        "request": {
+          "method": "POST",
+          "path": "queues(c5c5c5c5-0000-4000-8000-000000009232)/Microsoft.Dynamics.CRM.AddToQueue",
+          "body": {
+            "Target": {
+              "@odata.type": "Microsoft.Dynamics.CRM.task",
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009233"
+            },
+            "SourceQueue": {
+              "@odata.type": "Microsoft.Dynamics.CRM.queue",
+              "queueid": "c5c5c5c5-0000-4000-8000-000000009231"
+            }
+          }
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "queueitems?$select=queueitemid,_queueid_value,createdon,enteredon,statecode,_workerid_value,modifiedon&$filter=_objectid_value eq c5c5c5c5-0000-4000-8000-000000009233"
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "QueueItemId": "<id 1>"
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": [
+                {
+                  "modifiedon": "<time>",
+                  "_workerid_value": null,
+                  "_queueid_value": "c5c5c5c5-0000-4000-8000-000000009232",
+                  "statecode": 0,
+                  "enteredon": "<time>",
+                  "createdon": "<time>",
+                  "queueitemid": "<id 1>"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "wrong-source",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "queues",
+            "body": {
+              "queueid": "c5c5c5c5-0000-4000-8000-000000009240",
+              "name": "Queue 1",
+              "queueviewtype": 1
+            }
+          },
+          {
+            "method": "POST",
+            "path": "queues",
+            "body": {
+              "queueid": "c5c5c5c5-0000-4000-8000-000000009241",
+              "name": "Queue 2",
+              "queueviewtype": 1
+            }
+          },
+          {
+            "method": "POST",
+            "path": "queues",
+            "body": {
+              "queueid": "c5c5c5c5-0000-4000-8000-000000009242",
+              "name": "Queue 3",
+              "queueviewtype": 1
+            }
+          },
+          {
+            "method": "POST",
+            "path": "tasks",
+            "body": {
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009243",
+              "subject": "Task"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "queues(c5c5c5c5-0000-4000-8000-000000009242)/Microsoft.Dynamics.CRM.AddToQueue",
+            "body": {
+              "Target": {
+                "@odata.type": "Microsoft.Dynamics.CRM.task",
+                "activityid": "c5c5c5c5-0000-4000-8000-000000009243"
+              }
+            }
+          }
+        ],
+        "request": {
+          "method": "POST",
+          "path": "queues(c5c5c5c5-0000-4000-8000-000000009240)/Microsoft.Dynamics.CRM.AddToQueue",
+          "body": {
+            "Target": {
+              "@odata.type": "Microsoft.Dynamics.CRM.task",
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009243"
+            },
+            "SourceQueue": {
+              "@odata.type": "Microsoft.Dynamics.CRM.queue",
+              "queueid": "c5c5c5c5-0000-4000-8000-000000009241"
+            }
+          }
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "queueitems?$select=queueitemid,_queueid_value,createdon,enteredon,statecode,_workerid_value,modifiedon&$filter=_objectid_value eq c5c5c5c5-0000-4000-8000-000000009243"
+          }
+        ]
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "0x80040524",
+          "message": "Could not find any queue item associated with the Target with id: c5c5c5c5-0000-4000-8000-000000009243 in the specified SourceQueueId: c5c5c5c5-0000-4000-8000-000000009241. Either the SourceQueueId or Target is invalid or the queue item does not exist."
+        },
+        "body": null,
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": [
+                {
+                  "modifiedon": "<time>",
+                  "_workerid_value": null,
+                  "_queueid_value": "c5c5c5c5-0000-4000-8000-000000009242",
+                  "statecode": 0,
+                  "enteredon": "<time>",
+                  "createdon": "<time>",
+                  "queueitemid": "<id 1>"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "second-item",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "queues",
+            "body": {
+              "queueid": "c5c5c5c5-0000-4000-8000-000000009250",
+              "name": "Queue 1",
+              "queueviewtype": 1
+            }
+          },
+          {
+            "method": "POST",
+            "path": "queues",
+            "body": {
+              "queueid": "c5c5c5c5-0000-4000-8000-000000009251",
+              "name": "Queue 2",
+              "queueviewtype": 1
+            }
+          },
+          {
+            "method": "POST",
+            "path": "queues",
+            "body": {
+              "queueid": "c5c5c5c5-0000-4000-8000-000000009252",
+              "name": "Queue 3",
+              "queueviewtype": 1
+            }
+          },
+          {
+            "method": "POST",
+            "path": "tasks",
+            "body": {
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009253",
+              "subject": "Task"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "queues(c5c5c5c5-0000-4000-8000-000000009250)/Microsoft.Dynamics.CRM.AddToQueue",
+            "body": {
+              "Target": {
+                "@odata.type": "Microsoft.Dynamics.CRM.task",
+                "activityid": "c5c5c5c5-0000-4000-8000-000000009253"
+              }
+            }
+          }
+        ],
+        "request": {
+          "method": "POST",
+          "path": "queueitems",
+          "body": {
+            "queueid@odata.bind": "/queues(c5c5c5c5-0000-4000-8000-000000009251)",
+            "objectid_task@odata.bind": "/tasks(c5c5c5c5-0000-4000-8000-000000009253)"
+          }
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "queueitems?$select=queueitemid,_queueid_value,createdon,enteredon,statecode,_workerid_value,modifiedon&$filter=_objectid_value eq c5c5c5c5-0000-4000-8000-000000009253"
+          }
+        ]
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "0x80040526",
+          "message": "An active Queue Item already exists for the object with objectId = c5c5c5c5-0000-4000-8000-000000009253 and objectidtypecode = 4212"
+        },
+        "body": null,
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": [
+                {
+                  "modifiedon": "<time>",
+                  "_workerid_value": null,
+                  "_queueid_value": "c5c5c5c5-0000-4000-8000-000000009250",
+                  "statecode": 0,
+                  "enteredon": "<time>",
+                  "createdon": "<time>",
+                  "queueitemid": "<id 1>"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

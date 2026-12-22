@@ -6,6 +6,10 @@ raw captures, the live fixture and the converter stay in the private project `up
 and account in the cases is invented. `upstream-fixture-site.mjs` rebuilds the site and `upstream-replay.mjs` sends each
 recorded request to it.
 
+The cloud flows and the queue, email, key, file, bulk delete and elastic table requests come from the private project
+`online-behaviour-parity`, recorded on the same day in the same environment. `upstream-flow-replay.mjs` calls the flows
+through the callback URL of their trigger.
+
 | Suite                                                           | What it establishes                                                                                                                                                                                                         |
 | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `portal-dataverse-query/upstream-null-operators`                | Negative text conditions match a row whose column is null; a condition on a column hidden by column security matches no row, null included                                                                                  |
@@ -45,9 +49,25 @@ recorded request to it.
 | `liquid-render/upstream-number-formats`                         | `format` with a culture prints the separators and signs of that culture; there is no `percent` filter and no `currency` with only a culture; `base_currency` ignores its argument                                           |
 | `dataverse-webapi/upstream-reference-outputs`                   | A custom API whose only output is a reference answers the row with only its key and 204 for a null reference; beside other outputs the reference is an object with only the key                                             |
 | `flow-definition/upstream-escaped-expression`                   | `@@` in a Select mapping outputs the literal text with one `@`                                                                                                                                                              |
+| `flow-definition/upstream-response-types`                       | A `Response` without a `Content-Type` answers a text as `text/plain`, any other value as `application/json`, and null or no body without a type                                                                             |
+| `flow-definition/upstream-concat-null`                          | `concat` takes null and a missing property as an empty text, and one argument                                                                                                                                               |
+| `flow-definition/upstream-delay-until`                          | `Delay until` takes a UTC time that ends in `Z`, at once when it is over, and fails for every other form; the caller gets the `Response` after the wait                                                                     |
+| `flow-definition/upstream-http-bodies`                          | `body()` of an `Http` action is an object, a text or JSON by content type, and what `string`, `json`, `xml`, `xpath` and the form functions make of each                                                                    |
+| `dataverse-webapi/upstream-queue-items`                         | `AddToQueue` moves the one queue item of a row and keeps its id; a wrong `SourceQueue` and a second queue item are refused                                                                                                  |
+| `dataverse-soap/upstream-queue-items`                           | The same move and the same refusal over SOAP, the refusal as a fault                                                                                                                                                        |
+| `dataverse-webapi/upstream-closed-email`                        | Subject and description of an email that is not a draft are refused with 405; `SendEmail` with `IssueSend` false sends a closed email too; it can be reopened and deleted                                                   |
+| `dataverse-soap/upstream-closed-email`                          | On a sent email the subject is refused with the same code, and `SendEmail` answers its subject again                                                                                                                        |
+| `dataverse-soap/upstream-upsert-identities`                     | With an `Id` and a key of two rows, `Upsert` and `Update` write the row of the key; an unknown key with a known `Id`, and the reverse, are refused                                                                          |
+| `dataverse-webapi/upstream-file-column-values`                  | An id of another row's file, an unknown id and null in a file column are accepted and change nothing                                                                                                                        |
+| `dataverse-soap/upstream-file-column-values`                    | The same for an `Update` over SOAP, with the file id of another row                                                                                                                                                         |
+| `dataverse-webapi/upstream-bulk-delete-counts`                  | `BulkDelete` counts each row its query found, a cascaded child too, and records no failure; a child found by no query or only by a later one is not counted                                                                 |
+| `dataverse-webapi/upstream-elastic-changes`                     | The delta of an elastic table has an entry for each partition that changed, in order; a changed entry holds more columns than `$select` names                                                                               |
 
 For two entries of one row in `UpdateMultiple` the plug-in pipeline saw one `UpdateMultiple` and two `Update` calls. `{{ request.params | json }}` was recorded but is no case: it prints the server variables of the
 request, the visitor's cookies among them.
 
 Not covered: a secured column on a site with enhanced authorization, Power Pages column permission profiles, DateOnly posts other than `2026-12-22T00:00:00.0000000Z` (accepted, stored as 2026-12-22) and
 `2026-12-22` (refused), and browser validation, which the postback cases bypass.
+
+Two recorded points of the flows and messages have no case, because Mirage cannot be asked: the `rscd` of a Blob Storage read URL (Mirage signs its own URLs and takes the header from the file name), and the
+`FormattedValues` in the Target and images of a plug-in, which a JavaScript plug-in step does not receive.
