@@ -110,7 +110,7 @@ the registration replaces the exported bytes for type checks, preflight and `clr
 mismatched or unreadable build is `PLUGIN_ASSEMBLY_BUILD_INVALID` and the exported file is used. A registered assembly
 without a file there is `PLUGIN_ASSEMBLY_BUILD_MISSING`, one warning each, and also keeps the exported file. Builds are read at source import: restart or reload after rebuilding.
 
-For a timestamp check at import or reload, set `pluginAssemblySources` to a single folder or a non-empty list.
+To check for outdated builds at import or reload, set `pluginAssemblySources` to a single folder or a non-empty list.
 String paths resolve from the catalogue or project that declares them. In a catalogue, use
 `{ sourceRoot: <relative path> }` to follow the selected checkout. For example, a shared build can include
 a fixed folder and two repositories beside the portal checkout.
@@ -132,10 +132,38 @@ This lets parallel checkouts keep the same sibling layout. Source entries do not
 An inherited catalogue setting retains its catalogue anchors. In a standalone project file itself, both forms
 resolve relative to the project folder.
 
-Mirage compares every accepted local DLL with the newest `.cs` file across all listed folders. A newer source
-produces one `PLUGIN_ASSEMBLY_BUILD_STALE` warning per affected DLL. The bootstrap report names the source and DLL.
-Its JSON diagnostics include `sourceRoot`, `sourceFile` and `file` (the DLL). Rebuild locally and reload Mirage to
-refresh the check. Mirage keeps the current DLL active and runs no build commands.
+Mirage maps sources to assemblies by project. It takes the `.csproj` files in the listed folders whose `AssemblyName`
+(default: the file name) is the registered assembly, and follows their `ProjectReference` entries, also outside the
+listed folders. The `.cs` files in those project folders, linked `Compile` files and imported `.projitems` folders belong
+to the assembly. A nested folder with its own project belongs to that project. So an edited plug-in project warns for its
+own DLL, and an edited shared project for every DLL that references it. Mirage only reads the project files: it applies
+no conditions, `Compile Remove` entries or `Directory.Build.props`.
+
+Without a matching project, or when a reference uses another MSBuild property or names a missing project, Mirage compares
+that DLL with every listed folder.
+
+Use the object form to leave folders out or to compare content:
+
+```yaml
+pluginAssemblySources:
+  folders:
+    - ./shared/Plugins
+    - { sourceRoot: ../SolutionA/src }
+  exclude: { sourceRoot: ../SolutionA/src/Samples }
+  compare: content
+```
+
+`folders` and `exclude` accept the same paths as the short form. `compare: time` (the default) warns when a source is newer
+than the DLL. `compare: content` compares the hash of each source with the one in the portable PDB of the build, embedded or
+beside the DLL. It also finds a newer DLL that was built from another checkout, and a source that was removed since. A new
+timestamp or other line endings alone do not warn. For a referenced project, put its DLL and PDB in the builds folder too.
+Mirage compares timestamps for a source the PDB does not name. Without a matching portable PDB or project it does so for
+the whole project, and reports `PLUGIN_ASSEMBLY_SOURCE_HASHES_UNAVAILABLE`.
+
+An affected DLL gets one `PLUGIN_ASSEMBLY_BUILD_STALE` warning. The bootstrap report names the source and DLL. Its JSON
+diagnostics include `sourceRoot`, `sourceFile`, `file` (the DLL), `reason` (`newer`, `changed` or `removed`) and `project`
+when one matched. Rebuild locally and reload Mirage to refresh the check. Mirage keeps the current DLL active and runs no
+build commands.
 
 Mirage skips links, hidden directories, `bin`, `obj` and `node_modules`. A read failure or more than 100,000
 entries in a folder tree produces `PLUGIN_ASSEMBLY_SOURCES_UNAVAILABLE` for that root. The other roots are still
