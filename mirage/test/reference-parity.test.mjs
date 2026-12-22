@@ -299,7 +299,7 @@ test('reference runner detects JSON/status/state mismatches, rejects writes and 
   const anonymousCookie = 'fixture-visitor=private-anonymous-session';
   const server = http.createServer((req, res) => {
     res.setHeader('content-type', 'application/json');
-    if (req.url === '/_sim/api/status')
+    if (req.url === '/_sim/api/status?summary=1')
       return res.end(JSON.stringify({ csrf: 'fixture-session-control', mode: 'local', pageMode: 'local' }));
     if (req.url.startsWith('/__sim/api/state') || req.url.startsWith('/_sim/api/state'))
       return res.end(

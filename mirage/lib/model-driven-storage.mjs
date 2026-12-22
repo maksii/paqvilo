@@ -4,6 +4,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { DataError } from './data-error.mjs';
 import { copyPlainGraph } from './state-clone.mjs';
+import { untrackedEntries } from './state-tracking.mjs';
 
 const copy = copyPlainGraph;
 // Platform-stamped columns a source export never carries (audit, ownership, row version, the owning organization of
@@ -96,7 +97,7 @@ function materializeProjection(state, projections, entity, table) {
 }
 
 function materializeState(state, projections) {
-  for (const [entity, mapping] of Object.entries(state.mappings)) {
+  for (const [entity, mapping] of untrackedEntries(state.mappings)) {
     if (mapping.modelDrivenSource === true && !projections[entity]?.projected) {
       delete state.mappings[entity];
       delete state.tables[entity];

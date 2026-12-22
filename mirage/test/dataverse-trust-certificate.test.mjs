@@ -151,5 +151,5 @@ test('the certificate route answers 404 without an https listener', async (t) =>
   ownedFixture(t).add(() => app.close());
   const response = await fetch(`${app.url}/_sim/api/dataverse/certificate`);
   assert.equal(response.status, 404);
-  assert.equal((await response.json()).error.code, 'DATAVERSE_TLS_DISABLED');
+  assert.equal((await response.json()).error.code, 'DataverseTlsDisabled');
 });

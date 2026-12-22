@@ -2,10 +2,12 @@
 // A pluginSteps handler of a synchronous PostOperation Create step writes the row's file and image columns.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { readStateFile } from '../lib/state-storage.mjs';
 import { signInHeaders } from '../testing/session.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { assemblyXml, pluginId, stepXml, packSiteSimulator } from './plugin-fixture.mjs';
@@ -25,7 +27,7 @@ const ASYNCHRONOUS = {
 };
 
 /** `handler` is the Create step's handler; `providers` are the simulator's storage providers. */
-async function site(t, handler, { providers, mode = 0, message = 'Create' } = {}) {
+async function site(t, handler, { providers, mode = 0, message = 'Create', persistence } = {}) {
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'handler-files-'));
   ownedFixture(t).remove(() => fs.rm(dir, { recursive: true, force: true }));
   const hook = `paqvilo.test.handler-files.${path.basename(dir)}`;
@@ -67,6 +69,7 @@ export default { id: 'contoso-files', name: 'Contoso files', description: 'Handl
       users: [{ objectId: READER, domainname: 'basic@example.test', fullname: 'Basic Contoso', roles: ['Basic User'] }],
     },
     ...(providers ? { providers } : {}),
+    ...(persistence ? { persistence } : {}),
     initial: {
       version: 1,
       mappings: {
@@ -228,6 +231,48 @@ test('the uploads of a failed operation roll back with it', async (t) => {
   assert.equal(report('Stored')[DOCUMENT] ?? null, null);
   assert.deepEqual(entries(), []);
 });
+
+for (const [label, providers] of [
+  ['the default storage', undefined],
+  ['a provider without a synchronous read', ASYNCHRONOUS],
+])
+  test(`the state file takes a row and its upload in one journaled commit and never one of a failed operation, with ${label}`, async (t) => {
+    let reject = false;
+    const { app, dir, create, entries } = await site(
+      t,
+      (context) => {
+        upload(context);
+        if (reject) context.reject('Not today');
+      },
+      { providers, persistence: { journalThresholdBytes: 0 } },
+    );
+    const { store } = app,
+      saves = [];
+    // What a process killed right after each save would find.
+    store.onSave = ({ mode }) => saves.push({ mode, saved: fsSync.readFileSync(path.join(dir, 'state.json'), 'utf8') });
+    assert.equal((await create('Kept')).status, 204);
+    await store.recordPipeline.organizationApi.storageRouting.settle();
+    await app.settle?.();
+    reject = true;
+    assert.equal((await create('Dropped')).status, 400);
+    await app.settle?.();
+    await store.recordPipeline.organizationApi.storageRouting.settle();
+    assert.deepEqual([...new Set(saves.map(({ mode }) => mode))], ['journal']);
+    const at = path.join(dir, 'killed.json');
+    for (const { saved } of saves) {
+      await fs.writeFile(at, saved);
+      const { tables, dataverse } = await readStateFile(at),
+        rows = tables.contoso_report;
+      assert.ok(!rows.some((row) => row.contoso_name === 'Dropped'));
+      assert.deepEqual(
+        rows.map((row) => row[DOCUMENT]).filter(Boolean),
+        Object.keys(dataverse.files ?? {}),
+        'every saved row has its content and no content lacks its row',
+      );
+    }
+    assert.equal(entries().length, 1);
+    assert.deepEqual(await readStateFile(path.join(dir, 'state.json')), store.snapshot());
+  });
 
 test('an asynchronous handler uploads after the triggering Create has committed', async (t) => {
   const { app, create, report, call } = await site(t, (context) => upload(context), { mode: 1 });

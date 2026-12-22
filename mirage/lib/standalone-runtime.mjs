@@ -44,10 +44,15 @@ import {
   diagnosticsByCode as byCode,
   adminEndpointNotFound,
   missingCsrfToken,
-  mirrorHead,
   queryFlag,
 } from './runtime-admin.mjs';
-import { changeOperationOverride, checkOperationOverrides } from './operation-override-route.mjs';
+import { adminRefusal, adminVerdict, answerCode, createAdminApi, readAdminBody } from './admin-api.mjs';
+import { createDiagnosticLog, withSeverity } from './runtime-diagnostics.mjs';
+import {
+  changeOperationOverride,
+  changeOperationOverrides,
+  checkOperationOverrides,
+} from './operation-override-route.mjs';
 import { createDataverseAdmin } from './dataverse-admin.mjs';
 import { stringifyExactJson } from './exact-numeric.mjs';
 import { uuidV5 } from './dataverse-security.mjs';
@@ -265,7 +270,7 @@ function profileDefaultLocation({ setup, project }) {
   const canvasWatch = canvasSourceWatch(options.canvas?.sources, projectRoot);
   // A dry run starts in memory. A previous run's checkpoint cannot suppress its bootstrap preset.
   const stateFile = simulation?.level === 'dry-run' ? null : options.stateFile,
-    diagnostics = [],
+    diagnostics = createDiagnosticLog({ limit: 500 }),
     // The apps token: the apps pages, Canvas and Code Apps send it. The admin token is the administration's own.
     csrf = randomBytes(32).toString('hex'),
     adminToken = randomBytes(32).toString('hex');
@@ -366,7 +371,7 @@ function profileDefaultLocation({ setup, project }) {
     refreshRules: options.refreshRules,
     diagnostic: (entry) => sourceDiagnostic(entry),
   });
-  const allDiagnostics = () => [...packState.drift(), ...diagnostics];
+  const allDiagnostics = () => [...packState.drift(), ...diagnostics.list()].map(withSeverity);
   const startupPresetStatus = () => {
     const drift = packState.drift();
     return { ...startupPreset, ...(drift.length ? { drift } : {}) };
@@ -400,10 +405,13 @@ function profileDefaultLocation({ setup, project }) {
   // A finding raised while a span is current names it (D-M-4); load and source findings name none. The trace store exists
   // once the organization host is composed (diagnosticTraces below); findings before that have no span to name.
   let diagnosticTraces = null;
+  const diagnosticCounts = () => {
+    const entries = allDiagnostics();
+    return { total: entries.length, byCode: byCode(entries) };
+  };
   const diagnostic = (entry) => {
     const span = entry.traceId || !diagnosticTraces?.enabled ? null : diagnosticTraces.current();
-    diagnostics.push(span?.traceId ? { ...entry, traceId: span.traceId, spanId: span.spanId } : entry);
-    if (diagnostics.length > 500) diagnostics.shift();
+    diagnostics.record(span?.traceId ? { ...entry, traceId: span.traceId, spanId: span.spanId } : entry);
   };
   sourceDiagnostic = diagnostic;
   // An error project code throws outside a request (project-code-watch.mjs) is a finding of this runtime.
@@ -569,7 +577,7 @@ function profileDefaultLocation({ setup, project }) {
     reloading: false,
     dataverse: dvSummary(),
     platformSettings: platformSettingEntries(store.state),
-    diagnostics: { total: allDiagnostics().length, byCode: byCode(allDiagnostics()) },
+    diagnostics: diagnosticCounts(),
     project: options.project ?? null,
     docs: DOCS,
     // Imported model-driven apps and the /_sim/api route prefixes this host mounts (the admin app reads them instead of probing).
@@ -593,7 +601,13 @@ function profileDefaultLocation({ setup, project }) {
     // The origin hosts the trace `host` filter accepts (trace-store.mjs TRACE_HOSTS); the Activity filter lists them.
     traceHosts: TRACE_HOSTS,
   });
-  const exposed = () => {
+  const listedMappings = () =>
+    Object.entries(store.snapshot({ sections: ['mappings'] }).mappings).map(([logicalName, mapping]) => ({
+      logicalName,
+      ...mapping,
+    }));
+  // The state without its rows; `summary` leaves out the lists whose size follows the project, as on the Power Pages host.
+  const exposed = ({ summary: brief = false } = {}) => {
     const { presets, ...summary } = status();
     return {
       csrf: adminToken,
@@ -610,15 +624,19 @@ function profileDefaultLocation({ setup, project }) {
       dataverse: dvSummary(),
       recordCapabilities: recordCapabilities(),
       summaryMode: true,
-      mappings: Object.entries(store.snapshot({ sections: ['mappings'] }).mappings).map(([logicalName, mapping]) => ({
-        logicalName,
-        ...mapping,
-      })),
+      ...(brief
+        ? {
+            listed: {
+              mappings: { count: Object.keys(store.state.mappings).length, route: '/_sim/api/mappings' },
+              operations: { count: operations().length, route: '/_sim/api/operations' },
+            },
+          }
+        : { mappings: listedMappings() }),
       diagnostics: [
         ...sources.metadata.diagnostics,
         ...sources.scan.diagnostics.filter((item) => item.severity === 'error' && !item.inventory),
         ...allDiagnostics(),
-      ],
+      ].map(withSeverity),
       presets,
     };
   };
@@ -645,6 +663,7 @@ function profileDefaultLocation({ setup, project }) {
     });
   /** @type {Array<[string, (url: URL) => any]>} */
   const HOST_API = [
+    ['/mappings', () => listedMappings()],
     [
       '/preflight',
       (url) =>
@@ -664,7 +683,7 @@ function profileDefaultLocation({ setup, project }) {
   ];
   let offlineSessions = () => [];
   let model;
-  const HOST_API_ROUTES = HOST_API.map(([prefix]) => prefix);
+  const HOST_API_ROUTES = ['/openapi.json', ...HOST_API.map(([prefix]) => prefix)];
   const close = () =>
     (closing ??= (async () => {
       releaseProjectCodeFaults();
@@ -690,6 +709,7 @@ function profileDefaultLocation({ setup, project }) {
         await cleanup(() => companions.close());
       }
       await cleanup(() => organizationHost.close());
+      await cleanup(() => store.stopCompaction());
       await cleanup(() => store.closeRecordStorage());
       adminServer?.closeAllConnections();
       await adminStopped;
@@ -701,7 +721,10 @@ function profileDefaultLocation({ setup, project }) {
   const restoreAndCompose = async () => {
     let stageAt = performance.now();
     startupPhase('state-restore');
-    await store.init({ prepare: packState.prepare });
+    await store.init({
+      prepare: packState.prepare,
+      importDiagnostics: (options.initial?.simulator ?? boot.state.simulator)?.importDiagnostics,
+    });
     bootstrapTimings.stateRestoreMs = Math.round(performance.now() - stageAt);
     stageAt = performance.now();
     bootstrapTimings.stateRestore = {
@@ -715,23 +738,27 @@ function profileDefaultLocation({ setup, project }) {
     profile = await loadProfile();
     await organizationHost.loadCanvas();
     // Keep the existing checkpoint intact if the selected pack disappeared or fails to load.
-    await store.initialize(async () => {
-      await store.replaceState(
-        applySolutionData(store.state, sources.solutionData, {
-          ...solutionDataOptions(sources),
-          owned: store.isInitializing(),
-        }),
-        {
-          returnSnapshot: false,
-          cloneInput: false,
-          skipSaveIfUnchanged: true,
-        },
-      );
-      const presetAt = performance.now();
-      startupPhase('preset');
-      if (startupPreset.applied) await store.applyPreset(options.preset, { returnSnapshot: false, startup: true });
-      bootstrapTimings.presetMs = Math.round(performance.now() - presetAt);
-    });
+    await store.initialize(
+      async () => {
+        await store.replaceState(
+          applySolutionData(store.state, sources.solutionData, {
+            ...solutionDataOptions(sources),
+            owned: store.isInitializing(),
+          }),
+          {
+            returnSnapshot: false,
+            cloneInput: false,
+            skipSaveIfUnchanged: true,
+          },
+        );
+        const presetAt = performance.now();
+        startupPhase('preset');
+        if (startupPreset.applied) await store.applyPreset(options.preset, { returnSnapshot: false, startup: true });
+        bootstrapTimings.presetMs = Math.round(performance.now() - presetAt);
+        // The organization and the source components add again what this stage resets; the last stage saves them all.
+      },
+      { deferSave: true },
+    );
     bootstrapTimings.stateCompositionMs = Math.round(performance.now() - stageAt) - bootstrapTimings.presetMs;
   };
   try {
@@ -744,6 +771,7 @@ function profileDefaultLocation({ setup, project }) {
     startupPhase('organization');
     organization = await organizationHost.createOrganization({
       initializing: true,
+      deferSave: true,
       settings: liveSettings,
       change,
       schema: () => sources.schema,
@@ -768,7 +796,12 @@ function profileDefaultLocation({ setup, project }) {
       organization: () => organization,
       port: () => server?.address()?.port ?? port,
     });
-    const sessionHandler = createStaffSessionHandler({ sessions, csrf: () => csrf, json, readBody });
+    const sessionHandler = createStaffSessionHandler({
+      sessions,
+      csrf: () => csrf,
+      json,
+      readBody: readAdminBody,
+    });
     const catalogue = storeCatalogue({
       store,
       metadata,
@@ -890,7 +923,7 @@ function profileDefaultLocation({ setup, project }) {
       managedIdentityList,
       trustCertificate: () => dataverseCertificate?.cert ?? null,
       json,
-      jsonObjectBody: readBody,
+      jsonObjectBody: readAdminBody,
       change,
     });
     // GET /_sim/api/preflight and /_sim/api/operations: one [prefix, handler] table; HOST_API_ROUTES is read from it.
@@ -901,30 +934,33 @@ function profileDefaultLocation({ setup, project }) {
       void json(res, 200, await handle(url));
       return true;
     };
-    // PATCH and DELETE /_sim/api/operations/<key>: the Power Pages host's handler (operation-override-route.mjs). The
+    // PATCH /_sim/api/operations, PATCH and DELETE /_sim/api/operations/<key>: the Power Pages host's handler (operation-override-route.mjs). The
     // admin router before it has refused a write without the CSRF token.
     operationRoute = async (req, res, url) => {
-      const key = /^\/(?:_sim|__sim)\/api\/operations\/([^/]+)$/.exec(url.pathname)?.[1];
-      if (!key || !['PATCH', 'DELETE'].includes(req.method)) return false;
+      const route = /^\/(?:_sim|__sim)\/api\/operations(?:\/([^/]+))?$/.exec(url.pathname);
+      if (!route || !['PATCH', 'DELETE'].includes(req.method)) return false;
       if (!adminToken || !sameToken(req.headers['x-sim-csrf'], adminToken)) throw missingCsrfToken();
-      let decoded;
+      const host = {
+        readBody: () => readAdminBody(req),
+        operations,
+        store,
+        initial: config,
+        fail,
+        apply: (next, commit) => organizationHost.applyOperationOverrides(operationModes.effective(next), commit),
+      };
+      if (!route[1]) {
+        void json(res, 200, await change(() => changeOperationOverrides(host)));
+        return true;
+      }
+      let key;
       try {
-        decoded = decodeURIComponent(key);
+        key = decodeURIComponent(route[1]);
       } catch {
         throw fail('Administration identifier has invalid URL encoding.');
       }
       const items = await change(() => {
-        store.companionScope?.assertWritable('operations', [decoded]);
-        return changeOperationOverride({
-          key: decoded,
-          method: req.method,
-          readBody: () => readBody(req),
-          operations,
-          store,
-          initial: config,
-          fail,
-          apply: (next, commit) => organizationHost.applyOperationOverrides(operationModes.effective(next), commit),
-        });
+        store.companionScope?.assertWritable('operations', [key]);
+        return changeOperationOverride({ key, method: req.method, ...host });
       });
       void json(res, 200, items);
       return true;
@@ -932,7 +968,7 @@ function profileDefaultLocation({ setup, project }) {
     const admin = createRuntimeAdminRouter({
       store,
       json,
-      jsonObjectBody: readBody,
+      jsonObjectBody: readAdminBody,
       change,
       csrf: () => adminToken,
       status: () => status({ reuseCapabilities: true }),
@@ -958,14 +994,19 @@ function profileDefaultLocation({ setup, project }) {
         }),
       staffSession: sessionHandler,
       dataverseAdmin,
-      configure: async (patch) => {
+      configure: async (patch, params) => {
+        const answer = () => {
+          const summary = queryFlag(params, 'summary');
+          if (summary || queryFlag(params, 'full')) return exposed({ summary });
+          return { ok: true, revision: store.revision, applied: Object.keys(patch) };
+        };
         if (Object.keys(patch).some((key) => key !== 'operations' && key !== 'pluginOutbound'))
           throw fail('Change runtime configuration in Setup and restart this instance.', 409, 'RuntimeRestartRequired');
         store.companionScope?.assertWritable('config', Object.keys(patch));
         const applyOutbound = organizationHost.stagePluginOutbound(patch, fail);
         if (applyOutbound && !Object.hasOwn(patch, 'operations')) {
           applyOutbound();
-          return exposed();
+          return answer();
         }
         // Each entry is refused as PATCH /_sim/api/operations/<key> refuses it; the checked map is the patch itself.
         checkOperationOverrides(patch.operations, operations, fail);
@@ -977,7 +1018,7 @@ function profileDefaultLocation({ setup, project }) {
           }),
         );
         applyOutbound?.();
-        return exposed();
+        return answer();
       },
       shutdown: () => {
         options.onShutdown?.();
@@ -1061,7 +1102,7 @@ function profileDefaultLocation({ setup, project }) {
         // No source reload revision here (reloads: null); inFlight leaves out this dashboard request itself.
         activity: {
           inFlight: Math.max(0, requests.size - 1),
-          diagnostics: { total: allDiagnostics().length, byCode: byCode(allDiagnostics()) },
+          diagnostics: diagnosticCounts(),
           reloads: null,
         },
       }),
@@ -1095,7 +1136,7 @@ function profileDefaultLocation({ setup, project }) {
       csrf: () => adminToken,
       change,
       json,
-      jsonObjectBody: readBody,
+      jsonObjectBody: readAdminBody,
       environment: {
         definitions: () => environmentVariableTable(store, { secrets: organization.api?.secrets ?? null }),
         profiles: () =>
@@ -1118,6 +1159,12 @@ function profileDefaultLocation({ setup, project }) {
       ...(options.setup ?? (options.project?.configFile ? { project: options.project.configFile } : {})),
       runtime: { product: 'Mirage', ...runtime, capabilities: caps },
     });
+    const adminApi = createAdminApi({
+      host: 'standalone',
+      version: toolkitPackage.version,
+      json,
+      tokens: () => [adminToken, csrf],
+    });
     const onAdmin = (req) => adminServer.listening && req.socket.localPort === adminServer.address().port;
     // Refuses what the listener a request arrived on must not serve; true when the response has been answered.
     const answeredByListener = (req, res, url, onAdminListener) => {
@@ -1134,7 +1181,7 @@ function profileDefaultLocation({ setup, project }) {
         verdict = portalVerdict(req, url, { adminOrigin, routes: STANDALONE_ROUTES });
       }
       if (!verdict) return false;
-      answerVerdict(res, verdict);
+      answerVerdict(res, adminVerdict(verdict, req));
       return true;
     };
     // Answers a standalone administration page asset; the page itself is /_sim and /_sim/ (see the asset pattern).
@@ -1196,7 +1243,7 @@ function profileDefaultLocation({ setup, project }) {
         if (answeredByListener(req, res, url, onAdminListener)) return;
         normalizeTokenHeaders(req, url.pathname, { adminToken, pageToken: csrf, appsToken: csrf });
         if (await setup(req, res)) return;
-        if (/^\/(?:_sim|__sim)\/api(?:\/|$)/.test(url.pathname)) mirrorHead(req);
+        if (adminApi.admit(req, res, url)) return;
         // GET /_sim/events?channels=trace: the trace channel, with the frames the Power Pages host streams.
         if (standaloneEventRoute(req, res, url, store, traceChannel)) return;
         if (
@@ -1269,23 +1316,32 @@ function profileDefaultLocation({ setup, project }) {
       });
       const task = organizationHost
         .run(() => traces.run(span, () => runWithRequest(context, handle)))
-        .catch((error) => {
+        .catch((error_) => {
+          const error = adminRefusal(error_, req);
           failure = error;
           // This handler runs after the request's span stack: the finding names the request's root explicitly.
           diagnostic({
             code: error.code ?? 'RuntimeError',
+            severity: (error.status ?? 500) >= 500 ? 'error' : 'warning',
             message: error.message,
             ...(span?.traceId ? { traceId: span.traceId, spanId: span.spanId } : {}),
           });
           if (!res.headersSent)
-            void json(res, error.status ?? 500, {
-              error: {
-                code: error.code ?? 'RuntimeError',
-                message: error.message,
-                // A refused admin query names its parameter, as on the Power Pages host.
-                ...(error.status === 400 && typeof error.parameter === 'string' ? { parameter: error.parameter } : {}),
+            void json(
+              res,
+              error.status ?? 500,
+              {
+                error: {
+                  code: answerCode(req, error.code ?? 'RuntimeError', error.status),
+                  message: error.message,
+                  // A refused admin query names its parameter, as on the Power Pages host.
+                  ...(error.status === 400 && typeof error.parameter === 'string'
+                    ? { parameter: error.parameter }
+                    : {}),
+                },
               },
-            });
+              error.responseHeaders ?? {},
+            );
           else res.destroy();
         });
       requests.add(task);

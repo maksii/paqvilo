@@ -2898,7 +2898,7 @@ function* executePooledClr(runtime, input, options, verified) {
         } else if (message.kind === 'trace') {
           if (typeof message.message !== 'string') fail('CLR trace is not text.', 'LocalPluginOutputLimit', 413);
           traces.push(message.message);
-          diagnostic({ code: 'PLUGIN_CLR_TRACE', message: message.message });
+          diagnostic({ code: 'PLUGIN_CLR_TRACE', severity: 'info', message: message.message });
           // ITracingService: an event on the current (plugin-step) span.
           store?.traces?.current()?.event('trace', { message: message.message });
         } else if (message.kind === 'outbound-denied') {
@@ -2912,7 +2912,12 @@ function* executePooledClr(runtime, input, options, verified) {
         } else if (message.kind === 'telemetry') {
           // ILogger entries (native SandboxPluginEmptyLogger): local telemetry, never the plug-in trace log.
           if (typeof message.message !== 'string') fail('CLR telemetry is not text.', 'LocalPluginOutputLimit', 413);
-          diagnostic({ code: 'PLUGIN_CLR_TELEMETRY', level: String(message.level ?? ''), message: message.message });
+          diagnostic({
+            code: 'PLUGIN_CLR_TELEMETRY',
+            severity: 'info',
+            level: String(message.level ?? ''),
+            message: message.message,
+          });
           store?.traces
             ?.current()
             ?.event('telemetry', { level: String(message.level ?? ''), message: message.message });

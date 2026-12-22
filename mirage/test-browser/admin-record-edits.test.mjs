@@ -41,6 +41,7 @@ async function host(t, standalone = false, elastic = false) {
           entitySet: 'contacts',
           idColumn: 'contactid',
           stateStatusDefaults: { 1: 2 },
+          fields: { notes: { type: 'string' } },
           ...(elastic ? { tableType: 'Elastic' } : {}),
         },
       },
@@ -274,7 +275,7 @@ test('elastic records edit, compare and delete the selected partition even with 
   await page.locator('tr').filter({ hasText: 'West draft' }).locator('[data-delete="records"]').click();
   await page.locator('#confirm-submit').click();
   await page.locator('#confirm').waitFor({ state: 'hidden' });
-  assert.equal(await (await page.request.get(api + '?partitionid=West')).json(), null);
+  assert.equal((await page.request.get(api + '?partitionid=West')).status(), 404);
   assert.equal((await read()).fullname, original.fullname);
   assert.equal((await (await page.request.get(api + '?partitionid=East')).json()).fullname, original.fullname);
 });
@@ -306,7 +307,7 @@ test('a record link opens the matching partition beyond the first page in one bo
 });
 
 test('rejected baselines and deletion during conflict recovery leave no phantom record or lost draft', async (t) => {
-  const { page, edit, mutate, read } = await host(t);
+  const { api, page, edit, mutate, read } = await host(t);
   const a = await edit();
   assert.equal((await mutate('PATCH', { fullname: 'Invalid' }, { 'X-Sim-Record-Base': 'bad' })).status(), 400);
   assert.equal((await read()).fullname, a.fullname);
@@ -321,7 +322,7 @@ test('rejected baselines and deletion during conflict recovery leave no phantom 
   await submit(page);
   assert.match(await page.locator('#editor-error').innerText(), /no longer exists/i);
   assert.equal(await page.locator('#editor-json').inputValue(), JSON.stringify(draft));
-  assert.equal(await read(), null);
+  assert.equal((await page.request.get(api)).status(), 404);
 });
 
 test('missing fields, changed IDs and no-op edits never claim success or issue a write', async (t) => {

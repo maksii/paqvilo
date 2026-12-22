@@ -577,7 +577,9 @@ catalogue's `mirage` section or the project file ([configuration](../../docs/con
 as placeholders in every state, `/_sim/api/operations` reports them with `defaultMode: "placeholder"` and
 `defaultModeSource: "uploadedAssemblies"`, and a `/_sim/` choice still selects `clr` for one step. Pack handlers and
 web hooks keep their precedence; preflight names the setting as each step's `resolution.modeSource` (`runtime state`
-once a `/_sim/` choice replaces it). To model only some steps, set their
+once a `/_sim/` choice replaces it). To switch all of these steps of a running runtime, send
+`{"uploadedAssemblies":"placeholder"}` to
+[`PATCH /_sim/api/operations`](operations.md#change-several-operations-at-once). To model only some steps, set their
 [default mode](operations.md#default-modes) to `placeholder` instead. A custom API main operation on such bytes answers
 as a custom API without a plug-in type: its registered steps run and it returns no output values of its own.
 

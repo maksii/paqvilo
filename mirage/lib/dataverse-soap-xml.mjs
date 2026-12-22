@@ -562,6 +562,23 @@ const ENCODERS = new Map([
           encodeValue('a:Value', v.value),
       ),
   ],
+  ['GuidArray', (name, v) => typed(name, 'f:ArrayOfguid', v.values.map((x) => plain('f:guid', x)).join(''))],
+  // UpsertMultipleResponse.Results: one UpsertResponse for each target, in target order.
+  [
+    'UpsertResponses',
+    (name, v) =>
+      typed(
+        name,
+        'a:ArrayOfUpsertResponse',
+        v.values
+          .map(
+            (results) =>
+              `<a:UpsertResponse>${plain('a:ResponseName', 'Upsert')}${pairs('a:Results', results)}</a:UpsertResponse>`,
+          )
+          .join(''),
+      ),
+  ],
+  ['AccessRights', scalarEncoder('g:AccessRights')],
   ['Relationship', (name, r) => typed(name, 'a:Relationship', relationshipBody(r))],
   ['Entity', (name, v) => encodeEntity(name, v, true)],
   ['EntityCollection', encodeCollection],

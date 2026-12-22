@@ -2,7 +2,6 @@ import { types } from 'node:util';
 import { pagedRecordsOf, recordTablesCreated } from './record-tables.mjs';
 import { cloneRecordGraph } from './record-clone.mjs';
 import { untracked } from './state-tracking.mjs';
-import { runInSteps } from './cooperative.mjs';
 
 const BULK_ROWS = 100000;
 const MEMO_PARTITION_LIMIT = 4000000;
@@ -129,12 +128,6 @@ function guardedKeys() {
  * Special types/accessors/proxies use structuredClone without invoking a getter
  * first. Memo partitions also avoid one collection's entry limit at high volume. */
 export function copyPlainGraph(value) {
-  const steps = copyPlainSteps(value, Infinity);
-  return steps.next().value;
-}
-
-// The copy as a generator that yields after each `frames` steps of the walk.
-function* copyPlainSteps(value, frames) {
   if (value === null || typeof value !== 'object')
     return typeof value === 'function' || typeof value === 'symbol' ? structuredClone(value) : value;
   const blocked = guardedKeys();
@@ -158,12 +151,7 @@ function* copyPlainSteps(value, frames) {
   context.make = (source) => makePlainTarget(source, context);
   try {
     result = context.make(value);
-    let left = frames;
     while (top) {
-      if (left-- <= 0) {
-        yield;
-        left = frames;
-      }
       const frame = top;
       if (frame.index === frame.keys.length) {
         top = frame.parent;
@@ -207,21 +195,3 @@ export const cloneStateData = (source, options) => {
     return cloneRecordGraph(value, options);
   }
 };
-
-const FRAMES_PER_STEP = 20000;
-
-/**
- * cloneStateData for a caller that holds the state still for the whole copy (an isolated transaction: it owns the write
- * queue). The copy gives other work of this process a turn between its steps, so a large state does not stop every
- * other request.
- */
-export async function cloneStateInSteps(source, options) {
-  const value = untracked(source);
-  if (recordTablesCreated && (pagedRecordsOf(value) || stateTables(value))) return cloneStateData(value, options);
-  try {
-    return await runInSteps(copyPlainSteps(value, FRAMES_PER_STEP));
-  } catch (error) {
-    if (!recordTablesCreated || error?.name !== 'DataCloneError') throw error;
-    return cloneRecordGraph(value, options);
-  }
-}

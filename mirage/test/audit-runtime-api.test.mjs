@@ -202,9 +202,9 @@ test('both administration aliases use the JSON error contract when the origin is
   const { app } = await fixture(t);
   const cases = [
     [app.url, { origin: 'https://invented.invalid' }, 'AdminOriginRequired', /own address/],
-    [app.url, { host: 'invented.invalid' }, 'INVALID_REQUEST', /Host/],
+    [app.url, { host: 'invented.invalid' }, 'Forbidden', /Host/],
     [app.adminOrigin, { origin: 'https://invented.invalid' }, 'CrossOriginAdminRequest', /origin/],
-    [app.adminOrigin, { host: 'invented.invalid' }, 'INVALID_REQUEST', /Host/],
+    [app.adminOrigin, { host: 'invented.invalid' }, 'Forbidden', /Host/],
   ];
   for (const prefix of ['/_sim/api', '/__sim/api'])
     for (const [origin, headers, code, message] of cases) {
@@ -273,7 +273,7 @@ test('shutdown rejects new requests but drains an accepted record save before it
   try {
     const unavailable = await fetch(app.url + '/_sim/api/status');
     assert.equal(unavailable.status, 503);
-    assert.equal((await unavailable.json()).error.code, 'SIMULATOR_CLOSING');
+    assert.equal((await unavailable.json()).error.code, 'SimulatorClosing');
   } finally {
     release();
   }

@@ -80,13 +80,13 @@ test('permission source changes apply atomically and failed reload retains the a
     identity: { contactId: 'person', roleSource: 'memberships', roles: [] },
   });
   assert.equal(response.status, 400);
-  assert.equal((await response.json()).error.code, 'PERSONA_CONFIGURATION_INVALID');
+  assert.equal((await response.json()).error.code, 'PersonaConfigurationInvalid');
   assert.equal(app.state().config.identity.roleSource, undefined);
   response = await patch({
     identity: { id: 'person', roles: [], admin: true },
   });
   assert.equal(response.status, 400);
-  assert.equal((await response.json()).error.code, 'IDENTITY_CAPABILITY_RESERVED');
+  assert.equal((await response.json()).error.code, 'IdentityCapabilityReserved');
   response = await patch({
     identity: {
       id: 'person',
@@ -124,7 +124,7 @@ test('permission source changes apply atomically and failed reload retains the a
     headers: { 'x-sim-csrf': app.csrf },
   });
   assert.equal(response.status, 409);
-  assert.equal((await response.json()).error.code, 'SOURCE_PERMISSION_READ_ONLY');
+  assert.equal((await response.json()).error.code, 'SourcePermissionReadOnly');
   assert.equal(app.store.snapshot().permissions[0].id, 'native-read');
   await fs.writeFile(permissionFile, sourceGrant('invalid/table/name'));
   await assert.rejects(app.reload(), /identifier|name/i);

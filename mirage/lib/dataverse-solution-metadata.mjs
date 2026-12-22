@@ -1,3 +1,4 @@
+import { untracked, untrackedMember } from './state-tracking.mjs';
 import { createHash } from 'node:crypto';
 import { editedChoices, withEditedOptions } from './column-options.mjs';
 import { isDeepStrictEqual } from 'node:util';
@@ -60,6 +61,8 @@ const rowMatches = (row, stamp) => {
     if (keys[field] !== stamp.keys[field]) return false;
     const value = row[keys[field]];
     if (typeof value !== stamp.types[field] || !Object.is(stampedValue(value), stamp.values[field])) return false;
+    // A cloned row holds equal but distinct strings; keep the current one, so the next comparison is by identity.
+    if (typeof value === 'string') stamp.values[field] = value;
   }
   return true;
 };
@@ -234,19 +237,20 @@ export function createMappedTables({ revision, readEpoch } = {}) {
     const epoch = readEpoch?.() ?? null;
     if (epoch !== null && last?.epoch === epoch && last.metadata === metadata && last.state === state)
       return last.value;
-    const seq = state.dataverse?.metadataLog?.at(-1)?.seq ?? 0;
+    const seq = state.dataverse?.metadataLog?.at(-1)?.seq ?? 0,
+      mappings = untracked(state.mappings); // read only: no mapping counts as taken by the transaction
     if (
       last?.metadata !== metadata ||
       last.seq !== seq ||
-      !sameEntries(last.mappings, state.mappings) ||
-      !mappedTablesReadAs(last.tables, metadata, state.mappings)
+      !sameEntries(last.mappings, mappings) ||
+      !mappedTablesReadAs(last.tables, metadata, mappings)
     )
       last = {
         metadata,
         seq,
-        mappings: { ...state.mappings },
-        tables: mappedTableReads(metadata, state.mappings),
-        value: withMappedTables(metadata, state.mappings),
+        mappings: { ...mappings },
+        tables: mappedTableReads(metadata, mappings),
+        value: withMappedTables(metadata, mappings),
       };
     last.state = state;
     last.revision = current;
@@ -276,7 +280,7 @@ export function createSolutionMetadataOverlay({ appsOf = () => [], parseDocument
       mappingProbe.size !== size ||
       mappingProbe.seq !== seq
     )
-      mappingProbe = { base, mappings, size, seq, value: hasBaseMappingMetadata(base, mappings) };
+      mappingProbe = { base, mappings, size, seq, value: hasBaseMappingMetadata(base, untracked(mappings)) };
     return mappingProbe.value;
   };
   /* NOSONAR */ const resolve = (base = {}, state = {}) => {
@@ -310,8 +314,13 @@ export function createSolutionMetadataOverlay({ appsOf = () => [], parseDocument
       !baseMappingMetadata(base, state)
     )
       return finish(base);
+    // Reading the forms, views and mappings hands none out (state-tracking.mjs): the transaction does not take them.
+    const mappings = untracked(state.mappings);
     const rows = Object.fromEntries(
-      ['systemform', 'savedquery', 'appmodule', 'sitemap'].map((table) => [table, state.tables?.[table] ?? []]),
+      ['systemform', 'savedquery', 'appmodule', 'sitemap'].map((table) => [
+        table,
+        untrackedMember(state.tables, table) ?? [],
+      ]),
     );
     const key = [
       layers.map((layer) => [layer.id, layer.ownerSolutionId]),
@@ -324,7 +333,7 @@ export function createSolutionMetadataOverlay({ appsOf = () => [], parseDocument
       previousBase === base &&
       isDeepStrictEqual(previousKey, key) &&
       Object.entries(rows).every(([table, values]) => rowsMatch(values, previousRows?.[table])) &&
-      mappingsMatch(state.mappings, previousInputs?.mappings) &&
+      mappingsMatch(mappings, previousInputs?.mappings) &&
       presenceMatches(baseline, previousInputs?.baseline) &&
       presenceMatches(payloads, previousInputs?.payloads) &&
       layers.length === previousInputs?.layers.length &&
@@ -333,7 +342,7 @@ export function createSolutionMetadataOverlay({ appsOf = () => [], parseDocument
       return finish(previous);
     const rowStamps = Object.fromEntries(Object.entries(rows).map(([table, values]) => [table, values.map(rowStamp)]));
     const inputs = {
-      mappings: mappingStamps(state.mappings),
+      mappings: mappingStamps(mappings),
       baseline: presenceStamp(baseline),
       payloads: presenceStamp(payloads),
       layers: layers.map(layerStamp),
@@ -402,7 +411,7 @@ export function createSolutionMetadataOverlay({ appsOf = () => [], parseDocument
         schemaComplete: table.schemaComplete,
         completeness: table.completeness,
       };
-      const mapping = state.mappings?.[name];
+      const mapping = mappings?.[name];
       for (const [attribute, field] of Object.entries(mapping?.fields ?? {})) {
         const facts = mappingFacts(field, entities[name].fields[attribute]);
         if (!facts) continue;
@@ -424,7 +433,7 @@ export function createSolutionMetadataOverlay({ appsOf = () => [], parseDocument
     }
     const choices = editedChoices(state);
     for (const [name, entity] of Object.entries(entities)) {
-      const mapping = state.mappings?.[name];
+      const mapping = mappings?.[name];
       if (!mapping) continue;
       const next = (entities[name] = { ...entity, fields: { ...entity.fields } });
       for (const [attribute, field] of Object.entries(mapping.fields ?? {})) {

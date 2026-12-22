@@ -959,7 +959,7 @@ test('Power Pages: a staff-session write without the simulator CSRF token is a r
   });
   const answer = await response.json();
   assert.equal(response.status, 403);
-  assert.deepEqual(answer.error, { code: 'INVALID_REQUEST', message: 'Missing simulator CSRF token.' });
+  assert.deepEqual(answer.error, { code: 'Forbidden', message: 'Missing simulator CSRF token.' });
   const { root } = await ended(sim.trace, response.headers.get('x-trace-id'));
   assert.deepEqual(
     [root.kind, root.module, root.origin.host, root.status, root.error.code, root.error.message, root.error.status],

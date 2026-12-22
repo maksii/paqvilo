@@ -313,6 +313,43 @@ test('unknown, ambiguous and repeated lookup targets cannot mutate the selected 
   }
 });
 
+// @test-kind contract: a lookup postback that cannot be bound names the column, the tables and the candidate relationships
+test('an unresolved or ambiguous lookup names its column, posted table and candidate relationships', async (t) => {
+  const { app, post, controls } = await fixture(t, { lookup: true });
+  const candidates = 'candidate relationships: customer_account (account), customer_contact (contact).';
+  const refused = async (targets) => {
+    const response = await post(
+      { title: 'Must not save', customerid: 'owned-account' },
+      targets.map((value) => [controls.names + 'customerid_entityname', value]),
+    );
+    assert.equal(response.status, 400);
+    return (await response.text()).replaceAll('&#39;', "'").replaceAll('&lt;', '<').replaceAll('&gt;', '>');
+  };
+  const column = "column 'customerid' of table 'sample'";
+  const message = (reason, posted) => `${reason}: ${column}, posted lookup table ${posted}; ${candidates}`;
+  const unresolved = 'Native lookup target is unresolved';
+  assert.ok((await refused(['x_unknown'])).includes(message(unresolved, "'x_unknown'")));
+  assert.ok((await refused([])).includes(message(unresolved, 'none')));
+  assert.ok(
+    (await refused(['account', 'contact'])).includes(message('Ambiguous native lookup target', "'account', 'contact'")),
+  );
+  // A posted value is bounded and escaped where it is shown.
+  const hostile = '<script>' + 'x'.repeat(400);
+  const page = await post({ title: 'Must not save', customerid: 'owned-account' }, [
+    [controls.names + 'customerid_entityname', hostile],
+  ]);
+  const text = await page.text();
+  assert.ok(!text.includes('<script>x'));
+  assert.ok(!text.includes('x'.repeat(200)));
+  // A missing relationship in the mappings.
+  app.store.state.mappings.sample.relationships = {};
+  assert.ok(
+    (await refused(['account'])).includes(
+      `${unresolved}: ${column}, posted lookup table 'account'; candidate relationships: none.`,
+    ),
+  );
+});
+
 test('native field validation renders HTML200 with posted escaped values and no saved change', async (t) => {
   const { app, post } = await fixture(t);
   const response = await post({ title: '', description: '<script>unexecuted</script>', count: 'bad' });

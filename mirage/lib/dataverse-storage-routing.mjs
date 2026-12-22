@@ -618,7 +618,9 @@ async function moveToProvider(api, state, pending) {
         () => false,
       )
     )
-      moved = await state.detached(() => store.transact(() => swapInline(store, logical, id, column, key, value)));
+      moved = await state.detached(() =>
+        store.transact(() => swapInline(store, logical, id, column, key, value), { tracked: true }),
+      );
   } finally {
     unhold();
   }
@@ -639,13 +641,16 @@ async function moveInlineFile(api, state, fileId) {
   try {
     await state.files.put(key, Buffer.from(data, 'base64'), { contentType: mimeType });
     moved = await state.detached(() =>
-      store.transact(() => {
-        const current = entryOf();
-        if (current?.data !== data) return false;
-        current.key = key;
-        delete current.data;
-        return true;
-      }),
+      store.transact(
+        () => {
+          const current = entryOf();
+          if (current?.data !== data) return false;
+          current.key = key;
+          delete current.data;
+          return true;
+        },
+        { tracked: true },
+      ),
     );
   } finally {
     unhold();

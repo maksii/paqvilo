@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createPortalSession } from './sessions.mjs';
 import { createPersonaSession } from './personas.mjs';
 import { eventLineParts } from './event-line.mjs';
+import { CONNECTION_LOST, runtimeFailure } from './transport-failure.mjs';
 
 function requestError(status, value, label = 'Local runtime request') {
   const detail = value?.error?.message ?? value?.message ?? (typeof value?.error === 'string' ? value.error : '');
@@ -16,12 +17,15 @@ function requestError(status, value, label = 'Local runtime request') {
   });
 }
 
+// The token and sources of a runtime. One that does not know the flag answers its whole status, which has them too.
+const CONTROL_STATUS = '/status?summary=1';
+
 // The /_sim/api/status of the runtime at origin. Something that answers there without a Mirage status (another server
 // on the default port, a portal) is RuntimeNotMirage, naming what answered and how to select a runtime.
 async function mirageStatus(request, origin) {
   let status, answered;
   try {
-    status = await request('/status');
+    status = await request(CONTROL_STATUS);
   } catch (error) {
     // A runtime's own refusal carries its error envelope; anything else answered without one.
     if (typeof error.status !== 'number' || error.response?.error) throw error;
@@ -37,8 +41,12 @@ async function mirageStatus(request, origin) {
   );
 }
 
-// Socket failures after the runtime accepted the connection (undici and Node codes).
-const CONNECTION_LOST = new Set(['UND_ERR_SOCKET', 'UND_ERR_CLOSED', 'ECONNRESET', 'EPIPE', 'ECONNABORTED']);
+// Why identifyMirage found no Mirage: no answer in time, no answer at all, or an answer of something else.
+function identityFailureCode({ state, detail }) {
+  if (state !== 'no-answer') return 'RuntimeNotMirage';
+  if (CONNECTION_LOST.has(detail)) return 'RuntimeConnectionLost';
+  return /TimeoutError|in time/.test(detail ?? '') ? 'RuntimeTimeout' : 'RuntimeUnreachable';
+}
 
 // An unknown trace or span answers null, like the in-process trace store.
 const unretained = (error) => {
@@ -46,10 +54,12 @@ const unretained = (error) => {
   throw error;
 };
 
-// Query strings for the audit routes: an array traceId is the comma list the route takes.
+// Query strings for the audit routes: an array traceId is the comma list the route takes; undefined and null are left out.
 const auditQueryOf = (filters = {}) =>
   new URLSearchParams(
-    Object.entries(filters).map(([key, value]) => [key, Array.isArray(value) ? value.join(',') : String(value)]),
+    Object.entries(filters)
+      .filter(([, value]) => value !== undefined && value !== null)
+      .map(([key, value]) => [key, Array.isArray(value) ? value.join(',') : String(value)]),
   );
 // Query strings for the trace routes: a Date keeps its milliseconds (toISOString); undefined and null are left out.
 const traceQuery = (filters = {}) => {
@@ -203,33 +213,13 @@ export async function connectRuntime({
       return assign();
     }
   };
-  // A fetch TypeError named for what happened instead of a bare "fetch failed": a connection the runtime accepted and
-  // then closed or reset (undici `terminated`, UND_ERR_SOCKET, ECONNRESET, EPIPE; any failure while reading a body) is
-  // RuntimeConnectionLost; no connection at all (refused, unresolvable, a bad port) is RuntimeUnreachable.
-  const lost = (cause) =>
-    cause?.message === 'terminated' || CONNECTION_LOST.has(cause?.code) || CONNECTION_LOST.has(cause?.cause?.code);
-  const unreachable = () =>
-    givenOrigin
-      ? `No Mirage runtime answers at ${origin}, the given origin; start the runtime there or give the origin of a running one.`
-      : `No Mirage runtime answers at ${origin}; start one or pass --origin.`;
-  const fetchFailure = (cause, { reading = false } = {}) =>
-    reading || lost(cause)
-      ? Object.assign(
-          new Error(`The Mirage runtime at ${origin} closed the connection before the response completed.`, { cause }),
-          { code: 'RuntimeConnectionLost' },
-        )
-      : Object.assign(new Error(unreachable(), { cause }), { code: 'RuntimeUnreachable' });
-  const reach = (url, init) =>
-    fetchImpl(url, init).catch((error) => {
-      if (init.signal?.aborted || !(error instanceof TypeError)) throw error;
-      throw fetchFailure(error);
-    });
-  // A response body, with a connection lost while reading it reported as RuntimeConnectionLost.
-  const bodyOf = (response, read, signal) =>
-    response[read]().catch((error) => {
-      if (signal?.aborted || !(error instanceof TypeError)) throw error;
-      throw fetchFailure(error, { reading: true });
-    });
+  // Transport failures are named for what happened instead of a bare "fetch failed" (transport-failure.mjs). `context`
+  // is the client deadline of the call, or the signal that stops it on purpose.
+  const named = (context) => (error) => {
+    throw runtimeFailure(error, { origin, givenOrigin, ...context });
+  };
+  const reach = (url, init, context) => fetchImpl(url, init).catch(named(context ?? { signals: [init.signal] }));
+  const bodyOf = (response, read, context) => response[read]().catch(named({ ...context, reading: true }));
   const decodeResponse = (response, text, captureReport) => {
     let value = null;
     try {
@@ -246,34 +236,56 @@ export async function connectRuntime({
     if (returnedCookie) cookie = returnedCookie.split(';', 1)[0];
     return value;
   };
-  const request = async (
+  // The administration token of the connected runtime, read once from its status. A runtime restarted at the same origin
+  // has another one: a write refused with 403 reads it again and is sent once more only when it changed.
+  let csrf = null;
+  const refreshToken = async () => {
+    const previous = csrf;
+    csrf = (await request(CONTROL_STATUS)).csrf ?? null;
+    return csrf !== previous;
+  };
+  const withToken = async (write) => {
+    if (csrf === null) await refreshToken();
+    try {
+      return await write(csrf);
+    } catch (error) {
+      if (error.status !== 403 || !(await refreshToken().catch(() => false))) throw error;
+      return write(csrf);
+    }
+  };
+  const request = (route, options = {}) =>
+    (options.method ?? 'GET') === 'GET' ? send(route, options) : withToken((token) => send(route, options, token));
+  const send = async (
     route,
-    { method = 'GET', body, headers = {}, captureReport = false, timeoutMs: requestTimeoutMs = timeoutMs } = {},
+    { method = 'GET', body, captureReport = false, timeoutMs: requestTimeoutMs = timeoutMs },
+    token,
   ) => {
     if (!Number.isInteger(requestTimeoutMs) || requestTimeoutMs < 0 || requestTimeoutMs > 2147483647)
       throw new Error('timeoutMs must be an integer from 0 to 2147483647 (0 disables the client timeout)');
-    // Status carries the current CSRF token without a full implementation-evidence walk. Explicit
-    // state() calls retain that fresh evidence contract independently of configuration writes.
-    if (method !== 'GET') headers['x-sim-csrf'] = (await request('/status')).csrf;
-    const signal = requestTimeoutMs > 0 ? AbortSignal.timeout(requestTimeoutMs) : undefined;
+    const deadline = requestTimeoutMs > 0 ? AbortSignal.timeout(requestTimeoutMs) : undefined;
+    const limit = { deadline, timeoutMs: requestTimeoutMs };
     try {
-      const response = await reach(`${origin}/_sim/api${route}`, {
-        method,
-        headers: {
-          ...(cookie ? { cookie } : {}),
-          ...headers,
-          ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+      const response = await reach(
+        `${origin}/_sim/api${route}`,
+        {
+          method,
+          headers: {
+            ...(cookie ? { cookie } : {}),
+            ...(token ? { 'x-sim-csrf': token } : {}),
+            ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+          },
+          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+          redirect: 'error',
+          ...(deadline ? { signal: deadline } : {}),
         },
-        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-        redirect: 'error',
-        ...(signal ? { signal } : {}),
-      });
+        limit,
+      );
       if (response.status === 204) return null;
       // A body that is not JSON reads as null; a connection lost mid-body is RuntimeConnectionLost.
-      const text = await bodyOf(response, 'text', signal);
+      const text = await bodyOf(response, 'text', limit);
       return decodeResponse(response, text, captureReport);
     } catch (cause) {
-      if (captureReport && signal?.aborted)
+      if (captureReport && deadline?.aborted)
         throw Object.assign(
           new Error(
             `Shell capture client stopped waiting after ${requestTimeoutMs} ms. Increase captureShell(path, { timeoutMs }) or capture-shell --timeout <milliseconds> (0 disables the timeout). The server may still be working.`,
@@ -285,6 +297,7 @@ export async function connectRuntime({
     }
   };
   const status = await mirageStatus(request, origin);
+  csrf = status.csrf ?? null;
   if (cfg && !samePath(status.sourceDir, cfg.sourceDir))
     throw new Error('Runtime source does not match the catalogue site');
   const setPortalValue = (section, name, value) =>
@@ -294,7 +307,17 @@ export async function connectRuntime({
         ? request(`/${section}/${encodeURIComponent(name)}`, { method: 'PATCH', body: { value } })
         : request(`/${section}`, { method: 'POST', body: { name, value } });
     });
+  // A write through a browser context, whose cookie jar receives the session cookie.
+  const contextWrite = (context, route, data, label) =>
+    withToken(async (token) => {
+      const response = await context.request
+        .post(`${origin}/_sim/api${route}`, { headers: { 'x-sim-csrf': token }, data })
+        .catch(named());
+      if (!response.ok()) throw requestError(response.status(), await response.json().catch(() => null), label);
+      return response.json();
+    });
   const configurationRequest = (route, options) => configuration(() => request(route, options));
+  const changeOperations = (body) => configurationRequest('/operations', { method: 'PATCH', body });
   // /_sim/api/trace (sim-trace-routes.mjs): the read methods of the in-process simulator.trace, settings, status,
   // configure and clear, and subscribe over the runtime's /_sim/events trace channel.
   const traceTree = (traceId = requiredArgument('runtime.trace.tree(traceId)', 'a trace id')) =>
@@ -416,7 +439,7 @@ export async function connectRuntime({
       const answer = await identifyMirage(origin, { timeout: timeoutMs || 30_000 });
       if (answer.state === 'mirage') return answer.identity;
       throw Object.assign(new Error(`No Mirage identity at ${origin}: ${answer.detail ?? answer.state}.`), {
-        code: answer.state === 'no-answer' ? 'RuntimeUnreachable' : 'RuntimeNotMirage',
+        code: identityFailureCode(answer),
       });
     },
     state: ({ summary = false } = {}) => request(`/state${summary ? '?summary=1' : ''}`),
@@ -475,10 +498,9 @@ export async function connectRuntime({
           'runtime.signIn(context, { contactId })',
           'a contactId, or configuredPersona: true; omit signIn to stay anonymous',
         );
-      const state = await request('/state?summary=1');
       if (configuredPersona) {
-        const identity = state.config?.identity;
-        contactId ??= identity?.contactId ?? identity?.id;
+        const identity = (await request('/session')).configuredIdentity;
+        contactId ??= identity?.contactId;
         if (roles === undefined && (identity?.roleSource ?? 'override') === 'override') roles = identity?.roles;
       }
       if (typeof contactId !== 'string' || !contactId.trim())
@@ -489,33 +511,29 @@ export async function connectRuntime({
           { code: 'MISSING_PERSONA_CONTACT' },
         );
       const body = { contactId, ...(roles !== undefined ? { roles } : {}) };
-      if (context) {
-        const response = await context.request.post(`${origin}/_sim/api/session/sign-in`, {
-          headers: { 'x-sim-csrf': state.csrf },
-          data: body,
-        });
-        if (!response.ok())
-          throw requestError(response.status(), await response.json().catch(() => null), 'Local sign-in');
-        return response.json();
-      }
+      if (context) return contextWrite(context, '/session/sign-in', body, 'Local sign-in');
       await request('/session/sign-in', { method: 'POST', body });
       return { cookie };
     },
     async signOut(context = null) {
       if (!context) return request('/session/sign-out', { method: 'POST', body: {} });
-      const state = await request('/state?summary=1');
-      const response = await context.request.post(`${origin}/_sim/api/session/sign-out`, {
-        headers: { 'x-sim-csrf': state.csrf },
-        data: {},
-      });
-      if (!response.ok())
-        throw requestError(response.status(), await response.json().catch(() => null), 'Local sign-out');
-      return response.json();
+      return contextWrite(context, '/session/sign-out', {}, 'Local sign-out');
     },
     records: (table = requiredArgument('runtime.records(table, query)', 'a table logical name'), query = {}) =>
       request(`/records/${encodeURIComponent(table)}?${new URLSearchParams(query)}`),
     setSnippet: (name = requiredArgument('runtime.setSnippet(name, value)', 'a content snippet name'), value) =>
       setPortalValue('portal-snippets', name, value),
+    operations: async () => (await request('/operations')).items,
+    setOperation: (
+      key = requiredArgument('runtime.setOperation(key, patch)', 'an operation key'),
+      patch = requiredArgument('runtime.setOperation(key, patch)', 'an override, or null to reset it'),
+    ) => changeOperations({ operations: { [key]: patch } }),
+    // A map of overrides by operation key; `uploadedAssemblies` chooses the mode of every uploaded-assembly step.
+    setOperations: (operations, { uploadedAssemblies } = {}) =>
+      changeOperations({ operations: operations ?? undefined, uploadedAssemblies }),
+    plugins: () => request('/plugins'),
+    setPluginRules: (rules = requiredArgument('runtime.setPluginRules(rules)', 'a map of rule ID to true or false')) =>
+      request('/plugins', { method: 'PATCH', body: { rules } }),
     liveConnect: (cdpUrl = requiredArgument('runtime.liveConnect(cdpUrl)', 'a loopback browser debugging URL')) =>
       request('/live/connect', { method: 'POST', body: { cdpUrl } }),
     liveDisconnect: () => request('/live/disconnect', { method: 'POST', body: {} }),

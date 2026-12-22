@@ -1,6 +1,8 @@
+// @test-kind contract: Paqvilo's flow identity grants and Dataverse connector actions (mirage/docs/operations.md, Dataverse provider)
 // Through a running host: a flow's Dataverse connector PerformUnboundAction and PerformBoundAction run a pack
 // custom API inside the run's change slot (the run owns it, so the handler joins its transaction instead of waiting on
-// it), as the flow profile's systemuser with an execute grant naming the message.
+// it), as the flow profile's systemuser with an execute grant naming the message. The flow designer exports action names
+// with the Web API namespace and a grant names the message as documented or qualified; preflight lists the grants needed.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -43,22 +45,23 @@ const customApi = (name, bound) => ({
   [`customapis/${name}/customapirequestparameters/${name}.Text/customapirequestparameter.xml`]: `<customapirequestparameter uniquename="Text"><name>${name}.Text</name><type>10</type><isoptional>0</isoptional></customapirequestparameter>`,
   [`customapis/${name}/customapiresponseproperties/${name}.Result/customapiresponseproperty.xml`]: `<customapiresponseproperty uniquename="Result"><name>${name}.Result</name><type>10</type></customapiresponseproperty>`,
 });
-const files = {
+// prefix is the namespace of the exported action names.
+const solutionFiles = (prefix) => ({
   'Other/Solution.xml':
     '<ImportExportXml><SolutionManifest><UniqueName>InventedFlowActions</UniqueName><Version>1.0.0.0</Version></SolutionManifest></ImportExportXml>',
   ...customApi('x_Echo', false),
   ...customApi('x_Close', true),
   ...flowFiles(UNBOUND, 'Unbound', {
     operationId: 'PerformUnboundAction',
-    parameters: { actionName: 'x_Echo', 'item/Text': 'hi' },
+    parameters: { actionName: prefix + 'x_Echo', 'item/Text': 'hi' },
   }),
   ...flowFiles(BOUND, 'Bound', {
     operationId: 'PerformBoundAction',
-    parameters: { entityName: 'x_widgets', recordId: WIDGET, actionName: 'x_Close', 'item/Text': 'bye' },
+    parameters: { entityName: 'x_widgets', recordId: WIDGET, actionName: prefix + 'x_Close', 'item/Text': 'bye' },
   }),
-};
+});
 
-async function host(t, profile) {
+async function host(t, profile, { prefix = '' } = {}) {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'flow-dv-actions-'));
   ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
   const write = async (dir, entries) => {
@@ -67,7 +70,7 @@ async function host(t, profile) {
       await fs.writeFile(path.join(dir, name), text);
     }
   };
-  await write(path.join(root, 'solution'), files);
+  await write(path.join(root, 'solution'), solutionFiles(prefix));
   await write(path.join(root, 'portal'), {
     'website.yml': 'adx_websiteid: 77777777-7777-4777-8777-0000000000d6\nadx_name: Invented actions',
   });
@@ -120,7 +123,7 @@ async function host(t, profile) {
       (await call('PATCH', '/operations/' + encodeURIComponent('cloud-flow:' + id), { mode: 'exported' })).status,
       200,
     );
-  return { run: (processId) => call('POST', '/flow-runs', { processId }) };
+  return { sim, call, run: (processId) => call('POST', '/flow-runs', { processId }) };
 }
 
 const owner = (grants) => ({ userId: USER, evidence: 'Invented flow owner', grants });
@@ -160,4 +163,46 @@ test('without an execute grant, or with a profile user that is no systemuser, th
   });
   const nobody = await runAsNobody(UNBOUND);
   assert.equal(nobody.body.response.body.outputs.error.code, 'LocalBackendIdentityRequired');
+});
+
+const read = { entity: 'x_widget', operations: ['read'] };
+const execute = (message) => ({ message, operations: ['execute'] });
+const qualified = { prefix: 'Microsoft.Dynamics.CRM.' };
+
+test('bare and qualified message grants run the qualified action names a flow exports', async (t) => {
+  for (const grants of [
+    [read, execute('x_Echo'), execute('x_Close')],
+    [read, execute('Microsoft.Dynamics.CRM.x_Echo'), execute('microsoft.dynamics.crm.X_CLOSE')],
+  ]) {
+    const { run } = await host(t, owner(grants), qualified);
+    for (const id of [UNBOUND, BOUND]) {
+      const answer = await run(id);
+      assert.equal(answer.status, 201, JSON.stringify(answer.body));
+      assert.equal(answer.body.response.body.status, 'Succeeded', JSON.stringify(answer.body.response.body));
+    }
+  }
+});
+
+test('a grant for another message does not authorize a qualified action name', async (t) => {
+  const { sim, run } = await host(t, owner([read, execute('x_Close'), execute('x_Echo2')]), qualified);
+  const denied = await run(UNBOUND);
+  assert.equal(denied.body.response.body.status, 'Failed');
+  assert.equal(denied.body.response.body.outputs.error.code, 'LocalBackendPermissionDenied');
+  // The action's own refusal is the 403 an organization message call answers.
+  await assert.rejects(
+    async () =>
+      sim.store.recordPipeline.executeMessageInternal({
+        principal: owner([execute('x_Close')]),
+        name: 'Microsoft.Dynamics.CRM.x_Echo',
+      }),
+    { status: 403, code: 'LocalBackendPermissionDenied' },
+  );
+});
+
+test('preflight lists the grants each flow needs', async (t) => {
+  const { call } = await host(t, owner([read]), qualified);
+  const report = await call('GET', '/preflight');
+  const details = (id) => report.body.requirements.find((row) => row.id === 'cloud-flow:' + id).details;
+  assert.deepEqual(details(UNBOUND), { grants: [execute('x_Echo')], unresolved: [] });
+  assert.deepEqual(details(BOUND), { grants: [read, execute('x_Close')], unresolved: [] });
 });
