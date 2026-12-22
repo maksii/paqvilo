@@ -20,7 +20,9 @@ import { DataStore } from './data.mjs';
 import { runtimeSettings, runtimeCapabilities } from './runtime-config.mjs';
 import { simulationSettings, simulationReport } from './simulation-settings.mjs';
 import { createSimulationPersistence } from './simulation-persistence.mjs';
-import { discoverPacks } from './preset-registry.mjs';
+import { discoverPacks, packModules } from './preset-registry.mjs';
+import { packChangeNotice, watchPackFiles } from './pack-change-notice.mjs';
+import { createSourceRetry, heldFileError, heldFiles } from '../../lense/source-retry.mjs';
 import { listRuntimePresets } from './presets.mjs';
 import { initialOrganizationState } from './organization-bootstrap.mjs';
 import { loadOrganizationSources } from './solution-runtime-source.mjs';
@@ -341,6 +343,7 @@ function profileDefaultLocation({ setup, project }) {
   bootstrapTimings.sourcesMs = Math.round(performance.now() - seedStarted);
   bootstrapTimings.solutionCache = { ...sources.scan.cache?.stats, processHits: sources.scan.cache?.processHits };
   seedStarted = performance.now();
+  const packsReadAt = Date.now();
   const packs = await discoverPacks({ project: options.project, explicit: options.dataPacks, packs: options.packs });
   bootstrapTimings.packsMs = Math.round(performance.now() - seedStarted);
   seedStarted = performance.now();
@@ -448,11 +451,36 @@ function profileDefaultLocation({ setup, project }) {
   };
   const diagnostic = (entry) => {
     const span = entry.traceId || !diagnosticTraces?.enabled ? null : diagnosticTraces.current();
-    diagnostics.record(span?.traceId ? { ...entry, traceId: span.traceId, spanId: span.spanId } : entry);
+    return diagnostics.record(span?.traceId ? { ...entry, traceId: span.traceId, spanId: span.spanId } : entry);
   };
   sourceDiagnostic = diagnostic;
   // An error project code throws outside a request (project-code-watch.mjs) is a finding of this runtime.
   const releaseProjectCodeFaults = onProjectCodeFault(diagnostic);
+  // Packs load once, at startup: a pack file saved later is reported once.
+  const releasePackFiles = watchPackFiles(
+    (await packModules({ project: options.project, explicit: options.dataPacks })).map((entry) => entry.module),
+    (file) => diagnostic(packChangeNotice(file)),
+    { since: packsReadAt },
+  );
+  // Files the watcher reported and no reload has read yet.
+  const changedFiles = new Set();
+  // The last failed reload with its finding, null once a reload succeeds.
+  let failedReload = null;
+  const reloadRecovered = () => {
+    if (failedReload) diagnostics.remove([failedReload.finding]);
+    failedReload = null;
+  };
+  // Those of the changed files that could not be read when the last reload began.
+  let heldNow = [];
+  let reloadWatched = () => {};
+  const sourceRetry = createSourceRetry({ run: () => reloadWatched(), files: () => [...changedFiles] });
+  const failedReloadStatus = () =>
+    failedReload && {
+      message: failedReload.finding.message,
+      at: failedReload.at,
+      files: [...changedFiles].slice(0, 50),
+      retrying: sourceRetry.pending,
+    };
   early.splice(0).forEach(diagnostic);
   // Findings of the project file (an unknown key of a version-1 project is ignored and reported) at startup.
   for (const entry of options.project?.diagnostics ?? []) diagnostic(entry);
@@ -635,6 +663,7 @@ function profileDefaultLocation({ setup, project }) {
     revision: store.revision,
     mode: 'local',
     reloading: false,
+    failedReload: failedReloadStatus(),
     dataverse: dvSummary(),
     platformSettings: platformSettingEntries(store.state),
     diagnostics: diagnosticCounts(),
@@ -750,6 +779,8 @@ function profileDefaultLocation({ setup, project }) {
     (closing ??= (async () => {
       startup.stop();
       releaseProjectCodeFaults();
+      releasePackFiles();
+      sourceRetry.close();
       const errors = [];
       const cleanup = async (fn) => {
         try {
@@ -1108,6 +1139,7 @@ function profileDefaultLocation({ setup, project }) {
           simulationLevel: simulationReport(simulation).level,
           revision: null,
           reloading: false,
+          failedReload: failedReloadStatus(),
           localOrigin,
           stateFile: stateFile ? path.relative(projectRoot, stateFile).split(path.sep).join('/') : null,
           projectRoot: '.',
@@ -1469,43 +1501,74 @@ function profileDefaultLocation({ setup, project }) {
       if (settle) await backend?.settle();
       return change(async () => {
         if (closing) return;
-        sourcesReadAt = Date.now();
-        const next = await readSources(uninstalledSources(store.state));
-        assertReloadableScan(sources.scan, next.scan);
-        const nextProfile = await loadProfile(next.solutionData);
-        const apply = async () => {
-          const previous = {
-            sources,
-            profile,
-            canvasRecords: organizationHost.canvas.records,
-            canvasDiagnostics: organizationHost.canvas.diagnostics,
-          };
-          try {
-            // One isolated transaction: Solution data, source components and the re-registered source modules (custom APIs,
-            // duplicate rules, workflows, plug-in registrations) commit together or not at all.
-            await store.transact(
-              async () => {
-                sources = next;
-                profile = nextProfile;
-                store.state = applySolutionData(store.state, next.solutionData, solutionDataOptions(next));
-                sourceComponents.materialize();
-                await organizationHost.refreshSources();
-                await organizationHost.loadCanvas();
-              },
-              { isolated: true },
-            );
-          } catch (error) {
-            ({ sources, profile } = previous);
-            organizationHost.canvas.records = previous.canvasRecords;
-            organizationHost.canvas.diagnostics = previous.canvasDiagnostics;
-            throw error;
-          }
-        };
-        if (storageAdapter) await storageAdapter.bootstrap(apply, () => store.state);
-        else await apply();
-        if (watcher && watchedSourceSignature !== sourceSignature()) await restartWatcher();
+        sourceRetry.started();
+        const taken = [...changedFiles];
+        changedFiles.clear();
+        heldNow = [];
+        try {
+          heldNow = await heldFiles(taken);
+          if (heldNow.length && sourceRetry.waits) throw heldFileError(heldNow);
+          await reloadSources();
+        } catch (error) {
+          for (const file of taken) changedFiles.add(file);
+          throw error;
+        }
+        reloadRecovered();
+        for (const { file } of heldNow) changedFiles.add(file);
+        if (heldNow.length) void sourceRetry.failed(heldNow);
+        else sourceRetry.succeeded();
       });
     };
+    // Letting go of a locked file raises no file event, so what the watcher reported is asked for again.
+    reloadWatched = () =>
+      reload().catch((error) => {
+        // The same failure of a further attempt is one finding.
+        if (failedReload?.finding.message !== error.message) {
+          reloadRecovered();
+          failedReload = {
+            finding: diagnostic({ code: 'RELOAD_FAILED', message: error.message }),
+            at: new Date().toISOString(),
+          };
+        }
+        if (!closing) void sourceRetry.failed(heldNow);
+      });
+    async function reloadSources() {
+      sourcesReadAt = Date.now();
+      const next = await readSources(uninstalledSources(store.state));
+      assertReloadableScan(sources.scan, next.scan);
+      const nextProfile = await loadProfile(next.solutionData);
+      const apply = async () => {
+        const previous = {
+          sources,
+          profile,
+          canvasRecords: organizationHost.canvas.records,
+          canvasDiagnostics: organizationHost.canvas.diagnostics,
+        };
+        try {
+          // One isolated transaction: Solution data, source components and the re-registered source modules (custom APIs,
+          // duplicate rules, workflows, plug-in registrations) commit together or not at all.
+          await store.transact(
+            async () => {
+              sources = next;
+              profile = nextProfile;
+              store.state = applySolutionData(store.state, next.solutionData, solutionDataOptions(next));
+              sourceComponents.materialize();
+              await organizationHost.refreshSources();
+              await organizationHost.loadCanvas();
+            },
+            { isolated: true },
+          );
+        } catch (error) {
+          ({ sources, profile } = previous);
+          organizationHost.canvas.records = previous.canvasRecords;
+          organizationHost.canvas.diagnostics = previous.canvasDiagnostics;
+          throw error;
+        }
+      };
+      if (storageAdapter) await storageAdapter.bootstrap(apply, () => store.state);
+      else await apply();
+      if (watcher && watchedSourceSignature !== sourceSignature()) await restartWatcher();
+    }
     const sourceSignature = () =>
       JSON.stringify((sources.solutionData.layers ?? []).map((layer) => [layer.type, layer.dir]));
     // Shared by a watcher and the one that replaces it: a reload the first one asked for still runs.
@@ -1542,13 +1605,11 @@ function profileDefaultLocation({ setup, project }) {
       );
       watcher = watched;
       watchedSourceSignature = sourceSignature();
-      watched.on('all', () => {
+      watched.on('all', (_event, file) => {
         if (closing) return;
+        if (file) changedFiles.add(file);
         clearTimeout(reloadTimer);
-        reloadTimer = setTimeout(
-          () => reload().catch((error) => diagnostic({ code: 'RELOAD_FAILED', message: error.message })),
-          100,
-        );
+        reloadTimer = setTimeout(reloadWatched, 100);
       });
       watched.on('error', (error) => diagnostic({ code: 'WATCH_ERROR', message: error.message }));
       const stop = watched.close.bind(watched);

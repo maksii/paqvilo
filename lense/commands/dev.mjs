@@ -4,6 +4,7 @@ import path from 'node:path';
 import { DEV_READY } from '../dev-messages.mjs';
 import { redactText, redactUrl } from '../agent-server.mjs';
 import { watchFiles } from '../watch-files.mjs';
+import { createSourceRetry, heldFileError, heldFilesSync } from '../source-retry.mjs';
 import { readLocalFileSync } from '../local-file.mjs';
 import { openBrowser, refreshPages } from '../browser.mjs';
 import { catalogueOptions, loadDevTargets } from '../config.mjs';
@@ -416,6 +417,8 @@ export function watchSources(
     awaitWriteFinish: { stabilityThreshold: 60, pollInterval: 20 },
   });
   const pending = new Map();
+  // Saves no refresh could read yet: they go out with the next save, or when `retry` asks for them.
+  const unread = new Map();
   let timer = null;
   let busy = false;
   let closed = false;
@@ -428,13 +431,17 @@ export function watchSources(
   if (session.watchPaths?.length) watcher.add(session.watchPaths);
   session.on?.('watch', watchMore);
   let baselineChanged = false;
+  let baselineUnread = false;
   let baselineFlight = null;
   const refreshAbort = new AbortController();
   let lastActivity = Date.now();
   const idleWaiters = new Set();
+  const retry = createSourceRetry({ run: () => flush(), files: () => [...unread.keys()] });
+  const waitsForRead = () => unread.size > 0 && retry.pending && retry.waits;
   // For a caller waiting on the effect of saves: Infinity while a save is queued or being refreshed, otherwise the
   // time of the watcher's last activity (a save seen, a refresh started or finished).
-  watcher.progress = () => (busy || timer || pending.size || baselineChanged ? Infinity : lastActivity);
+  watcher.progress = () =>
+    busy || timer || pending.size || baselineChanged || waitsForRead() ? Infinity : lastActivity;
   // Verification must not start a no-reload probe while a previous save still has a browser
   // refresh queued. Wait for completed work and a short quiet period. Progress (a refresh completing,
   // a change queued or processed) restarts the silence guard, which is a hang guard only.
@@ -452,7 +459,7 @@ export function watchSources(
       };
       const check = () => {
         if (closed) return waiter.finish();
-        if (!busy && !timer && !pending.size && !baselineChanged && Date.now() - lastActivity >= 200)
+        if (!busy && !timer && !pending.size && !baselineChanged && !waitsForRead() && Date.now() - lastActivity >= 200)
           return waiter.finish();
         const silentMs = Date.now() - Math.max(lastActivity, startedAt);
         if (silentMs >= silenceMs) return waiter.finish(sourceRefreshSilenceError(silentMs, silenceMs));
@@ -466,7 +473,10 @@ export function watchSources(
     // One reload at a time. A reload asked for while the previous one is between receiving its
     // document and showing it leaves the tab dead, and saves come in bursts (save + format on save,
     // save all). What arrives meanwhile stays in `pending` and goes out as one reload afterwards.
-    if (closed || busy || (!pending.size && !baselineChanged)) return;
+    if (closed || busy || (!pending.size && !baselineChanged && !unread.size)) return;
+    for (const [file, exact] of unread) if (!pending.has(file)) pending.set(file, exact);
+    unread.clear();
+    retry.started();
     const files = [];
     for (const [file, exact] of pending) {
       if (exact || componentChanged(session, file)) files.push(file);
@@ -475,8 +485,8 @@ export function watchSources(
     if (!files.length && !baselineChanged) return;
     busy = true;
     lastActivity = Date.now();
-    const force = baselineChanged;
-    baselineChanged = false;
+    const force = baselineChanged || baselineUnread;
+    baselineChanged = baselineUnread = false;
     flight = run(files, force);
     session.watchedRefresh = flight;
   };
@@ -504,6 +514,11 @@ export function watchSources(
       refreshAbort,
       isClosed: () => closed,
       finish: finishRefresh,
+      retry,
+      keepUnread: (files, baseline = false) => {
+        for (const file of files) unread.set(file, true);
+        baselineUnread ||= baseline;
+      },
     });
   const queueSave = (file, exact) => {
     if (closed) return;
@@ -661,9 +676,11 @@ export function watchSources(
     refreshAbort.abort();
     for (const waiter of idleWaiters) waiter.finish();
     clearTimeout(timer);
+    retry.close();
     clearTimeout(repositoryTimer);
     clearInterval(baselineTimer);
     pending.clear();
+    unread.clear();
     closing = (async () => {
       const failures = [];
       const attempt = async (work) => {
@@ -793,12 +810,40 @@ function refreshIsPending(isClosed, pendingSize, baselineChanged, hasTimer) {
   return false;
 }
 
+/** Those of the saved files that the session reads and that cannot be read now. */
+function heldSaves(session, saved) {
+  const held = heldFilesSync(saved);
+  if (!held.length || typeof session.classifyChanges !== 'function') return held;
+  const relevant = new Set(session.classifyChanges(held.map(({ file }) => file)).relevant);
+  return held.filter(({ file }) => relevant.has(file));
+}
+
+/** The saves that are shown without the held files, which follow once they can be read. */
+function withoutHeld(saved, held, { retry, keepUnread }) {
+  if (!held.length) return saved;
+  if (retry.waits) throw heldFileError(held);
+  const waiting = new Set(held.map(({ file }) => file));
+  keepUnread(waiting);
+  void retry.failed(held);
+  return saved.filter((file) => !waiting.has(file));
+}
+
+function reportUnread(error, saved, { retry, session, label, log }) {
+  if (!retry.isNews(error)) return;
+  log(`${time()}  ${label}  ERROR  ${error.message}`);
+  session.emit('unread', error, saved);
+}
+
 async function runSourceRefresh(
   saved,
   force,
-  { session, cfg, context, reload, label, log, refreshAbort, isClosed, finish },
+  { session, cfg, context, reload, label, log, refreshAbort, isClosed, finish, retry, keepUnread },
 ) {
+  let held = [];
   try {
+    held = heldSaves(session, saved);
+    saved = withoutHeld(saved, held, { retry, keepUnread });
+    if (!saved.length && !force) return;
     const unsupportedBefore = new Set(
       (cfg.mirage ? [] : session.rewriter.unsupported).map((item) => `${item.rel}: ${item.reason}`),
     );
@@ -843,8 +888,11 @@ async function runSourceRefresh(
     warnUnavailableBaseline(force, session, label, log);
     logNewUnsupported(session, cfg, unsupportedBefore, label, log);
     logRefreshResult({ session, cfg, files, force, how, pageResults, reload, label, log });
+    retry.succeeded(held);
   } catch (error) {
-    log(`${time()}  ${label}  ERROR  ${error.message}`);
+    keepUnread(saved, force);
+    reportUnread(error, saved, { retry, session, label, log });
+    void retry.failed(held);
   } finally {
     finish();
   }

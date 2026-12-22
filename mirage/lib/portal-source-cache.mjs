@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import { orderedMap } from '../../lense/async-map.mjs';
 import { fileStamp } from './solution-cache.mjs';
+import { unsettledStamp } from '../../lense/file-cache.mjs';
 import { everyFile } from './source-changes.mjs';
 
 const IO_CONCURRENCY = 64;
@@ -17,8 +18,10 @@ const unreadable = (file, cause) =>
     { status: 409, code: 'PORTAL_SOURCE_READ_FAILED' },
   );
 
-async function readText(file, size) {
+async function readText(file, size, replaced) {
   const text = await fs.readFile(file, 'utf8');
+  // A record file never ends up empty: its writer has truncated it and not written yet.
+  if (!text && replaced && /\.(?:ya?ml|xml)$/i.test(file)) throw new Error('empty: it may still be being written');
   if (!text && size) throw new Error(`empty, although its size is ${size} bytes`);
   return text;
 }
@@ -106,7 +109,8 @@ export class PortalSourceCache {
     });
     await orderedMap(changed, IO_CONCURRENCY, async ({ file, stamp, size }) => {
       try {
-        current.set(file, { stamp, text: await readText(file, size), derived: new Map() });
+        const replaced = Boolean(previous.get(file)?.text) && unsettledStamp(stamp);
+        current.set(file, { stamp, text: await readText(file, size, replaced), derived: new Map() });
       } catch (error) {
         failed(file, error);
       }

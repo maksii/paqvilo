@@ -291,3 +291,20 @@ test('Lense refreshes for a saved source whose event was lost', async (t) => {
   const [event] = await refreshed;
   assert.deepEqual(event.files, [fixture.file('web-files/late.js')]);
 });
+
+test('a reader is told when a comparison has named every change since the last loss', async (t) => {
+  const dir = folder(t, { 'a.yml': 'one' });
+  const { inner, watcher, taken } = watching(t, dir);
+  let compared = 0;
+  watcher.on('compared', () => compared++);
+  inner.emit('ready');
+  await watcher.check();
+  assert.equal(compared, 1);
+  fs.writeFileSync(path.join(dir, 'a.yml'), 'changed');
+  const running = watcher.check();
+  inner.emit('lost');
+  await running;
+  assert.equal(compared, 1, 'more was lost while it ran');
+  await watcher.check();
+  assert.deepEqual([compared, taken()], [2, ['change a.yml']]);
+});
