@@ -26,6 +26,7 @@ import { flowTicks } from './flow-ticks.mjs';
 import { TIME_FUNCTIONS } from './flow-time-functions.mjs';
 import { MAX_TIMER_DELAY, systemClock, systemIds } from './runtime-clock.mjs';
 import { inspectSchema, validateFlowInput } from './flow-input-schema.mjs';
+import { missingPropertyFailure, propertyKey, selectFailure } from './flow-property-names.mjs';
 export { validateFlowInput } from './flow-input-schema.mjs';
 import { WINDOWS_TIME_ZONES } from './windows-time-zones.mjs';
 import { effectiveEnvironmentVariables } from './secret-resolver.mjs';
@@ -1323,13 +1324,19 @@ export function parseFlowExpression(source) {
         const key = parse();
         ws();
         if (source[i++] !== ']') fail('Flow property bracket is missing.');
-        node = checkedNode({ kind: 'property', object: node, key, optional });
+        node = checkedNode({ kind: 'property', object: node, key, optional, source });
       } else if (source[i] === '.') {
         i++;
         const key = /^\w+/.exec(source.slice(i));
         if (!key) fail('Flow property name is missing.');
         i += key[0].length;
-        node = checkedNode({ kind: 'property', object: node, key: { kind: 'literal', value: key[0] }, optional });
+        node = checkedNode({
+          kind: 'property',
+          object: node,
+          key: { kind: 'literal', value: key[0] },
+          optional,
+          source,
+        });
       } else {
         if (optional) fail('Optional property operator needs a property.');
         break;
@@ -1503,12 +1510,13 @@ export function evaluateFlowTriggerConditions(definition, { input, parameters = 
 function evaluateProperty(node, state) {
   let object = evaluate(node.object, state);
   const key = evaluate(node.key, state),
-    parts = typeof key === 'string' && !own(object, key) ? key.split('/') : [key];
-  for (const part of parts) {
+    parts = typeof key === 'string' && propertyKey(object, key) === undefined ? key.split('/') : [key];
+  for (const name of parts) {
+    const part = propertyKey(object, name) ?? name;
     if (unsafe(String(part))) fail('Unsafe flow property.');
     if (object == null || !own(object, part)) {
       if (node.optional) return null;
-      fail('Flow expression property is absent.', 400, 'LocalFlowExpression');
+      throw missingPropertyFailure(node.source, name, object);
     }
     object = object[part];
   }
@@ -1627,7 +1635,7 @@ function evaluateFlowCollection(n, a) {
     );
   if (typeof a[0] === 'string') return a[0].includes(a[1]);
   if (Array.isArray(a[0])) return a[0].some((value) => equivalent(value, a[1]));
-  if (a[0] && typeof a[0] === 'object' && !isExactNumeric(a[0])) return own(a[0], a[1]);
+  if (a[0] && typeof a[0] === 'object' && !isExactNumeric(a[0])) return propertyKey(a[0], a[1]) !== undefined;
   return fail('contains() requires a collection.', 400, 'LocalFlowExpression');
 }
 function evaluateStringMatch(n, a, name) {
@@ -1961,7 +1969,8 @@ function evaluateScopeResult(name, state) {
         startTime: times.startTime ?? null,
         endTime: times.endTime ?? null,
         clientTrackingId: flow.runId,
-        code: template ? 'BadRequest' : resultCode(entry),
+        // A Select reports the error code itself (recorded 2026-12-22).
+        code: template && action.type !== 'Select' ? 'BadRequest' : resultCode(entry),
         status: entry.status,
         ...(error ? { error: clone(error) } : {}),
       };
@@ -2435,6 +2444,15 @@ export function executeFlowDefinition({
       resolve: (v) => resolveFlowValue(v, sc),
       maxIterations,
       validate: validateFlowInput,
+      // The map of a Select for the current item: an expression that fails is reported with the whole map.
+      resolveMap(select) {
+        try {
+          return resolveFlowValue(select, sc);
+        } catch (error) {
+          if (error?.code !== 'LocalFlowExpression') throw error;
+          throw selectFailure(name, select, (sealedRun() && error.sealed) || error.message);
+        }
+      },
       each: (values, fn) =>
         values.map((value) => {
           sc.items.push({ name, value });

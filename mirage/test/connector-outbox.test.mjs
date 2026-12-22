@@ -22,7 +22,7 @@ const step = (connector, operationId, parameters, after) => ({
 const reference = (logicalName) => ({ connection: { connectionReferenceLogicalName: logicalName } });
 const outboxConnection = (connector) => ({ connector, provider: 'outbox', evidence: 'Invented local capture' });
 
-async function host(t, connections) {
+async function host(t, connections, more = {}) {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'connector-outbox-'));
   ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
   const files = {
@@ -58,7 +58,7 @@ async function host(t, connections) {
     }),
     'solution/Workflows/Notify.json.data.xml': `<Workflow WorkflowId="{${FLOW}}" Name="Notify" Category="5" OnDemand="1" StateCode="1" JsonFileName="/Workflows/Notify.json" />`,
   };
-  for (const [name, text] of Object.entries(files)) {
+  for (const [name, text] of Object.entries({ ...files, ...more })) {
     await fs.mkdir(path.dirname(path.join(root, name)), { recursive: true });
     await fs.writeFile(path.join(root, name), text);
   }
@@ -106,6 +106,59 @@ test('a flow run records its chat and mail actions in the outbox without a pack'
   assert.deepEqual(mail.to, ['a@example.test', 'b@example.test']);
   // The chat action answers the message id.
   assert.equal(mail.subject, chat.id);
+});
+
+// @test-kind observation: hosted cloud flows recorded 2026-12-22: outputs('<child flow>') reads Body, body and BODY, StatusCode and statusCode alike; the outbox entry is the local capture of the post
+test("a parent flow reads ?['Body'] and ?['body'] of its child flow and posts to that Teams channel", async (t) => {
+  const PARENT = '7b0b0000-0000-4000-8000-000000000011',
+    CHILD = '7b0b0000-0000-4000-8000-000000000012',
+    outputs = (names) => Object.fromEntries(names.map((name) => [name, `@outputs('Get_Channel')?['${name}']`]));
+  const trigger = { manual: { type: 'Request', kind: 'Button', inputs: { schema: {} } } };
+  const parent = {
+    Get_Channel: { type: 'Workflow', inputs: { host: { workflowReferenceName: CHILD }, body: {} } },
+    Post: step(
+      'shared_teams',
+      'PostMessageToChannelV3',
+      { groupId: 'team-1', channelId: "@outputs('Get_Channel')?['Body']", 'body/content': '<p>Invented</p>' },
+      'Get_Channel',
+    ),
+    Reply: {
+      type: 'Response',
+      runAfter: { Post: ['Succeeded'] },
+      inputs: { statusCode: 200, body: outputs(['Body', 'body', 'BODY', 'StatusCode', 'statusCode']) },
+    },
+  };
+  const child = {
+    Response: { type: 'Response', kind: 'Http', inputs: { statusCode: 200, body: 'general-channel' } },
+  };
+  const files = (name, id, actions, connectionReferences = {}) => ({
+    [`solution/Workflows/${name}.json`]: JSON.stringify({
+      properties: { connectionReferences, definition: { triggers: trigger, actions } },
+    }),
+    [`solution/Workflows/${name}.json.data.xml`]: `<Workflow WorkflowId="{${id}}" Name="${name}" Category="5" OnDemand="1" StateCode="1" JsonFileName="/Workflows/${name}.json" />`,
+  });
+  const { call } = await host(
+    t,
+    { x_chat: outboxConnection('shared_teams') },
+    { ...files('Parent', PARENT, parent, { shared_teams: reference('x_chat') }), ...files('Child', CHILD, child) },
+  );
+  for (const id of [PARENT, CHILD])
+    await call('PATCH', '/operations/' + encodeURIComponent('cloud-flow:' + id), { mode: 'exported' });
+  const answer = await call('POST', '/flow-runs', { processId: PARENT });
+  assert.equal(answer.status, 201, JSON.stringify(answer.body));
+  assert.equal(answer.body.status, 'Succeeded');
+  assert.deepEqual(answer.body.response.body, {
+    Body: 'general-channel',
+    body: 'general-channel',
+    BODY: 'general-channel',
+    StatusCode: 200,
+    statusCode: 200,
+  });
+  const { entries } = (await call('GET', '/outbox?channel=teams')).body;
+  assert.deepEqual(
+    entries.map(({ to, body, source }) => [to, body, source]),
+    [[['team-1/general-channel'], '<p>Invented</p>', { kind: 'connector', id: 'shared_teams/PostMessageToChannelV3' }]],
+  );
 });
 
 test('connections accept provider: outbox', () => {

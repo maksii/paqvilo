@@ -150,7 +150,10 @@ test('condition groups stop at the deciding operand and require booleans', async
   assert.equal(await branch({ AND: [true, { not: { or: [false] } }] }), true);
   assert.equal(await branch({ or: { equals: [1, 2] } }), false);
   assert.equal(await branch({ and: [true, true, { equals: [1, 1] }] }), true);
-  await assert.rejects(branch({ and: [true, MISSING] }), /property is absent/);
+  await assert.rejects(
+    branch({ and: [true, MISSING] }),
+    /property 'missing' doesn't exist, available properties are ''/,
+  );
   await assert.rejects(branch({ or: [false, "@'yes'"] }), /Boolean arguments required/);
 });
 

@@ -1,6 +1,6 @@
 // Built-in data operations of the flow interpreter (flow-runtime.mjs) and the pack `flowActions` seam.
 // Each FLOW_ACTIONS entry is (action, ctx) => outputs, run synchronously with
-//   ctx = { resolve(value), each(values, fn), maxIterations, validate(value, schema, name) }.
+//   ctx = { resolve(value), resolveMap(select), each(values, fn), maxIterations, validate(value, schema, name) }.
 // Native definitions: https://learn.microsoft.com/azure/logic-apps/logic-apps-workflow-actions-triggers#action-types-list
 // (ParseJson, Select, Query, Join, Table) and https://learn.microsoft.com/azure/logic-apps/logic-apps-perform-data-operations.
 // A pack `flowActions` export maps an action type to async (request: { type, inputs }, context) => outputs; the inputs are
@@ -96,7 +96,7 @@ export const FLOW_ACTIONS = Object.freeze({
   Select(action, ctx) {
     const inputs = action.inputs ?? {};
     if (inputs.select === undefined) fail("Select requires a 'select' map or expression.");
-    return { body: ctx.each(array(ctx.resolve(inputs.from), ctx, 'Select'), () => ctx.resolve(inputs.select)) };
+    return { body: ctx.each(array(ctx.resolve(inputs.from), ctx, 'Select'), () => ctx.resolveMap(inputs.select)) };
   },
   Query(action, ctx) {
     const inputs = action.inputs ?? {},

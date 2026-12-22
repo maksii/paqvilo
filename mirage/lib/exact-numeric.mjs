@@ -181,12 +181,16 @@ export function parseExactJson(text, { allowFiniteDouble = false } = {}) {
     }
   });
 }
-export function stringifyExactJson(value) {
-  return JSON.stringify(value, (key, item) => {
-    if (!isExactNumeric(item)) return item;
-    const text = typeof item.lexeme === 'string' ? item.lexeme : decimalText(decimalParts(item));
-    return JSON.rawJSON(text);
-  });
+export function stringifyExactJson(value, space) {
+  return JSON.stringify(
+    value,
+    (key, item) => {
+      if (!isExactNumeric(item)) return item;
+      const text = typeof item.lexeme === 'string' ? item.lexeme : decimalText(decimalParts(item));
+      return JSON.rawJSON(text);
+    },
+    space,
+  );
 }
 // Exact numeric whose JSON lexeme keeps a fixed scale (Dataverse writes money with four decimals).
 export function fixedScaleNumeric(value, scale, numericType = 'Money') {
