@@ -1575,9 +1575,6 @@ async function startSimulator(options) {
       await scanSolutionSources(solutionRoots, { cache, order: solutionOrder, previous, analysisLimits }),
       uninstalledSolutions(),
     );
-    // A context that scanned the Solutions before this runtime had no cache file: its parses fill this one, so the
-    // first reload (and the next start) reads no unchanged Solution file again.
-    if (previous) cache.adopt(previous.cache);
     // Every re-scan (reload, deployment profile pin) is checked against the last accepted scan before anything is assigned;
     // a rejected scan never becomes the baseline.
     if (solutionScan) assertReloadableScan(solutionScan, scan);
@@ -1617,6 +1614,9 @@ async function startSimulator(options) {
     const resources = await loadClientResources(scan, components.codeComponents);
     metadata.modelDrivenRibbonDocuments = resources.ribbonDocuments;
     metadata.modelDrivenAppActions = resources.appActions;
+    // A context that scanned the Solutions before this runtime had no cache file: its parses fill this one, so the
+    // first reload (and the next start) reads no unchanged Solution file again.
+    if (previous) cache.adopt(previous.cache);
     await cache.save();
     cache.release();
     bootstrapTimings.solutionsMs = Math.round(performance.now() - started);

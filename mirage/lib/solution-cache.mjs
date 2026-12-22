@@ -355,8 +355,10 @@ export class SolutionFileCache {
   adopt(other) {
     for (const [file, entry] of other?.entries ?? []) {
       this.used.add(file);
-      if (this.entries.get(file)?.stamp === entry.stamp) continue;
-      this.entries.set(file, entry);
+      const own = this.entries.get(file);
+      const results = own?.stamp === entry.stamp ? own.results : {};
+      if (Object.keys(entry.results).every((name) => Object.hasOwn(results, name))) continue;
+      this.entries.set(file, { ...entry, results: { ...results, ...entry.results } });
       this.dirty = true;
     }
   }

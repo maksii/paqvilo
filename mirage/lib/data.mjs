@@ -3569,8 +3569,10 @@ export class DataStore {
     owner.queue = run.catch(() => {});
     const settled = () => {
       this.transactionsQueued--;
-      composing?.resolve();
-      if (composing && this.#composing === composing) this.#composing = null;
+      if (!composing) return;
+      composing.resolve();
+      // A later transaction of this kind can have been queued meanwhile.
+      if (Object.is(this.#composing, composing)) this.#composing = null;
     };
     run.then(settled, settled);
     return run;
