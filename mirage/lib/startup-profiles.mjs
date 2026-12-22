@@ -2,6 +2,8 @@
 // This parser runs when reading a catalogue. It never loads a pack or starts a process.
 import path from 'node:path';
 import { codeAppSettings } from './code-app-settings.mjs';
+import { companionLogFile } from './companion-log.mjs';
+import { nodeHeapSetting, preStartSetting, startupTimeoutSetting } from './launch-settings.mjs';
 import { personaStartPath } from './persona-path.mjs';
 
 const id = (value) => typeof value === 'string' && /^[a-z0-9][a-z0-9._-]*$/i.test(value);
@@ -68,8 +70,14 @@ const reservedPrefix = /^(?:PAQVILO|MIRAGE|LD|DYLD|COMPLUS|DOTNET_STARTUP|NODE)_
 const reservedName =
   /^(?:PORT|__proto__|constructor|prototype|ENV|BASH_ENV|PYTHONPATH|RUBYOPT|PERL5OPT|JAVA_TOOL_OPTIONS|PATH|PATHEXT|COMSPEC|SYSTEMROOT)$/i;
 
-export function companionProcessOptions({ passEnv = [], captureStderr = false, env }, field) {
+export function companionProcessOptions(
+  { passEnv = [], captureStderr = false, stdin = 'ignore', outbound, env },
+  field,
+) {
   if (typeof captureStderr !== 'boolean') throw new Error(field + '.captureStderr must be boolean.');
+  if (!['ignore', 'pipe'].includes(stdin)) throw new Error(field + '.stdin must be ignore or pipe.');
+  if (outbound !== undefined && outbound !== 'loopback-only')
+    throw new Error(field + '.outbound must be loopback-only.');
   const taken = new Set(Object.keys(env ?? {}).map((key) => key.toUpperCase()));
   for (const key of list(passEnv, field + '.passEnv')) {
     if (
@@ -83,7 +91,7 @@ export function companionProcessOptions({ passEnv = [], captureStderr = false, e
       throw new Error(field + '.passEnv names must be distinct and cannot also be declared in env.');
     taken.add(key.toUpperCase());
   }
-  return { passEnv: [...passEnv], captureStderr };
+  return { passEnv: [...passEnv], captureStderr, stdin, outbound };
 }
 
 function serviceOverrides(entry, field, outbound) {
@@ -126,6 +134,7 @@ function serviceOverrides(entry, field, outbound) {
   );
   return {
     ...companionProcessOptions(entry, field),
+    logFile: companionLogFile(entry.logFile, field + '.logFile'),
     entraAuthority,
     clientId,
     admin,
@@ -147,6 +156,9 @@ export function companions(services, at, base, outbound) {
       'env',
       'passEnv',
       'captureStderr',
+      'stdin',
+      'outbound',
+      'logFile',
       'timeoutMs',
       'readinessUrl',
       'readinessPath',
@@ -205,7 +217,12 @@ export function startupProfiles(value, label, base, outbound) {
         'operations',
         'dataverse',
         'companionServices',
+        'startupTimeout',
+        'preStart',
+        'nodeHeapMb',
       ]);
+      startupTimeoutSetting(profile.startupTimeout, at + '.startupTimeout');
+      nodeHeapSetting(profile.nodeHeapMb, at + '.nodeHeapMb');
       for (const key of ['preset', 'defaultPersona', 'deploymentProfile'])
         if (profile[key] !== undefined && !id(profile[key])) throw new Error(at + '.' + key + ' must be an ID.');
       if (profile.startPath !== undefined) personaStartPath(profile.startPath, at + '.startPath');
@@ -222,7 +239,18 @@ export function startupProfiles(value, label, base, outbound) {
           ? undefined
           : launchEnvironment(profile.environmentVariables, at + '.environmentVariables');
       const services = companions(profile.companionServices ?? [], at + '.companionServices', base, outbound);
-      return [name, { ...profile, name, datasets, environmentVariables, companionServices: services }];
+      const preStart = preStartSetting(profile.preStart, at + '.preStart', base);
+      return [
+        name,
+        {
+          ...profile,
+          name,
+          datasets,
+          environmentVariables,
+          companionServices: services,
+          ...(preStart && { preStart }),
+        },
+      ];
     }),
   );
 }

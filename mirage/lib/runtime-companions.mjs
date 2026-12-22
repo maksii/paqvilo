@@ -1,19 +1,21 @@
 // Both hosts launch services only after their local listeners can answer readiness requests.
 import { startCompanions } from './companion-services.mjs';
-import { attachCompanionOverrides } from './companion-overrides.mjs';
+import { attachCompanionOverrides, companionPolicy } from './companion-overrides.mjs';
 import { editRuleBatch } from './plugin-rule-batch.mjs';
 
 export async function launchRuntimeCompanions(
   portals,
-  { dataverse, applications, store, host, saveState, error, change, diagnostic, onShutdown, startupPhase },
+  { dataverse, applications, store, host, saveState, error, change, diagnostic, onShutdown, startupPhase, stateDir },
 ) {
   const services = portals.flatMap((entry) => entry.services);
   if (!services.length) return;
   startupPhase('companion-services');
   const companions = await startCompanions(services, {
     portals,
+    stateDir,
     dataverse,
     applications,
+    outboundPolicy: (plan) => companionPolicy(host.pluginOutbound(), plan),
     attach: (plan) =>
       change(() =>
         attachCompanionOverrides(plan, {
@@ -45,6 +47,8 @@ export async function launchRuntimeCompanions(
   for (const entry of portals) {
     if (portals.length > 1) entry.startupPreset.organizationCompanions ??= 'ready';
     if (entry.services.length) entry.startupPreset.companionServices ??= 'ready';
+    const logs = companions.logFiles(entry);
+    if (Object.keys(logs).length) entry.startupPreset.companionLogs = logs;
   }
   return companions;
 }

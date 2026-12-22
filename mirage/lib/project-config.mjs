@@ -990,7 +990,7 @@ function normalizeDataPack(entry, index) {
  * selection, references with a default, data packs, lcid, watch, a state
  * directory override, solution order and local environment-variable values.
  */
-export async function loadProjectConfig(configFile) {
+export async function loadProjectConfig(configFile, options) {
   const absoluteConfig = path.resolve(configFile);
   const source = await fs.readFile(absoluteConfig, 'utf8');
   const json = /\.json$/i.test(absoluteConfig);
@@ -1008,7 +1008,7 @@ export async function loadProjectConfig(configFile) {
       cause: error,
     });
   }
-  return resolveProjectConfig(raw, absoluteConfig);
+  return resolveProjectConfig(raw, absoluteConfig, options);
 }
 
 /** Setup validates structure separately from source readiness, without importing packs. */

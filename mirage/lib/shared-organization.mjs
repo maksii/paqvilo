@@ -2,6 +2,7 @@
 // providers. A request may suspend during an SDK call and resume after another site served a request.
 import { isDeepStrictEqual } from 'node:util';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { combinedLaunchSettings } from './launch-settings.mjs';
 
 export function sharedOrganizationHost() {
   const scopes = new AsyncLocalStorage();
@@ -104,6 +105,23 @@ export async function additionalPortalOptions(cfg, args, cwd) {
           port: catalogue.port ?? 0,
         };
       }),
+  );
+}
+
+/** The launch settings (launchChoices) of a start, combined over the sites of its shared organization. */
+export async function launchSettingsOf(cfg, args, project = null) {
+  const { launchChoices } = await import('./config-keys.mjs');
+  const own = launchChoices(args, { project, catalogue: cfg.mirageConfig });
+  const members = project ? null : cfg.site?.organization?.portals;
+  if (!members) return own;
+  const { loadCatalogue, resolveMirageConfig } = await import('../../lense/config.mjs');
+  const catalogue = loadCatalogue({ config: cfg.configFile, repo: args.repo });
+  return combinedLaunchSettings(
+    members.map((site) =>
+      site === cfg.siteName
+        ? own
+        : launchChoices(args, { catalogue: resolveMirageConfig(catalogue.sites[site].mirage, catalogue) }),
+    ),
   );
 }
 

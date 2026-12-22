@@ -14,14 +14,14 @@ function reportWhileConnected(source, message) {
  * `spawnChild` and `stop` are the launch and the tree stop.
  */
 export function runWrapper({ source = process, spawnChild = spawn, stop = stopCodeAppDevServer } = {}) {
-  source.once('message', ({ command, cwd, verbatim = false }) => {
+  source.once('message', ({ command, cwd, verbatim = false, stdin = 'ignore' }) => {
     const child = spawnChild(command[0], command.slice(1), {
       cwd,
       env: process.env,
       shell: false,
       windowsHide: true,
       windowsVerbatimArguments: verbatim,
-      stdio: ['ignore', 'inherit', 'inherit'],
+      stdio: [stdin, 'inherit', 'inherit'],
     });
     const closed = new Promise((resolve) => child.once('close', resolve));
     const report = (message) => reportWhileConnected(source, message);
