@@ -62,6 +62,16 @@ metadata and packs supply project behaviour. State writes follow the
 - Every other change gets a **full reload**: a Solution, plug-in or control file; a website, language, web role, table or
   column permission, access rule or publishing state; a `Webapi/<table>/enabled` setting; a change of the data presets;
   and any change that Mirage cannot prove to concern pages only. `POST /_sim/api/reload` always uses the full reload.
+- The table permissions have a source of their own. By default (`permissionSource: configured`) the first start copies
+  the exported table permissions into the local state, where `/_sim/` can edit them, and a later edit of the export does
+  not change the copies. The `PERMISSION_COPIES_DIFFER` warning names the permissions that differ from the export, after
+  a reload and after a start on a saved state. To apply the export, choose **Imported portal grants** (`exported`) or
+  **Imported grants + local additions** (`combined`) as the grant source on the Access page. Several portals in one
+  organization use `combined` by default.
+- Mirage watches every file that an import reads, a new Solution in a watched root, and page folders named `bin` or
+  `obj`. It does not watch sources that no import reads, such as the `.ts` files of a code component. When a source
+  folder, or a folder above it, is replaced (a checkout, or an export tool that deletes and creates it again), Mirage
+  notices it within about a second and reads all sources again.
 - With several portals in one organization each portal reloads on its own, and the rows of the others stay.
 - Pages and other reads are answered from the previous sources until the new ones are complete. One response never mixes
   two versions. A page also does not wait while the reload saves. Web API reads can wait for the save, and writes wait
@@ -89,6 +99,12 @@ metadata and packs supply project behaviour. State writes follow the
 - A portal source file that is listed but cannot be read, or that reads as empty although its size is not zero, refuses
   the import with `PORTAL_SOURCE_READ_FAILED`: its record, a page access rule for example, would otherwise be missing.
   The start fails, and a reload or profile change keeps the previous portal.
+- A file that protects something refuses the import with `PORTAL_SOURCE_INVALID` when it is empty or cannot be parsed: a
+  page access rule, a column permission or its profile, a publishing state or a website language. Without the file the
+  portal would show what it protects. The start fails and names the file, and a reload keeps the previous portal. A
+  damaged file of another kind is a finding (`invalid-yaml`, `invalid-enhanced-content` or `empty-record-file`).
+  An access rule that names no page, or a page that the export does not hold, protects nothing and is reported as
+  `PAGE_RULE_WITHOUT_PAGE`.
 - A reload that overlaps a deployment-profile change reads the sources again for the profile that was selected.
 - The portal source is whatever is on disk, so a reload that loses records is accepted. When a whole kind of portal
   record is gone (every web template, every table permission, the website record), the reload reports one
@@ -185,7 +201,8 @@ it only within that limit.
 `pac solution clone` repository
 ([format reference](https://learn.microsoft.com/power-platform/alm/solution-source-control-yaml-format)). The scan reads
 one layer per solution, with `format: 'yaml'`, named by its `UniqueName`; each layer holds the component paths its
-`solutioncomponents.yml` lists (every component folder when the file is absent). `rootcomponents.yml` and
+`solutioncomponents.yml` lists (every component folder when the file is absent). A list that cannot be read or parsed is
+`SOLUTION_YAML_INVALID`: the layer gets no component, and a reload or an export is refused. `rootcomponents.yml` and
 `missingdependencies.yml` feed the same root-component and missing-dependency rows as `Solution.xml`. One adapter reads
 the YAML files by the XML-to-YAML element rule Learn shows for `publisher.yml` (element keys, `'@name'` attributes,
 lists for repeated elements) and hands the schema parser the classic shape: table folders

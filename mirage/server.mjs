@@ -121,6 +121,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { appInsightsAttributes } from './lib/app-insights.mjs';
 import { AuditLog, auditQuery, auditText } from './lib/audit-log.mjs';
 import { watchSources } from './lib/source-watcher.mjs';
+import { spellings } from './lib/path-spellings.mjs';
 import {
   resolveDeploymentProfiles,
   loadDeploymentProfiles,
@@ -154,7 +155,8 @@ import { formContentStyles } from './lib/form-head.mjs';
 import { emptyUnmappedLiquidFetchXml, observedLiquidEntityRead } from './lib/liquid-missing-data.mjs';
 import { pagePathRefusal, pageQueryRefusal } from './lib/page-request-validation.mjs';
 import { observedPageErrorResponse, platformErrorDocument } from './lib/page-error-presentation.mjs';
-import { initialState } from './lib/bootstrap.mjs';
+import { importedPermissions, initialState } from './lib/bootstrap.mjs';
+import { permissionCopyFinding } from './lib/permission-copies.mjs';
 import { contentPolicyDefaults as resolvePolicyDefaults } from './lib/content-policy-defaults.mjs';
 import { withFileSourceMap, identityMapUrl } from '../lense/source-map.mjs';
 import { runWithSourceDebugging } from './lib/source-debug.mjs';
@@ -1106,7 +1108,7 @@ function renderedSources(spans, index, fallback) {
 }
 
 // The SOURCES_RELOADED notice of one reload pass: a code-component-only pass keeps the portal and Solution metadata.
-function sourcesReloadedDiagnostic(revision, changed, scope) {
+function sourcesReloadedDiagnostic(revision, changed, scope, permissionSource) {
   const notice = { code: 'SOURCES_RELOADED', severity: 'info', revision, changed: changed.slice(0, 20) };
   if (scope === 'portal-content')
     return {
@@ -1122,7 +1124,11 @@ function sourcesReloadedDiagnostic(revision, changed, scope) {
     };
   return {
     ...notice,
-    message: `Reloaded portal and solution sources (${changed.length} changed path(s)); mappings, schemas and the permission model were recompiled.`,
+    message: `Reloaded portal and solution sources (${changed.length} changed path(s)); ${
+      permissionSource === 'configured'
+        ? 'mappings and schemas were recompiled, and the local table permissions were kept'
+        : 'mappings, schemas and the permission model were recompiled'
+    }.`,
   };
 }
 
@@ -1577,26 +1583,26 @@ async function startSimulator(options) {
       diagnostic: (entry) => sourceDiagnostic(entry),
     });
   // A change set inside control folders only (a Solution layer's Controls folder or a pcf.sources build output) reloads the
-  // code components alone; anything else, or a path spelled differently from its layer, takes the full reload.
+  // code components alone; anything else takes the full reload.
   // A manifest or identity file of a Solution layer is part of the Solution inventory (scan): its change takes the full
   // reload. pcf.sources build outputs are not in the inventory, so a rebuild (which rewrites its manifest) stays here.
   const controlSourcesOnly = (changed) => {
     if (!changed.length || !solutionScan) return false;
-    const key = (value) => path.resolve(value).toLowerCase();
-    const within = (file, tree) => key(file).startsWith(tree + path.sep);
+    // In every spelling: the watcher reports a linked folder as configured, a layer has its real path.
+    const below = (folder) => spellings(folder).map((name) => name + path.sep);
+    const within = (names, trees) => names.some((name) => trees.some((tree) => name.startsWith(tree)));
     const solutionTrees = solutionScan.layers
       .filter((layer) => layer.type === 'directory')
-      .map((layer) => key(path.join(layer.dir, 'controls')));
+      .flatMap((layer) => below(path.join(layer.dir, 'controls')));
     const buildTrees = [
-      ...(settingOptionsRest.pcf?.sources ?? []).map((source) => key(source.path)),
-      ...pcfLayers.map((layer) => key(layer.dir)),
-    ];
+      ...(settingOptionsRest.pcf?.sources ?? []).map((source) => source.path),
+      ...pcfLayers.map((layer) => layer.dir),
+    ].flatMap(below);
     const inventoried = /^controlmanifest\.xml(?:\.data\.xml)?$/i;
-    return changed.every(
-      (file) =>
-        buildTrees.some((tree) => within(file, tree)) ||
-        (solutionTrees.some((tree) => within(file, tree)) && !inventoried.test(path.basename(file))),
-    );
+    return changed.every((file) => {
+      const names = spellings(file);
+      return within(names, buildTrees) || (within(names, solutionTrees) && !inventoried.test(path.basename(file)));
+    });
   };
   // The whole reload of a change set inside control folders: the code component catalogue and the model-driven client
   // resources are imported again; the PCF findings of the previous catalogue are replaced, never accumulated. False when
@@ -1855,6 +1861,7 @@ async function startSimulator(options) {
       webApiTables: portalGroup ? portalGroup.apiTables.flatMap((tables) => tables()) : webApiTables(),
       ...solutionBindings(state),
     });
+  const startPermissionIds = new Set(importedPermissions(portal).map((rule) => rule.id));
   const compilePermissions = (state) => {
     // Compile imported permissions from the requesting website even if a different site led a previous start.
     // The local rules (without imported: true) remain available across the organization.
@@ -1864,6 +1871,13 @@ async function startSimulator(options) {
       relationships: source.solutionData.relationships,
       ...(portalGroup ? { source: state.simulator?.permissionSource ?? 'combined', shared: true } : {}),
     });
+    if (model.source === 'configured') {
+      const finding = permissionCopyFinding(source.portal, visible, model.permissions, {
+        relationships: source.solutionData.relationships,
+        knownIds: startPermissionIds,
+      });
+      if (finding) model.diagnostics.push(finding);
+    }
     return {
       model,
       state: {
@@ -11669,7 +11683,7 @@ async function startSimulator(options) {
   let watchedLayers = '';
   const layerSignature = () =>
     JSON.stringify([
-      (solutionData.layers ?? []).map((layer) => layer.dir),
+      (solutionData.layers ?? []).map((layer) => [layer.dir, layer.looseFolders]),
       pcfLayers.map((layer) => layer.dir),
       solutionMetadata.plugins?.sourceFiles ?? [],
       portal.codeSite?.compiledDir ?? null,
@@ -11976,7 +11990,7 @@ async function startSimulator(options) {
       changed: changed.slice(0, 50),
       changedCount: changed.length,
     };
-    recordDiagnostic(sourcesReloadedDiagnostic(revision, changed, scope));
+    recordDiagnostic(sourcesReloadedDiagnostic(revision, changed, scope, appliedPermissionModel?.source));
     recordReloadNotices(previousPortal, sourcePortal, revision);
     await restartWatcherForLayers(notified);
     watchCovered = Math.max(watchCovered, notified);

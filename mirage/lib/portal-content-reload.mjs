@@ -2,6 +2,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { portalMetadataEntities, reapplySolutionMetadata } from './solution-metadata.mjs';
 import { presetDescriptor } from './preset-registry.mjs';
+import { liesWithin, spellings } from './path-spellings.mjs';
 
 /** The tables whose Web API a site setting enables (`Webapi/<table>/enabled`). */
 export const webApiTablesOf = (portal) =>
@@ -9,27 +10,25 @@ export const webApiTablesOf = (portal) =>
     .filter(([name, value]) => /^Webapi\/[^/]+\/enabled$/i.test(name) && String(value).toLowerCase() === 'true')
     .map(([name]) => name.split('/')[1].toLowerCase());
 
-const key = (file) => path.resolve(file).toLowerCase();
-const within = (file, folder) => file === folder || file.startsWith(folder + path.sep);
 /** True for a path that is `folder` or lies below it. */
-export const isWithin = (file, folder) => within(key(file), key(folder));
+export const isWithin = (file, folder) => liesWithin(spellings(file), spellings(folder));
 
 /**
  * True when every changed path is a file of the portal export (or one a deployment profile's `pages` section reads) and
- * none of them is, or can become, an input of something else: a Solution layer, a control build, a client source.
+ * none of them is, or can become, an input of something else: a Solution layer, a control build, a client source. A path
+ * counts in every spelling: the watcher reports a linked folder as configured, a Solution layer has its real path.
  */
 export function onlyPortalPaths(changed, { sourceDir, pagesFiles = [], otherSources = [] }) {
   if (!changed.length) return false;
-  const root = key(sourceDir),
-    pages = new Set(pagesFiles.map(key)),
-    others = otherSources.map(key);
-  return changed.map(key).every(
-    (file) =>
-      (pages.has(file) || within(file, root)) &&
-      !others.some((other) => within(file, other)) &&
-      // A Solution that appears inside the portal folder adds a layer.
-      !/^(?:solution|customizations)\.xml$|\.zip$/i.test(path.basename(file)),
-  );
+  const root = spellings(sourceDir),
+    pages = new Set(pagesFiles.flatMap(spellings)),
+    others = otherSources.flatMap(spellings);
+  return changed.every((file) => {
+    // A Solution that appears inside the portal folder adds a layer.
+    if (/^(?:solution|customizations)\.xml$|\.zip$/i.test(path.basename(file))) return false;
+    const names = spellings(file);
+    return (names.some((name) => pages.has(name)) || liesWithin(names, root)) && !liesWithin(names, others);
+  });
 }
 
 // The parts of a portal that only pages, the source index and the projected portal tables read. Every other part has to

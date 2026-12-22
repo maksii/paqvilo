@@ -1502,7 +1502,7 @@ function profileDefaultLocation({ setup, project }) {
       });
     };
     const sourceSignature = () =>
-      JSON.stringify((sources.solutionData.layers ?? []).map((layer) => [layer.type, layer.dir]));
+      JSON.stringify((sources.solutionData.layers ?? []).map((layer) => [layer.type, layer.dir, layer.looseFolders]));
     async function restartWatcher() {
       if (closing) return;
       const previous = watcher,

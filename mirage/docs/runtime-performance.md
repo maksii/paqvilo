@@ -20,9 +20,9 @@ which store indexes keep large writes linear. State file formats and persistence
   still resolves the complete inventory. Opening a source checks its current contents against the recorded revision.
 - **Source watching.** On Windows, watching uses one recursive OS notification per distinct root, filtered to the
   watched sources and debounced until files settle; each folder above a root is also watched (without subfolders) to
-  notice a replaced root. Other platforms use chokidar. The `watcher` timing below names the backend. Keep source roots
-  out of folders other programs write to constantly (such as the temporary folder), or start with `--no-watch`
-  (`watch: false`).
+  notice a replaced root. Other platforms use chokidar and compare the identity of each root once a second. The
+  `watcher` timing below names the backend. Keep source roots out of folders other programs write to constantly (such as
+  the temporary folder), or start with `--no-watch` (`watch: false`).
 
 On the Power Pages host, `status.bootstrap.timings` of `GET /_sim/api/state` (also `simulator.state()`) reports source
 and cache, state restore and composition, preset and organization costs, state-file size and format, and memory
