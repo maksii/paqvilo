@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import workerThreads from 'node:worker_threads';
+import { clrToolchain } from '../lib/clr-toolchain.mjs';
 import { executeClrPlugin, closeClrHostPool, clrHostPoolStatus } from '../lib/plugin-clr.mjs';
 import { CLR_SKIP, compileClr, toolchainPaths } from './fixtures/clr-sdk.mjs';
 
@@ -68,7 +69,7 @@ for (const persistentHost of [false, true])
           message: /missing-worker\.mjs/,
           stack: /ERR_MODULE_NOT_FOUND|Cannot find module/,
         },
-        { message: /missing-launcher\.exe.*ENOENT/, stack: /child_process/ },
+        { message: /^spawn ENOENT: the system did not start missing-launcher\.exe\.$/, stack: /child_process/ },
       ];
       // With the message port closed, only the parent's worker events can wake an asynchronous caller.
       if (awaitIo) {
@@ -230,6 +231,7 @@ for (const persistentHost of [false, true])
     async (t) => {
       t.after(() => closeClrHostPool());
       const runtime = await silentHostRuntime(t, { persistentHost });
+      const program = path.basename(clrToolchain().launcher ?? runtime.executable);
       const workers = [];
       const restore = wrapClrWorkers('./fixtures/clr-spawn-refused-worker.mjs', {}, workers);
       const notes = [];
@@ -239,7 +241,7 @@ for (const persistentHost of [false, true])
           (error) =>
             error.status === 503 &&
             error.code === 'LocalPluginHostUnavailable' &&
-            /^spawn EINVAL(?:: the system did not start Silent\.exe\.)?$/.test(error.message) &&
+            error.message === `spawn EINVAL: the system did not start ${program}.` &&
             error.stack.includes('clr-spawn-refused-worker.mjs'),
         );
       } finally {
@@ -248,8 +250,8 @@ for (const persistentHost of [false, true])
       assert.equal(workers.length, 1, 'one worker was created');
       await Promise.all(workers);
       assert.deepEqual(
-        notes.filter((note) => /^PLUGIN_CLR_HOST_/.test(note.code)),
-        [],
+        notes.map((note) => note.code),
+        ['PLUGIN_CLR_HOST_REFUSED'],
         'no host process existed to start or stop',
       );
       assert.deepEqual(clrHostPoolStatus(), [], 'no pooled host remains');
@@ -262,19 +264,22 @@ for (const persistentHost of [false, true])
   );
 
 // Windows reports a program that a policy blocks as EPERM or EACCES, or as UNKNOWN for an error Node has no name for. One
-// that an antivirus removed is missing.
+// that an antivirus removed is missing. The host of modern .NET is started by the installed dotnet, often in a home folder.
 const BLOCKED =
   'the system refused to start Silent.exe. An application control policy or an antivirus may block this program.';
 for (const persistentHost of [false, true])
-  for (const [refusal, outcome] of [
-    ['EPERM', BLOCKED],
-    ['EACCES', BLOCKED],
-    ['UNKNOWN', BLOCKED],
-    ['ENOENT', 'the system did not start Silent.exe.'],
+  for (const [launcher, refusal, outcome] of [
+    [null, 'EPERM', BLOCKED],
+    [null, 'EACCES', BLOCKED],
+    [null, 'UNKNOWN', BLOCKED],
+    [null, 'ENOENT', 'the system did not start Silent.exe.'],
+    ['dotnet', 'EACCES', 'the system did not start dotnet.'],
+    ['dotnet', 'ENOENT', 'the system did not start dotnet.'],
   ])
-    test(`a ${persistentHost ? 'pooled' : 'fresh'} CLR host the system does not start (${refusal}) is named without its path`, async (t) => {
+    test(`a ${persistentHost ? 'pooled' : 'fresh'} CLR host the system does not start (${launcher ? launcher + ' ' : ''}${refusal}) is named without its path`, async (t) => {
       const runtime = await silentHostRuntime(t, { persistentHost }, null);
-      runtime.launcher = null;
+      const root = path.dirname(runtime.directory);
+      runtime.launcher = launcher && path.join(root, launcher);
       const workers = [],
         notes = [];
       const restore = wrapClrWorkers('./fixtures/clr-spawn-refused-worker.mjs', { refusal }, workers);
@@ -296,8 +301,8 @@ for (const persistentHost of [false, true])
       await Promise.all(workers);
       const refused = notes.filter((note) => note.code === 'PLUGIN_CLR_HOST_REFUSED');
       assert.deepEqual(
-        refused.map((note) => [note.severity, note.message.includes(path.dirname(runtime.directory))]),
-        outcome === BLOCKED ? [['error', true]] : [],
+        refused.map((note) => [note.severity, note.message.includes(root)]),
+        [['error', true]],
         'the diagnostic has the whole path',
       );
       assert.deepEqual(clrHostPoolStatus(), []);

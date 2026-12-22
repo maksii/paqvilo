@@ -192,8 +192,12 @@ export function dotnetBuildInputs(
 }
 
 // The compiler splits an unquoted value at a comma or a semicolon and reads `name=` as an alias. The SDK reference lies
-// below the project folder and the packages below the NuGet folder: both can have them in a name.
-const referenceArgument = (reference) => '/reference:' + (/[,;=]/.test(reference) ? `"${reference}"` : reference);
+// below the project folder and the packages below the NuGet folder: both can have them in a name. An alias of its own
+// (`{ alias, path }`) stays outside the quotes.
+function referenceArgument(reference) {
+  const { alias, path: file } = typeof reference === 'string' ? { path: reference } : reference;
+  return `/reference:${alias ? alias + '=' : ''}${/[,;=]/.test(file) ? `"${file}"` : file}`;
+}
 
 /** The dotnet arguments that start the SDK's C# compiler against the .NET reference assemblies (csc options follow). */
 const dotnetCompilerArguments = (inputs) => [
@@ -208,7 +212,7 @@ const dotnetCompilerArguments = (inputs) => [
 
 /**
  * Runs the SDK's C# compiler: `target` (exe or library) into `out` from `sources`, against the .NET reference assemblies
- * and `references` (paths), with `defines`.
+ * (`inputs.compile`) and `references`, with `defines`. A reference is a path, or `{ alias, path }`.
  */
 export function dotnetCompile(
   toolchain,

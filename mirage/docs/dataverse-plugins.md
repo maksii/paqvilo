@@ -677,6 +677,16 @@ A plug-in can embed an assembly and load it in its own `AppDomain.AssemblyResolv
 asked before an older reference with a strong name gets the supplied version, so the plug-in keeps its own copy. On macOS
 and Linux .NET binds the supplied version first and asks the handler only when none fits.
 
+`Microsoft.Xrm.Sdk`, `Microsoft.Xrm.Sdk.Workflow` and `Microsoft.Crm.Sdk.Proxy` are the exception. An older reference to
+one of them gets the supplied version on every platform, also when the plug-in embeds its own copy: the host's objects
+have the types of the supplied version only.
+
+When the plug-in's handler throws an exception, the reference still gets the supplied version. When there is none, that
+exception is the reason why the load fails.
+
+.NET Framework does not load an assembly whose path has 260 characters or more. When a plug-in needs a dependency in such
+a path, the error names the file and the length. Use a shorter project or cache path.
+
 These are the rules of the local host. How the Dataverse sandbox treats versions has not been recorded, so test a package
 with mixed versions in Dataverse.
 
@@ -732,8 +742,11 @@ the operating system's TLS versions (`SecurityProtocol` is `SystemDefault`).
 When the assembly cannot run (no SDK, neither .NET Framework nor a .NET 10 SDK, host compilation failure, a type that
 cannot load or construct) the step fails with 400 `0x80040224` naming the type and assembly (local wording), its
 operation rolls back, and `PLUGIN_CLR_LOAD_FAILED` records the cause. Choose mock or disabled in `/_sim/` to run without
-the CLR host. On Windows the compiled host is a new, unsigned program. When a policy or an antivirus blocks it,
-`PLUGIN_CLR_HOST_REFUSED` records its path.
+the CLR host.
+
+On Windows the compiled host is a new, unsigned program, which a policy or an antivirus can block. On macOS and Linux the
+`dotnet` command starts the host. When the system does not start this program, the step fails with 503. The error names
+the program, and `PLUGIN_CLR_HOST_REFUSED` records its path.
 
 ## Original assembly registration
 

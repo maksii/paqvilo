@@ -15,6 +15,7 @@ import { sweepClrDirectories } from '../lib/clr-cache-owner.mjs';
 import { dotnetBuildInputs } from '../lib/clr-dotnet.mjs';
 import { nugetPackageFiles } from '../lib/clr-nuget.mjs';
 import { clrToolchain } from '../lib/clr-toolchain.mjs';
+import { workflowAssemblies } from '../lib/clr-workflow-assemblies.mjs';
 import { zipOf } from '../lib/dataverse-solutions.mjs';
 import {
   buildClrRuntime,
@@ -79,8 +80,11 @@ async function otherVersion(root, signed, name, value, source) {
   return file;
 }
 
-/** Runs Contoso.Probe of `assembly` as uploaded content, in a package with `packaged` when given: its traces and diagnostics. */
-async function runUploaded(root, assembly, { packaged, ...uploads } = {}) {
+/**
+ * Runs Contoso.Probe of `assembly` (another type or kind with `item`) as uploaded content, in a package with `packaged`
+ * when given: its traces and diagnostics.
+ */
+async function runUploaded(root, assembly, { packaged, item, ...uploads } = {}) {
   const read = async (file) => ({ name: 'lib/net462/' + path.basename(file), data: await fs.readFile(file) });
   const rows = {
     pluginassembly: [
@@ -107,7 +111,7 @@ async function runUploaded(root, assembly, { packaged, ...uploads } = {}) {
     options = { store: {}, diagnostic: (note) => notes.push(note) };
   const runtime = uploadedClrRuntime({
     store: { tableRows: (name) => rows[name] ?? [], state: {} },
-    item: { id: id(3), typeName: 'Contoso.Probe', uploadedAssemblyId: id(1) },
+    item: { id: id(3), typeName: 'Contoso.Probe', uploadedAssemblyId: id(1), ...item },
     runtimes: new Map(),
     uploads: { cacheRoot: path.join(root, 'cache'), sdkAssembly: clrSdk(), ...uploads },
     diagnostic: options.diagnostic,
@@ -275,6 +279,128 @@ namespace Contoso {
         'Shared 2.0.0.0',
       ]);
       assert.equal(clrHostCount([runtime]), 1, 'one host served both plug-ins');
+    }
+  },
+);
+
+test(
+  'a plug-in that embeds the assemblies of an older SDK gets those of the host, whose objects have their types',
+  { skip: CLR_SKIP },
+  async (t) => {
+    const root = await folder(t),
+      embedded = path.join(root, 'embedded');
+    await fs.mkdir(embedded);
+    // The original assemblies as version 8.2.0.0. An assembly's version follows the hash algorithm (0x8004) in the
+    // metadata, and the next one is that of the SDK the two others refer to.
+    const VERSION = '0900000000000000';
+    const [workflow, ...activities] = workflowAssemblies(),
+      proxy = path.join(path.dirname(clrSdk()), 'Microsoft.Crm.Sdk.Proxy.dll');
+    const older = await Promise.all(
+      [clrSdk(), proxy, workflow].map(async (file) => {
+        const bytes = await fs.readFile(file),
+          copy = path.join(embedded, path.basename(file));
+        const own = bytes.indexOf(Buffer.from('04800000' + VERSION, 'hex')) + 4;
+        for (const at of [own, bytes.indexOf(Buffer.from(VERSION, 'hex'), own + 8)])
+          if (at > 0) bytes.set([8, 0, 2, 0], at);
+        assert.equal(inspectAssembly(bytes).version, '8.2.0.0');
+        await fs.writeFile(copy, bytes);
+        return copy;
+      }),
+    );
+    const assembly = await build(
+      root,
+      'Contoso.Plugins',
+      `using System; using System.IO; using System.Reflection; using System.Runtime.CompilerServices; using Microsoft.Xrm.Sdk;
+namespace Contoso {
+  static class Embedded {
+    public static Assembly Load(object sender, ResolveEventArgs request) {
+      var file = Path.Combine(@"${embedded}", new AssemblyName(request.Name).Name + ".dll");
+      return File.Exists(file) ? Assembly.Load(File.ReadAllBytes(file)) : null;
+    }
+    public static string Version(Type type) { return type.Name + " " + type.Assembly.GetName().Version.Major; }
+  }
+  public sealed class Probe : IPlugin {
+    static Probe() { AppDomain.CurrentDomain.AssemblyResolve += Embedded.Load; }
+    public void Execute(IServiceProvider services) { Use((ITracingService)services.GetService(typeof(ITracingService))); }
+    [MethodImpl(MethodImplOptions.NoInlining)] static void Use(ITracingService trace) { trace.Trace(Embedded.Version(typeof(Microsoft.Crm.Sdk.Messages.WhoAmIRequest))); }
+  }
+  public sealed class Activity : System.Activities.CodeActivity {
+    static Activity() { AppDomain.CurrentDomain.AssemblyResolve += Embedded.Load; }
+    protected override void Execute(System.Activities.CodeActivityContext context) {
+      context.GetExtension<ITracingService>().Trace(Embedded.Version(typeof(ITracingService)) + ", " + Embedded.Version(typeof(Microsoft.Xrm.Sdk.Workflow.IWorkflowContext)));
+    }
+  }
+}`,
+      {
+        references: [...older, ...activities, 'System.Activities.dll', 'System.Xaml.dll'],
+      },
+    );
+    assert.deepEqual((await runUploaded(root, assembly)).traces, ['WhoAmIRequest 9']);
+    const activity = await runUploaded(root, assembly, { item: { typeName: 'Contoso.Activity', workflow: true } });
+    assert.deepEqual(activity.traces, ['ITracingService 9, IWorkflowContext 9']);
+  },
+);
+
+test(
+  'a handler of the plug-in that fails leaves the supplied version, and its exception is the reason when there is none',
+  { skip: CLR_SKIP },
+  async (t) => {
+    const root = await folder(t),
+      keyFile = strongNameKey(path.join(root, 'ctso.snk'));
+    const library = (name, value) =>
+      build(
+        root,
+        'Ctso.' + name,
+        `${version(value)}namespace Ctso { public static class ${name} { public static string Version() { return "${name} ${value}"; } } }`,
+        { into: value, keyFile },
+      );
+    const references = await Promise.all(['Shared', 'Absent'].map((name) => library(name, '1.0.0.0')));
+    await library('Shared', '2.0.0.0');
+    // The usual loader reads a resource the assembly does not have for this name. One remembers the names it failed on.
+    const handlers = {
+      Throws:
+        'if (Uses.Failed.Add(request.Name)) throw new InvalidOperationException("no such resource"); return null;',
+      ThrowsNull: 'string resource = null; resource.Trim(); return null;',
+      CatchesNull: 'try { string resource = null; resource.Trim(); } catch (Exception) { } return null;',
+    };
+    await build(
+      root,
+      'Contoso.Plugins',
+      `using System; using System.Runtime.CompilerServices; using Microsoft.Xrm.Sdk;
+namespace Contoso {
+  static class Uses {
+    public static readonly System.Collections.Generic.HashSet<string> Failed = new System.Collections.Generic.HashSet<string>();
+    [MethodImpl(MethodImplOptions.NoInlining)] public static string Shared() { return Ctso.Shared.Version(); }
+    [MethodImpl(MethodImplOptions.NoInlining)] public static string Absent() { return Ctso.Absent.Version(); }
+  }
+  ${Object.entries(handlers)
+    .map(
+      ([name, body]) => `public sealed class ${name} : IPlugin { public void Execute(IServiceProvider services) {
+    var trace = (ITracingService)services.GetService(typeof(ITracingService));
+    AppDomain.CurrentDomain.AssemblyResolve += (sender, request) => { ${body} };
+    foreach (var use in new Func<string>[] { Uses.Shared, Uses.Absent })
+      try { trace.Trace(use()); } catch (Exception error) { trace.Trace(error.GetBaseException().Message); }
+  } }`,
+    )
+    .join('\n')}
+}`,
+      { references: [clrSdk(), ...references] },
+    );
+    const runtime = await prepareClrRuntime(
+      descriptor(root, {
+        typeName: 'Contoso.Throws',
+        dependencies: ['2.0.0.0/Ctso.Shared.dll'],
+        persistentHost: false,
+      }),
+    );
+    for (const [name, reason] of [
+      ['Throws', /^no such resource$/],
+      ['ThrowsNull', /^Object reference not set to an instance of an object\.$/],
+      ['CatchesNull', /^Could not load file or assembly 'Ctso\.Absent, Version=1\.0\.0\.0/],
+    ]) {
+      const [shared, absent, ...more] = tracesOf(retypeClrRuntime(runtime, { typeName: 'Contoso.' + name }));
+      assert.deepEqual([shared, more], ['Shared 2.0.0.0', []], name);
+      assert.match(absent, reason, name);
     }
   },
 );
@@ -468,6 +594,52 @@ test(
       });
       assert.deepEqual(await fs.readdir(cacheRoot), [], 'nothing of the runtime stays');
     }
+  },
+);
+
+test(
+  'a dependency whose path is too long is named with its length when the plug-in needs it, and does not stop one that does not',
+  { skip: CLR_SKIP || (!CLR_FRAMEWORK && 'only .NET Framework has this limit') },
+  async (t) => {
+    const root = await folder(t),
+      keyFile = strongNameKey(path.join(root, 'ctso.snk')),
+      name = 'Contoso.Extensions.DependencyInjection.Abstractions.Shared';
+    const library = (value) =>
+      build(
+        root,
+        name,
+        `${version(value)}namespace Ctso { public static class Shared { public static string Version() { return "${value}"; } } }`,
+        { into: value, keyFile },
+      );
+    const [older, supplied] = [await library('1.0.0.0'), await library('2.0.0.0')];
+    const pluginOf = (into, body, ...references) =>
+      build(root, 'Contoso.Plugins', plugin(body), { into, references: [clrSdk(), ...references] });
+    await pluginOf('current', 'trace.Trace(Ctso.Shared.Version());', supplied);
+    await pluginOf('earlier', 'trace.Trace(Ctso.Shared.Version());', older);
+    await pluginOf('unused', 'trace.Trace("ran");');
+    const run = async (into, length, persistentHost) =>
+      tracesOf(
+        await prepareClrRuntime(
+          descriptor(root, {
+            assembly: into + '/Contoso.Plugins.dll',
+            dependencies: [`2.0.0.0/${name}.dll`],
+            cacheRoot: longPath(root, length),
+            persistentHost,
+          }),
+        ),
+      );
+    // The folder of a pooled host has a shorter name than the one a fresh host runs from.
+    for (const [into, length, persistentHost] of [
+      ['current', 171, true],
+      ['earlier', 171, true],
+      ['earlier', 143, false],
+    ]) {
+      assert.deepEqual(await run(into, length, persistentHost), ['2.0.0.0']);
+      await assert.rejects(run(into, length + 1, persistentHost), {
+        message: `Could not load ${name}.dll: its path is 260 characters long. Use a shorter project or cache path.`,
+      });
+    }
+    assert.deepEqual(await run('unused', 172, true), ['ran']);
   },
 );
 

@@ -488,12 +488,26 @@ public static class PaqviloPluginHost {
  // asked from here first. Only the field of the event lists them.
  static readonly FieldInfo Handlers=typeof(AppDomain).GetField("_AssemblyResolve",BindingFlags.NonPublic|BindingFlags.Instance);
  static readonly ResolveEventHandler LastResort=ResolveNewer;
+ // The SDK is the exception: the host's objects have its types, and a second copy of them would fit none of these objects.
+ static readonly string[] SandboxSdk={"Microsoft.Xrm.Sdk","Microsoft.Xrm.Sdk.Workflow","Microsoft.Crm.Sdk.Proxy"};
  static Assembly ResolveNewer(object sender,ResolveEventArgs request){
-  foreach(ResolveEventHandler handler in ((Delegate)Handlers.GetValue(AppDomain.CurrentDomain)).GetInvocationList()){var own=handler==LastResort?null:handler(sender,request);if(own!=null)return own;}
-  var wanted=new AssemblyName(request.Name);if(wanted.Version==null||ExactVersions.Contains(wanted.Name,StringComparer.OrdinalIgnoreCase))return null;
+  var wanted=new AssemblyName(request.Name);var supplied=SandboxSdk.Contains(wanted.Name,StringComparer.OrdinalIgnoreCase)?Newer(wanted):null;if(supplied!=null)return supplied;
+  try{foreach(ResolveEventHandler handler in ((Delegate)Handlers.GetValue(AppDomain.CurrentDomain)).GetInvocationList()){var own=handler==LastResort?null:handler(sender,request);if(own!=null)return own;}}
+  // As in .NET Framework, no other handler is asked after one that throws, and its exception is the reason of the failure.
+  catch(Exception){supplied=Newer(wanted);if(supplied==null)throw;return supplied;}
+  return Newer(wanted);
+ }
+ static Assembly Newer(AssemblyName wanted){
   var file=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,wanted.Name+".dll");AssemblyName found;
+  // .NET Framework finds no assembly at a path of 260 characters or more. Only a reference that is used gets here.
+  if(file.Length>=260&&Directory.GetFiles(AppDomain.CurrentDomain.BaseDirectory).Contains(file,StringComparer.OrdinalIgnoreCase))throw new PathTooLongException("Could not load "+wanted.Name+".dll: its path is "+file.Length+" characters long. Use a shorter project or cache path.");
+  if(wanted.Version==null||ExactVersions.Contains(wanted.Name,StringComparer.OrdinalIgnoreCase))return null;
   try{found=AssemblyName.GetAssemblyName(file);}catch(Exception){return null;}
-  return found.Version>wanted.Version&&Token(found)==Token(wanted)?Assembly.Load(found):null;
+  if(found.Version<=wanted.Version||Token(found)!=Token(wanted))return null;
+  // After a null reference in a handler, a caught one included, .NET Framework ignores the answer. Another exception that is
+  // thrown and caught lifts that.
+  try{throw new FileNotFoundException();}catch(FileNotFoundException){}
+  return Assembly.Load(found);
  }
  static string Token(AssemblyName name){return BitConverter.ToString(name.GetPublicKeyToken()??new byte[0]);}
 #endif
@@ -814,7 +828,7 @@ public static class PaqviloPluginHost {
    pluginExecuting=true;((IPlugin)plugin).Execute(new Services(context,lease));
 #endif
    pluginExecuting=false;var parameters=(ParameterCollection)context["InputParameters"];Send(new {kind="result",invocationId=invocationId,target=parameters.Contains("Target")?Wire(parameters["Target"]):null,inputParameters=Wire(parameters),outputParameters=Wire(context["OutputParameters"]),sharedVariables=Wire(context["SharedVariables"]),assemblyFullName=type.Assembly.FullName,sdkFullName=typeof(IPlugin).Assembly.FullName});return 0;
-  }catch(Exception cause){while(cause is TargetInvocationException&&cause.InnerException!=null)cause=cause.InnerException;var plugin=cause as InvalidPluginExecutionException;var fault=cause as FaultException<OrganizationServiceFault>;var detail=fault==null?null:fault.Detail;int callbackCode=0;bool callback=lease!=null&&lease.TryError(cause,out callbackCode);Send(new {kind="failure",invocationId=invocationId,duringPluginExecute=pluginExecuting,pluginException=plugin!=null,code=cause is NotSupportedException&&(!pluginExecuting||IsAdapterUnsupported(cause))?"LocalPluginSdkUnsupported":"PluginValidation",message=cause.Message,exceptionType=cause.GetType().FullName,errorCode=plugin!=null?(object)plugin.ErrorCode:detail!=null?(object)detail.ErrorCode:callback?(object)callbackCode:null,operationStatus=plugin==null?null:plugin.Status.ToString(),exceptionDetails=plugin!=null?(object)plugin.ExceptionDetails:detail!=null?(object)detail.ErrorDetails:null});return 1;}finally{if(lease!=null)lease.Close();}
+  }catch(Exception cause){while(cause is TargetInvocationException&&cause.InnerException!=null||cause is FileLoadException&&cause.InnerException is PathTooLongException)cause=cause.InnerException;var plugin=cause as InvalidPluginExecutionException;var fault=cause as FaultException<OrganizationServiceFault>;var detail=fault==null?null:fault.Detail;int callbackCode=0;bool callback=lease!=null&&lease.TryError(cause,out callbackCode);Send(new {kind="failure",invocationId=invocationId,duringPluginExecute=pluginExecuting,pluginException=plugin!=null,code=cause is NotSupportedException&&(!pluginExecuting||IsAdapterUnsupported(cause))?"LocalPluginSdkUnsupported":"PluginValidation",message=cause.Message,exceptionType=cause.GetType().FullName,errorCode=plugin!=null?(object)plugin.ErrorCode:detail!=null?(object)detail.ErrorCode:callback?(object)callbackCode:null,operationStatus=plugin==null?null:plugin.Status.ToString(),exceptionDetails=plugin!=null?(object)plugin.ExceptionDetails:detail!=null?(object)detail.ErrorDetails:null});return 1;}finally{if(lease!=null)lease.Close();}
  }
 }
 #if PAQVILO_IDENTITY

@@ -6,13 +6,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { inspectAssembly } from '../lib/clr-assembly-reader.mjs';
+import { buildClrCompatAssemblies, CLR_COMPAT_ASSEMBLIES } from '../lib/clr-compat.mjs';
 import {
   dotnetBuildInputs,
   dotnetCompile,
   writeDotnetDependencyManifest,
   writeDotnetRuntimeConfig,
 } from '../lib/clr-dotnet.mjs';
-import { clrToolchain } from '../lib/clr-toolchain.mjs';
+import { clrToolchain, dotnetToolchain } from '../lib/clr-toolchain.mjs';
 import { CLR_SKIP } from './fixtures/clr-sdk.mjs';
 
 function folder(t) {
@@ -129,14 +131,39 @@ test('every reference below a folder whose name has a comma, a semicolon or an e
   ];
   const compile = dotnetCompile(
     { dotnet: 'dotnet' },
-    { csc: 'csc.dll', compile: [plain, packaged] },
+    { csc: 'csc.dll', compile: [plain, packaged, { alias: 'Modern', path: plain }] },
     { out: 'Host.exe', target: 'exe', sources: ['Host.cs'], references: [sdk], run: (file, args) => args },
   );
   assert.deepEqual(
     compile.filter((argument) => argument.startsWith('/reference:')),
-    [`/reference:${plain}`, `/reference:"${packaged}"`, `/reference:"${sdk}"`],
+    [`/reference:${plain}`, `/reference:"${packaged}"`, `/reference:Modern=${plain}`, `/reference:"${sdk}"`],
   );
 });
+
+test(
+  'the .NET SDK builds the compatibility assemblies, also with the aliased reference below such a folder',
+  { skip: !dotnetToolchain() && 'needs a .NET SDK 10 or later' },
+  (t) => {
+    const into = folder(t),
+      toolchain = dotnetToolchain(),
+      inputs = dotnetBuildInputs(toolchain),
+      utility = inputs.compile.find((file) => path.basename(file) === 'System.Web.HttpUtility.dll'),
+      moved = path.join(into, 'a=b, c; d', path.basename(utility));
+    fs.mkdirSync(path.dirname(moved));
+    fs.copyFileSync(utility, moved);
+    const built = buildClrCompatAssemblies(
+      toolchain,
+      { ...inputs, compile: inputs.compile.map((file) => (file === utility ? moved : file)) },
+      { into, cacheRoot: false },
+    );
+    const assemblies = built.map((file) => inspectAssembly(fs.readFileSync(file.path), { references: true }));
+    assert.deepEqual(
+      assemblies.map((assembly) => assembly.name),
+      CLR_COMPAT_ASSEMBLIES,
+    );
+    assert.ok(assemblies[1].references.includes('System.Web.HttpUtility'), 'System.Web calls it by the alias');
+  },
+);
 
 test('a failed restore names the packages it needs and the last lines of the build output', (t) => {
   const run = () => ({

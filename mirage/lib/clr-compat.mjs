@@ -49,11 +49,13 @@ export function buildClrCompatAssemblies(
         ...inputs,
         compile: inputs.compile
           .filter((reference) => path.basename(reference) !== file)
-          .map((reference) => (path.basename(reference) === REPLACED_HTTP_UTILITY ? 'Modern=' + reference : reference)),
+          .map((reference) =>
+            path.basename(reference) === REPLACED_HTTP_UTILITY ? { alias: 'Modern', path: reference } : reference,
+          ),
       };
     compileCached({
       ...(cacheRoot === undefined ? {} : { root: cacheRoot }),
-      key: compileCacheKey(['clr-compat/2', name, toolchain.sdkVersion, ...references.compile, fileDigest(source)]),
+      key: compileCacheKey(['clr-compat/2', name, toolchain.sdkVersion, ...inputs.compile, fileDigest(source)]),
       files: [file],
       into,
       build: (folder) => {

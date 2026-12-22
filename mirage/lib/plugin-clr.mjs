@@ -2747,22 +2747,20 @@ function workerFault(cause, message = cause?.message ?? String(cause)) {
 // How a start that a policy or an antivirus forbids fails; the system's error names no program.
 const REFUSED_START_CODES = new Set(['EACCES', 'EPERM', 'UNKNOWN']);
 /**
- * The fault of a worker that failed. The compiled .NET Framework host (no launcher) is a new, unsigned program: a refused
- * start of it names the file and the likely cause. The fault reaches API callers, and Node puts the whole path into some
- * of these errors (`spawn <path> EACCES`): it is worded from the code, and only the diagnostic has the path.
+ * The fault of a worker that failed. A host the system did not start names the program: the launcher (dotnet), or the
+ * compiled .NET Framework host, which is a new, unsigned program that a policy can block. The fault reaches API callers,
+ * and Node puts the whole path into some of these errors (`spawn <path> EACCES`): it is worded from the code, and only the
+ * diagnostic has the path.
  */
 function hostWorkerFault(cause, { executable, launcher }, diagnostic) {
-  if (launcher || !cause?.code || !String(cause.syscall).startsWith('spawn')) return workerFault(cause);
-  const failure = `spawn ${cause.code}`,
-    name = path.basename(executable);
-  if (!REFUSED_START_CODES.has(cause.code)) return workerFault(cause, `${failure}: the system did not start ${name}.`);
-  const reason = 'An application control policy or an antivirus may block this program.';
-  diagnostic({
-    code: 'PLUGIN_CLR_HOST_REFUSED',
-    severity: 'error',
-    message: `The system refused to start the plug-in host ${executable} (${failure}). ${reason}`,
-  });
-  return workerFault(cause, `${failure}: the system refused to start ${name}. ${reason}`);
+  if (!cause?.code || !String(cause.syscall).startsWith('spawn')) return workerFault(cause);
+  const program = launcher ?? executable,
+    blocked = !launcher && REFUSED_START_CODES.has(cause.code);
+  const message = (name) =>
+    `spawn ${cause.code}: the system ${blocked ? 'refused to' : 'did not'} start ${name}.` +
+    (blocked ? ' An application control policy or an antivirus may block this program.' : '');
+  diagnostic({ code: 'PLUGIN_CLR_HOST_REFUSED', severity: 'error', message: message(program) });
+  return workerFault(cause, message(path.basename(program)));
 }
 
 function startClrWorker(pooled, data) {
