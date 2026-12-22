@@ -1,81 +1,25 @@
 import { isEntryPoint } from '../lense/entry-point.mjs';
 import { requiredArgument } from './lib/required-argument.mjs';
 import fs from 'node:fs/promises';
-import { simulatorBackgroundRequest } from './lib/simulator-background-requests.mjs';
-import { cancelNavigationRequests } from './lib/navigation-cancellations.mjs';
-import { observeDocumentCommits } from './lib/document-commits.mjs';
-import { navigationCommitBudget } from './lib/navigation-budget.mjs';
 import net from 'node:net';
 import path from 'node:path';
 import { parseToolArgs } from './tool-options.mjs';
 import { assertToolOptions, toolArguments } from './tool-registry.mjs';
 import { createCapabilityRegistry } from './lib/capability-registry.mjs';
 import { chromium } from 'playwright-core';
+import { failureUrl, loopback, LOOPBACK_HOSTS, safeMessage, safeUrl } from './lib/acceptance-evidence.mjs';
 import { BROWSER_HANG_GUARD_MS, windowsLaunchOptions } from './lib/browser-launch.mjs';
 import { editRichText, assertRichText } from './lib/richtext-actions.mjs';
-import { reconcileSupersededRead, correlateNetworkConsole, recordCdpFailure } from './lib/request-evidence.mjs';
-import { auditQuery, hostMonotonicMs } from './lib/audit-log.mjs';
-import { redactUrl } from './parity-suite.mjs';
-import {
-  awaitWritesBeforeDocument,
-  DOCUMENT_REQUEST_PATTERN,
-  awaitNetworkQuiet,
-  frameState,
-} from './lib/navigation-settle.mjs';
-import { classifyNativeNetworkFailures } from './lib/native-network-baseline.mjs';
-import { compareBrowserPolicyDiagnostics, observeBrowserPolicyDiagnostics } from './lib/browser-policy-diagnostics.mjs';
-import {
-  localQuickViewUrl,
-  observeQuickViewCompatibility,
-  observedQuickViewDocument,
-  quickViewRefreshCaller,
-  reconcileQuickViewAssetReplacement,
-  responseTimingKey,
-  reconcileQuickViewReplacement,
-} from './lib/quick-view-replacements.mjs';
-import { observeReadAborts, oneProofPerRecord, reconcileIntentionalReadAbort } from './lib/intentional-abort.mjs';
+import { expectationReport, validateExpectedConsole, validateExpectedPageErrors } from './lib/expected-diagnostics.mjs';
+import { assertLocalRuntime } from './lib/local-runtime.mjs';
+import { navigationHolds } from './lib/navigation-holds.mjs';
+import { createPageObserver, observedLists } from './lib/page-observer.mjs';
 import { answerRoute } from './lib/closed-route.mjs';
 import { openBrowserWriteNet, connectCdpTransport } from './lib/browser-write-net.mjs';
 import { readJsonOption } from './lib/path-options.mjs';
 import { localUnreachable } from './lib/local-state-fetch.mjs';
-import { connectLoopbackBrowser, stripAnsi } from './lib/live.mjs';
+import { connectLoopbackBrowser } from './lib/live.mjs';
 
-const safeUrl = (value) => {
-  try {
-    const url = new URL(value);
-    return url.origin + url.pathname;
-  } catch {
-    return '<invalid URL>';
-  }
-};
-const failureUrl = (value, { isLive = false } = {}) => {
-  try {
-    const url = new URL(value);
-    // Live portal URLs keep the path and parameter names only; the fragment never reaches evidence.
-    if (isLive) return redactUrl(url.origin + url.pathname + url.search);
-    const query = new URLSearchParams(auditQuery(url.searchParams));
-    return url.origin + url.pathname + (url.search ? '?' + query.toString() : '');
-  } catch {
-    return '<invalid URL>';
-  }
-};
-const safeMessage = (value) =>
-  stripAnsi(value)
-    .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]')
-    .replace(/((?:access_token|id_token|password|secret|authorization|cookie)\s*[=:]\s*)[^\s&]+/gi, '$1[redacted]')
-    // Sentence punctuation after a URL (`origin http://127.0.0.1:1; start ...`) is not part of it.
-    .replace(/https?:\/\/[^\s)]+/g, (url) => {
-      let end = url.length;
-      while (end > 0 && ';,.:'.includes(url[end - 1])) end--;
-      return safeUrl(url.slice(0, end)) + url.slice(end);
-    });
-const LOOPBACK_HOSTS = Object.freeze(['127.0.0.1', 'localhost', '[::1]']);
-const loopback = (value) => {
-  const url = new URL(value);
-  if (!LOOPBACK_HOSTS.includes(url.hostname) || url.username || url.password)
-    throw new Error('Local simulator and browser debugging addresses must use loopback without credentials.');
-  return url;
-};
 // Each run writes into its own folder under the output root; an existing run folder is never reused.
 const createRunDirectory = async (outputRoot, startedAt) => {
   await fs.mkdir(outputRoot, { recursive: true });
@@ -330,6 +274,13 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
     observedIdentity = state.status?.effectiveIdentity ?? state.config?.identity;
     return state;
   };
+  /** The request audit that shows which abandoned read the server completed; null when the runtime refuses it. */
+  const readAudit = async () => {
+    const response = await fetch(new URL('/__sim/api/audit/export', local.origin), {
+      signal: AbortSignal.timeout(timeout),
+    });
+    return response.ok ? response.json() : null;
+  };
   // The stored rows of one table, page by page. A record step polls only its table: a full state read serializes every
   // table, and polling it starves the runtime whose pages the flow is driving meanwhile. A host that serves the
   // state only (its answer carries no items) is read from its state's data.
@@ -363,14 +314,7 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
     const mapping = (await response.json()).find(({ logicalName }) => logicalName === entity);
     return mapping?.idColumn ?? `${entity}id`;
   };
-  const requireLocal = (state) => {
-    if (
-      state.config?.mode !== 'local' ||
-      state.config?.pageMode !== 'local' ||
-      state.config?.endpoints?.some((endpoint) => endpoint.mode === 'live')
-    )
-      throw new Error('Local acceptance requires local data/page providers and no live endpoint routing.');
-  };
+  const requireLocal = (state) => assertLocalRuntime(state, local.origin);
   // A refused requirement needs only the host's capability report. Do not make it wait for the
   // unrelated implementation evidence scan which a successful acceptance run still requires below.
   if (strict && requires?.length) await assertAcceptanceCapabilities({ localUrl: local.origin, requires, timeout });
@@ -451,452 +395,34 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
         mode: isLive ? 'live-read-only' : 'local',
         passed: false,
         steps: [],
-        consoleErrors: [],
-        pageErrors: [],
-        pageErrorDetails: [],
-        failedRequests: [],
-        failedResponses: [],
-        blockedRequests: [],
-        writes: [],
+        ...observedLists(),
         screenshots: [],
         resources: [],
       };
       result.flows.push(observation);
-      const sourceAborts = [];
-      if (!isLive) {
-        await page.exposeBinding('__simObserveReadAbort', (_source, value) => {
-          if (sourceAborts.length < 1000 && value && typeof value.url === 'string' && typeof value.stack === 'string')
-            sourceAborts.push({
-              ...value,
-              url: failureUrl(value.url),
-              stack: safeMessage(value.stack).slice(0, 10000),
-            });
-        });
-        await page.addInitScript(observeReadAborts);
-      }
-      const pending = new Map(),
-        noContentRequests = new WeakSet(),
-        responseObservations = [];
-      const requestRecords = new Map(),
-        frameDocuments = new WeakMap(),
-        cdpFrameIds = new WeakMap(),
-        quickViewFailures = new WeakMap(),
-        navigationHolds = new Set(),
-        navigationBudgets = new Map();
-      let settlementDeadline = Infinity,
-        actionDeadline = Infinity,
+      const limits = {
+        settlementDeadline: Infinity,
+        actionDeadline: Infinity,
         // The current step's own deadline: a step's `timeout` overrides the flow's for that step only.
-        actionTimeout = timeout;
-      const navigationTimings = new Map();
-      const navigationKey = (method, value) => method + ' ' + new URL(value).href;
-      const requestFrame = (request) => {
-        try {
-          return request.frame();
-        } catch {
-          return null;
-        }
+        actionTimeout: timeout,
       };
-      const cancelRequests = (requests, reason) => {
-        const cancelled = cancelNavigationRequests(requests, pending, requestRecords, { reason });
-        if (cancelled.length) {
-          observation.navigationCancelledRequests ??= [];
-          observation.navigationCancelledRequests.push(...cancelled);
-        }
-      };
-      page.on('framedetached', (frame) =>
-        cancelRequests(
-          [...requestRecords.keys()].filter((request) => {
-            if (requestFrame(request) !== frame) return false;
-            const record = requestRecords.get(request);
-            // Chromium can emit ERR_ABORTED just before Playwright emits framedetached.
-            // Keep unrelated/older failures; recognize only the same detach event's aborts.
-            return (
-              pending.has(request) ||
-              (record.finished === false &&
-                request.failure()?.errorText === 'net::ERR_ABORTED' &&
-                performance.now() - record.endedTicks <= 250)
-            );
-          }),
-          'frame-detached',
-        ),
-      );
-      const cdp = await context.newCDPSession(page),
-        cdpRecords = new Map(),
-        frameEvents = [];
-      const quickViewCompatibility = isLive ? null : observeQuickViewCompatibility(cdp, origin);
-      const recordQuickViewFailures = (frame) => {
-        const failures = quickViewFailures.get(frame);
-        if (!failures?.length) return;
-        const unmatched = failures.filter(({ record, error }) => {
-          const row = observedQuickViewDocument(record, cdpRecords.values());
-          if (!row) return true;
-          row.playwrightFailure = error;
-          return false;
-        });
-        quickViewFailures.set(frame, unmatched);
-      };
-      const policyObserver =
-        !isLive && nativeBrowserDiagnosticBaseline ? await observeBrowserPolicyDiagnostics(page, { origin }) : null;
-      await cdp.send('Network.enable');
-      await cdp.send('Page.enable');
-      await observeDocumentCommits(page, cdp, {
-        document: (frame, token) => frameDocuments.set(frame, token),
-        ready: (frame, _token, frameId) => {
-          cdpFrameIds.set(frame, frameId);
-          recordQuickViewFailures(frame);
-        },
-        commit: (frame, token) =>
-          cancelRequests(
-            [...requestRecords.keys()].filter((request) => {
-              const record = requestRecords.get(request);
-              return (
-                requestFrame(request) === frame &&
-                record.documentToken === token &&
-                request.resourceType() !== 'document' &&
-                (pending.has(request) ||
-                  (record.finished === false &&
-                    request.failure()?.errorText === 'net::ERR_ABORTED' &&
-                    performance.now() - record.endedTicks <= 250))
-              );
-            }),
-            'document-replaced',
-          ),
-      });
-
       // A local navigation waits (bounded) for the script writes of the document it replaces;
       // only document requests are paused (lib/navigation-settle.mjs).
-      if (!isLive) {
-        cdp.on('Fetch.requestPaused', (event) => {
-          const parents = () =>
-            new Map(frameEvents.filter((row) => row.parentFrameId).map((row) => [row.frameId, row.parentFrameId]));
-          // Chromium reuses the network id across redirects; all hops share the first
-          // hold's budget and leave time for the action's navigation to commit.
-          const now = Date.now();
-          const remaining = Math.min(actionTimeout, Math.max(0, actionDeadline - now));
-          const key = navigationKey(event.request.method, event.request.url);
-          const comparableMs = navigationTimings.get(key);
-          const { reserveMs, policy: reservePolicy } = navigationCommitBudget(remaining, {
-            explicitMs: navigationCommitReserveMs,
-            comparableMs,
-          });
-          const budget = navigationBudgets.get(event.networkId) ??
-            navigationBudgets.get(event.redirectedRequestId) ?? {
-              deadline: now + Math.max(0, remaining - reserveMs),
-              reserve: reserveMs,
-              policy: reservePolicy,
-              ids: new Set(),
-              key,
-              responseMs: 0,
-              comparableMs,
-            };
-          const reserve = budget.reserve;
-          for (const id of [event.networkId, event.requestId].filter(Boolean)) {
-            budget.ids.add(id);
-            navigationBudgets.set(id, budget);
-          }
-          const budgetDeadline = budget.deadline;
-          const hold = awaitWritesBeforeDocument(event.frameId, () => [...cdpRecords.values()], parents, {
-            timeout: Math.max(0, budgetDeadline - Date.now()),
-            deadline: () => Math.min(budgetDeadline, settlementDeadline - reserve, actionDeadline - reserve),
-            frames: () => frameState(frameEvents),
-          })
-            .then((wait) => {
-              if (wait) {
-                observation.navigationWaits ??= [];
-                observation.navigationWaits.push({
-                  navigation: safeUrl(event.request.url),
-                  ...wait,
-                  commitReserveMs: reserve,
-                  commitReservePolicy: budget.policy,
-                  comparableNavigationMs: budget.comparableMs ?? null,
-                  // What is left of the chain's shared hold, not of the step that happens to run when this hop is
-                  // paused: a later hop can be paused between steps or in the next step, whose deadline is later.
-                  writeHoldAllowanceMs: Math.max(0, budgetDeadline - now),
-                  actionRemainingMs: Number.isFinite(actionDeadline) ? Math.max(0, actionDeadline - Date.now()) : null,
-                });
-              }
-            })
-            .catch(() => {})
-            .finally(() => cdp.send('Fetch.continueRequest', { requestId: event.requestId }).catch(() => {}));
-          navigationHolds.add(hold);
-          void hold.finally(() => navigationHolds.delete(hold));
-          onNavigationHold?.({ url: safeUrl(event.request.url) });
-        });
-        await cdp.send('Fetch.enable', { patterns: [DOCUMENT_REQUEST_PATTERN] });
-      }
-      // Edge isolates a cross-origin loopback child into its own renderer: this session sees its document
-      // request, then a "swap" detach, and the request's end reaches only the child's own target.
-      cdp.on('Page.frameDetached', ({ frameId, reason }) => {
-        if (reason !== 'swap') return;
-        for (const record of cdpRecords.values())
-          if (record.frameId === frameId && record.type === 'Document' && record.finishedTimestamp === undefined)
-            record.handedOff = true;
+      const holds = isLive
+        ? null
+        : navigationHolds({ limits, commitReserveMs: navigationCommitReserveMs, onHold: onNavigationHold });
+      const observer = createPageObserver(page, {
+        origin,
+        isLive,
+        pathOrigin: local.origin,
+        observation,
+        text: safeMessage,
+        identity: () => observedIdentity,
+        readAudit,
+        policyBaseline: nativeBrowserDiagnosticBaseline,
+        holds,
       });
-      for (const event of ['frameAttached', 'frameDetached', 'frameNavigated'])
-        cdp.on('Page.' + event, (value) =>
-          frameEvents.push({
-            event,
-            observedAt: new Date().toISOString(),
-            observedTicks: performance.now(),
-            ...(event === 'frameNavigated'
-              ? {
-                  frameId: value.frame.id,
-                  parentFrameId: value.frame.parentId,
-                  loaderId: value.frame.loaderId,
-                }
-              : {
-                  frameId: value.frameId,
-                  parentFrameId: value.parentFrameId,
-                  reason: value.reason,
-                }),
-          }),
-        );
-      if (!isLive)
-        cdp.on('Page.frameRequestedNavigation', ({ frameId, reason, url }) => {
-          const event = { event: 'frameRequestedNavigation', frameId, reason, observedTicks: performance.now() };
-          const quickView = localQuickViewUrl(url, origin);
-          Object.defineProperty(event, 'path', { value: quickView ? quickView.pathname + quickView.search : null });
-          frameEvents.push(event);
-        });
-      cdp.on('Network.requestWillBeSent', (event) => {
-        if (event.type === 'Script') quickViewCompatibility?.consider(event.request.url);
-        let url;
-        try {
-          url = new URL(event.request.url);
-        } catch {
-          return;
-        }
-        const budget = navigationBudgets.get(event.requestId);
-        const redirectTiming = event.redirectResponse?.timing;
-        if (budget && redirectTiming?.sendStart >= 0 && redirectTiming.receiveHeadersEnd >= redirectTiming.sendStart)
-          budget.responseMs += redirectTiming.receiveHeadersEnd - redirectTiming.sendStart;
-        const record = {
-          requestId: event.requestId,
-          loaderId: event.loaderId,
-          frameId: event.frameId,
-          type: event.type,
-          path: url.origin === local.origin ? url.pathname + url.search : url.href,
-          method: event.request.method,
-          ...(event.redirectResponse ? { redirected: true } : {}),
-          startedAt: new Date(event.wallTime * 1000).toISOString(),
-          startedTimestamp: event.timestamp,
-          // The runner's receipt on its monotonic clock, comparable with its Playwright request events (lib/request-evidence.mjs).
-          observedTicks: performance.now(),
-          parentTrace: Object.entries(event.request.headers ?? {}).find(
-            ([name]) => name.toLowerCase() === 'x-sim-parent-trace',
-          )?.[1],
-        };
-        Object.defineProperty(record, 'quickViewScriptId', {
-          value: !isLive && event.type === 'Document' ? quickViewRefreshCaller(event.initiator, origin) : null,
-        });
-        cdpRecords.set(event.requestId, record);
-      });
-      cdp.on('Network.responseReceived', (event) => {
-        const record = cdpRecords.get(event.requestId);
-        const timing = event.response.timing;
-        if (event.type === 'Document' && timing?.sendStart >= 0 && timing.receiveHeadersEnd >= timing.sendStart) {
-          const duration = timing.receiveHeadersEnd - timing.sendStart;
-          const budget = navigationBudgets.get(event.requestId);
-          if (budget && event.response.status >= 200 && event.response.status < 300) {
-            budget.responseMs += duration;
-            navigationTimings.set(budget.key, Math.max(navigationTimings.get(budget.key) ?? 0, budget.responseMs));
-          }
-        }
-        if (record) {
-          record.status = event.response.status;
-          record.mimeType = event.response.mimeType;
-          if (!isLive && event.type === 'Document' && localQuickViewUrl(record.path, origin))
-            record.responseTiming = responseTimingKey(timing?.sendStart, timing?.receiveHeadersEnd);
-          record.serverTraceId = Object.entries(event.response.headers ?? {}).find(
-            ([name]) => name.toLowerCase() === 'x-sim-trace-id',
-          )?.[1];
-        }
-      });
-      const releaseNavigationBudget = (requestId) => {
-        const budget = navigationBudgets.get(requestId);
-        if (budget) for (const id of budget.ids) navigationBudgets.delete(id);
-      };
-      cdp.on('Network.loadingFinished', (event) => {
-        const record = cdpRecords.get(event.requestId);
-        if (record) record.finishedTimestamp = event.timestamp;
-        releaseNavigationBudget(event.requestId);
-      });
-      cdp.on('Network.loadingFailed', (event) => {
-        const record = cdpRecords.get(event.requestId);
-        releaseNavigationBudget(event.requestId);
-        recordCdpFailure(record, event);
-      });
-      page.on('console', (message) => {
-        if (message.type() === 'error') {
-          observation.consoleErrors.push(safeMessage(message.text()));
-          observation.consoleMessages ??= [];
-          observation.consoleMessages.push({
-            text: safeMessage(message.text()),
-            argumentCount: message.args().length,
-            url: message.location().url ? failureUrl(message.location().url, { isLive }) : null,
-            line: message.location().lineNumber,
-          });
-        }
-      });
-      page.on('pageerror', (error) => {
-        observation.pageErrors.push(safeMessage(error.stack || error.message));
-        observation.pageErrorDetails.push({
-          name: safeMessage(error.name),
-          message: safeMessage(error.message),
-          stack: safeMessage(error.stack || ''),
-          page: urlPath(page.url()),
-          ...topStackScript(error.stack),
-        });
-      });
-      page.on('requestfailed', (request) => {
-        const record = requestRecords.get(request),
-          requestKey = String(record?.order ?? '');
-        if (!isLive && record?.type === 'document' && localQuickViewUrl(record.path, origin)) {
-          const frame = requestFrame(request);
-          if (frame) {
-            const failures = quickViewFailures.get(frame) ?? [];
-            failures.push({ record, error: safeMessage(request.failure()?.errorText) });
-            quickViewFailures.set(frame, failures);
-            recordQuickViewFailures(frame);
-          }
-        }
-        if (!isLive) {
-          let target;
-          try {
-            target = new URL(request.url());
-          } catch {
-            target = null;
-          }
-          // Match the proxy's exact bypass hosts. A different loopback origin can
-          // fail or be abandoned by its document without being refused by the proxy.
-          if (target && /^(https?|wss?):$/.test(target.protocol) && !LOOPBACK_HOSTS.includes(target.hostname))
-            observation.blockedRequests.push({
-              method: request.method(),
-              url: safeUrl(request.url()),
-            });
-        }
-        const response = observation.failedResponses.find((item) => item.requestKey === requestKey);
-        // The response already recorded it; Chromium aborts the navigation that has no document to commit.
-        if (noContentRequests.has(request) && request.failure()?.errorText === 'net::ERR_ABORTED') return;
-        observation.failedRequests.push({
-          kind: 'network',
-          requestKey,
-          method: request.method(),
-          url: failureUrl(request.url(), { isLive }),
-          status: record?.status,
-          error: safeMessage(request.failure()?.errorText),
-          errorText: safeMessage(request.failure()?.errorText),
-          ...(response
-            ? {
-                correlatedResponse: {
-                  requestKey,
-                  method: response.method,
-                  url: response.url,
-                  status: response.status,
-                },
-              }
-            : {}),
-        });
-      });
-      page.on('response', (response) => {
-        const record = pending.get(response.request());
-        if (record) {
-          record.status = response.status();
-          if (!isLive && record.type === 'document' && localQuickViewUrl(record.path, origin))
-            Object.defineProperties(record, {
-              responseTiming: {
-                value: responseTimingKey(
-                  response.request().timing().requestStart,
-                  response.request().timing().responseStart,
-                ),
-              },
-              serverTraceId: { value: response.headers()['x-sim-trace-id'] },
-            });
-        }
-        // A 204/205 navigation keeps the current document. Chromium ends it with requestfailed (ERR_ABORTED) or
-        // requestfinished depending on timing, so it is classified here, once, from its status.
-        if (response.request().isNavigationRequest() && [204, 205].includes(response.status())) {
-          noContentRequests.add(response.request());
-          observation.noContentNavigations ??= [];
-          observation.noContentNavigations.push({
-            method: response.request().method(),
-            url: failureUrl(response.url(), { isLive }),
-            status: response.status(),
-          });
-        }
-        if (response.status() >= 400) {
-          const failure = {
-            kind: 'http',
-            requestKey: String(record?.order ?? ''),
-            method: response.request().method(),
-            url: failureUrl(response.url(), { isLive }),
-            status: response.status(),
-          };
-          observation.failedResponses.push(failure);
-          if (!isLive && response.headers()['content-type']?.includes('application/json'))
-            responseObservations.push(
-              response
-                .json()
-                .then((body) => {
-                  if (body.error)
-                    failure.error = {
-                      code: safeMessage(body.error.code),
-                      message: safeMessage(body.error.message),
-                    };
-                })
-                .catch(() => {}),
-            );
-        }
-      });
-      const proofInputs = new Map();
-      page.on('request', (request) => {
-        const frame = requestFrame(request);
-        const record = {
-          order: observation.resources.length + 1,
-          method: request.method(),
-          url: safeUrl(request.url()),
-          type: request.resourceType(),
-          started: Date.now(),
-        };
-        Object.defineProperty(record, 'documentToken', { value: frameDocuments.get(frame) });
-        Object.defineProperty(record, 'cdpFrameId', { get: () => cdpFrameIds.get(frame) });
-        // The runner's monotonic clock, comparable with its receipt of the CDP send (lib/intentional-abort.mjs).
-        Object.defineProperty(record, 'startedTicks', { value: performance.now() });
-        pending.set(request, record);
-        requestRecords.set(request, record);
-        const url = new URL(request.url());
-        const requestPath = url.origin === local.origin ? url.pathname + url.search : url.href;
-        Object.defineProperty(record, 'path', { value: requestPath });
-        proofInputs.set(request, {
-          method: record.method,
-          path: requestPath,
-          startedAt: new Date(record.started).toISOString(),
-          startedTicks: record.startedTicks,
-          // The host's monotonic clock, shared with the loopback server's audit entries (lib/audit-log.mjs).
-          startedHostMs: hostMonotonicMs(),
-          parentTrace: request.headers()['x-sim-parent-trace'],
-          identity: observedIdentity,
-          stream: record.type === 'eventsource',
-        });
-        observation.resources.push(record);
-        if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method()))
-          observation.writes.push({
-            method: request.method(),
-            url: safeUrl(request.url()),
-          });
-      });
-      for (const event of ['requestfinished', 'requestfailed'])
-        page.on(event, (request) => {
-          const record = pending.get(request);
-          if (record) {
-            // Elapsed time on the runner's monotonic clock; endedAt stays the reported wall timestamp.
-            Object.defineProperty(record, 'endedTicks', { value: performance.now() });
-            record.durationMs = Math.round(record.endedTicks - record.startedTicks);
-            record.endedAt = Date.now();
-            record.finished = event === 'requestfinished';
-            pending.delete(request);
-          }
-        });
+      await observer.attach();
       // Live observations block every non-read request. Local flows are confined to loopback
       // by the owned browser's proxy (blocked requests are recorded when they fail).
       let stopGuardingPages = null;
@@ -937,76 +463,20 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
       };
       // A user acts once a loaded page has finished its own requests: exported pages chain
       // load-time reads and writes after their ready handlers (bounded and recorded).
-      // Every task (and, in a visible document, animation frame) the page had queued has run. A hidden document runs no
-      // animation frames, so it waits for a task only. `until` bounds the turn: a page that never answers ends at it.
-      const pageTurn = (until = Infinity) => {
-        const turn = page.evaluate(
-          () =>
-            new Promise((resolve) =>
-              document.visibilityState === 'hidden'
-                ? setTimeout(resolve, 0)
-                : requestAnimationFrame(() => setTimeout(resolve, 0)),
-            ),
-        );
-        if (!Number.isFinite(until)) return turn;
-        let timer;
-        return Promise.race([
-          turn,
-          new Promise((resolve) => (timer = setTimeout(resolve, Math.max(0, until - Date.now())))),
-        ]).finally(() => clearTimeout(timer));
-      };
-      const loadQuiet = async () => {
-        const quiet = await awaitNetworkQuiet(() => [...cdpRecords.values()], {
-          frames: () => frameState(frameEvents),
-          timeout: actionTimeout,
-          ignore: (row) => row.playwrightFailure || simulatorBackgroundRequest(row.url ?? row.path, origin),
-          roundTrip: pageTurn,
-        });
-        observation.loadWaits ??= [];
-        observation.loadWaits.push({ url: safeUrl(page.url()), ...quiet });
-      };
+      const loadQuiet = () => observer.loadQuiet(limits.actionTimeout);
       const settle = async () => {
         // Document holds have their own bounded write wait. Start the settle
         // deadline after releasing an existing hold, so it cannot expire while
         // the runner itself prevents the replacement document from committing.
-        await Promise.allSettled(navigationHolds);
-        const active = () =>
-          [...pending.values()].filter(
-            (record) => record.type !== 'eventsource' && !simulatorBackgroundRequest(record.url, origin),
-          );
-        const deadline = Date.now() + actionTimeout;
-        settlementDeadline = deadline;
+        await holds?.released();
+        const deadline = Date.now() + limits.actionTimeout;
+        limits.settlementDeadline = deadline;
         try {
-          let lastProofCheck = 0;
-          // Native save callbacks can schedule a subgrid refresh after the modal
-          // closes. Observe that work before initiating another navigation.
-          for (;;) {
-            while (active().length && Date.now() < deadline) {
-              await new Promise((resolve) => setTimeout(resolve, 100));
-              if (!isLive && Date.now() - lastProofCheck > 750) {
-                lastProofCheck = Date.now();
-                await reconcileFrameProof({
-                  cdp,
-                  localOrigin: local.origin,
-                  timeout,
-                  observation,
-                  pending,
-                  proofInputs,
-                  cdpRecords,
-                  observedIdentity,
-                  frameEvents,
-                });
-              }
-            }
-            if (Date.now() >= deadline) break;
-            const count = pending.size;
-            await pageTurn(deadline).catch(() => {});
-            if (pending.size === count && !active().length) break;
-          }
-          await Promise.allSettled(responseObservations);
-          throwIfActiveRequests(active);
+          await observer.quiet(deadline);
+          await observer.responsesRead();
+          throwIfActiveRequests(observer.active);
         } finally {
-          settlementDeadline = Infinity;
+          limits.settlementDeadline = Infinity;
         }
       };
       try {
@@ -1021,23 +491,23 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
             passed: false,
           };
           observation.steps.push(entry);
-          actionTimeout = step.timeout ?? timeout;
+          limits.actionTimeout = step.timeout ?? timeout;
           if (
-            !Number.isFinite(actionTimeout) ||
-            actionTimeout <= 0 ||
-            (navigationCommitReserveMs !== undefined && navigationCommitReserveMs >= actionTimeout)
+            !Number.isFinite(limits.actionTimeout) ||
+            limits.actionTimeout <= 0 ||
+            (navigationCommitReserveMs !== undefined && navigationCommitReserveMs >= limits.actionTimeout)
           )
             throw new Error('A step timeout must be a positive finite number larger than navigationCommitReserveMs.');
-          if (step.timeout !== undefined) entry.timeout = actionTimeout;
-          page.setDefaultTimeout(actionTimeout);
-          page.setDefaultNavigationTimeout(actionTimeout);
+          if (step.timeout !== undefined) entry.timeout = limits.actionTimeout;
+          page.setDefaultTimeout(limits.actionTimeout);
+          page.setDefaultNavigationTimeout(limits.actionTimeout);
           if (
             isLive &&
             (step.mutation ||
               ['identity', 'preset', 'record', 'rememberRecord', 'waitRecord', 'richtext'].includes(step.action))
           )
             throw new Error('A local mutation/state assertion cannot execute in a live observation flow.');
-          actionDeadline = Date.now() + actionTimeout;
+          limits.actionDeadline = Date.now() + limits.actionTimeout;
           let surface;
           if (step.frame) {
             const selectors = Array.isArray(step.frame) ? step.frame : [step.frame];
@@ -1050,7 +520,7 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
               throw new Error('Navigation must use a portal-relative path.');
             if (step.waitUntil && !['load', 'domcontentloaded'].includes(step.waitUntil))
               throw new Error('Navigation readiness must be load or domcontentloaded.');
-            actionDeadline = Date.now() + actionTimeout;
+            limits.actionDeadline = Date.now() + limits.actionTimeout;
             const response = await page.goto(origin + step.path, {
               // Exported pages may leave asynchronous data requests open while
               // their document and controls are already usable. Navigation
@@ -1058,7 +528,7 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
               // continue to report unfinished or failed requests separately.
               waitUntil: step.waitUntil ?? 'domcontentloaded',
             });
-            actionDeadline = Infinity;
+            limits.actionDeadline = Infinity;
             entry.status = response?.status() ?? (await committedDocumentStatus(page));
             if (entry.status === undefined)
               throw new Error(
@@ -1074,7 +544,7 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
             await control.waitFor({ state: 'attached' });
             entry.alreadyVisible = await control.isVisible();
             if (!entry.alreadyVisible) {
-              actionDeadline = Date.now() + actionTimeout;
+              limits.actionDeadline = Date.now() + limits.actionTimeout;
               await locate(surface, step.trigger).click();
             }
             await control.waitFor({ state: 'visible' });
@@ -1102,7 +572,7 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
           } else if (step.action === 'value') {
             // Authored modal scripts can initialize defaults after the control
             // is attached. Assert the resulting value within the action deadline.
-            const deadline = Date.now() + actionTimeout;
+            const deadline = Date.now() + limits.actionTimeout;
             let matched = false;
             let observed = false;
             while (Date.now() < deadline) {
@@ -1142,7 +612,7 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
             // configured persona's. The open page then reloads as the new identity, so the work it queued under the
             // old identity settles first, as before a navigate step.
             await settle();
-            actionDeadline = Date.now() + actionTimeout;
+            limits.actionDeadline = Date.now() + limits.actionTimeout;
             const current = await readState();
             const signedIn = await (await context.request.get(new URL('/__sim/api/session', local.origin).href)).json();
             const contactId =
@@ -1168,7 +638,7 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
           } else if (step.action === 'preset') {
             // The step leaves the page for the simulator's access view; the work the page queued settles first.
             await settle();
-            actionDeadline = Date.now() + actionTimeout;
+            limits.actionDeadline = Date.now() + limits.actionTimeout;
             await page.goto(local.origin + '/__sim/#access');
             await page.getByLabel('Available preset', { exact: true }).selectOption(step.id);
             await page
@@ -1183,7 +653,7 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
             let matches;
             const current = await readState();
             requireLocal(current);
-            const deadline = Date.now() + (step.action === 'waitRecord' ? actionTimeout : 0);
+            const deadline = Date.now() + (step.action === 'waitRecord' ? limits.actionTimeout : 0);
             for (;;) {
               matches = (await readTableRows(step.entity)).filter((record) =>
                 expectedFields(record, step.fields, step.contains),
@@ -1199,12 +669,12 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
             entry.matchCount = matches.length;
           } else if (step.action === 'screenshot') await capture(step.name ?? String(stepIndex + 1));
           else throw new Error(`Unsupported acceptance action ${step.action}`);
-          actionDeadline = Infinity;
+          limits.actionDeadline = Infinity;
           // Resolve policy queries for the current document before the next action can replace it.
-          await policyObserver?.report();
+          await observer.policyReport();
           entry.passed = true;
         }
-        actionTimeout = timeout;
+        limits.actionTimeout = timeout;
         page.setDefaultTimeout(timeout);
         page.setDefaultNavigationTimeout(timeout);
         await settle();
@@ -1215,168 +685,28 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
           (await page.locator('input[type=password]:visible').count())
         )
           throw new Error('Sign-in or origin redirect was observed.');
-        const isLocalQuickViewFailure = (failure) => {
-          const request = observation.resources[Number(failure.requestKey) - 1];
-          return !isLive && request?.type === 'document' && localQuickViewUrl(request.path, origin);
-        };
-        let unexpectedRequests = observation.failedRequests.filter((failure) => {
-            if (isLocalQuickViewFailure(failure)) return true;
-            return (
-              !simulatorBackgroundRequest(failure.url, origin) &&
-              !(
-                failure.errorText === 'net::ERR_ABORTED' &&
-                (observation.navigationCancelledRequests ?? []).some(
-                  (cancelled) => cancelled.requestKey === failure.requestKey,
-                )
-              )
-            );
-          }),
-          unexpectedResponses = observation.failedResponses;
-        observation.sourceAborts = sourceAborts;
-        observation.sourceCancelledReads = [];
-        if (!isLive) {
-          const rows = [...cdpRecords.values()];
-          await quickViewCompatibility.verify(rows);
-          const quickViews = unexpectedRequests.map((failure) => {
-            const reconcile = isLocalQuickViewFailure(failure)
-              ? reconcileQuickViewReplacement
-              : reconcileQuickViewAssetReplacement;
-            return reconcile(failure, {
-              request: observation.resources[Number(failure.requestKey) - 1],
-              rows,
-              events: frameEvents,
-              origin,
-            });
-          });
-          const quickViewProofs = oneProofPerRecord(quickViews.filter(Boolean));
-          if (quickViewProofs.length) {
-            observation.quickViewReplacements = quickViewProofs;
-            const provenKeys = new Set(quickViewProofs.map((proof) => proof.requestKey));
-            unexpectedRequests = unexpectedRequests.filter((failure) => !provenKeys.has(failure.requestKey));
-          }
-          const proofs = unexpectedRequests.map((failure) =>
-            reconcileIntentionalReadAbort(failure, {
-              resources: observation.resources,
-              cdpRecords: rows,
-              sourceAborts,
-              origin: local.origin,
-            }),
-          );
-          const proven = new Set(oneProofPerRecord(proofs.filter(Boolean)));
-          observation.sourceCancelledReads.push(...proven);
-          unexpectedRequests = unexpectedRequests.filter((_failure, index) => !proven.has(proofs[index]));
-        }
-        if (!isLive && nativeNetworkBaseline) {
-          const compared = await classifyNativeNetworkFailures(
-            [...unexpectedRequests, ...unexpectedResponses],
-            nativeNetworkBaseline,
-          );
-          observation.nativeNetworkComparison = compared;
-          if (!compared.validation.valid)
-            throw new Error(
-              'Native network observation became invalid: ' +
-                compared.validation.diagnostics.map((item) => item.code).join(', '),
-            );
-          unexpectedRequests = compared.unexpectedFailures.filter((item) => item.kind === 'network');
-          unexpectedResponses = compared.unexpectedFailures.filter((item) => item.kind === 'http');
-        }
-        observation.duplicateNetworkConsole = [];
-        observation.unexpectedConsoleErrors = [];
-        const consoleMessages = observation.consoleMessages ?? [];
-        let expectedPolicyConsole = new Set();
-        if (policyObserver) {
-          const localPolicy = await policyObserver.report();
-          const policyComparison = compareBrowserPolicyDiagnostics(
-            consoleMessages,
-            localPolicy,
-            nativeBrowserDiagnosticBaseline,
-          );
-          expectedPolicyConsole = policyComparison.expected;
-          observation.nativeBrowserDiagnosticComparison = {
-            valid: policyComparison.valid,
-            local: localPolicy,
-            classified: policyComparison.proof,
-          };
-        }
-        for (const message of consoleMessages) {
-          if (expectedPolicyConsole.has(message)) continue;
-          const expectedEntry = expectedConsoleEntries.get(message.text);
-          if (expectedEntry) {
-            expectedEntry.matched += 1;
-            observation.expectedConsole ??= [];
-            observation.expectedConsole.push({
-              text: message.text,
-              url: message.url,
-              id: expectedEntry.id,
-              evidence: expectedEntry.evidence,
-            });
-            continue;
-          }
-          const duplicate = correlateNetworkConsole(message, observation.failedResponses);
-          if (duplicate) {
-            observation.duplicateNetworkConsole.push(duplicate);
-            continue;
-          }
-          // The browser's own requests (CDP type Other, such as /favicon.ico) are not page
-          // requests; their HTTP console diagnostics are recorded but are not flow failures.
-          const status = Number(/status of (\d{3})/.exec(message.text ?? '')?.[1]);
-          const own =
-            message.argumentCount === 0 &&
-            message.url &&
-            [...cdpRecords.values()].find((row) => {
-              try {
-                return row.type === 'Other' && row.status === status && new URL(row.path, origin).href === message.url;
-              } catch {
-                return false;
-              }
-            });
-          if (own) {
-            observation.browserRequestConsole ??= [];
-            observation.browserRequestConsole.push({ console: message, path: own.path, status });
-          } else observation.unexpectedConsoleErrors.push(message);
-        }
-        observation.unexpectedPageErrors = [];
-        for (const [index, detail] of observation.pageErrorDetails.entries()) {
-          const candidates = expectedPageErrorEntries.filter((item) => pageErrorMatches(item, detail));
-          const entry =
-            candidates.find((item) => item.flow === flow.name) ?? candidates.find((item) => item.flow === undefined);
-          if (!entry) {
-            observation.unexpectedPageErrors.push(observation.pageErrors[index]);
-            continue;
-          }
-          entry.matched += 1;
-          observation.expectedPageErrors ??= [];
-          observation.expectedPageErrors.push({
-            message: detail.message,
-            script: detail.script,
-            page: detail.page,
-            id: entry.id,
-            evidence: entry.evidence,
-          });
-        }
-        const failures = ['blockedRequests', 'popups'].filter((key) => observation[key]?.length);
-        if (observation.unexpectedPageErrors.length) failures.unshift('pageErrors');
-        if (observation.unexpectedConsoleErrors.length) failures.push('consoleErrors');
-        if (unexpectedRequests.length) failures.push('failedRequests');
-        if (unexpectedResponses.some((response) => !(flow.allowedHttpStatuses ?? []).includes(response.status)))
-          failures.push('failedResponses');
+        const { failures } = await observer.classify(observation, {
+          expectedConsole: expectedConsoleEntries,
+          expectedPageErrors: expectedPageErrorEntries,
+          flow: flow.name,
+          allowedHttpStatuses: flow.allowedHttpStatuses ?? [],
+          networkBaseline: nativeNetworkBaseline,
+          pageReloads: flow.allowQuickViewReloads === true,
+        });
         if (failures.length) throw new Error(`Runtime observations failed: ${failures.join(', ')}.`);
         observation.passed = true;
       } catch (error) {
         observation.error = safeMessage(error.message);
-        observation.pendingRequests = [...pending.values()].map((record) => ({
-          ...record,
-          elapsedMs: Math.round(performance.now() - record.startedTicks),
-        }));
+        observation.pendingRequests = observer.pendingRequests();
         // The failure evidence has the flow's budget: the failed step's own deadline is spent, often by that failure.
-        actionTimeout = timeout;
+        limits.actionTimeout = timeout;
         page.setDefaultTimeout(timeout);
         page.setDefaultNavigationTimeout(timeout);
         await capture('failure').catch((captureError) => {
           observation.screenshotError = safeMessage(captureError.message);
         });
       } finally {
-        await Promise.allSettled(responseObservations);
+        await observer.responsesRead();
         observation.finalUrl = safeUrl(page.url());
         if (!isLive)
           try {
@@ -1388,19 +718,11 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
               await fs.writeFile(observation.auditFile, JSON.stringify(await response.json(), null, 2));
             }
             observation.browserNetworkFile = path.join(outputDir, `${index + 1}-browser-network.json`);
-            const records = [...cdpRecords.values()].map((record) => {
-              const url = new URL(record.path, local.origin);
-              return {
-                ...record,
-                path: url.pathname,
-                query: auditQuery(url.searchParams),
-              };
-            });
-            await fs.writeFile(observation.browserNetworkFile, JSON.stringify({ records, frameEvents }, null, 2));
+            await fs.writeFile(observation.browserNetworkFile, JSON.stringify(observer.networkEvidence(), null, 2));
           } catch (error) {
             observation.auditError = safeMessage(error.message);
           }
-        await policyObserver?.dispose();
+        await observer.disposePolicyObserver();
         await endFlowPage(page, stopGuardingPages, flowWriteNet);
       }
     }
@@ -1409,18 +731,7 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
     result.sourceChanged = result.sourceFingerprint !== result.sourceFingerprintAfter;
     result.implementationFingerprintAfter = final.status?.implementationFingerprint;
     result.implementationChanged = result.implementationFingerprint !== result.implementationFingerprintAfter;
-    if (expectedConsoleEntries.size) {
-      result.expectedConsole = [...expectedConsoleEntries.values()];
-      result.unmatchedExpectedConsole = result.expectedConsole
-        .filter((entry) => !entry.matched)
-        .map((entry) => entry.id);
-    }
-    if (expectedPageErrorEntries.length) {
-      result.expectedPageErrors = expectedPageErrorEntries;
-      result.unmatchedExpectedPageErrors = result.expectedPageErrors
-        .filter((entry) => !entry.matched)
-        .map((entry) => entry.id);
-    }
+    Object.assign(result, expectationReport(expectedConsoleEntries, expectedPageErrorEntries));
     result.passed =
       !result.sourceChanged &&
       !result.implementationChanged &&
@@ -1439,192 +750,6 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
   return result;
 }
 
-const urlPath = (value) => {
-  try {
-    return new URL(value).pathname;
-  } catch {
-    return null;
-  }
-};
-
-/**
- * The script named by an error stack's first frame with an http(s) or file: URL: `script` is a served path;
- * `scriptFile` is the file path of a script the runtime labels with its exported source file (a file: sourceURL).
- */
-function topStackScript(stack) {
-  for (const line of String(stack ?? '').split('\n')) {
-    const url = /\b((?:https?|file):\/\/[^\s()]+?):\d+:\d+\)?\s*$/.exec(line)?.[1];
-    if (!url) continue;
-    if (url.startsWith('file:')) {
-      const file = urlPath(url);
-      return { script: null, scriptFile: file === null ? null : decodeURIComponent(file) };
-    }
-    return { script: urlPath(url) };
-  }
-  return { script: null };
-}
-
-const pageErrorMatches = (entry, detail) =>
-  entry.message === detail.message &&
-  entry.page === detail.page &&
-  (entry.script !== undefined
-    ? entry.script === detail.script
-    : typeof detail.scriptFile === 'string' && detail.scriptFile.endsWith(`/${entry.sourceFile}`));
-
-/** Throws unless an expectedPageErrors entry names the error: its message, page and one script reference. */
-function validateExpectedPageErrorTarget(index, { message, page, script, sourceFile }) {
-  if (typeof message !== 'string' || !message.trim())
-    throw new Error(`expectedPageErrors[${index}] needs the exact error message.`);
-  if (typeof page !== 'string' || !page.startsWith('/'))
-    throw new Error(`expectedPageErrors[${index}] needs the page path (starting with /).`);
-  if ((script === undefined) === (sourceFile === undefined))
-    throw new Error(`expectedPageErrors[${index}] needs either a script path or a sourceFile, not both.`);
-  if (script !== undefined && (typeof script !== 'string' || !script.startsWith('/')))
-    throw new Error(`expectedPageErrors[${index}] needs the script path (starting with /).`);
-  if (
-    sourceFile !== undefined &&
-    (typeof sourceFile !== 'string' || !sourceFile.trim() || sourceFile.startsWith('/') || sourceFile.includes('\\'))
-  )
-    throw new Error(`expectedPageErrors[${index}] sourceFile must be a relative path with / separators.`);
-}
-
-/** Throws unless an expectedPageErrors entry carries its evidence, a usable id and, when given, a flow name. */
-function validateExpectedPageErrorRecord(index, { evidence, id, flow }) {
-  if (typeof evidence !== 'string' || !evidence.trim())
-    throw new Error(`expectedPageErrors[${index}] needs the evidence for the expectation.`);
-  if (typeof id !== 'string' || !id.trim()) throw new Error(`expectedPageErrors[${index}] has an invalid id.`);
-  if (flow !== null && (typeof flow !== 'string' || !flow.trim()))
-    throw new Error(`expectedPageErrors[${index}] flow must be a flow name.`);
-}
-
-/** Validate runAcceptance expectedPageErrors entries; returns their match records. */
-function validateExpectedPageErrors(entries) {
-  if (!Array.isArray(entries)) throw new Error('expectedPageErrors must be an array.');
-  const byKey = new Map();
-  for (const [index, entry] of entries.entries()) {
-    const {
-      message,
-      script,
-      sourceFile,
-      page,
-      evidence,
-      flow = null,
-      id = `expected-page-error-${index + 1}`,
-    } = entry ?? {};
-    validateExpectedPageErrorTarget(index, { message, page, script, sourceFile });
-    validateExpectedPageErrorRecord(index, { evidence, id, flow });
-    const key = JSON.stringify([message, script ?? null, sourceFile ?? null, page, flow]);
-    if (byKey.has(key)) throw new Error(`expectedPageErrors lists the error of ${id} twice.`);
-    byKey.set(key, {
-      id,
-      message,
-      ...(script === undefined ? { sourceFile } : { script }),
-      page,
-      ...(flow === null ? {} : { flow }),
-      evidence,
-      matched: 0,
-    });
-  }
-  return [...byKey.values()];
-}
-
-/** Validate runAcceptance expectedConsole entries; returns a Map from the exact message to its match record. */
-function validateExpectedConsole(entries) {
-  if (!Array.isArray(entries)) throw new Error('expectedConsole must be an array.');
-  const byMessage = new Map();
-  for (const [index, entry] of entries.entries()) {
-    const { message, evidence, id = `expected-console-${index + 1}` } = entry ?? {};
-    if (typeof message !== 'string' || !message.trim())
-      throw new Error(`expectedConsole[${index}] needs the exact console message text.`);
-    if (typeof evidence !== 'string' || !evidence.trim())
-      throw new Error(`expectedConsole[${index}] needs the evidence that the reference site logs the same message.`);
-    if (typeof id !== 'string' || !id.trim()) throw new Error(`expectedConsole[${index}] has an invalid id.`);
-    if (byMessage.has(message)) throw new Error(`expectedConsole lists the message of ${id} twice.`);
-    byMessage.set(message, { id, message, evidence, matched: 0 });
-  }
-  return byMessage;
-}
-
-function reconcilePendingFrames({
-  observation,
-  pending,
-  proofInputs,
-  cdpRecords,
-  audit,
-  localOrigin,
-  observedIdentity,
-  frameEvents,
-  currentFrames,
-  sharedHostClock,
-}) {
-  const found = [];
-  for (const [request, record] of pending) {
-    const proof = reconcileSupersededRead(proofInputs.get(request), {
-      cdpRecords: [...cdpRecords.values()],
-      audit,
-      origin: localOrigin,
-      identity: observedIdentity,
-      frameEvents,
-      currentFrames,
-      sharedHostClock,
-    });
-    if (proof) found.push({ request, record, proof });
-  }
-  // A browser record proves one pending read at most, also across checks.
-  const claimed = new Set((observation.supersededReads ?? []).map((proof) => proof.requestId));
-  const proven = new Set(
-    oneProofPerRecord(
-      found.map((row) => row.proof),
-      claimed,
-    ),
-  );
-  for (const { request, record, proof } of found) {
-    if (!proven.has(proof)) continue;
-    record.navigationObservation = proof;
-    observation.supersededReads ??= [];
-    observation.supersededReads.push(proof);
-    pending.delete(request);
-  }
-}
-
-/**
- * Reconciles the pending frame records with the simulator's audit export and the page's frame tree. A failed export
- * leaves them as they are; the next check asks again.
- */
-async function reconcileFrameProof({
-  cdp,
-  localOrigin,
-  timeout,
-  observation,
-  pending,
-  proofInputs,
-  cdpRecords,
-  observedIdentity,
-  frameEvents,
-}) {
-  const before = hostMonotonicMs();
-  const response = await fetch(localOrigin + '/__sim/api/audit/export', { signal: AbortSignal.timeout(timeout) });
-  if (!response.ok) return;
-  const audit = await response.json();
-  // The server read its host clock while serving: inside this bracket it is the runner's clock (not another VM's).
-  const sharedHostClock = audit.hostMs >= before && audit.hostMs <= hostMonotonicMs();
-  const frameTree = await cdp.send('Page.getFrameTree');
-  const currentFrames = flattenFrameTree(frameTree.frameTree);
-  observation.finalFrameTree = currentFrames.map(({ id, parentId, loaderId }) => ({ id, parentId, loaderId }));
-  reconcilePendingFrames({
-    observation,
-    pending,
-    proofInputs,
-    cdpRecords,
-    audit,
-    localOrigin,
-    observedIdentity,
-    frameEvents,
-    currentFrames,
-    sharedHostClock,
-  });
-}
-
 // page.goto answers null when Playwright saw no response for its navigation: a same-document navigation, or a document
 // another debugging client served or replaced (a Lense session with overrides). The committed document's navigation
 // timing still records the status it was served with, whoever served it; 0 or no entry means it is not observable.
@@ -1633,10 +758,6 @@ async function committedDocumentStatus(page) {
     .evaluate(() => performance.getEntriesByType('navigation')[0]?.responseStatus)
     .catch(() => undefined);
   return status || undefined;
-}
-
-function flattenFrameTree(node) {
-  return [node.frame, ...(node.childFrames ?? []).flatMap(flattenFrameTree)];
 }
 
 function throwIfActiveRequests(active) {
