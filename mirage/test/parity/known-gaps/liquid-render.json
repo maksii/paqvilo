@@ -145,5 +145,79 @@
   },
   "upstream-request-filters#filters:Q3": {
     "/parts/Q3": "The query of request.url prints \" and < decoded and HTML-encoded and | decoded, and keeps %26 and %27; Mirage keeps every one of them percent-encoded (recorded 2026-12-22, two runs)."
+  },
+  "upstream-request-output#ampersand:C": {
+    "/parts/C0": "With default encoding on, a request parameter keeps its HTML encoding when it is assigned, so the variable is valid inside FetchXML; Mirage inserts the raw text (recorded 2026-12-22, two runs).",
+    "/parts/C1": "With default encoding on, a request parameter keeps its HTML encoding when it is assigned, so the variable is valid inside FetchXML; Mirage inserts the raw text (recorded 2026-12-22, two runs).",
+    "/parts/C2": "With default encoding on, a request parameter keeps its HTML encoding when it is assigned, so the variable is valid inside FetchXML; Mirage inserts the raw text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-request-output#ampersand:E": {
+    "/parts/E": "With default encoding on, xml_escape encodes the encoded request parameter again; Mirage encodes it once (recorded 2026-12-22, two runs)."
+  },
+  "upstream-request-output#ampersand:G": {
+    "/parts/G": "A request parameter given as the argument of default prints raw; Mirage prints it encoded (recorded 2026-12-22, two runs)."
+  },
+  "upstream-request-output#ampersand:L2": {
+    "/parts/L2": "With default encoding on, a comparison reads an assigned request parameter as its encoded text; Mirage compares the raw text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-request-output#ampersand:O1": {
+    "/parts/O1": "With default encoding on, url_encode works on the encoded request parameter; Mirage encodes the raw text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-request-output#ampersand:O2": {
+    "/parts/O2": "With default encoding on, size counts the characters of the encoded request parameter; Mirage counts the raw text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-request-output#entity:C": {
+    "/parts/C1": "With default encoding on, a request parameter keeps its HTML encoding when it is assigned, so the variable is valid inside FetchXML; Mirage inserts the raw text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-request-output#entity:E": {
+    "/parts/E": "With default encoding on, xml_escape encodes the encoded request parameter again; Mirage encodes it once (recorded 2026-12-22, two runs)."
+  },
+  "upstream-request-output#entity:G": {
+    "/parts/G": "A request parameter given as the argument of default prints raw; Mirage prints it encoded (recorded 2026-12-22, two runs)."
+  },
+  "upstream-request-output#entity:O1": {
+    "/parts/O1": "With default encoding on, url_encode works on the encoded request parameter; Mirage encodes the raw text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-request-output#entity:O2": {
+    "/parts/O2": "With default encoding on, size counts the characters of the encoded request parameter; Mirage counts the raw text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-request-output#less-than:E": {
+    "/parts/E": "With default encoding on, xml_escape encodes the encoded request parameter again; Mirage encodes it once (recorded 2026-12-22, two runs)."
+  },
+  "upstream-request-output#less-than:G": {
+    "/parts/G": "A request parameter given as the argument of default prints raw; Mirage prints it encoded (recorded 2026-12-22, two runs)."
+  },
+  "upstream-request-output#less-than:N": {
+    "/parts/N": "With default encoding on, split works on the encoded request parameter, so it also splits at the ampersand of an entity; Mirage splits the raw text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-request-output#less-than:O1": {
+    "/parts/O1": "With default encoding on, url_encode works on the encoded request parameter; Mirage encodes the raw text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-request-output#less-than:O2": {
+    "/parts/O2": "With default encoding on, size counts the characters of the encoded request parameter; Mirage counts the raw text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-request-output#markup:refused": {
+    "/status": "The site refuses a query value with < before a letter with 500, whatever the page prints; Mirage renders the page (recorded 2026-12-22, two runs).",
+    "/parts": "The site refuses a query value with < before a letter with 500, whatever the page prints; Mirage renders the page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-request-output#quote:C": {
+    "/parts/C0": "With default encoding on, a request parameter keeps its HTML encoding when it is assigned, so the variable is valid inside FetchXML; Mirage inserts the raw text (recorded 2026-12-22, two runs).",
+    "/parts/C1": "With default encoding on, a request parameter keeps its HTML encoding when it is assigned, so the variable is valid inside FetchXML; Mirage inserts the raw text (recorded 2026-12-22, two runs).",
+    "/parts/C2": "With default encoding on, a request parameter keeps its HTML encoding when it is assigned, so the variable is valid inside FetchXML; Mirage inserts the raw text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-request-output#quote:E": {
+    "/parts/E": "With default encoding on, xml_escape encodes the encoded request parameter again; Mirage encodes it once (recorded 2026-12-22, two runs)."
+  },
+  "upstream-request-output#quote:G": {
+    "/parts/G": "A request parameter given as the argument of default prints raw; Mirage prints it encoded (recorded 2026-12-22, two runs)."
+  },
+  "upstream-request-output#quote:N": {
+    "/parts/N": "With default encoding on, split works on the encoded request parameter, so it also splits at the ampersand of an entity; Mirage splits the raw text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-request-output#quote:O1": {
+    "/parts/O1": "With default encoding on, url_encode works on the encoded request parameter; Mirage encodes the raw text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-request-output#quote:O2": {
+    "/parts/O2": "With default encoding on, size counts the characters of the encoded request parameter; Mirage counts the raw text (recorded 2026-12-22, two runs)."
   }
 }
