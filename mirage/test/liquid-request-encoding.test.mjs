@@ -11,18 +11,23 @@ const ONCE = '&quot;&lt;&amp;&#39;';
 const TWICE = '&amp;quot;&amp;lt;&amp;amp;&amp;#39;';
 const PREPARE = "{% assign a = request.params['q'] %}{% assign p = a | split: '|' %}";
 
+const EMPTY_PORTAL = {
+  templates: {},
+  snippets: {},
+  settings: {},
+  pages: [],
+  webFiles: [],
+  records: [],
+  website: {},
+  weblinks: {},
+  sitemarkers: {},
+  pageTemplates: [],
+};
+
 function site({ encoding, observed, options = {} } = {}) {
   const portal = {
-    templates: {},
-    snippets: {},
+    ...EMPTY_PORTAL,
     settings: encoding === undefined ? {} : { 'Site/EnableDefaultHtmlEncoding': encoding },
-    pages: [],
-    webFiles: [],
-    records: [],
-    website: {},
-    weblinks: {},
-    sitemarkers: {},
-    pageTemplates: [],
     ...options.portal,
   };
   const renderer = createPortalRenderer(portal, { observed: observed ?? {}, ...options });
@@ -209,37 +214,85 @@ test('a served web template without header and footer prints the recorded text',
   );
 });
 
-// @test-kind unproven: applies the recorded rule to forms without a capture: user text, direct and assigned values in fetchxml, a direct value and a piece of a list in capture, filter arguments, include parameters and loops.
-test('forms without a capture follow the same rule', async () => {
-  const xml = [];
-  const render = site({
-    options: {
-      portal: {
-        templates: { part: { id: 'part', name: 'part', source: "{{ given }}{% if given == 'a&b' %}T{% endif %}" } },
-      },
-      fetchXml: async (query) => (xml.push(query), { entities: [] }),
-    },
+// The second follow-up: four values of q, each read four times with equal answers.
+const once = (text) => text.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
+const VALUES = [
+  { q: 'Smith&Co', split: 'Smith', url: 'Smith%26amp%3BCo', size: '12' },
+  { q: 'a"b', split: 'a', url: 'a%26quot%3Bb', size: '8' },
+  { q: 'a&amp;b', split: 'a', url: 'a%26amp%3Bamp%3Bb', size: '11' },
+  { q: 'a< b', split: 'a', url: 'a%26lt%3B+b', size: '7' },
+];
+const FORMS = [
+  ['a captured direct value', '{% capture c %}{{ request.params.q }}{% endcapture %}{{ c }}', ({ q }) => once(q)],
+  ['xml_escape', '{{ request.params.q | xml_escape }}', ({ q }) => once(once(q))],
+  ['default on a value', "{{ request.params.q | default: 'x' }}", ({ q }) => once(q)],
+  ['a default argument', '{{ request.params.none | default: request.params.q }}', ({ q }) => q],
+  ['an append argument', "{{ 'A' | append: request.params.q }}", ({ q }) => `A${q}`],
+  ['an assigned append result', "{% assign s = 'A' | append: request.params.q %}{{ s }}", ({ q }) => `A${q}`],
+  ['a replace argument', "{{ 'AzB' | replace: 'z', request.params.q }}", ({ q }) => `A${q}B`],
+  ['an include parameter', "{% include 'part' given: request.params.q %}", ({ q }) => `${q}|${q}`],
+  ['json', '{{ request.params.q | json }}', ({ q }) => once(q)],
+  ['split and first', "{{ request.params.q | split: '&' | first }}", ({ split }) => split],
+  ['url_encode', '{{ request.params.q | url_encode }}', ({ url }) => url],
+  ['size', '{{ request.params.q | size }}', ({ size }) => size],
+];
+for (const [name, source, expected] of FORMS)
+  test(`${name} prints the recorded text for each value`, async () => {
+    const templates = { part: { id: 'part', name: 'part', source: "{{ given }}|{{ given | append: '' }}" } };
+    const render = site({ options: { portal: { templates } } });
+    for (const value of VALUES) assert.equal(await render(source, { q: value.q }), expected(value), value.q);
   });
+
+test('fetchxml gets the same encoded value from a direct, an escaped and an assigned request value', async () => {
+  const xml = [];
+  const render = site({ options: { fetchXml: async (query) => (xml.push(query), { entities: [] }) } });
+  const query = (value) =>
+    `<fetch><entity name="x_order"><filter><condition attribute="x_name" operator="eq" value="${value}"/></filter></entity></fetch>`;
+  for (const { q } of VALUES)
+    for (const printed of ['{{ request.params.q }}', '{{ request.params.q | escape }}', '{{ a }}']) {
+      xml.length = 0;
+      await render(`{% assign a = request.params.q %}{% fetchxml r %}${query(printed)}{% endfetchxml %}`, { q });
+      assert.deepEqual(xml, [query(once(q))], printed);
+    }
+});
+
+test('a tag ends at its first end mark although a quote is still open', async () => {
+  const source = `${PREPARE}{% if p[0] == '"<&\\'' %}raw {% endif %}{% if p[0] == "&quot;&lt;&amp;&#39;" %}once{% endif %}`;
+  assert.equal(await site()(source), 'once');
+});
+
+// @test-kind unproven: applies the recorded rule to forms without a capture: user text, a piece of a list in capture, an assigned value as a filter argument, an assigned request object and a loop over the characters of a value.
+test('forms without a capture follow the same rule', async () => {
+  const render = site();
   const cases = [
-    ['{% capture c %}{{ params.q }}{% endcapture %}{{ c }}', SENT],
     [`${PREPARE}{% capture c %}{{ p[0] }}{% endcapture %}{{ c }}`, ONCE],
-    ["{{ 'x' | append: params.w }}", 'xa&amp;b'],
-    ["{% include 'part' given: params.w %}", 'a&amp;bT'],
+    ["{% assign w = params.w %}{{ 'x' | append: w }}", 'xa&amp;b'],
+    ["{% assign w = params.w %}{{ w | default: 'x' }}", 'a&amp;b'],
+    ["{{ params.none | default: 'x&y' }}", 'x&y'],
     ['{% assign r = request.params %}{{ r.w }}', 'a&amp;b'],
     ['{% for x in params.w %}{{ x }}{% endfor %}', 'a&amp;b'],
-    ['{{ params.w | xml_escape }}', 'a&amp;b'],
-    ["{{ params.w | default: 'x' }}", 'a&amp;b'],
-    ["{{ params.none | default: 'x&y' }}", 'x&y'],
     ["{% assign params = 'x&y' %}{{ params }}", 'x&y'],
   ];
   for (const [source, expected] of cases) assert.equal(await render(source), expected, source);
-  const query = (value) =>
-    `<fetch><entity name="x_order"><filter><condition attribute="x_name" operator="eq" value="${value}"/></filter></entity></fetch>`;
-  const fetched = async (value) => {
-    xml.length = 0;
-    await render(`${PREPARE}{% fetchxml q %}${query(value)}{% endfetchxml %}`);
-    return xml;
-  };
-  assert.deepEqual(await fetched('{{ params.w | escape }}'), [query('a&amp;b')]);
-  assert.deepEqual(await fetched('{{ params.w }}'), [query('a&b')]);
+});
+
+// @test-kind unproven: applies the rule recorded for request values to user text, whose derived forms have no capture.
+test('user text follows the rule of request values, also inside fetchxml', async () => {
+  const xml = [];
+  const renderer = createPortalRenderer(
+    { ...EMPTY_PORTAL },
+    { observed: {}, fetchXml: async (query) => (xml.push(query), { entities: [] }) },
+  );
+  const render = (source) =>
+    renderer.renderString(source, {
+      ...renderer.contextForPage(PAGE, '/orders/'),
+      user: { fullname: 'Ann <b> & Co' },
+    });
+  const name = 'Ann &lt;b&gt; &amp; Co';
+  assert.equal(await render('{{ user.fullname }}|{% assign n = user.fullname %}{{ n }}'), `${name}|${name}`);
+  assert.equal(await render("{{ user.fullname | append: '' }}"), name);
+  await render(
+    '{% assign n = user.fullname %}{% fetchxml r %}<fetch a="{{ user.fullname }}" b="{{ n }}"/>{% endfetchxml %}',
+  );
+  assert.deepEqual(xml, [`<fetch a="${name}" b="${name}"/>`]);
 });
