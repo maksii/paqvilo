@@ -7,6 +7,7 @@ import path from 'node:path';
 import { simulationSettings } from './simulation-settings.mjs';
 import { globMatcher } from './capability-registry.mjs';
 import { requireRuntimeSources } from './required-argument.mjs';
+import { observedRedundancies } from './observed-settings.mjs';
 
 const PREFLIGHT_STATUSES = Object.freeze(['satisfied', 'missing', 'placeholder', 'unsupported', 'disabled', 'secret']);
 const LEVELS = ['inventory', 'contract', 'behaviour', 'native-qualified'];
@@ -447,7 +448,7 @@ async function composePreflight({
 }) {
   // The observed settings are validated as the running host validates them (server.mjs), before any source read:
   // a combination serve refuses is a configuration error here too.
-  (await import('./project-config.mjs')).observedConfig(observed);
+  const observedSettings = (await import('./project-config.mjs')).observedConfig(observed);
   const [
     { loadOrganizationSources },
     catalogue,
@@ -529,7 +530,7 @@ async function composePreflight({
       scenario,
       strict,
       env,
-      diagnostics: [...(sandbox?.diagnostics ?? []), ...saved],
+      diagnostics: [...(sandbox?.diagnostics ?? []), ...saved, ...observedRedundancies(observedSettings)],
     });
   } finally {
     await description.close();

@@ -374,6 +374,7 @@ export const REQUIRED_RELEASE_FILES = [
   'mirage/admin/shell.css',
   'mirage/admin/help-content.mjs',
   'mirage/admin/view-common.mjs',
+  'mirage/admin/observed-text.mjs',
   'mirage/admin/view-services.mjs',
   'mirage/admin/view-flows.mjs',
   'mirage/admin/view-capabilities.mjs',

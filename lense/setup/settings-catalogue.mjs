@@ -54,7 +54,7 @@ const MIRAGE = {
   observed: {
     kind: 'object',
     stage: 3,
-    example: 'observed:\n  loginPath: /SignIn\n  evidence: Invented capture note, 2026-01-01\n',
+    example: 'observed:\n  loginPath: /SignIn\n  evidence:\n    loginPath: Invented capture note, 2026-01-01\n',
   },
   dataModel: { kind: 'choice', choices: ['standard', 'enhanced'], stage: 3, example: 'dataModel: enhanced\n' },
   compat: { kind: 'object', stage: 2, example: 'compat:\n  footerSpacing: false\n' },

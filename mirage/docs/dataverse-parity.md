@@ -205,7 +205,7 @@ it cannot count) so you can see how close authored queries are to these budgets 
 ### Observed query settings
 
 Each setting below changes local behaviour only when it is set under the site's `observed` block, and every one requires
-`observed.evidence`; the configuration is refused without it or with a value outside the listed ones. The first value is
+[`observed.evidence`](../../docs/configuration.md#observed-platform-behaviour); the configuration is refused without it or with a value outside the listed ones. The first value is
 the default; a setting with a single value is off when omitted. Each reproduces a behaviour captured on one site:
 confirm it on your own site before you select it.
 

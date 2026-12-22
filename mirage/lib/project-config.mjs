@@ -14,6 +14,7 @@ import { scanSolutionSources, buildSolutionSchema } from './solution-schema.mjs'
 import { solutionSideFileHashes } from './solution-content-fingerprint.mjs';
 import { SolutionFileCache } from './solution-cache.mjs';
 import { applyObserved } from './redirects.mjs';
+import { normalizeObservedEvidence } from './observed-settings.mjs';
 import { isTenantAuthority } from './external-login.mjs';
 import { resolveDeploymentProfiles, loadDeploymentProfiles } from './deployment-profiles.mjs';
 import { loadOrganizationSources } from './solution-runtime-source.mjs';
@@ -818,7 +819,8 @@ function applyServerLogicTimeout(value, label, observed) {
  * Authentication/ApplicationCookie/LoginPath (sites without it answer /signin or /SignIn
  * online); webApiInnerError and anonymousDataAccess are read by the Web API and data
  * layers. Keys that are not given stay absent so each consumer applies its own default.
- * Any observation requires evidence naming where it was observed.
+ * Any observation requires evidence naming where it was observed: one text, or one per key
+ * (lib/observed-settings.mjs).
  */
 export function observedConfig(value, label = 'observed') {
   if (value == null) return null;
@@ -896,9 +898,7 @@ export function observedConfig(value, label = 'observed') {
   applyObservedStrictTransportSecurity(value, label, observed);
   applyObservedEdge(value, label, observed);
   if (!Object.keys(observed).length) return null;
-  const evidence = typeof value.evidence === 'string' ? value.evidence.trim() : '';
-  if (!evidence)
-    throw new Error(`${label}.evidence must name the observation behind ${Object.keys(observed).join(', ')}`);
+  const evidence = normalizeObservedEvidence(value, observed, label);
   // A denied native Liquid right answers an empty result only in the native table-permission pipeline, so the
   // observation is refused without it (as webApiTwoDigitYearMax is without month-first parsing).
   if (observed.liquidFetchRights === 'native-classic' && observed.tablePermissionQueryPipeline !== 'native-classic')

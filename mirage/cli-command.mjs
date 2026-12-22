@@ -477,8 +477,11 @@ function printPreflight(report, json, out) {
             (row) =>
               `  ${row.blocking ? 'BLOCKING ' : ''}${row.status} ${row.id}${row.message ? ' - ' + row.message : ''}`,
           ),
-        // The saved state keeps other data or rules than the loaded packs provide (lib/pack-state.mjs).
-        ...report.diagnostics.filter((entry) => PACK_STATE_CODES.has(entry.code)).map(({ message }) => `  ${message}`),
+        // The saved state keeps other data or rules than the loaded packs provide (lib/pack-state.mjs), and observed
+        // settings that change nothing (lib/observed-settings.mjs).
+        ...report.diagnostics
+          .filter((entry) => PACK_STATE_CODES.has(entry.code) || entry.code === 'OBSERVED_VALUE_REDUNDANT')
+          .map(({ message }) => `  ${message}`),
       ].join('\n'),
     );
 }

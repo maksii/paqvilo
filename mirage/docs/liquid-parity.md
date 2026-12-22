@@ -85,8 +85,9 @@ spacing.
 
 ## Site observations
 
-Set these in the site's `observed` block together with `observed.evidence` naming where you observed the behaviour.
-Omitting a setting keeps the default.
+Set these in the site's `observed` block together with `observed.evidence` naming where you observed the behaviour
+([one text or one per setting](../../docs/configuration.md#observed-platform-behaviour)). Omitting a setting keeps the
+default.
 
 | Setting                         | Default      | Observed value and behaviour                                                                                                                                                                                                                                                                                                                         |
 | ------------------------------- | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
