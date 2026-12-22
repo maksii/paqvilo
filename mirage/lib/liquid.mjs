@@ -1192,7 +1192,7 @@ class FetchXmlTag extends Block {
   }
   async render(context) {
     const buffer = [];
-    await collectBody(this.nodeList, context, buffer);
+    await collectBody(this.nodeList, context, buffer, 'fetchxml');
     const xml = buffer.join('');
     const host = context.engine.portalHost;
     if (!host.fetchXml) throw new LiquidError('FetchXML data provider is not configured');

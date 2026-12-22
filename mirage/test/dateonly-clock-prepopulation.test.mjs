@@ -1,3 +1,4 @@
+// @test-kind unproven: local model of how a DateOnly control that defaults to the current time renders and posts its value; this file cites no capture for it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseFragment } from 'parse5';
@@ -109,23 +110,41 @@ test('rendered current-clock DateOnly prefill and normal user-edited date both s
   }
 });
 
+const postDay = (options, value) =>
+  submitPortalForm(
+    'entityform',
+    'form',
+    { recordId: 'row', values: { sample_day: value } },
+    { ...options, nativePostback: true },
+  );
+
+// @test-kind contract: a TimeZoneIndependent column, and a DateOnly column with a time other than midnight, refuse a UTC suffix, which no capture shows to be accepted; the failed save changes nothing.
 test('unqualified DateOnly/TZI/constant source cannot admit a posted UTC suffix; failed saves preserve rows', async () => {
-  for (const config of [
-    { prepopulateType: null },
-    { behavior: 'TimeZoneIndependent' },
-    { prepopulateType: constant },
+  for (const [config, value] of [
+    [{ prepopulateType: null }, '2030-01-02T05:00:00.0000000Z'],
+    [{ behavior: 'TimeZoneIndependent' }, '2030-01-02T00:00:00.0000000Z'],
+    [{ behavior: 'TimeZoneIndependent' }, '2030-01-02T05:00:00.0000000Z'],
+    [{ prepopulateType: constant }, '2030-01-02T05:00:00.0000000Z'],
   ]) {
     const { options, store } = await fixture(config);
     const before = store.snapshot();
-    await assert.rejects(
-      submitPortalForm(
-        'entityform',
-        'form',
-        { recordId: 'row', values: { sample_day: '2030-01-02T00:00:00.0000000Z' } },
-        { ...options, nativePostback: true },
-      ),
-      (error) => error.code === 'FormFieldInvalid',
-    );
+    await assert.rejects(postDay(options, value), (error) => error.code === 'FormFieldInvalid');
     assert.deepEqual(store.snapshot(), before);
   }
+});
+
+const savedDay = async (config) => {
+  const { options, store } = await fixture(config);
+  await postDay(options, '2030-01-02T00:00:00.0000000Z');
+  return store.snapshot().tables.sample_widget[0].sample_day;
+};
+
+// @test-kind observation: hosted Power Pages capture (2026-12-22, recorded twice): a basic form saves a DateOnly column posted as its midnight with a UTC suffix, and stores the date; restated on an invented column.
+test('a DateOnly column saves its midnight in UTC as the date', async () => {
+  assert.equal(await savedDay({ prepopulateType: null }), '2030-01-02');
+});
+
+// @test-kind unproven: applies the captured rule for a DateOnly column to one that also has a constant default, which has no capture.
+test('a DateOnly column with a constant default saves its midnight in UTC as the date', async () => {
+  assert.equal(await savedDay({ prepopulateType: constant }), '2030-01-02');
 });

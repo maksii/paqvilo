@@ -43,7 +43,7 @@ export function scanLiquidTokens(source) {
     const isTag = match[0] === '{%';
     const closer = isTag ? '%' : '}';
     let end = lenient ? -1 : delimitedTokenEnd(text, match.index + 2, closer);
-    // An unbalanced quote makes the runtime reject the template. Inspection stays best effort and,
+    // An unbalanced quote in an output makes the runtime reject the template. Inspection stays best effort and,
     // from that token on, ends each token at its first closer (one pass, never a rescan per token).
     if (end < 0) {
       lenient = true;
@@ -90,8 +90,9 @@ function delimitedTokenEnd(text, from, closer) {
     const character = text[cursor];
     if (character === "'" || character === '"') {
       const close = text.indexOf(character, cursor + 1);
-      if (close < 0) return -1;
-      cursor = close + 1;
+      // A quote without a partner quotes nothing in a tag (liquid-engine.mjs quotedTextEnd).
+      if (close < 0 && closer === '}') return -1;
+      cursor = close < 0 ? cursor + 1 : close + 1;
     } else if (character === closer && text[cursor + 1] === '}') {
       return cursor + 2;
     } else cursor++;

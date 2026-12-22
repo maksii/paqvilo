@@ -120,7 +120,9 @@ takes its marks from the locale data (uncaptured).
   the server, for example in a plug-in.
 
 - **Unreadable dates.** A date the server cannot read is refused with "<label> must have a valid date format. Example:
-  {1}". The platform leaves that placeholder unfilled, so the text shows `{1}` as it is.
+  {1}". The platform leaves that placeholder unfilled, so the text shows `{1}` as it is. A DateOnly column takes
+  `2026-12-22T00:00:00.0000000Z` and saves the date, and refuses `2026-12-22` alone. Other times with a `Z` and offsets are
+  not recorded; Mirage refuses them, except in a column that defaults to the current time.
 - **Number fields.** Every stock number box of a basic form or multistep form step (insert, edit, read-only and modal
   forms) shows and parses numbers in the page language, for example `1.234,5` in German; values that auto-generated
   steps carry in `__VIEWSTATE` are parsed the same way. Format and range messages are in the page language. A range

@@ -89,36 +89,43 @@ Text read from `request`, `params` or `user` is HTML-encoded on output unless `S
 `false`; then every form below prints the text as it was sent. The rule does not depend on
 `liquidRuntimeCompatibility`. Hosted captures cover it for request values:
 
-- A value read directly keeps the text as sent for comparisons: `request.params.w == 'a&b'` is true.
+- A value read directly keeps the text as sent for comparisons: `request.params.w == 'a&b'` is true. A filter argument
+  and an `include` parameter also get the text as sent.
 - `assign` stores the encoded text, and filters read the encoded text: `{{ params.q | size }}` counts `&quot;` as six
-  characters, and after `{% assign w = request.params.w %}` only `w == 'a&amp;b'` is true.
+  characters, and after `{% assign w = request.params.w %}` only `w == 'a&amp;b'` is true. `url_decode` and `escape` on a
+  direct value start from the text as sent.
 - A page prints a direct or assigned value encoded once, and prints a filter's result as it is.
 - A piece of a list that a filter made from such text (`p[0]`, a loop item) is encoded text that the page encodes again.
   A `split` that finds no delimiter returns the value itself, which prints encoded once.
-- `capture` and `fetchxml` collect their body without the page's encoding.
+- `fetchxml` receives the encoded text, so the query stays valid XML and finds the value as sent.
+- `capture` keeps a direct value encoded, but an assigned value as sent.
 
 For `?q="<%26'|tail` with `{% assign a = request.params.q %}{% assign p = a | split: '|' %}`:
 
-| Output                                                                                    | Printed       |
-| ----------------------------------------------------------------------------------------- | ------------- |
-| `{{ params.q }}`, `{{ a }}`                                                               | encoded once  |
-| `{{ a \| replace: 'x', 'y' }}`, `append`, `strip`, `downcase`, `join`, `{{ p \| first }}` | encoded once  |
-| `{{ request.params.q \| escape }}`                                                        | encoded once  |
-| `{{ a \| escape }}`, `{{ p[0] \| escape }}`                                               | encoded twice |
-| `{{ p[0] }}`, `{% for x in p %}{{ x }}{% endfor %}`                                       | encoded twice |
-| `{{ p[0] }}` inside `fetchxml`                                                            | encoded once  |
-| `{{ params.q \| url_decode }}`, also after a `split`                                      | **as sent**   |
-| `{% capture c %}{{ a }}{% endcapture %}{{ c }}`                                           | **as sent**   |
+| Output                                                                                               | Printed       |
+| ---------------------------------------------------------------------------------------------------- | ------------- |
+| `{{ params.q }}`, `{{ a }}`, `{{ params.q \| escape }}`, `{{ params.q \| json }}`                    | encoded once  |
+| `{{ a \| replace: 'x', 'y' }}`, `append`, `strip`, `downcase`, `join`, `default`, `{{ p \| first }}` | encoded once  |
+| `{{ params.q }}`, `{{ params.q \| escape }}`, `{{ a }}` or `{{ p[0] }}` inside `fetchxml`            | encoded once  |
+| `{% capture c %}{{ params.q }}{% endcapture %}{{ c }}`                                               | encoded once  |
+| `{{ a \| escape }}`, `{{ p[0] \| escape }}`, `{{ params.q \| xml_escape }}`                          | encoded twice |
+| `{{ p[0] }}`, `{% for x in p %}{{ x }}{% endfor %}`                                                  | encoded twice |
+| `{{ params.q \| url_decode }}`, also after a `split`                                                 | **as sent**   |
+| `{% capture c %}{{ a }}{% endcapture %}{{ c }}`                                                      | **as sent**   |
+| `{{ 'A' \| append: params.q }}`, a `replace` or `default` argument, also after `assign`              | **as sent**   |
+| `{% include 'part' given: params.q %}`: `{{ given }}` in the template                                | **as sent**   |
 
-The two "as sent" rows let a visitor inject markup, on the hosted site too. Add `escape` to such an output:
+The "as sent" rows let a visitor inject markup, on the hosted site too. Escape such an output, for example
 `{{ c | escape }}`.
 
-Not recorded, and modelled by the same rule: `user` text in the derived forms above, a direct or assigned value printed
-inside `fetchxml` (as sent, so use `| escape` on a direct value there), a direct value or a piece of a list inside
-`capture`, a request value as a filter argument (its encoded text) or as an `include` parameter (stays direct),
-`xml_escape` on a direct value (encoded once), and `default` (hands on the value unchanged). A list, number or date of
-`user` or `request` is encoded when it is printed directly or through filters, and items of a loop over such a list are
-not. How the result of `url_decode | split` compares with other text is not recorded.
+Not recorded, and modelled by the same rule: the derived forms of `user` text, a piece of a list inside `capture` (encoded
+once), an assigned value as a filter argument (its encoded text), an assigned `request.params` object (its values print
+encoded once) and a loop over the characters of a value. A list, number or date of `user` or `request` is encoded when it
+is printed directly or through filters, and items of a loop over such a list are not. How the result of
+`url_decode | split` compares with other text is not recorded.
+
+A tag ends at the first `%}` outside a quoted text. A quote without a partner in the rest of the source quotes nothing,
+as recorded for a condition with an unpaired quote.
 
 ## Site observations
 

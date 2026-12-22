@@ -484,6 +484,16 @@ function consumeTagBody(text, token, position, rawTags, add) {
   return name && rawTags.has(name) ? consumeRawTag(text, name, position, add) : position;
 }
 
+/**
+ * Where the text quoted from `position` ends. A quote without a partner in the rest of the source quotes nothing in a
+ * tag, as a hosted site renders it (captured 2026-12-22); in an output, which is not captured, it runs to the end.
+ */
+function quotedTextEnd(text, quote, position, isTag) {
+  const end = text.indexOf(quote, position);
+  if (end >= 0) return end + 1;
+  return isTag ? position : text.length;
+}
+
 function scanDelimitedToken(text, start, openingLength, opening, isTag, stats) {
   let token = opening;
   let position = start + openingLength;
@@ -491,14 +501,9 @@ function scanDelimitedToken(text, start, openingLength, opening, isTag, stats) {
     const ch = text[position++];
     token += ch;
     if (ch === "'" || ch === '"') {
-      const end = text.indexOf(ch, position);
-      if (end < 0) {
-        token += text.slice(position);
-        position = text.length;
-        break;
-      }
-      token += text.slice(position, end + 1);
-      position = end + 1;
+      const end = quotedTextEnd(text, ch, position, isTag);
+      token += text.slice(position, end);
+      position = end;
     } else if ((isTag ? ch === '%' : ch === '}') && text[position] === '}') {
       token += '}';
       position++;
@@ -559,7 +564,7 @@ export class Variable {
     try {
       for (const filter of this.filters) {
         const args = [];
-        for (const arg of filter.args) args.push(await context.read(arg));
+        for (const arg of filter.args) args.push(await context.resolve(arg));
         const fragment = input;
         context.filterOutput = null;
         read = await filteredRead(filter.name, read, args, {
@@ -585,7 +590,7 @@ export class Variable {
     const { value } = read;
     if (context.provenance?.node && context.resolvedRecords?.length)
       context.provenance.node.recordContexts = context.resolvedRecords;
-    const text = printedText(read, formatOutput(value), context.state.collecting);
+    const text = printedText(read, formatOutput(value), context.state.collectedBody);
     const origin = context.variableFragments?.get(this);
     // A filter that rendered its input as Liquid (| liquid) has the fragment of its own output.
     const filtered = this.filters.length ? context.variableFilterFragments?.get(this) : null;
@@ -1114,14 +1119,14 @@ export function isInfrastructureError(error) {
   const status = Number(error.status ?? error.statusCode);
   return Number.isInteger(status) && status >= 400 && status <= 599;
 }
-/** Renders the body of a tag that keeps it as text (capture, fetchxml): request text joins it as it was sent. */
-export async function collectBody(nodes, context, out) {
-  const outer = context.state.collecting;
-  context.state.collecting = true;
+/** Renders the body of a tag that keeps it as text; `body` names the tag (capture, fetchxml) for request text. */
+export async function collectBody(nodes, context, out, body) {
+  const outer = context.state.collectedBody;
+  context.state.collectedBody = body;
   try {
     await renderAll(nodes, context, out);
   } finally {
-    context.state.collecting = outer;
+    context.state.collectedBody = outer;
   }
 }
 /** Block.RenderAll: each failing node renders "Liquid error: ..." and rendering continues. */
@@ -1305,7 +1310,7 @@ class CaptureTag extends Block {
   }
   async render(context) {
     const buffer = createRenderBuffer(context);
-    await collectBody(this.nodeList, context, buffer);
+    await collectBody(this.nodeList, context, buffer, 'capture');
     context.assignGlobal(this.to, buffer.join(''));
     setBindingFragment(context.outerScope, this.to, renderFragment(buffer));
   }
@@ -1665,10 +1670,7 @@ class IncludeTag extends Tag {
     const source = assignedRead(await context.read(this.variableName ?? shortened, this.variableName != null));
     const variable = source.value;
     await context.stack(async () => {
-      for (const [key, markup] of this.attributes) {
-        const { value, request } = await context.read(markup);
-        context.set(key, value, request);
-      }
+      for (const [key, value] of this.attributes) context.set(key, await context.resolve(value));
       if (isEnumerable(variable)) {
         for (const item of toList(variable)) {
           context.set(shortened, item, itemRequest(source.value, item));
