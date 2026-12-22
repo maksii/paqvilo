@@ -171,6 +171,9 @@ On a Node.js version older than 26.13.1, every command prints the found and the 
 - `--node-heap` (`mirage start`, `dev`, `serve`) sets the heap limit of the runtime process in MB and wins over
   `mirage.nodeHeapMb`. `--no-pre-start` (`mirage start`, `dev`) skips the `mirage.preStart` commands. See
   [start commands and limits](configuration.md#start-commands-and-limits).
+- Node options of the `paqvilo` process itself, such as `node --import ./hook.mjs node_modules/paqvilo/bin/paqvilo.mjs`,
+  also apply to the tools and Mirage commands it starts in a second process. Inspector (`--inspect`) and watch options
+  stay with the first process.
 - `mirage serve` runs the server alone. `mirage dev` opens a development browser or attaches to one via
   `--cdp-url`. An attached browser remains yours. Direct Mirage source commands select a portal
   with `--portal` and `--project`; a plain `--source` directory has no portal choice.

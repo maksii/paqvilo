@@ -20,7 +20,7 @@ import { discoverPacks } from './preset-registry.mjs';
 import { listRuntimePresets } from './presets.mjs';
 import { initialOrganizationState } from './organization-bootstrap.mjs';
 import { loadOrganizationSources } from './solution-runtime-source.mjs';
-import { assertReloadableScan, uninstalledSources } from './solution-schema.mjs';
+import { assertReadableRoots, assertReloadableScan, uninstalledSources } from './solution-schema.mjs';
 import { solutionWatchFilter } from './solution-roots.mjs';
 import {
   dataverseHostStatus,
@@ -94,6 +94,8 @@ import { recordHttpError, statusFromHttp, TRACE_HOSTS } from './trace-store.mjs'
 import { ANONYMOUS_ROOT, browserProbe, setTraceHeaders } from './trace-hosts.mjs';
 import { writeActivityBundle } from './sim-activity.mjs';
 import { buildSourceGraph } from './source-graph.mjs';
+import { stepVerdicts, withStepVerdicts } from './plugin-step-report.mjs';
+import { largestTables } from './table-sizes.mjs';
 import { scenarioSettings } from './capability-report.mjs';
 import { createDashboardRoutes, routes as DASHBOARD_ROUTES } from './sim-dashboard-routes.mjs';
 import { createPackRoutes, routes as PACK_ROUTES } from './sim-pack-routes.mjs';
@@ -317,6 +319,7 @@ function profileDefaultLocation({ setup, project }) {
       selectedPluginRoot: options.selectedPluginRoot,
     });
   let sources = await readSources();
+  assertReadableRoots(sources.scan);
   bootstrapTimings.sourcesMs = Math.round(performance.now() - seedStarted);
   bootstrapTimings.solutionCache = { ...sources.scan.cache?.stats, processHits: sources.scan.cache?.processHits };
   seedStarted = performance.now();
@@ -371,7 +374,13 @@ function profileDefaultLocation({ setup, project }) {
     refreshRules: options.refreshRules,
     diagnostic: (entry) => sourceDiagnostic(entry),
   });
-  const allDiagnostics = () => [...packState.drift(), ...diagnostics.list()].map(withSeverity);
+  // What this runtime noted, without the findings about its steps.
+  const notedDiagnostics = () => [...packState.drift(), ...diagnostics.list()].map(withSeverity);
+  // The steps this runtime cannot run, then its notes.
+  const allDiagnostics = () => [
+    ...stepVerdicts(organizationHost.operations()).map(withSeverity),
+    ...notedDiagnostics(),
+  ];
   const startupPresetStatus = () => {
     const drift = packState.drift();
     return { ...startupPreset, ...(drift.length ? { drift } : {}) };
@@ -451,6 +460,7 @@ function profileDefaultLocation({ setup, project }) {
     projectRoot,
     config: {
       uploadedAssemblies: options.uploadedAssemblies,
+      pluginAssemblyBuilds: options.pluginAssemblyBuilds,
       pluginOutbound: options.pluginOutbound,
       pluginSandboxAssemblies: options.pluginSandboxAssemblies ?? null,
       connections: options.connections,
@@ -550,6 +560,8 @@ function profileDefaultLocation({ setup, project }) {
     presetLibrary: boot.presetLibrary,
   });
   const recordCapabilities = createRecordCapabilitiesSummary(store);
+  // Measured once when the runtime is ready (table-sizes.mjs).
+  let startupTableSizes = null;
   const status = ({ reuseCapabilities = false } = {}) => ({
     csrf: adminToken,
     runtime,
@@ -569,7 +581,7 @@ function profileDefaultLocation({ setup, project }) {
     manualPresetApplication: false,
     linkedPresetConfiguration: false,
     hasStateFile: Boolean(stateFile),
-    bootstrap: { timings: { ...bootstrapTimings } },
+    bootstrap: { tableSizes: startupTableSizes, timings: { ...bootstrapTimings } },
     recordCapabilities: recordCapabilities({ reuse: reuseCapabilities }),
     stateFile: stateFile ?? null,
     revision: store.revision,
@@ -633,9 +645,9 @@ function profileDefaultLocation({ setup, project }) {
           }
         : { mappings: listedMappings() }),
       diagnostics: [
-        ...sources.metadata.diagnostics,
+        ...withStepVerdicts(sources.metadata.diagnostics, organizationHost.operations()),
         ...sources.scan.diagnostics.filter((item) => item.severity === 'error' && !item.inventory),
-        ...allDiagnostics(),
+        ...notedDiagnostics(),
       ].map(withSeverity),
       presets,
     };
@@ -1557,6 +1569,7 @@ function profileDefaultLocation({ setup, project }) {
         },
       );
     }
+    startupTableSizes = largestTables(store.state.tables);
     bootstrapTimings.listenerMs = Math.round(performance.now() - startedAt);
     bootstrapTimings.startupMs = bootstrapTimings.listenerMs;
     bootstrapTimings.memory = { rss: process.memoryUsage().rss, heapUsed: process.memoryUsage().heapUsed };

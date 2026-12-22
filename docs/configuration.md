@@ -378,7 +378,9 @@ fails, nothing starts and the error shows the end of its output. The whole outpu
 names. The commands do not count against `startupTimeout`. `mirage serve` and `mirage preflight` do not run them.
 
 `nodeHeapMb` is the old space limit of the runtime process that `mirage start`, `dev` and `serve` start, and of
-`mirage preflight`, which loads the same sources. Without it Node's own limit applies, or the one in `NODE_OPTIONS`:
+`mirage preflight`, which loads the same sources. Size it from the
+[table sizes](../mirage/docs/runtime-performance.md#table-sizes-and-heap) of your data. Without it Node's own limit
+applies, or the one in `NODE_OPTIONS`:
 
 ```sh
 NODE_OPTIONS=--max-old-space-size=8192 npx paqvilo mirage start

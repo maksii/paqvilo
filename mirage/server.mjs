@@ -281,6 +281,7 @@ import {
   scanSolutionSources,
   buildSolutionSchema,
   assertReloadableScan,
+  assertReadableRoots,
   uninstalledSources,
   withoutSolutions,
 } from './lib/solution-schema.mjs';
@@ -349,6 +350,8 @@ import { LOG_RETAIN_DEFAULT } from './lib/config-keys.mjs';
 import { recordHttpError, redactPayload, statusFromHttp, TRACE_HOSTS } from './lib/trace-store.mjs';
 import { browserProbe, setTraceHeaders, sseClients, traceSessionKey } from './lib/trace-hosts.mjs';
 import { buildSourceGraph } from './lib/source-graph.mjs';
+import { withStepVerdicts } from './lib/plugin-step-report.mjs';
+import { largestTables } from './lib/table-sizes.mjs';
 import { scenarioSettings } from './lib/capability-report.mjs';
 import { environmentVariablePayload } from './lib/secret-resolver.mjs';
 import {
@@ -1545,6 +1548,7 @@ async function startSimulator(options) {
     // Every re-scan (reload, deployment profile pin) is checked against the last accepted scan before anything is assigned;
     // a rejected scan never becomes the baseline.
     if (solutionScan) assertReloadableScan(solutionScan, scan);
+    else assertReadableRoots(scan);
     const lcid = project?.lcid ?? dataverseOption?.localeId ?? 1033;
     const sideHashes = solutionSideFileHashes(scan.layers, scan.cache);
     // An unchanged scan reuses the parsed schema and data. Side files sit outside the scan, so each reused object is copied
@@ -1895,6 +1899,7 @@ async function startSimulator(options) {
       projectRoot,
       config: {
         uploadedAssemblies: settingOptionsRest.uploadedAssemblies ?? 'clr',
+        pluginAssemblyBuilds: settingOptionsRest.pluginAssemblyBuilds,
         pluginOutbound: settingOptionsRest.pluginOutbound,
         pluginSandboxAssemblies: settingOptionsRest.pluginSandboxAssemblies ?? null,
         connections: settingOptionsRest.connections,
@@ -2118,6 +2123,8 @@ async function startSimulator(options) {
     policy: confinementPolicy(),
     source: config().contentPolicySource ?? 'runtime state',
   });
+  // Measured once when the runtime is ready; the sizes of a running store are not re-read for a status request.
+  let startupTableSizes = null;
   const bootstrapStatus = () => ({
     // The source layout (lib/source-dialect.mjs): { dialect, label, imported, evidence }.
     sourceLayout: portal.source ?? null,
@@ -2136,6 +2143,7 @@ async function startSimulator(options) {
       version,
     })),
     environmentVariables: (solutionData.environmentVariables ?? []).length,
+    tableSizes: startupTableSizes,
     timings: structuredClone(bootstrapTimings),
   });
   const live =
@@ -5100,8 +5108,8 @@ async function startSimulator(options) {
       ...[privateSiteAdmission() ? admissionLifetimeDiagnostic(portal) : null].filter(Boolean),
       ...(cfg.importDiagnostics ?? []),
       ...(appliedPermissionModel?.diagnostics ?? []),
-      ...(solutionMetadata.diagnostics ?? []),
-      // Source loader failures (unreadable roots, invalid XML/YAML) stay visible in status; serve continues, preflight blocks.
+      ...withStepVerdicts(solutionMetadata.diagnostics ?? [], organizationHost.operations()),
+      // Source loader failures (invalid XML/YAML) stay visible in status; serve continues, preflight blocks.
       ...(solutionScan?.diagnostics ?? []).filter((item) => item.severity === 'error' && !item.inventory),
       ...packState.drift(),
       ...diagnostics.list(),
@@ -6030,7 +6038,9 @@ async function startSimulator(options) {
         data: solutionData.stats,
         roots: solutionRoots,
       };
-      current.diagnostics.push(...solutionMetadata.diagnostics.map(withSeverity));
+      current.diagnostics.push(
+        ...withStepVerdicts(solutionMetadata.diagnostics, organizationHost.operations()).map(withSeverity),
+      );
       const report = observedEvidence(evidence, current);
       return json(res, 200, {
         ...current,
@@ -11541,6 +11551,7 @@ async function startSimulator(options) {
   }
   // The watcher starts after the listeners and shares the startup cleanup: a failure closes what the startup opened.
   if (watch) await restartWatcher().catch(closeAfterStartupFailure);
+  startupTableSizes = largestTables(store.state.tables);
   bootstrapTimings.startupMs = bootstrapTimings.listenerMs = Math.round(performance.now() - startedAt);
   startupPhase('listener-ready');
   const simulator = {

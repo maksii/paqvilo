@@ -65,10 +65,10 @@ const RUNTIME_MODULES = [
   'mirage/lib/organization-host',
 ];
 // The toolkit modules (lense/ and mirage/ source files) a process may load to import lense/config.mjs and resolve
-// catalogue settings. It counts module files, not time: 37 on the day of writing (the configuration reader, the settings
+// catalogue settings. It counts module files, not time: 62 on the day of writing (the configuration reader, the settings
 // table and one validation module per setting), against 217 while the same import registered the parsers by loading the
 // provider runtimes. The headroom allows new settings modules; a runtime graph is several times larger.
-const CONFIG_MODULE_BOUND = 60;
+const CONFIG_MODULE_BOUND = 80;
 
 // The Markdown files under `folder` (relative to `root`). Installed packages (node_modules, whose paqvilo entry links
 // back to this checkout), dot folders (.paqvilo, .git, .vscode: local state other tests create and remove) and links

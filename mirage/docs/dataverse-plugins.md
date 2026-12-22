@@ -108,7 +108,9 @@ file, relative to that file) to the folder of your local builds, trusted like da
 the registration replaces the exported bytes for type checks, preflight and `clr` runs, also when the export has no
 `.dll`; Mirage reports `PLUGIN_ASSEMBLY_CONTENT_LOCAL_BUILD` with its SHA-256 and the registered types it adds. A
 mismatched or unreadable build is `PLUGIN_ASSEMBLY_BUILD_INVALID` and the exported file is used. A registered assembly
-without a file there is `PLUGIN_ASSEMBLY_BUILD_MISSING`, one warning each, and also keeps the exported file. Builds are read at source import: restart or reload after rebuilding.
+without a file there is `PLUGIN_ASSEMBLY_BUILD_MISSING`, one warning each, and also keeps the exported file. When the
+folder itself does not exist, the bootstrap report and preflight give one `PLUGIN_ASSEMBLY_BUILDS_UNAVAILABLE` warning
+instead. Builds are read at source import: restart or reload after rebuilding.
 
 To check for outdated builds at import or reload, set `pluginAssemblySources` to a single folder or a non-empty list.
 String paths resolve from the catalogue or project that declares them. In a catalogue, use
@@ -160,7 +162,9 @@ timestamp or other line endings alone do not warn. For a referenced project, put
 Mirage compares timestamps for a source the PDB does not name. Without a matching portable PDB or project it does so for
 the whole project, and reports `PLUGIN_ASSEMBLY_SOURCE_HASHES_UNAVAILABLE`.
 
-An affected DLL gets one `PLUGIN_ASSEMBLY_BUILD_STALE` warning. The bootstrap report names the source and DLL. Its JSON
+An affected DLL gets one `PLUGIN_ASSEMBLY_BUILD_STALE` warning. The bootstrap report and
+[preflight](capabilities-and-preflight.md) name the source and DLL; preflight's exit code changes only with `--strict`
+or a scenario that needs a step of that assembly. The JSON
 diagnostics include `sourceRoot`, `sourceFile`, `file` (the DLL), `reason` (`newer`, `changed` or `removed`) and `project`
 when one matched. Rebuild locally and reload Mirage to refresh the check. Mirage keeps the current DLL active and runs no
 build commands.

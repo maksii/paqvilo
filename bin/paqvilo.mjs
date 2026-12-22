@@ -276,7 +276,8 @@ if (['lense', 'mirage'].includes(product) && args.length === 1 && ['--version', 
       loads && !hasFlag(forwarded, '--help', '-h')
         ? await (await import('../mirage/lib/serve-heap.mjs')).serveHeap(forwarded)
         : null;
-    const nodeOptions = heap ? [`--max-old-space-size=${heap}`] : [];
+    const { programNodeOptions } = await import('../lense/program-node-options.mjs');
+    const nodeOptions = [...programNodeOptions(), ...(heap ? [`--max-old-space-size=${heap}`] : [])];
     const entry = fileURLToPath(new URL(program, import.meta.url));
     const child = spawn(process.execPath, [...nodeOptions, entry, ...forwarded], {
       stdio: 'inherit',

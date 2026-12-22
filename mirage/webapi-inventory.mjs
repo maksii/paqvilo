@@ -1023,7 +1023,7 @@ export async function inventoryWebApi(
   );
   let solution = null;
   if (solutionRoots.length) {
-    const data = await importSolutionData(solutionRoots);
+    const data = await importSolutionData(solutionRoots, { allowUnreadableRoots: true });
     solution = buildSolutionSummary(data, entitySets);
   }
   const matrix = buildFeatureMatrix(features, featureOrigins);
