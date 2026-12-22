@@ -282,7 +282,7 @@ test('a synchronous SDK call of steps that send an e-mail runs the plug-in steps
   assert.equal((await skipped()).length, 1);
 });
 
-const startChild = `<mxswa:StartChildWorkflow DisplayName="ChildWorkflowStep1" EntityId="${entity('Input', 'primaryEntity').replace(']', '.Id]')}" EntityName="account" InputParameters="[Parameters]" WorkflowId="${action(3)}" />`;
+const startChild = `<mxswa:StartChildWorkflow DisplayName="ChildWorkflowStep1" EntityId="${entity('Input', 'primaryEntity').replace(/\]$/, '.Id]')}" EntityName="account" InputParameters="[Parameters]" WorkflowId="${action(3)}" />`;
 const childSteps = nameTo('Number') + write('Update', 'account', 'accountnumber', 'Number');
 
 test('a synchronous SDK call runs a real-time child workflow of the steps', async (t) => {

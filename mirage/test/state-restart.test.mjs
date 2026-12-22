@@ -8,6 +8,16 @@ import { readStateFile } from '../lib/state-storage.mjs';
 import { contoso, packStateFixture, rule } from './fixtures/pack-state.mjs';
 import { generatedProject, persistence, settled } from './support/generated-project.mjs';
 
+/** The content and the time of the last write, both of one open file. */
+async function written(file) {
+  const opened = await fs.open(file);
+  try {
+    return { bytes: await opened.readFile(), mtimeNs: (await opened.stat({ bigint: true })).mtimeNs };
+  } finally {
+    await opened.close();
+  }
+}
+
 for (const host of ['startPortal', 'startStandalone'])
   test(`${host}: restarts without source changes write nothing to the state file`, async (t) => {
     const app = await generatedProject(t);
@@ -19,14 +29,14 @@ for (const host of ['startPortal', 'startStandalone'])
     const first = await app[host]();
     assert.ok(first.store.state.tables.sdkmessage.some((row) => row.name === 'x_InventedAction'));
     await settled(first);
-    const bytes = await fs.readFile(app.stateFile),
-      { mtimeNs } = await fs.stat(app.stateFile, { bigint: true });
+    const { bytes, mtimeNs } = await written(app.stateFile);
     for (let restart = 1; restart <= 2; restart++) {
       const runtime = await app[host]();
       assert.ok(runtime.store.state.tables.systemform.length > 0);
       await settled(runtime);
-      assert.ok(bytes.equals(await fs.readFile(app.stateFile)), `restart ${restart} appended to the file`);
-      assert.equal((await fs.stat(app.stateFile, { bigint: true })).mtimeNs, mtimeNs);
+      const now = await written(app.stateFile);
+      assert.ok(bytes.equals(now.bytes), `restart ${restart} appended to the file`);
+      assert.equal(now.mtimeNs, mtimeNs);
     }
   });
 

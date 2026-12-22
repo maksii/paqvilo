@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseSetting } from './config-keys.mjs';
 import { assemblyDebugInfo, readPortablePdb } from './portable-pdb.mjs';
-import { readPluginProject } from './plugin-project-items.mjs';
+import { readBounded, readPluginProject } from './plugin-project-items.mjs';
 
 const MAX_ENTRIES = 100_000;
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
@@ -16,11 +16,6 @@ const inside = (folder, file) =>
 const slashes = (text) => text.replaceAll('\\', '/');
 const newestOf = (files) =>
   files.reduce((newest, file) => (!newest || file.mtimeMs > newest.mtimeMs ? file : newest), null);
-
-function readBounded(file, limit) {
-  if (fs.statSync(file).size > limit) throw new Error(`${file} is larger than ${limit} bytes`);
-  return fs.readFileSync(file);
-}
 
 // Generated output and links are skipped even when the checkout is the source folder.
 const sourceFolder = (entry) => entry.isDirectory() && !/^(?:bin|obj|node_modules|\..*)$/i.test(entry.name);

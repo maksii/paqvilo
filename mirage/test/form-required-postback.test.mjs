@@ -11,7 +11,7 @@ function summaryOf(html) {
   const summary = /<div[^>]*class="validation-summary[^"]*"[^>]*>[\s\S]*?<\/ul>/.exec(html)?.[0] ?? '';
   return {
     header: summary.includes(SUMMARY),
-    entries: [...summary.matchAll(/<li>([\s\S]*?)<\/li>/g)].map(([, entry]) => entry.replace(/<[^>]*>/g, '').trim()),
+    entries: [...summary.matchAll(/<li>\s*(?:<a\b[^>]*>)?([^<]*)/g)].map(([, entry]) => entry.trim()),
   };
 }
 

@@ -1,6 +1,7 @@
 import { printableText } from '../lense/printable.mjs';
 import { reportResult } from '../lense/cli-contract.mjs';
-import { startedAsProgram } from './cli-output.mjs';
+import { isEntryPoint } from '../lense/entry-point.mjs';
+import { endOnLostReader } from '../lense/signal-forwarding.mjs';
 import { assertKnownOptions } from './lib/known-options.mjs';
 import { requiredArgument } from './lib/required-argument.mjs';
 import fs from 'node:fs/promises';
@@ -694,8 +695,9 @@ export async function verifyParity(
   return result;
 }
 
-if (startedAsProgram(import.meta.url)) {
-  // `process.argv[1] &&` stays: a dismissed CodeQL alert above is matched by the text that follows its line.
+if (process.argv[1] && isEntryPoint(import.meta.url)) {
+  // This condition stays as it is: a dismissed CodeQL alert above is matched by the text that follows its line.
+  endOnLostReader();
   try {
     const values = parseToolArgs('verify', toolArguments('verify'));
     const report = await verifyParity({

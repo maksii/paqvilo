@@ -11,9 +11,24 @@ const slashes = (text) => text.replaceAll('\\', '/');
 const unresolved = (text) => /[$@%]\(/.test(text);
 const own = Object.hasOwn;
 
+/** The bytes of a file of at most `limit` bytes. Size and content come from one open file, also when another one replaces it. */
+export function readBounded(file, limit) {
+  const opened = fs.openSync(file, 'r');
+  try {
+    if (fs.fstatSync(opened).size > limit) throw new Error(`${file} is larger than ${limit} bytes`);
+    return fs.readFileSync(opened);
+  } finally {
+    fs.closeSync(opened);
+  }
+}
+
 function readXml(file) {
-  if (fs.statSync(file).size > MAX_PROJECT_BYTES) throw new Error(`${file} is larger than ${MAX_PROJECT_BYTES} bytes`);
-  return parseSolutionXml(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''), { recover: true });
+  return parseSolutionXml(
+    readBounded(file, MAX_PROJECT_BYTES)
+      .toString('utf8')
+      .replace(/^\uFEFF/, ''),
+    { recover: true },
+  );
 }
 
 function fileAbove(name, folder) {
