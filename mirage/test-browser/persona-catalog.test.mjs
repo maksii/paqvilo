@@ -438,9 +438,23 @@ test('pickers of a focused profile show all groups on request and open a link to
   await count('11 of 11');
   await page.locator('[data-persona-query]').fill('persona 3');
   await page.waitForURL(/q=persona/);
+  // The page arrives with its list and count; the script adds the search once it has the personas. Their answer is held:
+  // until it arrives there is no search field to see, so a visitor never meets one that lost the filter.
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const personas = (url) => url.pathname === '/__sim/api/personas';
+  await page.route(personas, async (route) => {
+    await held;
+    await route.continue();
+  });
   await groupSwitch.click();
-  await count(/ of 60/);
+  await count('60 of 60');
+  assert.equal(await page.locator('[data-persona-query]').isVisible(), false);
+  release();
+  await page.locator('[data-persona-query]').waitFor();
+  await page.unroute(personas);
   assert.equal(await page.locator('[data-persona-query]').inputValue(), 'persona 3');
+  await count('24 of 60');
   await page.locator('.persona-groups [data-persona-row="person-3"]').waitFor();
   await groupSwitch.click();
   await count(/ of 11/);

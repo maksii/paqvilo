@@ -2672,10 +2672,7 @@ export async function start(
     return result;
   }
   await refuseStateFileOwner(owned, identity, startup);
-  if (startup.now() >= started + timeout)
-    throw new Error(
-      `Mirage startup exceeded ${timeout}ms during source discovery or ownership checks; no child was started.`,
-    );
+  if (startup.now() >= started + timeout) throw preparationTooLong(startup.now() - started, timeout);
   if (port !== '0' && !(await startup.available(Number(port))))
     throw new Error(
       `Port ${port} is already in use by another process or Mirage session with different settings. Pass --port 0 (any free port) or another --port, or stop that session first. paqvilo mirage whoami --url http://127.0.0.1:${port} shows whether a Mirage uses it.`,
@@ -2972,6 +2969,12 @@ export async function start(
   }
 }
 
+/** The failure of a start whose own work, before it starts or asks a runtime, took the time the limit allows. */
+const preparationTooLong = (elapsed, timeout) =>
+  new Error(
+    `Source discovery and ownership checks took ${Math.round(elapsed)} ms, longer than the start-up limit allows (--startup-timeout ${timeout} ms, or mirage.startupTimeout); no runtime was started. Raise the limit.`,
+  );
+
 const STATE_FOLDER_BLOCKED = new Set(['ENOTDIR', 'EEXIST']);
 const STATE_FOLDER_READ_ONLY = new Set(['EACCES', 'EPERM', 'EROFS']);
 
@@ -3037,6 +3040,8 @@ async function exitedBeforeReady(log, logRoot) {
  * Null once the process has exited, so the caller launches a new one.
  */
 async function ownedRuntime(session, owner, { started, timeout, startup }) {
+  // No time is left to ask: that is no answer of the runtime.
+  if (startup.now() >= started + timeout) throw preparationTooLong(startup.now() - started, timeout);
   for (;;) {
     // The CLI reports a fractional elapsed time; a fetch deadline is whole milliseconds.
     const remaining = Math.ceil(started + timeout - startup.now());
