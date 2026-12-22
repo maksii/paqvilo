@@ -124,6 +124,19 @@ export function redactedPageUrl(value) {
   }
 }
 
+/** Why a headless run ends at a page that needs a sign-in, with the command that allows for one. */
+export function signInNeeded(startPath, pageUrl, config, platform = process.platform) {
+  const command = paqviloCommand(['lense', 'verify'], {
+    script: 'verify',
+    config,
+    extra: ['--headed', '--signed-in', '--path', startPath],
+    platform,
+  });
+  // Git Bash turns an argument that starts with a slash into a file path (docs/cli.md).
+  const gitBash = platform === 'win32' ? '. In Git Bash, write MSYS_NO_PATHCONV=1 before the command.' : '';
+  return `${startPath} needs a sign-in (ended on ${redactedPageUrl(pageUrl)}). Run: ${command}  and sign in in the window that opens${gitBash}`;
+}
+
 /**
  * Copy only bounded diagnostic fields: never the panel token, activities, or source bodies. Each needsDeploy row also
  * gets the `deploymentCode` that `lense audit` reports for the same condition (deploymentDiagnosticCode of
@@ -655,9 +668,7 @@ export default async function verify(cfg, args, options) {
     let started = await open();
     if (!onTarget()) {
       if (!args.headed) {
-        throw new Error(
-          `${startPath} needs a sign-in (ended on ${redactedPageUrl(page.url())}). Run: ${paqviloCommand(['lense', 'verify'], { script: 'verify', config: cfg.configFile, extra: ['--headed', '--signed-in', '--path', startPath] })}  and sign in in the window that opens`,
-        );
+        throw new Error(signInNeeded(startPath, page.url(), cfg.configFile));
       }
       log(
         `  ....  ${startPath} needs a sign-in: please sign in in the browser window (waiting up to ${signInTimeout} ms)`,

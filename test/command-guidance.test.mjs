@@ -65,9 +65,13 @@ test('hints use the npm script only when it runs the same command, else the paqv
   const other = path.join(cwd, 'other config.yml');
   assert.equal(
     paqviloCommand(['lense', 'list'], { script: 'list', cwd, config: other }),
-    `npx --no-install paqvilo lense list --config "${process.platform === 'win32' ? other.replaceAll('\\', '/') : other}"`,
+    `npx --no-install paqvilo lense list --config ${process.platform === 'win32' ? `"${other.replaceAll('\\', '/')}"` : `'${other}'`}`,
   );
   assert.deepEqual(paqviloPrefix(root), ['node', 'bin/paqvilo.mjs']);
+  // Through a link the path to the script stays within the toolkit folder: a name outside it could need quotes.
+  const link = path.join(cwd, 'a$b & c');
+  fs.symlinkSync(root, link, 'junction');
+  assert.deepEqual(paqviloPrefix(path.join(link, 'docs')), ['node', '../bin/paqvilo.mjs']);
   // The nearest package.json decides, even without paqvilo: a project above it is never reached.
   const outside = path.join(cwd, 'nested');
   write(path.join(outside, 'package.json'), '{}');

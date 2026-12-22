@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readPackageManifest } from './local-file.mjs';
+import { encodedCommands, shellWord } from './shell-words.mjs';
 
 const TOOL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const realpath = (file) => {
@@ -30,17 +31,8 @@ function nearestPackage(directory) {
   }
 }
 
-/**
- * A word of a printed command. On Windows, where a backslash occurs in paths only, it is written as a slash: Command Prompt,
- * both PowerShells and Git Bash then pass on the same path, also one on a network share. `$` and a backtick need single
- * quotes, which Command Prompt alone does not know; no spelling of them fits every shell.
- */
-export function commandWord(value) {
-  const windows = process.platform === 'win32';
-  const word = windows ? value.replaceAll('\\', '/') : value;
-  if (/^[\w./:\\<>@=-]+$/.test(word)) return word;
-  return windows && /[$`]/.test(word) ? `'${word.replaceAll("'", "''")}'` : JSON.stringify(word);
-}
+/** A word the reader replaces, such as `<site>`. It is printed as it is, never quoted or encoded. */
+const PLACEHOLDER = /^<[\w-]+>$/;
 
 /**
  * The command line that runs `paqvilo <command...> <extra...>` from `cwd`: the npm script `script` when the nearest
@@ -48,13 +40,30 @@ export function commandWord(value) {
  * A `config` file other than the working directory's paqvilo.config.yml is passed explicitly, so it never runs
  * through a script that names its own catalogue; and a script that names another catalogue never stands for the
  * working directory's one.
+ *
+ * On Windows a path is written with slashes, which every shell passes on. When no quoting fits a word (shell-words.mjs),
+ * Node starts paqvilo with the words up to that one encoded; the words after it, among them every placeholder, stay readable.
  */
-export function paqviloCommand(command, { script, extra = [], config, cwd = process.cwd() } = {}) {
+export function paqviloCommand(
+  command,
+  { script, extra = [], config, cwd = process.cwd(), platform = process.platform } = {},
+) {
   const pkg = nearestPackage(cwd);
   // The catalogue every command reads by default needs no option.
   if (config && realpath(path.resolve(cwd, config)) === realpath(path.join(cwd, 'paqvilo.config.yml')))
     config = undefined;
-  const options = [...(config ? ['--config', path.resolve(cwd, config)] : []), ...extra].map(commandWord);
+  const values = [...command, ...(config ? ['--config', path.resolve(cwd, config)] : []), ...extra];
+  const shown = values.map((value) =>
+    PLACEHOLDER.test(value) ? value : shellWord(platform === 'win32' ? value.replaceAll('\\', '/') : value, platform),
+  );
+  const encoded = shown.lastIndexOf(null) + 1;
+  if (encoded) {
+    const start = encodedCommands([[path.join(TOOL_ROOT, 'bin', 'paqvilo.mjs'), ...values.slice(0, encoded)]], {
+      rest: true,
+    });
+    return [start, ...(encoded < shown.length ? ['--', ...shown.slice(encoded)] : [])].join(' ');
+  }
+  const options = shown.slice(command.length);
   const defined = !config && script ? pkg?.manifest?.scripts?.[script] : undefined;
   const words = command.map((word) => word.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)).join(' ');
   if (
@@ -65,7 +74,7 @@ export function paqviloCommand(command, { script, extra = [], config, cwd = proc
     readsDefaultCatalogue(defined, pkg.dir, cwd)
   )
     return ['npm run', script, ...(options.length ? ['--', ...options] : [])].join(' ');
-  return [...paqviloPrefix(cwd, pkg), ...command, ...options].join(' ');
+  return [...paqviloPrefix(cwd, pkg), ...shown].join(' ');
 }
 
 /** Whether an npm script, run in `scriptDir`, reads the working directory's catalogue: it names no other --config. */
@@ -82,7 +91,8 @@ function readsDefaultCatalogue(script, scriptDir, cwd) {
  */
 export function paqviloPrefix(cwd = process.cwd(), pkg = nearestPackage(cwd)) {
   if (pkg && realpath(pkg.dir) === realpath(TOOL_ROOT))
-    return ['node', path.relative(cwd, path.join(TOOL_ROOT, 'bin', 'paqvilo.mjs')).replaceAll('\\', '/')];
+    // From that folder as `cwd` spells it: only `..` leads there, so the words need no quotes.
+    return ['node', path.relative(cwd, path.join(pkg.dir, 'bin', 'paqvilo.mjs')).replaceAll('\\', '/')];
   if (pkg?.manifest?.dependencies?.paqvilo || pkg?.manifest?.devDependencies?.paqvilo)
     return ['npx', '--no-install', 'paqvilo'];
   // Outside a project the toolkit was run as an installed or fetched package; npx finds either.

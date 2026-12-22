@@ -216,16 +216,20 @@ test(
     fs.writeFileSync(path.join(directory, 'report.json'), JSON.stringify(report, null, 2) + '\n');
     fs.writeFileSync(
       path.join(directory, 'npx.cjs'),
-      "process.stdout.write(require('node:fs').readFileSync('report.json'));",
+      "process.stdout.write(require('node:fs').readFileSync(__dirname + '/report.json'));",
     );
-    // A console starts with the code page of the system; npx is replaced, so nothing but its output is needed.
+    // A console starts with the code page of the system; npx is replaced, so nothing but its output is needed. In a
+    // folder of a PowerShell drive, as on a network share, $PWD alone is no path that .NET knows.
+    const drive = 'New-PSDrive ctso FileSystem $PSScriptRoot | Out-Null\r\nSet-Location ctso:\\saved\r\n';
+    fs.mkdirSync(path.join(directory, 'saved'));
     fs.writeFileSync(
       path.join(directory, 'capture.ps1'),
-      `$ErrorActionPreference = 'Stop'\r\n[Console]::OutputEncoding = [Text.Encoding]::GetEncoding(437)\r\nfunction npx { node npx.cjs }\r\n${block.replaceAll('\n', '\r\n')}`,
+      `$ErrorActionPreference = 'Stop'\r\n[Console]::OutputEncoding = [Text.Encoding]::GetEncoding(437)\r\nfunction npx { node "$PSScriptRoot/npx.cjs" }\r\n${block.replaceAll('\n', '\r\n')}${drive}${block.replaceAll('\n', '\r\n')}`,
     );
     const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', 'capture.ps1'];
     const result = spawnSync('powershell.exe', args, { cwd: directory, encoding: 'utf8', windowsHide: true });
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(directory, 'sites.json'), 'utf8')), report);
+    for (const file of ['sites.json', 'saved/sites.json'])
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(directory, file), 'utf8')), report, file);
   },
 );

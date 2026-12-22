@@ -64,6 +64,9 @@ In PowerShell, single quotes preserve `$`, `&` and spaces; double an embedded ap
 a POSIX shell, write an embedded apostrophe as `'./O'"'"'Brien'`. Command Prompt uses double quotes and has its own
 expansion rules.
 
+You can paste a command that Paqvilo prints into any of these shells. When a path has a character that the shells read
+differently, such as `$`, `%` or `!` on Windows, the printed command starts with `node -e` and carries the path encoded.
+
 In Git Bash on Windows, set `MSYS_NO_PATHCONV=1` for commands that take a URL path. Otherwise the shell can
 turn a path such as `/` into a Windows filesystem path.
 
@@ -96,13 +99,14 @@ npx --no-install paqvilo lense resources --config './My Portal/paqvilo.config.ym
 npx --no-install paqvilo mirage preflight --project './My Portal/mirage.project.yml' --json > preflight.json 2> preflight-errors.log
 ```
 
-The output is UTF-8. PowerShell reads it in the console's code page, which garbles letters outside ASCII in paths and
-names, and in Windows PowerShell 5.1 `>` writes UTF-16, which JSON readers refuse. This form works in both versions:
+The output is UTF-8. PowerShell reads what `npx` prints in the console's code page, also for `>`, which garbles letters
+outside ASCII in paths and names. In Windows PowerShell 5.1 `>` also writes UTF-16, which JSON readers refuse. This form
+works in both versions, also in a folder on a network share:
 
 ```powershell
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new()
 $report = npx --no-install paqvilo lense list --json
-[IO.File]::WriteAllLines("$PWD/sites.json", $report)
+[IO.File]::WriteAllLines("$($PWD.ProviderPath)/sites.json", $report)
 ```
 
 Every JSON document has the same two fields, followed by those of the command:

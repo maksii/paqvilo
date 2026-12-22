@@ -9,7 +9,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { inflateRawSync } from 'node:zlib';
+import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { mirageStopCommand, mirageCommandHint, listenerPort } from '../lense/stop-command.mjs';
 import { paqviloCommand } from '../lense/command-hint.mjs';
 import { tempDir } from './fixture.mjs';
@@ -36,6 +36,15 @@ const cases = [
     posixReadable: true,
   },
   {
+    // PowerShell reads each of these as a quote.
+    values: [
+      'D:\\a\u201d ; echo INJECTED ; \u201cb\\file.yml',
+      'D:\\a \u2018b\u2019 \u201ac\u201b \u201ed\u201f\\file.yml',
+    ],
+    windowsReadable: false,
+    posixReadable: true,
+  },
+  {
     values: ['D:\\fixture\\"quoted"\\file.yml', 'D:\\directory with space\\', ''],
     windowsReadable: false,
     posixReadable: true,
@@ -46,14 +55,27 @@ const cases = [
     posixReadable: false,
   },
 ];
+/** An encoded command of paqviloCommand with `cli` in the place of the toolkit. */
+function withCollector(command, cli) {
+  return command.replace(/(?<=inflateRawSync\(Buffer\.from\(')[^']+/, (payload) => {
+    const commands = JSON.parse(inflateRawSync(Buffer.from(payload, 'base64')).toString('utf8'));
+    assert.deepEqual(
+      commands.map(([file]) => path.basename(file)),
+      ['paqvilo.mjs'],
+    );
+    return deflateRawSync(JSON.stringify(commands.map(([, ...args]) => [cli, ...args]))).toString('base64');
+  });
+}
 async function capture(
   command,
   shell,
   directory,
   cli,
   bashFile,
-  { batch = false, expectedCode = 0, pathConversion = false } = {},
+  { batch = false, expectedCode = 0, pathConversion = false, toolkit = false } = {},
 ) {
+  // An encoded command starts the toolkit itself; the collector stands for it, as it does for npx.
+  if (toolkit) command = withCollector(command, cli);
   if (shell === 'git-bash') command = 'npx(){ node "$PAQ_TEST_SHIM" "$@"; }; ' + command;
   const cmd = shell.startsWith('cmd');
   const posix = shell === 'posix' || shell === 'git-bash';
@@ -228,27 +250,75 @@ test(
   async (t) => {
     const { directory, cli, bashFile, availableShells } = await collectorFixture(t);
     const file = 'paqvilo.config.yml';
-    const everywhere = [
+    const readable = [
       path.join('D:\\', 'Contoso', file),
       path.join('D:\\', "Contoso & Co, O'Brien", file),
       // The share does not exist; the loopback address answers that without a name lookup.
       path.join('\\\\127.0.0.1\\invented', 'portal', file),
       path.join('\\\\127.0.0.1\\invented', 'team share', file),
     ];
-    // Command Prompt has no quotes that keep `$` from PowerShell and Git Bash.
-    const others = [path.join('D:\\', 'Contoso $PAQ_STOP_TEST', file), path.join('D:\\', '`t $(1)', file)];
+    // No quotes of these fit every shell: what one reads as text, another expands or takes for the end of the word.
+    const encoded = [
+      path.join('D:\\', 'R&echo INJECTED& $x', file),
+      path.join('D:\\', "`t O'Brien $(1)", file),
+      path.join('D:\\', '%PAQ_STOP_TEST% x', file),
+      path.join('D:\\', '!PAQ_STOP_TEST! x', file),
+      path.join('D:\\', 'a\u201d ; echo INJECTED ; \u201cb', file),
+      path.join('D:\\', '$a\u2019 ; echo INJECTED ; \u2018b', file),
+    ];
+    const extra = ['--site', '<site>', '--env', '<environment>'];
     await Promise.all(
       availableShells.map(async (shell) => {
-        for (const config of shell.startsWith('cmd') ? everywhere : [...everywhere, ...others]) {
-          const hint = paqviloCommand(['lense', 'list'], { config, cwd: directory });
-          const received = await capture(hint, shell, directory, cli, bashFile, { pathConversion: true });
-          assert.deepEqual(received.slice(0, -1), ['lense', 'list', '--config'], `${shell}: ${hint}`);
-          assert.equal(path.resolve(received.at(-1)), config, `${shell}: ${hint}`);
+        for (const config of [...readable, ...encoded]) {
+          const hint = paqviloCommand(['lense', 'dev'], { config, cwd: directory, extra });
+          assert.equal(hint.startsWith('npx paqvilo '), readable.includes(config), hint);
+          assert.ok(hint.endsWith(' --site <site> --env <environment>'), 'the reader sees what to replace');
+          const received = await capture(
+            hint.replace('<site>', 'portal').replace('<environment>', '"a b"'),
+            shell,
+            directory,
+            cli,
+            bashFile,
+            { pathConversion: true, toolkit: true },
+          );
+          assert.deepEqual(received.slice(0, 3), ['lense', 'dev', '--config'], `${shell}: ${hint}`);
+          assert.equal(path.resolve(received[3]), config, `${shell}: ${hint}`);
+          assert.deepEqual(received.slice(4), ['--site', 'portal', '--env', 'a b'], `${shell}: ${hint}`);
         }
       }),
     );
   },
 );
+
+// @test-kind security: a suggested command never lets a POSIX shell run or change what a file name holds
+test('a suggested command gives a POSIX shell the literal file name', async (t) => {
+  const { directory, cli, bashFile } = await collectorFixture(t);
+  const names = [
+    '/home/contoso/$(echo INJECTED >&2)/a b/x.yml',
+    '/home/contoso/`echo INJECTED`/$HOME/x.yml',
+    '/home/contoso/a>b/<x/x.yml',
+    '/home/contoso/O\'Brien "!!" \\ ; echo INJECTED/x.yml',
+    '/home/contoso/line\nbreak/x.yml',
+  ];
+  const [plain, ...others] = ['/home/contoso/plain/x.yml', ...names].map((name) =>
+    paqviloCommand(['lense', 'list'], {
+      extra: ['--config', name, '--site', '<site>'],
+      cwd: directory,
+      platform: 'linux',
+    }),
+  );
+  assert.equal(plain, 'npx paqvilo lense list --config /home/contoso/plain/x.yml --site <site>');
+  for (const [index, hint] of others.entries()) {
+    assert.doesNotMatch(hint, /[\r\n]/);
+    assert.deepEqual(
+      await capture(hint.replace('<site>', 'portal'), bashFile ? 'git-bash' : 'posix', directory, cli, bashFile, {
+        toolkit: true,
+      }),
+      ['lense', 'list', '--config', names[index], '--site', 'portal'],
+      hint,
+    );
+  }
+});
 
 test('listener selectors retain default HTTP ports and distinguish an absent listener', () => {
   assert.equal(listenerPort('http://127.0.0.1:80'), '80');

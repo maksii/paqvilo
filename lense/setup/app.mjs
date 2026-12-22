@@ -2862,11 +2862,9 @@ function advancedBody() {
   );
 }
 function guidanceBody() {
-  // Arguments quoted by the server (status.commandArgs), as the restart command quotes them; the command prefix for
-  // the served folder from status.commands.
+  // The server writes each whole command (status.guide), so a file name of any spelling is safe to copy.
   const project = state.kind === 'project',
-    arg = esc(state.commandArgs?.file ?? ''),
-    at = state.commandArgs?.site ? ` ${esc(state.commandArgs.site)}` : '',
+    guide = state.guide ?? {},
     run = esc(state.commands.prefix);
   const steps = [
     // The server names the project's npm script only when the project defines it (lense/command-hint.mjs).
@@ -2876,27 +2874,21 @@ function guidanceBody() {
       (project ? '' : '<code>' + run + ' init --check</code> lists remaining scaffold tasks. ') +
         `<code>${run} mirage demo</code> copies the shipped example project.`,
     ],
-    [
-      'Inspect',
-      project ? `<code>${run} mirage inspect ${arg}</code>` : `<code>${run} lense doctor ${arg} --all</code>`,
-    ],
-    [
-      'Generate data (optional)',
-      `<code>${run} mirage data scaffold --profile smoke --state .paqvilo/smoke-state.json ${arg}${at}</code>`,
-    ],
+    ['Inspect', `<code>${esc(guide.inspect)}</code>`],
+    ['Generate data (optional)', `<code>${esc(guide.data)}</code>`],
     ...(project
       ? []
       : [
           [
             'Standalone project (optional)',
-            `<code>${run} mirage init ${arg}${at}</code>, then <code>${run} setup --project &lt;file&gt;</code>`,
+            `<code>${esc(guide.project)}</code>, then <code>${run} setup --project &lt;file&gt;</code>`,
           ],
         ]),
     [
       'Start a preview',
       project
-        ? `<code>${run} mirage serve ${arg}</code>`
-        : `<code>${run} mirage dev ${arg}${at}</code> locally, or <code>${run} lense dev ${arg}${at}</code> for an authorized environment`,
+        ? `<code>${esc(guide.preview)}</code>`
+        : `<code>${esc(guide.preview)}</code> locally, or <code>${esc(guide.live)}</code> for an authorized environment`,
     ],
   ];
   // One row per guide: several keys can name the same document.
