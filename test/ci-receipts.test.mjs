@@ -26,6 +26,7 @@ function ciFixture(t) {
     'scripts/script-help.mjs',
     '.github/scripts/change-scope.mjs',
     // The lane stop and signal helpers that scripts/ci.mjs imports.
+    'lense/child-groups.mjs',
     'lense/code-app-dev-stop.mjs',
     'lense/signal-forwarding.mjs',
     'lense/cli-options.mjs',
@@ -40,7 +41,10 @@ function ciFixture(t) {
      try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; } }
    export const processIdentity = (pid) => (isAlive(pid) ? 'fixture:' + pid : null);
    export const processIdentityAsync = async (pid) => processIdentity(pid);
-   export async function endRecordedWindowsProcess() { return 'refused'; }`,
+   export async function endRecordedWindowsProcess() { return 'refused'; }
+   export const lockHost = () => 'fixture';
+   export const isForeignHost = () => false;
+   export const START_TOKEN_OPTION = '--start-token';`,
   );
   write(
     'scripts/ensure-dependencies.mjs',

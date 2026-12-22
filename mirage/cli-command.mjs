@@ -455,6 +455,7 @@ async function readScenario(args, givenScenario) {
   return { ...value, file: givenScenario };
 }
 
+// Findings about the saved state against the loaded packs (lib/pack-state.mjs), shown at every severity.
 const PACK_STATE_CODES = new Set([
   'DATASET_DRIFT',
   'DATASET_VERSION_UNAVAILABLE',
@@ -464,8 +465,12 @@ const PACK_STATE_CODES = new Set([
   'PACK_RULES_UNCHECKED',
 ]);
 
-/** Prints a preflight report: the document with --json, else one line for each requirement in scope that is not satisfied. */
+/**
+ * Prints a preflight report: the document with --json, else one line for each requirement in scope that is not satisfied
+ * and for each warning, error or pack-state finding no requirement line explains.
+ */
 function printPreflight(report, json, out) {
+  const explained = new Set(report.requirements.map((row) => row.message));
   if (json) out(JSON.stringify(report, null, 2));
   else
     out(
@@ -477,8 +482,13 @@ function printPreflight(report, json, out) {
             (row) =>
               `  ${row.blocking ? 'BLOCKING ' : ''}${row.status} ${row.id}${row.message ? ' - ' + row.message : ''}`,
           ),
-        // The saved state keeps other data or rules than the loaded packs provide (lib/pack-state.mjs).
-        ...report.diagnostics.filter((entry) => PACK_STATE_CODES.has(entry.code)).map(({ message }) => `  ${message}`),
+        ...report.diagnostics
+          .filter(
+            (item) =>
+              (['warning', 'error'].includes(item.severity) || PACK_STATE_CODES.has(item.code)) &&
+              !explained.has(item.message),
+          )
+          .map((item) => `  ${item.severity} ${item.code}${item.message ? ' - ' + item.message : ''}`),
       ].join('\n'),
     );
 }
@@ -505,11 +515,11 @@ const refreshOptions = (args) => ({
 async function runPreflight(args, context) {
   const { cwd, givenScenario, project, profileMirage, runtime, simulation, out } = context;
   // Same input resolution as serve; sources are loaded without listeners (lib/capability-report.mjs).
-  const { preflight, preflightExitCode } = await import('./lib/capability-report.mjs');
+  const { preflight, standalonePreflight, preflightExitCode } = await import('./lib/capability-report.mjs');
   const { options, presetCatalogue } = await preflightScope(args, { cwd, project, profileMirage, runtime });
   const scenario = await readScenario(args, givenScenario);
   const startup = startupPresetChoice(args, { project, catalogue: presetCatalogue });
-  const report = await preflight({
+  const report = await (runtime.kind === 'power-pages' ? preflight : standalonePreflight)({
     ...options,
     runtime,
     simulation,
@@ -738,7 +748,10 @@ Live access uses the selected connected browser identity. Exact parity requires 
     } else {
       assertSolutionOrder(args['solution-order'], args.project);
       assertPathOptions(args, INPUT_PATHS);
-      const project = args.project ? await loadProjectConfig(args.project) : null;
+      // Preflight reports a missing Solution folder as a blocking requirement.
+      const project = args.project
+        ? await loadProjectConfig(args.project, { allowMissingSolutions: command === 'preflight' })
+        : null;
       const siteSettings = effectiveSelection(await catalogueSiteMirage(args, cwd, project), args);
       const profileMirage = siteSettings?.mirageConfig;
       const runtime = runtimeSettings(
@@ -794,6 +807,17 @@ Live access uses the selected connected browser identity. Exact parity requires 
             pluginAssemblyBuilds: runtimeOptions({ project, catalogue: profileMirage }).pluginAssemblyBuilds,
             pluginAssemblySources: runtimeOptions({ project, catalogue: profileMirage }).pluginAssemblySources,
           });
+          const { hostInputs, resolvedOperations, withStepVerdicts } = await import('./lib/plugin-step-report.mjs');
+          const projectRoot = project?.configFile ?? siteSettings?.configFile;
+          const steps = await resolvedOperations({
+            ...hostInputs(args, {
+              project,
+              catalogue: profileMirage,
+              projectRoot: projectRoot ? path.dirname(projectRoot) : cwd,
+            }),
+            sources: source,
+            runtime,
+          });
           out(
             JSON.stringify(
               {
@@ -812,7 +836,8 @@ Live access uses the selected connected browser identity. Exact parity requires 
                 entities: Object.keys(source.metadata.entities),
                 diagnostics: [
                   ...(project?.diagnostics ?? []),
-                  ...source.metadata.diagnostics,
+                  ...withStepVerdicts(source.metadata.diagnostics, steps.operations),
+                  ...steps.diagnostics,
                   ...source.solutionData.diagnostics,
                   ...source.clientResources.diagnostics,
                 ],
@@ -934,6 +959,21 @@ Live access uses the selected connected browser identity. Exact parity requires 
         // A source with zero recognised pages is not a portal: fail loudly, naming its layout.
         for (const { portal } of bootstrapped.portals) assertPortalSource(portal);
         const choice = startupPresetChoice(args, { project, catalogue: profileMirage });
+        const { hostInputs, resolvedOperations, withStepVerdicts } = await import('./lib/plugin-step-report.mjs');
+        const stepFindings = new Map();
+        for (const { id, portal, metadata, solutionData } of bootstrapped.portals) {
+          const { operations, diagnostics } = await resolvedOperations({
+            ...hostInputs(args, {
+              project,
+              portal: selected.find((item) => item.id === id),
+              projectRoot: path.dirname(project.configFile),
+            }),
+            sources: { metadata, solutionData },
+            portal,
+            runtime,
+          });
+          stepFindings.set(id, [...withStepVerdicts(metadata.diagnostics, operations), ...diagnostics]);
+        }
         out(
           JSON.stringify(
             {
@@ -981,7 +1021,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
                   lists: portal.lists.length,
                   liquidSyntax: createPortalRenderer(portal).inspectCapabilities(),
                   solutionMetadata: metadata.summary,
-                  diagnostics: [...portal.diagnostics, ...metadata.diagnostics],
+                  diagnostics: [...portal.diagnostics, ...stepFindings.get(id)],
                 }),
               ),
               solutions: project.solutions,

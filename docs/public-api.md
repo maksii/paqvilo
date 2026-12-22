@@ -192,7 +192,8 @@ module is discovered implicitly.
 - A pack activates only when `matches({ portal })` accepts the export.
 - `importSolutionData()` returns `contentFingerprint` (relocation-stable; see
   [sources and bootstrap](../mirage/docs/bootstrap-and-sources.md)) beside the location-bound
-  `fingerprint`. Neither identifies deployed state.
+  `fingerprint`. Neither identifies deployed state. It rejects when a root cannot be read;
+  `{ allowUnreadableRoots: true }` reports the root in `diagnostics` instead.
 - `readSolutionPluginAssemblies(roots)` lists the plug-in assemblies the Solutions register, sorted by name:
   `[{ id, name, version, publicKeyToken, sourceFile, binaryPath }]`. `sourceFile` is the registration file inside the
   Solution and `binaryPath` the exported `FileName`, relative to that Solution. `publicKeyToken` is `null` for an

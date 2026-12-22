@@ -6,7 +6,9 @@
 import path from 'node:path';
 import { simulationSettings } from './simulation-settings.mjs';
 import { globMatcher } from './capability-registry.mjs';
+import { pluginBuildFindings, pluginReadinessRequirements } from './plugin-readiness.mjs';
 import { requireRuntimeSources } from './required-argument.mjs';
+import { isUnreadableRootCode } from './solution-schema.mjs';
 
 const PREFLIGHT_STATUSES = Object.freeze(['satisfied', 'missing', 'placeholder', 'unsupported', 'disabled', 'secret']);
 const LEVELS = ['inventory', 'contract', 'behaviour', 'native-qualified'];
@@ -32,7 +34,8 @@ export function scenarioSettings(value, label = 'scenario') {
   };
 }
 
-function operationStatus(item) {
+/** The preflight status of one operation catalogue item. */
+export function operationStatus(item) {
   if (item.enabled === false || item.mode === 'disabled') return 'disabled';
   if (item.unsupported) return 'unsupported';
   if (item.mode === 'placeholder' || item.mode === 'mock') return 'placeholder';
@@ -75,6 +78,10 @@ function placeholderMessage(item, status) {
   return `The ${item.kind} answers through its ${item.mode}; it does not run.${reason}`;
 }
 
+/** Why an operation does not run as exported, or null. */
+export const operationMessage = (item, status = operationStatus(item)) =>
+  item.unsupported ? String(item.unsupported) : placeholderMessage(item, status);
+
 function addOperationRequirements(operations, push) {
   for (const item of operations) {
     const status = operationStatus(item);
@@ -96,11 +103,7 @@ function addOperationRequirements(operations, push) {
           ? { modeSource: item.configuration ? modeSource(item) : item.defaultModeSource }
           : {}),
       },
-      message: chooseLazily(
-        () => item.unsupported,
-        () => String(item.unsupported),
-        () => placeholderMessage(item, status),
-      ),
+      message: operationMessage(item, status),
       // Why an operation is a placeholder (for a classic workflow, the first XAML step outside the interpreted subset).
       ...(item.reason ? { reason: String(item.reason) } : {}),
       // A cloud flow's required backend grants.
@@ -227,8 +230,10 @@ function addScenarioItem(item, push) {
 /**
  * The preflight JSON (schemaVersion 1). Requirements come from the source graph (`graph.requirements()`), the operation
  * catalogue items, local-service probes and provider probes; scenario patterns that match none of those are checked
- * against the capability registry. A requirement blocks when it is not satisfied and either it is a required local
- * service, or it is in scope and a scenario or `strict` asks for blocking.
+ * against the capability registry. The registered plug-ins add what they need from this machine (plugin-readiness.mjs):
+ * the CLR toolchain and usable, current local builds. A requirement blocks when it is not satisfied and either it is a
+ * required local service or a Solution root that cannot be read (a host refuses to start with it), or it is in scope and
+ * a scenario or `strict` asks for blocking.
  */
 export function buildPreflightReport({
   runtime,
@@ -236,6 +241,8 @@ export function buildPreflightReport({
   registry,
   graph = null,
   operations = [],
+  plugins = null,
+  pluginAssemblyBuilds = null,
   packs = [],
   localServices = [],
   providers = [],
@@ -272,6 +279,13 @@ export function buildPreflightReport({
   addGraphRequirements(graph, push);
   addOperationRequirements(operations, push);
   addProbeRequirements(localServices, providers, push);
+  // A machine need shares the scope of the operations that have it.
+  const buildFindings = pluginBuildFindings(plugins, pluginAssemblyBuilds);
+  const dependents = new Map();
+  for (const { requiredBy, ...row } of pluginReadinessRequirements(operations, buildFindings)) {
+    push(row);
+    dependents.set(row.id, requiredBy);
+  }
   addStateRequirement(diagnostics, push);
   // Scenario patterns that match no source requirement are answered by the source graph's components, then by the
   // capability registry, else reported missing.
@@ -297,9 +311,14 @@ export function buildPreflightReport({
     localServices.filter((service) => service.required === true).map((service) => `local-service:${service.id}`),
   );
   const requirements = rows.map((row) => {
-    const inScope = matchers ? matchers.some(({ match }) => match(row.id)) || scoped.has(row.surface) : true;
-    // An unreachable required local service and a refused state file block in every mode; a scenario or strict widens blocking to the rest.
-    const required = (row.kind === 'local-service' && requiredServices.has(row.id)) || row.kind === 'state';
+    const ids = [row.id, ...(dependents.get(row.id) ?? [])];
+    const inScope = matchers ? matchers.some(({ match }) => ids.some(match)) || scoped.has(row.surface) : true;
+    // An unreachable required local service, a refused state file and an unreadable Solution root block in every mode; a
+    // scenario or strict widens blocking to the rest.
+    const required =
+      row.kind === 'state' ||
+      (row.kind === 'local-service' && requiredServices.has(row.id)) ||
+      (row.kind === 'solution-source' && isUnreadableRootCode(row.reason));
     return {
       ...row,
       inScope,
@@ -361,6 +380,7 @@ export function buildPreflightReport({
         message: `${module} requires ${requires}, which no registered capability provides.`,
       })),
       ...(graph?.diagnostics?.() ?? []),
+      ...buildFindings,
       ...operations.flatMap((item) =>
         (item.contract?.warnings ?? []).map((warning) => ({ ...warning, operationKey: item.key, flow: item.name })),
       ),
@@ -387,6 +407,22 @@ export function preflightExitCode(report) {
  */
 export async function preflight(options) {
   return composePreflight(requireRuntimeSources('preflight(options)', options, { solutionRoots: true }));
+}
+
+/** The finding of a standalone runtime without Solution sources: it starts, with the standard tables only. */
+export const NO_SOLUTIONS = Object.freeze({
+  code: 'SOLUTION_SOURCES_NOT_CONFIGURED',
+  severity: 'warning',
+  message:
+    'No Solution sources are configured, so the runtime starts with the standard tables only. List Solution folders under solutions: in the project file (solutionRoots: for a catalogue site) or pass --solution-root DIR.',
+});
+
+/**
+ * Preflight of a standalone runtime. It starts without Solution sources, so their absence is a finding here;
+ * `preflight()` refuses options that select no source, because a misspelt key looks the same.
+ */
+export async function standalonePreflight(options) {
+  return composePreflight(options);
 }
 
 // How the saved state differs from the loaded packs (pack-state.mjs), with the presets and datasets a start would use.
@@ -514,6 +550,7 @@ async function composePreflight({
       connectorScripts,
       modelDriven,
       uploadedAssemblies,
+      pluginAssemblyBuilds,
       operations,
       profileOperations: startupProfile?.operations,
     },
@@ -531,7 +568,11 @@ async function composePreflight({
       scenario,
       strict,
       env,
-      diagnostics: [...(sandbox?.diagnostics ?? []), ...saved],
+      diagnostics: [
+        ...(sandbox?.diagnostics ?? []),
+        ...(sourceDir || solutionRoots.length ? [] : [NO_SOLUTIONS]),
+        ...saved,
+      ],
     });
   } finally {
     await description.close();

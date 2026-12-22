@@ -8,7 +8,10 @@ import { solutionApps } from './model-driven/catalogue.mjs';
 import { importModelDrivenResources } from './model-driven-resources.mjs';
 import { buildSourceGraph } from './source-graph.mjs';
 
-/** Load organization sources without creating a portal or reading an unrelated directory. */
+/**
+ * Load organization sources without creating a portal or reading an unrelated directory. A root that cannot be read is a
+ * finding of the result: reports list it, and a host refuses it (assertReadableRoots).
+ */
 export async function loadOrganizationSources({
   solutionRoots = [],
   analysisLimits,
@@ -39,7 +42,7 @@ export async function loadOrganizationSources({
       pluginAssemblySources,
       selectedPluginRoot,
     }),
-    importSolutionData(solutionRoots, { scan, schema, lcid }),
+    importSolutionData(solutionRoots, { scan, schema, lcid, allowUnreadableRoots: true }),
     importOperationWorkflows(scan.layers),
     importSolutionOperationSources(scan.layers),
   ]);

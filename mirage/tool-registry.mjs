@@ -2,7 +2,7 @@
 import { assertToolPaths, toolOptionsHelp } from './tool-options.mjs';
 export const MIRAGE_TOOLS = Object.freeze({
   'bootstrap-report':
-    '(--site ID [--config FILE --env ID --repo DIR --source-profile NAME] | --source DIR | --project FILE [--portal ID]) [--solution-root DIR ...] [--solution-order derived|explicit] [--deployment-profile NAME] [--data-model standard|enhanced] [--lcid N] [--json] [--output FILE] [--no-cache] [--all-fields]',
+    '(--site ID [--config FILE --env ID --repo DIR --source-profile NAME --profile ID] | --source DIR | --project FILE [--portal ID]) [--solution-root DIR ...] [--solution-order derived|explicit] [--deployment-profile NAME] [--data-model standard|enhanced] [--lcid N] [--state FILE] [--json] [--output FILE] [--no-cache] [--all-fields]',
   'render-sweep': toolOptionsHelp('render-sweep'),
   'liquid-inventory': toolOptionsHelp('liquid-inventory'),
   'webapi-inventory': toolOptionsHelp('webapi-inventory'),

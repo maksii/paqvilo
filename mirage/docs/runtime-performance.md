@@ -36,6 +36,33 @@ observer is not awaited and its errors do not fail startup. `createMirageContext
 happens before any event, so measure a cold `import('paqvilo/mirage')` separately. Startup has no built-in deadline;
 supervise the process when you need one. A listening runtime does not mean the browser has loaded the application.
 
+## Table sizes and heap
+
+`status.bootstrap.tableSizes` of both hosts reports what the runtime held when it became ready: `rows`,
+`approximateBytes` (the rows as JSON), `inMemoryBytes` (the same without paged tables), `tableCount` and the 20
+`largest` tables. `mirage bootstrap-report` prints the ten largest tables, and `--json` lists every table with rows
+under `tableSizes.tables`. The report reads the state file `serve` uses for the same selection, or the one named by
+`--state FILE`; without a file it describes the rows a first start creates, before data packs add theirs
+(`source: "bootstrap"`). Tables over 100 rows are sampled, so bytes are estimates. A paged table is counted from its
+stored description and its rows are not loaded; its bytes are its share of the compressed page files (`compressed: true`).
+
+Rows of ordinary tables live in the heap; the rows of paged tables stay in their page files. Size the heap from
+`inMemoryBytes`:
+
+```text
+heap limit in MB = 512 + 4 x inMemoryBytes in MB
+```
+
+A runtime that has just started needs less: about 75 MB, plus 0.9 to 1.3 times `inMemoryBytes` in a measurement with 30
+generated tables of 27 columns and 126,000 to 252,000 rows. The factor of four leaves room for query indexes, private copies of a transaction and
+tables with many short values. Node's own default is usually about 4 GB, so the rule matters above roughly 900 MB of
+in-memory rows, on a machine with little memory, or when several runtimes share one process.
+
+- Set `mirage.nodeHeapMb` in the catalogue or project, or pass `--node-heap MB` to `mirage start`, `dev` or `serve`
+  ([start commands and limits](../../docs/configuration.md#start-commands-and-limits)).
+- A runtime embedded with `createSimulator()` shares the heap of its process: start that process with
+  `NODE_OPTIONS=--max-old-space-size=MB`.
+
 ## Activity and source inspection
 
 A rendered template lookup uses the portal index directly. An unresolved Solution reference can still require the

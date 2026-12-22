@@ -99,13 +99,15 @@ active deployment profile.
 options (including `connections`, `secrets`, `canvas`, `dataverse`, `projectRoot` and `packs`; already loaded packs go
 in `loadedPacks`) plus `scenario`, `strict`, `env` and `preset`, and needs `sourceDir` or a non-empty `solutionRoots`.
 Without either it throws `TypeError`: `preflight(options) requires sourceDir (the exported portal directory) or
-solutionRoots; got <the keys passed>.`
+solutionRoots; got <the keys passed>.` The command accepts a standalone runtime without Solutions, as `start` does, and
+warns with `SOLUTION_SOURCES_NOT_CONFIGURED`.
 
 A running simulator answers the same report at `GET /_sim/api/preflight` and through
 `simulator.preflight({ scenario, strict })`, using its live registry and saved operation modes. The route takes
 `?requires=` (repeatable; forms a scenario named by `?scenario=`, default `request`) and `?strict` (`true` or `1`;
 `false`, `0`, empty or absent is false; any other value answers 400 `InvalidQueryParameter` with `parameter: "strict"`).
-A host whose source fails to load still starts and lists the failure as a `solution-source` row.
+A host does not start with a Solution root that cannot be read. Any other source that fails to load is listed as a
+`solution-source` row.
 
 ### Strict acceptance
 
@@ -235,13 +237,24 @@ canvas app is a `canvas:app/<name>` row, `satisfied` at `behaviour` or `unsuppor
 the source diagnostic); `canvas:rendering` (`CANVAS_RENDERING_BASELINE`, level `contract`) is `satisfied` only when
 every app is readable and every control renders locally.
 
+What the registered plug-ins need from this machine is a row only while it is unmet. It shares the scope of the steps
+that need it:
+
+| Row                          | Reason                                                                                                                                                                                                                                                                                                           |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `toolchain:dotnet-sdk`       | `CLR_TOOLCHAIN_MISSING`: an operation runs in the CLR host and its toolchain is not installed. Install the .NET SDK, or set `uploadedAssemblies: placeholder`                                                                                                                                                    |
+| `plugin-build:<dll or path>` | `PLUGIN_ASSEMBLY_BUILD_STALE` (a source is newer than the build), `PLUGIN_ASSEMBLY_BUILD_INVALID`, `PLUGIN_ASSEMBLY_SOURCES_UNAVAILABLE` or `PLUGIN_ASSEMBLY_BUILDS_UNAVAILABLE` (the `pluginAssemblyBuilds` folder does not exist); `diagnostics` has the finding with its `file`, `sourceFile` or `sourceRoot` |
+
+A Solution root that cannot be read (`SOLUTION_ROOT_READ_FAILED`, `SOLUTION_ROOT_UNSUPPORTED`) is `blocking` in every
+mode, because a runtime refuses to start with it.
 An unreachable local service declared `required: true` is `blocking` in every mode, even outside a scenario's scope.
 So is `state:pack-rules`, a saved state with a rule that the loaded packs cannot run. Other differences between the state
 and the packs are `diagnostics` ([changed packs and kept state](data-packs.md#changed-packs-and-kept-state)).
 Any other requirement is `blocking` only when it is in scope, not satisfied, and a scenario or `--strict` asks for
 blocking. Without a scenario every requirement is in scope; with one, unused unsupported features do not block.
 `diagnostics` holds pack export diagnostics, `CAPABILITY_REQUIRES_UNREGISTERED`, deployment-profile diagnostics, the
-loader failures behind `solution-source` rows and the findings behind `portal:` rows.
+loader failures behind `solution-source` rows, the plug-in build findings and the findings behind `portal:` rows. The
+text output prints each warning or error that no requirement line explains.
 
 The report never contains configured values: secrets, connection strings and connection ids appear only as present or
 absent, and a probe message names the variable or loopback origin, never its value.

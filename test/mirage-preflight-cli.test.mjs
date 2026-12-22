@@ -151,6 +151,41 @@ async function unloadableSolutionRoot(t) {
   }
 }
 
+// @test-kind contract: a configured Solution folder that does not exist blocks the plain command, with the path in its output.
+test(
+  'mirage preflight exits 1 without --strict when a catalogue or project Solution folder does not exist',
+  commandBatch(3),
+  missingSolutionFolder,
+);
+async function missingSolutionFolder(t) {
+  const { root, run } = await fixture(t);
+  await write(root, {
+    'paqvilo.config.yml': [
+      'sites:',
+      '  portal:',
+      '    source: ./portal',
+      '    environments: { local: "http://127.0.0.1:8787" }',
+      '    mirage: { solutionRoots: [./contoso-gone] }',
+      '  api:',
+      '    mirage: { runtime: { kind: dataverse-api }, solutionRoots: [./contoso-gone] }',
+    ].join('\n'),
+    'api.project.json': JSON.stringify({
+      version: 2,
+      runtime: { kind: 'dataverse-api' },
+      solutions: [{ id: 'gone', path: './contoso-gone' }],
+    }),
+  });
+  const catalogue = path.join(root, 'paqvilo.config.yml');
+  for (const result of await Promise.all([
+    run('--config', catalogue, '--site', 'portal'),
+    run('--config', catalogue, '--site', 'api'),
+    run('--project', path.join(root, 'api.project.json')),
+  ])) {
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /1 blocking\.\n {2}BLOCKING missing solution-source:.*contoso-gone/);
+  }
+}
+
 test('mirage preflight exits 2 on an invocation error', commandBatch(3), async (t) => {
   const { root, solution, stateDir, run } = await fixture(t);
   const scenario = path.join(root, 'broken.json');

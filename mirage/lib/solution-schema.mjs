@@ -1551,10 +1551,30 @@ export function withoutSolutions(scan, names = []) {
 /** Unique names (lower case) of the managed Solution sources that were uninstalled; their files stay, unread. */
 export const uninstalledSources = (state) => state.dataverse?.uninstalledSources ?? [];
 
+// A selected Solution root that supplied nothing: its path does not exist, cannot be opened or is no Solution input.
+const UNREADABLE_ROOT_CODES = new Set(['SOLUTION_ROOT_READ_FAILED', 'SOLUTION_ROOT_UNSUPPORTED']);
+export const isUnreadableRootCode = (code) => UNREADABLE_ROOT_CODES.has(code);
+
+/**
+ * Refuses a scan with an unreadable root, naming each path: the runtime would otherwise start without its tables.
+ * Hosts call it for their first scan; a later scan is judged by assertReloadableScan. Reports skip it and list the finding.
+ */
+export function assertReadableRoots(scan) {
+  const failed = scan.diagnostics.filter((d) => isUnreadableRootCode(d.code));
+  if (!failed.length) return;
+  const reasons = failed.map((d) => (d.message.includes(d.source) ? d.message : `${d.source}: ${d.message}`));
+  throw new DataError(
+    `Solution root cannot be read: ${reasons.join('; ').replace(/\.$/, '')}. Correct the configured Solution folders.`,
+    400,
+    failed[0].code,
+    { diagnostics: failed.map(({ code, source, message }) => ({ code, source, message })) },
+  );
+}
+
 /**
  * The reload guard both hosts call before any state changes: a scan with an error-severity diagnostic the last accepted
  * scan did not have (a root renamed or unreadable mid-checkout, malformed XML) is rejected, so registrations, portal and
- * metadata stay as they were. Startup accepts any scan; a root missing since startup still reloads.
+ * metadata stay as they were. Startup accepts other findings (malformed XML), which do not block later reloads.
  */
 export function assertReloadableScan(previous, next) {
   if (!previous || !next) return;
