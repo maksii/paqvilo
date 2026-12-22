@@ -175,11 +175,15 @@ A text is encoded once, at its `assign`. After that, `split`, `include`, `cycle`
 is. Filters work on the encoded text: `size` counts `&quot;` as six characters, and `contains 'a&b'` is false where
 `contains 'a&amp;b'` is true. `json` [does nothing](#the-json-filter), so it follows the same rule.
 
+**A `raw` block is no exception.** `{% raw %}{{ user.fullname }}{% endraw %}` prints `{{ user.fullname  | encode }}` on the
+hosted site, and an `assign` in such a block counts for its line. In a template that runs in the browser, use a variable
+with another name.
+
 **Raw visitor text.** On the hosted site too, these forms print what the visitor sent:
 
 - a filter argument: `{{ 'A' | append: params.q }}`;
 - an `include` parameter: `{% include 'part' given: params.q %}`;
-- `{% cycle params.q %}`, and a loop over `user.roles` or another list of `user`;
+- `{% cycle params.q %}`, a loop over `user.roles` or another list of `user`, and `{{ user.roles | join: ',' }}`;
 - every `assign` of `request`, `params` or `user` on a line except the last one of that object;
 - an `assign` with a filter, if another `|` comes first after the first `assign` of the line;
 - `url_decode`, for a text that was percent-encoded twice, such as `?q=%253Cb%253E`: the page gets a real `<b>`.
@@ -202,12 +206,9 @@ A condition on a direct path reads the text as sent: `{% if params.q == 'a&b' %}
   wrote into that output counts as the first `|`, so the output is encoded twice and the `assign` stays as sent.
 - An `assign` that uses `escape`. Mirage encodes it like any other, so its text is encoded twice.
 - Tags written `{%-`. Mirage reads them like `{%`.
-- The text of `raw`, `comment` and `literal`. Mirage changes it like any other text, so `{% raw %}{{ user.x }}{% endraw %}`
-  prints the filter too, and an `assign` in a `comment` counts.
+- The text of `literal`, and an `assign` in a `comment`. Mirage treats both like any other text, so the `assign` counts.
 - A page copy or a content snippet with an `assign` of its own. Mirage takes each one like an included template.
 - An `assign` of the whole object. `{% assign r = user | has_role: 'x' %}` does not count; `{% assign r = params %}` does.
-- An output of a list, such as `{{ user.roles | join: ',' }}`. Mirage prints it as stored, because the same list was
-  recorded so after `{% assign r = user.roles | join: ',' %}`.
 - An error text that quotes a visitor's text. Mirage prints it without a tag.
 
 **Addresses.** `request.url` holds `%22`, `%3C` and `%3E` decoded and keeps `%26` and `%27`. An output encodes the decoded

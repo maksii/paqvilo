@@ -557,7 +557,37 @@ test('each included template and snippet counts its own assigns', async () => {
   assert.equal(await render("{% assign a = params.w %}{{ snippets['Note'] }}|{{ a }}"), 'a&amp;b|a&amp;b');
 });
 
-// @test-kind unproven: an assign with escape, `{%-`, blocks of raw text, whole objects and a pipe that the site wrote into an output before were not recorded; these are the plainest readings of the recorded rule
+test('the site writes its filter into raw and comment blocks like into any other text', async () => {
+  const lines = [
+    [
+      '{% raw %}{{ user.fullname }} {{ params.w }}{% endraw %}',
+      '{{ user.fullname  | encode }} {{ params.w  | encode }}',
+    ],
+    ['{% comment %}{{ params.w }}{% endcomment %}X', 'X'],
+    [
+      '{% raw %}{% assign a = params.w %}{% endraw %}{% assign b = params.w %}{{ b }}',
+      '{% assign a = params.w %}a&amp;b',
+    ],
+    [
+      '{% raw %}{{ request.params.w | escape }} {{ params.w | upcase }}{% endraw %}',
+      '{{ request.params.w | escape }} {{ params.w  | encode | upcase }}',
+    ],
+    [
+      '{% assign c = params.w %}{% raw %}{% assign d = params.w %}{% endraw %}{{ c }}',
+      '{% assign d = params.w  | encode %}a&b',
+    ],
+    [
+      '{% raw %}a | b {{ user.fullname }}{% endraw %}{% assign e = params.w | strip %}{{ e }}',
+      'a | b {{ user.fullname  | encode }}a&amp;b',
+    ],
+  ];
+  const render = site();
+  for (const [source, expected] of lines) assert.equal(await render(source), expected, source);
+  const column = (index) => lines.map((line) => line[index]).join('\n');
+  assert.equal(await render(column(0)), column(1), 'the lines of one page');
+});
+
+// @test-kind unproven: an assign with escape, `{%-`, literal blocks, an assign in a comment, whole objects and a pipe that the site wrote into an output before were not recorded; these are the plainest readings of the recorded rule
 test('forms that were not recorded follow the plain reading of the rule', async () => {
   const render = site();
   const strip = '{% assign b = request.params.w | strip %}{{ b }}';
@@ -568,7 +598,6 @@ test('forms that were not recorded follow the plain reading of the rule', async 
     ['{%- assign a = params.w -%} {{- params.w -}}|{{ a }}', 'a&amp;b|a&amp;b'],
     ["{% assign a = params['w'] %}{{ a }}{{ params['w'] }}{{ Params.w }}", 'a&amp;ba&amp;ba&amp;b'],
     ["{{ params.w | append: '| escape' }}", 'a&amp;b| escape'],
-    ['{% raw %}{{ params.w }}{% endraw %}', '{{ params.w  | encode }}'],
     ['{% literal %}{{ params.w }}{% endliteral %}', '{{ params.w  | encode }}'],
     ['{% assign a = params.w %}{{ a }}{% comment %}{% assign a = params.w %}{% endcomment %}', 'a&b'],
     ['{% assign a = params.w %}{{ a }}\n{% comment %}{% assign a = params.w %}{% endcomment %}', 'a&amp;b\n'],
