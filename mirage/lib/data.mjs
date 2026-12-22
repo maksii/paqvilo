@@ -25,6 +25,7 @@ import {
   takeNativeFormContactAssociation,
 } from './native-form-association.mjs';
 import { recordPresetRules } from './pack-rules.mjs';
+import { ruleApplies } from './rule-switches.mjs';
 import { builtinPresets, resolvePreset, compactBuiltinPresets, applyPresetSections } from './presets.mjs';
 // Preset functions live in presets.mjs; these re-exports keep existing imports working.
 export { resolvePreset, compactBuiltinPresets };
@@ -7020,7 +7021,7 @@ export class DataStore {
     const secondary = [];
     for (const p of this.state.plugins.filter(
       (p) =>
-        p.enabled !== false &&
+        ruleApplies(this, p) &&
         // A delayed rule applies from its own job once the write committed (rule-followups.mjs).
         !p.after &&
         (p.entity === entity || p.entity === '*') &&

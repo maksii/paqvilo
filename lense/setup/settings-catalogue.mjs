@@ -25,6 +25,18 @@ const MIRAGE = {
       'companionServices:\n  - name: worker\n    command: [node, worker.mjs]\n    port: 0\n    readinessPath: /ready\n',
   },
   profiles: { kind: 'object', stage: 5, example: 'profiles:\n  team-a:\n    preset: invented-starter\n' },
+  operations: {
+    kind: 'object',
+    stage: 8,
+    example:
+      'operations:\n  cloud-flow:00000000-0000-4000-8000-000000000001:\n    mode: exported\n    activation: local-enabled\n',
+  },
+  operationGroups: {
+    kind: 'object',
+    stage: 8,
+    example:
+      'operationGroups:\n  no-mail:\n    operations:\n      plugin-step:00000000-0000-4000-8000-000000000002:\n        mode: placeholder\n    pluginRules:\n      invented-mail-rule: false\n',
+  },
   preset: { kind: 'string', stage: 5, example: 'preset: invented-starter\n' },
   presetMode: { kind: 'choice', choices: ['bootstrap', 'always'], stage: 5, example: 'presetMode: bootstrap\n' },
   presetConfiguration: {

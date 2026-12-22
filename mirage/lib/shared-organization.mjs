@@ -107,20 +107,26 @@ export async function additionalPortalOptions(cfg, args, cwd) {
   );
 }
 
-function sharedProfileValues(portals, field) {
+function sharedValues(maps, field, kind) {
   const values = new Map();
-  for (const { startupProfile } of portals) {
-    for (const [name, value] of Object.entries(startupProfile?.[field] ?? {})) {
+  for (const map of maps) {
+    for (const [name, value] of Object.entries(map ?? {})) {
       const key = field === 'environmentVariables' ? name.toLowerCase() : name;
       if (values.has(key) && !isDeepStrictEqual(values.get(key)[1], value))
-        throw new Error('Conflicting shared startup profile setting ' + field + '.' + name + '.');
+        throw new Error('Conflicting shared ' + kind + ' ' + field + '.' + name + '.');
       values.set(key, [name, value]);
     }
   }
   return values.size ? Object.fromEntries(values.values()) : undefined;
 }
+const sharedProfileValues = (portals, field) =>
+  sharedValues(
+    portals.map(({ startupProfile }) => startupProfile?.[field]),
+    field,
+    'startup profile setting',
+  );
 
-// One Dataverse listener, operation catalogue and set of environment values serve all sites.
+// One Dataverse listener, operation catalogue, rule list and set of environment values serve all sites.
 export function sharedStartupSettings(primary, siblings) {
   const portals = [primary, ...siblings];
   const dataverse = sharedProfileValues(portals, 'dataverse');
@@ -128,7 +134,14 @@ export function sharedStartupSettings(primary, siblings) {
   return {
     ...(dataverse && { dataverse: { ...primary.dataverse, ...dataverse } }),
     ...(environmentVariables && { environmentVariables: { ...primary.environmentVariables, ...environmentVariables } }),
+    // `operations` and `pluginRules` of the startup profiles, then the `operations` setting of the sites.
     operations: sharedProfileValues(portals, 'operations'),
+    pluginRules: sharedProfileValues(portals, 'pluginRules'),
+    operationSetting: sharedValues(
+      portals.map(({ operations }) => operations),
+      'operations',
+      'setting',
+    ),
   };
 }
 
@@ -162,6 +175,7 @@ export function sharedPortalOptions(primary, portal) {
     'deploymentProfiles',
     'dataModel',
     'observed',
+    'operations',
     'render',
     'pcf',
     'implicitGrant',

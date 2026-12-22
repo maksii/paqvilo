@@ -63,6 +63,12 @@ function addGraphRequirements(graph, push) {
     });
 }
 
+const modeSource = (item) => {
+  const source = item.configurationSource;
+  if (!source) return 'runtime state';
+  return { profile: 'startup profile', site: 'operations setting', pack: 'data pack' }[source];
+};
+
 function placeholderMessage(item, status) {
   if (status !== 'placeholder') return null;
   const reason = item.reason ? ` ${item.reason}` : '';
@@ -87,7 +93,7 @@ function addOperationRequirements(operations, push) {
         mode: item.mode,
         // What set the mode when a project setting chose the default (uploadedAssemblies), or a /_sim/ choice over it.
         ...(item.defaultModeSource
-          ? { modeSource: item.configuration ? 'runtime state' : item.defaultModeSource }
+          ? { modeSource: item.configuration ? modeSource(item) : item.defaultModeSource }
           : {}),
       },
       message: chooseLazily(
@@ -423,6 +429,7 @@ async function composePreflight({
   dataverse,
   connectorScripts,
   uploadedAssemblies,
+  operations,
   pluginAssemblyBuilds = null,
   pluginAssemblySources = null,
   selectedPluginRoot = null,
@@ -505,6 +512,8 @@ async function composePreflight({
       connectorScripts,
       modelDriven,
       uploadedAssemblies,
+      operations,
+      profileOperations: startupProfile?.operations,
     },
   });
   try {

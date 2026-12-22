@@ -124,7 +124,7 @@ report.summary.blocking; // 0 when nothing in the scenario's scope blocks
 
 `preflight(options)` returns the report of `paqvilo mirage preflight --json` without exiting. It takes
 the `createSimulator` options `runtime`, `simulation`, `solutionRoots`, `solutionOrder`, `sourceDir`,
-`dataPacks`, `environmentVariables`, `deploymentProfiles`, `localServices` and `providers`, plus
+`dataPacks`, `operations`, `environmentVariables`, `deploymentProfiles`, `localServices` and `providers`, plus
 `scenario`, `strict` and `env` (where `env:NAME` references resolve; default `process.env`). With `stateFile`,
 `preset`, `presetMode` and `startupProfile` it also compares the saved state with the loaded packs. See
 [capabilities and preflight](../mirage/docs/capabilities-and-preflight.md).

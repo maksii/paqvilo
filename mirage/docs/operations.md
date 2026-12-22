@@ -32,6 +32,70 @@ override. Overrides change simulation state only; they never deploy the source o
 - Plug-in steps run through the local CRUD stages, not a URL. Each step can take a target-field mock, a validation
   rejection or a trusted handler; see [Dataverse plug-ins](dataverse-plugins.md).
 
+### Default modes
+
+A default sets the mode of an operation at every start, without a startup profile and without a choice in `/_sim/`.
+Use the operation keys that `GET /_sim/api/operations` lists.
+
+```yaml
+defaults:
+  mirage:
+    operations:
+      cloud-flow:11111111-1111-4111-8111-111111111111: { mode: exported, activation: local-enabled }
+      plugin-step:22222222-2222-4222-8222-222222222222: { mode: placeholder }
+```
+
+A data pack declares the same map as its `operationDefaults` export. A standalone project sets `operations` at its
+root. The first of these that names an operation wins, with its whole entry:
+
+1. a choice in `/_sim/` or its API (kept in the state);
+2. `operations` of the startup profile;
+3. the `operations` setting;
+4. `operationDefaults` of the packs;
+5. the built-in default.
+
+- `activation: local-enabled` starts a flow that the Solution exports as Draft.
+- A plug-in step with the mode `placeholder` does not run, so a declarative rule that names it in `pluginSteps` runs in
+  its place. The step needs no dummy handler.
+- An item of `GET /_sim/api/operations` has `configurationSource` (`profile`, `site` or `pack`) when one of them set its
+  mode. **Use source default** removes only the choice made in `/_sim/`; the defaults apply again.
+- A default that names an unknown operation is a warning (`OPERATION_DEFAULT_UNKNOWN`), because one default can serve
+  several sites. A mode the operation cannot run stops the start when it comes from the setting. From a pack it is
+  ignored with `OPERATION_DEFAULT_UNAVAILABLE`.
+- Sites that share an organization share these modes. Different values for one operation stop the start.
+
+### Operation groups
+
+A group is a named set of operation modes and plug-in rule switches. Startup profiles and companion services list the
+groups they use, so the maps are written once:
+
+```yaml
+sites:
+  portal:
+    mirage:
+      operationGroups:
+        no-mail:
+          operations:
+            plugin-step:22222222-2222-4222-8222-222222222222: { mode: disabled }
+          pluginRules: { record-mail: true, send-mail: false }
+      profiles:
+        team-a: { operationGroups: [no-mail] }
+        team-b:
+          operationGroups: [no-mail]
+          operations:
+            cloud-flow:11111111-1111-4111-8111-111111111111: { mode: mock }
+```
+
+A profile's own `operations` and `pluginRules`, inherited ones included, win over its groups. Two groups that set one
+key differently are refused unless the profile sets that key. An unknown group is refused with the list of groups.
+
+`pluginRules` of a profile switches declarative rules on or off while that profile runs. The state keeps the rules' own
+flags. A rule switched in `/_sim/` keeps that choice, and a companion service controls its own rules while it runs. A
+profile that names a rule the state does not have is refused.
+
+A separate persona runtime starts with the `operations` setting and the pack defaults. It does not take over the
+`operations` and `pluginRules` of the startup profile.
+
 ## Execution boundary
 
 Imported routes keep their exported web-role checks, and local data access applies the current identity and table
@@ -435,6 +499,20 @@ user by deployment, set `ConnectionId` in the profile's [connection references](
 and key the connection by that ID. A bound ID takes precedence, including when that ID is missing from
 the local configuration. Unresolved users and unbound external connectors keep flows in placeholder
 mode. An explicit `flowIdentities` entry for a flow still wins over its Dataverse connections.
+
+A binding by reference activates every supported row flow that uses the reference. To run one flow as a user, name the
+user in the pack's `flowIdentities` and leave the reference unbound:
+
+```js
+flowIdentities: {
+  '11111111-1111-4111-8111-111111111111': { objectId: '33333333-3333-4333-8333-333333333333' },
+},
+```
+
+`objectId` is the `objectId` of an enabled user in `dataverse.users`. The flow has the security roles of that user and
+takes no `grants`. No other flow is activated. When the user is missing or disabled, the flow does not run and never
+falls back to the user of its connection: `FLOW_IDENTITY_USER_MISSING` reports it at the start and `contract.identityError`
+in the operation list.
 
 An action without a connection reference (the built-in `Http` action) uses `connections.<connectorId>` when declared,
 else the connector's built-in provider. A pack `flowIdentities[<processId>]` profile overrides a connection principal

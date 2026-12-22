@@ -36,7 +36,9 @@ import { dataverseOrganizationId } from './lib/dataverse-organization.mjs';
 import { isDatasetPermission } from './lib/dataset-permissions.mjs';
 import { forgetDatasetPlugin, resetDatasetSlices } from './lib/dataset-slices.mjs';
 import { datasetApplied } from './lib/startup-dataset.mjs';
-import { personaViews, profileDatasets, profileOperations } from './lib/startup-profiles.mjs';
+import { personaViews, profileDatasets } from './lib/startup-profiles.mjs';
+import { operationLayers } from './lib/operation-defaults.mjs';
+import { activeRuleSwitches, assertKnownRules, chooseRules, installRuleSwitches } from './lib/rule-switches.mjs';
 import { launchRuntimeCompanions } from './lib/runtime-companions.mjs';
 import { assertConfigurationIdentifier, editRuleBatch } from './lib/plugin-rule-batch.mjs';
 import { preserveDataOwnedTables, preserveOrganizationPresetSections } from './lib/organization-presets.mjs';
@@ -840,6 +842,7 @@ function editListedConfiguration(target, { kind, key, method, body }, portal) {
   if (kind === 'endpoints') validateEndpoint(value);
   if (index < 0) owner[kind].push(value);
   else owner[kind][index] = value;
+  if (kind === 'plugins' && Object.hasOwn(body, 'enabled')) chooseRules(target, [key]);
 }
 function validateEndpoint(value) {
   if (
@@ -1081,8 +1084,8 @@ async function createPortalGroup(options, runtime) {
   primary.preset = sharedStartupPreset(primary, additionalPortals);
   if (primary.startupProfile) primary.presetMode ??= 'bootstrap';
   const group = sharedOrganizationHost();
-  const { operations, ...settings } = sharedStartupSettings(primary, additionalPortals);
-  group.startupOperations = operations;
+  const { operations, pluginRules, operationSetting, ...settings } = sharedStartupSettings(primary, additionalPortals);
+  group.operationSettings = { profile: operations, pluginRules, setting: operationSetting };
   group.datasetIds = [primary, ...additionalPortals].flatMap(({ startupProfile }) =>
     profileDatasets(startupProfile?.datasets).map(({ id }) => id),
   );
@@ -1846,7 +1849,17 @@ export async function createSimulator(options) {
   // The shared organization composition (lib/organization-host.mjs): handler maps, memoised catalogues, providers,
   // backend, Dataverse API, operation-mode selection and the one close order.
   const NO_OVERRIDES = Object.freeze({});
-  const effectiveOperations = profileOperations(portalGroup?.startupOperations ?? startupProfile?.operations);
+  const operationSetting = settingOptionsRest.operations;
+  const operationSettings = portalGroup?.operationSettings ?? {
+    profile: startupProfile?.operations,
+    pluginRules: startupProfile?.pluginRules,
+    setting: operationSetting,
+  };
+  const operationModes =
+    sharedOrganization?.operationModes ?? operationLayers({ packs: projectPacks ?? [], ...operationSettings });
+  if (portalGroup) portalGroup.operationModes = operationModes;
+  const effectiveOperations = operationModes.effective;
+  if (!sharedOrganization) installRuleSwitches(store, operationSettings.pluginRules);
   const organizationHost =
     sharedOrganization?.organizationHost ??
     (await composeOrganizationHost({
@@ -1891,6 +1904,7 @@ export async function createSimulator(options) {
         solutionOperations,
       ],
       overrides: () => effectiveOperations(store.state.simulator?.operations ?? NO_OVERRIDES),
+      overrideSource: (key) => operationModes.source(key, store.state.simulator?.operations),
       portalOperations: () => portalGroup?.current().operations() ?? operationPortal(),
       workflowOverrides: () => store.state.dataverse?.workflowOverrides ?? {},
       // Provider composition reports before recordDiagnostic exists; sourceDiagnostic buffers those and then forwards.
@@ -3965,6 +3979,7 @@ export async function createSimulator(options) {
           ...m,
         })),
         plugins: state.plugins ?? [],
+        ruleSwitches: activeRuleSwitches(store, state.plugins ?? []),
         permissions: sharedOrganization ? permissionModel.permissions : (state.permissions ?? []),
         presets: availablePresets,
         endpoints: cfg.endpoints ?? [],
@@ -6729,7 +6744,7 @@ export async function createSimulator(options) {
               (Object.hasOwn(pluginPatch, 'undo') ? store.state.pluginBatchUndo?.rules : pluginPatch.rules) ?? {},
             ),
           );
-          const result = await store.transact(() => editRuleBatch(store.state, pluginPatch, error), {
+          const result = await store.transact(() => editRuleBatch(store.state, pluginPatch, error, { choose: true }), {
             incremental: true,
             isolated: true,
           });
@@ -10963,7 +10978,6 @@ export async function createSimulator(options) {
       metadata: solutionData,
     });
   };
-  if (startupProfile?.operations) validateOperationOverrides(startupProfile.operations);
   const refreshing = await packState.requestedItems(store.state);
   if (startupPreset.applied)
     await store.initialize(
@@ -11036,6 +11050,15 @@ export async function createSimulator(options) {
       }));
     // Uploaded CLR registrations become visible only once the organization has imported its assemblies.
     if (startupProfile?.operations) checkOperationOverrides(startupProfile.operations, operations, error);
+    operationModes.check({
+      setting: operationSetting,
+      packs: !sharedOrganization,
+      otherSites: Boolean(portalGroup),
+      operations,
+      error,
+      diagnostic: recordDiagnostic,
+    });
+    assertKnownRules(store.state.plugins ?? [], startupProfile?.pluginRules, startupProfile?.name);
     organizationRecords = createModelDrivenRecordService({ organization, origin: () => localOrigin });
     // The site's authorization model (portal-authorization.mjs), reported once per start.
     store.setPortalAuthorization(

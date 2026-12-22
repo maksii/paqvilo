@@ -18,6 +18,7 @@ import { isTenantAuthority } from './external-login.mjs';
 import { resolveDeploymentProfiles, loadDeploymentProfiles } from './deployment-profiles.mjs';
 import { loadOrganizationSources } from './solution-runtime-source.mjs';
 import { parseSetting, projectKeys } from './config-keys.mjs';
+import { expandOperationGroups } from './startup-profiles.mjs';
 import { jsonErrorPosition, withoutContent } from './path-options.mjs';
 import './provider-modules.mjs';
 import { codeComponentGuid } from './code-components.mjs';
@@ -1134,6 +1135,7 @@ function resolveProjectSettings(raw, runtime, base, diagnostics, inherited) {
     settings[key] = parseSetting(key, value, { base, diagnostics });
   }
   if (settings.observed) settings.observed = observedConfig(settings.observed);
+  expandOperationGroups(settings, 'project');
   if (runtime.kind !== 'power-pages') resolveStandaloneSettings(settings, raw, base, inherited);
   return settings;
 }

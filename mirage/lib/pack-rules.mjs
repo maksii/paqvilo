@@ -60,6 +60,8 @@ export function recordPresetRules(state, id, preset, libraries) {
   const source = presetSource(state, libraries, id);
   const receipt = state.provenance?.presetRules;
   if (preset.plugins) {
+    // The switched rules are replaced, so a startup profile's switches apply to the new ones.
+    delete state.simulator?.pluginRuleChoices;
     if (source)
       state.provenance = { ...state.provenance, presetRules: { ...source, rules: preset.plugins.map(receiptOf) } };
     else delete state.provenance?.presetRules;

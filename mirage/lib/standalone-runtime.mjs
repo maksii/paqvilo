@@ -101,6 +101,7 @@ import {
 import { docsLinks } from './docs-links.mjs';
 import { writeJsonChunks } from './json-response.mjs';
 import { keepIdleConnections } from './idle-connections.mjs';
+import { operationLayers } from './operation-defaults.mjs';
 import { answerIdentity, createRuntimeIdentity, identityRequest } from './runtime-identity.mjs';
 import {
   STANDALONE_ROUTES,
@@ -429,6 +430,7 @@ function profileDefaultLocation({ setup, project }) {
   // Host surfaces registered in the capability registry under their legacy status keys (summary() reads them back).
   const surfaces = () =>
     hostSurfaces({ host: 'standalone', dataverseApi: caps.dataverseApi, modelDriven: modelDriven.enabled !== false });
+  const operationModes = operationLayers({ packs, setting: options.operations });
   const organizationHost = await composeOrganizationHost({
     store,
     packs,
@@ -458,7 +460,8 @@ function profileDefaultLocation({ setup, project }) {
       layers: () => sources.solutionData.layers,
     },
     sourcesKey: () => sources,
-    overrides: () => store.state.simulator?.operations ?? EMPTY,
+    overrides: () => operationModes.effective(store.state.simulator?.operations ?? EMPTY),
+    overrideSource: (key) => operationModes.source(key, store.state.simulator?.operations),
     workflowOverrides: () => store.state.dataverse?.workflowOverrides ?? {},
     diagnostic,
     timeoutMs: () => (store.state.dataverse?.environment?.pluginTimeoutSeconds ?? settings.pluginTimeoutSeconds) * 1000,
@@ -748,6 +751,7 @@ function profileDefaultLocation({ setup, project }) {
       reloadSources: (options) => reload(options),
       log: options.log,
     });
+    operationModes.check({ setting: options.operations, operations, error: fail, diagnostic });
     bootstrapTimings.organizationMs = Math.round(performance.now() - stageAt);
     sourceComponents = createSourceSolutionComponentStorage({
       store,
@@ -918,7 +922,7 @@ function profileDefaultLocation({ setup, project }) {
           store,
           initial: config,
           fail,
-          apply: (next, commit) => organizationHost.applyOperationOverrides(next, commit),
+          apply: (next, commit) => organizationHost.applyOperationOverrides(operationModes.effective(next), commit),
         });
       });
       void json(res, 200, items);
@@ -966,7 +970,7 @@ function profileDefaultLocation({ setup, project }) {
         checkOperationOverrides(patch.operations, operations, fail);
         const overrides = patch.operations ?? {};
         // A step switched to clr gets its CLR runtime prepared before the choice is stored.
-        await organizationHost.applyOperationOverrides(overrides, () =>
+        await organizationHost.applyOperationOverrides(operationModes.effective(overrides), () =>
           store.transact(() => {
             store.state.simulator.operations = overrides;
           }),
@@ -1468,7 +1472,7 @@ function profileDefaultLocation({ setup, project }) {
         const next = state.simulator?.operations ?? {};
         return isDeepStrictEqual(next, store.state.simulator?.operations ?? {})
           ? commit()
-          : organizationHost.applyOperationOverrides(next, commit);
+          : organizationHost.applyOperationOverrides(operationModes.effective(next), commit);
       };
       companions = await launchRuntimeCompanions(
         [

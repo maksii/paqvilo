@@ -2445,7 +2445,15 @@ const definitions = {
       ['Rule', 'name'],
       ['Table', 'entity'],
       ['Runs on', 'operations', null, 'The record operations that trigger the rule: create, update or delete.'],
-      ['Switched on', 'enabled', (item) => (item.enabled === false ? 'No' : 'Yes')],
+      // A startup profile switches a rule without changing it.
+      [
+        'Switched on',
+        'enabled',
+        (item) => {
+          const byProfile = config().ruleSwitches?.[item.id];
+          return ((byProfile ?? item.enabled !== false) ? 'Yes' : 'No') + (byProfile === undefined ? '' : ' (profile)');
+        },
+      ],
     ],
   },
   permissions: {

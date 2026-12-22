@@ -173,9 +173,13 @@ profiles:
 ```
 
 `api` starts with every setting of `base`. Its own settings replace the inherited ones, lists included.
-`environmentVariables`, `operations` and `dataverse` merge by name. A profile extends one profile, which can extend
+`environmentVariables`, `operations`, `pluginRules` and `dataverse` merge by name. A profile extends one profile, which can extend
 another; an unknown ID or a cycle fails when the configuration is read. YAML merge keys (`<<: *base`) also work
 in catalogue and project files. They copy the anchor's settings and merge nothing by name.
+
+Profiles and companion services can share operation modes and rule switches through
+[operation groups](operations.md#operation-groups). Modes that every start needs belong in
+[default modes](operations.md#default-modes).
 
 - `start`, `dev` and `serve` accept `--profile`, `--dataverse-enabled` and `--dataverse-port N`. Either Dataverse flag
   enables the API, preserving other settings such as applications. Port 0 chooses a free port. Explicit CLI values
@@ -606,7 +610,8 @@ httpFixtures: [
 ```
 
 A backend descriptor needs a GUID `userId`, non-empty `evidence` and explicit `grants` of
-`{ entity, operations, predicate? }`, with optional `bulkTables`. A connector function receives
+`{ entity, operations, predicate? }`, with optional `bulkTables`. A `flowIdentities` entry can instead name a local user with
+`{ objectId }`; the flow then has [the roles of that user](operations.md#connections-and-connectors). A connector function receives
 `{ connectorId, operationId, parameters, nextLink? }` and a context with `caller`, `principal`, `correlationId`,
 `actionPath`, `settings`, `timeoutMs` and `outbox`. When the runtime has an outbox, `context.outbox.capture(entry)`
 records what a messaging stand-in would send (for example `{ channel: 'outlook', to, subject, body }`) as a capture-only
@@ -817,6 +822,7 @@ to `{ value, pack }`; `packProvides(packs)` lists `{ pack, export, key }`.
 | ---------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- | ----------------------- |
 | `serverLogics`, `cloudFlows`                                                                                           | lower-case name                                                 | error                   |
 | `flowIdentities`                                                                                                       | flow id or name, braces stripped, lower-case                    | error                   |
+| `operationDefaults` ([default modes](operations.md#default-modes))                                                     | operation key, braces stripped, lower-case                      | error                   |
 | `pluginSteps`, `pluginRuntimes`                                                                                        | canonical GUID                                                  | error                   |
 | `pluginTypes`, `dataverseMessages`, `expressionOperators`                                                              | exact name                                                      | error                   |
 | `customApis` (a function or `{ handler, pluginType? }`)                                                                | lower-case unique name                                          | error                   |

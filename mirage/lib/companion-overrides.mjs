@@ -176,7 +176,7 @@ export async function attachCompanionOverrides(plan, { store, host, saveState, e
   rebase(state);
   const scoped = Object.keys(plan.values).length ? scopedVariables(store, plan.values) : null;
   const project = restoration(store, plan, scoped);
-  store.companionScope = { project, assertWritable };
+  store.companionScope = { project, assertWritable, controlsRule: (id) => Object.hasOwn(plan.rules, id) };
   try {
     policy.apply();
     await saveState(state, { rebase });

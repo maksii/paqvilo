@@ -248,7 +248,7 @@ function checkTriggerActivation(item, workflow, record) {
     operationKey: item.key,
     sourceActivation: workflow.active ?? null,
     sourceFile: workflow.file,
-    message: 'User selected local activation; exported activation remains unchanged.',
+    message: 'The local configuration activates this flow; exported activation remains unchanged.',
   });
 }
 function triggerSelectColumnsMatch(trigger, event, store) {

@@ -1,6 +1,7 @@
 // Startup profiles select a view of one portal and additive data for the shared state.
 // This parser runs when reading a catalogue. It never loads a pack or starts a process.
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { codeAppSettings } from './code-app-settings.mjs';
 import { personaStartPath } from './persona-path.mjs';
 
@@ -103,9 +104,7 @@ function serviceOverrides(entry, field, outbound) {
     throw new Error(field + '.clientId requires a seeded app ID and entraAuthority: local.');
   if (typeof admin !== 'boolean') throw new Error(field + '.admin must be boolean.');
   map(operations, field + '.operations');
-  map(pluginRules, field + '.pluginRules');
-  if (Object.values(pluginRules).some((flag) => typeof flag !== 'boolean'))
-    throw new Error(field + '.pluginRules must map rule IDs to booleans.');
+  ruleSwitches(pluginRules, field + '.pluginRules');
   map(pluginOutbound, field + '.pluginOutbound', ['rewrites']);
   const rewrites = [
     ...list(rewriteFrom, field + '.rewriteFrom').map((from) => ({ from, to: '${origin}/' })),
@@ -131,6 +130,7 @@ function serviceOverrides(entry, field, outbound) {
     admin,
     operations,
     pluginRules,
+    ...(entry.operationGroups && { operationGroups: groupNames(entry.operationGroups, field + '.operationGroups') }),
     rewrites,
     environmentVariables: launchEnvironment(environmentVariables, field + '.environmentVariables'),
   };
@@ -157,6 +157,7 @@ export function companions(services, at, base, outbound) {
       'clientId',
       'admin',
       'operations',
+      'operationGroups',
       'pluginRules',
       'environmentVariables',
     ]);
@@ -188,8 +189,107 @@ function validateDataverse(value, at) {
     throw new Error(at + '.port must be an integer from 0 to 65535.');
 }
 
+const OPERATION_KEY = /^(?:server-logic|cloud-flow|plugin-step):\S{1,250}$/;
+/** The spelling the operation catalogue uses: lower case, without braces. */
+export const operationKey = (key) => String(key).replace(/[{}]/g, '').toLowerCase();
+
+/** A map of operation keys to local configurations. The runtime checks each configuration against its operation. */
+export function operationMap(value, at) {
+  map(value, at);
+  return Object.fromEntries(
+    Object.entries(value).map(([key, entry]) => {
+      if (!OPERATION_KEY.test(key))
+        throw new Error(at + '.' + key + ' must start with cloud-flow:, plugin-step: or server-logic: and name one.');
+      map(entry, at + '.' + key);
+      if (typeof entry.mode !== 'string') throw new Error(at + '.' + key + '.mode is required.');
+      return [operationKey(key), entry];
+    }),
+  );
+}
+
+function ruleSwitches(value, at) {
+  map(value, at);
+  if (Object.values(value).some((flag) => typeof flag !== 'boolean'))
+    throw new Error(at + ' must map rule IDs to booleans.');
+  return value;
+}
+
+/** Named sets of operation modes and rule switches that profiles and companion services can share. */
+export function operationGroups(value, at) {
+  map(value, at);
+  return Object.fromEntries(
+    Object.entries(value).map(([name, group]) => {
+      const label = at + '.' + name;
+      if (!id(name)) throw new Error(at + ' requires group IDs.');
+      map(group, label, ['operations', 'pluginRules']);
+      return [
+        name,
+        {
+          operations: operationMap(group.operations ?? {}, label + '.operations'),
+          pluginRules: ruleSwitches(group.pluginRules ?? {}, label + '.pluginRules'),
+        },
+      ];
+    }),
+  );
+}
+
+function groupNames(value, at) {
+  const names = list(value, at);
+  if (!names.every(id) || new Set(names).size !== names.length) throw new Error(at + ' requires distinct group IDs.');
+  return names;
+}
+
+function groupedEntries(names, field, { own, groups, at }) {
+  const merged = {},
+    from = {};
+  for (const name of names)
+    for (const [key, value] of Object.entries(groups[name][field])) {
+      if (Object.hasOwn(own, key)) continue;
+      if (Object.hasOwn(merged, key) && !isDeepStrictEqual(merged[key], value))
+        throw new Error(
+          `${at}.operationGroups: the groups '${from[key]}' and '${name}' set ${field} '${key}' differently. Set it in ${at}.${field}.`,
+        );
+      merged[key] = value;
+      from[key] = name;
+    }
+  return { ...merged, ...own };
+}
+
+/** A profile or companion service with the entries of the operation groups it names; its own entries win. */
+function withOperationGroups(entry, groups, at) {
+  const { operationGroups: names, ...own } = entry;
+  if (names === undefined) return entry;
+  for (const name of names)
+    if (!Object.hasOwn(groups, name))
+      throw new Error(
+        `${at}.operationGroups names the unknown group '${name}'. Groups: ${Object.keys(groups).join(', ') || 'none'}.`,
+      );
+  const grouped = (field) => groupedEntries(names, field, { own: own[field] ?? {}, groups, at });
+  return { ...own, operations: grouped('operations'), pluginRules: grouped('pluginRules') };
+}
+const servicesWithGroups = (services, groups, at) =>
+  services.map((service, index) => withOperationGroups(service, groups, `${at}.companionServices[${index}]`));
+
+/**
+ * Resolved settings with every group name replaced by the group's entries. `defaults.mirage` and a site are read apart,
+ * so names can only be looked up once both are merged.
+ */
+export function expandOperationGroups(settings, label) {
+  const groups = settings.operationGroups ?? {};
+  if (settings.companionServices)
+    settings.companionServices = servicesWithGroups(settings.companionServices, groups, label);
+  for (const [name, profile] of Object.entries(settings.profiles ?? {})) {
+    const at = label + '.profiles.' + name;
+    settings.profiles[name] = {
+      ...withOperationGroups(profile, groups, at),
+      companionServices: servicesWithGroups(profile.companionServices, groups, at),
+    };
+  }
+  return settings;
+}
+
 // Settings a profile adds to by name; its other settings replace those of the profile it extends.
-const MERGED_SETTINGS = ['environmentVariables', 'operations', 'dataverse'];
+const MERGED_SETTINGS = ['environmentVariables', 'operations', 'pluginRules', 'dataverse'];
 const isMap = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 /** One declared profile with the settings of the profiles it `extends`. */
@@ -227,6 +327,8 @@ export function startupProfiles(value, label, base, outbound) {
         'deploymentProfile',
         'environmentVariables',
         'operations',
+        'operationGroups',
+        'pluginRules',
         'dataverse',
         'companionServices',
       ]);
@@ -241,6 +343,8 @@ export function startupProfiles(value, label, base, outbound) {
       const datasets = profileDatasets(profile.datasets ?? [], at + '.datasets');
       if (profile.dataverse !== undefined) validateDataverse(profile.dataverse, at + '.dataverse');
       if (profile.operations !== undefined) map(profile.operations, at + '.operations');
+      if (profile.operationGroups !== undefined) groupNames(profile.operationGroups, at + '.operationGroups');
+      if (profile.pluginRules !== undefined) ruleSwitches(profile.pluginRules, at + '.pluginRules');
       const environmentVariables =
         profile.environmentVariables === undefined
           ? undefined
@@ -278,18 +382,5 @@ function focusPersonas(catalog, profile) {
       .filter((scenario) => personas.some((p) => p.key === scenario.persona)),
     other: [],
     total: personas.length,
-  };
-}
-
-// Keep the effective map stable between mutations. The host memoizes its operation catalogue on this identity.
-export function profileOperations(defaults) {
-  let previous, merged;
-  return (overrides) => {
-    if (!defaults) return overrides;
-    if (!merged || previous !== overrides) {
-      previous = overrides;
-      merged = { ...defaults, ...overrides };
-    }
-    return merged;
   };
 }
