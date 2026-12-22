@@ -4,7 +4,7 @@ import { recordedStamp } from '../../lense/file-cache.mjs';
 import { normalizePortalPath, portalField, pageTemplateKind, effectiveSnippetRecords } from './importer.mjs';
 import { stripLiquidLiteralBlocks, scanLiquidTokens, findWebTemplate } from './liquid-source.mjs';
 import { pageRuleMatcher } from './page-access.mjs';
-import { localizedPortalPage } from './portal-languages.mjs';
+import { localizedPortalPage, localizedSnippet } from './portal-languages.mjs';
 import { tagAttributes } from './liquid-engine.mjs';
 import { runtimeTemplateFallback } from './liquid.mjs';
 import { rewritePageLayout } from './platform-manifest.mjs';
@@ -2077,12 +2077,6 @@ function applyColumnInspection(report, solutionMetadata) {
         : [],
     });
   }
-}
-
-function localizedSnippet(portal, name, languageId) {
-  const translations = languageId ? portal.snippetTranslations?.[languageId] : null;
-  if (Object.hasOwn(translations ?? {}, name)) return translations[name];
-  return Object.hasOwn(portal.snippets ?? {}, name) ? portal.snippets[name] : undefined;
 }
 
 function applySnippetInspection(report, portal, sourcePortal, overrides, languageId) {

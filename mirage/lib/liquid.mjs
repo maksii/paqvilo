@@ -83,7 +83,7 @@ import { CMS_VIEW_TEMPLATES, EMBEDDED_TEMPLATES } from './liquid-builtins.mjs';
 import { createAdsDrop, createPollsDrop } from './liquid-community.mjs';
 import { serverLogicFallback } from './liquid-service-observations.mjs';
 import { resxCulture } from './liquid-resx.mjs';
-import { localizedPortalPage, portalLanguage, preferredPortalLanguage } from './portal-languages.mjs';
+import { localizedPortalPage, localizedSnippet, portalLanguage, preferredPortalLanguage } from './portal-languages.mjs';
 import fs from 'node:fs/promises';
 import { buildPortalSourceIndex, buildPortalSourceIndexInSteps, sourceIndexLanguage } from './portal-source-index.mjs';
 import {
@@ -2569,10 +2569,20 @@ export function createPortalRenderer(
   };
   engine.portalHost = portalHost;
 
+  // The site's pages by ID, the first of a repeated ID as find() answers; built again when the page list is replaced.
+  let pageIndex = { pages: null, byId: null };
+  function pageById(id) {
+    if (pageIndex.pages !== portal.pages) {
+      const byId = new Map();
+      for (const page of portal.pages) if (!byId.has(page.id)) byId.set(page.id, page);
+      pageIndex = { pages: portal.pages, byId };
+    }
+    return pageIndex.byId.get(id);
+  }
   function pageEntityReference(id, logicalName) {
     const lower = String(id).toLowerCase();
     let name;
-    if (logicalName === 'adx_webpage') name = portal.pages.find((p) => p.id === lower)?.name;
+    if (logicalName === 'adx_webpage') name = pageById(lower)?.name;
     else if (logicalName === 'adx_entityform') name = portal.forms?.find((f) => f.id === lower)?.name;
     else if (logicalName === 'adx_entitylist') name = portal.lists?.find((f) => f.id === lower)?.name;
     else if (logicalName === 'adx_webform') name = portal.advancedForms?.find((f) => f.id === lower)?.name;
@@ -2602,7 +2612,10 @@ export function createPortalRenderer(
     // A code site's landing page as the copy (lib/code-site.mjs codeSiteUploadPages) is the compiled build's bytes, as
     // the platform serves them: its scripts get no source debugging annotation.
     const landingCopy = Boolean(copy?.file) && copy.file === portal.codeSite?.entryFile;
-    const copyTarget = landingCopy ? null : exportFieldFile(p.metadata, 'copy.html');
+    // Only a copy with a script is annotated: every page of the site is decorated for each render, and naming the
+    // copy's file costs a file check.
+    const annotated = !landingCopy && /<script\b/i.test(String(p.html ?? ''));
+    const copyTarget = annotated ? exportFieldFile(p.metadata, 'copy.html') : null;
     const node = {
       ...attributes,
       ...p,
@@ -2674,7 +2687,6 @@ export function createPortalRenderer(
       current.breadcrumbs.unshift(decorate(parent));
       parent = portal.pages.find((p) => p.id === parent.parentId);
     }
-    current.children = portal.pages.filter((p) => p.parentId === page.id).map((p) => decorate(p));
     const pathAndQuery = requestUrl.pathname + requestUrl.search;
     const website = createWebsiteContext(language, escapeDataString(pathAndQuery));
     const request = createLiquidRequest(extra.request ?? {}, requestUrl);
@@ -2892,7 +2904,7 @@ export function createPortalRenderer(
     };
     const link = (item) => {
       const metadata = item.metadata ?? {};
-      const target = item.pageId ? portal.pages.find((p) => p.id === item.pageId) : null;
+      const target = item.pageId ? pageById(item.pageId) : null;
       const imageUrl = portalField(metadata, 'imageurl');
       const drop = {
         ...Object.fromEntries(
@@ -2932,7 +2944,7 @@ export function createPortalRenderer(
     const allowed = (item) => {
       if (!inVisibleState(item)) return false;
       if (!item.pageId || item.disable_page_validation) return true;
-      const target = portal.pages.find((p) => p.id === item.pageId);
+      const target = pageById(item.pageId);
       return !target || access.target(target).allowed;
     };
     const convertSet = (set) => ({
@@ -3204,6 +3216,8 @@ export function createPortalRenderer(
       ],
     };
   }
+  /** A snippet the document shell writes itself, in the page's language as {{ snippets }} answers it. */
+  const shellSnippet = (name, context) => localizedSnippet(portal, name, context.__language?.id) ?? '';
   /* NOSONAR */ async function renderFoundPage(found, url, extra, span) {
     const context = contextForPage(found, url, extra);
     const index = sourceIndex(context.__language?.id);
@@ -3475,7 +3489,7 @@ export function createPortalRenderer(
       const shellBeforeContentScripts = urls(platform.remaining.beforeContentScripts, 'js');
       const shellAfterFooterScripts = urls(platform.remaining.afterFooterScripts, 'js');
       const headFragment = await renderSourceFragment(
-        portal.snippets['Head/Bottom'] ?? '',
+        shellSnippet('Head/Bottom', context),
         context,
         index.snippet('Head/Bottom'),
         'snippet Head/Bottom',
@@ -3483,7 +3497,7 @@ export function createPortalRenderer(
       // The site's "Tracking Code" snippet (Learn power-pages/go-live/telemetry-monitoring), rendered on every page
       // after the footer.
       const trackingFragment = await renderSourceFragment(
-        portal.snippets['Tracking Code'] ?? '',
+        shellSnippet('Tracking Code', context),
         context,
         index.snippet('Tracking Code'),
         'snippet Tracking Code',
@@ -3500,7 +3514,7 @@ export function createPortalRenderer(
           ? `<meta name="description" content="${htmlEscape(description)}">`
           : '';
       const titleSuffix = await renderSource(
-        portal.snippets['Browser Title Suffix'] ?? '',
+        shellSnippet('Browser Title Suffix', context),
         context,
         null,
         'snippet Browser Title Suffix',
@@ -3705,7 +3719,7 @@ export function createPortalRenderer(
     // The Head/Bottom snippet with its render provenance: its elements are the snippet's (script nonces, X-ray).
     const index = sourceIndex(context.__language?.id);
     const headFragment = await renderSourceFragment(
-      portal.snippets?.['Head/Bottom'] ?? '',
+      shellSnippet('Head/Bottom', context),
       { ...context, __provenance: createRenderTrace({ sourceRevision: index.sourceRevision }) },
       index.snippet('Head/Bottom'),
       'snippet Head/Bottom',
@@ -3714,7 +3728,7 @@ export function createPortalRenderer(
       context,
       languageCode,
       html: `<html lang="${htmlEscape(languageCode)}" dir="${direction}"${layoutHtmlAttributes(languageCode, context.__language?.lcid)}>`,
-      title: htmlEscape(home?.title ?? page.title ?? ''),
+      title: htmlEscape(localizedPortalPage(home ?? page, context.__language?.id).title ?? ''),
       head: headFragment.text,
       headFragment,
       body: `<body${layoutBodyAttributes(page, context)}>`,
