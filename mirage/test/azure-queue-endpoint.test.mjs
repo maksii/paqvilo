@@ -84,3 +84,77 @@ test('queues list in pages, keep metadata and share their messages with flows', 
   assert.equal((await queue('DELETE', '/orders')).status, 204);
   assert.equal((await queue('GET', '/orders?comp=metadata')).status, 404);
 });
+
+// @test-kind compatibility: an XML parser reads a raw carriage return as a line feed (https://www.w3.org/TR/xml/#sec-line-ends), so an answer writes it as a reference. Not compared with Azure Queue Storage.
+test('carriage returns of a message reach a client that parses the answer', async (t) => {
+  const { queue, store } = await startEndpoints(t);
+  await queue('PUT', '/lines');
+  await queue('POST', '/lines/messages', message('a&#xD;&#xA;b&#13;c'));
+  await queue('POST', '/lines/messages', message('a\r\nb\rc')); // as the .NET client writes it
+  assert.deepEqual(
+    Object.values(store.state.simulator.azureQueues)[0].map((row) => row.text),
+    ['a\r\nb\rc', 'a\r\nb\rc'],
+  );
+  for (const reply of [
+    await queue('GET', '/lines/messages?peekonly=true&numofmessages=2'),
+    await queue('GET', '/lines/messages?numofmessages=2'),
+  ]) {
+    assert.equal(reply.text.split('<MessageText>a&#xD;\nb&#xD;c</MessageText>').length, 3, reply.text);
+    assert.ok(!reply.text.includes('\r'));
+  }
+  // Released Azure clients for Node.js do not decode the reference. They get the raw character and read it as a line feed.
+  await queue('POST', '/lines/messages', message('{&#xD;&#xA;note: &amp;#xD; }'));
+  const node = await queue('GET', '/lines/messages', {
+    headers: { 'user-agent': 'azsdk-js-azure-storage-queue/12.29.0 core-rest-pipeline/1.22.0 Node/22.0.0' },
+  });
+  assert.equal(value(node, 'MessageText'), '{\r\nnote: &amp;#xD; }');
+});
+
+test('polling an empty queue does not save the state', async (t) => {
+  const clock = fixedClock();
+  const { queue, store } = await startEndpoints(t, { clock });
+  await queue('PUT', '/orders');
+  const save = store.save.bind(store);
+  let saves = 0;
+  store.save = (...args) => {
+    saves += 1;
+    return save(...args);
+  };
+  const empty = async () => {
+    const reply = await queue('GET', '/orders/messages');
+    assert.match(reply.text, /<QueueMessagesList \/>/);
+    return saves;
+  };
+  assert.equal(await empty(), 0);
+  await queue('POST', '/orders/messages?visibilitytimeout=10', message('later'));
+  assert.equal(await empty(), 1, 'a hidden message changes nothing');
+  clock.advance(10_000);
+  const got = await queue('GET', '/orders/messages?visibilitytimeout=5');
+  assert.equal(value(got, 'MessageText'), 'later');
+  assert.equal(await empty(), 2);
+  await queue('POST', '/orders/messages?messagettl=60&visibilitytimeout=30', message('expires'));
+  clock.advance(5000);
+  assert.equal(value(await queue('GET', '/orders/messages'), 'DequeueCount'), '2', 'visible again');
+  assert.equal(code(await queue('GET', '/none/messages')), 'QueueNotFound');
+  assert.equal(code(await queue('GET', '/orders/messages?numofmessages=0')), 'OutOfRangeQueryParameterValue');
+  // A receive that arrives while a flow's transaction adds a message waits for it.
+  await queue('PUT', '/busy');
+  const [key] = Object.keys(store.state.simulator.azureQueues).filter((name) => name.endsWith('/busy'));
+  const started = Promise.withResolvers(),
+    finish = Promise.withResolvers();
+  const flow = store.transact(async () => {
+    started.resolve();
+    await finish.promise;
+    const row = { id: 'invented', text: 'from a flow', inserted: 0, visible: 0, expires: clock.now() + 1000 };
+    store.state.simulator.azureQueues[key].push(row);
+  });
+  await started.promise;
+  const pending = store.transactionPending.bind(store);
+  store.transactionPending = () => {
+    finish.resolve(); // the request has arrived
+    return pending();
+  };
+  const waiting = queue('GET', '/busy/messages');
+  await flow;
+  assert.equal(value(await waiting, 'MessageText'), 'from a flow');
+});

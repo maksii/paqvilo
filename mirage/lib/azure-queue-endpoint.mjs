@@ -171,6 +171,12 @@ export function queueRoutes({ store, origin }) {
       );
     }
     const visibilitySeconds = seconds(query, 'visibilitytimeout', 30, 1);
+    // A worker polls an empty queue all the time, and every write saves the state. A running transaction may add a message.
+    if (!store.transactionPending()) {
+      const now = store.clock.now();
+      const messages = existing(stateOf('azureQueues'), key);
+      if (!messages.some((row) => row.visible <= now || row.expires <= now)) return messageList(200, []);
+    }
     return withMessages(key, (messages, now) =>
       messageList(
         200,

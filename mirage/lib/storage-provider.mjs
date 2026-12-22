@@ -79,6 +79,8 @@ export function assertProvider(provider) {
     fail('preflight must be a function when present');
   if (provider.readSync !== undefined && typeof provider.readSync !== 'function')
     fail('readSync must be a function when present');
+  if (provider.deleteMany !== undefined && typeof provider.deleteMany !== 'function')
+    fail('deleteMany must be a function when present');
 }
 
 /** The default idle bound of a readiness probe: a provider that makes no progress for this long has given no answer. */
@@ -229,9 +231,9 @@ function mapError(error, id) {
 export function guardProvider(provider, { counters = () => null } = {}) {
   assertProvider(provider);
   const { id, operations } = provider.descriptor;
-  const call = async (operation, args) => {
-    if (!operations.includes(operation))
-      throw new ProviderError('Unsupported', `Storage provider '${id}' does not support ${operation}.`, {
+  const call = async (operation, args, declared = operation) => {
+    if (!operations.includes(declared))
+      throw new ProviderError('Unsupported', `Storage provider '${id}' does not support ${declared}.`, {
         provider: id,
       });
     try {
@@ -271,6 +273,12 @@ export function guardProvider(provider, { counters = () => null } = {}) {
     if (result) count('deletes');
     return result;
   };
+  if (typeof provider.deleteMany === 'function')
+    guarded.deleteMany = async (keys) => {
+      const removed = await call('deleteMany', [keys.map((key) => validateKey(key, id))], 'delete');
+      count('deletes', removed);
+      return removed;
+    };
   guarded.list = async (prefix = '', options) =>
     call('list', [prefix === '' ? '' : validateKey(prefix, id, { prefix: true }), options]);
   guarded.verifySas = async (url, options) => {

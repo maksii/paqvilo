@@ -96,8 +96,9 @@ export function createLocalDiskStorage({
     return false;
   };
   // ponytail: reference check scans the index (O(keys)); keep a refcount map if key counts grow past ~100k.
+  const discardObject = (digest) => fs.rm(objectFile(digest), { force: true }).catch(() => {});
   const release = async (digest) => {
-    if (!referenced(digest)) await fs.rm(objectFile(digest), { force: true }).catch(() => {});
+    if (!referenced(digest)) await discardObject(digest);
   };
 
   // Streams any body to a temp file, hashing as it goes; never holds more than one chunk.
@@ -327,6 +328,29 @@ export function createLocalDiskStorage({
       });
     },
 
+    /** Deletes several keys with one write of the index; resolves to how many existed. */
+    async deleteMany(keys) {
+      keys = keys.map((key) => validateKey(key, id));
+      await open();
+      return exclusive(async () => {
+        const digests = new Set();
+        let removed = 0;
+        for (const key of keys) {
+          await fs.rm(stagingDir(key), { recursive: true, force: true });
+          const entry = index.get(key);
+          if (!entry) continue;
+          index.delete(key);
+          digests.add(entry.sha256);
+          removed += 1;
+        }
+        if (!removed) return 0;
+        await persist();
+        for (const { sha256: used } of index.values()) digests.delete(used);
+        for (const digest of digests) await discardObject(digest);
+        return removed;
+      });
+    },
+
     async list(prefix = '', { pageSize = 1000, continuation } = {}) {
       if (prefix) prefix = validateKey(prefix, id, { prefix: true });
       await open();
@@ -434,7 +458,7 @@ export function createLocalDiskStorage({
     },
   };
   // Nothing writes under the root after close() has resolved: each write is tracked until it settles.
-  for (const name of ['put', 'commit', 'delete']) {
+  for (const name of ['put', 'commit', 'delete', 'deleteMany']) {
     const write = provider[name];
     provider[name] = (...args) => {
       const work = write.apply(provider, args);

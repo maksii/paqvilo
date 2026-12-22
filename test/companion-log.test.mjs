@@ -7,6 +7,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { companionLogFile, companionLogs } from '../mirage/lib/companion-log.mjs';
+import { redactions } from '../mirage/lib/companion-stderr.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import { workspace } from './mirage-stop-workspace.mjs';
 
@@ -146,6 +147,37 @@ test('the log masks values across chunks, omits endless lines and keeps local ad
   );
   assert.equal(lines.length, 4);
   assert.doesNotMatch(lines.join('\n'), /invented-|n-value/);
+});
+
+// @test-kind security: only declared values of one or two characters stay readable; every other value, line and key is masked.
+test('the log keeps its digits readable and masks every value that could be a secret', async (t) => {
+  const stateDir = await folder(t);
+  const child = fakeChild();
+  const env = {
+    RETRIES: '1',
+    LEVEL: 'ok',
+    CODE: 'x7q',
+    PIN: '4711',
+    PEM: 'first line\nsecond line',
+    STORE: 'AccountName=contoso;AccountKey=abc=;',
+    MIRAGE_CLIENT_SECRET: 'zz',
+  };
+  const target = app({ devServer: { env } });
+  companionLogs([target], [{ csrf: 'q9' }], stateDir).capture(target, child);
+  child.stdout.write('2026-12-22 10:31:01 ok listening, 1 worker\n');
+  child.stdout.write('code x7q\npin 4711\nsecond line\nkey abc=\nclient zz\ntoken q9\n');
+  await finish(child);
+  assert.deepEqual(fs.readFileSync(path.join(stateDir, 'worker.log'), 'utf8').trim().split('\n'), [
+    '2026-12-22 10:31:01 ok listening, 1 worker',
+    'code [redacted]',
+    'pin [redacted]',
+    '[redacted]',
+    'key [redacted]',
+    'client [redacted]',
+    'token [redacted]',
+  ]);
+  // The captured error output is short and has no such exception.
+  assert.ok(redactions([target], []).includes('1'));
 });
 
 test('a log that reaches its size limit starts again with a note', async (t) => {

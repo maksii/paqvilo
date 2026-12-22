@@ -69,6 +69,19 @@ function jsonBody(body, contentType) {
   }
 }
 
+/** Body bytes that a sender knows → { body, content } for the bus: the value in-process readers see and the bytes themselves. */
+export const contentFields = (bytes, contentType) => ({
+  body: jsonBody(bytes, contentType),
+  content: bytes.toString('base64'),
+});
+/** The body of a bus message (read with `amqp: true`) as the bytes an AMQP client receives, or null without a body. */
+export function contentBytes(message) {
+  const body = message.amqp ? decodeMessage(Buffer.from(message.amqp, 'base64')).body : message.body;
+  if (Buffer.isBuffer(body)) return body;
+  if (message.amqp) return body == null ? null : dataOf({ body: plain(body) });
+  return body == null && message.content == null ? null : dataOf(message);
+}
+
 /** Bytes of a message from an AMQP client → a message for the bus's sendBatch. */
 export function busMessage(payload) {
   const { header, annotations, properties, applicationProperties, body } = decodeMessage(payload);
@@ -139,10 +152,13 @@ export function amendProperties(entries) {
   });
 }
 
-// A message sent in process: text is the body as written, any other value is JSON.
+// The body of a message sent in process: its own bytes where the sender gave them, else text as written or JSON.
+function dataOf({ body, content }) {
+  if (content != null) return Buffer.from(content, 'base64');
+  if (body == null) return Buffer.alloc(0);
+  return Buffer.from(typeof body === 'string' ? body : stringifyExactJson(body), 'utf8');
+}
 function encodeBusMessage(message) {
-  const { body } = message;
-  const text = typeof body === 'string' ? body : stringifyExactJson(body);
   return Buffer.concat(
     [
       described(CODE.properties, [
@@ -155,7 +171,7 @@ function encodeBusMessage(message) {
         message.contentType == null ? null : sym(message.contentType),
       ]),
       described(CODE.applicationProperties, message.properties ?? {}),
-      described(CODE.data, Buffer.from(body == null ? '' : text, 'utf8')),
+      described(CODE.data, dataOf(message)),
     ].map(encode),
   );
 }

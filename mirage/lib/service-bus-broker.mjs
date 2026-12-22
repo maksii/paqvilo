@@ -15,6 +15,14 @@ const BATCH = 50;
  * onError(error, entity) receives a failed background receive; the consumer tries again.
  */
 export function createServiceBusBroker({ bus, entities: mapped = [], onError = () => {} }) {
+  // Nobody waits for background work, so a listener that fails must not become an unhandled rejection.
+  const report = async (error, entity) => {
+    try {
+      await onError(error, entity);
+    } catch {
+      /* the listener's own failure */
+    }
+  };
   // Service Bus takes an abandon whose lock is gone: the message is already available again, or was settled.
   const release = async (lockToken, options) => {
     try {
@@ -40,7 +48,7 @@ export function createServiceBusBroker({ bus, entities: mapped = [], onError = (
     }
   }
 
-  const names = () => [...new Set([...bus.topology.names(), ...mapped, ...bus.entities()])];
+  const names = () => [...new Set([...bus.topology.names(), ...mapped.map(bus.nameOf), ...bus.entities()])];
   function kindOf(entity) {
     if (bus.topology.topics.has(entity)) return 'topic';
     return bus.topology.policyOf(entity)?.topic ? 'subscription' : 'queue';
@@ -85,7 +93,7 @@ export function createServiceBusBroker({ bus, entities: mapped = [], onError = (
         again = true;
         if (running || closed) return;
         running = pump()
-          .catch((error) => onError(error, entity))
+          .catch((error) => report(error, entity))
           .finally(() => {
             running = null;
           });
@@ -119,10 +127,14 @@ export function createServiceBusBroker({ bus, entities: mapped = [], onError = (
       mode,
       wants: () => maxConcurrentCalls - running.size,
       deliver(message) {
-        const call = handle(message).finally(() => {
-          running.delete(call);
-          consumer.wake();
-        });
+        // A settlement can fail too, for example when the state cannot be saved. The lock then expires and the message
+        // is delivered again.
+        const call = handle(message)
+          .catch((error) => report(error, source))
+          .finally(() => {
+            running.delete(call);
+            consumer.wake();
+          });
         running.add(call);
       },
     });
@@ -144,7 +156,7 @@ export function createServiceBusBroker({ bus, entities: mapped = [], onError = (
         await handler(message, actions);
         if (!settled) await actions.complete();
       } catch (error) {
-        onError(error, source);
+        void report(error, source);
         if (!settled) await actions.abandon({ reason: 'The handler failed.' });
       }
     }

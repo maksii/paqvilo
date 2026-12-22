@@ -2,11 +2,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.mjs';
 import { startEndpoints, signText } from './support/azure-endpoints.mjs';
 
 const text = { 'x-ms-blob-type': 'BlockBlob', 'content-type': 'text/plain' };
 const code = (reply) => reply.headers['x-ms-error-code'];
 const names = (xml, element) => [...xml.matchAll(new RegExp(`<${element}>([^<]*)</${element}>`, 'g'))].map((m) => m[1]);
+/** A service SAS for one blob, signed as the SDKs do it; overrides are the response headers rscc, rscd, rsce, rscl and rsct. */
+function serviceSas(
+  { account, key },
+  permissions,
+  { blobName = 'a', expiry = Date.now() + 60_000, overrides = {} } = {},
+) {
+  const se = new Date(expiry).toISOString().replace(/\.\d+Z$/, 'Z');
+  const headers = ['rscc', 'rscd', 'rsce', 'rscl', 'rsct'].map((name) => overrides[name] ?? '');
+  const resource = `/blob/${account}/orders/${blobName}`;
+  const signed = [permissions, '', se, resource, '', '', '', '2021-12-02', 'b', '', '', ...headers];
+  const sig = signText(key, signed.join('\n'));
+  return String(new URLSearchParams({ sp: permissions, se, sv: '2021-12-02', sr: 'b', sig, ...overrides }));
+}
+const accountKey = (endpoints) => /AccountKey=([^;]+)/.exec(endpoints.connectionStrings().storage)[1];
 async function withContainer(t, options) {
   const fixture = await startEndpoints(t, options);
   assert.equal((await fixture.blob('PUT', '/orders?restype=container')).status, 201);
@@ -208,7 +226,7 @@ test('unsupported features are refused instead of ignored', async (t) => {
 test('requests without a valid signature are refused and never show the expected one', async (t) => {
   const { blob, account, endpoints } = await withContainer(t);
   await blob('PUT', '/orders/a', { headers: text, body: 'secret text' });
-  const key = /AccountKey=([^;]+)/.exec(endpoints.connectionStrings().storage)[1];
+  const key = accountKey(endpoints);
   const wrong = Buffer.alloc(64, 1).toString('base64');
   for (const [options, status, expected] of [
     [{ authorization: null }, 401, 'NoAuthenticationInformation'],
@@ -220,29 +238,7 @@ test('requests without a valid signature are refused and never show the expected
     assert.deepEqual([reply.status, code(reply)], [status, expected]);
     assert.ok(!reply.text.includes(key) && !reply.text.includes('secret text'));
   }
-  const sas = (permissions, { blobName = 'a', expiry = Date.now() + 60_000 } = {}) => {
-    const se = new Date(expiry).toISOString().replace(/\.\d+Z$/, 'Z');
-    const signed = [
-      permissions,
-      '',
-      se,
-      `/blob/${account}/orders/${blobName}`,
-      '',
-      '',
-      '',
-      '2021-12-02',
-      'b',
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-    ];
-    const sig = signText(key, signed.join('\n'));
-    return `sp=${permissions}&se=${encodeURIComponent(se)}&sv=2021-12-02&sr=b&sig=${encodeURIComponent(sig)}`;
-  };
+  const sas = (permissions, options) => serviceSas({ account, key }, permissions, options);
   const read = (query, method = 'GET', path = '/orders/a') => blob(method, `${path}?${query}`, { authorization: null });
   assert.equal((await read(sas('r'))).text, 'secret text');
   for (const [reply, expected] of [
@@ -254,4 +250,81 @@ test('requests without a valid signature are refused and never show the expected
     const answer = await reply;
     assert.deepEqual([answer.status, code(answer)], [403, expected]);
   }
+});
+
+// Azure's answer to a value outside ASCII is not known. The local endpoint sends what Node can carry: Latin-1 as before, anything else as UTF-8.
+test('a download link can name the file in any language, and cannot add a header line', async (t) => {
+  const { blob, account, endpoints } = await withContainer(t);
+  await blob('PUT', '/orders/a', { headers: text, body: 'content' });
+  const key = accountKey(endpoints);
+  const open = (overrides, method = 'GET') =>
+    blob(method, `/orders/a?${serviceSas({ account, key }, 'r', { overrides })}`, { authorization: null });
+  const bytes = (value) => Buffer.from(value, 'latin1');
+  for (const method of ['GET', 'HEAD']) {
+    const polish = await open({ rscd: 'attachment; filename=Za\u017c\u00f3\u0142\u0107.txt' }, method);
+    assert.equal(polish.status, 200, method);
+    assert.equal(
+      bytes(polish.headers['content-disposition']).toString('utf8'),
+      'attachment; filename=Za\u017c\u00f3\u0142\u0107.txt',
+    );
+  }
+  const others = await open({
+    rscc: 'no-store',
+    rscd: "attachment; filename*=UTF-8''%C5%82.txt",
+    rsce: 'identity',
+    rscl: 'pl',
+    rsct: 'text/x-\u0142',
+  });
+  const { headers } = others;
+  assert.deepEqual(
+    ['cache-control', 'content-disposition', 'content-encoding', 'content-language'].map((name) => headers[name]),
+    ['no-store', "attachment; filename*=UTF-8''%C5%82.txt", 'identity', 'pl'],
+  );
+  assert.equal(bytes(headers['content-type']).toString('utf8'), 'text/x-\u0142');
+  const latin = await open({ rscd: 'attachment; filename=caf\u00e9.txt' });
+  assert.equal(latin.headers['content-disposition'], 'attachment; filename=caf\u00e9.txt');
+  for (const value of ['a\r\nx-injected: 1', 'a\nb', 'a\0b', '\u0142\u0007']) {
+    const refused = await open({ rscd: value });
+    assert.deepEqual([refused.status, code(refused)], [400, 'InvalidQueryParameterValue']);
+    assert.equal(refused.headers['x-injected'], undefined);
+  }
+});
+
+test('a block list and a container are cleaned up with one write of the index', async (t) => {
+  const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-blob-'));
+  ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
+  const { blob } = await withContainer(t, { stateDirectory: directory });
+  const root = path.join(directory, 'blobs');
+  const stored = async () => {
+    const { sequence, entries } = JSON.parse(await fs.readFile(path.join(root, 'index.json'), 'utf8'));
+    return { sequence, keys: Object.keys(entries), objects: await fs.readdir(path.join(root, 'objects')) };
+  };
+  const writes = [];
+  const rename = fs.rename;
+  t.mock.method(fs, 'rename', (from, to) => {
+    if (path.basename(to) === 'index.json') writes.push(to);
+    return rename(from, to);
+  });
+  const id = (number) => Buffer.from(String(number).padStart(4, '0')).toString('base64');
+  const ids = Array.from({ length: 12 }, (_, number) => id(number));
+  const block = (name, blockId) => `/orders/${name}?comp=block&blockid=${encodeURIComponent(blockId)}`;
+  // Two blocks with the same bytes share one object, and so does another blob.
+  for (const [number, blockId] of ids.entries())
+    await blob('PUT', block('big', blockId), { body: number < 2 ? 'same' : `block ${number}` });
+  await blob('PUT', '/orders/other', { headers: text, body: 'same' });
+  await blob('PUT', block('unfinished', ids[0]), { body: 'waits' });
+  writes.length = 0;
+  const list = `<BlockList>${ids.map((blockId) => `<Latest>${blockId}</Latest>`).join('')}</BlockList>`;
+  assert.equal((await blob('PUT', '/orders/big?comp=blocklist', { body: list })).status, 201);
+  assert.equal(writes.length, 2, 'the blob, then all of its blocks');
+  assert.match((await blob('GET', '/orders/big')).text, /^samesameblock 2block 3/);
+  assert.equal((await blob('GET', '/orders/other')).text, 'same', 'shared bytes stay');
+  const after = await stored();
+  assert.deepEqual([after.keys.length, after.objects.length], [3, 3], 'big, other and the block of another blob');
+  assert.equal((await blob('PUT', '/orders/big?comp=blocklist', { body: list })).status, 201, 'a repeated commit');
+
+  writes.length = 0;
+  assert.equal((await blob('DELETE', '/orders?restype=container')).status, 202);
+  assert.equal(writes.length, 2, 'the blobs, then the staged blocks');
+  assert.deepEqual(await stored().then(({ keys, objects }) => [keys, objects]), [[], []]);
 });

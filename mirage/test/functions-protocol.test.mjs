@@ -136,6 +136,12 @@ test('application properties of every AMQP type reach a function as JSON', () =>
     [raw('94303c00000000000000000000000004d2'), '12.34'],
     [raw('94b03c0000000000000000000000000005'), '-0.05'],
     [raw('9430400000000000000000000000000007'), '7'],
+    // The other widths, an exponent above zero and what JSON has no number for.
+    [raw('74318004d2'), '12.34'],
+    [raw('8431800000000004d2'), '12.34'],
+    [raw('9430420000000000000000000000000005'), '5e1'],
+    [raw('947c000000000000000000000000000000'), '"NaN"'],
+    [raw('94f8000000000000000000000000000000'), '"-Infinity"'],
     [raw('98' + '00112233445566778899aabbccddeeff'), '"00112233-4455-6677-8899-aabbccddeeff"'],
     [raw('7300000041'), '"A"'],
     // .NET ticks of a DateTimeOffset and a TimeSpan.

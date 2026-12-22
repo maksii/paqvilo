@@ -2,7 +2,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
-import { array, CODE, described, encode, encodeMessage, sym, uuid } from '../lib/amqp-client.mjs';
+import {
+  array,
+  CODE,
+  decodeMessage,
+  described,
+  encode,
+  encoded,
+  encodeMessage,
+  sym,
+  uuid,
+} from '../lib/amqp-client.mjs';
 import { createServiceBusEmulatorBus } from '../lib/message-bus.mjs';
 import { ENTITY_STATE } from '../lib/service-bus-endpoint.mjs';
 import { ownedClose } from '../testing/owned-fixture.mjs';
@@ -258,4 +268,91 @@ test('the entity state request needs a token for every entity it names', async (
   };
   assert.deepEqual(await state('orders'), [200, false, 1]);
   assert.equal((await state('orders', 'short'))[0], 401);
+});
+
+// @test-kind compatibility: decimal128 is an AMQP 1.0 type (types 1.6.15) and a property type of the Service Bus SDKs.
+test('decimal values are stored, changed and delivered with their type and exact text', async (t) => {
+  const { amqp, broker } = await signedIn(t);
+  const decimal = encoded(Buffer.from('94303c00000000000000000000000004e2', 'hex')); // 12.50
+  const priced = (body = 'a') => encodeMessage({ properties: ['m'], applicationProperties: { price: decimal }, body });
+  const sender = await amqp.link('orders', { role: 'sender' });
+  assert.equal((await sender.send(priced())).descriptor, CODE.accepted);
+  assert.equal((await sender.send(priced(decimal))).descriptor, CODE.accepted, 'as the body');
+  const batch = Buffer.concat(['b', 'c'].map((body) => encode(described(CODE.data, priced(body)))));
+  assert.equal((await sender.send(batch, { format: 0x80013700 })).descriptor, CODE.accepted);
+  const management = await amqp.requests('orders/$management');
+  const operation = 'com.microsoft:schedule-message';
+  const scheduled = await management.call(
+    { operation },
+    new Map([['messages', [new Map([['message', priced('d')]])]]]),
+  );
+  assert.equal(scheduled.applicationProperties.statusCode, 200);
+  const stored = broker.peek('orders').map(({ body, properties }) => [body, properties.price]);
+  assert.deepEqual(
+    stored,
+    ['a', '12.50', 'b', 'c', 'd'].map((body) => [body, '12.50']),
+  );
+
+  const receiver = await amqp.link('orders');
+  receiver.grant(2);
+  const [first, second] = [await receiver.receive(), await receiver.receive()];
+  assert.ok(first.payload.includes(encode(decimal)), 'a client gets the typed value');
+  assert.deepEqual([first.applicationProperties.price, second.body], ['12.50', '12.50']);
+  const more = new Map([['discount', decimal]]);
+  await receiver.settle(first.id, described(CODE.modified, [true, false, more]));
+  await receiver.settle(second.id, described(CODE.modified, [true, true, more]));
+  assert.deepEqual(
+    broker.peek('orders', { max: 2 }).map(({ state, properties }) => [state, properties.discount]),
+    [
+      ['active', '12.50'],
+      ['deferred', '12.50'],
+    ],
+  );
+  receiver.grant(1);
+  const again = await receiver.receive();
+  assert.ok(again.payload.includes(encode(decimal)));
+  const error = described(CODE.error, [sym('com.microsoft:dead-letter'), null, new Map([['Amount', decimal]])]);
+  assert.equal((await receiver.settle(again.id, described(CODE.rejected, [error]))).descriptor, CODE.accepted);
+  assert.equal(broker.peek('orders/$deadletterqueue')[0].properties.Amount, '12.50');
+});
+
+test('a dead-lettered message that was deferred reaches a client as an active one', async (t) => {
+  const { amqp, broker } = await signedIn(t);
+  await broker.publish('orders', { body: 'a' });
+  const [first] = await broker.receive('orders');
+  await broker.defer(first.lockToken);
+  const [deferred] = await broker.receiveDeferred('orders', [first.sequenceNumber]);
+  await broker.deadLetter(deferred.lockToken);
+  const receiver = await amqp.link('orders/$deadletterqueue');
+  receiver.grant(1);
+  assert.equal((await receiver.receive()).annotations['x-opt-message-state'], 0);
+});
+
+test('sessions and transactions are refused with a reason, and the connection goes on', async (t) => {
+  const { amqp, broker, port } = await signedIn(t);
+  const session = (id) => new Map([[sym('com.microsoft:session-filter'), id]]);
+  for (const filter of [session('A'), session(null)]) {
+    const refused = await amqp.link('orders', { filter });
+    assert.deepEqual(refused.error.slice(0, 2), [
+      'amqp:not-implemented',
+      'The local Service Bus endpoint does not support sessions.',
+    ]);
+  }
+  const transaction = await amqp.link(null, { role: 'sender', coordinator: true });
+  assert.deepEqual(transaction.error.slice(0, 2), [
+    'amqp:not-implemented',
+    'The local Service Bus endpoint does not support transactions.',
+  ]);
+  const sender = await amqp.link('orders', { role: 'sender' });
+  const grouped = encodeMessage({ properties: ['m', ...Array(9).fill(null), 'A'], body: Buffer.from('in a session') });
+  assert.equal((await sender.send(grouped)).descriptor, CODE.accepted);
+  const other = new Map([[sym('apache.org:selector-filter:string'), 'x']]);
+  const receiver = await amqp.link('orders', { filter: other });
+  receiver.grant(1);
+  const got = await receiver.receive();
+  assert.deepEqual([text(got), decodeMessage(got.payload).properties[10]], ['in a session', 'A']);
+  assert.equal(broker.peek('orders').length, 1);
+  // Without a token the entity stays closed, whatever the filter.
+  const stranger = await amqpConnection(t, { port });
+  assert.equal((await stranger.link('orders', { filter: session('A') })).error[0], 'amqp:unauthorized-access');
 });

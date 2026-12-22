@@ -1,10 +1,12 @@
 // The Blob service REST operations the Azure SDKs use for containers, block blobs and index tags, over azure-blob-store.mjs.
 // https://learn.microsoft.com/rest/api/storageservices/blob-service-rest-api
 import { createHash } from 'node:crypto';
+import { validateHeaderValue } from 'node:http';
 import { AzureStorageError } from './azure-storage-errors.mjs';
 import {
   bodyOf,
   decodeXml,
+  headerText,
   integerParameter,
   metadataHeaders,
   metadataOf,
@@ -46,6 +48,15 @@ const REFUSED_HEADERS = {
 };
 const fail = (...args) => new AzureStorageError(...args);
 const unsupported = (what) => fail('NotImplemented', `${what} are not simulated by the local Blob endpoint.`);
+/** A response header that a download link sets (rscc, rscd, rsce, rscl, rsct). A line break could add a header of its own. */
+function overrideText(name, value) {
+  try {
+    validateHeaderValue(name, headerText(value));
+  } catch {
+    throw fail('InvalidQueryParameterValue', `The value for ${name} contains a control character.`);
+  }
+  return value;
+}
 const httpDate = (iso) => new Date(iso).toUTCString();
 
 const seconds = (text) => Math.floor(Date.parse(text) / 1000);
@@ -439,7 +450,7 @@ export function blobRoutes({ blobs, origin }) {
       ['content-language', 'rscl'],
       ['content-type', 'rsct'],
     ])
-      if (query.get(override)) reply[name] = query.get(override);
+      if (query.get(override)) reply[name] = overrideText(name, query.get(override));
     reply['content-length'] = range ? range.end - range.start + 1 : blob.size;
     if (req.method === 'HEAD') return { status: 200, headers: { ...reply, 'content-length': blob.size } };
     const { body } = await blobs.read(...at(context), range ? { range } : {});

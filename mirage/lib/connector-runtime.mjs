@@ -12,6 +12,7 @@
 // Results use the flow output envelope { statusCode, headers?, body, nextLink? }. Diagnostics never carry parameter
 // values, URLs, headers or bodies.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { isUtf8 } from 'node:buffer';
 import http from 'node:http';
 import { keepIdleConnections } from './idle-connections.mjs';
 import { DataError } from './data-error.mjs';
@@ -19,6 +20,7 @@ import { compileDefinition, markConnectorDataverseSpan, validateDefinition } fro
 import { OUTBOX_OPERATIONS, outboxMessage } from './connector-outbox.mjs';
 import { isLoopbackUrl, loopbackFetch } from './dataverse-webhooks.mjs';
 import { DEAD_LETTER_SUFFIX } from './message-bus.mjs';
+import { contentBytes, contentFields } from './service-bus-message.mjs';
 import { localOrganizationService, validateServiceProfile } from './local-organization-service.mjs';
 import { parseExpand, parseSelect } from './odata-query.mjs';
 import { isElastic, samePartition } from './dataverse-elastic.mjs';
@@ -1694,8 +1696,18 @@ const QUEUE_OPERATIONS = [
   'AbandonMessageInQueue',
   'DeadLetterMessageInQueue',
 ];
+// ContentData is base64 on the wire of the connector. Text that is not base64 is taken as it is, and so is text whose bytes
+// would be no text although its content type says so: the word `test` is base64 too.
+const TEXT_TYPE = /^(?:text\/|application\/(?:[a-z0-9.-]+\+)?(?:json|xml)\s*(?:;|$))/i;
+function serviceBusContent(data, contentType) {
+  if (typeof data !== 'string' || data === '') return { body: data ?? null };
+  const bytes = Buffer.from(data, 'base64');
+  if (bytes.toString('base64') !== data) return { body: data };
+  if (TEXT_TYPE.test(contentType ?? '') && !isUtf8(bytes)) return { body: data };
+  return contentFields(bytes, contentType);
+}
 const serviceBusMessage = (m) => ({
-  ContentData: m.body,
+  ContentData: contentBytes(m)?.toString('base64') ?? null,
   ContentType: m.contentType ?? null,
   Label: m.label ?? null,
   CorrelationId: m.correlationId ?? null,
@@ -1718,7 +1730,9 @@ function queueProvider(messaging) {
   // An exported flow names the fields `message/ContentData` and so on; a `message` object and plain fields work too.
   const send = (bus, name, m) => {
     const field = (key) => param(m, key, 'message');
-    return bus.send(entity(name), field('ContentData') ?? null, {
+    const { body, ...content } = serviceBusContent(field('ContentData'), field('ContentType'));
+    return bus.send(entity(name), body, {
+      ...content,
       messageId: field('MessageId'),
       contentType: field('ContentType'),
       label: field('Label'),
@@ -1747,6 +1761,7 @@ function queueProvider(messaging) {
         await bus.receive(entity(p.queueName, p.queueType), {
           mode: 'peekLock',
           maxMessages: p.maxMessageCount ?? 20,
+          amqp: true, // with the bytes a client sent
           nested: true,
         })
       ).map(serviceBusMessage),

@@ -223,11 +223,15 @@ export async function amqpConnection(t, { port, mechanism = 'MSSBCBS', response 
   send(0, described(CODE.begin, [null, uint(0), uint(5000), uint(5000)]));
   await next(code(CODE.begin));
 
-  /** Attaches a link. → { attach, detach?, send(payload), grant(credit), receive(), settle(id, state) } */
-  async function link(address, { role = 'receiver', settled = false, target = null, name = `link-${handles}` } = {}) {
+  /** Attaches a link; filter is the source's filter map and coordinator targets the transaction controller. → { attach, detach?, send(payload), grant(credit), receive(), settle(id, state) } */
+  async function link(
+    address,
+    { role = 'receiver', settled = false, target = null, name = `link-${handles}`, filter, coordinator } = {},
+  ) {
     const handle = handles++,
       receiver = role === 'receiver';
-    const terminus = (kind, value) => described(kind, [value]);
+    const terminus = (kind, value) =>
+      described(kind, filter && kind === CODE.source ? [value, ...Array(6).fill(null), filter] : [value]);
     send(
       0,
       described(CODE.attach, [
@@ -237,7 +241,7 @@ export async function amqpConnection(t, { port, mechanism = 'MSSBCBS', response 
         settled ? 1 : 0,
         0,
         terminus(CODE.source, receiver ? address : null),
-        terminus(CODE.target, receiver ? target : address),
+        coordinator ? described(CODE.coordinator, [null]) : terminus(CODE.target, receiver ? target : address),
         null,
         null,
         receiver ? null : uint(0),

@@ -10,9 +10,14 @@ const REPORT_LINES = 5;
 const ASSIGNED =
   /^(?:PORT|MIRAGE_(?:COMPANION_ORIGIN|ORIGIN|PORTAL_ORIGIN|DATAVERSE_ORIGIN|AUTHORITY_URL|TENANT_ID|CLIENT_ID))$/;
 
+// Every variable Mirage sets for a service, its credentials included.
+const ISSUED = 'MIRAGE_';
+const SHORT = 3; // characters; one that has fewer cannot protect anything and matches everywhere
+
 /**
  * The texts to mask in the output of `apps`: every declared or forwarded value and the runtime credentials. A log that is
- * read line by line would be useless without its addresses and with every "true" masked, so `known` leaves those out.
+ * read line by line would be useless without its addresses and with every "true" or every digit 1 masked, so `known` leaves
+ * those out: declared values of one or two characters too, but never what Mirage issues itself.
  */
 export function redactions(apps, portals, { known = false } = {}) {
   const credentials = portals.map((portal) => portal.csrf);
@@ -20,7 +25,8 @@ export function redactions(apps, portals, { known = false } = {}) {
   for (const app of apps)
     for (const [name, value] of Object.entries(app.devServer.env)) {
       if (ASSIGNED.test(name)) plain.add(value);
-      credentials.push(value);
+      const short = value?.length < SHORT && !name.startsWith(ISSUED);
+      if (!known || !short) credentials.push(value);
     }
   return companionRedactions(known ? credentials.filter((value) => !plain.has(value)) : credentials, { lines: true });
 }

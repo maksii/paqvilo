@@ -112,8 +112,12 @@ Every field it names must be equal, including letter case. A topic drops a messa
   request for one of them is refused.
 - Not simulated for Service Bus: sessions, transactions, SQL filters and rule management, auto-forwarding, partitioned
   entities, the administration client, AMQP over WebSockets, TLS and Entra sign-in. A message can have up to 256 KiB.
+  A session receiver and a transaction are refused with `amqp:not-implemented` and a message that names the feature.
 - The Azure Functions host keeps blob leases in its `AzureWebJobsStorage` account, so that setting needs another store.
   Your own bindings and clients can use these endpoints.
+- Queue message text keeps its carriage returns, except for Azure clients for Node.js, which read them as line feeds.
+  Azure itself was not compared, and an XML parser can read CR LF as LF. Send the text as base64 when its exact bytes
+  matter.
 - A blob name cannot have empty, `.` or `..` segments.
 - Tags are searchable at once. In Azure the index follows a moment later.
 - A deleted container, queue or table can be created again at once. Azure refuses this for a while.

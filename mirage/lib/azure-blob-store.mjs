@@ -23,9 +23,15 @@ async function objects(provider, prefix) {
   } while (continuation);
   return items;
 }
+/** Deletes objects, in one step where the provider can: a write of its index for each block of a large blob takes seconds. */
+async function deleteAll(provider, items) {
+  const keys = items.map(({ key }) => key);
+  if (provider.deleteMany) await provider.deleteMany(keys);
+  else for (const key of keys) await provider.delete(key);
+}
 async function sweep(account, below, provider) {
   for (const root of [blobContainerKey(account, ''), `${BLOCKS}${account}/`])
-    for (const { key } of await objects(provider, root + below)) await provider.delete(key);
+    await deleteAll(provider, await objects(provider, root + below));
 }
 
 /**
@@ -284,7 +290,7 @@ export function createBlobStore({ store, bindings, providerOf, defaultStorage })
         ...properties,
         blocks: blocks.map(({ id, size }) => ({ id, size })),
       });
-      for (const { key } of staged.values()) await target.provider.delete(key);
+      await deleteAll(target.provider, [...staged.values()]);
       return result;
     });
   }

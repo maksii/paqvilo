@@ -158,6 +158,40 @@ test('Node services and their children reach loopback and rewritten addresses on
   assert.equal(worker, 'PAQVILO_OUTBOUND_REFUSED');
 });
 
+const optionalOptions = `
+import http from 'node:http';
+import https from 'node:https';
+const [relay, local] = process.argv.slice(2);
+const answers = [];
+for (const [client, protocol] of [[http, 'http:'], [https, 'https:']])
+  for (const send of [client.get, client.request])
+    for (const address of [relay.replace('https:', protocol) + 'a', new URL(relay.replace('https:', protocol) + 'b')])
+      for (const options of [[], [undefined], [null], [{}]])
+        answers.push(await new Promise((resolve) => {
+          const request = send(address, ...options, (response) => response.on('end', () => resolve('called')).resume());
+          request.on('error', (error) => resolve(error.message)).on('close', () => resolve('no callback')).end();
+        }));
+const direct = await new Promise((resolve) => http.get(local, undefined, (response) => resolve(response.statusCode)));
+console.log(JSON.stringify({ calls: answers.length, answers: [...new Set(answers)], direct }));
+`;
+
+test('a rewritten request calls back when its options are left out, undefined or null', async (t) => {
+  const directory = await folder(t);
+  const local = await target(t);
+  const script = path.join(directory, 'optional.mjs');
+  fs.writeFileSync(script, optionalOptions);
+  const rewrites = [
+    { from: RELAY, to: local },
+    { from: RELAY.replace('https:', 'http:'), to: local },
+  ];
+  const guard = guardFor(t, rewrites, { toolchain: null });
+  const { stdout, stderr } = await output(process.execPath, [script, RELAY, local], {
+    env: guard.environment({ PATH: process.env.PATH }, [process.execPath]),
+  });
+  assert.ok(stdout, stderr);
+  assert.deepEqual(JSON.parse(stdout), { calls: 32, answers: ['called'], direct: 200 });
+});
+
 // A client library with its own agent, a proxy named by the code, and Node's own proxy support.
 const proxyCalls = `
 import http from 'node:http';

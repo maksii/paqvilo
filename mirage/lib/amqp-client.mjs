@@ -157,10 +157,13 @@ const ARRAY_ELEMENT_WIDTH = new Map([
   [0x71, 4],
   [0x72, 4],
   [0x73, 4],
+  [0x74, 4],
   [0x80, 8],
   [0x81, 8],
   [0x82, 8],
   [0x83, 8],
+  [0x84, 8],
+  [0x94, 16],
   [0x98, 16],
 ]);
 const ZERO_WIDTH_ELEMENTS = new Set([0x40, 0x41, 0x42, 0x43, 0x44, 0x45]);
@@ -211,8 +214,40 @@ function decodeCompound(code, b, at, need) {
   return [Object.fromEntries(entries), end];
 }
 
+// Trailing coefficient bits, exponent bias and digits of decimal32, decimal64 and decimal128 by their size in bytes.
+const DECIMALS = new Map([
+  [4, { bits: 23n, bias: 101, digits: 7 }],
+  [8, { bits: 53n, bias: 398, digits: 16 }],
+  [16, { bits: 113n, bias: 6176, digits: 34 }],
+]);
+/**
+ * The exact text of an IEEE 754 decimal with a binary integer coefficient, the encoding AMQP uses (types 1.6.13-1.6.15):
+ * `12.50`, or `12e3` when the exponent is above zero, and `NaN`, `Infinity` or `-Infinity`.
+ */
+export function decimalText(bytes) {
+  const { bits, bias, digits } = DECIMALS.get(bytes.length);
+  const width = BigInt(bytes.length * 8);
+  const raw = BigInt('0x' + bytes.toString('hex'));
+  const field = (count, shift) => (raw >> shift) & ((1n << count) - 1n);
+  const sign = field(1n, width - 1n) ? '-' : '';
+  const special = field(5n, width - 6n);
+  if (special === 31n) return 'NaN';
+  if (special === 30n) return `${sign}Infinity`;
+  // Two leading ones move the exponent two bits down and give the coefficient the prefix 100.
+  const large = special >= 24n;
+  const start = large ? bits - 2n : bits;
+  const stored = large ? (4n << start) | field(start, 0n) : field(bits, 0n);
+  const coefficient = String(stored).length > digits ? '0' : String(stored); // a larger one is not canonical and means zero
+  const exponent = Number(field(width - 1n - bits, start)) - bias;
+  if (exponent > 0) return `${sign}${coefficient}e${exponent}`;
+  const padded = coefficient.padStart(1 - exponent, '0');
+  const point = padded.length + exponent;
+  return sign + padded.slice(0, point) + (exponent ? `.${padded.slice(point)}` : '');
+}
+
 /** Decodes the value at offset → [value, next offset]. Symbols decode to strings, maps to plain objects (keys as strings),
- * ulong/long to numbers (bigint beyond 2^53), timestamps to Date, uuid to text, binary to Buffer, arrays and lists to arrays. */
+ * ulong/long to numbers (bigint beyond 2^53), decimals to their exact text, timestamps to Date, uuid to text, binary to
+ * Buffer, arrays and lists to arrays. */
 export function decode(buffer, offset = 0) {
   if (offset >= buffer.length) throw truncated();
   const code = buffer[offset];
@@ -278,6 +313,13 @@ function decodeAs(code, b, at) {
     case 0x83:
       need(8);
       return [new Date(Number(b.readBigInt64BE(at))), at + 8];
+    case 0x74:
+    case 0x84:
+    case 0x94: {
+      const size = ARRAY_ELEMENT_WIDTH.get(code);
+      need(size);
+      return [decimalText(b.subarray(at, at + size)), at + size];
+    }
     case 0x98:
       need(16);
       return [uuidText(b.subarray(at, at + 16)), at + 16];
@@ -333,7 +375,7 @@ export function rawItems(buffer, offset = 0) {
 export const AMQP_HEADER = Buffer.from([0x41, 0x4d, 0x51, 0x50, 0, 1, 0, 0]);
 export const SASL_HEADER = Buffer.from([0x41, 0x4d, 0x51, 0x50, 3, 1, 0, 0]);
 const EMPTY_FRAME = Buffer.from([0, 0, 0, 8, 2, 0, 0, 0]); // a heartbeat: an AMQP frame without a body (2.4.5)
-/** Descriptor codes used here: performatives (2.7), error (2.8.14), outcomes (3.4), terminus (3.5), SASL (5.3), sections (3.2). */
+/** Descriptor codes used here: performatives (2.7), error (2.8.14), outcomes (3.4), terminus (3.5; transactions 4.5.1), SASL (5.3), sections (3.2). */
 export const CODE = Object.freeze({
   open: 0x10,
   begin: 0x11,
@@ -351,6 +393,7 @@ export const CODE = Object.freeze({
   modified: 0x27,
   source: 0x28,
   target: 0x29,
+  coordinator: 0x30,
   saslMechanisms: 0x40,
   saslInit: 0x41,
   saslOutcome: 0x44,

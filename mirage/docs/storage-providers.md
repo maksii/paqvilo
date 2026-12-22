@@ -33,6 +33,7 @@ whose `id` is the configured id) and the operations it declares:
 | `close()`                                                                          | Releases handles; later calls answer `Unavailable`.                                                                                                                               |
 | `preflight({ signal, progress })` (optional)                                       | `{ ready, reason? }`. Without it the provider is reported declared (`placeholder`), never satisfied.                                                                              |
 | `readSync(key)` (optional)                                                         | The whole object as a Buffer, at once. A plug-in handler's `downloadFile` needs it. Local disk, in memory and Azurite have it.                                                    |
+| `deleteMany(keys)` (optional)                                                      | Deletes keys that may not exist and returns how many did. Callers use `delete` for each key without it. Local disk has it.                                                        |
 
 **Preflight probes** run under an idle guard: a probe that makes no progress for 30 seconds
 (`PREFLIGHT_IDLE_TIMEOUT_MS`) ends `unknown` with `PROVIDER_PREFLIGHT_TIMEOUT`; each `progress()` call restarts the
