@@ -440,6 +440,8 @@ test('pickers of a focused profile show all groups on request and open a link to
   await page.waitForURL(/q=persona/);
   await groupSwitch.click();
   await count(/ of 60/);
+  // The page comes with a count of its own; the script shows the search box when it has put the filter back.
+  await page.locator('[data-persona-query]').waitFor();
   assert.equal(await page.locator('[data-persona-query]').inputValue(), 'persona 3');
   await page.locator('.persona-groups [data-persona-row="person-3"]').waitFor();
   await groupSwitch.click();
