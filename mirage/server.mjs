@@ -2966,7 +2966,7 @@ async function startSimulator(options) {
     };
   };
   /** Answers a page request whose address a hosted site refuses (lib/page-request-validation.mjs): its own error page. */
-  const refusePageAddress = (res, url, refusal, observed) => {
+  const refusePageAddress = (req, res, url, refusal, observed) => {
     // The site's recorded error page, with its snippet and server log.
     if (observed?.pageErrorPresentation === 'generic-error') throw error(refusal.message, refusal.status, refusal.code);
     recordDiagnostic({ code: refusal.code, path: url.pathname, message: refusal.message });
@@ -2978,7 +2978,7 @@ async function startSimulator(options) {
       'content-type': 'text/html; charset=utf-8',
       'x-sim-route': 'request-validation',
     });
-    res.end(platformErrorDocument());
+    res.end(req.method === 'HEAD' ? undefined : platformErrorDocument());
   };
   const recordDiagnostic = (d) => {
     if (d.preset && d.code?.startsWith('PACK_CONFIGURATION_PRESET_LINK')) {
@@ -8350,8 +8350,10 @@ async function startSimulator(options) {
     if (!onAdmin(req) && !onApps(req) && privateSiteAdmission() && !hasPrivateSiteSession(req)) {
       // A private site refuses such a path before it asks for the sign-in, and a query only after it.
       const pathRefusal =
-        req.method === 'GET' && !url.pathname.startsWith('/_') ? pagePathRefusal(url, portal.observed) : null;
-      if (pathRefusal) return refusePageAddress(res, url, pathRefusal, portal.observed);
+        ['GET', 'HEAD'].includes(req.method) && !url.pathname.startsWith('/_')
+          ? pagePathRefusal(url, portal.observed)
+          : null;
+      if (pathRefusal) return refusePageAddress(req, res, url, pathRefusal, portal.observed);
       if (await externalSignIn.route(req, res, url, { privateSiteOnly: true })) return;
       const wantsDocument =
         documentNavigation(req) ||
@@ -9772,7 +9774,7 @@ async function startSimulator(options) {
         if (!access.allowed)
           throw error(access.diagnostics?.[0]?.message || 'Page access denied.', access.status ?? 403, access.code);
       }
-      if (emptyModal && req.method === 'GET') {
+      if (emptyModal && ['GET', 'HEAD'].includes(req.method)) {
         const queryValidation = pageQueryRefusal(url, modalConfig.observed);
         if (queryValidation) throw error(queryValidation.message, queryValidation.status, queryValidation.code);
       }
@@ -10193,6 +10195,11 @@ async function startSimulator(options) {
     const hostDirectoryDenied = hostDirectory
       ? deniedPageRoute(portal, url, hostDirectoryIdentity, { code: 'HOST_DIRECTORY' }, routeOptions)
       : null;
+    // Before any web file: the rule is about the path, whatever answers there. HEAD takes the answer of GET.
+    const pageObserved = config().observed ?? portal.observed;
+    const readsAddress = ['GET', 'HEAD'].includes(req.method);
+    const pathRefusal = readsAddress ? pagePathRefusal(url, pageObserved) : null;
+    if (pathRefusal) return refusePageAddress(req, res, url, pathRefusal, pageObserved);
     const key = normalizePortalPath(url.pathname);
     // A page bound to an inactive page template is not found (importer.mjs pageTemplateInactive).
     const knownPage = portal.pages.find(
@@ -10474,9 +10481,6 @@ async function startSimulator(options) {
     // settings.urlHistoryRedirects = true) before the Page Not Found page (404);
     // denied pages redirect anonymous visitors to sign-in with the Access Denied page
     // as the body and render the Access Denied page (403) for signed-in visitors.
-    const pageObserved = config().observed ?? portal.observed;
-    const pathRefusal = req.method === 'GET' ? pagePathRefusal(url, pageObserved) : null;
-    if (pathRefusal) return refusePageAddress(res, url, pathRefusal, pageObserved);
     // An application-relative path a script wrote unresolved (".../~/xrm-adx/...") redirects to the
     // application root, as ASP.NET does (live map list loader image), with its query and without repeated slashes: a
     // location that starts with "//" would name another site.
@@ -10593,9 +10597,9 @@ async function startSimulator(options) {
       const routed = trace.getStore();
       if (routed) routed.httpError = { code: route.code ?? 'PAGE_NOT_FOUND', message };
     }
-    // Recorded for GET. A form post is not checked.
-    const queryRefusal = req.method === 'GET' ? pageQueryRefusal(url, pageObserved) : null;
-    if (queryRefusal) return refusePageAddress(res, url, queryRefusal, pageObserved);
+    // A form post is not checked.
+    const queryRefusal = readsAddress ? pageQueryRefusal(url, pageObserved) : null;
+    if (queryRefusal) return refusePageAddress(req, res, url, queryRefusal, pageObserved);
     const nativeContext = trace.getStore();
     if (nativeEntries && (route || !routedPage || !access?.allowed))
       throw error('Native form page is not accessible.', 403);
@@ -11031,7 +11035,8 @@ async function startSimulator(options) {
     return { endpoint, kind, tracked, staticPath };
   };
   // request.params in ASP.NET order: the request's cookies, then form values, then query values, so the later source wins.
-  // The runtime's own session, visitor and anti-forgery cookies are never a parameter.
+  // The runtime's own session, visitor and anti-forgery cookies are never a parameter. The others are not enumerable: a
+  // page reads one by its name, and no output of the whole collection prints them.
   const requestParams = (req, url, form) => {
     const own = new Set([
       authSessions.name,
@@ -11044,7 +11049,11 @@ async function startSimulator(options) {
     const cookies = Object.entries(parseCookies(req.headers.cookie)).filter(
       ([name]) => !own.has(name) && !isPortalBindingCookie(name) && !isCookieChunk(name, authSessions.name),
     );
-    return { ...Object.fromEntries(cookies), ...form, ...Object.fromEntries(url.searchParams) };
+    const params = { ...form, ...Object.fromEntries(url.searchParams) };
+    for (const [name, value] of cookies)
+      if (!Object.hasOwn(params, name))
+        Object.defineProperty(params, name, { value, configurable: true, writable: true });
+    return params;
   };
   // The identity document of the listener that received the request (lib/runtime-identity.mjs).
   const identityDocument = (listener) =>

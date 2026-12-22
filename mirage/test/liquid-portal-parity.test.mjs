@@ -1742,7 +1742,7 @@ test('diagnostic/default mode: math filters promote real operands to decimal, di
   assert.equal(await render('{{ -5 | abs }}|{{ 5 | at_least: 7 }}|{{ 5 | at_most: 3 }}'), '5|7|3');
 });
 
-// @test-kind contract: request.params is the request's cookies, then form values, then query values (ASP.NET order), and the runtime's own session, visitor and anti-forgery cookies never reach a template.
+// @test-kind contract: request.params reads a cookie by its name only, below form and query values (ASP.NET order); the collection as a whole lists no cookie, and the runtime's own session, visitor and anti-forgery cookies never reach a template.
 test('request.params carries cookies below form and query values and never the runtime cookies', async (t) => {
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'liquid-params-cookies-'));
   ownedFixture(t).remove(() => fs.rm(dir, { recursive: true, force: true }));
@@ -1755,7 +1755,7 @@ test('request.params carries cookies below form and query values and never the r
     'page-templates/Main.pagetemplate.yml': 'adx_pagetemplateid: main\nadx_webtemplateid: main',
     'web-templates/Main.webtemplate.yml': 'adx_webtemplateid: main\nadx_name: Main',
     'web-templates/Main.webtemplate.source.html':
-      '<p id="theme">{{ request.params.theme }}</p>{% assign all = request.params | json %}{{ all | escape }}',
+      '<p id="theme">{{ request.params.theme }}</p><p id="color">{{ request.params["color"] }}</p>{% assign all = request.params | json %}{{ all | escape }}',
   };
   for (const [name, body] of Object.entries(files)) {
     await fs.mkdir(path.dirname(path.join(dir, name)), { recursive: true });
@@ -1780,7 +1780,8 @@ test('request.params carries cookies below form and query values and never the r
   assert.match(cookieOnly, /<p id="theme">dark<\/p>/);
   const page = await (await fetch(`${app.url}/?theme=light`, { headers: { cookie } })).text();
   assert.match(page, /<p id="theme">light<\/p>/);
-  assert.match(page, /&quot;color&quot;:&quot;blue&quot;/);
+  assert.match(page, /<p id="color">blue<\/p>/);
+  assert.match(page, /\{&quot;theme&quot;:&quot;light&quot;\}/, 'the collection holds the query value and no cookie');
   assert.doesNotMatch(page, /&quot;theme&quot;:&quot;dark&quot;/);
   for (const secret of [
     sessionName,

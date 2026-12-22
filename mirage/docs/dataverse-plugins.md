@@ -332,9 +332,10 @@ an alternate key binds its row and keeps the key in the Target.
   | only the first or a middle one        | the state is ignored, the other columns are written                                              |
   | only the last one                     | 400 `0x80048408` "-1 is not a valid state code on `<table>` with Id `<id>`."; nothing is written |
 
-  This was recorded on the Web API, the first row also through `IOrganizationService`; SOAP runs the same message. The
-  diagnostics list shows
-  `UPDATE_MULTIPLE_TARGET_REPEATED` with the ignored columns. CLR bulk handlers may replace
+  This was recorded on the Web API, the first row also through `IOrganizationService`; SOAP runs the same message. Every
+  recorded entry carried both columns. When an entry has only one of them, Mirage takes the state of the first entry, or
+  none. UpsertMultiple was not recorded with a repeated row: Mirage writes the first entry only. The diagnostics list shows
+  `UPDATE_MULTIPLE_TARGET_REPEATED` with the ignored columns, a replaced state among them. CLR bulk handlers may replace
   PreOperation Targets attribute collections; PostOperation Target changes reach later steps but not the saved row.
 
 - **Availability.** SDK CreateMultiple and UpdateMultiple work on a table whose catalogue has the message's filter

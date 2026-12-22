@@ -55,6 +55,24 @@ test('private-site admission uses a separate local Entra session and only its ap
   assert.equal((await browser.request('/')).status, 401, 'an inactive fixture contact loses admission');
 });
 
+// @test-kind observation: hosted private site, 2026-12-22, two equal runs: a refused path answers 500 before the sign-in, a refused query only after it. HEAD takes the status of GET (not recorded).
+test('a private site refuses a path before the sign-in and a query after it', async (t) => {
+  const { app } = await simulator(t, ENTRA, initialState(), {
+    observed,
+    identityProvider: { privateSiteContactIds: ['alex'] },
+  });
+  const browser = client(app);
+  for (const method of ['GET', 'HEAD'])
+    for (const path of ['/a%26b/', '/a&b/', '/a%3Cb/', '/a%3Eb/']) {
+      const answer = await browser.request(path, { ...navigation, method });
+      assert.equal(answer.status, 500, `${method} ${path}`);
+      assert.doesNotMatch(await answer.text(), /id="user"|a&b/);
+    }
+  const query = await browser.request('/?q=%3Cb', navigation);
+  assert.equal(query.status, 302);
+  assert.equal(new URL(query.headers.get('location')).pathname, '/azuread/oauth2/authorize');
+});
+
 test('first private admission can choose an identity while ordinary portal sign-in keeps a silent prompt', async (t) => {
   const settings = [...ENTRA, ['Authentication/OpenIdConnect/AzureAD/Prompt', 'none']];
   const { app, idp } = await simulator(t, settings, initialState(), {

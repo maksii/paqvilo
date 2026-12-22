@@ -1,4 +1,4 @@
-// @test-kind contract: request.params on the account page and on the quick view document carries the request's cookies and never the runtime's own cookies.
+// @test-kind contract: request.params on the account page and on the quick view document reads the request's cookies by name, lists none of them and never holds the runtime's own cookies.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -11,9 +11,9 @@ import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.m
 
 const WEBSITE = '5b1c2d3e-0000-4000-8000-00000000d00d';
 const WIDGET = '5b1c2d3e-0000-4000-8000-00000000f00d';
-// A loop over request.params prints nothing on a hosted site, so the pages print every parameter as json.
-const PARAMS = '{% assign all = request.params | json %}{{ all | escape }}';
-const THEME = '&quot;theme&quot;:&quot;dark&quot;';
+// The pages print one cookie by its name, and every listed parameter as json.
+const PARAMS = '{% assign all = request.params | json %}{{ request.params.theme }}{{ all | escape }}';
+const LISTED_THEME = '&quot;theme&quot;';
 
 const files = {
   'website.yml': `adx_name: Params site\nadx_websiteid: ${WEBSITE}\nadx_defaultlanguage: lang-en\nadx_website_language: 1033`,
@@ -108,7 +108,7 @@ test('the account page request.params carries the request cookies and not the ru
       headers: { cookie: cookie + '; ' + marker + '=fixture-mfa-marker' },
     })
   ).text();
-  assert.ok(page.includes(THEME));
+  assert.match(page, /<p id="account">dark\{\}<\/p>/);
   assert.equal(page.includes(sessionName), false, 'the runtime session cookie is not a parameter');
   assert.equal(page.includes('session-secret-4c2e'), false, 'the runtime session value is not a parameter');
   assert.equal(page.includes(marker), false, 'the remembered MFA browser cookie is not a parameter');
@@ -122,6 +122,7 @@ test('the quick view document layout carries the request cookies and not the run
   const url = `${app.url}/_portal/quickform-template-path/${WEBSITE}?entityname=widget&controlid=Details&entityid=${WIDGET}`;
   const page = await (await fetch(url, { headers: { cookie } })).text();
   assert.match(page, /data-theme="dark"/);
-  assert.ok(page.includes(THEME));
+  assert.match(page, /content="dark\{&quot;entityname&quot;:&quot;widget&quot;/);
+  assert.equal(page.includes(LISTED_THEME), false, 'no cookie is listed');
   assert.equal(page.includes(sessionName), false, 'the runtime session cookie is not a parameter');
 });
