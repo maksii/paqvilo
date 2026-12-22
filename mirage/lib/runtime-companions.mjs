@@ -16,6 +16,7 @@ export async function launchRuntimeCompanions(
     dataverse,
     applications,
     outboundPolicy: (plan) => companionPolicy(host.pluginOutbound(), plan),
+    managedIdentity: host.managedIdentity,
     attach: (plan) =>
       change(() =>
         attachCompanionOverrides(plan, {

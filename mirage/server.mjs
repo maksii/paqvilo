@@ -6880,7 +6880,8 @@ export async function createSimulator(options) {
         return json(target, status, value, answered, options);
       },
       jsonBody,
-      change,
+      // A visitor's write commits beside a write whose CLR step waits for a service, as an organization request does.
+      change: (fn) => store.runPluginCallback(fn) ?? change(fn),
       onError: (cause, response) => {
         if (context) context.error = cause;
         recordDiagnostic({

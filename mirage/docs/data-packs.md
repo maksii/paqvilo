@@ -272,6 +272,19 @@ profiles:
   Restart the profile after changing it. The registration's grants and roles still apply.
   Use `MIRAGE_AUTHORITY_URL` with `/oauth2/v2.0/token` for local grants. Keep credentials out of configuration,
   command arguments and logs.
+- `managedIdentity: true` lets a service get tokens from the local
+  [managed identity endpoint](dataverse-api.md#managed-identity-and-federated-credentials) with `DefaultAzureCredential`
+  or another Azure identity library. It selects the first of `dataverse.managedIdentities`. Give a client ID, such as
+  `managedIdentity: 33333333-3333-4333-8333-333333333333`, to select another one; the service then also gets
+  `AZURE_CLIENT_ID`. The other variables follow `dataverse.managedIdentity.mode`:
+  - `appservice`: `IDENTITY_ENDPOINT` and `IDENTITY_HEADER`.
+  - `imds`: `AZURE_POD_IDENTITY_AUTHORITY_HOST` and `IMDS_ENDPOINT`.
+  - `arc`: `IDENTITY_ENDPOINT` and `IMDS_ENDPOINT`. Microsoft's libraries read Arc secrets only from the Azure Arc agent
+    folder, so use this mode with your own client.
+
+  Startup fails without the local Dataverse API or a matching identity, or if `env` or `passEnv` names one of these
+  variables. Mirage masks the identity header in logs, traces and captured stderr.
+
 - In `env` and `environmentVariables`, `${tenantId}` and `${authorityUrl}` use the running Dataverse API.
   `${clientId}` and `${clientSecret}` use the service's own local application. Startup fails if the requested
   identity is unavailable. Services can share origins but cannot reference a sibling's credentials.

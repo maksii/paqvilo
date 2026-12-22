@@ -7,7 +7,7 @@ import { uuidV5 } from './uuid-v5.mjs';
  * second is the floor of the range, so such a follow-up write reaches the job locally as well. */
 export const ASYNC_START_DELAY_MS = 1000;
 
-const GUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const GUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Setting names mapped to their wire form on the token endpoint (grant_type values).
 export const GRANT_TYPES = {
   client_credentials: 'client_credentials',
@@ -343,13 +343,30 @@ export function standaloneDataverseSettings(kind, value, extra = {}) {
   return settings;
 }
 
+// Host casing, a default port and a trailing slash do not tell two resources apart.
+export const resourceKey = (value) => URL.parse(value)?.href.replace(/\/$/, '');
+
+// managedIdentity.resourceAliases: http(s) URLs that name the local organization in a token request.
+function managedIdentityResourceAliases(value, label) {
+  if (!Array.isArray(value)) throw new Error(`${label} must be an array`);
+  const seen = new Set();
+  return value.map((item, index) => {
+    const url = typeof item === 'string' ? URL.parse(item) : null;
+    if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password || /[?#]/.test(item))
+      throw new Error(`${label}[${index}] must be an http(s) URL without credentials, a query or a fragment`);
+    if (seen.has(resourceKey(item))) throw new Error(`${label}[${index}] must be unique`);
+    seen.add(resourceKey(item));
+    return item;
+  });
+}
+
 export function dataverseSettings(value, label = 'dataverse') {
   if (value === undefined || value === false) return { enabled: false };
   const input = value === true ? {} : plainObject(value, label);
   knownKeys(input, TOP_KEYS, label);
   if (input.managedIdentity !== undefined) {
     plainObject(input.managedIdentity, `${label}.managedIdentity`);
-    knownKeys(input.managedIdentity, ['mode'], `${label}.managedIdentity`);
+    knownKeys(input.managedIdentity, ['mode', 'resourceAliases'], `${label}.managedIdentity`);
     if (!['appservice', 'imds', 'arc'].includes(input.managedIdentity.mode ?? 'appservice'))
       throw new Error(`${label}.managedIdentity.mode must be appservice, imds or arc`);
   }
@@ -388,7 +405,17 @@ export function dataverseSettings(value, label = 'dataverse') {
     users: list(input.users, 'users').map((item, index) => user(item, `${label}.users[${index}]`)),
     serviceProtection: serviceProtection(input.serviceProtection),
     ...(input.managedIdentity !== undefined
-      ? { managedIdentity: { mode: input.managedIdentity.mode ?? 'appservice' } }
+      ? {
+          managedIdentity: {
+            mode: input.managedIdentity.mode ?? 'appservice',
+            ...(input.managedIdentity.resourceAliases !== undefined && {
+              resourceAliases: managedIdentityResourceAliases(
+                input.managedIdentity.resourceAliases,
+                `${label}.managedIdentity.resourceAliases`,
+              ),
+            }),
+          },
+        }
       : {}),
     managedIdentities: list(input.managedIdentities, 'managedIdentities').map((item, index) =>
       managedIdentity(item, `${label}.managedIdentities[${index}]`, resourceIds),

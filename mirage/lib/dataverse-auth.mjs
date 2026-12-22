@@ -538,9 +538,10 @@ export function createAuthority({
     });
   };
 
-  // Managed identity token (IMDS or App Service): app-only, appid = the identity's client id. Null when the resource is not this directory's.
+  // Managed identity token (IMDS or App Service): app-only, appid = the identity's client id. The resource is
+  // Dataverse or a registered application's API, as for client_credentials. Null when it is not this directory's.
   const issueManagedIdentityToken = ({ origin, clientId, resource, now = clock() }) => {
-    if (!acceptedResource(resource, origin)) return null;
+    if (!acceptedResource(resource, origin, applications())) return null;
     const iat = Math.floor(now / 1000);
     const appId = String(clientId).toLowerCase();
     return {

@@ -1773,6 +1773,16 @@ export function createMetadataService({
     return [...new Set(names.map((name) => name.toLowerCase()))].sort((a, b) => Number(a > b) - Number(a < b));
   }
 
+  // One read asks for a table's columns several times. A loaded schema object never changes (an edit yields another
+  // object), so its column definitions are built once and shared: callers copy a definition before they change it.
+  const solutionColumns = new WeakMap();
+  function solutionColumnsOf(root, logical) {
+    if (!solutionColumns.has(root)) solutionColumns.set(root, new Map());
+    const tables = solutionColumns.get(root);
+    if (!tables.has(logical)) tables.set(logical, tableFields(root, logical));
+    return tables.get(logical);
+  }
+
   // The columns of a table: s is its Solution schema table, m its mapping.
   function columnsOf(root, logical, s, m) {
     const thin = mappedColumns(m);
@@ -1784,7 +1794,12 @@ export function createMetadataService({
     );
     const declaresColumns = s?.schemaComplete || s?.completeFile || Object.keys(s?.attributes ?? {}).length > 0;
     const fields = s
-      ? { ...(!declaresColumns ? thin : {}), ...standardFields(logical), ...tableFields(root, logical), ...custom }
+      ? {
+          ...(!declaresColumns ? thin : {}),
+          ...standardFields(logical),
+          ...solutionColumnsOf(root, logical),
+          ...custom,
+        }
       : { ...thin, ...standardFields(logical), ...custom };
     // A status or status reason without an exported definition has the system one.
     const choices = editedChoices({ dataverse: { globalOptionSets: read(globalOptionSets) } });

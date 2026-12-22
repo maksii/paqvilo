@@ -1839,6 +1839,7 @@ function hostLifecycle(c) {
           get managedIdentities() {
             return managedIdentities();
           },
+          resourceAliases: c.organization.settings.managedIdentity?.resourceAliases,
         },
         origin: c.dataverse.origin,
         mode: managedIdentityMode,

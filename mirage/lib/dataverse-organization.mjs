@@ -13,7 +13,7 @@ import { mergedGlobalOptionSets, fieldsWithStandard } from './dataverse-standard
 import { contextUrl } from './dataverse-odata.mjs';
 import { DataError } from './data-error.mjs';
 import { EXTENSIONS } from './dataverse-extensions.mjs';
-import { ownsChange, runOwned, runAtomic } from './dataverse-transaction-context.mjs';
+import { besideWaitingStep, ownsChange, runOwned, runAtomic } from './dataverse-transaction-context.mjs';
 import { clockFunction, storeScheduler, systemClock, systemIds } from './runtime-clock.mjs';
 import { collectPackExport } from './pack-exports.mjs';
 import { currentMetadataDocument } from './dataverse-metadata-document.mjs';
@@ -271,7 +271,12 @@ async function composeOrganizationRuntime({
   // Record writes from inside a $batch skip `change` (see inBatch); other record writes use the caller's change.
   // The slot owner is marked (runOwned), so a nested recordChange from inside the slot (a message handler called by a flow
   // run, a plug-in writing through the SDK) joins it instead of waiting on itself.
-  const recordChange = (fn) => (ownsChange() ? fn() : change(() => runOwned(fn)));
+  // A request that arrives while a CLR step waits for its service does not take the slot: the step's write holds it.
+  const recordChange = (fn) => {
+    if (ownsChange()) return fn();
+    const owned = () => runOwned(fn);
+    return besideWaitingStep(store, owned) ?? change(owned);
+  };
 
   // The exported type code of a table, else the stable local one.
   const tableTypeCode = (logical) =>

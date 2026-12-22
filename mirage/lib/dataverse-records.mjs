@@ -2106,13 +2106,15 @@ export function createRecordHandlers({
   // Collection projection is synchronous. Reuse derived definitions only while
   // shaping that page; the next request must observe source/metadata changes.
   let projectionFields = null;
+  let projectionMasks = null;
   const projectPage = (fn) => {
-    const previous = projectionFields;
+    const previous = [projectionFields, projectionMasks];
     projectionFields ??= new Map();
+    projectionMasks ??= new Map();
     try {
       return fn();
     } finally {
-      projectionFields = previous;
+      [projectionFields, projectionMasks] = previous;
     }
   };
   const declaredFields = (logical, includeNonOData = false) => {
@@ -2121,6 +2123,14 @@ export function createRecordHandlers({
     const fields = metadata?.recordFields?.(logical, { includeNonOData });
     projectionFields?.set(key, fields);
     return fields;
+  };
+  // The few declared columns a rule applies to: every row of a page needs them, so the wide table is searched once.
+  const declaredWhere = (logical, rule) => {
+    const key = `${logical}:${rule.name}`;
+    if (projectionFields?.has(key)) return projectionFields.get(key);
+    const found = Object.entries(declaredFields(logical, true) ?? {}).filter(([, field]) => rule(field));
+    projectionFields?.set(key, found);
+    return found;
   };
   const readFieldsOf = (logical) => {
     if (projectionFields?.has(logical)) return projectionFields.get(logical);
@@ -3083,7 +3093,13 @@ export function createRecordHandlers({
   // Only entity rows and explicitly declared expanded relationships participate.
   // Run after row/column projection so metadata order cannot admit a hidden field.
   const propertyOrderOf = (c, mapping, form) =>
-    c.propertyOrder?.(mapping.logicalName, form) ?? metadata?.httpPropertyOrder?.(mapping.logicalName);
+    c.propertyOrder?.(mapping.logicalName, form) ?? metadataOrderOf(c, mapping.logicalName);
+  // The order derives from every column definition of the table: a request that reads many rows derives it once.
+  function metadataOrderOf(c, logical) {
+    const orders = (c.metadataOrders ??= new Map());
+    if (!orders.has(logical)) orders.set(logical, metadata?.httpPropertyOrder?.(logical));
+    return orders.get(logical);
+  }
   function orderHttpRow(c, mapping, formatted, expand = []) {
     if (!c.dataverseHttpReader) return formatted;
     const result = httpRow(c, mapping, orderODataProperties(formatted, propertyOrderOf(c, mapping)), readDefinition);
@@ -3331,6 +3347,14 @@ export function createRecordHandlers({
   }
 
   function columnNamesOf(mapping) {
+    const key = `${mapping.logicalName}:names`;
+    const known = projectionFields?.get(key);
+    if (known) return known;
+    const found = readColumnNames(mapping);
+    projectionFields?.set(key, found);
+    return found;
+  }
+  function readColumnNames(mapping) {
     const names = [mapping.idColumn, ...(metadata?.recordFields ? [] : TABLE_COLUMNS)];
     const moneys = [];
     const dateColumns = [];
@@ -3797,14 +3821,11 @@ export function createRecordHandlers({
       if (UNDECLARED_STAMPS.has(column) && !Object.hasOwn(all, column)) delete formatted[key];
     }
   }
+  const invalidODataField = (field) =>
+    (field.dataverseMetadata?.IsValidODataAttribute ?? field.columnMetadata?.isValidODataAttribute) === false;
   function removeInvalidODataFields(mapping, formatted) {
-    const all = declaredFields(mapping.logicalName, true);
-    if (!all) return;
-    for (const [name, field] of Object.entries(all)) {
-      if ((field.dataverseMetadata?.IsValidODataAttribute ?? field.columnMetadata?.isValidODataAttribute) !== false)
-        continue;
+    for (const [name] of declaredWhere(mapping.logicalName, invalidODataField))
       for (const key of Object.keys(formatted)) if (key === name || key.startsWith(`${name}@`)) delete formatted[key];
-    }
   }
   function projectExpandedRows(c, mapping, formatted, expand) {
     for (const spec of expand) {
@@ -3835,7 +3856,13 @@ export function createRecordHandlers({
     removeUndeclaredStamps(mapping, formatted);
     removeUnreadableFields(mapping, formatted, allColumns);
     nullAdminOnlyFields(c, mapping, formatted);
-    runHooks('project', c, mapping, formatted, { single, whole, lead, ordered });
+    runHooks('project', c, mapping, formatted, {
+      single,
+      whole,
+      lead,
+      ordered,
+      maskNames: projectionMasks ?? undefined,
+    });
     projectExpandedRows(c, mapping, formatted, expand);
   }
   // The administrator-only columns of a table (ADMIN_READ_COLUMNS), for this caller: none for a System Administrator.
@@ -3868,9 +3895,7 @@ export function createRecordHandlers({
   // is<column>set column answers for (shapeValueFlags).
   function removeUnreadableFields(mapping, formatted, allColumns = false) {
     const all = declaredFields(mapping.logicalName, true);
-    if (!all) return;
-    for (const [name, field] of Object.entries(all)) {
-      if (!unreadableField(field)) continue;
+    for (const [name, field] of declaredWhere(mapping.logicalName, unreadableField)) {
       const held = name in formatted;
       for (const key of Object.keys(formatted)) {
         const base = key.split('@')[0];
@@ -3884,9 +3909,9 @@ export function createRecordHandlers({
   function shapeValueFlags(c, mapping, row, formatted) {
     const selected = parseSelect(c.url.searchParams.get('$select'));
     const all = declaredFields(mapping.logicalName, true) ?? {};
-    for (const [name, field] of Object.entries(all)) {
+    for (const [name] of declaredWhere(mapping.logicalName, unreadableField)) {
       const flag = `is${name}set`;
-      if (!unreadableField(field) || !all[flag] || (selected != null && !selected.includes(flag))) continue;
+      if (!all[flag] || (selected != null && !selected.includes(flag))) continue;
       formatted[flag] = row[name] != null && row[name] !== '';
     }
   }
@@ -4391,9 +4416,10 @@ export function createRecordHandlers({
     if (!fs) return row;
     // A FetchXML result is a multiple-record read: masking rules apply unless UnMaskedData and CanReadUnmasked All Records.
     const view = { unmask: c.unmasked === true, single: false };
-    let out = fs.mask(c.user, mapping.logicalName, row, { view });
+    const resolved = projectionMasks ?? undefined;
+    let out = fs.mask(c.user, mapping.logicalName, row, { view, resolved });
     for (const [alias, logical] of Object.entries(info.aliases ?? {}))
-      out = fs.mask(c.user, logical, out, { prefix: `${alias}.`, view });
+      out = fs.mask(c.user, logical, out, { prefix: `${alias}.`, view, resolved });
     for (const column of info.columns ?? []) {
       if (!column.aliased || column.aggregate != null || out[column.key] == null) continue;
       const value = fs.maskValue(c.user, column.entity, column.attribute, out[column.key], view);
