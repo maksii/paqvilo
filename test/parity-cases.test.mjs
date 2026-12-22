@@ -1058,11 +1058,16 @@ function writeAdapter(root, surface, source) {
 function collectHooks() {
   const tests = [];
   const hooks = [];
+  const hookOptions = [];
   return {
     tests,
     hooks,
+    hookOptions,
     test: (name, fn) => tests.push({ name, fn }),
-    after: (fn) => hooks.push(fn),
+    after: (fn, options) => {
+      hooks.push(fn);
+      hookOptions.push(options);
+    },
     async runAll() {
       const outcomes = new Map();
       for (const { name, fn } of tests) {
@@ -1111,7 +1116,8 @@ test('replayParityDirectory: a stateful adapter is opened once per file, shared 
   writeAdapter(root, SURFACE, STATEFUL_ADAPTER);
   const collector = collectHooks();
   await replayParityDirectory(directoryOptions(root, collector));
-  assert.equal(collector.hooks.length, 1);
+  // The hook may have to wait for every case of the file, so the limit of one test (--test-timeout) is not its own.
+  assert.deepEqual(collector.hookOptions, [{ timeout: Infinity }]);
   assert.deepEqual(globalThis.parityTestLog, []);
   const outcomes = await collector.runAll();
   assert.equal(outcomes.get(`${SURFACE}/${SUITE}#add`), null);

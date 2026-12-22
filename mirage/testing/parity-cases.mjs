@@ -848,8 +848,9 @@ export async function replayParityDirectory(options = {}) {
       knownGaps: readKnownGaps(gapDir, surface),
     });
     // Node starts the hooks once every test registered so far has ended, and runs each only once. With a name filter that
-    // is while adapters are still imported: the skipped tests end at once. So the hook waits for the cases of its file.
-    if (adapter.close) after(() => Promise.allSettled(ended).then(adapter.close));
+    // is while adapters are still imported: the skipped tests end at once. So the hook waits for the cases of its file, and
+    // the limit of one test (--test-timeout) is no limit for all of them.
+    if (adapter.close) after(() => Promise.allSettled(ended).then(adapter.close), { timeout: Infinity });
     registered += loaded.cases.length;
   }
   return { files: files.length, cases: registered };
