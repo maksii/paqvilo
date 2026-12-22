@@ -205,7 +205,7 @@ test('capture client preserves incomplete reports and other errors preserve the 
   const client = await connectRuntime({
     origin: 'http://127.0.0.1:9999',
     fetchImpl: async (url) =>
-      url.endsWith('/status')
+      url.includes('/api/status')
         ? Response.json({})
         : url.includes('/state?')
           ? Response.json({ csrf: 'synthetic' })
@@ -218,7 +218,7 @@ test('capture client preserves incomplete reports and other errors preserve the 
   const empty = await connectRuntime({
     origin: 'http://127.0.0.1:9999',
     fetchImpl: async (url) =>
-      url.endsWith('/status')
+      url.includes('/api/status')
         ? Response.json({})
         : url.includes('/state?')
           ? Response.json({ csrf: 'synthetic' })
@@ -299,7 +299,7 @@ test('a running-runtime capture waits without a deadline, reports progress every
     calls.push(req.url);
     res.setHeader('content-type', 'application/json');
     req.resume();
-    if (req.url.endsWith('/status')) return res.end(JSON.stringify({ sourceDir }));
+    if (req.url.includes('/api/status')) return res.end(JSON.stringify({ sourceDir }));
     if (req.url.includes('/state?'))
       return res.end(
         JSON.stringify({

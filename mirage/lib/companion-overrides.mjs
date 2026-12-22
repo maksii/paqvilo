@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { bindCompanionCredentials, companionReader } from './companion-credentials.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { applyEnvironmentOverrides, environmentVariableTable } from './sim-environment-routes.mjs';
-import { closeMatches } from './close-matches.mjs';
+import { assertKnownNames } from './known-names.mjs';
 import { checkOperationOverrides } from './operation-override-route.mjs';
 
 const VALUE = 'environmentvariablevalue';
@@ -165,16 +165,9 @@ function restoration(store, { values, rules, operations }, scoped) {
 }
 
 // The administration validators below do not know which service asked. Name it, and what its key was probably meant to be.
-function assertKnownNames(apps, store, host, error) {
-  const check = (app, setting, kind, known) => {
-    for (const key of Object.keys(app[setting] ?? {})) {
-      const names = known();
-      if (names.includes(key)) continue;
-      const matches = closeMatches(key, names);
-      const hint = matches.length ? ` Close matches: ${matches.join(', ')}.` : '';
-      throw error(`Companion service ${app.name}: ${setting} names an unknown ${kind} '${key}'.${hint}`, 404);
-    }
-  };
+function assertKnownOverrides(apps, store, host, error) {
+  const check = (app, setting, kind, known) =>
+    assertKnownNames(app[setting], { at: `Companion service ${app.name}: ${setting}`, kind, known, error });
   for (const app of apps) {
     check(app, 'pluginRules', 'rule', () => store.state.plugins.map((rule) => rule.id));
     check(app, 'operations', 'operation', () => host.operations().map((item) => item.key));
@@ -182,7 +175,7 @@ function assertKnownNames(apps, store, host, error) {
 }
 
 export async function attachCompanionOverrides(plan, { store, host, saveState, editRuleBatch, error, change }) {
-  assertKnownNames(plan.apps ?? [], store, host, error);
+  assertKnownOverrides(plan.apps ?? [], store, host, error);
   const policy = stagePolicy(host, plan, error);
   const assertWritable = guard(plan, error);
   if (![plan.values, plan.rules, plan.operations].some((entries) => Object.keys(entries).length)) {
@@ -200,7 +193,7 @@ export async function attachCompanionOverrides(plan, { store, host, saveState, e
   rebase(state);
   const scoped = Object.keys(plan.values).length ? scopedVariables(store, plan.values) : null;
   const project = restoration(store, plan, scoped);
-  store.companionScope = { project, assertWritable };
+  store.companionScope = { project, assertWritable, controlsRule: (id) => Object.hasOwn(plan.rules, id) };
   try {
     policy.apply();
     await saveState(state, { rebase });

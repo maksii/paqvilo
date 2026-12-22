@@ -38,8 +38,12 @@ transaction, so the message rolls back with it.
   `deadLetter: false`.
 - A `scheduledEnqueueTime` hides the message until due. Time comes from the injected clock, else the store's, so a
   test can move a fixed clock to expire locks and release scheduled messages.
-- Not modelled: a topic is one entity with one implicit subscription; no rules, filters, sessions, auto-forwarding or
-  time-to-live. The descriptor is `message-bus:local` at `behaviour`.
+- `queues` and `topics` declare entities with their own delivery limit, lock time and subscription filters:
+  [Service Bus entities](azure-sdk-endpoints.md#service-bus-entities). An undeclared topic is one entity with one implicit
+  subscription. Sessions, SQL filters and auto-forwarding are not modelled. The descriptor is `message-bus:local` at
+  `behaviour`.
+- Processes with an Azure SDK client can use the same entities through the
+  [Service Bus endpoint](azure-sdk-endpoints.md).
 
 ## Queue message fields
 
@@ -115,14 +119,15 @@ per kind, and the normalized result parses again unchanged. A refusal names the 
 `Unknown sites.example.mirage.providers.messaging.sb key 'retry' for kind servicebus-emulator` or
 `sites.example.mirage.providers.messaging.sb.connectionString is required (env:NAME)`.
 
-| Key                                         | Values                                                                                                                                                            |
-| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `providers.messaging.<id>.kind`             | Required: `local-queue`, `servicebus-emulator` or `pack:<packId>/<name>`. An undeclared `local` id is added as `local-queue` with the default retry.              |
-| `providers.messaging.<id>.retry`            | `local-queue` and pack kinds: `maxAttempts` 1–100, `backoffMs` at most 32 delays of 0–86400000, `deadLetter`. Not for the emulator: its `config.json` owns those. |
-| `providers.messaging.<id>.lockDurationMs`   | `local-queue` only; 1000–300000.                                                                                                                                  |
-| `providers.messaging.<id>.connectionString` | Required for `servicebus-emulator`; `env:NAME` only. The endpoint must be `sb://` on loopback with `UseDevelopmentEmulator=true`.                                 |
-| `providers.messaging.<id>.amqpPort`         | `servicebus-emulator` only; default 5672. The port in `Endpoint` is the management port, not used for AMQP.                                                       |
-| `providers.messaging.endpoints`             | `{ '<serviceendpoint id or name>': '<provider id>/<entity>' }`; the provider id must be declared.                                                                 |
+| Key                                          | Values                                                                                                                                                            |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `providers.messaging.<id>.kind`              | Required: `local-queue`, `servicebus-emulator` or `pack:<packId>/<name>`. An undeclared `local` id is added as `local-queue` with the default retry.              |
+| `providers.messaging.<id>.retry`             | `local-queue` and pack kinds: `maxAttempts` 1–100, `backoffMs` at most 32 delays of 0–86400000, `deadLetter`. Not for the emulator: its `config.json` owns those. |
+| `providers.messaging.<id>.lockDurationMs`    | `local-queue` only; 1000–300000.                                                                                                                                  |
+| `providers.messaging.<id>.queues`, `.topics` | `local-queue` only: [declared entities](azure-sdk-endpoints.md#service-bus-entities).                                                                             |
+| `providers.messaging.<id>.connectionString`  | Required for `servicebus-emulator`; `env:NAME` only. The endpoint must be `sb://` on loopback with `UseDevelopmentEmulator=true`.                                 |
+| `providers.messaging.<id>.amqpPort`          | `servicebus-emulator` only; default 5672. The port in `Endpoint` is the management port, not used for AMQP.                                                       |
+| `providers.messaging.endpoints`              | `{ '<serviceendpoint id or name>': '<provider id>/<entity>' }`; the provider id must be declared.                                                                 |
 
 `api.providers.messaging` is `{ bus, buses, settings, organizationUri }`: `bus` is the default (local) bus; `buses`
 holds every declared provider by id (`local-queue` ids share the local table, a `servicebus-emulator` id is the core

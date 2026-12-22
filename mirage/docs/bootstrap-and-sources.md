@@ -47,7 +47,7 @@ metadata and packs supply project behaviour. State writes follow the
   stay as they were too.
 - Every Solution re-scan (a reload, or a deployment-profile change through `PUT /_sim/api/environment/profiles`) is
   compared with the last accepted scan. A new error (for example `SOLUTION_ROOT_READ_FAILED` for a root renamed during a
-  checkout, or `SOLUTION_XML_INVALID`) rejects it with 409 `SOURCE_RELOAD_REJECTED`: portal, metadata, environment
+  checkout, or `SOLUTION_XML_INVALID`) rejects it with 409 `SOURCE_RELOAD_REJECTED` (`SourceReloadRejected` in the API answer): portal, metadata, environment
   variables and registrations stay as they were, the watcher records `RELOAD_FAILED`, and the rejected scan never
   becomes the baseline. An error already present at startup (invalid XML, for example) does not block later reloads.
 - A change reported while a reload reads the sources gets a reload of its own, also when the first one failed (a
@@ -71,8 +71,10 @@ Solution layers, tables, relationships, environment variables, plug-in assemblie
 [table sizes](runtime-performance.md#table-sizes-and-heap) and findings.
 
 - `pluginSteps` lists each registered step with the status and message [preflight](capabilities-and-preflight.md) gives
-  it; the text names every step that does not run. The verdict takes uploaded assemblies, data-pack handlers and web
-  hooks into account, so `PLUGIN_STEP_UNSUPPORTED` in the report, `inspect` and the runtime's diagnostics names only steps
+  it; the text names every step that does not run. The verdict takes uploaded assemblies, data-pack handlers, web
+  hooks and the default modes of the `operations` setting and the packs into account. `--profile ID` adds those of a
+  catalogue startup profile. A mode chosen in `/_sim/` belongs to a running state and shows only there. So
+  `PLUGIN_STEP_UNSUPPORTED` in the report, `inspect` and the runtime's diagnostics names only steps
   no configuration of this runtime can run. When a pack cannot be loaded the report says so
   (`PLUGIN_STEP_HANDLERS_UNRESOLVED`) and judges the steps from the Solution files.
 - `diagnostics` lists a finding once. `origin` names the stage that found it: `portal`, `solution`, `metadata` or

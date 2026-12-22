@@ -27,6 +27,12 @@ for (const [name, path, pattern, missing] of [
     'PAQ_TEST_MISSING_DOTNET',
   ],
   [
+    'Azure .NET SDKs',
+    'mirage/test-sdk/azure-clients/gate.test.mjs',
+    'Azure SDK clients use',
+    'PAQ_TEST_MISSING_DOTNET',
+  ],
+  [
     'MSAL.NET certificate SDK',
     'mirage/test-sdk/cert-auth/gate.test.mjs',
     'MSAL.NET WithCertificate',

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createSimulator } from '../api.mjs';
+import { bootstrapReport, resolveReportInputs } from '../bootstrap-report.mjs';
 import { runMirageCommand } from '../cli-command.mjs';
 import { buildPreflightReport, preflight, preflightExitCode } from '../lib/capability-report.mjs';
 import { pluginReadinessRequirements } from '../lib/plugin-readiness.mjs';
@@ -87,9 +88,15 @@ test(
     const strict = await run(clr, '--strict', '--json');
     assert.equal(strict.status, 1, strict.stderr);
     assert.equal(JSON.parse(strict.stdout).requirements.find((row) => row.id === TOOLCHAIN).blocking, true);
-    const placeholder = await run(await project('placeholder.project.json', { uploadedAssemblies: 'placeholder' }));
-    assert.equal(placeholder.status, 0, placeholder.stderr);
-    assert.doesNotMatch(placeholder.stdout, /toolchain/);
+    // The setting for all uploaded assemblies, and the default mode of this one step.
+    for (const [name, settings] of Object.entries({
+      placeholder: { uploadedAssemblies: 'placeholder' },
+      operations: { operations: { [STEP]: { mode: 'placeholder' } } },
+    })) {
+      const idle = await run(await project(`${name}.project.json`, settings));
+      assert.equal(idle.status, 0, idle.stderr);
+      assert.doesNotMatch(idle.stdout, /toolchain/, name);
+    }
   },
 );
 
@@ -135,6 +142,8 @@ test('preflight reports a stale build with its files until the rebuild; only str
   const report = JSON.parse(plain.stdout);
   const finding = report.diagnostics.find((item) => item.code === 'PLUGIN_ASSEMBLY_BUILD_STALE');
   assert.deepEqual([finding.file, finding.sourceFile, finding.severity], [build, source, 'warning']);
+  assert.equal(finding.reason, 'newer');
+  assert.equal(report.diagnostics.filter((item) => item.code === finding.code).length, 1);
   const text = await run();
   assert.equal(text.status, 0);
   assert.ok(text.stdout.includes(`missing plugin-build:${NAME}.dll - ${finding.message}`), text.stdout);
@@ -190,6 +199,32 @@ test('per-file findings of a missing folder are folded into the folder finding',
     [['PLUGIN_ASSEMBLY_BUILD_MISSING'], 0],
     'the exported file still runs, so a missing build only warns',
   );
+});
+
+test('two findings about one file or folder keep their own rows', () => {
+  const finding = (message) => ({ code: 'PLUGIN_ASSEMBLY_SOURCES_UNAVAILABLE', sourceRoot: '/invented/src', message });
+  assert.deepEqual(
+    pluginReadinessRequirements([], [finding('first'), finding('second')]).map((row) => [row.id, row.message]),
+    [
+      ['plugin-build:/invented/src', 'first'],
+      ['plugin-build:/invented/src#2', 'second'],
+    ],
+  );
+});
+
+test('the bootstrap report lists a missing builds folder or a missing build once', async (t) => {
+  const { dir, project } = await fixture(t);
+  const findings = async (name, folder) => {
+    const file = await project(name, { pluginAssemblyBuilds: folder });
+    const { diagnostics } = await bootstrapReport(await resolveReportInputs({ project: file }), { noCache: true });
+    const preflighted = JSON.parse((await command('preflight', '--project', file, '--json')).stdout).diagnostics;
+    const builds = (items) => items.filter((item) => item.code.startsWith('PLUGIN_ASSEMBLY_BUILD')).map((i) => i.code);
+    assert.deepEqual(builds(preflighted), builds(diagnostics));
+    return builds(diagnostics);
+  };
+  assert.deepEqual(await findings('absent.json', './absent'), ['PLUGIN_ASSEMBLY_BUILDS_UNAVAILABLE']);
+  await fs.mkdir(path.join(dir, 'empty'));
+  assert.deepEqual(await findings('empty.json', './empty'), ['PLUGIN_ASSEMBLY_BUILD_MISSING']);
 });
 
 test('a standalone project without Solutions passes preflight with a message that names the settings', async (t) => {

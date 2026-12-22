@@ -184,7 +184,7 @@ test('a sibling override failure stops the entire service group and releases the
   await fs.writeFile(config, JSON.stringify(incomplete));
   const missing = await run(['mirage', 'start', ...target, '--json']);
   assert.notEqual(missing.status, 0);
-  assert.match(missing.stdout + missing.stderr, /Missing dataset generator for data pack 'unregistered'/);
+  assert.match(missing.stdout + missing.stderr, /names the data pack 'unregistered', which is not registered/);
   const stateFile = path.join(directory, '.paqvilo/org/state.json');
   assert.deepEqual((await readStateFile(stateFile)).provenance.datasetSlices, ['common', 'one']);
   for (const name of ['one', 'two']) {

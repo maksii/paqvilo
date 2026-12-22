@@ -399,7 +399,12 @@ const tokenMatches = (header, token) => typeof token === 'string' && token.lengt
 
 export function createStaffSessionHandler({ sessions, csrf, json, readBody }) {
   const answerError = (res, error) =>
-    json(res, error.status ?? 500, { error: { message: error.message, code: error.code ?? 'StaffSessionError' } });
+    json(
+      res,
+      error.status ?? 500,
+      { error: { message: error.message, code: error.code ?? 'StaffSessionError' } },
+      error.responseHeaders ?? {},
+    );
   const serve = async (req, res) => {
     if (req.method === 'POST') {
       const body = await readBody(req);
@@ -418,7 +423,8 @@ export function createStaffSessionHandler({ sessions, csrf, json, readBody }) {
     if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !tokenMatches(req.headers['x-sim-csrf'], csrf()))
       throw missingCsrfToken();
     if (!['GET', 'POST', 'DELETE'].includes(req.method)) {
-      answerError(res, new DataError('Method not allowed.', 405, 'MethodNotAllowed'));
+      const allowed = { responseHeaders: { allow: 'GET, HEAD, POST, DELETE' } };
+      answerError(res, Object.assign(new DataError('Method not allowed.', 405, 'MethodNotAllowed'), allowed));
       return true;
     }
     try {

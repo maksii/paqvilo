@@ -1,5 +1,5 @@
-// The heap `paqvilo mirage serve` gives its runtime. It is a start option of the Node process, so the command that
-// starts the process reads it, before the runtime reads its configuration.
+// The heap `paqvilo mirage serve` gives its runtime, and `preflight` the process that loads the same sources. It is a
+// start option of the Node process, so the command that starts the process reads it, before the configuration is read.
 import { parseMirageOptions } from '../cli-options.mjs';
 import { nodeHeapOption } from './launch-settings.mjs';
 
@@ -29,11 +29,11 @@ async function configuredHeap(args, cwd) {
   return (await launchSettingsOf(cfg, args, project)).nodeHeapMb;
 }
 
-/** The heap in MB for these `mirage serve` arguments, or null. The runtime reports a mistake in them itself. */
+/** The heap in MB for these `mirage serve` or `preflight` arguments, or null. The command reports a mistake in them. */
 export async function serveHeap(argv, cwd = process.cwd()) {
   try {
     const { values, positionals } = parseMirageOptions(argv);
-    if (values.help || (positionals[0] ?? 'serve') !== 'serve') return null;
+    if (values.help || !['serve', 'preflight'].includes(positionals[0] ?? 'serve')) return null;
     const option = nodeHeapOption(values['node-heap']);
     if (option !== undefined) return option;
     return values.source && !values.site ? null : await configuredHeap(values, cwd);

@@ -326,10 +326,13 @@ async function projectReportInputs(args) {
 export async function resolveReportInputs(args) {
   assertSourceProfileFlags(args);
   assertSolutionOrder(args['solution-order'], args.project);
+  if (args.project && args.profile) throw new Error('Startup profiles belong to a catalogue site, not to --project.');
   if (args.project) return projectReportInputs(args);
   if (args.source && !args.site && args['source-profile'] && args['source-profile'] !== 'default')
     throw new Error('Include --site when using --source-profile with --source.');
-  return (await standaloneSiteInputs(args)) ?? portalReportInputs(args);
+  const standalone = await standaloneSiteInputs(args);
+  if (standalone && args.profile) throw new Error('Startup profiles require a Power Pages site.');
+  return standalone ?? portalReportInputs(args);
 }
 
 /** The inputs of a portal selected with --source or as a catalogue site. */
@@ -350,6 +353,8 @@ async function portalReportInputs(args) {
   }
   const sourceDir = args.source || cfg.sourceDir;
   const siteMirage = cfg?.mirageConfig;
+  // --profile replaces the settings a start with it replaces; without it these are the site's own.
+  const options = runtimeOptions({ catalogue: siteMirage, args: args.profile ? { profile: args.profile } : {} });
   // The same cache as `cli.mjs serve` for this site (next to its state; "default" without --site).
   const stateRoot = path.join(cfg?.stateDir ?? path.join(process.cwd(), '.paqvilo'), 'simulator');
   const selection =
@@ -382,11 +387,11 @@ async function portalReportInputs(args) {
     ...(siteMirage?.selectedPluginRoot ? { selectedPluginRoot: siteMirage.selectedPluginRoot } : {}),
     discovered: resolved.source === 'discovered',
     deploymentProfile: args['deployment-profile'],
-    deploymentProfiles: siteMirage?.deploymentProfiles,
+    deploymentProfiles: options.deploymentProfiles,
     // The data model of a YAML source: --data-model, else the catalogue site's (lib/importer.mjs).
     dataModel: args['data-model'] ?? siteMirage?.dataModel ?? undefined,
     origin: args.source ? null : (cfg.origin ?? null),
-    environmentVariables: {},
+    environmentVariables: options.startupProfile?.environmentVariables ?? {},
     lcid: Number(args.lcid ?? 1033),
     host: hostInputs(args, { catalogue: siteMirage, projectRoot: cfg?.configDir ?? process.cwd() }),
     stateFile: args.state ?? stateFor(resolved.roots),

@@ -46,14 +46,22 @@ export const withStepVerdicts = (diagnostics, operations) => [
   ...stepVerdicts(operations),
 ];
 
-/** What a runtime of these settings resolves its steps with: data packs, startup preset and assembly settings. */
+/** What a runtime of these settings resolves its steps with: data packs, startup preset, assembly and mode settings. */
 export function hostInputs(args, { project = null, portal = null, catalogue = null, projectRoot }) {
-  const { dataPacks, uploadedAssemblies, dataverse, modelDriven } = runtimeOptions({ project, portal, catalogue });
+  // A startup profile belongs to a catalogue site; its operation modes win over the setting and the packs.
+  const { dataPacks, uploadedAssemblies, operations, startupProfile, dataverse, modelDriven } = runtimeOptions({
+    project,
+    portal,
+    catalogue,
+    args: catalogue && args.profile ? { profile: args.profile } : {},
+  });
   return {
     project: project && projectSummary(project, portal?.id),
     projectRoot,
     dataPacks,
     uploadedAssemblies,
+    operations,
+    profileOperations: startupProfile?.operations,
     dataverse,
     modelDriven,
     preset: startupPresetChoice(args, { project, catalogue }).preset,

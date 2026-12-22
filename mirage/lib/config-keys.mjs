@@ -5,7 +5,14 @@
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { companionEnvironment } from './companion-environment.mjs';
-import { companions, startupProfiles, launchEnvironment } from './startup-profiles.mjs';
+import {
+  companions,
+  startupProfiles,
+  launchEnvironment,
+  operationMap,
+  operationGroups,
+  expandOperationGroups,
+} from './startup-profiles.mjs';
 import { runtimeSettings } from './runtime-config.mjs';
 import { simulationSettings } from './simulation-settings.mjs';
 import { dataverseSettings } from './dataverse-settings.mjs';
@@ -20,6 +27,7 @@ import { contentPolicyDefaults } from './content-policy-defaults.mjs';
 import { validateLocalOverrides } from './local-overrides.mjs';
 import { pcfSettings } from './pcf-sources.mjs';
 import { isLoopbackUrl } from './loopback-url.mjs';
+import { destinationAtOrigin } from './runtime-origin.mjs';
 import { implicitGrantSettings } from './implicit-grant-settings.mjs';
 import { nodeHeapSetting, preStartSetting, startupTimeoutSetting } from './launch-settings.mjs';
 
@@ -62,6 +70,24 @@ function pluginSourceFolders(value, label, base, sourceRoot = base) {
   return Array.from(value, (folder, index) => pluginSourceFolder(folder, label + '[' + index + ']', base, sourceRoot));
 }
 
+/** A folder, a list of folders, or `{ folders, exclude, compare }` with the same folder forms. */
+function pluginSourceSettings(value, label, base, sourceRoot = base) {
+  if (!isPlainObject(value) || Object.hasOwn(value, 'sourceRoot'))
+    return pluginSourceFolders(value, label, base, sourceRoot);
+  if (Object.keys(value).some((key) => !['folders', 'exclude', 'compare'].includes(key)))
+    throw new Error(label + ' accepts only folders, exclude and compare, or only sourceRoot');
+  if (value.folders == null) throw new Error(label + '.folders must name at least one source folder');
+  if (value.compare !== undefined && !['time', 'content'].includes(value.compare))
+    throw new Error(label + '.compare must be time or content');
+  return {
+    folders: pluginSourceFolders(value.folders, label + '.folders', base, sourceRoot),
+    ...(value.exclude != null && {
+      exclude: pluginSourceFolders(value.exclude, label + '.exclude', base, sourceRoot),
+    }),
+    ...(value.compare && { compare: value.compare }),
+  };
+}
+
 function pluginPrefix(input, label, target) {
   text(input, label);
   const url = URL.parse(input);
@@ -81,8 +107,17 @@ function pluginPrefix(input, label, target) {
   return url.href;
 }
 
+// The origin of a runtime that does not listen yet: any loopback origin proves the rest of the prefix.
+const UNBOUND_ORIGIN = 'http://127.0.0.1:0';
+
+/** `${origin}/…` names the runtime's own origin. A configuration read before it listens keeps the text it checked. */
+function outboundDestination(input, label, origin) {
+  const url = pluginPrefix(destinationAtOrigin(input, origin ?? UNBOUND_ORIGIN), label, true);
+  return origin || destinationAtOrigin(input, UNBOUND_ORIGIN) === input ? url : input;
+}
+
 /** A rule replaces a complete origin and path prefix. The CLR host checks the resulting destination again. */
-export function pluginOutboundSettings(value, label = 'pluginOutbound') {
+export function pluginOutboundSettings(value, label = 'pluginOutbound', { origin } = {}) {
   if (value == null) return undefined;
   if (
     !isPlainObject(value) ||
@@ -99,7 +134,10 @@ export function pluginOutboundSettings(value, label = 'pluginOutbound') {
     const field = label + '.rewrites[' + index + ']';
     if (!isPlainObject(rule) || Object.keys(rule).some((key) => !['from', 'to'].includes(key)))
       throw new Error(field + ' accepts only from and to');
-    return { from: pluginPrefix(rule.from, field + '.from', false), to: pluginPrefix(rule.to, field + '.to', true) };
+    return {
+      from: pluginPrefix(rule.from, field + '.from', false),
+      to: outboundDestination(rule.to, field + '.to', origin),
+    };
   });
   return { allow: 'loopback', rewrites, ...(value.entraAuthority && { entraAuthority: value.entraAuthority }) };
 }
@@ -183,14 +221,22 @@ function lazy(key, module, shape = 'object') {
   };
 }
 
+// true, false or an object: its parser refuses anything else, so no shape is checked while that parser is missing.
+function azureEndpointsParse(value, label) {
+  if (value === undefined) return {};
+  return { azureEndpoints: (parsers.get('providers.azureEndpoints') ?? structuredClone)(value, label) };
+}
+
 // `providers` combines the storage router and the messaging/outbox contracts.
 function providersParse(value, label, base, diagnostics) {
   if (value == null) return value;
   if (!isPlainObject(value)) throw new Error(`${label} must be an object`);
   for (const member of Object.keys(value))
-    if (!['storage', 'routes', 'messaging', 'outbox'].includes(member))
-      throw new Error(`Unknown ${label} key '${member}'; expected storage, routes, messaging or outbox`);
-  const { storage, routes, messaging, outbox } = value;
+    if (!['storage', 'routes', 'messaging', 'outbox', 'azureEndpoints'].includes(member))
+      throw new Error(
+        `Unknown ${label} key '${member}'; expected storage, routes, messaging, outbox or azureEndpoints`,
+      );
+  const { storage, routes, messaging, outbox, azureEndpoints } = value;
   const stored =
     storage === undefined && routes === undefined
       ? {}
@@ -211,6 +257,7 @@ function providersParse(value, label, base, diagnostics) {
     ...(outbox !== undefined
       ? { outbox: lazy('providers.outbox', 'outbox.mjs')(outbox, `${label}.outbox`, base, diagnostics) }
       : {}),
+    ...azureEndpointsParse(azureEndpoints, `${label}.azureEndpoints`),
   };
 }
 
@@ -353,6 +400,21 @@ export const MIRAGE_SETTINGS = Object.freeze({
     option: null,
     doc: 'Named startup profiles for a portal and its companion services.',
     parse: (value, label, base) => startupProfiles(value, label, base, pluginOutboundSettings),
+  },
+  operations: {
+    scopes: ['catalogue', 'project'],
+    option: 'operations',
+    identity: true,
+    contract: 'mirage/docs/operations.md',
+    doc: 'Default local modes and flow activation by operation key; a startup profile or an administration choice wins.',
+    parse: operationMap,
+  },
+  operationGroups: {
+    scopes: ['catalogue', 'project'],
+    option: null,
+    contract: 'mirage/docs/operations.md',
+    doc: 'Named sets of operations and pluginRules that startup profiles and companion services list in operationGroups.',
+    parse: operationGroups,
   },
   preset: {
     scopes: ['catalogue', 'project'],
@@ -550,10 +612,10 @@ export const MIRAGE_SETTINGS = Object.freeze({
     scopes: ['catalogue', 'project'],
     option: 'pluginAssemblySources',
     identity: true,
-    doc: 'C# source folder or list of folders for stale build warnings. Use { sourceRoot: path } to follow a checkout.',
-    parse: (value, label, base) => pluginSourceFolders(value, label, base),
+    doc: 'C# source folder, list of folders or { folders, exclude, compare } for stale build warnings. Use { sourceRoot: path } to follow a checkout.',
+    parse: (value, label, base) => pluginSourceSettings(value, label, base),
     resolve: (value, { configDir, sourceRoot }) =>
-      pluginSourceFolders(value, 'mirage.pluginAssemblySources', configDir, sourceRoot),
+      pluginSourceSettings(value, 'mirage.pluginAssemblySources', configDir, sourceRoot),
   },
   // Trusted project content, as dataPacks are: every top-level *.dll joins each uploaded-assembly CLR runtime as an
   // assembly the platform sandbox supplies (plugin-uploaded.mjs readSandboxAssemblies), read once per host start.
@@ -638,8 +700,9 @@ export const MIRAGE_SETTINGS = Object.freeze({
     option: 'providers',
     identity: true,
     pending: 'storage-provider.mjs, message-bus.mjs, outbox.mjs',
-    contract: 'mirage/docs/storage-providers.md, mirage/docs/messaging-and-outbox.md',
-    doc: 'Storage routes, messaging providers and the outbox.',
+    contract:
+      'mirage/docs/storage-providers.md, mirage/docs/messaging-and-outbox.md, mirage/docs/azure-sdk-endpoints.md',
+    doc: 'Storage routes, messaging providers, the outbox and the Azure SDK endpoints.',
     parse: providersParse,
   },
   canvas: {
@@ -710,7 +773,7 @@ export function resolveCatalogueSettings(value, where) {
     else resolved = row.parse(value[key], `mirage.${key}`, where.configDir);
     if (resolved !== undefined) result[key] = resolved;
   }
-  return result;
+  return expandOperationGroups(result, 'mirage');
 }
 
 const lookup = (source, row, key) => source?.[row.resolved ?? key];

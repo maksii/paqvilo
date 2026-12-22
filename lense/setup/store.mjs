@@ -291,7 +291,7 @@ function editValue(edit) {
   if (edit.yaml !== undefined) {
     if (typeof edit.yaml !== 'string' || edit.value !== undefined)
       throw setupError('A YAML field edit must contain only YAML text.');
-    const parsed = YAML.parseDocument(edit.yaml);
+    const parsed = YAML.parseDocument(edit.yaml, { merge: true });
     if (parsed.errors.length) throw setupError(parsed.errors[0].message);
     value = parsed.toJS({ maxAliasCount: 50 });
   }
@@ -522,7 +522,7 @@ async function textFile(file, root = path.dirname(file)) {
   }
 }
 function document(text, label) {
-  const doc = YAML.parseDocument(text ?? '{}\n', { uniqueKeys: true });
+  const doc = YAML.parseDocument(text ?? '{}\n', { uniqueKeys: true, merge: true });
   if (doc.errors.length) throw setupError(`${label}: ${doc.errors[0].message}`);
   const raw = doc.toJS({ maxAliasCount: 50 });
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw setupError(`${label} must be a mapping`);

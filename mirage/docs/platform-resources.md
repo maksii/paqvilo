@@ -127,9 +127,9 @@ accepts one to 32 --stylesheet paths.` before the runtime starts) records the na
 - `mirage capture-snippet-composition --path <page> --parent-snippet <name> --child-snippet <name>` records how the
   native page composes two exported content snippets. Both snippets must be static (no Liquid); the parent has one
   root element, and the child is one `<button>` with an `id` that the native page renders as the last element of that
-  root. A missing or Liquid snippet fails with `SNIPPET_COMPOSITION_INVALID` before the page is read. The page must
+  root. A missing or Liquid snippet fails with `SnippetCompositionInvalid` before the page is read. The page must
   answer HTTP 200 HTML (at most 5 MB) and contain exactly one matching composition; a sign-in redirect stops with
-  `LIVE_BRIDGE` (`The connected browser must complete portal sign-in.`), a served sign-in page with
+  `LiveBridge` (`The connected browser must complete portal sign-in.`), a served sign-in page with
   `Composition observation reached the portal sign-in page; choose the page that shows both snippets.`, any other
   status with `Composition observation requires an HTTP 200 HTML page.` On success the report's `profile` names both
   snippets, their source hashes, the origin and the page, `observation.provider` is `native-page-html` (or
@@ -138,9 +138,9 @@ accepts one to 32 --stylesheet paths.` before the runtime starts) records the na
   The report and saved profile include the page path. Keep secrets and personal data out of its query string.
   The CLI counts one snippet pair per request. In the capture response, `counts.captured` is 1 for a saved
   profile and `counts.failures` is 1 for a rejected pair. A pair whose child is not such a button fails with
-  `SNIPPET_COMPOSITION_INVALID`, for example `Observed action must be an existing exported button.` When the served HTML
+  `SnippetCompositionInvalid`, for example `Observed action must be an existing exported button.` When the served HTML
   holds no match, capture opens the page in the connected browser (GET and HEAD only) and waits up to 10 seconds for
-  the child under the parent root; without it, the capture fails with `SNIPPET_COMPOSITION_INVALID`
+  the child under the parent root; without it, the capture fails with `SnippetCompositionInvalid`
   (`The page did not render the parent snippet with the exported action within 10 seconds; …`), followed by the
   reasons the served HTML did not match.
 

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { DOTNET_MIN_MAJOR, clrToolchain } from './clr-toolchain.mjs';
 
 // Build findings a strict preflight blocks on: the configured build is unusable, or nobody can tell that it is current.
-// A missing build file is a warning only, because the exported file runs instead.
+// The others are warnings only: the exported file runs instead, or timestamps replaced the comparison by content.
 const UNMET_BUILD = new Set([
   'PLUGIN_ASSEMBLY_BUILD_STALE',
   'PLUGIN_ASSEMBLY_SOURCES_UNAVAILABLE',
@@ -14,14 +14,16 @@ const UNMET_BUILD = new Set([
   'PLUGIN_ASSEMBLY_BUILDS_UNAVAILABLE',
 ]);
 const BUILD_MISSING = 'PLUGIN_ASSEMBLY_BUILD_MISSING';
+const WARNED_BUILD = new Set([BUILD_MISSING, 'PLUGIN_ASSEMBLY_SOURCE_HASHES_UNAVAILABLE']);
+
+/** Whether pluginBuildFindings answers for this finding, so a report lists it from there only. */
+export const isPluginBuildFinding = (item) => UNMET_BUILD.has(item.code) || WARNED_BUILD.has(item.code);
 
 const isFolder = (folder) => fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory() === true;
 
 /** The findings about the `pluginAssemblyBuilds` folder and its files; a missing folder is one finding, not one per file. */
 export function pluginBuildFindings(plugins, folder = null) {
-  const findings = (plugins?.diagnostics ?? []).filter(
-    (item) => UNMET_BUILD.has(item.code) || item.code === BUILD_MISSING,
-  );
+  const findings = (plugins?.diagnostics ?? []).filter(isPluginBuildFinding);
   if (!folder || !plugins?.assemblies?.length || isFolder(folder)) return findings;
   return [
     {
@@ -53,16 +55,28 @@ function toolchainRequirement(operations, toolchain) {
   };
 }
 
+/** Names each finding once: a file or folder with several findings gets a number from the second on. */
+function buildRowIds() {
+  const used = new Map();
+  return (item) => {
+    const id = `plugin-build:${item.assemblyId ? path.basename(item.file) : (item.file ?? item.sourceRoot)}`;
+    const count = (used.get(id) ?? 0) + 1;
+    used.set(id, count);
+    return count === 1 ? id : `${id}#${count}`;
+  };
+}
+
 /** Requirement rows for the unmet needs; `requiredBy` names the operations whose scope a row shares. */
 export function pluginReadinessRequirements(operations, findings, { toolchain = clrToolchain } = {}) {
   const needed = toolchainRequirement(operations, toolchain);
+  const rowId = buildRowIds();
   const steps = operations.filter((item) => item.kind === 'plugin-step' && item.enabled !== false);
   return [
     ...(needed ? [needed] : []),
     ...findings
       .filter((item) => UNMET_BUILD.has(item.code))
       .map((item) => ({
-        id: `plugin-build:${item.assemblyId ? path.basename(item.file) : (item.file ?? item.sourceRoot)}`,
+        id: rowId(item),
         kind: 'plugin-build',
         source: { file: item.file ?? item.sourceRoot },
         status: 'missing',

@@ -6,6 +6,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { uuidV5 } from './dataverse-security.mjs';
 import { GUID_PATTERN } from './dataverse-values.mjs';
+import { resourceKey } from './dataverse-settings.mjs';
 
 const APP_SERVICE_PATH = '/msi/token';
 const IMDS_PATH = '/metadata/identity/oauth2/token';
@@ -20,6 +21,8 @@ const SELECTORS = [
 
 const PENDING_LIMIT = 16;
 
+// A client that goes through http_proxy drops the port of the organization's URL.
+const PORTLESS_LOOPBACK = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])\/?$/i;
 const reply = (status, body, headers = {}) => ({
   status,
   headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers },
@@ -39,6 +42,8 @@ export function createManagedIdentityEndpoints({
   const identityHeader = randomBytes(24).toString('hex'); // per-run X-IDENTITY-HEADER value, published through env()
   const pending = new Map(); // secret -> file path of the unused Arc challenges
   const identities = () => settings.managedIdentities ?? [];
+  const aliases = new Set((settings.resourceAliases ?? []).map(resourceKey));
+  const namesOrganization = (resource) => PORTLESS_LOOPBACK.test(resource) || aliases.has(resourceKey(resource));
 
   // The docs give no body for an unknown identity; 401 unauthorized_client is the documented error for a misconfigured one.
   const unknownIdentity = () => failure(401, 'unauthorized_client', 'Identity not found');
@@ -65,9 +70,14 @@ export function createManagedIdentityEndpoints({
       );
     const picked = selectIdentity(searchParams);
     if (picked.error) return picked.error;
-    const token = authority.issueManagedIdentityToken({ origin, clientId: picked.identity.clientId, resource });
+    // An alias answers with the organization's own audience, so its Web API accepts the token.
+    const token = authority.issueManagedIdentityToken({
+      origin,
+      clientId: picked.identity.clientId,
+      resource: namesOrganization(resource) ? origin : resource,
+    });
     if (!token) return failure(400, 'invalid_resource', `AADSTS50001: The application named ${resource} wasn't found.`); // wording after the AADSTS code is a guess
-    return reply(200, shape(token));
+    return reply(200, shape({ ...token, resource }));
   };
 
   // Checked before any side effect (the Arc challenge writes a file). Native wording is a guess.
@@ -134,9 +144,11 @@ export function createManagedIdentityEndpoints({
 
   // null when the request is not for a managed identity path (or uses a verb these endpoints do not take).
   const handle = (req) => {
-    if (req.method !== 'GET' || !pathServed(req.pathname)) return null;
-    if (req.pathname === APP_SERVICE_PATH) return appService(req);
-    if (req.pathname === IMDS_PATH) return imds(req);
+    // @azure/msal-node ends the IMDS address it builds from AZURE_POD_IDENTITY_AUTHORITY_HOST with a slash.
+    const pathname = req.pathname.replace(/\/$/, '');
+    if (req.method !== 'GET' || !pathServed(pathname)) return null;
+    if (pathname === APP_SERVICE_PATH) return appService(req);
+    if (pathname === IMDS_PATH) return imds(req);
     return null;
   };
 
@@ -146,11 +158,27 @@ export function createManagedIdentityEndpoints({
     IMDS_ENDPOINT: origin,
   });
 
+  /**
+   * The variables that lead the identity libraries of one process to these endpoints: the mode's own, because the
+   * libraries choose the endpoint shape by the names that are set. selected: true for the default identity, or a client id.
+   */
+  const processEnv = (selected) => {
+    const clientId = selected === true ? null : selected.toLowerCase();
+    if (!identities().some((item) => clientId === null || item.clientId.toLowerCase() === clientId))
+      throw new Error('managedIdentity requires an identity of dataverse.managedIdentities.');
+    const variables = {
+      appservice: { IDENTITY_ENDPOINT: `${origin}${APP_SERVICE_PATH}`, IDENTITY_HEADER: identityHeader },
+      imds: { IMDS_ENDPOINT: origin, AZURE_POD_IDENTITY_AUTHORITY_HOST: origin },
+      arc: { IMDS_ENDPOINT: origin, IDENTITY_ENDPOINT: `${origin}${IMDS_PATH}` },
+    }[mode ?? 'appservice'];
+    return { ...variables, ...(clientId && { AZURE_CLIENT_ID: clientId }) };
+  };
+
   const close = () => {
     for (const file of pending.values()) rmSync(file, { force: true });
     pending.clear();
   };
-  return { handle, env, close };
+  return { handle, env, processEnv, close };
 }
 
 // The managedidentity table: one row per configured identity; an identity's application user is created by the security

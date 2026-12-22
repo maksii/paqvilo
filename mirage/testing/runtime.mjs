@@ -16,12 +16,15 @@ function requestError(status, value, label = 'Local runtime request') {
   });
 }
 
+// The token and sources of a runtime. One that does not know the flag answers its whole status, which has them too.
+const CONTROL_STATUS = '/status?summary=1';
+
 // The /_sim/api/status of the runtime at origin. Something that answers there without a Mirage status (another server
 // on the default port, a portal) is RuntimeNotMirage, naming what answered and how to select a runtime.
 async function mirageStatus(request, origin) {
   let status, answered;
   try {
-    status = await request('/status');
+    status = await request(CONTROL_STATUS);
   } catch (error) {
     // A runtime's own refusal carries its error envelope; anything else answered without one.
     if (typeof error.status !== 'number' || error.response?.error) throw error;
@@ -46,10 +49,12 @@ const unretained = (error) => {
   throw error;
 };
 
-// Query strings for the audit routes: an array traceId is the comma list the route takes.
+// Query strings for the audit routes: an array traceId is the comma list the route takes; undefined and null are left out.
 const auditQueryOf = (filters = {}) =>
   new URLSearchParams(
-    Object.entries(filters).map(([key, value]) => [key, Array.isArray(value) ? value.join(',') : String(value)]),
+    Object.entries(filters)
+      .filter(([, value]) => value !== undefined && value !== null)
+      .map(([key, value]) => [key, Array.isArray(value) ? value.join(',') : String(value)]),
   );
 // Query strings for the trace routes: a Date keeps its milliseconds (toISOString); undefined and null are left out.
 const traceQuery = (filters = {}) => {
@@ -246,22 +251,39 @@ export async function connectRuntime({
     if (returnedCookie) cookie = returnedCookie.split(';', 1)[0];
     return value;
   };
-  const request = async (
+  // The administration token of the connected runtime, read once from its status. A runtime restarted at the same origin
+  // has another one: a write refused with 403 reads it again and is sent once more only when it changed.
+  let csrf = null;
+  const refreshToken = async () => {
+    const previous = csrf;
+    csrf = (await request(CONTROL_STATUS)).csrf ?? null;
+    return csrf !== previous;
+  };
+  const withToken = async (write) => {
+    if (csrf === null) await refreshToken();
+    try {
+      return await write(csrf);
+    } catch (error) {
+      if (error.status !== 403 || !(await refreshToken().catch(() => false))) throw error;
+      return write(csrf);
+    }
+  };
+  const request = (route, options = {}) =>
+    (options.method ?? 'GET') === 'GET' ? send(route, options) : withToken((token) => send(route, options, token));
+  const send = async (
     route,
-    { method = 'GET', body, headers = {}, captureReport = false, timeoutMs: requestTimeoutMs = timeoutMs } = {},
+    { method = 'GET', body, captureReport = false, timeoutMs: requestTimeoutMs = timeoutMs },
+    token,
   ) => {
     if (!Number.isInteger(requestTimeoutMs) || requestTimeoutMs < 0 || requestTimeoutMs > 2147483647)
       throw new Error('timeoutMs must be an integer from 0 to 2147483647 (0 disables the client timeout)');
-    // Status carries the current CSRF token without a full implementation-evidence walk. Explicit
-    // state() calls retain that fresh evidence contract independently of configuration writes.
-    if (method !== 'GET') headers['x-sim-csrf'] = (await request('/status')).csrf;
     const signal = requestTimeoutMs > 0 ? AbortSignal.timeout(requestTimeoutMs) : undefined;
     try {
       const response = await reach(`${origin}/_sim/api${route}`, {
         method,
         headers: {
           ...(cookie ? { cookie } : {}),
-          ...headers,
+          ...(token ? { 'x-sim-csrf': token } : {}),
           ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
         },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
@@ -285,6 +307,7 @@ export async function connectRuntime({
     }
   };
   const status = await mirageStatus(request, origin);
+  csrf = status.csrf ?? null;
   if (cfg && !samePath(status.sourceDir, cfg.sourceDir))
     throw new Error('Runtime source does not match the catalogue site');
   const setPortalValue = (section, name, value) =>
@@ -294,7 +317,18 @@ export async function connectRuntime({
         ? request(`/${section}/${encodeURIComponent(name)}`, { method: 'PATCH', body: { value } })
         : request(`/${section}`, { method: 'POST', body: { name, value } });
     });
+  // A write through a browser context, whose cookie jar receives the session cookie.
+  const contextWrite = (context, route, data, label) =>
+    withToken(async (token) => {
+      const response = await context.request.post(`${origin}/_sim/api${route}`, {
+        headers: { 'x-sim-csrf': token },
+        data,
+      });
+      if (!response.ok()) throw requestError(response.status(), await response.json().catch(() => null), label);
+      return response.json();
+    });
   const configurationRequest = (route, options) => configuration(() => request(route, options));
+  const changeOperations = (body) => configurationRequest('/operations', { method: 'PATCH', body });
   // /_sim/api/trace (sim-trace-routes.mjs): the read methods of the in-process simulator.trace, settings, status,
   // configure and clear, and subscribe over the runtime's /_sim/events trace channel.
   const traceTree = (traceId = requiredArgument('runtime.trace.tree(traceId)', 'a trace id')) =>
@@ -397,7 +431,8 @@ export async function connectRuntime({
       const session = { ...(timeoutMs <= 300000 ? { timeoutMs } : {}), ...options, origin, fetchImpl };
       return options.personaKey || options.scenario ? createPersonaSession(session) : createPortalSession(session);
     },
-    personas: () => request('/personas'),
+    // allGroups includes the groups that the runtime's startup profile hides from its pickers.
+    personas: ({ allGroups = false } = {}) => request('/personas' + (allGroups ? '?personaGroups=all' : '')),
     savePersonaCatalog: (catalog, { expectedDigest } = {}) =>
       request('/persona-catalog', { method: 'PUT', body: { catalog, expectedDigest } }),
     resetPersonaCatalog: ({ expectedDigest } = {}) =>
@@ -474,10 +509,9 @@ export async function connectRuntime({
           'runtime.signIn(context, { contactId })',
           'a contactId, or configuredPersona: true; omit signIn to stay anonymous',
         );
-      const state = await request('/state?summary=1');
       if (configuredPersona) {
-        const identity = state.config?.identity;
-        contactId ??= identity?.contactId ?? identity?.id;
+        const identity = (await request('/session')).configuredIdentity;
+        contactId ??= identity?.contactId;
         if (roles === undefined && (identity?.roleSource ?? 'override') === 'override') roles = identity?.roles;
       }
       if (typeof contactId !== 'string' || !contactId.trim())
@@ -488,33 +522,29 @@ export async function connectRuntime({
           { code: 'MISSING_PERSONA_CONTACT' },
         );
       const body = { contactId, ...(roles !== undefined ? { roles } : {}) };
-      if (context) {
-        const response = await context.request.post(`${origin}/_sim/api/session/sign-in`, {
-          headers: { 'x-sim-csrf': state.csrf },
-          data: body,
-        });
-        if (!response.ok())
-          throw requestError(response.status(), await response.json().catch(() => null), 'Local sign-in');
-        return response.json();
-      }
+      if (context) return contextWrite(context, '/session/sign-in', body, 'Local sign-in');
       await request('/session/sign-in', { method: 'POST', body });
       return { cookie };
     },
     async signOut(context = null) {
       if (!context) return request('/session/sign-out', { method: 'POST', body: {} });
-      const state = await request('/state?summary=1');
-      const response = await context.request.post(`${origin}/_sim/api/session/sign-out`, {
-        headers: { 'x-sim-csrf': state.csrf },
-        data: {},
-      });
-      if (!response.ok())
-        throw requestError(response.status(), await response.json().catch(() => null), 'Local sign-out');
-      return response.json();
+      return contextWrite(context, '/session/sign-out', {}, 'Local sign-out');
     },
     records: (table = requiredArgument('runtime.records(table, query)', 'a table logical name'), query = {}) =>
       request(`/records/${encodeURIComponent(table)}?${new URLSearchParams(query)}`),
     setSnippet: (name = requiredArgument('runtime.setSnippet(name, value)', 'a content snippet name'), value) =>
       setPortalValue('portal-snippets', name, value),
+    operations: async () => (await request('/operations')).items,
+    setOperation: (
+      key = requiredArgument('runtime.setOperation(key, patch)', 'an operation key'),
+      patch = requiredArgument('runtime.setOperation(key, patch)', 'an override, or null to reset it'),
+    ) => changeOperations({ operations: { [key]: patch } }),
+    // A map of overrides by operation key; `uploadedAssemblies` chooses the mode of every uploaded-assembly step.
+    setOperations: (operations, { uploadedAssemblies } = {}) =>
+      changeOperations({ operations: operations ?? undefined, uploadedAssemblies }),
+    plugins: () => request('/plugins'),
+    setPluginRules: (rules = requiredArgument('runtime.setPluginRules(rules)', 'a map of rule ID to true or false')) =>
+      request('/plugins', { method: 'PATCH', body: { rules } }),
     liveConnect: (cdpUrl = requiredArgument('runtime.liveConnect(cdpUrl)', 'a loopback browser debugging URL')) =>
       request('/live/connect', { method: 'POST', body: { cdpUrl } }),
     liveDisconnect: () => request('/live/disconnect', { method: 'POST', body: {} }),

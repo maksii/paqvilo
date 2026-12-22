@@ -158,6 +158,7 @@ test('nodeHeapMb and --node-heap set the heap limit of the runtime; without them
   assert.equal(await serveHeap(['serve', '--config', config, '--site', 'portal', '--profile', 'large']), 1500);
   assert.equal(await serveHeap(['serve', '--config', config, '--node-heap', '700']), 700);
   assert.equal(await serveHeap(['serve', '--config', config]), null);
+  assert.equal(await serveHeap(['preflight', '--config', config, '--profile', 'large']), 1500);
   const refused = await run(['mirage', 'serve', ...target, '--node-heap', '10', '--json']);
   assert.equal(refused.status, 1);
   assert.match(refused.stdout, /--node-heap must be an integer from 256 to 1048576 MB/);
@@ -173,6 +174,20 @@ test('mirage serve starts its runtime with the configured heap limit', async (t)
   const ended = result.then((value) => assert.fail('serve ended early: ' + value.stdout + value.stderr));
   await Promise.race([ready, ended]);
   assertHeap(await heap(), 1200);
+});
+
+test('mirage preflight loads the sources with the heap limit of the profile and runs no preStart command', async (t) => {
+  const { target, run, heap, notes } = await site(t, {
+    dataPacks: ['./heap.mjs'],
+    startupTimeout: 1000,
+    preStart: [note('prepared ')],
+    profiles: { base: { nodeHeapMb: 1500 }, large: { extends: 'base', preStart: [failing] } },
+  });
+  const { status, stdout, stderr } = await run(['mirage', 'preflight', ...target, '--profile', 'large', '--json']);
+  assert.equal(status, 0, stdout + stderr);
+  assert.equal(JSON.parse(stdout).kind, 'paqvilo.mirage.preflight');
+  assertHeap(await heap(), 1500);
+  assert.equal(await notes(), '');
 });
 
 test('a profile replaces the project and the site; a shared organization combines its sites', async (t) => {

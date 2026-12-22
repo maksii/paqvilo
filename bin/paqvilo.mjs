@@ -268,14 +268,16 @@ if (['lense', 'mirage'].includes(product) && args.length === 1 && ['--version', 
     exitOnUnhandledTermination();
     await import(program);
   } else {
-    // `serve` runs in the child, whose heap limit has to be known when it starts.
-    const serves = program === '../mirage/cli.mjs' && (forwarded[0] === 'serve' || forwarded[0].startsWith('-'));
+    // `serve` and `preflight` load the sources in the child, whose heap limit has to be known when it starts.
+    const loads =
+      program === '../mirage/cli.mjs' &&
+      (['serve', 'preflight'].includes(forwarded[0]) || forwarded[0].startsWith('-'));
     const heap =
-      serves && !hasFlag(forwarded, '--help', '-h')
+      loads && !hasFlag(forwarded, '--help', '-h')
         ? await (await import('../mirage/lib/serve-heap.mjs')).serveHeap(forwarded)
         : null;
-    // Node options given to this process (a preload, a heap limit) apply to the program, as in the commands above.
-    const nodeOptions = [...process.execArgv, ...(heap ? [`--max-old-space-size=${heap}`] : [])];
+    const { programNodeOptions } = await import('../lense/program-node-options.mjs');
+    const nodeOptions = [...programNodeOptions(), ...(heap ? [`--max-old-space-size=${heap}`] : [])];
     const entry = fileURLToPath(new URL(program, import.meta.url));
     const child = spawn(process.execPath, [...nodeOptions, entry, ...forwarded], {
       stdio: 'inherit',
@@ -290,9 +292,11 @@ if (['lense', 'mirage'].includes(product) && args.length === 1 && ['--version', 
       stopForwarding();
       process.exitCode = exitStatus(code, signal);
       // Node aborts when its heap is full; its own message is above this one.
-      if (serves && (signal === 'SIGABRT' || code === 134))
+      if (loads && (signal === 'SIGABRT' || code === 134))
         console.error(
-          'paqvilo: the runtime aborted. If its heap was full, raise the limit with --node-heap <MB> or mirage.nodeHeapMb (without them NODE_OPTIONS=--max-old-space-size=<MB> applies).',
+          forwarded[0] === 'preflight'
+            ? 'paqvilo: preflight aborted. If its heap was full, raise the limit with mirage.nodeHeapMb (without it NODE_OPTIONS=--max-old-space-size=<MB> applies).'
+            : 'paqvilo: the runtime aborted. If its heap was full, raise the limit with --node-heap <MB> or mirage.nodeHeapMb (without them NODE_OPTIONS=--max-old-space-size=<MB> applies).',
         );
       // A failed help parse must not prefix a JSON error with human-readable help.
       if (code === 0 && helpSupplement) console.log(helpSupplement);

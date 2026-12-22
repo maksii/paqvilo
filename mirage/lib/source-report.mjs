@@ -8,7 +8,7 @@ import {
   loadDeploymentProfiles,
   resolveDeploymentProfiles,
 } from './deployment-profiles.mjs';
-import { pluginBuildFindings } from './plugin-readiness.mjs';
+import { isPluginBuildFinding, pluginBuildFindings } from './plugin-readiness.mjs';
 import { pluginStepRows, resolvedOperations, withStepVerdicts } from './plugin-step-report.mjs';
 import { loadOrganizationSources } from './solution-runtime-source.mjs';
 import { tableFields } from './solution-schema.mjs';
@@ -89,11 +89,9 @@ export async function reportPlugins(inputs, { sources, portal = null }) {
     runtime: inputs.runtime,
     environmentVariables: inputs.environmentVariables,
   });
-  // The importer lists the assembly findings too; the folder finding exists only here.
-  const known = new Set(diagnostics.map(contentKey));
-  const builds = pluginBuildFindings(plugins, inputs.pluginAssemblyBuilds).filter(
-    (item) => !known.has(contentKey(item)),
-  );
+  // One finding for a missing builds folder replaces the importer's finding for each of its files.
+  const builds = pluginBuildFindings(plugins, inputs.pluginAssemblyBuilds);
+  const others = diagnostics.filter((item) => !isPluginBuildFinding(item));
   return {
     pluginAssemblies: (plugins?.assemblies ?? []).map((assembly) => ({
       id: assembly.id,
@@ -103,7 +101,7 @@ export async function reportPlugins(inputs, { sources, portal = null }) {
       hasContent: Boolean(assembly.content),
     })),
     pluginSteps: pluginStepRows(operations),
-    diagnostics: [...withStepVerdicts(diagnostics, operations), ...builds, ...unresolved],
+    diagnostics: [...withStepVerdicts(others, operations), ...builds, ...unresolved],
   };
 }
 
@@ -168,6 +166,7 @@ const PRINTED = new Set([
   'PLUGIN_ASSEMBLY_BUILD_STALE',
   'PLUGIN_ASSEMBLY_SOURCES_UNAVAILABLE',
   'PLUGIN_ASSEMBLY_BUILDS_UNAVAILABLE',
+  'PLUGIN_ASSEMBLY_BUILD_MISSING',
   'PLUGIN_STEP_HANDLERS_UNRESOLVED',
   'SOLUTION_ROOT_READ_FAILED',
   'SOLUTION_ROOT_UNSUPPORTED',

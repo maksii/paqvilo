@@ -662,6 +662,7 @@ async function verifySdkGates() {
     npm(['--prefix', 'mirage/test-sdk/' + project, 'test']);
   execute('dotnet', ['restore', 'mirage/test-sdk/serviceclient/Gate/Gate.csproj', '--locked-mode']);
   await auditServiceClientDependencies({ root, execute });
+  execute('dotnet', ['restore', 'mirage/test-sdk/azure-clients/Gate/Gate.csproj', '--locked-mode']);
   execute(process.execPath, ['--test', '--test-timeout=600000', 'mirage/test-sdk/serviceclient/gate.test.mjs'], {
     env: { ...process.env, PAQ_TEST_REQUIRE_SDK_GATES: '1' },
   });
@@ -670,6 +671,7 @@ async function verifySdkGates() {
     [
       '--test',
       '--test-timeout=600000',
+      'mirage/test-sdk/azure-clients/gate.test.mjs',
       'mirage/test-sdk/python-dataverse/gate.test.mjs',
       'mirage/test-sdk/webapi-samples/gate.test.mjs',
     ],

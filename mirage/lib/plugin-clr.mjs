@@ -14,6 +14,7 @@ import { spawnSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Worker, MessageChannel, receiveMessageOnPort } from 'node:worker_threads';
 import { DataError } from './data-error.mjs';
+import { customMessageRows } from './custom-process-actions.mjs';
 import { pluginFailure, SANDBOX_WORKER_CRASH } from './plugin-fault.mjs';
 import { bypassStepIds as parseBypassStepIds } from './plugin-bypass.mjs';
 import { pluginInvocationDepth, pluginInvocationSdkParent } from './plugin-execution-lifetime.mjs';
@@ -1429,7 +1430,7 @@ function* sdkCallSteps(args) {
         'RevokeAccess',
         'Upsert',
       ].includes(method) ||
-        store.tableRows('customapi').some((row) => row.uniquename === method && !row.isfunction))
+        customMessageRows(store).some((row) => row.uniquename === method && !row.isfunction))
     )
       store.markPluginTransactionFailure?.(error);
     throw error;
@@ -1620,6 +1621,18 @@ export function pluginHandlerServices({ store, invokingUserId, initiatingUserId,
         call('RetrieveMultiple', sdkFetchTables(xml)[0], undefined, (service) =>
           cloneStateData(service.fetch(xml).entities ?? []),
         ),
+      uploadFile: (entity, id, column, fileName, bytes, { contentType } = {}) =>
+        void call('Update', entity, id, (service) =>
+          service.file('upload', entity, id, column, { fileName, bytes, contentType }),
+        ),
+      downloadFile: (entity, id, column) => {
+        const file = call('Retrieve', entity, id, (service) => service.file('download', entity, id, column));
+        if (!file) return null;
+        const { content, ...facts } = file;
+        return { ...facts, bytes: Buffer.from(content, 'base64') };
+      },
+      deleteFile: (entity, id, column) =>
+        void call('Update', entity, id, (service) => service.file('delete', entity, id, column)),
     };
   };
   return { organizationService: factory, service: factory() };
@@ -1785,14 +1798,16 @@ function independentSdkRequest(store, message, call) {
       Disassociate: ['Target', 'Relationship', 'RelatedEntities'],
     },
     shape = shapes[request.requestName];
-  if (
+  const customMessage =
     !shape &&
-    store
-      .tableRows('customapi')
-      .some((row) => String(row.uniquename).toLowerCase() === String(request.requestName).toLowerCase())
-  ) {
+    customMessageRows(store).find(
+      (row) => String(row.uniquename).toLowerCase() === String(request.requestName).toLowerCase(),
+    );
+  if (customMessage) {
+    // The Target names the record a bound message runs on; an unbound message may declare a parameter of that name.
     const ref = parameters.Target;
-    const target = ref?.$type === 'EntityReference' ? { entity: ref.logicalName, id: ref.id } : null;
+    const bound = ref?.$type === 'EntityReference' && Number(customMessage.bindingtype) === 1;
+    const target = bound ? { entity: ref.logicalName, id: ref.id } : null;
     const input = {
       $type: 'ParameterCollection',
       values: Object.fromEntries(
@@ -2883,7 +2898,7 @@ function* executePooledClr(runtime, input, options, verified) {
         } else if (message.kind === 'trace') {
           if (typeof message.message !== 'string') fail('CLR trace is not text.', 'LocalPluginOutputLimit', 413);
           traces.push(message.message);
-          diagnostic({ code: 'PLUGIN_CLR_TRACE', message: message.message });
+          diagnostic({ code: 'PLUGIN_CLR_TRACE', severity: 'info', message: message.message });
           // ITracingService: an event on the current (plugin-step) span.
           store?.traces?.current()?.event('trace', { message: message.message });
         } else if (message.kind === 'outbound-denied') {
@@ -2897,7 +2912,12 @@ function* executePooledClr(runtime, input, options, verified) {
         } else if (message.kind === 'telemetry') {
           // ILogger entries (native SandboxPluginEmptyLogger): local telemetry, never the plug-in trace log.
           if (typeof message.message !== 'string') fail('CLR telemetry is not text.', 'LocalPluginOutputLimit', 413);
-          diagnostic({ code: 'PLUGIN_CLR_TELEMETRY', level: String(message.level ?? ''), message: message.message });
+          diagnostic({
+            code: 'PLUGIN_CLR_TELEMETRY',
+            severity: 'info',
+            level: String(message.level ?? ''),
+            message: message.message,
+          });
           store?.traces
             ?.current()
             ?.event('telemetry', { level: String(message.level ?? ''), message: message.message });

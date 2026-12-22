@@ -25,6 +25,7 @@ const TOOL_SCHEMAS = {
     'solution-root': { type: 'string', multiple: true },
     'solution-order': { type: 'string' },
     project: { type: 'string' },
+    profile: { type: 'string' },
     state: { type: 'string' },
     portal: { type: 'string' },
     'deployment-profile': { type: 'string' },

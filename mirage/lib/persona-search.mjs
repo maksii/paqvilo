@@ -1,5 +1,23 @@
 /** Shared by the server and the browser. Indexed once per catalogue refresh;
  * filtering never joins memberships or rebuilds the rest of the admin page. */
+
+/** The URL parameter that lifts a startup profile's personaGroups from one picker. */
+const ALL_GROUPS = 'personaGroups';
+export const showsAllPersonaGroups = (params) => params?.get(ALL_GROUPS) === 'all';
+export function setAllPersonaGroups(params, all) {
+  if (all) params.set(ALL_GROUPS, 'all');
+  else params.delete(ALL_GROUPS);
+  return params;
+}
+/** The address of a picker page with the switch turned over. */
+export function personaGroupSwitchUrl(url) {
+  const query = setAllPersonaGroups(
+    new URLSearchParams(url.search),
+    !showsAllPersonaGroups(url.searchParams),
+  ).toString();
+  return url.pathname + (query && '?' + query);
+}
+
 export const PERSONA_TRANSLITERATIONS = Object.freeze({
   ø: 'o',
   æ: 'ae',

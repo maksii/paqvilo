@@ -109,8 +109,8 @@ test(
   { timeout: SCENARIO_HANG_GUARD_MS },
   async (t) => {
     const fixture = await setupPortalOverrides(t, { persist: true });
-    const state = await (await fetch(fixture.app.url + '/_sim/api/state?summary=1')).json();
-    assert.equal(state.config.portalSnippets[0].value, 'Source greeting');
+    const snippets = await (await fetch(fixture.app.url + '/_sim/api/portal-snippets')).json();
+    assert.equal(snippets[0].value, 'Source greeting');
     // Portal API reads run as a browser session with the Reader role (a session role override).
     const reader = () => ({ headers: signInHeaders(fixture.app, 'person', { roles: ['Reader'] }) });
     const mutate = async (kind, id, value, method = 'PATCH') =>

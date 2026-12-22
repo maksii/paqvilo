@@ -81,9 +81,11 @@ export function assertExpand(
         many: resolveRelationship(mapping, navigation)?.many,
       })),
     );
-  const firstNested = items.find((item) => item.expand?.length)?.expand[0]?.navigation;
-  const nested = firstNested !== undefined;
-  if (limited && nested && !single && joinsCollection(items, mapping, resolveRelationship))
+  const nested = items.some((item) => item.expand?.length);
+  const joinedName = nestedCollectionName(items, mapping, resolveRelationship);
+  // Beside a nested collection, a many-to-many navigation is refused for itself first (2026-12-22, $top=1).
+  const manyToMany = items.some((item) => !item.ref && resolveRelationship(mapping, item.navigation)?.intersect);
+  if (limited && nested && !single && !manyToMany && joinsCollection(items, mapping, resolveRelationship))
     throw invalid(
       'Only $select, $filter and $orderby clauses can be provided at top level while doing $expand on nested one-to-many relationship.',
     );
@@ -94,7 +96,7 @@ export function assertExpand(
       'InvalidQuery',
       { innerCode: '0x0' },
     );
-  const level = { nested, single, firstNested, onlyReferences: items.every((item) => item.ref) };
+  const level = { nested, single, joinedName, onlyReferences: items.every((item) => item.ref) };
   // A many-to-many navigation in the joined query is refused before the options of any level (live q17w nested.1).
   checkLevel(items, mapping, resolveRelationship, { ...level, peersOnly: true });
   checkLevel(items, mapping, resolveRelationship, level);
@@ -111,6 +113,18 @@ function castsReference(items, mapping, resolveRelationship, single, depth = 1) 
     if (nested.some((inner) => inner.ref) && (depth > 1 || (!single && (joined || rel?.many === false)))) return true;
     return Boolean(rel?.target) && castsReference(nested, rel.target, resolveRelationship, single, depth + 1);
   });
+}
+
+/**
+ * The first nested navigation of the first root expansion that nests with a collection in it, at the root or below. A
+ * refused many-to-many navigation is reported under this name; lookups nested in lookups give none (2026-12-22).
+ */
+function nestedCollectionName(items, mapping, resolveRelationship) {
+  const hasCollection = (item, table) => {
+    const rel = resolveRelationship(table, item.navigation);
+    return Boolean(rel?.many || (rel?.target && item.expand?.some((inner) => hasCollection(inner, rel.target))));
+  };
+  return items.find((item) => item.expand?.length && hasCollection(item, mapping))?.expand[0].navigation;
 }
 
 // A nested expansion with a one-to-many navigation at any level (live open5 nested.*.top, .count); a many-to-many one is
@@ -162,7 +176,7 @@ function checkExpandItem(
   item,
   mapping,
   resolveRelationship,
-  { nested, single, peer, firstNested, onlyReferences, peersOnly },
+  { nested, single, peer, joinedName, onlyReferences, peersOnly, path = 'root' },
 ) {
   const rel = resolveRelationship(mapping, item.navigation);
   if (peersOnly && (!rel || item.ref)) return;
@@ -177,32 +191,33 @@ function checkExpandItem(
     throw invalid('Expand with $ref is only supported on lookup type navigation property.');
   if (!peersOnly) checkOptions(item, mapping, rel, nested && !peer, single);
   const hasNested = item.expand?.length > 0;
-  assertNestedJoin(item, mapping, rel, resolveRelationship, { nested, single, peer, firstNested, hasNested });
+  assertNestedJoin(item, rel, { single, peer, joinedName, hasNested, path });
   if (hasNested && rel.target)
     checkLevel(item.expand, rel.target, resolveRelationship, {
       nested,
-      firstNested: peersOnly ? firstNested : undefined,
+      joinedName,
       peersOnly,
+      path: rel.many || path === 'collection' ? 'collection' : 'lookup',
       single: single && !rel.many,
       // A keyed self-referencing N:N accepts $orderby and $top on its nested 1:N collections.
       peer: single && rel.target.logicalName === mapping.logicalName && rel.intersect,
     });
 }
 
-/** Refuse an N:N expansion that joins rows below it, or that sits below another expansion with nothing below it. */
-function assertNestedJoin(item, mapping, rel, resolveRelationship, { nested, single, peer, firstNested, hasNested }) {
+/**
+ * Refuse an N:N expansion that joins rows below it, sits below another expansion with nothing below it, or stands beside
+ * an expansion that nests with a collection. Beside lookups nested in lookups it is read like a flat one (2026-12-22).
+ * path says what the navigation sits below: 'root', only lookups ('lookup') or a collection ('collection').
+ */
+function assertNestedJoin(item, rel, { single, peer, joinedName, hasNested, path }) {
+  if (single || !rel.intersect || inverseRoles(peer, rel.intersect)) return;
   const joins = item.expand?.some((inner) => !inner.ref);
-  if (!single && (joins || (nested && !hasNested)) && rel.intersect && !inverseRoles(peer, rel.intersect)) {
-    const collection =
-      rel.target && item.expand?.find((child) => resolveRelationship(rel.target, child.navigation)?.many);
-    const name =
-      rel.target?.logicalName === mapping.logicalName && firstNested
-        ? firstNested
-        : (collection?.navigation ?? item.navigation);
-    throw invalid(
-      `The navigation property '${name}' cannot be expanded. Only many-to-one relationships are supported for nested expansion.`,
-    );
-  }
+  const joined = !hasNested && (path !== 'root' || joinedName !== undefined);
+  if (!joins && !joined) return;
+  const [name, verb] = path === 'lookup' ? [item.navigation, "can't"] : [joinedName, 'cannot'];
+  throw invalid(
+    `The navigation property '${name}' ${verb} be expanded. Only many-to-one relationships are supported for nested expansion.`,
+  );
 }
 
 /** $levels is read with the $expand text; every other refused option is found when the query is translated. */

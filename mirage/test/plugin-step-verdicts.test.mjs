@@ -151,6 +151,71 @@ test('an image step without an assembly or handler stays unsupported; a data-pac
   assert.ok(unsupportedSteps(partial.diagnostics).includes(UNKNOWN_STAGE_STEP));
 });
 
+test('the default modes of a pack, the operations setting and a startup profile reach the report and preflight alike', async (t) => {
+  const { dir, portal, solution } = await fixture(t);
+  const key = `plugin-step:${IMAGE_STEP}`;
+  // A catalogue source needs the folder of a portal extract.
+  await fs.mkdir(path.join(portal, 'web-pages'));
+  const module = path.join(dir, 'modes.mjs');
+  await fs.writeFile(
+    module,
+    `export default { id: 'invented-modes', name: 'Invented modes', description: 'Invented', matches: () => true, presets: () => ({}), operationDefaults: { '${key}': { mode: 'placeholder' } } };`,
+  );
+  const config = path.join(dir, 'paqvilo.config.json');
+  const site = (mirage) => ({
+    source: 'portal',
+    environments: { dev: 'https://contoso.example.invalid' },
+    mirage: { solutionRoots: ['./solution'], dataPacks: [{ id: 'invented-modes', module: './modes.mjs' }], ...mirage },
+  });
+  await fs.writeFile(
+    config,
+    JSON.stringify({
+      sites: {
+        pack: site({ profiles: { quiet: { operations: { [key]: { mode: 'disabled' } } } } }),
+        setting: site({ operations: { [key]: { mode: 'clr' } } }),
+      },
+    }),
+  );
+  const packs = [module];
+  for (const [selection, options, expected] of [
+    [{ site: 'pack' }, { packs }, ['placeholder', 'placeholder']],
+    [{ site: 'setting' }, { packs, operations: { [key]: { mode: 'clr' } } }, ['clr', 'satisfied']],
+    [
+      { site: 'pack', profile: 'quiet' },
+      { packs, startupProfile: { operations: { [key]: { mode: 'disabled' } } } },
+      ['disabled', 'disabled'],
+    ],
+  ]) {
+    const result = await bootstrapReport(await resolveReportInputs({ config, ...selection }), { noCache: true });
+    const step = result.pluginSteps.find((item) => item.id === IMAGE_STEP);
+    assert.deepEqual([step.mode, step.status], expected, JSON.stringify(selection));
+    const { requirements } = await preflight({ sourceDir: portal, solutionRoots: [solution], ...options });
+    const row = requirements.find((item) => item.id === key);
+    assert.deepEqual([row.resolution.mode, row.status, row.message], [step.mode, step.status, step.message]);
+  }
+  await assert.rejects(
+    resolveReportInputs({ config, site: 'pack', profile: 'absent' }),
+    /Unknown Mirage startup profile/,
+  );
+});
+
+test('the runtime lists a step finding once, with a severity', async (t) => {
+  const { portal, solution } = await fixture(t);
+  for (const host of [{ sourceDir: portal }, { runtime: { kind: 'dataverse-api' } }]) {
+    const sim = await createSimulator({ ...host, solutionRoots: [solution], watch: false, port: 0 });
+    ownedFixture(t).add(() => sim.close());
+    for (const route of ['diagnostics', 'state']) {
+      const { diagnostics } = await (await fetch(`${sim.url}/_sim/api/${route}`)).json();
+      const findings = diagnostics.filter((item) => item.code === UNSUPPORTED);
+      assert.deepEqual(
+        findings.map((item) => [item.stepId, item.severity]),
+        [[UNKNOWN_STAGE_STEP, 'warning']],
+        route,
+      );
+    }
+  }
+});
+
 test('the importer alone reports only what no configuration can run, and no disabled step', async (t) => {
   const { solution } = await fixture(t);
   await disableSteps(solution, 3, 3);

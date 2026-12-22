@@ -1,4 +1,12 @@
-import { indexPersonaCatalog, filterPersonaIndex, personaFilters, foldPersonaText } from './persona-search.mjs';
+import {
+  indexPersonaCatalog,
+  filterPersonaIndex,
+  personaFilters,
+  foldPersonaText,
+  personaGroupSwitchUrl,
+  setAllPersonaGroups,
+  showsAllPersonaGroups,
+} from './persona-search.mjs';
 import { personaCard, personaDetailsView, personaHtml } from './persona-picker-view.mjs';
 
 const mounted = new WeakMap();
@@ -349,7 +357,11 @@ async function enhanceSignIn() {
   const roots = [...document.querySelectorAll('[data-persona-picker][data-persona-mode="signin"]')];
   if (!roots.length) return;
   try {
-    const response = await fetch('/__sim/api/personas');
+    const query = setAllPersonaGroups(
+      new URLSearchParams(),
+      showsAllPersonaGroups(new URLSearchParams(location.search)),
+    ).toString();
+    const response = await fetch('/__sim/api/personas' + (query && '?' + query));
     if (!response.ok) return;
     const report = await response.json();
     if (!report.enabled) return;
@@ -360,6 +372,9 @@ async function enhanceSignIn() {
           const url = new URL(location.href);
           setPersonaFilterParams(url.searchParams, state);
           history.replaceState(history.state, '', url);
+          // The switch keeps the filters chosen since the page was rendered.
+          const groupSwitch = root.querySelector('[data-persona-groups-switch]');
+          if (groupSwitch) groupSwitch.setAttribute('href', personaGroupSwitchUrl(url));
         },
       });
   } catch {

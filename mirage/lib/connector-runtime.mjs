@@ -548,7 +548,8 @@ function runDataverseBoundAction(store, operationId, context, entity, p, values,
     throw new DataError('The action name is missing.', 400, 'LocalFlowExpression');
   return entry({
     principal: context.principal,
-    name: p.actionName,
+    // The designer exports the namespace-qualified name; messages are registered by their bare names.
+    name: p.actionName.replace(/^Microsoft\.Dynamics\.CRM\./i, ''),
     target: operationId === 'PerformBoundAction' ? { entity, id: p.recordId } : null,
     parameters: values,
   });
@@ -2181,6 +2182,7 @@ export function createConnectorRuntime({
     principal = null,
   } = {}) {
     syncCustom();
+    if (principal?.unresolved) fail('ConnectionUnauthorized', principal.unresolved);
     const referenceLogicalName = referenceOf(connectionReferences, connectionName);
     // A row trigger passes its profile through the run. Only a pack override may replace an action’s own binding.
     if (connectionName != null && roleProfiles.has(principal)) principal = null;

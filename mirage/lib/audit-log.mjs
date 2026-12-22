@@ -21,6 +21,7 @@ const SECRET_NAMES = [
   'secondarykey',
   'subscription[_-]?key',
   'functions?[_-]?key',
+  'identity[_-]?header',
 ];
 const secret = new RegExp(`(?:${SECRET_NAMES.join('|')})`, 'i');
 // URL query parameters that carry a credential on their own (Azure Functions keys, SAS signatures, OAuth codes,
@@ -52,7 +53,7 @@ const limitText = (value, limit = 12000, detach = false) => {
 // complete key/value match. This keeps malformed long identifiers linear. A quoted value without its closing quote
 // runs to the end of the text. A key or value quoted as an HTML entity (&quot; or &#34;) is matched like a quoted one.
 const secretAssignment =
-  /((password|passwd|secret|token|authorization|cookie|credential|api[_-]?key|signature|pwd|accountkey|instrumentation[_-]?key|pop[_-]?receipt|sharedaccesskey|primarykey|secondarykey|subscription[_-]?key|functions?[_-]?key)(?:["']|&quot;|&#34;)?\s*(?:=|:|\beq\b)\s*)(?:"[^"]*"|'[^']*'|"[^"]*|'[^']*|&quot;[\s\S]*?(?:&quot;|$)|&#34;[\s\S]*?(?:&#34;|$)|[^\s&<>;,]+)/gi; // NOSONAR: preserve the exact grammar and captured values
+  /((password|passwd|secret|token|authorization|cookie|credential|api[_-]?key|signature|pwd|accountkey|instrumentation[_-]?key|pop[_-]?receipt|sharedaccesskey|primarykey|secondarykey|subscription[_-]?key|functions?[_-]?key|identity[_-]?header)(?:["']|&quot;|&#34;)?\s*(?:=|:|\beq\b)\s*)(?:"[^"]*"|'[^']*'|"[^"]*|'[^']*|&quot;[\s\S]*?(?:&quot;|$)|&#34;[\s\S]*?(?:&#34;|$)|[^\s&<>;,]+)/gi; // NOSONAR: preserve the exact grammar and captured values
 
 function redactSecretAssignments(text) {
   let cursor = 0;
@@ -245,6 +246,17 @@ const pathOnly = (value) => {
  * an audit entry's whatever the wall clock did between them. Exact to the microsecond for years of uptime. */
 export const hostMonotonicMs = () => Number(process.hrtime.bigint()) / 1e6;
 const positive = (value, fallback, max) => Math.min(max, Math.max(1, Number.parseInt(value, 10) || fallback));
+// A page or page size: `fallback` when absent, refused when it is not an integer from 1 to `max`.
+const pageNumber = (key, value, fallback, max) => {
+  if (value === undefined || value === null || value === '') return fallback;
+  if (/^\d+$/.test(String(value)) && Number(value) >= 1 && Number(value) <= max) return Number(value);
+  const range = max === Number.MAX_SAFE_INTEGER ? 'from 1' : `from 1 to ${max}`;
+  throw Object.assign(new RangeError(`${key} must be an integer ${range}.`), {
+    status: 400,
+    code: 'InvalidAuditFilter',
+    parameter: key,
+  });
+};
 // The trace ids one traceId filter may list (a page of Activities joins its audit entries in one call).
 const MAX_TRACE_IDS = 200;
 const AUDIT_KINDS = new Set(['api', 'liquid-fetchxml', 'form', 'page', 'entity-read', 'entity-query']);
@@ -499,9 +511,9 @@ export class AuditLog {
   list(filters = {}) {
     const get = (key) => (filters instanceof URLSearchParams ? filters.get(key) : filters[key]);
     const rows = this.filtered(filters),
-      pageSize = positive(get('pageSize'), 25, 100);
+      pageSize = pageNumber('pageSize', get('pageSize'), 25, 100);
     const pageCount = Math.max(1, Math.ceil(rows.length / pageSize));
-    const page = positive(get('page'), 1, pageCount);
+    const page = Math.min(pageCount, pageNumber('page', get('page'), 1, Number.MAX_SAFE_INTEGER));
     const summary = { success: 0, error: 0, denied: 0, pending: 0 };
     for (const row of this.entries) summary[row.outcome]++;
     return {

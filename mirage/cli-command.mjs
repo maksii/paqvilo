@@ -1,4 +1,4 @@
-import { registerRuntimeShutdown } from './lib/runtime-shutdown.mjs';
+import { holdShutdownSignals, registerRuntimeShutdown } from './lib/runtime-shutdown.mjs';
 import { holdStartToken, lockHost } from '../lense/process-identity.mjs';
 import { startChannelReporter } from '../lense/start-channel.mjs';
 import fs from 'node:fs/promises';
@@ -90,6 +90,7 @@ const valueOptions = new Set([
   'dataverse-port',
   'preset',
   'preset-mode',
+  'refresh-dataset',
   'path',
   'stylesheet',
   'parent-snippet',
@@ -145,6 +146,14 @@ const OPTION_HELP = Object.freeze({
     "Data preset (serve defaults to the project's or catalogue site's preset; other commands apply it only when passed).",
   ],
   'preset-mode': ['bootstrap|always', 'When the startup preset applies.'],
+  'refresh-dataset': [
+    'ID',
+    'Replace this applied startup dataset by what its pack now provides, local edits of it included (repeatable).',
+  ],
+  'refresh-rules': [
+    '',
+    'Replace the rules of the applied data preset by those of the loaded pack, local edits included.',
+  ],
   'apply-configuration': ['', "Apply the selected data preset's configuration."],
   'deployment-profile': ['NAME', 'Legacy exported Pages deployment profile.'],
   'pack-module': ['PATH', 'Trusted data pack module (repeatable).'],
@@ -228,7 +237,7 @@ const COMMAND_HELP = Object.freeze({
   preflight: {
     purpose: 'Report the runtime requirements a configuration satisfies and which of them block.',
     usage: [
-      'paqvilo mirage preflight (--project FILE [--portal ID] | --config FILE --site ID [--env ID] | --source DIR [--solution-root DIR ...]) [--runtime KIND] [--preset ID] [--scenario FILE] [--strict] [--json]',
+      'paqvilo mirage preflight (--project FILE [--portal ID] | --config FILE --site ID [--env ID] | --source DIR [--solution-root DIR ...]) [--runtime KIND] [--preset ID] [--profile ID] [--state FILE] [--scenario FILE] [--strict] [--json]',
     ],
     exit: '0 nothing blocking in scope; 1 blocking requirement(s); 2 invocation or configuration error.',
   },
@@ -420,7 +429,7 @@ async function preflightScope(args, { cwd, project, profileMirage, runtime }) {
       catalogue: siteMirage,
     });
     options = {
-      ...runtimeOptions({ catalogue: siteMirage }),
+      ...runtimeOptions({ catalogue: siteMirage, args: args.profile ? { profile: args.profile } : {} }),
       ...selectedPluginSettings(siteMirage),
       sourceDir,
       solutionRoots: roots.roots,
@@ -446,9 +455,19 @@ async function readScenario(args, givenScenario) {
   return { ...value, file: givenScenario };
 }
 
+// Findings about the saved state against the loaded packs (lib/pack-state.mjs), shown at every severity.
+const PACK_STATE_CODES = new Set([
+  'DATASET_DRIFT',
+  'DATASET_VERSION_UNAVAILABLE',
+  'PACK_RULES_DRIFT',
+  'PACK_RULES_FOLLOWED',
+  'PACK_RULES_UNAVAILABLE',
+  'PACK_RULES_UNCHECKED',
+]);
+
 /**
  * Prints a preflight report: the document with --json, else one line for each requirement in scope that is not satisfied
- * and for each warning or error no requirement line explains.
+ * and for each warning, error or pack-state finding no requirement line explains.
  */
 function printPreflight(report, json, out) {
   const explained = new Set(report.requirements.map((row) => row.message));
@@ -464,14 +483,37 @@ function printPreflight(report, json, out) {
               `  ${row.blocking ? 'BLOCKING ' : ''}${row.status} ${row.id}${row.message ? ' - ' + row.message : ''}`,
           ),
         ...report.diagnostics
-          .filter((item) => ['warning', 'error'].includes(item.severity) && !explained.has(item.message))
+          .filter(
+            (item) =>
+              (['warning', 'error'].includes(item.severity) || PACK_STATE_CODES.has(item.code)) &&
+              !explained.has(item.message),
+          )
           .map((item) => `  ${item.severity} ${item.code}${item.message ? ' - ' + item.message : ''}`),
       ].join('\n'),
     );
 }
 
+/** The state file a start with these arguments uses, as serve finds it. */
+function preflightStateFile(args, { stateDir, project, siteSettings, runtime, roots }) {
+  if (args.state) return path.resolve(args.state);
+  if (runtime.kind !== 'power-pages')
+    return path.resolve(standaloneStateFile(stateDir, project, siteSettings, roots, runtime));
+  const simulator = path.join(stateDir, 'simulator');
+  if (project) return projectStateFile(project, args.portal ?? project.defaultPortal, path.join(simulator, 'projects'));
+  if (siteSettings?.sourceSelection || siteSettings?.site?.organization)
+    return catalogueStateFile(simulator, siteSettings, roots);
+  return path.join(simulator, args.site ?? 'default', 'state.json');
+}
+
+/** The one-time refreshes a serve was asked for (createSimulator refreshDatasets and refreshRules). */
+const refreshOptions = (args) => ({
+  refreshDatasets: args['refresh-dataset'] ?? [],
+  refreshRules: args['refresh-rules'] === true,
+});
+
 /** The `preflight` command for these arguments: prints its report and resolves to the exit code. */
-async function runPreflight(args, { cwd, givenScenario, project, profileMirage, runtime, simulation, out }) {
+async function runPreflight(args, context) {
+  const { cwd, givenScenario, project, profileMirage, runtime, simulation, out } = context;
   // Same input resolution as serve; sources are loaded without listeners (lib/capability-report.mjs).
   const { preflight, standalonePreflight, preflightExitCode } = await import('./lib/capability-report.mjs');
   const { options, presetCatalogue } = await preflightScope(args, { cwd, project, profileMirage, runtime });
@@ -487,6 +529,8 @@ async function runPreflight(args, { cwd, givenScenario, project, profileMirage, 
     scenario,
     strict: args.strict === true,
     preset: startup.preset,
+    presetMode: startup.presetMode,
+    stateFile: preflightStateFile(args, { ...context, roots: options.solutionRoots }),
   });
   printPreflight(report, args.json, out);
   return preflightExitCode(report);
@@ -509,7 +553,10 @@ export async function runMirageCommand( // NOSONAR: the command dispatch of the 
   // Start-up progress goes to the start-up log (stderr) and, when a toolkit command started this runtime and waits for
   // it, to that command (lense/start-channel.mjs).
   const announceStartup = processEntry ? startChannelReporter() : () => {};
+  let heldSignals = null;
   const reportStartup = (event) => {
+    // From here on an interrupted start would leave companion services behind.
+    if (command === 'serve' && event.phase === 'companion-services') heldSignals ??= holdShutdownSignals();
     err(JSON.stringify({ type: 'runtime-startup', ...event }));
     announceStartup(event);
   };
@@ -681,12 +728,12 @@ Live access uses the selected connected browser identity. Exact parity requires 
       // data scaffold resolves its portal like serve: a project file and portal,
       // an explicit --source (solution roots discovered unless --solution-root),
       // or the toolkit catalogue site/environment (--site/--env/--repo).
-      const resolved =
-        positionals[1] === 'scaffold' || (positionals[1] === 'generate' && args['materialize-persona-memberships'])
-          ? await resolveDataSource(args, cwd)
-          : {};
       // The catalogue site's data packs (its mirage.dataPacks), as serve registers them, beside --pack-module.
       const siteMirage = args.project ? undefined : await catalogueSiteMirage(args, cwd, null);
+      const resolved =
+        positionals[1] === 'scaffold' || args['materialize-persona-memberships']
+          ? await resolveDataSource(args, cwd)
+          : await resolveGenerationSource(args, cwd, siteMirage?.mirageConfig);
       out(
         JSON.stringify(
           await runDataCommand(positionals.slice(1), {
@@ -722,10 +769,21 @@ Live access uses the selected connected browser identity. Exact parity requires 
         throw new Error('--data-model must be standard or enhanced.');
       if (project && args.portal && !project.portals.some((p) => p.id === args.portal))
         throw new Error(`Portal '${args.portal}' is not configured in ${project.configFile}`);
+      if (args.profile && runtime.kind !== 'power-pages')
+        throw new Error('Startup profiles require a Power Pages site.');
       if (command === 'preflight')
-        exitCode = await runPreflight(args, { cwd, givenScenario, project, profileMirage, runtime, simulation, out });
+        exitCode = await runPreflight(args, {
+          cwd,
+          givenScenario,
+          project,
+          profileMirage,
+          siteSettings,
+          stateDir,
+          runtime,
+          simulation,
+          out,
+        });
       else if (runtime.kind !== 'power-pages') {
-        if (args.profile) throw new Error('Startup profiles require a Power Pages site.');
         if (!['serve', 'inspect'].includes(command)) throw new Error(`${command} requires a Power Pages runtime.`);
         if (args.source || args.portal || args.cdp)
           throw new Error(
@@ -839,6 +897,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
             setup: standaloneSetup(),
             preset: startup.preset,
             presetMode: startup.presetMode,
+            ...refreshOptions(args),
             presetConfiguration: startup.presetConfiguration,
             watch: !args['no-watch'] && project?.watch !== false,
             onShutdown: () => stop?.(),
@@ -867,7 +926,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
                 2,
               ),
             );
-            ({ stop } = registerRuntimeShutdown({ close: () => simulator.close(), discovery }));
+            ({ stop } = registerRuntimeShutdown({ close: () => simulator.close(), discovery, held: heldSignals }));
             const started = simulator.status();
             out(
               JSON.stringify(
@@ -1022,6 +1081,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
               stateFile,
               preset: startup.preset,
               presetMode: startup.presetMode,
+              ...refreshOptions(args),
               presetConfiguration: startup.presetConfiguration,
               port: port ? port + index : 0,
               origin: projectOrigin(project, portal) ?? args.origin,
@@ -1069,6 +1129,16 @@ Live access uses the selected connected browser identity. Exact parity requires 
             2,
           ),
         );
+        // Before the report: a caller may stop the runtime as soon as it reads the address.
+        ({ stop } = registerRuntimeShutdown({
+          close: async () => {
+            const results = await Promise.allSettled(sessions.map(({ simulator }) => simulator.close()));
+            const errors = results.filter((result) => result.status === 'rejected').map((result) => result.reason);
+            if (errors.length) throw new AggregateError(errors, 'Runtime shutdown failed');
+          },
+          discovery,
+          held: heldSignals,
+        }));
         out(
           JSON.stringify(
             {
@@ -1107,14 +1177,6 @@ Live access uses the selected connected browser identity. Exact parity requires 
             2,
           ),
         );
-        ({ stop } = registerRuntimeShutdown({
-          close: async () => {
-            const results = await Promise.allSettled(sessions.map(({ simulator }) => simulator.close()));
-            const errors = results.filter((result) => result.status === 'rejected').map((result) => result.reason);
-            if (errors.length) throw new AggregateError(errors, 'Runtime shutdown failed');
-          },
-          discovery,
-        }));
         reportStartup({ phase: 'ready', elapsedMs: Math.round(performance.now()) });
       } else {
         let sourceDir = args.source,
@@ -1299,6 +1361,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
             stateFile,
             preset: startup.preset,
             presetMode: startup.presetMode,
+            ...refreshOptions(args),
             presetConfiguration: startup.presetConfiguration,
             port,
             origin,
@@ -1420,6 +1483,12 @@ Live access uses the selected connected browser identity. Exact parity requires 
                   2,
                 ),
               );
+              // Before the report: a caller may stop the runtime as soon as it reads the address.
+              ({ stop } = registerRuntimeShutdown({
+                close: () => simulator.close(),
+                discovery,
+                held: heldSignals,
+              }));
               const {
                 config: startedConfig,
                 status: startedStatus,
@@ -1454,7 +1523,6 @@ Live access uses the selected connected browser identity. Exact parity requires 
                   2,
                 ),
               );
-              ({ stop } = registerRuntimeShutdown({ close: () => simulator.close(), discovery }));
               reportStartup({ phase: 'ready', elapsedMs: Math.round(performance.now()) });
             }
           } catch (error) {
@@ -1465,6 +1533,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
       }
     }
   } catch (error) {
+    heldSignals?.release();
     invocationError(error);
     exitCode = command === 'preflight' ? 2 : 1;
   }
@@ -1474,6 +1543,25 @@ Live access uses the selected connected browser identity. Exact parity requires 
 /** Portal source and solution roots for data commands, resolved like serve. */
 async function resolveDataSource(options, cwd) {
   return options.project ? projectDataSource(options) : catalogueDataSource(options, cwd);
+}
+
+/**
+ * The source `data generate` passes to the pack's dataset(): the selected portal and its Solution roots, the Solution roots
+ * alone of a standalone project or site, or nothing when the command names no source.
+ */
+async function resolveGenerationSource(options, cwd, siteMirage) {
+  if (options.project) {
+    const project = await loadProjectConfig(options.project);
+    if (project.portals.length) return projectDataSource(options);
+    return { 'solution-root': project.solutionRoots, solutionOrder: project.solutionOrder, lcid: project.lcid };
+  }
+  if ((siteMirage?.runtime?.kind ?? 'power-pages') !== 'power-pages' && !options.source)
+    return {
+      'solution-root': siteMirage.solutionRoots,
+      solutionOrder: siteMirage.solutionOrder,
+      lcid: siteMirage.dataverse?.localeId,
+    };
+  return options.source || siteMirage ? catalogueDataSource(options, cwd) : {};
 }
 
 /**
@@ -1523,6 +1611,8 @@ async function projectDataSource(options) {
     source: portal.sourceDir,
     dataModel: portal.dataModel ?? undefined,
     'solution-root': portal.solutionRoots,
+    solutionOrder: project.solutionOrder,
+    lcid: project.lcid,
     resolution: { kind: 'project', configFile: project.configFile, portal: portal.id },
   };
 }
@@ -1545,6 +1635,8 @@ async function catalogueDataSource(options, cwd) {
   return {
     source,
     'solution-root': roots.roots,
+    solutionOrder: roots.order,
+    lcid: cfg?.mirageConfig.dataverse?.localeId,
     dataModel: options['data-model'] ?? cfg?.mirageConfig.dataModel,
     ...(cfg?.sourceSelection ? await inspectedSources(cfg, roots.roots, roots.order) : {}),
     resolution: options.source
