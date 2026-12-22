@@ -231,7 +231,8 @@ A rejected duplicate option is `invalid_argument`.
 - A path that cannot be read names its option: `--source portal cannot be accessed (permission denied); check its
 permissions.`
 - A port in use names the port, `--port 0` and the `paqvilo mirage whoami --url` command that shows whether a Mirage
-  uses it.
+  uses it. A port in a range that Windows reserved is reported as refused by Windows, with the `netsh` command that lists
+  those ranges.
 - A Secret environment variable with a plain value names the Solution file, startup profile, project file or deployment
   profile that holds the value, and never the value.
 
@@ -265,6 +266,8 @@ On a Node.js version older than 26.13.1, every command prints the found and the 
 - `--node-heap` (`mirage start`, `dev`, `serve`) sets the heap limit of the runtime process in MB and wins over
   `mirage.nodeHeapMb`. `--no-pre-start` (`mirage start`, `dev`) skips the `mirage.preStart` commands. See
   [start commands and limits](configuration.md#start-commands-and-limits).
+- With `NODE_USE_ENV_PROXY=1` or `--use-env-proxy`, the commands add `127.0.0.1`, `localhost` and `::1` to `NO_PROXY`, so
+  requests to local runtimes never go to the proxy.
 - Node options of the `paqvilo` process itself, such as `node --import ./hook.mjs node_modules/paqvilo/bin/paqvilo.mjs`,
   also apply to the tools and Mirage commands it starts in a second process. Inspector (`--inspect`) and watch options
   stay with the first process.

@@ -3,6 +3,7 @@ import { fileFailureMessage } from '../lense/file-failure.mjs';
 import { isEntryPoint } from '../lense/entry-point.mjs';
 import { printableText } from '../lense/printable.mjs';
 import { endOnLostReader } from '../lense/signal-forwarding.mjs';
+import { windowsRefusal } from './lib/loopback-port.mjs';
 
 /** Whether the tool at `moduleUrl` runs as its own program. One that does ends quietly when its output has no reader. */
 export function startedAsProgram(moduleUrl) {
@@ -27,7 +28,8 @@ const mirageFailureCode = (error) => (TOOLKIT_CLI_CODES.has(error?.code) ? error
 function mirageFailureMessage(error, args) {
   if (error?.syscall === 'listen' && error.port) {
     const next = 'Pass --port 0 (any free port) or another --port.';
-    if (error.code !== 'EADDRINUSE') return `Port ${error.port} is not available (${error.code}). ${next}`;
+    if (error.code !== 'EADDRINUSE')
+      return `${windowsRefusal(error.port, error.code) || `Port ${error.port} is not available (${error.code}).`} ${next}`;
     return `Port ${error.port} is already in use. ${next} paqvilo mirage whoami --url http://127.0.0.1:${error.port} shows whether a Mirage uses it.`;
   }
   return (error?.syscall && fileFailureMessage(error, args)) || (error.message ?? String(error));

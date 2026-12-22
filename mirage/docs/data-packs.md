@@ -371,7 +371,7 @@ profiles:
   If a child exits unexpectedly, Mirage stops its peers, restores the previous values and outbound policy, and
   reports `startupPreset.companionServices: stopped`. Stop Mirage before restarting the profile.
 - Services stop with the runtime, together with the processes they started. This also applies when a terminal closes
-  (`SIGHUP` on macOS and Linux) or when the `mirage dev` or `mirage serve` command is killed. If the runtime is killed,
+  (`SIGHUP`) or when the `mirage dev` or `mirage serve` command is killed. If the runtime is killed,
   its services end with it on Windows. On macOS and Linux, the next `mirage start`, `mirage dev` or `mirage stop` in the
   same state folder ends the services it left behind. Paqvilo ends a process group only when its start time or its
   private marker matches the record. Otherwise it leaves the group running and reports it.

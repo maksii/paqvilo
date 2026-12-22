@@ -1,7 +1,7 @@
 // @test-kind contract: a port released for another process stays outside the range the system assigns to other sockets.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { holdLoopbackPort } from '../lib/loopback-port.mjs';
+import { askWindowsRefusal, holdLoopbackPort } from '../lib/loopback-port.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 
 const closing = (server) => () => new Promise((resolve) => server.close(resolve));
@@ -38,4 +38,12 @@ test('a refused address is reported and an exhausted range names itself', async 
     holdLoopbackPort({ rangeStart: async () => null, pick: () => used }),
     /No free loopback port found in 20000-31999/,
   );
+});
+
+test('only a listen that Windows refuses with EACCES is worded as a reserved port', async () => {
+  const asked = (platform, code) => askWindowsRefusal(50_450, { platform, codeOf: async () => code });
+  assert.match(await asked('win32', 'EACCES'), /^Windows refuses port 50450 \(EACCES\): .*netsh int ipv4 show/);
+  assert.equal(await asked('win32', 'EADDRINUSE'), '');
+  assert.equal(await asked('win32', null), '', 'the port was released meanwhile');
+  assert.equal(await asked('linux', 'EACCES'), '');
 });

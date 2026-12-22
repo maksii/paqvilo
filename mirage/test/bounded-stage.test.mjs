@@ -1,5 +1,6 @@
 // @test-kind contract: a stage ends within its limit together with every process it started, detached ones included.
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import net from 'node:net';
@@ -108,6 +109,19 @@ test('the result tells how the program ended, and its output goes to the given f
   assert.equal(failed.exitCode, 3);
   assert.deepEqual((await fs.readFile(outputFile, 'utf8')).trim().split(/\r?\n/).sort(), ['one', 'three', 'two']);
   assert.equal(process.listenerCount('SIGINT'), listeners, 'no signal listener is left');
+});
+
+const INTERRUPTED_RUNNER = `
+import { runBoundedStage } from ${JSON.stringify(new URL('../acceptance-api.mjs', import.meta.url).href)};
+const stage = runBoundedStage({ command: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'], timeoutMs: ${HANG_GUARD_MS} });
+process.emit('SIGHUP', 'SIGHUP');
+await stage;
+`;
+
+// Windows cannot send a process the signal of a closed window, so the runner exits with that signal's status there.
+test('a runner whose terminal closes ends the stage and then ends like any interrupted process', async () => {
+  const runner = spawn(process.execPath, ['--input-type=module', '--eval', INTERRUPTED_RUNNER], { stdio: 'inherit' });
+  assert.deepEqual(await once(runner, 'close'), process.platform === 'win32' ? [129, null] : [null, 'SIGHUP']);
 });
 
 test('a program that cannot start and unusable options are refused', async (t) => {

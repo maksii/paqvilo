@@ -242,6 +242,10 @@ command opened is closed. A server that fails readiness or exits fails the start
 Shutdown waits for each owned server's stdout and stderr to close; if it reports streams that did not close, look for
 descendants holding inherited handles. Keep dev commands in the foreground.
 
+A session with several portals (`--portals all`, or a project with more than one portal) starts the servers of each
+project once. `PAQVILO_MIRAGE_URL` then names the runtime of the portal that opens first, and the browser opens that
+portal instead of the workbench.
+
 ## Run the invented example
 
 The [example project](../../examples/project/code-app/) contains a dependency-free browser app, a loopback app server

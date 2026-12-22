@@ -22,6 +22,7 @@ if (!process.versions.node.startsWith('26.'))
   console.error(
     `paqvilo: warning: Paqvilo supports Node.js ${MINIMUM_NODE} or later in the 26.x line; this is Node.js ${process.versions.node}.`,
   );
+await (await import('../lense/env-proxy.mjs')).keepLoopbackDirect();
 const { parseOptions, SETUP_DOCTOR_OPTIONS, ANALYZE_OPTIONS } = await import('../lense/cli-options.mjs');
 const { failedResult, helpText, unknownNameError } = await import('../lense/cli-contract.mjs');
 const { MIRAGE_TOOLS, MIRAGE_TOOL_USAGE_EXIT, MIRAGE_LIFECYCLE, MIRAGE_CORE_COMMANDS, mirageToolHelp } =

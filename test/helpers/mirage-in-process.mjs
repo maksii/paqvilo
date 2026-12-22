@@ -398,9 +398,10 @@ function neutralDirectory() {
 /**
  * Runs `paqvilo <argv>` (a Mirage lifecycle command: `['mirage', action, ...options]`) in this process from `cwd`,
  * with the toolkit's settings removed from the environment as a clean shell has none, and returns what the command
- * line would: its exit status, standard output and standard error. `host` is the process table (runtimeHost).
+ * line would: its exit status, standard output and standard error. `host` is the process table (runtimeHost). `onOutput`
+ * sees each printed line as the command prints it; what it throws ends the command there.
  */
-export function runMirage(argv, { cwd = neutralDirectory(), host } = {}) {
+export function runMirage(argv, { cwd = neutralDirectory(), host, onOutput = () => {} } = {}) {
   return inTurn(async () => {
     assert.equal(argv[0], 'mirage', 'the in-process runner runs Mirage lifecycle commands');
     const stdout = [],
@@ -420,7 +421,11 @@ export function runMirage(argv, { cwd = neutralDirectory(), host } = {}) {
       json = argv.includes('--json');
     // Every JSON line gets the envelope a command line prints (lense/cli.mjs), so a result read here has its fields.
     const envelope = (text) => jsonEnvelope(text, { command: 'mirage', positionals: ['mirage', ...positionals] });
-    console.log = (...values) => stdout.push(json ? envelope(values.join(' ')) : values.join(' '));
+    console.log = (...values) => {
+      const line = json ? envelope(values.join(' ')) : values.join(' ');
+      stdout.push(line);
+      onOutput(line);
+    };
     console.error = (...values) => stderr.push(values.join(' '));
     process.exitCode = undefined;
     try {

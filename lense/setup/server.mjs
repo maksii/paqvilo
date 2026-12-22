@@ -17,6 +17,7 @@ import {
 import path from 'node:path';
 import { commandWord, paqviloCommand, paqviloPrefix } from '../command-hint.mjs';
 import { keepIdleConnections } from '../../mirage/lib/idle-connections.mjs';
+import { windowsRefusal } from '../../mirage/lib/loopback-port.mjs';
 import { CONTENT_REQUEST_HEADER } from '../../mirage/lib/loopback-url.mjs';
 
 /** `count` local ports from 8787 upward that are free on this computer and not in `taken`, so addresses stay readable. */
@@ -531,6 +532,8 @@ export async function startSetupServer({ port = 0, ...options } = {}) {
     });
   } catch (error) {
     server.close();
+    const refused = windowsRefusal(port, error.code);
+    if (refused) error.message = `${refused} Choose another --port; 0 picks a free one.`;
     throw error;
   }
   return {

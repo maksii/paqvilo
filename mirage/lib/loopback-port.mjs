@@ -12,6 +12,27 @@ const ATTEMPTS = 50;
 // EACCES: Windows reserves port ranges (Hyper-V, WSL) that refuse a bind; such a port is skipped like a used one.
 const UNAVAILABLE = new Set(['EADDRINUSE', 'EACCES']);
 
+/** Why Windows refuses a port that no program uses, from the `code` of the failed listen; '' for any other failure. */
+export const windowsRefusal = (port, code, platform = process.platform) =>
+  platform === 'win32' && code === 'EACCES'
+    ? `Windows refuses port ${port} (EACCES): it is often in a range reserved for Hyper-V, WSL or Docker, which "netsh int ipv4 show excludedportrange protocol=tcp" lists.`
+    : '';
+
+/** The code a listen on `port` fails with now, or null. */
+async function listenError(port) {
+  try {
+    const server = await listen(port);
+    await new Promise((resolve) => server.close(resolve));
+    return null;
+  } catch (error) {
+    return error.code;
+  }
+}
+
+/** windowsRefusal for a port that was found not available. */
+export const askWindowsRefusal = async (port, { platform = process.platform, codeOf = listenError } = {}) =>
+  platform === 'win32' ? windowsRefusal(port, await codeOf(port), platform) : '';
+
 /** The first port of the Linux ephemeral range; null on other systems, which keep theirs above END. */
 async function ephemeralStart() {
   try {
