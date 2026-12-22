@@ -244,7 +244,8 @@ A column that the query uses only in an `<order>` of its root table is part of t
 when the first row has it. Both follow a direct Dataverse read; the portal's own answer was not recorded there.
 
 Two access rules have no recording: Power Pages column permissions, and a column hidden by column security from a visitor under
-[enhanced authorization](#enhanced-authorization). Check both on your site before you rely on them.
+[enhanced authorization](#enhanced-authorization). The second one follows the rule recorded for Dataverse callers. Check both
+on your site before you rely on them.
 
 ### Join budgets
 
@@ -516,15 +517,21 @@ reads masked is refused with the Dataverse error `0x80041155` (filtering on mask
 Dataverse Web API gives a read without unmasked data. This applies to the portal Web API (`$filter`, `$orderby`,
 `$apply`, `$expand` options and `fetchXml`), Liquid `fetchxml`, lists and search. The portal Web API answers it as 400
 `9004010D` with the Dataverse code in `innererror` when `Webapi/error/innererror` is on. A column security profile's
-Read unmasked setting does not lift the refusal, because a portal read never asks for unmasked data. A secured column
-the principal cannot read is evaluated as empty and is not refused, so `null` and `not-in` conditions match it.
+Read unmasked setting does not lift the refusal, because a portal read never asks for unmasked data. A condition or an
+order on a secured column that the principal cannot read is not refused: the condition matches no row, as described below.
 
 In the standard model a visitor without a column security profile reads a secured column: its values are returned, `null`
 finds the empty rows, and `ne` and `not-in` include them (recorded 2026-12-22, two runs). Column security profiles protect a
-column from visitors only under enhanced authorization; a read of a hidden column there was not recorded. In the Dataverse Web API's `fetchXml` and in plug-in queries, a FetchXML or `QueryExpression`
-condition on a hidden column matches no row, also with `null` and `not-null` and in a comparison of two columns (`valueof`); another branch of an `or` filter can still match
-(recorded). Notes and attachment listings read their annotation
-rows through the same masking. The SharePoint document listing returns only file and folder names, sizes, types and
+column from visitors only under enhanced authorization.
+
+In the Dataverse Web API's `fetchXml` and in plug-in queries, a FetchXML or `QueryExpression` condition on a hidden column
+matches no row, also with `null` and `not-null` and in a comparison of two columns (`valueof`). Another branch of an `or`
+filter can still match (recorded). A visitor under enhanced authorization follows the same rule, in Liquid `fetchxml` and in
+the portal Web API with `fetchXml`, `$filter`, `$apply` and the filter of an `$expand`. This case was not recorded; it
+follows the Dataverse recording, because it tells the visitor nothing about the column. A hidden column has no value in an
+order, a join or a `distinct` query either, and an aggregate or a group of it is refused.
+
+Notes and attachment listings read their annotation rows through the same masking. The SharePoint document listing returns only file and folder names, sizes, types and
 dates.
 
 Portal associations follow the table permission definitions (Learn `mspp_entitypermission`: Append attaches another
