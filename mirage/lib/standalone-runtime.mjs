@@ -13,6 +13,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { watchSources } from './source-watcher.mjs';
+import { stateOutputFilter } from './state-output.mjs';
+import { localStorageRoots } from './storage-settings.mjs';
 import { createSetupHandler } from '../../lense/setup/server.mjs';
 import { DataStore } from './data.mjs';
 import { runtimeSettings, runtimeCapabilities } from './runtime-config.mjs';
@@ -1508,10 +1510,11 @@ function profileDefaultLocation({ setup, project }) {
       const previous = watcher,
         previousSignature = watchedSourceSignature;
       let timer, releaseReady;
-      const checkpoint = stateFile && path.resolve(stateFile);
-      const pathKey = (file) => (process.platform === 'win32' ? file.toLowerCase() : file);
-      const checkpointKey = checkpoint && pathKey(checkpoint);
-      const cacheDirectory = checkpoint && durable ? path.join(path.dirname(checkpoint), 'cache') : null;
+      const isOutput = stateOutputFilter({
+        stateFile,
+        files: storageAdapter?.dataFiles,
+        storageRoots: stateFile ? localStorageRoots(options.providers, path.dirname(path.resolve(stateFile))) : [],
+      });
       // A <Library>@<version>.js clientSources entry is a file root (watched as that file), never a directory layer.
       const ignored = solutionWatchFilter({
         roots: watchedRoots,
@@ -1521,18 +1524,11 @@ function profileDefaultLocation({ setup, project }) {
             .filter((source) => !/[.]js$/i.test(source))
             .map((dir) => ({ type: 'directory', dir })),
         ],
-        exclude: [cacheDirectory, ...(storageAdapter?.report(store.state).targets.map((target) => target.file) ?? [])],
+        exclude: [isOutput],
       });
       const watched = watchSources([...watchedRoots, ...canvasWatch.roots], {
         ignoreInitial: true,
-        ignored: (file, stats) => {
-          if (canvasWatch.contains(file)) return false;
-          const absolute = pathKey(path.resolve(file));
-          return (
-            Boolean(checkpointKey && (absolute === checkpointKey || absolute.startsWith(checkpointKey + '.'))) ||
-            ignored(file, stats)
-          );
-        },
+        ignored: (file, stats) => (canvasWatch.contains(file) && !isOutput(file) ? false : ignored(file, stats)),
         awaitWriteFinish: { stabilityThreshold: 200, pollInterval: 100 },
       });
       watcher = watched;

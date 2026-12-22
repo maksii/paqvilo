@@ -63,6 +63,9 @@ metadata and packs supply project behaviour. State writes follow the
   column permission, access rule or publishing state; a `Webapi/<table>/enabled` setting; a change of the data presets;
   and any change that Mirage cannot prove to concern pages only. `POST /_sim/api/reload` always uses the full reload.
 - With several portals in one organization each portal reloads on its own, and the rows of the others stay.
+- What Mirage writes itself never starts a reload: the state file with its records, lock, journal and temporary files,
+  and the caches, file bytes, keys, evidence and traces beside it. Every other file in the folder of the state file is
+  watched, so a state file may lie beside sources.
 - Pages and other reads are answered from the previous sources until the new ones are complete. One response never mixes
   two versions. A page also does not wait while the reload saves. Web API reads can wait for the save, and writes wait
   until the new sources are in force.
@@ -110,8 +113,12 @@ a catalogue site. A `dataverse-api` or `model-driven` project or site gets the s
 Solution layers, tables, relationships, environment variables, plug-in assemblies and steps,
 [table sizes](runtime-performance.md#table-sizes-and-heap) and findings.
 
-- `pluginAssemblies` and `pluginSteps` are part of the report of a standalone project or site; a portal report keeps to
-  its findings. `pluginSteps` lists each registered step with the status and message [preflight](capabilities-and-preflight.md) gives
+- `pluginAssemblies` and `pluginSteps` are part of the report of a standalone project or site. A portal report, and
+  `inspect` for every project, names each step that does not run as one finding in `diagnostics`, with `stepId`, `name`,
+  `mode` and the reason: `PLUGIN_STEP_PLACEHOLDER`, `PLUGIN_STEP_SIMULATED` (a JSON mock), `PLUGIN_STEP_DISABLED`
+  (information), `PLUGIN_STEP_UNSUPPORTED` or `PLUGIN_TYPE_NOT_IN_ASSEMBLY`. The text of a portal report prints them;
+  when every step runs it has no plug-in line.
+- `pluginSteps` lists each registered step with the status and message [preflight](capabilities-and-preflight.md) gives
   it; the text names every step that does not run. The verdict takes uploaded assemblies, data-pack handlers, web
   hooks and the default modes of the `operations` setting and the packs into account. `--profile ID` adds those of a
   catalogue startup profile. A mode chosen in `/_sim/` belongs to a running state and shows only there. So

@@ -9,7 +9,13 @@ import {
   resolveDeploymentProfiles,
 } from './deployment-profiles.mjs';
 import { isPluginBuildFinding, pluginBuildFindings } from './plugin-readiness.mjs';
-import { pluginStepRows, resolvedOperations, withStepVerdicts } from './plugin-step-report.mjs';
+import {
+  pluginStepRows,
+  resolvedOperations,
+  STEP_CODES,
+  withStepsNotRun,
+  withStepVerdicts,
+} from './plugin-step-report.mjs';
 import { loadOrganizationSources } from './solution-runtime-source.mjs';
 import { tableFields } from './solution-schema.mjs';
 import { StateStorage } from './state-storage.mjs';
@@ -98,6 +104,8 @@ export async function reportPlugins(inputs, { sources, portal = null }) {
   // One finding for a missing builds folder replaces the importer's finding for each of its files.
   const builds = pluginBuildFindings(plugins, inputs.pluginAssemblyBuilds);
   const others = diagnostics.filter((item) => !isPluginBuildFinding(item));
+  // A portal report has no plug-in sections, so its findings name each step that does not run.
+  const verdicts = portal ? withStepsNotRun : withStepVerdicts;
   return {
     pluginAssemblies: (plugins?.assemblies ?? []).map((assembly) => ({
       id: assembly.id,
@@ -107,7 +115,7 @@ export async function reportPlugins(inputs, { sources, portal = null }) {
       hasContent: Boolean(assembly.content),
     })),
     pluginSteps: pluginStepRows(operations),
-    diagnostics: [...withStepVerdicts(others, operations), ...builds, ...unresolved],
+    diagnostics: [...verdicts(others, operations), ...builds, ...unresolved],
   };
 }
 
@@ -179,14 +187,26 @@ const PRINTED = new Set([
   'STATE_SIZES_UNAVAILABLE',
 ]);
 
+const isPrinted = (item, report) =>
+  item.severity === 'error' ||
+  PRINTED.has(item.code) ||
+  Boolean(item.root) ||
+  // A standalone report names the steps in its plug-in section.
+  (!report.pluginSteps && STEP_CODES.has(item.code));
+
+function findingText(item) {
+  if (item.root && !item.message.includes(item.source)) return `${item.source}: ${item.message}`;
+  if (!STEP_CODES.has(item.code) || !item.mode) return item.message;
+  return `${item.name ?? ''} (${item.stepId}, ${item.mode}): ${item.message}`.trimStart();
+}
+
 /** The finding counts, then the errors and the other findings that need an action before a start. */
 export const diagnosticLines = (report) => [
   `Diagnostics: ${pairs(report.summary.diagnostics) || 'none'}`,
   ...report.diagnostics
-    .filter((item) => item.severity === 'error' || PRINTED.has(item.code) || item.root)
+    .filter((item) => isPrinted(item, report))
     .map((item) => {
-      const message =
-        item.root && !item.message.includes(item.source) ? `${item.source}: ${item.message}` : item.message;
+      const message = findingText(item);
       return printable(`  ${item.severity} ${item.code}${message ? ' - ' + message : ''}`);
     }),
 ];
