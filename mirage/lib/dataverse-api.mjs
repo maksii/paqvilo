@@ -2,7 +2,7 @@ import { readRawBody } from './http-body.mjs';
 import { keepIdleConnections } from './idle-connections.mjs';
 import { entryMessageActive, recordSharingChange, runEntryMessage } from './plugin-platform-messages.mjs';
 import { retrievePrincipalAccess } from './dataverse-principal-access.mjs';
-import { UNSIMULATED_OPERATIONS } from './dataverse-unsimulated-operations.mjs';
+import { unsimulatedOperation } from './dataverse-unsimulated-operations.mjs';
 import { dataverseHttpReaderContext } from './dataverse-scalar-reader.mjs';
 import { parseEntityReference } from './data.mjs';
 import { entitySetMapping } from './dataverse-values.mjs';
@@ -2776,12 +2776,8 @@ function calledOperation(d, route, url) {
 function assertSimulated(d, route, { url, method }) {
   if (method !== 'GET' && method !== 'POST') return;
   const name = calledOperation(d, route, url);
-  if (name && UNSIMULATED_OPERATIONS.has(name) && !d.operations.has(name))
-    throw new DataError(
-      `The standard operation '${name}' is not simulated by Mirage.`,
-      501,
-      'LocalOperationNotSimulated',
-    );
+  const message = name && !d.operations.has(name) ? unsimulatedOperation(name) : null;
+  if (message) throw new DataError(message, 501, 'LocalOperationNotSimulated');
 }
 
 export async function operationCall(d, route, common) {

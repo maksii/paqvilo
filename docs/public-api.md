@@ -346,7 +346,7 @@ failure with the runtime origin and keep the original error as `cause`: `Runtime
 accepts the connection), `RuntimeTimeout` (the client deadline passed; the error's `name` stays
 `TimeoutError`) and `RuntimeConnectionLost` (the runtime closed the connection before the response
 completed). An abort by your own `signal` stays your error. Reading the body of a response that
-`request()` returns is named the same way.
+`request()` returns is named the same way, also through `body`, `bytes()` or a `clone()`.
 
 `runSessionMatrix({ sessions, cases, concurrency, signal, onResult, failFast, maxCells })` runs every
 visitor × case cell once. Each case has a unique `id` and `run(visitor, { signal, index, sessionId, caseId })`;

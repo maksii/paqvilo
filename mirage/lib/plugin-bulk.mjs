@@ -477,14 +477,19 @@ function checkBulkTargets(targets, original, primary, update) {
 const STATE_COLUMNS = ['statecode', 'statuscode'];
 // The state an UpdateMultiple leaves on a row it names again: the last entry with a state column decides it, while the
 // other columns keep the first entry (recorded live 2026-12-22, four runs, Web API and a plug-in's IOrganizationService).
-function repeatedState(targets, index) {
-  const last = targets.findLast(
-    (target, at) =>
-      at >= index &&
-      target.id === targets[index].id &&
-      STATE_COLUMNS.some((name) => Object.hasOwn(target.attributes, name)),
+// Answers that entry per row ID; empty when no row is repeated.
+function lastStateEntries(targets, writeIndexes) {
+  if (targets.length === writeIndexes.length) return new Map();
+  return new Map(
+    targets
+      .filter(({ attributes }) => STATE_COLUMNS.some((name) => Object.hasOwn(attributes, name)))
+      .map((target) => [target.id, target]),
   );
-  if (!last || last === targets[index]) return null;
+}
+
+function repeatedState(stateEntries, target) {
+  const last = stateEntries.get(target.id);
+  if (!last || last === target) return null;
   const values = sdkValueToRecord(last);
   return Object.fromEntries(
     STATE_COLUMNS.filter((name) => Object.hasOwn(values, name)).map((name) => [name, values[name]]),
@@ -496,7 +501,8 @@ function repeatedState(targets, index) {
 function reportRepeatedTargets(store, mapping, primary, targets, writeIndexes) {
   if (targets.length === writeIndexes.length) return;
   const first = new Map(writeIndexes.map((index) => [targets[index].id, targets[index]]));
-  const repeated = targets.filter((_, index) => !writeIndexes.includes(index));
+  const written = new Set(writeIndexes);
+  const repeated = targets.filter((_, index) => !written.has(index));
   const ignored = new Set();
   for (const { id, attributes } of repeated)
     for (const [name, value] of Object.entries(attributes))
@@ -521,7 +527,7 @@ function reportRepeatedTargets(store, mapping, primary, targets, writeIndexes) {
 
 function prepareAuthorizedBulkWrite(
   index,
-  { targets, stamped, update, primary, store, entity, identity, single, authorize },
+  { targets, stateEntries, stamped, update, primary, store, entity, identity, single, authorize },
 ) {
   const target = targets[index];
   const values = sdkValueToRecord(target);
@@ -529,7 +535,7 @@ function prepareAuthorizedBulkWrite(
   for (const [name, value] of Object.entries(stamped[index]))
     if (isDeepStrictEqual(values[name], value)) delete values[name];
   if (update) delete values[primary];
-  const state = update ? repeatedState(targets, index) : null;
+  const state = update ? repeatedState(stateEntries, target) : null;
   if (state) {
     for (const name of STATE_COLUMNS) delete values[name];
     Object.assign(values, state);
@@ -929,9 +935,11 @@ function* bulkSteps(
     // Preimages retain the original request snapshot. Authorization must see
     // current rows after every stage20 SDK side effect, for every target before
     // the first bulk primary write.
+    const stateEntries = lastStateEntries(targets, writeIndexes);
     const writes = writeIndexes.map((index) =>
       prepareAuthorizedBulkWrite(index, {
         targets,
+        stateEntries,
         stamped,
         update,
         primary,

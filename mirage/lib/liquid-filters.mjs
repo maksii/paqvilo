@@ -1535,6 +1535,7 @@ export function createFilters(host = {}) {
     json(input) {
       if (isDate(input)) return dateToNetString(input);
       if (typeof input !== 'string') return jsonSerialize(input, new Set());
+      // Recorded for a value read straight from a request object.
       if (this?.encodedFilterSource) return input;
       return `"${input.trim()}"`;
     },

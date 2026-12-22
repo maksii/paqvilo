@@ -87,10 +87,13 @@ spacing.
 
 Text read from `request`, `params` or `user` is HTML-encoded on output unless `Site/EnableDefaultHtmlEncoding` is
 `false`; then every form below prints the text as it was sent. The rule does not depend on
-`liquidRuntimeCompatibility`. Hosted captures cover it for request values:
+`liquidRuntimeCompatibility`. Text prints as sent only in the forms that a hosted capture shows; every form without a
+capture prints encoded.
 
-- A value read directly keeps the text as sent for comparisons: `request.params.w == 'a&b'` is true. A filter argument
-  and an `include` parameter also get the text as sent.
+Hosted captures cover these rules for request values:
+
+- A value read directly keeps the text as sent for comparisons: `request.params.w == 'a&b'` is true. An argument of
+  `append`, `replace` or `default` and an `include` parameter also get the text as sent.
 - `assign` stores the encoded text, and filters read the encoded text: `{{ params.q | size }}` counts `&quot;` as six
   characters, and after `{% assign w = request.params.w %}` only `w == 'a&amp;b'` is true. `url_decode` and `escape` on a
   direct value start from the text as sent.
@@ -110,22 +113,37 @@ For `?q="<%26'|tail` with `{% assign a = request.params.q %}{% assign p = a | sp
 | `{% capture c %}{{ params.q }}{% endcapture %}{{ c }}`                                               | encoded once  |
 | `{{ a \| escape }}`, `{{ p[0] \| escape }}`, `{{ params.q \| xml_escape }}`                          | encoded twice |
 | `{{ p[0] }}`, `{% for x in p %}{{ x }}{% endfor %}`                                                  | encoded twice |
-| `{{ params.q \| url_decode }}`, also after a `split`                                                 | **as sent**   |
+| `{{ params.q \| url_decode }}`, also after `assign`                                                  | **as sent**   |
+| `{% assign d = params.q \| url_decode \| split: '\|' %}{{ d[0] }}`                                   | **as sent**   |
 | `{% capture c %}{{ a }}{% endcapture %}{{ c }}`                                                      | **as sent**   |
 | `{{ 'A' \| append: params.q }}`, a `replace` or `default` argument, also after `assign`              | **as sent**   |
 | `{% include 'part' given: params.q %}`: `{{ given }}` in the template                                | **as sent**   |
 
 The "as sent" rows let a visitor inject markup, on the hosted site too. Escape such an output, for example
-`{{ c | escape }}`.
+`{{ c | escape }}`. In a script, `{{ params.q | url_decode | json }}` gives a quoted text without markup characters.
 
-Not recorded, and modelled by the same rule: the derived forms of `user` text, a piece of a list inside `capture` (encoded
-once), an assigned value as a filter argument (its encoded text), an assigned `request.params` object (its values print
-encoded once) and a loop over the characters of a value. A list, number or date of `user` or `request` is encoded when it
-is printed directly or through filters, and items of a loop over such a list are not. How the result of
-`url_decode | split` compares with other text is not recorded.
+These forms are not recorded. Mirage prints them encoded, and a hosted site may print the text as sent. Add `escape` to
+the output if your page relies on one of them:
+
+- every form of `user` text other than `{{ user.x }}` itself. Filters and comparisons read the stored text, also after
+  `assign`;
+- a filter after `url_decode` other than `split` and `size`, `url_decode` of an assigned value, and a loop over, or
+  `first` and `last` of, the pieces of a decoded text;
+- a loop or `tablerow` over `request.params`, over a list of `user` or over the characters of a value, and `cycle`;
+- a list or object of `request` or `user` after a filter, printed directly or after `assign`;
+- a request value as an argument of a filter other than `append`, `replace` and `default`, and an assigned value as an
+  argument;
+- a further filter over one of the "as sent" outputs, or such an output inside `capture` or `fetchxml`;
+- a piece of a list inside `capture`, and the only piece of a `split` without a delimiter there.
+
+`{{ request.url | url_decode }}` prints as sent, by the rule recorded for query parameters. That and how the result of
+`url_decode | split` compares with other text are not recorded.
+
+A hosted site answers 500 to a query value with `<` directly before a letter, on every page. Mirage renders the page.
 
 A tag ends at the first `%}` outside a quoted text. A quote without a partner in the rest of the source quotes nothing,
-as recorded for a condition with an unpaired quote.
+as recorded for a condition with an unpaired quote. When the same quote occurs later on the page, the tag reads on to it;
+that case is not recorded.
 
 ## Site observations
 

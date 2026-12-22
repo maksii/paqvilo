@@ -475,10 +475,11 @@ supplies one: synchronous `UninstallSolution` and `ImportSolutions`, `_Downloade
 `_InvokeHideReserveEntities`, `_SyncKnowledgeManagementSettings` and `cascadeAsync_SuccessAPI`.
 
 A standard operation Mirage has no handler for, such as `CloseIncident`, answers 501 "The standard operation
-'CloseIncident' is not simulated by Mirage.", at the service root or bound to a row or a table. These are the names of
-the SDK message catalogue and of the request classes of `Microsoft.Xrm.Sdk` and `Microsoft.Crm.Sdk.Proxy`, without the
-messages the Web API offers as HTTP requests (`Create`, `Update`, `Associate`, `ExecuteMultiple` and the like). A custom
-API or a registered operation of such a name answers as usual; any other unknown name keeps the 404.
+'CloseIncident' is not simulated by Mirage.", at the service root or bound to a row or a table. These are the actions
+and functions in Microsoft's Web API reference for Dataverse and in the table reference of Dynamics 365. `ExecuteFetch`
+answers 501 with a text that says Mirage runs it over SOAP. A custom API or a registered operation of such a name
+answers as usual. Any other name keeps the 404, also a message that only the SDK or the platform itself uses, such as
+`RetrieveMembersTeam` or `Send`. How a hosted Web API answers those names is not recorded.
 
 ### Records and bulk
 
@@ -519,7 +520,8 @@ answers a SOAP fault (HTTP 500):
   `SetState`, `WhoAmI`, `RetrieveVersion`, `RetrieveCurrentOrganization`, `RetrieveTotalRecordCount`,
   `RetrieveUserPrivileges`, `RetrievePrincipalAccess`, `ExecuteFetch`, `ExecuteMultiple`, `ExecuteTransaction`. The
   `*Multiple` messages run the Web API actions of the same names: `DeleteMultiple` works on elastic tables only, and
-  `UpsertMultiple` answers one `UpsertResponse` (`RecordCreated`, `Target`) for each target.
+  `UpsertMultiple` answers one `UpsertResponse` (`RecordCreated`, `Target`) for each target. The hosted SOAP answers of
+  these messages are not recorded, nor is the fault of `DeleteMultiple` on a standard table.
 - Queries: `QueryExpression`, `QueryByAttribute` and `FetchExpression`, run as FetchXML.
 - Metadata: `RetrieveEntity`, `RetrieveAttribute`, `RetrieveAllEntities`, `RetrieveOptionSet`,
   `RetrieveAllOptionSets`, `RetrieveRelationship` and `RetrieveMetadataChanges` (typed nested metadata queries and

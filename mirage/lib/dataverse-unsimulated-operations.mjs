@@ -1,57 +1,39 @@
-// Standard Dataverse operations Mirage has no handler for. Such a call is a gap in the simulator, so the Web API says so
-// (501) instead of answering the not-found it keeps for a mistyped name. The names are those of the platform message
-// catalogue and of the request classes of Microsoft.Xrm.Sdk and Microsoft.Crm.Sdk.Proxy that have no operation contract.
-import { PLATFORM_OPERATIONS } from './dataverse-operation-contracts.mjs';
-import {
-  PLATFORM_MESSAGES_UNRECORDED,
-  PLATFORM_SDK_MESSAGES,
-  PRIVATE_PLATFORM_MESSAGES_UNRECORDED,
-} from './dataverse-sdk-message-catalogue.mjs';
+// Standard Dataverse operations a client can call through the Web API and Mirage has no handler for. Such a call is a gap
+// in the simulator, so the Web API says so (501) instead of answering the not-found it keeps for every other name.
+// Most messages of the platform catalogue are no Web API operation and keep the not-found: internal ones (Send, Route),
+// those the Web API offers as HTTP requests (Create, Assign) and those only the SDK has (RetrieveMembersTeam).
 
 const names = (text) => text.trim().split(/\s+/);
 
-// SDK request names the message catalogue does not list.
-const SDK_REQUESTS = names(`
-  AddItemCampaign AddItemCampaignActivity AddListMembersList AddMemberList AddProductToKit AddSubstituteProduct
-  ApplyRoutingRule CalculateActualValueOpportunity CalculateTotalTimeIncident CancelContract CancelSalesOrder
-  CloneContract CloneProduct CloseIncident CloseQuote CompoundCreate CompoundUpdate ConvertKitToProduct
-  ConvertProductToKit ConvertQuoteToSalesOrder ConvertSalesOrderToInvoice CopyCampaign CopyCampaignResponse
-  CopyDynamicListToStatic CopyMembersList CreateActivitiesList DistributeCampaignActivity ExecuteByIdSavedQuery
-  ExecuteByIdUserQuery ExecuteFetch FindParentResourceGroup FulfillSalesOrder GenerateInvoiceFromOpportunity
-  GenerateQuoteFromOpportunity GenerateSalesOrderFromOpportunity GetDecryptionKey GetDefaultPriceLevel
-  GetInvoiceProductsFromOpportunity GetQuantityDecimal GetQuoteProductsFromOpportunity
-  GetSalesOrderProductsFromOpportunity LockInvoicePricing LockSalesOrderPricing LoseOpportunity
-  MakeAvailableToOrganizationReport MakeAvailableToOrganizationTemplate MakeUnavailableToOrganizationReport
-  MakeUnavailableToOrganizationTemplate ProcessInboundEmail PropagateByExpression PublishProductHierarchy QualifyLead
-  QualifyMemberList QueryMultipleSchedules RemoveItemCampaign RemoveItemCampaignActivity RemoveMemberList
-  RemoveProductFromKit RemoveRelated RemoveSubstituteProduct RenewContract RenewEntitlement RetrieveByGroupResource
-  RetrieveByResourceResourceGroup RetrieveByResourcesService RetrieveByTopIncidentProductKbArticle RetrieveFormXml
-  RetrieveMembersBulkOperation RetrieveMembersTeam RetrieveParentGroupsResourceGroup RetrieveProductProperties
-  RetrieveSubGroupsResourceGroup RetrieveSubsidiaryTeamsBusinessUnit RetrieveSubsidiaryUsersBusinessUnit
-  RetrieveTeamsSystemUser RetrieveUserSettingsSystemUser RevertProduct ReviseQuote SetBusinessEquipment
-  SetParentBusinessUnit SetRelated UnlockInvoicePricing UnlockSalesOrderPricing UpdateProductProperties
-  UpdateUserSettingsSystemUser UtcTimeFromLocalTime WinOpportunity WinQuote
-`);
-
-// Messages the Web API offers as HTTP requests (rows, $ref, $batch, metadata sets), not as an action or function, so
-// their name is no resource there either.
-const HTTP_REQUESTS = new Set(
+/**
+ * The Web API action and function reference of Dataverse, and the operations the message tables of the Dynamics 365
+ * table reference (learn.microsoft.com/dynamics365/developer/reference/entities) name as a Web API action or function,
+ * both read 2026-12-22, without those Mirage has a contract for. Operations a Microsoft solution installs (msdyn_, pm_)
+ * come from the exported solution.
+ */
+const UNSIMULATED_OPERATIONS = new Set(
   names(`
-  Assign Associate Create CreateAttribute CreateEntity CreateEntityKey CreateManyToMany CreateOneToMany CreateOptionSet
-  Delete DeleteAttribute DeleteEntity DeleteEntityKey DeleteOptionSet DeleteRelationship Disassociate Execute
-  ExecuteAsync ExecuteMultiple ExecuteTransaction Retrieve RetrieveAllOptionSets RetrieveAttribute RetrieveEntityKey
-  RetrieveMultiple RetrieveOptionSet RetrieveRelationship SetState SetStateDynamicEntity Update UpdateAttribute
-  UpdateEntity UpdateOptionSet UpdateRelationship Upsert
+  AddItemCampaign AddItemCampaignActivity AddListMembersList AddMemberList AddMembersBatchList ApplyRoutingRule
+  CalculateActualValueOpportunity CalculateTotalTimeIncident CancelContract CancelSalesOrder CloneContract
+  CloneProduct CloseIncident CloseQuote ConvertQuoteToSalesOrder ConvertSalesOrderToInvoice CopyCampaign
+  CopyCampaignResponse CopyDynamicListToStatic CopyMembersList CreateActivitiesList DistributeCampaignActivity
+  FindParentResourceGroup FulfillSalesOrder GenerateInvoiceFromOpportunity GenerateQuoteFromOpportunity
+  GenerateSalesOrderFromOpportunity GetQuantityDecimal GetQuoteProductsFromOpportunity
+  GetSalesOrderProductsFromOpportunity LockInvoicePricing LockSalesOrderPricing LoseOpportunity
+  PublishProductHierarchy QualifyLead QualifyMemberList QuerySalesforceUnstructuredData
+  QueryZendeskUnstructuredArticles RemoveItemCampaign RemoveItemCampaignActivity RemoveListMembersList
+  RemoveMemberList RenewContract RenewEntitlement RetrieveByGroupResource RetrieveByResourceResourceGroup
+  RetrieveByResourcesService RetrieveMembersBulkOperation RetrieveParentGroupsResourceGroup RetrieveProductProperties
+  RetrieveSubGroupsResourceGroup RevertProduct ReviseQuote UpdateProductProperties WinOpportunity WinQuote
 `),
 );
 
-const contracts = new Set(PLATFORM_OPERATIONS.map(([, attributes]) => attributes.Name));
+/** Messages Mirage runs over SOAP that are neither a Web API operation nor one of its HTTP requests. */
+const SOAP_ONLY_MESSAGES = new Set(['ExecuteFetch']);
 
-export const UNSIMULATED_OPERATIONS = new Set(
-  [
-    ...Object.keys(PLATFORM_SDK_MESSAGES),
-    ...PLATFORM_MESSAGES_UNRECORDED,
-    ...PRIVATE_PLATFORM_MESSAGES_UNRECORDED,
-    ...SDK_REQUESTS,
-  ].filter((name) => !contracts.has(name) && !HTTP_REQUESTS.has(name)),
-);
+/** What to tell a caller of `name` when no handler answers it, or null for a name that finds nothing. */
+export function unsimulatedOperation(name) {
+  if (SOAP_ONLY_MESSAGES.has(name))
+    return `Mirage runs '${name}' over SOAP (the Organization service), not on the Web API.`;
+  return UNSIMULATED_OPERATIONS.has(name) ? `The standard operation '${name}' is not simulated by Mirage.` : null;
+}

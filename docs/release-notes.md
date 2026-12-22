@@ -75,9 +75,12 @@ Then check the lists below for what your project uses.
 
 #### Pages and forms
 
-- Text from `request`, `params` and `user` stays HTML-encoded after `assign`, filters, `split` and loops. Remove
-  `escape` where a page now shows `&amp;lt;`. Add `escape` where the text now prints as sent: after `url_decode`, in a
-  `capture` of an assigned value, as a filter argument and as an `include` parameter.
+- Text from `request`, `params` and `user` stays HTML-encoded after `assign`, filters, `split`, `cycle` and loops, also
+  loops over `request.params`. Remove `escape` where a page now shows `&amp;lt;`.
+- Four forms print a request value as sent, as a hosted site does: `url_decode`, `capture` of an assigned value, an
+  argument of `append`, `replace` or `default`, and an `include` parameter. Add `escape` to these outputs.
+  [Text from the request and the user](../mirage/docs/liquid-parity.md#text-from-the-request-and-the-user) lists every
+  form and names those that are not recorded.
 - After `assign` or `split`, a request value equals only its encoded text (`'a&amp;b'`). Compare `request.params.x`
   directly, or compare the encoded text.
 - A form with an empty required lookup is saved when page script removed the client check. Check it on the server, for
@@ -114,7 +117,7 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   the request answers 400. See [bulk requests](../mirage/docs/dataverse-api.md#records-and-bulk).
 - Send one `UpdateMultiple` entry per row, with its final values.
 - Send both `scheduledstart` and `scheduledend` when you move an appointment.
-- A standard operation that is not simulated, such as `CloseIncident`, answers 501 instead of 404.
+- A Web API operation of Dataverse or Dynamics 365 that is not simulated, such as `CloseIncident`, answers 501 instead of 404.
 - The `managedidentity.subjectscope` label of value 1 is `EnviornmentScope`, as the table reference spells it.
 - `TriggerServiceEndpointCheck` accepts contracts 7 and 9. Update a test that expects the refusal.
 - When [comparing Dataverse responses](../mirage/docs/dataverse-api.md#record-and-compare-web-api-responses), expect

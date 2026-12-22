@@ -1,8 +1,11 @@
-// @test-kind contract: a standard operation without a handler answers 501 naming it, on every call shape, while a mistyped name and an HTTP-only message keep the Web API's not-found; invented schema
+// @test-kind contract: a standard operation without a handler answers 501 naming it, on every call shape, while a mistyped name and a message without a Web API operation keep the Web API's not-found; invented schema
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { emptyState } from '../lib/data.mjs';
 import { EXTENSIONS } from '../lib/dataverse-extensions.mjs';
+import { PLATFORM_OPERATIONS } from '../lib/dataverse-operation-contracts.mjs';
+import { SOAP_MESSAGES } from '../lib/dataverse-soap.mjs';
+import { unsimulatedOperation } from '../lib/dataverse-unsimulated-operations.mjs';
 import { jsonRequests, signedInDataverse } from './support/signed-in-dataverse.mjs';
 
 const APP = '10000000-0000-4000-8000-0000000000a7';
@@ -26,9 +29,9 @@ test('a standard operation without a handler answers 501 naming it, unbound and 
   for (const [method, path, name] of [
     ['POST', 'CloseIncident', 'CloseIncident'],
     ['GET', 'WinOpportunity()', 'WinOpportunity'],
-    ['GET', 'UtcTimeFromLocalTime', 'UtcTimeFromLocalTime'],
+    ['GET', 'GetQuantityDecimal', 'GetQuantityDecimal'],
     ['POST', bound(row, 'CloseQuote'), 'CloseQuote'],
-    ['GET', bound(row, 'RetrieveMembersTeam()'), 'RetrieveMembersTeam'],
+    ['GET', bound(row, 'RetrieveProductProperties()'), 'RetrieveProductProperties'],
     ['POST', bound('z_items', 'CancelContract'), 'CancelContract'],
     ['GET', bound('z_items', 'CalculateTotalTimeIncident()'), 'CalculateTotalTimeIncident'],
   ]) {
@@ -38,7 +41,30 @@ test('a standard operation without a handler answers 501 naming it, unbound and 
   }
 });
 
-test('a mistyped name and a message the Web API offers as an HTTP request keep the not-found', async (t) => {
+test('a message Mirage runs over SOAP only says so', async (t) => {
+  const { web } = await start(t);
+  for (const [method, path] of [
+    ['POST', 'ExecuteFetch'],
+    ['GET', 'ExecuteFetch()'],
+  ]) {
+    const answer = await web(method, path, method === 'POST' ? {} : undefined);
+    assert.equal(answer.status, 501, `${method} ${path}: ${answer.text}`);
+    assert.equal(
+      answer.json.error.message,
+      "Mirage runs 'ExecuteFetch' over SOAP (the Organization service), not on the Web API.",
+    );
+  }
+});
+
+test('no operation Mirage runs is listed as not simulated', () => {
+  const contracts = PLATFORM_OPERATIONS.map(([, attributes]) => attributes.Name);
+  for (const name of contracts) assert.equal(unsimulatedOperation(name), null, name);
+  const onlyOverSoap = SOAP_MESSAGES.filter((name) => unsimulatedOperation(name));
+  assert.deepEqual(onlyOverSoap, ['ExecuteFetch']);
+  assert.doesNotMatch(unsimulatedOperation('ExecuteFetch'), NOT_SIMULATED);
+});
+
+test('a mistyped name and a message that is no Web API operation keep the not-found', async (t) => {
   const { web } = await start(t);
   for (const [method, path, segment] of [
     ['POST', 'DefinitelyATypo', 'DefinitelyATypo'],
@@ -46,12 +72,16 @@ test('a mistyped name and a message the Web API offers as an HTTP request keep t
     ['POST', bound(row, 'DefinitelyATypo'), 'Microsoft.Dynamics.CRM.DefinitelyATypo'],
     ['POST', 'closeincident', 'closeincident'],
     ['POST', 'Create', 'Create'],
+    ['POST', 'Send', 'Send'],
+    ['POST', 'Import', 'Import'],
+    ['GET', 'UtcTimeFromLocalTime', 'UtcTimeFromLocalTime'],
+    ['GET', bound(row, 'RetrieveMembersTeam()'), 'Microsoft.Dynamics.CRM.RetrieveMembersTeam()'],
     ['POST', 'Microsoft.Dynamics.CRM.CloseIncident', 'Microsoft.Dynamics.CRM.CloseIncident'],
   ]) {
     const answer = await web(method, path, method === 'POST' ? {} : undefined);
     assert.equal(answer.status, 404, `${method} ${path}: ${answer.text}`);
     assert.equal(answer.json.error.code, '0x80060888', path);
-    assert.match(answer.json.error.message, new RegExp(`segment '${segment}'`), path);
+    assert.match(answer.json.error.message, new RegExp(`segment '${RegExp.escape(segment)}'`), path);
   }
 });
 

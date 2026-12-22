@@ -23,12 +23,17 @@ import {
   toInt32,
 } from './liquid-dotnet.mjs';
 import {
-  DIRECT,
   assignedRead,
+  capturedRequest,
+  collectionRead,
   filterResult,
   filteredRead,
+  handedRead,
+  isUnquotedJson,
   itemRequest,
   memberRequest,
+  noteCaptured,
+  parameterRead,
   printedText,
 } from './liquid-request-text.mjs';
 import {
@@ -554,19 +559,19 @@ export class Variable {
     context.variableFragments ??= new WeakMap();
     context.variableFragments.set(this, fragment);
     if (!this.filters.length) return read;
-    // Filters see whether the value is read straight from a user or request object, whose text the platform
-    // HTML-encodes (the json filter writes such values verbatim).
     const previous = context.encodedFilterSource;
-    context.encodedFilterSource = Boolean(read.request?.direct);
     // filterInput: the fragment of the value a filter receives (the variable's origin, then a filter's own output
     // fragment); a filter that renders it (liquid) leaves its output fragment in filterOutput.
     let input = fragment;
     try {
       for (const filter of this.filters) {
         const args = [];
-        for (const arg of filter.args) args.push(await context.resolve(arg));
+        for (const arg of filter.args) args.push(await context.read(arg));
         const fragment = input;
         context.filterOutput = null;
+        // A filter sees whether its input is still read straight from a user or request object: json writes no quotes
+        // around such a text.
+        context.encodedFilterSource = isUnquotedJson(read);
         read = await filteredRead(filter.name, read, args, {
           known: context.engine.filters.has(filter.name),
           invoke: (value, values) => {
@@ -591,6 +596,7 @@ export class Variable {
     if (context.provenance?.node && context.resolvedRecords?.length)
       context.provenance.node.recordContexts = context.resolvedRecords;
     const text = printedText(read, formatOutput(value), context.state.collectedBody);
+    noteCaptured(context.state.captured, read, text);
     const origin = context.variableFragments?.get(this);
     // A filter that rendered its input as Liquid (| liquid) has the fragment of its own output.
     const filtered = this.filters.length ? context.variableFilterFragments?.get(this) : null;
@@ -817,7 +823,7 @@ export class LiquidContext {
         return { found: true, value: scope.get(key), request: requestBindings.get(scope)?.get(name) ?? null };
     for (const environment of this.environments)
       if (environment.has(key))
-        return { found: true, value: environment.get(key), request: this.encodedRoots()?.has(name) ? DIRECT : null };
+        return { found: true, value: environment.get(key), request: this.encodedRoots()?.get(name) ?? null };
     return { found: false, value: null, request: null };
   }
   /** Context.Resolve with what the value is as request text (liquid-request-text.mjs). */
@@ -908,8 +914,8 @@ export class LiquidContext {
     }
     let object = found.value ?? null;
     let request = found.request;
-    const step = (member) => {
-      request = memberRequest(request, object, member);
+    const step = (member, indexed) => {
+      request = memberRequest(request, object, member, indexed);
       object = member;
       this.resolvedRequest = request;
     };
@@ -935,7 +941,7 @@ export class LiquidContext {
       }
       const result = await lookupMember(object, part, this);
       if (result.found) {
-        step(result.value ?? null);
+        step(result.value ?? null, bracketed && isNumber(part));
         continue;
       }
       if (!bracketed && isEnumerable(object) && typeof part === 'string') {
@@ -1119,15 +1125,22 @@ export function isInfrastructureError(error) {
   const status = Number(error.status ?? error.statusCode);
   return Number.isInteger(status) && status >= 400 && status <= 599;
 }
-/** Renders the body of a tag that keeps it as text; `body` names the tag (capture, fetchxml) for request text. */
+/**
+ * Renders the body of a tag that keeps it as text; `body` names the tag (capture, fetchxml) for request text. Answers the
+ * request text the body took (noteCaptured).
+ */
 export async function collectBody(nodes, context, out, body) {
-  const outer = context.state.collectedBody;
+  const { collectedBody, captured } = context.state;
+  const taken = { any: false, sent: new Set() };
   context.state.collectedBody = body;
+  context.state.captured = taken;
   try {
     await renderAll(nodes, context, out);
   } finally {
-    context.state.collectedBody = outer;
+    context.state.collectedBody = collectedBody;
+    context.state.captured = captured;
   }
+  return taken;
 }
 /** Block.RenderAll: each failing node renders "Liquid error: ..." and rendering continues. */
 export async function renderAll(nodes, context, out) {
@@ -1310,8 +1323,9 @@ class CaptureTag extends Block {
   }
   async render(context) {
     const buffer = createRenderBuffer(context);
-    await collectBody(this.nodeList, context, buffer, 'capture');
-    context.assignGlobal(this.to, buffer.join(''));
+    const taken = await collectBody(this.nodeList, context, buffer, 'capture');
+    const text = buffer.join('');
+    context.assignGlobal(this.to, text, capturedRequest(text, taken));
     setBindingFragment(context.outerScope, this.to, renderFragment(buffer));
   }
 }
@@ -1448,7 +1462,7 @@ class ForTag extends Block {
     super.unknownTag(tag, markup, tokens);
   }
   async render(context, out) {
-    const source = assignedRead(await context.read(this.collectionName));
+    const source = collectionRead(await context.read(this.collectionName));
     const collection = source.value;
     if (!isEnumerable(collection)) {
       if (this.elseBlock) await context.stack(() => renderAll(this.elseBlock, context, out));
@@ -1490,7 +1504,7 @@ class ForTag extends Block {
             (item.value instanceof LiquidHash || isPlainObject(item.value))
             ? new LegacyKeyValueDrop(item.key, item.value)
             : item,
-          itemRequest(source.value, item),
+          itemRequest(source, item),
         );
         context.set(
           'forloop',
@@ -1551,7 +1565,10 @@ class CycleTag extends Tag {
       const key = formatItem(await context.resolve(this.name));
       const register = registerOf(context, 'cycle');
       let iteration = register.get(key) ?? 0;
-      out.push(formatItem(await context.resolve(this.variables[iteration])));
+      const read = await context.read(this.variables[iteration]);
+      const text = printedText(read, formatItem(read.value), 'cycle');
+      noteCaptured(context.state.captured, read, text, 'cycle');
+      out.push(text);
       iteration++;
       if (iteration >= this.variables.length) iteration = 0;
       register.set(key, iteration);
@@ -1604,7 +1621,7 @@ class TableRowTag extends Block {
     super.parse(tokens);
   }
   async render(context, out) {
-    const source = assignedRead(await context.read(this.collectionName));
+    const source = collectionRead(await context.read(this.collectionName));
     if (!isEnumerable(source.value)) return;
     let collection = toList(source.value);
     const offset = this.attributes.get('offset');
@@ -1620,7 +1637,7 @@ class TableRowTag extends Block {
     out.push('<tr class="row1">\r\n');
     await context.stack(async () => {
       for (let index = 0; index < collection.length; index++) {
-        context.set(this.variableName, collection[index], itemRequest(source.value, collection[index]));
+        context.set(this.variableName, collection[index], itemRequest(source, collection[index]));
         context.set(
           'tablerowloop',
           new LiquidHash({
@@ -1667,13 +1684,16 @@ class IncludeTag extends Tag {
   async render(context, out) {
     const partial = await this.engine.loadTemplate(context, this.templateName);
     const shortened = this.templateName.slice(1, -1);
-    const source = assignedRead(await context.read(this.variableName ?? shortened, this.variableName != null));
+    const source = handedRead(await context.read(this.variableName ?? shortened, this.variableName != null));
     const variable = source.value;
     await context.stack(async () => {
-      for (const [key, value] of this.attributes) context.set(key, await context.resolve(value));
+      for (const [key, value] of this.attributes) {
+        const parameter = parameterRead(await context.read(value));
+        context.set(key, parameter.value, parameter.request);
+      }
       if (isEnumerable(variable)) {
         for (const item of toList(variable)) {
-          context.set(shortened, item, itemRequest(source.value, item));
+          context.set(shortened, item, itemRequest(source, item));
           await withRenderRecords(context, recordSourcesOf(item), () => partial.renderInto(context, out));
         }
         return;

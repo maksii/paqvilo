@@ -49,7 +49,8 @@ e-mail drafts, business process flow instances, `GenerateSocialProfile`) use the
 
 The navigation of a single-table lookup decides which table an `@odata.bind` ID is read in. The entity set in the link only
 has to exist: `"x_region@odata.bind": "/accounts(<region id>)"` links the region. This was recorded on the Dataverse Web
-API (create, update, update in a change set) and the portal Web API (create, update). Mirage reports such a link as
+API (create, update, update in a change set) and the portal Web API (create, update); a portal `$ref` was not recorded
+with another entity set. Mirage reports such a link as
 `BIND_ENTITY_SET_UNEXPECTED` in the diagnostics list, because it is usually a mistake. An entity set that does not exist
 answers 400 `0x80060888` on the Dataverse Web API and 500 `9004010A` on the portal, and nothing is written.
 
@@ -188,6 +189,7 @@ joined row.
 | Authored `distinct="false"`, aggregates and Global grants, in Liquid and Web API | Recorded 2026-10-16           |
 | `count`, `page`, `distinct` and `ne` in `q.xml` of a query without an aggregate  | Recorded 2026-12-22, two runs |
 | `count` and `page` in an aggregate Liquid query                                  | Inferred from other queries   |
+| A join under a Global permission in a query without `distinct`                   | Inferred: read as `false`     |
 | Contact, account and self scopes without a parent                                | Inferred: no join adds a row  |
 
 A synchronous plug-in step on the read receives the query with the permission joins. For a subgrid that is a
