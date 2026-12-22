@@ -98,5 +98,5 @@ test('help lines of analyze and model-driven inspect say what the command does',
     run('lense', 'model-driven', 'inspect', '--help'),
   ]);
   assert.match(analyze.stdout, /--project FILE[^\n]*inherits from a catalogue\n\s+\(portals: \[\] in the project/);
-  assert.match(modelDriven.stdout, /--path <urlpath>\s+start path of the app tab$/m);
+  assert.match(modelDriven.stdout, /--path <urlpath>\s+app path to check; inspect opens no browser$/m);
 });

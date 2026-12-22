@@ -122,7 +122,10 @@ test('the help of an action does not name another action before an option', asyn
     const result = await boundedCommand(t, process.execPath, [bin, ...command, action, '--help'], { cwd, env });
     assert.equal(result.status, 0, result.stderr);
     assert.doesNotMatch(result.stdout, new RegExp(String.raw`^ {2}--.*\s${other}: `, 'm'), action);
-    if (command[0] === 'lense') assert.match(result.stdout, /--path <urlpath>\s+start path of the app tab$/m);
+    if (command[0] === 'lense') {
+      const use = action === 'dev' ? 'start path of the app tab' : 'app path to check; inspect opens no browser';
+      assert.match(result.stdout, new RegExp(String.raw`--path <urlpath>\s+${use}$`, 'm'));
+    }
   }
 });
 
