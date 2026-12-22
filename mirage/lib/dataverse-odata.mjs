@@ -919,7 +919,28 @@ export function encodeTrackedToken({ pageNumber, table, max, last, min = 0 }) {
   // Unlike a key cookie, this one is percent-encoded once inside the outer cookie (live open changes.page1).
   return `<cookie pagenumber="${pageNumber}" pagingcookie="${cookieEncode(inner)}" istracking="True" />`;
 }
-/** { pageNumber, max, last } of an encodeTrackedToken cookie, raw or percent-encoded; null for any other. */
+/**
+ * lastSyncedTimestamp for a last row its version does not single out: one without a version (a seeded row) or with the
+ * version of another row. The cookie only takes digits there, so the version ('' for none), the row's key and, on an elastic
+ * table, its partition travel as one number, longer than any version. trackedRow reads it back; null for a plain version.
+ */
+export function trackedRowMark(version, id, partition) {
+  const parts = [version ?? '', id, partition ?? ''].map((part) => encodeURIComponent(String(part).toWellFormed()));
+  const text = parts.join(':').padStart(TRACKED_ROW_LENGTH);
+  return BigInt(`0x01${Buffer.from(text, 'utf8').toString('hex')}`).toString();
+}
+const TRACKED_ROW_LENGTH = 16;
+function trackedRow(digits) {
+  if (digits.length <= 20) return null;
+  const text = Buffer.from(BigInt(digits).toString(16).slice(1), 'hex').toString('utf8').trimStart();
+  const parts = text.split(':').map(decode);
+  return parts.length === 3 && !parts.includes(null) ? { version: parts[0], id: parts[1], partition: parts[2] } : null;
+}
+
+/**
+ * { pageNumber, max, last } of an encodeTrackedToken cookie, raw or percent-encoded; null for any other. `row` is the last
+ * row where its mark names one (trackedRowMark).
+ */
 export function decodeTrackedToken(text) {
   const raw = String(text ?? '').trim();
   const outer = /<cookie\s+pagenumber="(\d+)"\s+pagingcookie="([^"]*)"\s+istracking="True"/.exec(
@@ -927,7 +948,9 @@ export function decodeTrackedToken(text) {
   );
   const inner = outer && decode(outer[2]);
   const marks = inner && /\smaxTimestamp="(\d+)"\s+lastSyncedTimestamp="(\d+)"/.exec(inner);
-  return marks ? { pageNumber: Number(outer[1]), max: Number(marks[1]), last: Number(marks[2]) } : null;
+  if (!marks) return null;
+  const row = trackedRow(marks[2]);
+  return { pageNumber: Number(outer[1]), max: Number(marks[1]), last: Number(marks[2]), ...(row ? { row } : {}) };
 }
 
 /** Accepts the raw cookie or its single percent-encoded form (as in an @odata.nextLink query). */

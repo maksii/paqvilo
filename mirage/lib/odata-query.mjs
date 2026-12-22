@@ -1221,17 +1221,29 @@ export function applyPaths(steps) {
   return out;
 }
 
+// A definition is derived from the table's whole metadata, so a query resolves each path once, not once per row. The first
+// row that needs it asks, so a query without rows adds no metadata check.
+function oncePerPath(definitionOf) {
+  const known = new Map();
+  return (path) => {
+    const name = path.join('/');
+    if (!known.has(name)) known.set(name, definitionOf(path));
+    return known.get(name);
+  };
+}
+
 /** Sort rows by $orderby with Dataverse semantics and a primary-key tie breaker. */
 export function sortRows(
   rows,
   specs,
   { mapping, valueOf, definition, lookupName, collation = 'CI_AI', rawChoice = false, tieBreak = true },
 ) {
+  const definitionOf = oncePerPath(definition);
   const keyed = rows.map((row, index) => ({
     row,
     index,
     keys: specs.map((spec) =>
-      makeSortKey(valueOf(row, spec.path), { definition: definition(spec.path), rawChoice, lookupName }),
+      makeSortKey(valueOf(row, spec.path), { definition: definitionOf(spec.path), rawChoice, lookupName }),
     ),
     pk: tieBreak ? makeSortKey(row?.[mapping.idColumn], { definition: { dataverseType: 'primarykey' } }) : null,
   }));
@@ -1353,7 +1365,8 @@ function joinedGroupRows(rows, properties, ctx) {
 }
 
 /** Apply $apply group/aggregate steps over already permission-filtered rows. */
-export function evaluateApply(steps, rows, ctx) {
+export function evaluateApply(steps, rows, context) {
+  const ctx = { ...context, pathDefinition: oncePerPath(context.pathDefinition) };
   let current = rows;
   let grouped = false;
   // Of consecutive filter steps, the platform keeps only the last one.

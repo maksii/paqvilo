@@ -199,6 +199,7 @@ import {
   decodeTrackedToken,
   encodeSkipToken,
   encodeTrackedToken,
+  trackedRowMark,
   entityUrl,
   canonicalKey,
   keySyntaxError,
@@ -1654,14 +1655,57 @@ function pageAloneTop(c, cookie, { after, authoredTop, pageSize, direct }) {
   const topBeyondPage = authoredTop > pageSize;
   return Boolean(related && !topBeyondPage && sameId(c.navigation.parent.id, cookie.parentId));
 }
+const EMPTY_ID = '00000000-0000-0000-0000-000000000000';
 function resumeAfter(mark, cookie, joined) {
+  if (mark?.row)
+    return { id: mark.row.id, values: { versionnumber: mark.row.version, partitionid: mark.row.partition } };
+  // The place before every row of the next version.
   if (mark)
-    return mark.last
-      ? { id: 'ffffffff-ffff-ffff-ffff-ffffffffffff', values: { versionnumber: String(mark.last) } }
-      : null;
+    return mark.last ? { id: EMPTY_ID, values: { versionnumber: String(mark.last + 1), partitionid: '' } } : null;
   return cookie?.lastId && (cookie.countOfRecords === undefined || joined)
     ? { id: cookie.lastId, values: { ...cookie.orderValues, [cookie.idColumn]: cookie.lastId } }
     : null;
+}
+
+// Organization writes retain the rule version once a business date has been populated, including
+// TimeZoneIndependent dates. Audit timestamps do not establish this history. Seeded rows without
+// history are unchanged by reads; a later write can establish it from a currently populated date.
+function timeZoneOnWrite(mapping, input, columns) {
+  if (
+    input.timezoneruleversionnumber != null ||
+    isElastic(mapping) ||
+    mapping.isVirtual ||
+    mapping.tableType === 'Virtual'
+  )
+    return {};
+  return columns.dates().some((name) => input[name] != null) ? { timezoneruleversionnumber: 4 } : {};
+}
+
+// Where a tracked page ends, for the next one to resume after. A version names its row alone unless rows share it (the
+// portal and imported data do not count by the organization's versions) or the row has none; then the row's key tells them
+// apart, on an elastic table with its partition.
+function trackedMark(rows, id, order) {
+  const lastOf = (column) => order?.find(({ name }) => name === column)?.last;
+  const version = lastOf('versionnumber');
+  const versionOf = ({ versionnumber: stored }) => Number(isExactNumeric(stored) ? stored.value : stored);
+  const own = version ? Number(version) : 0;
+  if (own && Number.isSafeInteger(own) && rows.filter((row) => versionOf(row) === own).length < 2) return String(own);
+  return trackedRowMark(version, id, lastOf('partitionid'));
+}
+
+// The changes a delta page delivers, from the place its cookie names: a row's own version, or how many entries the pages
+// before it covered, counted from the version the delta ends at (a deleted row has no version of its own).
+function deltaWindow(entries, { max, last }) {
+  const versionOf = (entry) => (entry.deleted ? null : entry.version);
+  const owned = (version) => entries.filter((entry) => versionOf(entry) === version).length === 1;
+  const start = last > max ? last - max : entries.findIndex((entry) => versionOf(entry) === last) + 1;
+  return {
+    start,
+    markOf: (index) => {
+      const version = versionOf(entries[index]);
+      return version != null && version <= max && owned(version) ? version : max + index + 1;
+    },
+  };
 }
 
 // The counts of a direct $apply page: of the rows grouped, at most PAGE_CAP of them.
@@ -2162,8 +2206,8 @@ export function createRecordHandlers({
     projectionFields?.set(logical, fields);
     return fields;
   };
-  const readDefinition = (mapping, name) => {
-    const fields = metadata?.recordFields ? readFieldsOf(mapping.logicalName) : null;
+  const describedFieldsOf = (logical) => (metadata?.recordFields ? readFieldsOf(logical) : null);
+  const readDefinition = (mapping, name, fields = describedFieldsOf(mapping.logicalName)) => {
     const column = /^_(.+)_value$/.exec(name)?.[1] ?? name;
     // A platform table no metadata describes declares its own read columns (dataverse-implicit-relationships platformTable).
     if (fields) return Object.hasOwn(fields, column) ? fields[column] : mapping.platformFields?.[column];
@@ -2270,10 +2314,10 @@ export function createRecordHandlers({
   }
   // A write that gives a money column a non-null value stores the base currency on the row, once the organization has one.
   // A row never given a money value has no currency lookup; setting a money value supplies one.
-  function currencyOnWrite(mapping, row) {
+  function currencyOnWrite(mapping, row, { isMoney }) {
     // An explicit currency lookup (a body bind resolved to the column) is kept, not replaced by the base currency.
     if (row?.transactioncurrencyid != null) return {};
-    const given = Object.keys(row ?? {}).some((key) => !key.includes('@') && row[key] != null && isMoney(mapping, key));
+    const given = Object.keys(row ?? {}).some((key) => !key.includes('@') && row[key] != null && isMoney(key));
     const base = given ? baseCurrency() : null;
     return base ? { transactioncurrencyid: base.transactioncurrencyid } : {};
   }
@@ -4162,11 +4206,11 @@ export function createRecordHandlers({
     c.url.searchParams.has('$deltatoken') ||
     Boolean(decodeTrackedToken(c.url.searchParams.get('$skiptoken')));
 
-  // The changes after a $deltatoken's revision, up to `until`; the token is parsed by the change log and never inspected here.
-  async function deltaChanges(c, mapping, until) {
+  // The revision a $deltatoken names; the token is parsed by the change log and never inspected here.
+  function deltaRevision(c) {
     const token = changes.parse(c.url.searchParams.get('$deltatoken'));
     if (!token) throw invalid(`Unable to parse the data token: ${c.url.searchParams.get('$deltatoken')}`);
-    return { revision: token.revision, ...(await changes.since(mapping.logicalName, token.revision, until)) };
+    return token.revision;
   }
 
   // The link to the next page of a delta: the same $deltatoken, then a tracked cookie that bounds the changes at the first
@@ -4193,39 +4237,45 @@ export function createRecordHandlers({
 
   // Delta read: rows changed after the token's revision in version order, then one $deletedEntity entry per deleted row. A
   // page size smaller than the changes pages them: each page but the last links on, the last carries a fresh delta link at
-  // the first page's version (live cov6-operations 1797653526063 r6-delta-follow-paged, .next1 and .next2).
+  // the first page's version (live cov6-operations 1797653526063 r6-delta-follow-paged, .next1 and .next2). A page resumes
+  // at a place in the change log, which later writes leave alone. A row changed again since the first page is left to the
+  // new delta link, whose version it is past.
   async function deltaPage(c, mapping) {
     const mark = decodeTrackedToken(c.url.searchParams.get('$skiptoken'));
     // Minted before the read: a commit that lands during it shows up in the next delta, not lost between the two.
     const max = mark ? mark.max : Number.parseInt(changes.token(), 10);
-    const { revision, changed, deleted } = await deltaChanges(c, mapping, max);
-    const params = collectionParams(c, mapping);
-    if (!params.has('$orderby')) params.set('$orderby', 'versionnumber asc');
+    const revision = deltaRevision(c);
+    const { entries, newer } = await changes.window(mapping.logicalName, revision, max);
+    const { start, markOf } = deltaWindow(entries, { max, last: mark?.last ?? 0 });
+    const due = entries.slice(start);
+    const changed = due.filter(({ id, deleted }) => !deleted && !newer.has(id)).map(({ id }) => id);
     const options = secured(c, { ids: changed });
     const rows = changed.length
-      ? (await store.query(mapping.logicalName, params, c.identity, undefined, options)).value
+      ? (await store.query(mapping.logicalName, collectionParams(c, mapping), c.identity, undefined, options)).value
       : [];
-    const entries = [
-      ...rows.map((row) => ({ row })),
-      ...deleted.map((id) => ({
-        entry: { '@odata.context': contextFor(c, `${mapping.entitySet}/$deletedEntity`), id, reason: 'deleted' },
-      })),
-    ];
+    // An elastic table holds an id once per partition.
+    const byId = Map.groupBy(rows, (row) => String(row[mapping.idColumn]).toLowerCase());
+    const served = due.flatMap(({ id, deleted }, at) => {
+      const index = start + at;
+      if (!deleted) return (byId.get(id) ?? []).map((row) => ({ index, row }));
+      const context = contextFor(c, `${mapping.entitySet}/$deletedEntity`);
+      return [{ index, entry: { '@odata.context': context, id, reason: 'deleted' } }];
+    });
     const pageSize = cappedPage(c.prefer) ?? PAGE_CAP;
     const pageNumber = mark?.pageNumber ?? 1;
-    const page = entries.slice((pageNumber - 1) * pageSize, pageNumber * pageSize);
+    const lastIndex = served[pageSize - 1]?.index ?? Infinity;
+    const page = served.filter(({ index }) => index <= lastIndex);
     // A delta page carries no metadata version (live cov2-operations delta-follow-with-annotations).
     const body = { '@odata.context': contextFor(c, `${suffixFor(c, mapping)}/$delta`) };
     body.value = page.map(({ row, entry }) =>
       row ? keepAnnotations(formatRow(c, mapping, row, { etag: true, expand: [] }), c.include) : entry,
     );
-    const lastRow = page.findLast(({ row }) => row)?.row;
-    if (entries.length > pageNumber * pageSize)
+    if (served.length > page.length)
       body['@odata.nextLink'] = deltaNextLink(c, mapping, {
         pageNumber: pageNumber + 1,
         min: revision,
         max,
-        last: (lastRow && rowOf(c, mapping, lastRow[mapping.idColumn])?.versionnumber) ?? mark?.last ?? revision,
+        last: markOf(lastIndex),
       });
     else body['@odata.deltaLink'] = deltaLinkOf(c, collectionBase(c, mapping), changes.token(max));
     // A delta is tracked by its token, so only the page size is echoed (live open changes.empty.prefer).
@@ -4600,7 +4650,7 @@ export function createRecordHandlers({
         // r3-track-changes-standard-table: Contact).
         table: metadata?.schemaName?.(mapping.logicalName) ?? mapping.logicalName,
         max: Number.parseInt(delta, 10),
-        last: rowOf(c, mapping, rows.at(-1)[mapping.idColumn])?.versionnumber ?? 0,
+        last: trackedMark(store.tableRows(mapping.logicalName), rows.at(-1)[mapping.idColumn], result.paging.order),
       });
       return { '@odata.nextLink': nextLinkOf(c, collectionBase(c, mapping), encodeURIComponent(token)) };
     }
@@ -4664,7 +4714,9 @@ export function createRecordHandlers({
     if (emptySize && authoredTop > 0 && prefer.maxPageSizeNegative !== '-2147483648') params.delete('$top');
     // A tracked page without $orderby answers in row-version (creation/update) order.
     // The sort is internal: links and context are built from the caller's url, so the order is not echoed.
-    if (tracked && !params.has('$orderby')) params.set('$orderby', 'versionnumber asc');
+    // An elastic table holds one key in several partitions, so the partition orders the rows a version does not.
+    if (tracked && !params.has('$orderby'))
+      params.set('$orderby', isElastic(mapping) ? 'versionnumber asc,partitionid asc' : 'versionnumber asc');
     // The cookie's last order-column values and row id let the store resume after that tuple instead of re-counting the
     // offset (key-set paging), so a cursor row deleted or updated out of the filter since skips nothing.
     // Only this function's own cookies name the last row of the page in this order; an expansion's nested cookie
@@ -4678,8 +4730,8 @@ export function createRecordHandlers({
       assertCookieOrder(cookie, url.searchParams.get('$orderby'));
       assertCookieIdColumn(cookie, mapping);
     }
-    // A tracked cookie resumes after the last row's version; rows without one (seeded rows, version 0) cannot be told
-    // apart by it, so such a page keeps the offset.
+    // A tracked cookie resumes after the last row's version, or after the row itself where the version does not single it
+    // out (trackedMark), so a write between two pages moves no other row out of the read.
     const after = resumeAfter(mark, cookie, joined);
     const relatedTop = pageAloneTop(c, cookie, { after, authoredTop, pageSize, direct });
     const paging = {
@@ -4687,6 +4739,7 @@ export function createRecordHandlers({
       offset,
       pageSize,
       after,
+      tracked,
       relatedTop,
       preferenceApplied: null,
       nextLink: () => null,
@@ -5653,7 +5706,7 @@ export function createRecordHandlers({
     if (counted !== undefined) return counted;
     if (url.searchParams.has('$deltatoken')) {
       assertTableTracking(c, mapping, filterOf(c, mapping));
-      const { changed, deleted } = await deltaChanges(c, mapping);
+      const { changed, deleted } = await changes.since(mapping.logicalName, deltaRevision(c));
       return { status: 200, body: String(changed.length + deleted.length) };
     }
     assertCountFilter(url);
@@ -5997,27 +6050,38 @@ export function createRecordHandlers({
     const ref = refOf(bind);
     return { id: ref.id, logical_name: mappingForSet(ref.set).logicalName };
   }
-  // Organization writes retain the rule version once a business date has been populated, including
-  // TimeZoneIndependent dates. Audit timestamps do not establish this history. Seeded rows without
-  // history are unchanged by reads; a later write can establish it from a currently populated date.
-  function timeZoneOnWrite(mapping, input) {
-    if (
-      input.timezoneruleversionnumber != null ||
-      isElastic(mapping) ||
-      mapping.isVirtual ||
-      mapping.tableType === 'Virtual'
-    )
-      return {};
-    if (metadata?.recordFields && !metadata.recordFields(mapping.logicalName)?.timezoneruleversionnumber) return {};
-    const fields = store.fieldDefinitions(mapping.logicalName, fieldsOf);
-    return Object.entries(fields).some(
-      ([name, definition]) =>
-        !['createdon', 'modifiedon', OVERRIDDEN].includes(name) &&
-        fieldKind(definition) === 'datetime' &&
-        input[name] != null,
-    )
-      ? { timezoneruleversionnumber: 4 }
-      : {};
+  // The columns a write's stamps depend on. A cascade or a bulk request writes thousands of rows of a few tables, so their
+  // definitions are read once per table; the next operation reads them again.
+  const stampColumns = () => {
+    const tables = new Map();
+    return (mapping) => {
+      const logical = mapping.logicalName;
+      if (!tables.has(logical)) tables.set(logical, stampColumnsOf(mapping));
+      return tables.get(logical);
+    };
+  };
+  function stampColumnsOf(mapping) {
+    const logical = mapping.logicalName;
+    const money = new Map();
+    let described, dates;
+    return {
+      isMoney: (name) => {
+        described ??= { fields: describedFieldsOf(logical) };
+        if (!money.has(name)) money.set(name, fieldKind(readDefinition(mapping, name, described.fields)) === 'money');
+        return money.get(name);
+      },
+      // The dates that establish a row's time zone rule; none where the table keeps no rule version.
+      dates: () => (dates ??= businessDates(logical)),
+    };
+  }
+  function businessDates(logical) {
+    if (metadata?.recordFields && !metadata.recordFields(logical)?.timezoneruleversionnumber) return [];
+    return Object.entries(store.fieldDefinitions(logical, fieldsOf))
+      .filter(
+        ([name, definition]) =>
+          !['createdon', 'modifiedon', OVERRIDDEN].includes(name) && fieldKind(definition) === 'datetime',
+      )
+      .map(([name]) => name);
   }
   // Audit and ownership columns are written by the store after coercion, whether or not the mapping declares them.
   // The store calls this per row it writes, so a deep-inserted child gets the columns of its own table.
@@ -6034,23 +6098,26 @@ export function createRecordHandlers({
           name: store.observed.portalApplicationUser,
         }
       : null;
-  const systemColumns = (c, create) => (mapping, input) => ({
-    ...(c.user
-      ? principals.systemColumns({
-          user: c.user,
-          caller: c.onBehalfOf ?? c.caller,
-          mapping,
-          owner: ownerOf(input),
-          create,
-        })
-      : {}),
-    ...(portalUser(c) ? { ...(create ? { createdby: portalUser(c) } : {}), modifiedby: portalUser(c) } : {}),
-    versionnumber: nextRowVersion(store),
-    ...currencyOnWrite(mapping, input),
-    ...timeZoneOnWrite(mapping, input),
-    ...organizationOnCreate(mapping, create),
-    ...(create ? componentDefaults(mapping.logicalName, input) : {}),
-  });
+  // columns: shared by the writes of one operation (stampColumns).
+  const systemColumns =
+    (c, create, columns = stampColumns()) =>
+    (mapping, input) => ({
+      ...(c.user
+        ? principals.systemColumns({
+            user: c.user,
+            caller: c.onBehalfOf ?? c.caller,
+            mapping,
+            owner: ownerOf(input),
+            create,
+          })
+        : {}),
+      ...(portalUser(c) ? { ...(create ? { createdby: portalUser(c) } : {}), modifiedby: portalUser(c) } : {}),
+      versionnumber: nextRowVersion(store),
+      ...currencyOnWrite(mapping, input, columns(mapping)),
+      ...timeZoneOnWrite(mapping, input, columns(mapping)),
+      ...organizationOnCreate(mapping, create),
+      ...(create ? componentDefaults(mapping.logicalName, input) : {}),
+    });
   // An organization-owned row records its organization when created (native PreOperation Create Target: organizationid).
   function organizationOnCreate(mapping, create) {
     const organizationId = organizationRecord(store)?.organizationid;
@@ -6072,7 +6139,7 @@ export function createRecordHandlers({
   const createRefusals = new WeakMap();
   // The place of a lone column among the parameters of the row's statement; a bulk message copies rows without parameters.
   const sqlParameter = (c, place) => (c.route?.kind === 'boundAction' ? 0 : place);
-  const createOptions = (c, extra = {}, data) =>
+  const createOptions = (c, extra = {}, data, columns) =>
     writeOptions({
       sqlParameter: sqlParameter(c, 12),
       ...extra,
@@ -6085,7 +6152,7 @@ export function createRecordHandlers({
       sdkResponseToken: extra.sdkResponseToken ?? c.sdkResponseToken,
       sdkCreateId: extra.sdkCreateId ?? c.sdkCreateId,
       dataverseHttpReader: c.dataverseHttpReader,
-      systemColumns: systemColumns(c, true),
+      systemColumns: systemColumns(c, true, columns),
       bypassCustomPlugins: c.bypassCustomPlugins === true || extra.bypassCustomPlugins === true,
       bypassCustomAsync: c.bypassCustomAsync === true || extra.bypassCustomAsync === true,
       bypassStepIds: extra.bypassStepIds ?? c.bypassStepIds,
@@ -6093,9 +6160,9 @@ export function createRecordHandlers({
       deferCommittedEvent: extra.deferCommittedEvent === true,
     });
   // An object extra.systemColumns (an internal writer's kept stamps, e.g. CalculateRollupField's modifiedon) lands over the stamps.
-  const updateOptions = (c, extra = {}) => {
+  const updateOptions = (c, extra = {}, columns) => {
     const kept = extra.systemColumns && typeof extra.systemColumns === 'object' ? extra.systemColumns : null;
-    const stamps = systemColumns(c, false);
+    const stamps = systemColumns(c, false, columns);
     return writeOptions({
       sqlParameter: sqlParameter(c, 3),
       partitionId: c.partitionId,
@@ -7754,10 +7821,10 @@ export function createRecordHandlers({
 
   // One bulk record's PreOperation stamps: the audit and ownership columns, organizationid, the derived state and
   // whole-second dates, without the columns a write's Target never shows (versionnumber, empty on-behalf/team lookups).
-  function bulkStamp(c, mapping, data, update, now, created) {
+  function bulkStamp(c, mapping, data, { update, now, created, columns }) {
     return Object.fromEntries(
       Object.entries({
-        ...store.systemColumnsFor(systemColumns(c, !update), mapping, data),
+        ...store.systemColumnsFor(systemColumns(c, !update, columns), mapping, data),
         ...(update ? { modifiedon: now } : { createdon: now, modifiedon: now }),
         ...created,
       }).filter(([name, value]) => !notInTarget(name, value)),
@@ -7775,6 +7842,7 @@ export function createRecordHandlers({
   function bulkStampsInternal(c, logical, targets, update) {
     const context = internalContext(c),
       mapping = store.resolveMapping(logical),
+      columns = stampColumns(),
       now = store.recordStamp();
     return targets.map((target) => {
       const data = store.normalizeRecord(mapping, sdkValueToRecord(target), context.identity, fieldsOf),
@@ -7784,7 +7852,7 @@ export function createRecordHandlers({
         const status = defaultStatus(mapping);
         if (status !== undefined) created.statuscode = status;
       }
-      const stamp = bulkStamp(context, mapping, { ...data, ...created }, update, now, created);
+      const stamp = bulkStamp(context, mapping, { ...data, ...created }, { update, now, created, columns });
       return update
         ? Object.fromEntries(
             ['modifiedon', 'modifiedby', 'modifiedonbehalfby']
@@ -7823,6 +7891,7 @@ export function createRecordHandlers({
     const targets = [],
       stamps = [],
       derived = [];
+    const columns = stampColumns();
     // Whole seconds, as a single write stamps them (touchRow, createdon ??= in data.mjs).
     const now = store.recordStamp();
     const seenIds = new Set();
@@ -7869,7 +7938,7 @@ export function createRecordHandlers({
         id: id ?? '00000000-0000-0000-0000-000000000000',
       });
       derived.push(created);
-      stamps.push(bulkStamp(c, mapping, data, update, now, created));
+      stamps.push(bulkStamp(c, mapping, data, { update, now, created, columns }));
     }
     return executeBulkRecordsAsync({
       store,
@@ -7888,16 +7957,16 @@ export function createRecordHandlers({
       },
       write: async (_update, id, data, options) => {
         if (!update) {
-          const columns = derived[options.targetIndex] ?? {};
-          for (const [name, value] of Object.entries(columns)) if (!Object.hasOwn(data, name)) data[name] = value;
-          derivedCreateColumns.set(data, columns);
+          const defaults = derived[options.targetIndex] ?? {};
+          for (const [name, value] of Object.entries(defaults)) if (!Object.hasOwn(data, name)) data[name] = value;
+          derivedCreateColumns.set(data, defaults);
         }
         const write = (fn) =>
           readsNatively(c) ? translateKeyViolation(mapping, data, null, fn) : withKeyViolation(mapping, data, fn);
         const row = await write(() =>
           update
-            ? store.updateRecordAsync(mapping.logicalName, id, data, c.identity, updateOptions(c, options))
-            : store.createRecordAsync(mapping.logicalName, data, c.identity, createOptions(c, options, data)),
+            ? store.updateRecordAsync(mapping.logicalName, id, data, c.identity, updateOptions(c, options, columns))
+            : store.createRecordAsync(mapping.logicalName, data, c.identity, createOptions(c, options, data, columns)),
         );
         options.postWriteEffects.push(() =>
           afterWrite(c, mapping, { operation: update ? 'update' : 'create', id: row[mapping.idColumn] }),

@@ -11,7 +11,7 @@ import { cloneStateData } from './state-clone.mjs';
 import { clusteredRows } from './dataverse-aggregates.mjs';
 import fsSync from 'node:fs';
 import { tmpdir } from 'node:os';
-import { RecordPageSession, pagedRecordsOf } from './record-tables.mjs';
+import { RecordPageSession, pagedRecordsOf, readRecordValues } from './record-tables.mjs';
 import { recordSources } from './record-sources.mjs';
 import { compactRecordGraph } from './record-compaction.mjs';
 import { privateRecordEqual } from './record-clone.mjs';
@@ -1384,6 +1384,8 @@ function cursorValue(values, path, definition, mapping, lookupName) {
   if (!own(values, name)) return cursorLabel(values, name, definition, kind);
   const text = values[name];
   if (text?.empty) return '';
+  // An elastic table has its partition column whether or not its source declares it.
+  if (text && name === 'partitionid' && isElastic(mapping)) return text;
   if (text === '' || text == null) return null;
   if (['integer', 'number', 'decimal', 'money', 'double'].includes(kind))
     return decimalParts(text) ? parseNumericLiteral(text) : undefined;
@@ -7031,7 +7033,9 @@ export class DataStore {
     // paging), so a later page neither re-sorts the whole result nor shifts after a concurrent write.
     // Use the same bounded selection for a small first page. Offset-only requests still need their prefix.
     const keyset =
-      paging && !isElastic(m) && (paging.after != null || (paging.offset === 0 && paging.pageSize * 2 < count))
+      paging &&
+      (!isElastic(m) || paging.tracked) &&
+      (paging.after != null || (paging.offset === 0 && paging.pageSize * 2 < count))
         ? keysetPage(rows, order, { ...sortOptions, work: workOf(this) }, paging.after, paging.pageSize)
         : null;
     if (keyset) rows = keyset.rows;
@@ -10186,13 +10190,36 @@ function findScopedUpsertKey({ store, rows, names, kinds, collation, literal, na
   }
   return { used: false };
 }
+// The state without the rows of other tables, which no lookup of this one reads: an organization's security and message
+// tables outweigh most requests.
+function inertUpsertState(state, logical, budget) {
+  const plain = (value) =>
+    value &&
+    typeof value === 'object' &&
+    !utilTypes.isProxy(value) &&
+    [Object.prototype, null].includes(Object.getPrototypeOf(value));
+  const tables = plain(state) && ownData(state, 'tables')?.value;
+  const rows = plain(tables) && ownData(tables, logical)?.value;
+  // A paged table is a proxy of the store's own over JSON records: eligibleUpsertRows reads all it needs to check.
+  const paged = Boolean(rows && pagedRecordsOf(rows));
+  if (!rows || (utilTypes.isProxy(rows) && !paged) || !Array.isArray(rows)) return false;
+  // Checking what a lookup reads must not cost more than the scans the index replaces.
+  budget.remaining += budget.targets * rows.length;
+  return (
+    Reflect.ownKeys(state).every((name) => {
+      const entry = ownData(state, name);
+      return typeof name === 'string' && entry && (name === 'tables' || inertUpsertGraph(entry.value, budget));
+    }) &&
+    (paged || inertUpsertGraph(rows, budget))
+  );
+}
 function eligibleUpsertGraphs(store, stateSlot, mapping, targets, texts, budget) {
   const observed = Object.getOwnPropertyDescriptor(store, 'observed');
   if (observed && (!Object.hasOwn(observed, 'value') || !inertUpsertGraph(observed.value, budget))) return null;
   const state = stateSlot.value;
   if (
-    !inertUpsertGraph(state, budget) ||
     !inertUpsertGraph(mapping, budget) ||
+    !inertUpsertState(state, mapping?.logicalName, budget) ||
     !inertUpsertGraph(targets, budget) ||
     !inertUpsertGraph(texts, budget)
   )
@@ -10229,12 +10256,14 @@ function eligibleUpsertRows(state, mapping, key) {
     fieldKind(definition) !== 'string'
   )
     return null;
-  for (let i = 0; i < rows.length; i++) {
-    const entry = ownData(rows, String(i));
-    if (!entry?.value || typeof entry.value !== 'object') return null;
-    const value = ownData(entry.value, key),
-      id = ownData(entry.value, mapping.idColumn);
-    if (!value || !isAsciiString(value.value) || !id || typeof id.value !== 'string') return null;
+  // An array that got here holds data properties only (inertUpsertState).
+  for (const row of readRecordValues(rows)) {
+    if (!row || typeof row !== 'object') return null;
+    const value = ownData(row, key),
+      id = ownData(row, mapping.idColumn);
+    // A row without a value in the key column answers no key; the index leaves it out.
+    if (value?.value != null && !isAsciiString(value.value)) return null;
+    if (!id || typeof id.value !== 'string') return null;
   }
   return rows;
 }
@@ -10243,16 +10272,18 @@ function upsertLookupEligibility(store, mapping, targets, texts) {
   const stateSlot = ownData(store, '_state'),
     isolated = ownData(store, 'isolatedCount');
   if (!stateSlot || isolated?.value !== 0 || transactionFrameOf(store)) return null;
+  // Every organization has an expiry filter and every site a table provider. Neither changes the rows of a table that is
+  // not theirs, and a lookup that reads other rows than these leaves the index (findScopedUpsertKey).
   for (const name of ['virtualTables', 'expiryFilter']) {
     const d = Object.getOwnPropertyDescriptor(store, name);
-    if (d && (!Object.hasOwn(d, 'value') || d.value != null)) return null;
+    if (d && !Object.hasOwn(d, 'value')) return null;
   }
   // Limit visited descriptors by batch size and reject oversized arrays before enumeration.
   if (!Array.isArray(texts) || utilTypes.isProxy(texts) || Object.getPrototypeOf(texts) !== Array.prototype)
     return null;
   const textLength = Object.getOwnPropertyDescriptor(texts, 'length').value;
   if (textLength < 32) return null;
-  const budget = { remaining: 1024 * textLength };
+  const budget = { remaining: 1024 * textLength, targets: textLength };
   const state = eligibleUpsertGraphs(store, stateSlot, mapping, targets, texts, budget);
   if (!state || state.state != null || state.tableRows != null || !state.tables || !state.mappings) return null;
   if (!Array.isArray(targets) || !Array.isArray(texts) || texts.length !== targets.length) return null;

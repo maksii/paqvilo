@@ -398,6 +398,10 @@ Mirage queues these operations locally so reads never see a partly applied chang
 `…/$deletedEntity` entry per deleted row (`id`, `reason: "deleted"`) and a new delta link. The change log is in memory,
 keeps the last 10,000 changes, and is reset by a restart and, on the Power Pages host, by `POST /_sim/api/reset`.
 
+Rows may be written while a client follows the pages of a tracked read or of a delta: every page resumes after the last
+row it delivered, whatever page size each request asks for. A row changed or deleted after the first page comes with the
+delta link of the last page. The first read can also show such a row again on a later page.
+
 | Case                                                                                   | Answer                                                                                              |
 | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | Token from before a restart or reset, trimmed from the log, or not issued by this host | 400 `0x80044352` (ExpiredVersionStamp), "Please perform a full sync."                               |
@@ -547,7 +551,8 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   address the column as `Attributes(<MetadataId>)` or `Attributes(LogicalName='…')`. `IsSecured` and `IsAuditEnabled`
   in a POST or PUT turn column security and column auditing on or off. A file or image column's `MaxSizeInKB` (a
   positive integer on PUT), and an image column's `CanStoreFullImage`, are stored on POST and PUT, and every upload
-  route enforces the stored `MaxSizeInKB`.
+  route enforces the stored `MaxSizeInKB`. A column that a Solution or the platform defines cannot be changed or
+  deleted here (400 `0x80060888`), and a POST with its name answers 400 `0x80047013`; change it in the Solution.
 - Alternate keys: `Keys` POST and DELETE (`Keys(<MetadataId>)` or `Keys(LogicalName='…')`). A new key is `Pending`
   with a system job `Create index for {key} for table {table}` that checks its non-empty values under the record
   pipeline's collation: unique values make it `Active`, duplicates make it `Failed` and fail the job naming them.

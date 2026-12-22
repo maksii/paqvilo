@@ -143,7 +143,10 @@ cooperative response ordering, cancellation and linear id reads when input doubl
 
 The record store keeps primary-key, alternate-key and per-table revision indexes on its write path, so single-record
 reads, multiple-record creates and upserts, cascades and security reads stay linear in row count; an index that cannot
-prove its answer falls back to a scan. Paging behaviour you can observe:
+prove its answer falls back to a scan. An `UpsertMultiple` of 32 or more targets looks its keys up in an index when all
+of them name the same single text key and neither the keys nor the stored values hold a letter outside ASCII. It scans
+the table once per target for any other key, and where that costs less than checking the stored rows: a batch with fewer
+targets than the rows have columns. Paging behaviour you can observe:
 
 - **Web API paging.** For small first pages and keyset continuations over standard tables, Mirage scans the
   candidates once for sorting. Ordered runs need one page of keys. Unsorted candidates are reduced to the best
