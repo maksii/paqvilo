@@ -56,6 +56,7 @@ const CONTENT_PARTS = new Set([
   'records',
   'diagnostics',
   'deploymentProfileFile',
+  'computedProfileRevision',
   'profileChanges',
 ]);
 // Records that the permission model, the visitor's roles or the languages of the site are compiled from.

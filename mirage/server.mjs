@@ -1745,6 +1745,8 @@ async function startSimulator(options) {
     // Web file bytes a deployment profile supplies can lie outside the export.
     const supplied = await suppliedFilesDigest(suppliedWebFiles(from.portal));
     if (supplied) hash.update(supplied);
+    // A pages module can compute other patches from the same text.
+    if (from.portal.computedProfileRevision) hash.update(from.portal.computedProfileRevision);
     return hash.digest('hex');
   };
   let fingerprint = await calculateFingerprint(sourceDigest);

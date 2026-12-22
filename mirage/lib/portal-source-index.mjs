@@ -7,10 +7,13 @@ import { portalField, effectiveSnippetRecords } from './importer.mjs';
 import { createModelDrivenMetadataIndex } from '../../lense/model-driven-metadata.mjs';
 import { readLocalFileSync, realLocalPath } from '../../lense/local-file.mjs';
 import { runInSteps } from './cooperative.mjs';
+import { isPagesModule } from './pages-profile-module.mjs';
 
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 const configurationGuards = new WeakMap();
 const trustedProfileFiles = new WeakMap();
+// Values a pages module computed: its file holds no text to open or edit for them.
+const computedValues = new WeakSet();
 const norm = (value) =>
   String(value?.id ?? value ?? '')
     .replace(/[{}]/g, '')
@@ -137,8 +140,9 @@ function addPortalSource(context, record, field, text, extra = {}) {
 function trustProfileSource(ref, selectedProfile, portal, sourceFile) {
   if (!selectedProfile || !portal.deploymentProfileFile || !sourceFile) return;
   const files = [portal.deploymentProfileFile].flat();
-  if (files.some((file) => path.resolve(sourceFile) === path.resolve(file)))
-    trustedProfileFiles.set(ref, path.resolve(sourceFile));
+  if (!files.some((file) => path.resolve(sourceFile) === path.resolve(file))) return;
+  if (isPagesModule(sourceFile)) computedValues.add(ref);
+  else trustedProfileFiles.set(ref, path.resolve(sourceFile));
 }
 
 function reportDuplicateSource(ref, field, previous, identityDiagnostics) {
@@ -903,7 +907,7 @@ export function sourceEditorTargets(sources) {
 
 /** Recompute a physical location only for an actual unchanged standalone source file. */
 export function sourceEditorTarget(source, region = source.region, cache = null) {
-  if (!source.file || !source.sourceDir) return null;
+  if (!source.file || !source.sourceDir || computedValues.has(source)) return null;
   try {
     const root = cachedRealpath(source.sourceDir, cache),
       file = cachedRealpath(source.file, cache);

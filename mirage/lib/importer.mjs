@@ -24,6 +24,8 @@ import { detectSourceDialect, portalSourceDir, unrecognisedSourceMessage } from 
 import { platformChangeDiagnostics } from './platform-changes.mjs';
 import { createHash } from 'node:crypto';
 import { requiredArgument } from './required-argument.mjs';
+import { validatePagesProfile } from './deployment-profiles.mjs';
+import { isPagesModule, pagesModulePatches } from './pages-profile-module.mjs';
 const sourceRevisionOf = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
 
 const execFileAsync = promisify(execFile);
@@ -543,7 +545,8 @@ const profileKind = new Map(Object.values(TYPES).map((kind) => [componentIdField
 async function profileWebFile(recordId, value, file, profileName) {
   // Resolve bytes against the declaring file, even if a later patch changes the URL.
   if (typeof value !== 'string' || !value) {
-    const format = /\.json$/i.test(file) ? 'JSON' : 'YAML';
+    const text = /\.json$/i.test(file) ? 'JSON' : 'YAML',
+      format = isPagesModule(file) ? 'module' : text;
     throw new Error(
       `Deployment profile '${profileName}' web file filecontent needs a ${format} profile and a file path`,
     );
@@ -599,13 +602,18 @@ function profileRecord(records, kind, targetId, patch, selectedProfileFile) {
   return record;
 }
 
-async function applyPagesProfile(profile, profileName, records, diagnostics, changes) {
+// The patches of one pages profile file and the revision its provenance names.
+async function pagesProfileValues(file, profile, computed) {
+  // A module's patches can change while its own text does not.
+  if (computed) return { values: computed, revision: sourceRevisionOf(JSON.stringify(computed)) };
+  const text = await fs.readFile(file, 'utf8');
+  const values = /\.json$/i.test(profile) ? JSON.parse(text.replace(/^\uFEFF/, '')) : YAML.parse(text);
+  return { values, revision: sourceRevisionOf(text) };
+}
+
+async function applyPagesProfile(profile, { profileName, computed, records, diagnostics, changes }) {
   const selectedProfileFile = await fs.realpath(profile);
-  const profileSource = await fs.readFile(selectedProfileFile, 'utf8');
-  const revision = sourceRevisionOf(profileSource);
-  const values = /\.json$/i.test(profile)
-    ? JSON.parse(profileSource.replace(/^\uFEFF/, ''))
-    : YAML.parse(profileSource);
+  const { values, revision } = await pagesProfileValues(selectedProfileFile, profile, computed);
   if (!values || typeof values !== 'object' || Array.isArray(values))
     throw new Error('Deployment profile must map tables to record patches');
   for (const [entity, rows] of Object.entries(values ?? {})) {
@@ -659,6 +667,9 @@ function effectiveProfileChanges(changes, profile) {
  * a DATA_MODEL_ASSUMED diagnostic (code sites require it).
  *
  * `sources` (a PortalSourceCache) keeps what this import read and parsed for the next one.
+ *
+ * `deploymentProfileFile` can name .mjs modules (pages-profile-module.mjs). They run project code: pass only files that
+ * the project's configuration registers.
  */
 /* NOSONAR: single-pass routine, splitting it would change shared state */ export async function importPortal(
   sourceDir = requiredArgument('importPortal(sourceDir, options)', 'a portal source directory'),
@@ -672,8 +683,26 @@ function effectiveProfileChanges(changes, profile) {
     sources = null,
     git = gitQueries,
     recordOverrides = {},
+    // Internal: the patches the pages modules of this import have computed, by file.
+    modulePatches = new Map(),
   } = {},
 ) {
+  // A pages module sees the portal as the export and the profile files before it make it. Each module runs once per import.
+  const options = { languageId, lcid, dataModel: requestedDataModel, cache, sources, git, modulePatches };
+  const requestedDir = sourceDir;
+  const computedPatches = async (file, profile) => {
+    if (!isPagesModule(file)) return null;
+    if (!modulePatches.has(file)) {
+      const files = [deploymentProfileFile].flat();
+      const before = files.slice(0, files.indexOf(file));
+      const portal = await importPortal(requestedDir, {
+        ...options,
+        ...(before.length ? { deploymentProfile, deploymentProfileFile: before } : {}),
+      });
+      modulePatches.set(file, await pagesModulePatches(file, { profile, portal, validate: validatePagesProfile }));
+    }
+    return modulePatches.get(file);
+  };
   if (requestedDataModel != null && !DATA_MODELS.includes(requestedDataModel))
     throw new Error(`dataModel must be standard or enhanced, not ${JSON.stringify(requestedDataModel)}`);
   sourceDir = await fs.realpath(path.resolve(sourceDir));
@@ -883,7 +912,15 @@ function effectiveProfileChanges(changes, profile) {
     const changes = new Map();
     const selected = [];
     for (const file of Array.isArray(profile) ? profile : [profile])
-      selected.push(await applyPagesProfile(file, profileName, records, diagnostics, changes));
+      selected.push(
+        await applyPagesProfile(file, {
+          profileName,
+          computed: await computedPatches(file, profileName),
+          records,
+          diagnostics,
+          changes,
+        }),
+      );
     selectedProfileFile = Array.isArray(profile) ? selected : selected[0];
     profileChanges = effectiveProfileChanges(changes, profileName);
   }
@@ -1530,6 +1567,9 @@ function effectiveProfileChanges(changes, profile) {
     diagnostics,
     deploymentProfile: deploymentProfile ?? null,
     deploymentProfileFile: selectedProfileFile,
+    ...(modulePatches.size
+      ? { computedProfileRevision: sourceRevisionOf(JSON.stringify([...modulePatches.values()])) }
+      : {}),
     profileChanges,
   };
 }

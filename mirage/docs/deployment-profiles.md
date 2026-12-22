@@ -40,7 +40,7 @@ Formats follow the
 [Pages deployment-profile tutorial](https://learn.microsoft.com/en-us/power-pages/configure/power-platform-cli-tutorial#upload-the-changes-using-deployment-profile)
 and
 [Solution deployment settings](https://learn.microsoft.com/en-us/power-platform/alm/conn-ref-env-variables-build-tools);
-every mapped file may be JSON or YAML.
+every mapped file may be JSON or YAML. A `pages` entry can also name a [module](#compute-the-patches).
 
 **Supplied web file content (Mirage only).** A YAML or JSON `pages` profile can give an `adx_webfile` patch a
 `filecontent` path. Mirage serves those bytes, including for records whose export omitted the attachment. Paths resolve
@@ -94,6 +94,36 @@ dev:
 }
 ```
 
+## Compute the patches
+
+A `pages` entry can name an ES module (`.mjs`) that returns the patches instead of listing them:
+
+```yaml
+dev:
+  pages: ./local/overlay.mjs
+```
+
+```js
+// local/overlay.mjs
+export default ({ portal, profile }) => {
+  const template = Object.values(portal.templates).find((item) => item.name === 'Main');
+  return {
+    adx_webtemplate: [{ adx_webtemplateid: template.id, adx_source: template.source.replace('v1', 'v2') }],
+  };
+};
+```
+
+- `portal` is the imported export with the profile files listed before the module applied. `profile` is the active
+  profile's name. The function may be asynchronous. It returns what a JSON `pages` profile contains, and Mirage
+  validates the result in the same way. `filecontent` paths resolve relative to the module's folder.
+- The module runs at every import: at startup, on `mirage inspect`, and on each reload, also when only the portal
+  source changed. The computed patches are part of the source fingerprint.
+- An edited module is loaded again. Modules it imports are loaded once per process, so restart after you change one.
+- A module that cannot be loaded, throws or returns an invalid result fails the import. A running portal then keeps
+  serving its last version and records `RELOAD_FAILED` with the module's name and error.
+- **Trust.** A pages module is project code, like a [data pack](data-packs.md): it runs in the Mirage process with your
+  rights. Mirage imports only a path that the configuration names. Only `pages` accepts a module.
+
 ## Validation rules
 
 - Mapped sections are enabled by default; `enabled` overrides that, and `required` lists sections that must stay enabled
@@ -146,8 +176,8 @@ another key answers 400 `InvalidDeploymentProfile`. A successful `PUT` answers t
 
 - Precedence: exported source → selected profile → project `environmentVariables` → manual local overrides. Manual
   overrides survive a profile switch; rows seeded by a disabled or replaced profile section are removed.
-- Active profile contents are part of the source fingerprint, and mapped files are watched even outside the source
-  roots. A failed switch or reload keeps the last working portal, state and fingerprint. Changing the mapping itself
+- Active profile contents, and the files their `filecontent` values name, are part of the source fingerprint. These files
+  are watched even outside the source roots: an edit raises the revision. A failed switch or reload keeps the last working portal, state and fingerprint. Changing the mapping itself
   needs a restart.
 - Bootstrap, inspection and project bootstrap read the configured default, never a runtime's pin. Lense attached to a
   live environment inspects with the export's own profile that the environment names
