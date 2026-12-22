@@ -219,7 +219,7 @@ function boundMergeParent(api, mapping, content) {
 async function mergeRows(api, ctx, body, target, subordinate, transact = (fn) => write(api, fn)) {
   const { mapping } = target;
   const idColumn = mapping.idColumn;
-  const fields = mapping.fields ?? {};
+  const fields = api.store.fieldDefinitions(mapping.logicalName, api.metadataFields);
   const targetRow = rowOf(api, mapping, target.id);
   const subRow = rowOf(api, mapping, subordinate.id);
   // Check update on both records and append on moved children before writing.
@@ -327,7 +327,7 @@ async function calculateRollupField(api, ctx) {
   const name = String(params.FieldName ?? '');
   const { mapping } = target;
   // An unknown column is the metadata cache's refusal, before the row is read (recorded native CalculateRollupField.absent).
-  if (!Object.hasOwn(mapping.fields ?? {}, name) && name !== mapping.idColumn)
+  if (!Object.hasOwn(api.store.fieldDefinitions(mapping.logicalName, api.metadataFields), name))
     throw new DataError(
       `'${mapping.logicalName}' entity doesn't contain attribute with Name = '${name}' and NameMapping = 'Platform' (look up attribute by name is case-sensitive).`,
       400,

@@ -221,7 +221,8 @@ export function decodeValue(node) {
   return decode ? decode(node) : { type: 'Raw', qname: { ns: type.ns, name: type.name }, node };
 }
 
-function decodeReference(n) {
+/** A declared EntityReference member, with or without its i:type. */
+export function decodeReference(n) {
   return {
     type: 'EntityReference',
     logicalName: kidText(n, NS.a, 'LogicalName'),

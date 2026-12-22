@@ -1014,11 +1014,21 @@ function webToSdkValue(store, type, value) {
 // Microsoft.Crm.Sdk.Messages requests whose Web API operation is bound to a row the request names by another parameter
 // (bound: [table, parameter]; the official request classes AddMembersTeamRequest TeamId/MemberIds, SendEmailRequest
 // EmailId, ...), or whose parameters the Web API names differently (body: the Web API values of the SDK parameters).
-const memberBody = (parameters) => ({
-  Members: [parameters.MemberIds?.values ?? []]
-    .flat()
-    .map((item) => ({ '@odata.type': 'Microsoft.Dynamics.CRM.systemuser', systemuserid: item?.value ?? item })),
+const memberBody = ({ MemberIds }) => ({
+  Members: (Array.isArray(MemberIds) ? MemberIds : (MemberIds?.values ?? [])).map((item) => ({
+    '@odata.type': 'Microsoft.Dynamics.CRM.systemuser',
+    systemuserid: item?.value ?? item,
+  })),
 });
+// A request that names a row by its Guid where the Web API operation takes a reference to it.
+const rowBody =
+  (parameter, table) =>
+  ({ [`${parameter}Id`]: id, ...rest }) => ({
+    ...rest,
+    ...(id == null
+      ? {}
+      : { [parameter]: { '@odata.type': `Microsoft.Dynamics.CRM.${table}`, [`${table}id`]: id.value ?? id } }),
+  });
 const SDK_REQUESTS = {
   AddMembersTeam: { bound: ['team', 'TeamId'], body: memberBody },
   RemoveMembersTeam: { bound: ['team', 'TeamId'], body: memberBody },
@@ -1027,12 +1037,14 @@ const SDK_REQUESTS = {
   DeliverPromoteEmail: { bound: ['email', 'EmailId'] },
   AddPrivilegesRole: { bound: ['role', 'RoleId'] },
   ReplacePrivilegesRole: { bound: ['role', 'RoleId'] },
-  RemovePrivilegeRole: { bound: ['role', 'RoleId'] },
-  AddUserToRecordTeam: { bound: ['systemuser', 'SystemUserId'] },
-  RemoveUserFromRecordTeam: { bound: ['systemuser', 'SystemUserId'] },
+  RemovePrivilegeRole: { bound: ['role', 'RoleId'], body: rowBody('Privilege', 'privilege') },
+  AddUserToRecordTeam: { bound: ['systemuser', 'SystemUserId'], body: rowBody('TeamTemplate', 'teamtemplate') },
+  RemoveUserFromRecordTeam: { bound: ['systemuser', 'SystemUserId'], body: rowBody('TeamTemplate', 'teamtemplate') },
   // The Web API answers the new record's data as its body; InitializeFromResponse carries it as Entity.
   InitializeFrom: { response: (store, body, parameters) => ({ Entity: initializedEntity(store, body, parameters) }) },
 };
+/** How the Microsoft.Crm.Sdk.Messages request of this name maps to its Web API operation: { bound, body, response }, if it differs. */
+export const sdkRequestContract = (name) => (Object.hasOwn(SDK_REQUESTS, name) ? SDK_REQUESTS[name] : undefined);
 function registeredOperation(api, name, target) {
   const find = (kind, binding) => api.registry.find({ name, kind, binding, entity: target?.logicalName ?? undefined });
   return (
@@ -1100,7 +1112,7 @@ function initializedEntity(store, body, parameters) {
 export function executeOperationSdkMessage({ store, profile, request, parameters, options = {} }) {
   const api = store.recordPipeline?.organizationApi,
     name = request.requestName,
-    contract = SDK_REQUESTS[name];
+    contract = sdkRequestContract(name);
   if (!api?.registry) return undefined;
   const boundId = contract?.bound && parameters[contract.bound[1]];
   if (contract?.bound && (boundId?.$type !== 'Guid' || !GUID.test(boundId.value ?? '')))

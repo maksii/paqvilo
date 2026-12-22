@@ -608,13 +608,16 @@ function fetchXmlToQueryExpression(api, ctx) {
   };
 }
 
+/** A FetchExpression's FetchXML as the QueryExpression JSON of a request. */
+export const fetchQueryJson = (api, xml) => queryJson(parsedFetch(xml, api, { convert: true }), columnKindOf(api));
+
 // The platform's own rendering of the query (dataverse-query-expression.mjs); a FetchExpression's text converts first.
 function queryExpressionToFetchXml(api, ctx) {
   const schema = nativeFetchSchema(api.store, (logical) => api.metadataFields?.(logical));
   const FetchXml = queryExpressionFetchXml(ctx.body?.Query, {
     schema,
     allColumns: (logical) => readableColumns(api, logical),
-    fetchQuery: (xml) => queryJson(parsedFetch(xml, api, { convert: true }), columnKindOf(api)),
+    fetchQuery: (xml) => fetchQueryJson(api, xml),
   });
   return {
     status: 200,

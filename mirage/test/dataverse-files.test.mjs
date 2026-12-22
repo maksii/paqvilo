@@ -859,6 +859,29 @@ test('project looks the stored rows up once per call, not once per formatted row
   assert.equal(reads, 1);
 });
 
+test('project reads only the stored rows of the page, and none for rows that name no image', () => {
+  const h = harness();
+  const id = (number) => `6f1d7c1e-0000-4000-8000-${String(number).padStart(12, '0')}`;
+  const rows = Array.from({ length: 500 }, (_, index) => ({ documentid: id(index + 1), name: `Row ${index}` }));
+  rows[7].photo = 'aaaaaaaa-0000-4000-8000-0000000000f7';
+  let reads = 0;
+  const counted = new Proxy(rows, {
+    get(target, key) {
+      if (typeof key === 'string' && /^\d+$/.test(key)) reads += 1;
+      return Reflect.get(target, key);
+    },
+  });
+  h.store.tableRows = () => counted;
+  const page = (row) => h.hooks.project(request('GET'), h.mapping, [row], { lead: id(8) });
+  page({ documentid: id(8), name: 'Row 7' });
+  assert.equal(reads, 0);
+  // The first page that shows images may read the table once, for its index.
+  page({ documentid: id(8), photo: 'raw' });
+  reads = 0;
+  for (const number of [8, 9, 400]) page({ documentid: id(number), photo: 'raw' });
+  assert.ok(reads < 50, `${reads} rows read for three rows`);
+});
+
 test('the six actions carry CSDL fragments that name their parameter and response types', () => {
   const h = harness();
   for (const op of h.ops) assert.equal(typeof op.csdl, 'string', `${op.name} has csdl`);
