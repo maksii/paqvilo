@@ -231,6 +231,11 @@ test('the reason of a failed command is its error, its limit or its last line, n
   const node = (code, options) => runCommand(['-e', code], { cwd: os.tmpdir(), ...options });
   const limited = await node('setInterval(() => {}, 1000)', { limitMs: 100 });
   assert.equal(limited.limitMs, 100);
+  // `mirage stop` handles SIGTERM and SIGINT by ending the runtime it waits for.
+  const handled =
+    "for (const name of ['SIGTERM', 'SIGINT']) process.on(name, () => process.stdout.write('ended the runtime', () => process.exit(0)));";
+  const waiting = await node(`${handled} setInterval(() => {}, 1000)`, { limitMs: 1500 });
+  assert.deepEqual([waiting.limitMs, waiting.status === 0, waiting.stdout], [1500, false, '']);
   const loud = await node("process.stdout.write('x'.repeat(20 * 1024 * 1024) + 'end')");
   assert.equal(loud.status, 0, 'much output does not end the command');
   assert.ok(loud.stdout.endsWith('end'));

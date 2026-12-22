@@ -190,6 +190,68 @@ test('the deprecated wildcard list refuses reads but not row writes', async (t) 
   assert.equal(call.rows('x_card').find((row) => row.x_cardid === G(1)).x_rank, 5);
 });
 
+// @test-kind observation: two hosted Power Pages sites, recorded 2026-12-23, two runs each: a list that is only * answers a read 403 90040122 after an unknown column (400 9004010A) and a missing row (404), refuses no write by its columns, and a star beside a column changes no answer of the list; invented schema and data, not a replay case
+test('a star beside a column is ignored and a star alone refuses reads after the unknown columns', async (t) => {
+  const row = `/_api/x_cards(${G(1)})`;
+  const fetched = (column) =>
+    '/_api/x_cards?fetchXml=' +
+    encodeURIComponent(`<fetch><entity name="x_card"><attribute name="${column}"/></entity></fetch>`);
+  const reads = [
+    '/_api/x_cards?$select=x_name',
+    '/_api/x_cards?$select=x_rank',
+    '/_api/x_cards?$select=x_missing',
+    '/_api/x_cards?$filter=x_rank eq 1&$select=x_name',
+    '/_api/x_cards',
+    '/_api/x_cards/$count',
+    row,
+    `${row}?$select=x_name`,
+    `${row}?$select=x_rank`,
+    `${row}/x_name`,
+    `/_api/x_cards(${G(99)})?$select=x_name`,
+    fetched('x_name'),
+    fetched('x_rank'),
+    '/_api/x_boards?$select=x_name&$expand=x_board_cards($select=x_name)',
+    '/_api/x_boards?$select=x_name&$expand=x_board_cards($select=x_rank)',
+  ];
+  const answers = async (fields) => {
+    const call = await start(t, { ...SETTINGS, 'Webapi/x_card/fields': fields });
+    const result = [];
+    for (const read of reads) {
+      const answer = await call(read);
+      const body = JSON.stringify(answer.json).replaceAll(/127\.0\.0\.1:\d+/g, 'host');
+      result.push([read, answer.status, error(answer)?.code ?? body]);
+    }
+    return result;
+  };
+  const listed = await answers('x_name');
+  assert.ok(listed.some(([, status]) => status === 200) && listed.some(([, , code]) => code === '90040101'));
+  for (const fields of ['x_name,*', '*,x_name', 'x_name, *']) assert.deepEqual(await answers(fields), listed, fields);
+
+  const call = await start(t, { ...SETTINGS, 'Webapi/x_card/fields': '*' });
+  const refused = { '/_api/x_cards?$select=x_missing': [400, '9004010A'], [reads[10]]: [404, '9004010D'] };
+  for (const read of reads.slice(0, 13)) {
+    const answer = await call(read);
+    assert.deepEqual([answer.status, error(answer)?.code], refused[read] ?? [403, '90040122'], read);
+  }
+  const put = await call(`${row}/x_name`, { method: 'PUT', body: { value: 'Renamed' } });
+  assert.equal(put.status, 204, JSON.stringify(put.json));
+  const bound = await call(row, { method: 'PATCH', body: { 'x_board@odata.bind': `/x_boards(${G(11)})` } });
+  assert.equal(bound.status, 204, JSON.stringify(bound.json));
+  const card = call.rows('x_card').find((item) => item.x_cardid === G(1));
+  assert.deepEqual([card.x_name, card.x_board?.id], ['Renamed', G(11)]);
+
+  // Only a table whose columns are all known can tell that one is missing.
+  const initial = state();
+  initial.mappings.x_card.schemaComplete = true;
+  const complete = await startPortalSite(t, {
+    settings: { ...SETTINGS, 'Webapi/x_card/fields': '*' },
+    initial,
+    name: 'star-unknown',
+  });
+  const unknown = await complete(row, { method: 'PATCH', body: { x_missing: 1 } });
+  assert.deepEqual([unknown.status, error(unknown)?.code, error(unknown)?.cdscode], [400, '9004010D', '0x80048d19']);
+});
+
 test('a money value without a currency needs no Append on the currency the platform stamps', async (t) => {
   const initial = state();
   initial.mappings.x_card.fields.x_price = { dataverseType: 'money' };

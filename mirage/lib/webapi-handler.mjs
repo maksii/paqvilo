@@ -1350,7 +1350,10 @@ function assertOwnTableRead(t, kind, params) {
   const read = pick(params, kind === 'entity' ? ['$select', '$expand'] : ['$filter']);
   if (kind === 'entity') assertKeyedQuery(t, params);
   else t.policy.assertQuery(read);
-  if (kind === 'count') assertTableReadable(t, t.mapping);
+  if (kind === 'count') {
+    assertTableReadable(t, t.mapping);
+    t.policy.assertWildcard();
+  }
   if (!read.has('$select')) t.policy.assertSelectLess();
   if (kind === 'entity') assertReadExpansion(t, t.mapping, read.get('$expand'), true);
   if (kind === 'count') {
@@ -1442,7 +1445,7 @@ const allColumnsDenied = (table) =>
  * so it does not depend on the permission scope. `observed.webApiMemberReads: served` keeps the former local model.
  */
 function assertMemberRead(t) {
-  if (t.deps.portal?.observed?.webApiMemberReads === 'served') return;
+  if (t.deps.portal?.observed?.webApiMemberReads === 'served') return t.policy.assertWildcard();
   const { mapping, target } = t;
   const rel = ownRelationship(mapping, target.segment);
   const related = rel ? t.store.resolveMapping(rel.entity) : null;
@@ -1457,6 +1460,7 @@ function assertMemberRead(t) {
     !t.store.rules(related.logicalName, 'read', t.deps.identity).length
   )
     throw readDenied(t.store, related.logicalName);
+  t.policy.assertWildcard();
   if (rel?.many === false && sameTable) return;
   // Following a nested child page still checks read access first. The denial names the navigation.
   const childPage =
@@ -1818,23 +1822,16 @@ function authoredSelect(url, read, method) {
     .join(',');
 }
 
-// A row write is not refused by the deprecated wildcard list: the portal reads Webapi/<table>/fields = * as every column
-// for a create, an update and a delete while it refuses each read with 90040122 (dec17-portal
-// wildcard-fields-ab-1797643383611 after.a and after.b: POST, DELETE and PATCH answered 204, list and select-less 403).
+// The read routes that refuse a list that is only `*` themselves, after the unknown columns and the table permission.
+const DEFERS_WILDCARD = new Set(['collection', 'count', 'entity', 'member']);
+
+// A list that is only `*` enables every column for a write and refuses each read with 90040122 (dec17-portal
+// wildcard-fields-ab-1797643383611 after.a and after.b: POST, DELETE and PATCH answered 204, list and select-less 403;
+// recorded live 2026-12-23 also for a PUT of one column and the PATCH of a lookup).
 function requestPolicy(store, deps, mapping, target, method) {
-  const portal = policyPortal(store, deps);
-  try {
-    return webApiPolicy(portal, store, mapping.logicalName);
-  } catch (error) {
-    const writesRow =
-      (target.kind === 'collection' && method === 'POST') ||
-      (target.kind === 'entity' && ['PATCH', 'PUT', 'DELETE'].includes(method));
-    const wildcard = String(siteSetting(portal.settings, `Webapi/${mapping.logicalName}/fields`) ?? '').trim() === '*';
-    if (error?.code !== 'WebApiWildcardDeprecated' || !writesRow || !wildcard) throw error;
-    const observed = { ...portal.observed, webApiWildcard: 'exempt' };
-    delete observed.webApiWildcardExpiresAt;
-    return webApiPolicy({ ...portal, observed }, store, mapping.logicalName);
-  }
+  const read = DEFERS_WILDCARD.has(target.kind) ? 'deferred' : 'refused';
+  const wildcard = method === 'GET' ? read : 'write';
+  return webApiPolicy(policyPortal(store, deps), store, mapping.logicalName, { wildcard });
 }
 
 // A Prefer header the service cannot parse fails it (preferMalformedResponse answers 500 for a direct request); the portal
@@ -2319,6 +2316,7 @@ function assertCollectionQuery(t, mapping, policy, params) {
   if (top != null && topNumber(top) === null) throw new DataError('Invalid $top query option.', 400, 'InvalidQuery');
   // Table permission is checked before the select-less column rule.
   assertTableReadable(t, mapping);
+  policy.assertWildcard();
   assertChainQueryable(t, mapping);
   if (!apply) assertReadExpansion(t, mapping, params.get('$expand'), false);
   if (!apply && !params.has('$select')) assertSelectLessRead(policy);
@@ -3006,6 +3004,7 @@ async function entityProjection(t) {
   assertUnlinkedParentGrant(t, mapping, 'read');
   assertNoEmptyOption(url.searchParams, ['$filter']);
   await readRecord(t, mapping, id, target.key);
+  policy.assertWildcard();
   assertReadExpansion(t, mapping, params.get('$expand'), true);
   const portalPrimaryKeyProjection =
     GUID_PATTERN.test(target.key) && url.searchParams.size === 1 && Boolean(parseSelect(params.get('$select'))?.length);
@@ -3503,7 +3502,7 @@ async function createInNavigation(t) {
   const { id } = locate(t, mapping, target.key);
   await readRecord(t, mapping, id, target.key);
   const childMapping = store.resolveMapping(rel.entity);
-  const childPolicy = webApiPolicy(policyPortal(store, t.deps), store, childMapping.logicalName);
+  const childPolicy = webApiPolicy(policyPortal(store, t.deps), store, childMapping.logicalName, { wildcard: 'write' });
   const body = await readBody(t);
   assertBindOrigins(t, body, childMapping);
   const prepared = prepareRow(t, childPolicy, childMapping, body, 'create');
@@ -4124,7 +4123,7 @@ function assertReferenceWrite(t, rel) {
     rel.to
   ) {
     t.policy.assertWrite({ [rel.from]: null }, 'update');
-    const child = webApiPolicy(policyPortal(t.store, t.deps), t.store, rel.entity);
+    const child = webApiPolicy(policyPortal(t.store, t.deps), t.store, rel.entity, { wildcard: 'write' });
     child.assertWrite({ [rel.to]: null }, 'update');
     // The observed $id form advanced the child ETag even after a prior unlink.
     return { touchNullLookup: t.target.targetKey == null && t.url.searchParams.has('$id') };

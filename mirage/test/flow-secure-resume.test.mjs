@@ -160,6 +160,35 @@ test('the input of a trigger with secured outputs is sealed in state and opened 
   assert.ok((await suspended(secured(null), stateDirectory)).saved.includes('invented-secret-input'));
 });
 
+// @test-kind security: what a trigger with secured outputs received must not reach the state, the traces or the diagnostics through the message of a step that fails on it.
+test('a step that fails on the input of a secured trigger does not quote it', async (t) => {
+  const token = "@triggerBody()?['token']";
+  const failing = {
+    wait: { type: 'Wait', inputs: { until: { timestamp: token } } },
+    zone: { type: 'Compose', inputs: `@convertTimeZone('2026-01-01',${token.slice(1)},'UTC')` },
+    unit: { type: 'Compose', inputs: `@addToTime('2026-01-01',1,${token.slice(1)})` },
+  };
+  const run = async (action, runtimeConfiguration) => {
+    const definition = {
+      triggers: { manual: { type: 'Request', kind: 'Http', inputs: { schema: {} }, ...runtimeConfiguration } },
+      actions: { failing: action },
+    };
+    const input = { token: 'invented-secret-input' };
+    const unit = await host(t, { state: emptyState(), definition, operations: {}, stateDirectory: null, input });
+    const answer = await unit.start().then(
+      (value) => JSON.stringify(value),
+      (error) => error.message,
+    );
+    return answer + JSON.stringify(unit.store.state);
+  };
+  const secured = { runtimeConfiguration: { secureData: { properties: ['outputs'] } } };
+  for (const [name, action] of Object.entries(failing)) {
+    const kept = await run(action, secured);
+    assert.ok(kept.includes('(hidden)') && !kept.includes('invented-secret-input'), name);
+    assert.ok((await run(action, {})).includes('invented-secret-input'), `${name}: an open run names the value`);
+  }
+});
+
 test('a Wait in iteration 3 suspends there and the resume continues at iteration 3', async (t) => {
   const recorded = [];
   const operations = {

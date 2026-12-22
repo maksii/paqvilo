@@ -45,7 +45,8 @@ export function runCommand(args, { cwd, limitMs = null, spawnChild = spawn }) {
       timer = setTimeout(() => {
         // A process the command left behind can keep its output open, so only the end of the command counts now.
         child.once('exit', (status, signal) => finish({ status, signal, limitMs }));
-        child.kill();
+        // `mirage stop` takes a signal it can handle as Ctrl+C and then ends the runtime.
+        child.kill('SIGKILL');
       }, limitMs);
     child.once('error', (error) => finish({ error }));
     child.once('close', (status, signal) => finish({ status, signal }));

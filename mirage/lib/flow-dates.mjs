@@ -127,7 +127,10 @@ function addTimeUnit(date, interval, unit) {
     return dateFromTicks(dateTicks(date) + BigInt(interval) * TIME_UNIT_TICKS.get(name), date);
   if (name === 'month') return addCalendarMonths(date, interval);
   if (name === 'year') return addCalendarMonths(date, interval * 12);
-  return fail('Unsupported time unit: ' + String(unit) + '.');
+  const message = (value) => `Unsupported time unit: ${value}.`;
+  throw Object.assign(new DataError(message(String(unit)), 400, 'LocalFlowExpression'), {
+    sealed: message('(hidden)'),
+  });
 }
 // The words of an English date.
 const KNOWN_WORDS = new Set(
@@ -138,14 +141,17 @@ const KNOWN_WORDS = new Set(
   ).split(' '),
 );
 // The instant of until.timestamp in ms. Only a time in UTC that ends in Z is one, also when it lies in the past.
-function untilInstant(timestamp, name) {
+function untilInstant(timestamp, name, sealed) {
   const text = timestamp.trim(),
     parsed = parseNetDate(text);
   if (!parsed) {
     const word = [...text.matchAll(/[A-Za-z]+/g)].find(([letters]) => !KNOWN_WORDS.has(letters.toLowerCase())),
       detail = word ? ` There is an unknown word starting at index '${word.index}'.` : '';
     fail(
-      inputsFailureText(name, `The string '${timestamp}' was not recognized as a valid DateTime.${detail}`),
+      inputsFailureText(
+        name,
+        `The string '${sealed ? '(hidden)' : timestamp}' was not recognized as a valid DateTime.${detail}`,
+      ),
       400,
       'InvalidTemplate',
     );
@@ -160,14 +166,14 @@ function untilInstant(timestamp, name) {
     );
   return parsed.getTime();
 }
-/** The instant the Wait action `name` ends, as ISO text. */
-export function waitDue(inputs, now, name) {
+/** The instant the Wait action `name` ends, as ISO text. The failure of a `sealed` run does not quote the timestamp. */
+export function waitDue(inputs, now, name, { sealed = false } = {}) {
   const timestamp = inputs?.until?.timestamp,
     { count, unit } = inputs?.interval ?? {},
     amount = Number(count);
   let due = Number.NaN;
   if (timestamp != null) {
-    if (typeof timestamp === 'string') due = untilInstant(timestamp, name);
+    if (typeof timestamp === 'string') due = untilInstant(timestamp, name, sealed);
   } else if (unit === 'Month') {
     if (Number.isSafeInteger(amount) && amount >= 0) due = addCalendarMonths(new Date(now), amount).getTime();
   } else if (Number.isFinite(amount) && amount >= 0) due = now + amount * UNIT_MS[unit];

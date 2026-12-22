@@ -387,7 +387,6 @@ test('the answer of an Http action keeps the header names as the server spelled 
       .filter((name) => /^(content-type|x-|set-cookie)/i.test(name))
       .sort();
   const names = ['Content-Type', 'Set-Cookie', 'X-Invented-ID', 'x-lower'];
-  // An address and a host name go through two transports.
   for (const uri of [origin, origin.replace('127.0.0.1', 'localhost')]) {
     const answers = await Promise.all([1, 2, 3].map((id) => send({ method: 'GET', uri: `${uri}/${id}` })));
     for (const { headers } of answers) {
