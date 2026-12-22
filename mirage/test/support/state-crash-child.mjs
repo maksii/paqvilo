@@ -1,5 +1,5 @@
 // Runs jobs against a journaled state file until it is killed: state-crash.test.mjs. Each acknowledged save is one line on
-// stdout, written before the next job starts. A job changes a row, adds one, advances a section member and, every
+// stdout with how it was saved, written before the next job starts. A job changes a row, adds one, advances a section member and, every
 // third time, waits for a service that commits a row of its own first.
 import fs from 'node:fs';
 import { DataStore } from '../../lib/data.mjs';
@@ -37,7 +37,7 @@ async function waiting(number) {
 for (let number = store.state.dataverse.sequences.job + 1; ; number++) {
   if (number % 3) await store.transact(() => work(number), { tracked: true });
   else await waiting(number);
-  fs.writeSync(1, `${number}\n`);
+  fs.writeSync(1, `${number} ${store.lastSave.mode}\n`);
   // Idle moments let a compaction start, which the next job then interrupts.
   if (number % 5 === 0) await new Promise((resolve) => setTimeout(resolve, 5));
 }

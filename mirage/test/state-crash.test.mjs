@@ -13,21 +13,22 @@ import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.m
 
 const CHILD = fileURLToPath(new URL('./support/state-crash-child.mjs', import.meta.url));
 
-/** Runs the child until it has acknowledged `count` more jobs, kills it and answers the last number it acknowledged. */
+/** Runs the child until it has acknowledged `count` more jobs, kills it and answers the last one and how each was saved. */
 async function killedAfter(file, count) {
   const child = spawn(process.execPath, [CHILD, file], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const modes = [];
   let last = 0,
-    seen = 0,
     errors = '';
   child.stderr.setEncoding('utf8').on('data', (text) => (errors += text));
   const exited = once(child, 'exit');
   for await (const line of createInterface({ input: child.stdout })) {
-    last = Number(line);
-    if (++seen === count) child.kill('SIGKILL');
+    const [number, mode] = line.split(' ');
+    last = Number(number);
+    if (modes.push(mode) === count) child.kill('SIGKILL');
   }
   const [code, signal] = await exited;
-  assert.ok(seen >= count, `the child ended early (${code}, ${signal}): ${errors}`);
-  return last;
+  assert.ok(modes.length >= count, `the child ended early (${code}, ${signal}): ${errors}`);
+  return { acknowledged: last, modes };
 }
 
 test('a process killed during its jobs reopens with every acknowledged save', async (t) => {
@@ -49,7 +50,8 @@ test('a process killed during its jobs reopens with every acknowledged save', as
   first.close();
   // The larger counts pass several compactions of the journal; every start continues on what the last kill left.
   for (const count of [1, 4, 30, 3, 47, 26]) {
-    const acknowledged = await killedAfter(file, count);
+    const { acknowledged, modes } = await killedAfter(file, count);
+    assert.ok(modes.includes('journal'), 'the kill interrupts a process that journals its jobs');
     const store = await new DataStore({ file, persistence }).init();
     try {
       const saved = store.state.dataverse.sequences.job;
@@ -69,7 +71,8 @@ test('a process killed during its jobs reopens with every acknowledged save', as
     } finally {
       store.close();
     }
-    const left = (await fs.readdir(root)).filter((name) => name !== 'state.json');
+    // A lock record cut while it was staged names no owner, so a start leaves it; it locks nothing.
+    const left = (await fs.readdir(root)).filter((name) => name !== 'state.json' && !name.endsWith('.owner'));
     assert.deepEqual(left, [], 'the lock and the unpublished checkpoint of the killed writer are gone');
   }
 });

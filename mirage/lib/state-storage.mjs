@@ -666,6 +666,30 @@ export class StateStorage {
   canAppend(state) {
     return this.recordReferences || !recordTablesCreated || !hasRecordGraph(state);
   }
+  /** Writes the operations and their commit marker after the last committed transaction, on the file this store knows. */
+  async #write(handle, opened, entries, { state, sectionEntries }) {
+    const { committedBytes, rowVersion } = this;
+    if (opened !== this.signature) throw conflict();
+    await this.assertUnchanged();
+    await handle.truncate(committedBytes);
+    // Without a paged table in this process no entry can hold a reference to one.
+    const recordReferences = this.recordReferences && recordTablesCreated;
+    const result = await append(
+      positionedAt(handle, committedBytes),
+      appended(entries, { state, rowVersion, sectionEntries }),
+      this.hash.copy(),
+      committedBytes,
+      {
+        recordReferences,
+        recordStorage: recordReferences ? { directory: this.file + '.records' } : undefined,
+        limit: this.limitBytes,
+      },
+    );
+    const written = await handle.stat({ bigint: true });
+    if ((await fileSignature(this.file)) !== signature(written) || written.size !== BigInt(result.committedBytes))
+      throw conflict();
+    return result;
+  }
   /**
    * Appends one transaction. False, with the file as it was, when it would pass the bytes a journal may take
    * (limitBytes): the caller writes a checkpoint instead.
@@ -674,36 +698,15 @@ export class StateStorage {
     await this.assertUnchanged();
     if (this.committedBytes >= this.limitBytes) return false;
     const handle = await open(this.file, 'r+');
-    const previousBytes = this.committedBytes,
-      hash = this.hash.copy();
-    const sectionEntries = [],
-      { sections } = this;
+    const { committedBytes: previousBytes, sections } = this,
+      sectionEntries = [];
     let result,
       owned,
       failure,
       rolledBack = false;
     try {
       owned = await handle.stat({ bigint: true });
-      if (signature(owned) !== this.signature) throw conflict();
-      await this.assertUnchanged();
-      await handle.truncate(previousBytes);
-      // Without a paged table in this process no entry can hold a reference to one.
-      const recordReferences = this.recordReferences && recordTablesCreated,
-        { rowVersion } = this;
-      result = await append(
-        positionedAt(handle, previousBytes),
-        appended(entries, { state, rowVersion, sectionEntries }),
-        hash,
-        previousBytes,
-        {
-          recordReferences,
-          recordStorage: recordReferences ? { directory: this.file + '.records' } : undefined,
-          limit: this.limitBytes,
-        },
-      );
-      const written = await handle.stat({ bigint: true });
-      if ((await fileSignature(this.file)) !== signature(written) || written.size !== BigInt(result.committedBytes))
-        throw conflict();
+      result = await this.#write(handle, signature(owned), entries, { state, sectionEntries });
     } catch (error) {
       failure = error;
       if (error.code !== 'StateConflict') rolledBack = await truncateOwn(this.file, handle, owned, previousBytes);
