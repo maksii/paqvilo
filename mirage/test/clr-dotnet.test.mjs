@@ -141,14 +141,26 @@ test('every reference below a folder whose name has a comma, a semicolon or an e
 });
 
 test(
-  'the .NET SDK builds the compatibility assemblies, also with the aliased reference below such a folder',
+  'the .NET SDK builds the compatibility assemblies, also with the packages and the aliased reference below such a folder',
   { skip: !dotnetToolchain() && 'needs a .NET SDK 10 or later' },
   (t) => {
     const into = folder(t),
       toolchain = dotnetToolchain(),
-      inputs = dotnetBuildInputs(toolchain),
-      utility = inputs.compile.find((file) => path.basename(file) === 'System.Web.HttpUtility.dll'),
-      moved = path.join(into, 'a=b, c; d', path.basename(utility));
+      odd = path.join(into, 'a=b, c; d');
+    // The shared NuGet folder has the packages after this call: a link to it needs no second download.
+    const { runtime } = dotnetBuildInputs(toolchain);
+    const shared = path.resolve(process.env.NUGET_PACKAGES || path.join(os.homedir(), '.nuget', 'packages'));
+    fs.symlinkSync(shared, odd, process.platform === 'win32' ? 'junction' : 'dir');
+    const run = (command, args, options) =>
+      spawnSync(command, args, { ...options, env: { ...options.env, NUGET_PACKAGES: odd } });
+    const inputs = dotnetBuildInputs(toolchain, { run, cacheRoot: false });
+    assert.deepEqual(
+      inputs.runtime,
+      runtime.map((file) => file.replace(shared, odd)),
+    );
+    // This reference can be in the folder of the SDK, not in the NuGet folder.
+    const utility = inputs.compile.find((file) => path.basename(file) === 'System.Web.HttpUtility.dll'),
+      moved = path.join(into, 'e=f, g; h', path.basename(utility));
     fs.mkdirSync(path.dirname(moved));
     fs.copyFileSync(utility, moved);
     const built = buildClrCompatAssemblies(

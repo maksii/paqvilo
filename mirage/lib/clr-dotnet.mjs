@@ -55,6 +55,12 @@ const PROBE = `<Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
 ${PACKAGES.map(([name, version]) => `    <PackageReference Include="${name}" Version="[${version}]" />`).join('\n')}
   </ItemGroup>
+  <!-- NuGet lists its folder as a source root, split at a semicolon, and the build refuses the parts. -->
+  <Target Name="PaqviloNoSourceRoots" BeforeTargets="InitializeSourceRootMappedPaths">
+    <ItemGroup>
+      <SourceRoot Remove="@(SourceRoot)" />
+    </ItemGroup>
+  </Target>
   <Target Name="PaqviloBuildInputs" AfterTargets="ResolveAssemblyReferences">
     <WriteLinesToFile File="$(PaqviloOut)/compile.txt" Lines="@(ReferencePath)" Overwrite="true" />
     <WriteLinesToFile File="$(PaqviloOut)/runtime.txt" Lines="@(ReferenceCopyLocalPaths->WithMetadataValue('Extension','.dll'))" Overwrite="true" />
