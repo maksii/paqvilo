@@ -122,7 +122,7 @@ export default ({ portal, profile }) => {
 - The module runs at every import: at startup, on `mirage inspect`, and on each reload, also when only the portal
   source changed. The computed patches are part of the source fingerprint.
 - An edited module is loaded again, and the process keeps each version it loaded until it ends. Modules it imports are
-  loaded once per process, so restart after you change one.
+  loaded once per process, so restart after you change one. When the module fails because of one of them, the error says so.
 - `paqvilo mirage doctor` loads the modules of every configured profile to check them: the top level of each module runs,
   its exported function does not. Keep work with effects inside the function.
 - A module that cannot be loaded, throws or returns an invalid result fails the import. A running portal then keeps

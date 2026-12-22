@@ -150,13 +150,15 @@ For a private-site fixture, set `observed.siteVisibility` to `private` with evid
 `identityProvider.privateSiteContactIds` to the approved local contact IDs. Browser navigation redirects through the
 local Microsoft Entra provider. The admission session grants access to portal routes, where portal contact sign-in and
 web roles still apply independently. An empty list refuses all fixture identities. A private visibility observation
-without the fixture list renders the private banner and reports `PRIVATE_SITE_ADMISSION_UNCONFIGURED`. Admission is
-a browser-session cookie of its own (`<auth cookie>-site-access`, `HttpOnly`, `SameSite=Lax`). It does not sign the
-browser in to the portal, and LogOff keeps it. It ends at a fixed deadline, the
+without the fixture list renders the private banner and reports `PRIVATE_SITE_ADMISSION_UNCONFIGURED`. A site whose
+Microsoft Entra sign-in is off admits nobody, as a hosted private site does not work without it: every portal request
+answers 401 `PRIVATE_SITE_ACCESS_REQUIRED`, and the warning `PRIVATE_SITE_ADMISSION_NO_PROVIDER` names the settings to
+change. Admission is a browser-session cookie of its own (`<auth cookie>-site-access`, `HttpOnly`, `SameSite=Lax`). It
+does not sign the browser in to the portal, and LogOff keeps it. It ends at a fixed deadline, the
 `Authentication/ApplicationCookie/ExpireTimeSpan` after admission (24 hours without the setting), and is never renewed.
-After it, portal routes answer 401 `PRIVATE_SITE_ACCESS_REQUIRED` and a navigation starts admission again. A hosted
-site showed only a lower bound: an admission stayed valid through LogOff and for at least 59 minutes with a
-6-minute application cookie lifetime, without being issued again. A deadline shorter than 24 hours reports the warning
+After it, portal routes answer 401 `PRIVATE_SITE_ACCESS_REQUIRED` and a navigation starts admission again. A hosted site
+showed only a lower bound: an admission stayed valid through LogOff and for at least 59 minutes with a 6-minute
+application cookie lifetime, without being issued again. A deadline shorter than 24 hours reports the warning
 `PRIVATE_SITE_ADMISSION_HOSTED_LIFETIME`; `observed.privateSiteAdmissionLifetime: fixed-day`, with evidence, keeps
 admission 24 hours whatever the cookie lifetime. Those 24 hours are inferred, not observed.
 

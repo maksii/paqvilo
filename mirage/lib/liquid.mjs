@@ -19,7 +19,7 @@ import { metaFilterOptionGroups } from './metafilters.mjs';
 import { DataError } from './data-error.mjs';
 import { multiChoiceText } from './webapi-format.mjs';
 import { canPreviewUnpublished, pageRuleMatcher, visitorAccess } from './page-access.mjs';
-import { portalRecordsOfKind, webTemplateLookup } from './portal-records.mjs';
+import { portalPagesById, portalRecordsOfKind, webTemplateLookup } from './portal-records.mjs';
 import { enhancedArticlePageError, enhancedContentAccessLevels } from './content-access-levels.mjs';
 import { siteSetting, servicePages } from './redirects.mjs';
 import { reconcileFooterLogos } from './footer-capture.mjs';
@@ -83,7 +83,14 @@ import { CMS_VIEW_TEMPLATES, EMBEDDED_TEMPLATES } from './liquid-builtins.mjs';
 import { createAdsDrop, createPollsDrop } from './liquid-community.mjs';
 import { serverLogicFallback } from './liquid-service-observations.mjs';
 import { resxCulture } from './liquid-resx.mjs';
-import { localizedPortalPage, localizedSnippet, portalLanguage, preferredPortalLanguage } from './portal-languages.mjs';
+import {
+  localizedPortalPage,
+  localizedSnippet,
+  localizedSnippets,
+  portalLanguage,
+  preferredPortalLanguage,
+  snippetNames,
+} from './portal-languages.mjs';
 import fs from 'node:fs/promises';
 import { buildPortalSourceIndex, buildPortalSourceIndexInSteps, sourceIndexLanguage } from './portal-source-index.mjs';
 import {
@@ -983,9 +990,10 @@ class SettingsDrop extends LiquidDrop {
 
 /** Snippets render the Liquid they contain in the current context. */
 class SnippetsDrop extends LiquidDrop {
-  constructor({ snippets, engine, profiles, origin, diagnostics, sourceIndex, editable = false }) {
+  constructor({ portal, languageId, engine, profiles, origin, diagnostics, sourceIndex, editable = false }) {
     super();
-    this.snippets = snippets ?? {};
+    this.snippets = localizedSnippets(portal, languageId);
+    this.resolveName = snippetNames(portal, languageId);
     this.editable = Boolean(editable);
     this.engine = engine;
     this.profiles = profiles ?? [];
@@ -993,10 +1001,6 @@ class SnippetsDrop extends LiquidDrop {
     this.diagnostics = diagnostics;
     this.sourceIndex = sourceIndex;
     this.rendering = new Set();
-  }
-  resolveName(key) {
-    if (Object.hasOwn(this.snippets, key)) return key;
-    return Object.keys(this.snippets).find((name) => name.toLowerCase() === String(key).toLowerCase());
   }
   rawValue(key) {
     const name = this.resolveName(key);
@@ -1942,9 +1946,10 @@ export function metafilterGroupsFor(source, query) {
  * order. bootstrap.min.css takes its own slot: the Head/Bootstrap snippet when it exists (bootstrapSnippet), else the
  * web file of that name when observed.bootstrapStylesheet (default: the home page has one) selects it (bootstrapFile).
  * The platform keeps record (creation) order, which exports do not carry; locally the order is deterministic: page
- * path root first, then display order, then name. Shared by the renderer and source inspection.
+ * path root first, then display order, then name. The snippet is the one of `languageId`, as every snippet of the page.
+ * Shared by the renderer and source inspection.
  */
-export function contentStylesheetFiles(portal, page) {
+export function contentStylesheetFiles(portal, page, languageId = null) {
   const path = [];
   const visited = new Set();
   for (
@@ -1979,7 +1984,7 @@ export function contentStylesheetFiles(portal, page) {
       return a.index - b.index;
     });
   const isBootstrap = (entry) => entry.partial.toLowerCase() === 'bootstrap.min.css';
-  const bootstrapSnippet = portal.snippets?.['Head/Bootstrap'];
+  const bootstrapSnippet = localizedSnippet(portal, 'Head/Bootstrap', languageId);
   // A per-site observed.bootstrapStylesheet selects the platform stylesheet or exported web file.
   // The default is the web file when the home page has one.
   const homeHasBootstrap = styles.some((entry) => entry.offset === path.length - 1 && isBootstrap(entry));
@@ -2642,6 +2647,18 @@ export function createPortalRenderer(
           if (!(`${prefix}${key}` in attributes)) attributes[`${prefix}${key}`] = attributes[key];
   }
 
+  /**
+   * A shortcut without a title of its own shows its target's
+   * (https://learn.microsoft.com/power-pages/configure/place-child-nodes#manage-shortcuts). The importer resolved it in
+   * the import language: a target page translated for this request gives its own title. `nodes` are the request's pages.
+   */
+  function shortcutTitle(shortcut, nodes) {
+    if (!shortcut.metadata || portalField(shortcut.metadata, 'title')) return shortcut.title;
+    const imported = portalPagesById(portal).get(shortcut.targetPageId)?.title;
+    const shown = nodes.get(shortcut.targetPageId)?.title;
+    return shown && shown !== imported ? shown : shortcut.title;
+  }
+
   function decoratePageNode(base, isCurrent, languageId) {
     const p = localizedPortalPage(base, languageId);
     const attributes = {};
@@ -2799,10 +2816,8 @@ export function createPortalRenderer(
     delete context.previewCookie;
     context.snippets = new SnippetsDrop({
       // Snippet values of the selected language win over the import language's values.
-      snippets:
-        languageId && portal.snippetTranslations?.[languageId]
-          ? { ...portal.snippets, ...portal.snippetTranslations[languageId] }
-          : portal.snippets,
+      portal,
+      languageId,
       engine,
       profiles: shellProfile?.snippetCompositions ?? [],
       origin: extra.observationOrigin ?? options.observationOrigin,
@@ -2838,9 +2853,11 @@ export function createPortalRenderer(
       const parentNode = nodes.get(shortcut.parentId);
       if (!parentNode || !shortcut.url || !access.shortcut(shortcut).allowed) continue;
       // Shortcut names are internal metadata; sitemap navigation exposes Title.
+      const title = shortcutTitle(shortcut, nodes);
       const child = {
         ...shortcut,
-        name: shortcut.title,
+        name: title,
+        title,
         internalName: shortcut.name,
         entity: { id: shortcut.id, logical_name: 'adx_shortcut' },
         parent: parentNode,
@@ -3123,10 +3140,8 @@ export function createPortalRenderer(
       context = {
         ...context,
         snippets: new SnippetsDrop({
-          snippets:
-            languageId && portal.snippetTranslations?.[languageId]
-              ? { ...portal.snippets, ...portal.snippetTranslations[languageId] }
-              : portal.snippets,
+          portal,
+          languageId,
           engine,
           diagnostics: Array.isArray(context.__diagnostics) ? context.__diagnostics : [],
           sourceIndex: sourceIndex(languageId),
@@ -3804,8 +3819,8 @@ export function createPortalRenderer(
    * default /css/bootstrap.min.css is the platform bundle slot's). Hrefs are the web file URLs
    * without a query: the platform's occasional cache-busting query is not derivable from the export.
    */
-  async function contentStylesheets(page, _context) {
-    const selected = contentStylesheetFiles(portal, page);
+  async function contentStylesheets(page, context) {
+    const selected = contentStylesheetFiles(portal, page, context?.__language?.id);
     const link = async (file) => `<link href="${htmlEscape(file.url)}" rel="stylesheet" />`;
     let bootstrap;
     if (selected.bootstrapSnippet != null) bootstrap = String(selected.bootstrapSnippet);

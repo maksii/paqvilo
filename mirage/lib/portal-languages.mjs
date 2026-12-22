@@ -80,11 +80,44 @@ export function localizedPortalPage(page, languageId) {
   return variant ? { ...page, ...variant } : page;
 }
 
+/** The values of the content snippets by name in a website language, else the import language's. */
+export function localizedSnippets(portal, languageId) {
+  const translations = languageId ? portal?.snippetTranslations?.[languageId] : null;
+  return translations ? { ...portal.snippets, ...translations } : (portal?.snippets ?? {});
+}
+
+/**
+ * Finds the snippet a name means on a page in a website language: name => the snippet's own name, or undefined. Letter
+ * case does not matter, so names that differ only in case are one snippet in several languages: the page's language wins,
+ * then the import language, then any other; within each the exact spelling wins (page-snippets.mjs pageSnippetRecords picks
+ * the records in the same order).
+ */
+export function snippetNames(portal, languageId) {
+  const selected = [languageId, portal?.selectedLanguageId].filter(Boolean);
+  const layers = [...new Set(selected.map((id) => portal?.snippetTranslations?.[id])), portal?.snippets].filter(
+    Boolean,
+  );
+  return (name) => {
+    const wanted = String(name);
+    for (const layer of layers) {
+      const found = Object.hasOwn(layer, wanted) ? wanted : sameName(layer, wanted);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  };
+}
+// Most lookups in a language miss, on every page: only names of the same length are compared.
+function sameName(snippets, wanted) {
+  const folded = wanted.toLowerCase();
+  return Object.keys(snippets).find((name) => name.length === wanted.length && name.toLowerCase() === folded);
+}
+
 /** A content snippet's value in a website language, else the import language's; undefined without the snippet. */
 export function localizedSnippet(portal, name, languageId) {
-  const translations = languageId ? portal?.snippetTranslations?.[languageId] : null;
-  if (Object.hasOwn(translations ?? {}, name)) return translations[name];
-  return Object.hasOwn(portal?.snippets ?? {}, name) ? portal.snippets[name] : undefined;
+  const found = snippetNames(portal, languageId)(name);
+  if (found === undefined) return undefined;
+  const translations = languageId ? portal.snippetTranslations?.[languageId] : null;
+  return Object.hasOwn(translations ?? {}, found) ? translations[found] : portal.snippets?.[found];
 }
 
 export const CONTEXT_LANGUAGE_COOKIE = 'ContextLanguageCode';

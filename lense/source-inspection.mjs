@@ -4,13 +4,8 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { readLocalFile } from './local-file.mjs';
-import {
-  importPortal,
-  portalField,
-  normalizePortalPath,
-  effectiveSnippetRecords,
-  pageTemplateKind,
-} from '../mirage/lib/importer.mjs';
+import { importPortal, portalField, normalizePortalPath, pageTemplateKind } from '../mirage/lib/importer.mjs';
+import { pageSnippetRecords } from '../mirage/lib/page-snippets.mjs';
 import { importSolutionMetadata, portalMetadataEntities } from '../mirage/lib/solution-metadata.mjs';
 import { loadProjectConfig } from '../mirage/lib/project-config.mjs';
 import { inspectPage } from '../mirage/lib/page-resources.mjs';
@@ -388,7 +383,7 @@ function exportIndex(portal, metadata, indexStore = null) {
       if (!sourceFiles.has(key)) sourceFiles.set(key, bodyFile(record, suffix));
       return sourceFiles.get(key);
     };
-  const snippets = effectiveSnippetRecords(portal.records ?? [], language);
+  const snippets = pageSnippetRecords(portal, language);
   const sources = [
     ...(portal.pages ?? []).map((page) => ({
       body: page.html,
@@ -2003,8 +1998,8 @@ function platformLinkedStylesheets(report, portal, page) {
 }
 
 function bootstrapSnippetRow(portal) {
-  const record = effectiveSnippetRecords(
-    portal.records ?? [],
+  const record = pageSnippetRecords(
+    portal,
     portal.selectedLanguageId ?? portalField(portal.website ?? {}, 'defaultlanguage'),
   ).resolve('Head/Bootstrap');
   return {

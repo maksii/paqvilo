@@ -92,6 +92,21 @@ export function admissionLifetimeDiagnostic(portal) {
   };
 }
 
+/**
+ * The warning for private-site admission without the built-in Microsoft Entra provider, or null. The refusal agrees with
+ * Learn (power-pages/security/site-visibility, Known issues): a private site does not work with Microsoft Entra
+ * authentication turned off.
+ */
+export function admissionProviderDiagnostic(providers) {
+  if (providers.some((provider) => provider.builtIn)) return null;
+  return {
+    code: 'PRIVATE_SITE_ADMISSION_NO_PROVIDER',
+    severity: 'warning',
+    message:
+      'No visitor can be admitted to this private site, because its Microsoft Entra sign-in is off: every portal request answers 401 PRIVATE_SITE_ACCESS_REQUIRED. Set Authentication/Registration/AzureADLoginEnabled to true, or leave it out and set Authentication/OpenIdConnect/AzureAD/Authority; Authentication/Registration/ExternalLoginEnabled must not be false. For a site without admission, set observed.siteVisibility to public.',
+  };
+}
+
 /** Registration and sign-in switches with their documented defaults. */
 export function authenticationSettings(portal) {
   const s = (name) => siteSetting(portal, `Authentication/Registration/${name}`);
@@ -291,6 +306,30 @@ export function externalProviders(portal) {
   addOidcProviders(providers, oidc, common);
   addOauthProviders(providers, portal, common);
   addFederatedProviders(providers, portal, common);
+  return withUniqueSlugs(providers);
+}
+
+// The longest slug that the local identity provider answers.
+const SLUG_LENGTH = 64;
+/**
+ * Every provider is looked up by its slug (sign-in state, sessions, the local identity provider's addresses), so names
+ * that give the same slug get different ones: the first provider keeps it, a later one adds a hash of its own name, which
+ * does not depend on the other names. A default client ID or realm follows the slug.
+ */
+function withUniqueSlugs(providers) {
+  const reserved = new Set(providers.map((provider) => provider.slug));
+  const taken = new Set();
+  for (const provider of providers) {
+    if (taken.has(provider.slug)) {
+      const name = createHash('sha256').update(provider.key.toLowerCase()).digest('hex');
+      let length = 8;
+      const suffixed = () => `${provider.slug.slice(0, SLUG_LENGTH - 1 - length)}-${name.slice(0, length)}`;
+      while (reserved.has(suffixed()) || taken.has(suffixed())) length++;
+      provider.slug = suffixed();
+    }
+    taken.add(provider.slug);
+    provider.clientId ??= `paqvilo-mirage-${provider.slug.slice(provider.slug.indexOf('-') + 1)}`;
+  }
   return providers;
 }
 
@@ -347,7 +386,7 @@ function addOidcProviders(providers, oidc, common) {
       id: authority,
       authoritySource: 'site-setting',
       aliases: [name.toLowerCase(), authority.toLowerCase()],
-      clientId: fieldOf(fields, 'ClientId') ?? `paqvilo-mirage-${slugOf(name)}`,
+      clientId: fieldOf(fields, 'ClientId'),
       callbackPath: replyPath(redirect) ?? '/',
       callbackSource: redirect ? 'site-setting' : 'default',
       responseType: fieldOf(fields, 'ResponseType') ?? 'code id_token',
@@ -456,8 +495,7 @@ function addFederatedProviderSettings(providers, settings, type, common) {
       id: authenticationType,
       authoritySource: 'site-setting',
       aliases: [name.toLowerCase(), authenticationType.toLowerCase()],
-      clientId:
-        fieldOf(fields, 'ServiceProviderRealm') ?? fieldOf(fields, 'Wtrealm') ?? `paqvilo-mirage-${slugOf(name)}`,
+      clientId: fieldOf(fields, 'ServiceProviderRealm') ?? fieldOf(fields, 'Wtrealm'),
       callbackPath: replyPath(reply) ?? '/',
       callbackSource: reply ? 'site-setting' : 'default',
       responseType: null,

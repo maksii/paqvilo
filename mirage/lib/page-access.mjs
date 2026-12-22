@@ -1,5 +1,6 @@
 import { portalField as field, normalizePortalPath } from './importer.mjs';
 import { localizedPortalPage } from './portal-languages.mjs';
+import { storedInstant } from './liquid-dotnet.mjs';
 import { portalPagesById, portalRecordsOfKind } from './portal-records.mjs';
 const normalize = (value) =>
   String(typeof value === 'object' ? (value?.id ?? value?.adx_webroleid ?? value?.mspp_webroleid ?? '') : (value ?? ''))
@@ -226,8 +227,8 @@ export function canPreviewUnpublished(portal, identity, previewCookie) {
 
 function outsideWebFileWindow(asset, now) {
   if (!asset) return false;
-  const release = Date.parse(field(asset.metadata, 'releasedate') ?? '');
-  const expiration = Date.parse(field(asset.metadata, 'expirationdate') ?? '');
+  const release = storedInstant(field(asset.metadata, 'releasedate'));
+  const expiration = storedInstant(field(asset.metadata, 'expirationdate'));
   return now < release || now > expiration;
 }
 

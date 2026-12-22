@@ -1,7 +1,8 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { recordedStamp } from '../../lense/file-cache.mjs';
-import { normalizePortalPath, portalField, pageTemplateKind, effectiveSnippetRecords } from './importer.mjs';
+import { normalizePortalPath, portalField, pageTemplateKind } from './importer.mjs';
+import { pageSnippetRecords } from './page-snippets.mjs';
 import { stripLiquidLiteralBlocks, scanLiquidTokens, findWebTemplate } from './liquid-source.mjs';
 import { pageRuleMatcher } from './page-access.mjs';
 import { localizedPortalPage, localizedSnippet } from './portal-languages.mjs';
@@ -1707,11 +1708,7 @@ function resolveRouteResources(portal, rawRoute, { solutionMetadata = {}, langua
       Object.values(portal.templates ?? {}).filter((item) => item && typeof item === 'object'),
       (item) => id(item.id),
     ),
-    snippetRecords: effectiveSnippetRecords(
-      portal.records ?? [],
-      siteLanguageId,
-      field(portal.website ?? {}, 'defaultlanguage'),
-    ),
+    snippetRecords: pageSnippetRecords(portal, siteLanguageId),
     references: { snippets: [], settings: [], forms: [], lists: [], views: [], tables: new Map() },
     seen: new Map(),
     formTags: [],

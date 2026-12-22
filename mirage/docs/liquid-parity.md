@@ -275,9 +275,12 @@ An explicit published language in the URL wins over `ContextLanguageCode`, then 
 language, then the site default. Local requests that select a published language set the session language cookie.
 The selected page variant supplies its template, form/list bindings and publishing state. The default document shell
 uses its `adx_meta_description` or `mspp_meta_description` when an authored head snippet has no meta description.
-The snippets that Mirage writes into a document itself (`Head/Bottom`, `Tracking Code`, `Browser Title Suffix` and the
-`EntitySecurity/Record/*AccessDeniedMessage` texts of a refused form) are those of the selected language, as
-`{{ snippets }}` answers them.
+The snippets that Mirage writes into a document itself (`Head/Bottom`, `Head/Bootstrap`, `Tracking Code`,
+`Browser Title Suffix` and the `EntitySecurity/Record/*AccessDeniedMessage` texts of a refused form) are those of the
+selected language, as `{{ snippets }}` answers them. A page shows a snippet's record in its own language, else in the
+website's default language, else the one without a language, else any other; names that differ only in letter case are
+one snippet. The page resources report and the source links name the same record. This order is a local model.
+A shortcut without a title shows the title of its target page in the page's language.
 The sign-in and invitation redemption pages follow the same language order: the header, footer, snippets, title and
 page copy are those of the language, and a language without its own copy shows the default one. Mirage's own labels in
 the sign-in content stay English; no localized hosted sign-in page has been captured.

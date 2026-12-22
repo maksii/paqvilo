@@ -109,3 +109,36 @@ test('the private banner alone reports missing local admission configuration', a
   assert.equal(home.status, 200);
   assert.match(await home.text(), /id="privateModeText"/);
 });
+
+// @test-kind contract: Mirage's own warning; that a private site does not work without Microsoft Entra authentication is https://learn.microsoft.com/power-pages/security/site-visibility (Known issues)
+test('a private site whose Entra sign-in is off refuses every visit and names the settings to change', async (t) => {
+  const count = async (app) =>
+    (await (await client(app).request('/_sim/api/status')).json()).diagnostics.byCode
+      .PRIVATE_SITE_ADMISSION_NO_PROVIDER;
+  const authority = ENTRA[1];
+  for (const [name, settings] of [
+    ['no settings', []],
+    ['only SAML 2.0', [['Authentication/SAML2/Partner/AuthenticationType', 'urn:invented:partner']]],
+    ['Entra off', [['Authentication/Registration/AzureADLoginEnabled', 'false'], authority]],
+    ['external sign-in off', [['Authentication/Registration/ExternalLoginEnabled', 'false'], authority]],
+  ]) {
+    const { app, close } = await simulator(t, settings, initialState(), {
+      observed,
+      identityProvider: { privateSiteContactIds: ['alex'] },
+    });
+    const answer = await client(app).request('/', navigation);
+    assert.equal(answer.status, 401, name);
+    assert.equal((await answer.json()).error.code, 'PRIVATE_SITE_ACCESS_REQUIRED', name);
+    assert.equal(await count(app), 1, name);
+    const { diagnostics } = await (await fetch(`${app.adminOrigin}/__sim/api/diagnostics`)).json();
+    const { message } = diagnostics.find((item) => item.code === 'PRIVATE_SITE_ADMISSION_NO_PROVIDER');
+    for (const setting of ['AzureADLoginEnabled', 'OpenIdConnect/AzureAD/Authority', 'ExternalLoginEnabled'])
+      assert.ok(message.includes(setting), setting);
+    await close();
+  }
+  for (const options of [{ observed, identityProvider: { privateSiteContactIds: ['alex'] } }, { observed }, {}]) {
+    const { app, close } = await simulator(t, options.identityProvider ? ENTRA : [], initialState(), options);
+    assert.equal(await count(app), undefined);
+    await close();
+  }
+});

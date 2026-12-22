@@ -147,3 +147,69 @@ test('an edited filecontent file raises the revision and changes the source fing
   assert.ok(after.revision > before.revision);
   assert.match(await body(app, '/app.js'), /^window\.v="two";/);
 });
+
+test('a pages module that needs a new export of a changed import says to restart', async (t) => {
+  const importing = (name) =>
+    `import { ${name} } from './helper.mjs';\nexport default () => ({ adx_contentsnippet: [{ adx_contentsnippetid: 'greeting', adx_value: \`Helper \${${name}}\` }] });\n`;
+  const site = await moduleSite(t, importing('one'));
+  const helper = path.join(site.root, 'profiles/helper.mjs');
+  await fs.writeFile(helper, "export const one = '1';\n");
+  const app = await site.start();
+  site.onCleanup(() => app.close());
+  assert.match(await body(app), /Helper 1/);
+  await fs.writeFile(helper, "export const one = '1';\nexport const two = '2';\n");
+  await fs.writeFile(site.file, importing('two'));
+  await assert.rejects(app.reload(), (error) => {
+    assert.match(error.message, /could not be loaded: .*does not provide an export named 'two'/);
+    assert.match(error.message, /once per process: if you changed one of them, restart Mirage\.$/);
+    return true;
+  });
+  assert.match(await body(app), /Helper 1/);
+  // Another failure recovers without a restart, so its message does not ask for one.
+  await fs.writeFile(site.file, "import './missing.mjs';\nexport default () => ({});\n");
+  await assert.rejects(app.reload(), (error) => {
+    assert.match(error.message, /could not be loaded/);
+    assert.doesNotMatch(error.message, /restart Mirage/);
+    return true;
+  });
+});
+
+test('a pages module whose import threw says to restart, an error of its own does not', async (t) => {
+  const site = await moduleSite(t);
+  const app = await site.start();
+  site.onCleanup(() => app.close());
+  const profile = (name) => path.join(site.root, 'profiles', name);
+  const importing = "import { one } from './NAME';\nexport default () => one();\n";
+  const hint = /once per process: if you changed one of them, restart Mirage\.$/;
+  for (const [name, helper, reason] of [
+    ['loading.mjs', "throw new Error('no data');\nexport const one = 1;\n", /could not be loaded: no data\. Mirage/],
+    ['parsing.cjs', "exports.one = JSON.parse('{');\n", /could not be loaded: .*JSON/],
+    ['running.mjs', "export const one = () => {\n  throw new Error('no data');\n};\n", /failed: no data\. Mirage/],
+    ['naming.cjs', 'exports.two = 2;\n', /could not be loaded: Named export 'one' not found/],
+  ]) {
+    await fs.writeFile(profile(name), helper);
+    await fs.writeFile(site.file, importing.replace('NAME', name));
+    await assert.rejects(app.reload(), (error) => {
+      assert.match(error.message, reason, name);
+      assert.match(error.message, hint, name);
+      return true;
+    });
+    // The corrected file is not read again, so the message stays true until the restart.
+    await fs.writeFile(profile(name), 'export {};\n');
+    await assert.rejects(app.reload(), hint, name);
+  }
+  for (const text of [
+    "throw new Error('no data');",
+    "export default () => { throw new Error('no data'); };",
+    'export default () => [];',
+    'export default () => ({ unknown_table: 1 });',
+    'export default = 1;',
+  ]) {
+    await fs.writeFile(site.file, text);
+    await assert.rejects(app.reload(), (error) => {
+      assert.doesNotMatch(error.message, /restart Mirage/, text);
+      return true;
+    });
+  }
+  assert.match(await body(app), /Computed for dev: heading/);
+});
