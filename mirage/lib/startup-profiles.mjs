@@ -137,7 +137,7 @@ function serviceOverrides(entry, field, outbound) {
         ...rule,
         to:
           typeof rule?.to === 'string'
-            ? rule.to.replace(/\$\{(?:[\w-]+\.)?origin\}/g, 'http://127.0.0.1:0')
+            ? rule.to.replace(/\$\{(?:(?:[\w-]+\.)?origin|dataverseOrigin)\}/g, 'http://127.0.0.1:0')
             : undefined,
       })),
     },

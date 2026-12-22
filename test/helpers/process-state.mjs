@@ -27,6 +27,26 @@ export function answersSignals(pid) {
   }
 }
 
+const ps = (...args) => spawnSync('ps', args, { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } }).stdout.trim();
+
+/** The process that started `pid`. */
+export const parentOf = (pid) => Number(ps('-o', 'ppid=', '-p', String(pid)));
+
+/** The PIDs of the watchdogs that wait for the end of `owner` (lense/child-groups.mjs). */
+export const watchdogsOf = (owner) =>
+  ps('-A', '-ww', '-o', 'pid=,ppid=,command=')
+    .split('\n')
+    .map((line) => /^\s*(\d+)\s+(\d+) .*paqvilo-watchdog/.exec(line))
+    .filter((found) => Number(found?.[2]) === owner)
+    .map(([, pid]) => Number(pid));
+
+/** Kills the watchdogs of `owner` and then `owner`, so that only its records remain. */
+export function killWithWatchdogs(owner) {
+  const watchdogs = watchdogsOf(owner);
+  assert.ok(watchdogs.length > 0, 'a watchdog waits for the owner');
+  for (const pid of [...watchdogs, owner]) process.kill(pid, 'SIGKILL');
+}
+
 const psState = (pid) =>
   spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], {
     encoding: 'utf8',

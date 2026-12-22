@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { childGroupRecorder } from '../../lense/child-groups.mjs';
 import { launchOf } from '../../lense/code-app-dev-servers.mjs';
 import { endProcessTree } from '../../lense/process-tree.mjs';
 import { exitStatus, onShutdownSignals, stopOwners } from '../../lense/signal-forwarding.mjs';
@@ -126,7 +127,11 @@ export async function runBoundedStage(
   stage.signal?.throwIfAborted();
   const environment = `${MARKER}=${randomBytes(16).toString('hex')}`;
   const started = performance.now();
-  const { child, launch } = start(stage, environment);
+  // Ends the stage when the runner is killed.
+  const trees = childGroupRecorder(null);
+  const tree = trees.launch();
+  const { child, launch } = start({ ...stage, env: { ...stage.env, ...tree.env } }, environment);
+  if (child.pid) trees.add(child, 'stage', tree);
   const ended = endOf(child, launch.wrapped);
   const early = interruption(stage);
   try {
@@ -148,6 +153,7 @@ export async function runBoundedStage(
     };
   } finally {
     early.release();
+    trees.remove(child);
     if (child.connected) child.disconnect();
     // A process that could not be ended must not keep the runner alive.
     child.unref();

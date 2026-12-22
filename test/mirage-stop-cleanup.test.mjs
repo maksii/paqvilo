@@ -201,7 +201,7 @@ test(
     const { pid } = await killedOwner(
       t,
       directory,
-      `import {childGroupRecorder} from ${JSON.stringify(groups)};${startService}const recorder=childGroupRecorder('.paqvilo');const launch=recorder.launch();const child=service(launch.env);recorder.add(child,'worker',launch);await die(child);`,
+      `import {childGroupRecorder} from ${JSON.stringify(groups)};${startService}const recorder=childGroupRecorder('.paqvilo',{watchdog:()=>({watch(){},release(){}})});const launch=recorder.launch();const child=service(launch.env);recorder.add(child,'worker',launch);await die(child);`,
     );
     assert.equal(isAlive(pid), true, 'the killed owner could not end its service');
     assert.deepEqual(await stopRecordedRuntimes(directory), []);

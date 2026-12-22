@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { compileCached, compileCacheKey, fileDigest } from './compile-cache.mjs';
 import { buildEnvironment } from './clr-dotnet.mjs';
-import { companionRedactions } from './companion-redaction.mjs';
+import { maskingOf, valueMask } from './companion-redaction.mjs';
 import { safeLine } from './companion-stderr.mjs';
 import { dotnetToolchain } from './clr-toolchain.mjs';
 
@@ -33,24 +33,26 @@ function settingsFile(directory, name) {
   }
 }
 
-const SECRET_NAME = /key|secret|password|pwd|token|credential|connection|signature|csrf/i;
 const SHELL_FOLDER = /^(?:old)?pwd$/i; // the shell's working directory, not a password
-const SECRET_VALUE = /(?:AccountKey|SharedAccessKey|SharedAccessSignature|Password|Pwd)\s*=/i;
-const MIN_SECRET = 8; // a shorter value would also mask ordinary words
 /**
- * Returns the function that masks secrets in output text: values of settings that sound secret, connection strings and the
- * keys inside them, and the values in `more`.
+ * Returns the function that masks secrets in output text: values of settings that sound or look secret, connection strings
+ * and the keys inside them, and the values in `more`. `settings` includes the whole environment of the host, where a short
+ * value under such a name is often a number, so those count only for the names in `declared`, the project's own.
  */
-export function outputMask(settings, more = []) {
-  const secret = Object.entries(settings)
-    .filter(([name, value]) => (SECRET_NAME.test(name) && !SHELL_FOLDER.test(name)) || SECRET_VALUE.test(value))
-    .map(([, value]) => String(value))
-    .filter((value) => value.length >= MIN_SECRET);
-  const values = companionRedactions([...secret, ...more], { lines: true });
+export function outputMask(settings, { declared = {}, more = [] } = {}) {
+  const texts = [...more],
+    words = [];
+  for (const [name, setting] of Object.entries(settings)) {
+    const value = String(setting);
+    const kind = SHELL_FOLDER.test(name) ? null : maskingOf(name, value);
+    if (kind === 'text') texts.push(value);
+    else if (kind === 'word' && Object.hasOwn(declared, name)) words.push(value);
+  }
+  const mask = valueMask(texts, words);
   return (text) =>
     String(text)
       .split(/\r?\n/)
-      .map((line) => safeLine(line, values))
+      .map((line) => safeLine(line, mask))
       .join('\n');
 }
 

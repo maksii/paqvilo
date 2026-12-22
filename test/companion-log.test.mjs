@@ -7,7 +7,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { companionLogFile, companionLogs } from '../mirage/lib/companion-log.mjs';
-import { redactions } from '../mirage/lib/companion-stderr.mjs';
+import { outputSecrets } from '../mirage/lib/companion-stderr.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import { workspace } from './mirage-stop-workspace.mjs';
 
@@ -149,7 +149,7 @@ test('the log masks values across chunks, omits endless lines and keeps local ad
   assert.doesNotMatch(lines.join('\n'), /invented-|n-value/);
 });
 
-// @test-kind security: only declared values of one or two characters stay readable; every other value, line and key is masked.
+// @test-kind security: numbers and plain words stay readable; every value, line and key that can be a secret is masked, in the log and in the captured error output.
 test('the log keeps its digits readable and masks every value that could be a secret', async (t) => {
   const stateDir = await folder(t);
   const child = fakeChild();
@@ -176,8 +176,10 @@ test('the log keeps its digits readable and masks every value that could be a se
     'client [redacted]',
     'token [redacted]',
   ]);
-  // The captured error output is short and has no such exception.
-  assert.ok(redactions([target], []).includes('1'));
+  const mask = outputSecrets([target], [{ csrf: 'q9' }]);
+  for (const secret of ['x7q', '4711', 'first line', 'second line', env.STORE, 'abc=', 'zz', 'q9'])
+    assert.ok(mask.found(`value ${secret}`), secret);
+  assert.equal(mask.found('2026-12-22 10:31:01 ok listening, 1 worker'), false);
 });
 
 test('a log that reaches its size limit starts again with a note', async (t) => {

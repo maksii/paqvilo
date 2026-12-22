@@ -1,5 +1,5 @@
 import { stripVTControlCharacters } from 'node:util';
-import { companionRedactions } from './companion-redaction.mjs';
+import { settingsMask } from './companion-redaction.mjs';
 import { auditText } from './audit-log.mjs';
 
 const BUFFER_CHARS = 8192;
@@ -8,42 +8,43 @@ const REPORT_LINES = 5;
 
 // Values Mirage itself gives a service that are no secrets: addresses and IDs of this local runtime.
 const ASSIGNED =
-  /^(?:PORT|MIRAGE_(?:COMPANION_ORIGIN|ORIGIN|PORTAL_ORIGIN|DATAVERSE_ORIGIN|AUTHORITY_URL|TENANT_ID|CLIENT_ID))$/;
+  /^MIRAGE_(?:COMPANION_ORIGIN|ORIGIN|PORTAL_ORIGIN|DATAVERSE_ORIGIN|AUTHORITY_URL|TENANT_ID|CLIENT_ID)$/;
 
 // Every variable Mirage sets for a service, its credentials included.
 const ISSUED = 'MIRAGE_';
-const SHORT = 3; // characters; one that has fewer cannot protect anything and matches everywhere
 
 /**
- * The texts to mask in the output of `apps`: every declared or forwarded value and the runtime credentials. A log that is
- * read line by line would be useless without its addresses and with every "true" or every digit 1 masked, so `known` leaves
- * those out: declared values of one or two characters too, but never what Mirage issues itself.
+ * The mask for the output of `apps`: the credentials of the runtime, and the declared and forwarded values that can be a
+ * secret (maskingOf). A log is read with its addresses, so `known` leaves out those that Mirage assigns.
  */
-export function redactions(apps, portals, { known = false } = {}) {
-  const credentials = portals.map((portal) => portal.csrf);
-  const plain = new Set(['true', 'false']);
-  for (const app of apps)
-    for (const [name, value] of Object.entries(app.devServer.env)) {
-      if (ASSIGNED.test(name)) plain.add(value);
-      const short = value?.length < SHORT && !name.startsWith(ISSUED);
-      if (!known || !short) credentials.push(value);
-    }
-  return companionRedactions(known ? credentials.filter((value) => !plain.has(value)) : credentials, { lines: true });
+export function outputSecrets(apps, portals, { known = false } = {}) {
+  const issued = portals.map((portal) => portal.csrf);
+  const declared = [];
+  const assigned = new Set();
+  for (const [name, value] of apps.flatMap((app) => Object.entries(app.devServer.env))) {
+    if (name === 'PORT') continue;
+    if (ASSIGNED.test(name)) assigned.add(value);
+    else if (name.startsWith(ISSUED)) issued.push(value);
+    else declared.push([name, value]);
+  }
+  if (!known) return settingsMask(declared, [...issued, ...assigned]);
+  return settingsMask(
+    declared.filter(([, value]) => !assigned.has(value)),
+    issued,
+  );
 }
 
-export function safeLine(input, values) {
-  let line = stripVTControlCharacters(input);
+/** One line of output without its secrets: what `mask` (valueMask) finds and the common forms of credentials. */
+export function safeLine(input, mask) {
+  const line = stripVTControlCharacters(input);
   const labeled = auditText(line)
     .replace(/\b(?:csrf|authorization|cookie)\s*[:=].*/gi, '[redacted]')
     .replace(/(https?:\/\/)[^\s/]*@/gi, '$1[redacted]@')
     .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, '[redacted]');
   // Matching a label can consume only part of a declared value. Replacing a short declared value first can
   // also break a label such as "Bearer". Suppress the whole line when both kinds of redaction apply.
-  if (labeled !== line) return values.some((value) => line.includes(value)) ? '[redacted]' : labeled;
-  // NUL cannot occur in a process environment value. Use it until all replacements are done so
-  // a short value cannot match the replacement text and repeatedly expand the diagnostic.
-  for (const value of values) line = line.replaceAll(value, '\0');
-  return line.replaceAll('\0', '[redacted]');
+  if (labeled !== line) return mask.found(line) ? '[redacted]' : labeled;
+  return mask.apply(line);
 }
 
 export function captureCompanionStderr(app, stream, apps = [app], portals = []) {
@@ -65,10 +66,10 @@ export function captureCompanionStderr(app, stream, apps = [app], portals = []) 
       while (lines.at(-1) === '') lines.pop();
       // The discarded prefix may include a credential label or the beginning of a secret.
       if (clipped) lines.shift();
-      const values = redactions(apps, portals);
+      const mask = outputSecrets(apps, portals);
       return lines
         .slice(-REPORT_LINES)
-        .map((line) => safeLine(line, values))
+        .map((line) => safeLine(line, mask))
         .join('\n')
         .slice(-REPORT_CHARS);
     },

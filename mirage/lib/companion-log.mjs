@@ -1,7 +1,7 @@
-// The opt-in log file of a companion service: its standard output and error, line by line, with declared values masked.
+// The opt-in log file of a companion service: its standard output and error, line by line, with secrets masked.
 import fs from 'node:fs';
 import path from 'node:path';
-import { redactions, safeLine } from './companion-stderr.mjs';
+import { outputSecrets, safeLine } from './companion-stderr.mjs';
 
 const MAX_LINE_CHARS = 64 * 1024;
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
@@ -64,7 +64,7 @@ function lineReader(write) {
   };
 }
 
-function logWriter(descriptor, values, maxBytes) {
+function logWriter(descriptor, mask, maxBytes) {
   let size = 0,
     open = true;
   const append = (text) => {
@@ -82,7 +82,7 @@ function logWriter(descriptor, values, maxBytes) {
       if (!open) return;
       try {
         for (const line of lines)
-          append((line === null ? '[a line without an end was omitted]' : safeLine(line, values)) + '\n');
+          append((line === null ? '[a line without an end was omitted]' : safeLine(line, mask)) + '\n');
       } catch {
         // A full disk ends the log, not the service.
         this.close();
@@ -105,7 +105,7 @@ export function companionLogs(apps, portals, stateDir, { maxBytes = MAX_FILE_BYT
   const close = () => {
     for (const log of logs.values()) log.close();
   };
-  const values = redactions(apps, portals, { known: true });
+  const mask = outputSecrets(apps, portals, { known: true });
   const files = new Set();
   try {
     for (const app of apps) {
@@ -120,7 +120,7 @@ export function companionLogs(apps, portals, stateDir, { maxBytes = MAX_FILE_BYT
       if (files.has(file.toLowerCase()))
         throw new Error('Two companion services write the same logFile ' + app.logPath);
       files.add(file.toLowerCase());
-      logs.set(app, logWriter(openLog(stateDir, file, app.name), values, maxBytes));
+      logs.set(app, logWriter(openLog(stateDir, file, app.name), mask, maxBytes));
     }
   } catch (error) {
     close();

@@ -11,7 +11,7 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { isAlive } from '../lense/process-identity.mjs';
-import { isRunning } from './helpers/process-state.mjs';
+import { isRunning, killWithWatchdogs, parentOf, watchdogsOf } from './helpers/process-state.mjs';
 import { holdLoopbackPort } from '../mirage/lib/loopback-port.mjs';
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import { cli, workspace } from './mirage-stop-workspace.mjs';
@@ -116,14 +116,105 @@ test('a hang-up of the runtime ends its companion services with their children',
   assert.deepEqual((await notes(file)).slice(1), ['SIGTERM'], 'the service was stopped once, by the runtime');
 });
 
+test('a killed runtime takes its services and their children with it', { skip: POSIX_ONLY }, async (t) => {
+  for (const [profile, noted] of [
+    ['team', ['SIGTERM']],
+    ['stubborn', []],
+  ]) {
+    const { target, start, services, file, directory } = await site(t);
+    const { pid } = await start([...target, '--profile', profile]);
+    const pids = await services();
+    process.kill(pid, 'SIGKILL');
+    await ended([pid, ...pids]);
+    assert.deepEqual((await notes(file)).slice(1), noted);
+    const records = path.join(directory, '.paqvilo', 'mirage', 'children');
+    while ((await fs.readdir(records)).length) await delay(20);
+  }
+});
+
+test('the watchdog of a runtime ends with an ordinary stop', { skip: POSIX_ONLY }, async (t) => {
+  const { target, start, run, services } = await site(t);
+  const { pid } = await start([...target, '--profile', 'team']);
+  const pids = await services();
+  const watchdogs = watchdogsOf(pid);
+  assert.equal(watchdogs.length, 1);
+  assert.equal((await run(['mirage', 'stop', ...target])).status, 0);
+  await ended([...pids, ...watchdogs]);
+});
+
+test('a killed mirage serve runtime takes its services with it', { skip: POSIX_ONLY }, async (t) => {
+  const { closed, pids } = await serve(t);
+  process.kill(parentOf(pids[0]), 'SIGKILL');
+  await closed;
+  await ended(pids);
+});
+
+const embedded = `
+import { createSimulator } from ${JSON.stringify(new URL('../mirage/api.mjs', import.meta.url).href)};
+await createSimulator({ runtime: { kind: 'dataverse-api' }, dataverse: { enabled: true, port: 0 }, watch: false,
+  projectRoot: process.cwd(), companionServices: [{ name: 'worker', command: [process.execPath, 'service.mjs'], port: 0,
+    readinessPath: '/', env: { NOTES: process.argv[2] } }] });
+console.log('ready');
+`;
+
+test('a killed program with an embedded simulator takes its services with it', { skip: POSIX_ONLY }, async (t) => {
+  const { directory, file, services } = await site(t);
+  await fs.writeFile(path.join(directory, 'embedded.mjs'), embedded);
+  const owner = spawn(process.execPath, ['embedded.mjs', file], {
+    cwd: directory,
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  ownedFixture(t).add(() => owner.kill('SIGKILL'));
+  await once(owner.stdout, 'data');
+  const pids = await services();
+  owner.kill('SIGKILL');
+  await ended(pids);
+});
+
+test('a killed start takes the running preStart command with it', { skip: POSIX_ONLY }, async (t) => {
+  const { directory, file, target, services } = await site(t);
+  // The command that never ends stands in for a build; it is the service without its port.
+  const build = `require('node:fs').writeFileSync(${JSON.stringify(file)}, 'pids ' + process.pid); setInterval(() => {}, 1000)`;
+  const config = target[1];
+  const catalogue = JSON.parse(await fs.readFile(config, 'utf8'));
+  catalogue.sites.portal.mirage.profiles.built.preStart = [[process.execPath, '-e', build]];
+  await fs.writeFile(config, JSON.stringify(catalogue));
+  const command = spawn(process.execPath, [cli, 'mirage', 'start', ...target, '--profile', 'built'], {
+    cwd: directory,
+    stdio: 'ignore',
+  });
+  ownedFixture(t).add(() => command.kill('SIGKILL'));
+  while (!(await fs.readFile(file, 'utf8').catch(() => ''))) await delay(20);
+  const pids = await services();
+  process.kill(parentOf(pids[0]), 'SIGKILL');
+  await ended(pids);
+});
+
+const stageRunner = `
+import { runBoundedStage } from ${JSON.stringify(new URL('../mirage/lib/bounded-stage.mjs', import.meta.url).href)};
+await runBoundedStage({ command: process.execPath, args: ['service.mjs'], timeoutMs: 600_000,
+  env: { ...process.env, PORT: '0', NOTES: process.argv[2] } });
+`;
+
+test('a killed runner takes its bounded stage with it', { skip: POSIX_ONLY }, async (t) => {
+  const { directory, file, services } = await site(t);
+  await fs.writeFile(path.join(directory, 'runner.mjs'), stageRunner);
+  const runner = spawn(process.execPath, ['runner.mjs', file], { cwd: directory, stdio: 'ignore' });
+  ownedFixture(t).add(() => runner.kill('SIGKILL'));
+  while (!(await fs.readFile(file, 'utf8').catch(() => ''))) await delay(20);
+  const pids = await services();
+  runner.kill('SIGKILL');
+  await ended(pids);
+});
+
 test(
-  'after a kill, stop ends the companion services of the runtime and names them',
+  'when the watchdog is killed too, stop ends the companion services of the runtime and names them',
   { skip: POSIX_ONLY },
   async (t) => {
     const { target, start, run, services } = await site(t);
     const { pid } = await start([...target, '--profile', 'team']);
     const pids = await services();
-    process.kill(pid, 'SIGKILL');
+    killWithWatchdogs(pid);
     await ended([pid]);
     assert.ok(pids.every(isAlive), 'the killed runtime could not stop its services');
     const stop = await run(['mirage', 'stop', ...target, '--json']);
@@ -137,7 +228,7 @@ test('after a kill, the next start ends the companion services of the old runtim
   const { target, start, run, services } = await site(t);
   const { pid } = await start([...target, '--profile', 'team']);
   const old = await services();
-  process.kill(pid, 'SIGKILL');
+  killWithWatchdogs(pid);
   await ended([pid]);
   await start([...target, '--profile', 'team']);
   const current = await services();
@@ -151,7 +242,7 @@ test('after a kill, the preStart commands run once the old services have ended',
   const { target, start, services } = await site(t);
   const { pid } = await start([...target, '--profile', 'built']);
   const old = await services();
-  process.kill(pid, 'SIGKILL');
+  killWithWatchdogs(pid);
   await ended([pid]);
   await start([...target, '--profile', 'built']);
   assert.deepEqual(await Promise.all(old.map(isRunning)), [false, false]);
@@ -292,7 +383,7 @@ setInterval(() => {}, 1000);
 `;
 
 test(
-  'a Code App dev server ends with a hung-up owner, and with the next stop of a killed one',
+  'a Code App dev server ends with a hung-up or killed owner, and with the next stop when its watchdog is gone',
   { skip: POSIX_ONLY },
   async (t) => {
     const { directory, run } = await workspace(t);
@@ -304,8 +395,9 @@ test(
       config,
       JSON.stringify({ sites: { portal: { source: 'portal', environments: { dev: 'https://test.invalid' } } } }),
     );
-    for (const signal of ['SIGHUP', 'SIGKILL']) {
-      const file = path.join(directory, signal + '.txt');
+    // The last one is killed together with its watchdog.
+    for (const [index, signal] of ['SIGHUP', 'SIGKILL', 'both'].entries()) {
+      const file = path.join(directory, index + '.txt');
       const reservation = await holdLoopbackPort();
       const { port } = reservation.address();
       await new Promise((resolve) => reservation.close(resolve));
@@ -318,9 +410,10 @@ test(
       const pids = pidsOf(await notes(file));
       ownedFixture(t).add(() => endGroup(pids[0]));
       const exit = once(owner, 'exit');
-      owner.kill(signal);
+      if (signal === 'both') killWithWatchdogs(owner.pid);
+      else owner.kill(signal);
       await exit;
-      if (signal === 'SIGKILL') {
+      if (signal === 'both') {
         assert.ok(pids.every(isAlive));
         const stop = await run(['mirage', 'stop', '--config', config, '--site', 'portal']);
         assert.equal(stop.status, 0, stop.stderr);

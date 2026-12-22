@@ -358,7 +358,7 @@ export async function startFunctionsHost({
 
   // The startup hook's client reaches this process through an address that no other program can guess.
   const access = randomBytes(24).toString('hex');
-  const masked = outputMask(settings, [access]);
+  const masked = outputMask(settings, { declared: app.values, more: [access] });
   const maskedError = (error) => {
     const message = masked(error.message);
     return message === error.message ? error : new Error(message);
