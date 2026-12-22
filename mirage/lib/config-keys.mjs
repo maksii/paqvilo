@@ -289,7 +289,7 @@ export const MIRAGE_SETTINGS = Object.freeze({
   solutionRoots: {
     scopes: ['catalogue'],
     option: null,
-    doc: 'Solution folders, relative to the portal checkout root.',
+    doc: 'Unpacked Solution folders and Solution ZIPs, relative to the portal checkout root.',
     parse: (value, label) => {
       if (!Array.isArray(value)) throw new Error(`${label} must be an array of folders`);
       value.forEach((root, index) => text(root, `${label}[${index}]`));

@@ -13,6 +13,7 @@ In a catalogue, set a site's `mirage.deploymentProfiles` (also accepted in `defa
 sites:
   sample:
     source: sources/portal
+    environments: { dev: https://sample-dev.example.com }
     mirage:
       deploymentProfiles:
         default: dev
@@ -119,12 +120,14 @@ export default ({ portal, profile }) => {
 - `portal` is the imported export with the profile files listed before the module applied. `profile` is the active
   profile's name. The function may be asynchronous. It returns what a JSON `pages` profile contains, and Mirage
   validates the result in the same way. `filecontent` paths resolve relative to the module's folder.
-- The module runs at every import: at startup, on `mirage inspect`, and on each reload, also when only the portal
+- The module runs at every import: at startup, on `mirage preflight` and `mirage inspect`, and on each reload, also when only the portal
   source changed. The computed patches are part of the source fingerprint.
 - An edited module is loaded again, and the process keeps each version it loaded until it ends. Modules it imports are
   loaded once per process, so restart after you change one.
-- `paqvilo mirage doctor` loads the modules of every configured profile to check them: the top level of each module runs,
-  its exported function does not. Keep work with effects inside the function.
+- `paqvilo lense doctor --mirage` (`--all` for every site) loads the modules of every configured profile to check them:
+  the top level of each module runs, its exported function does not. Keep work with effects inside the function.
+  `paqvilo mirage preflight` imports the portal with the active profile (the one pinned in the saved state, else the
+  default), so it runs that profile's function too and exits 2 when the import fails.
 - A module that cannot be loaded, throws or returns an invalid result fails the import. A running portal then keeps
   serving its last version and records `RELOAD_FAILED` with the module's name and error.
 - **Trust.** A pages module is project code, like a [data pack](data-packs.md): it runs in the Mirage process with your

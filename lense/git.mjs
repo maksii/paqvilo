@@ -485,7 +485,8 @@ export class GitBaseline {
       } catch {
         this.unborn = false;
       }
-    let reason = err.message.split('\n')[0];
+    // The same error code also means that the folder the command runs in is gone.
+    let reason = gitMissing(err) && fs.existsSync(this.sourceDir) ? GIT_MISSING_MESSAGE : err.message.split('\n')[0];
     if (this.outsideRepository) reason = 'not a Git repository; baseline comparison skipped';
     else if (this.unborn && gitAnswered(err)) reason = 'the repository has no commits yet';
     this.error = `Cannot read baseline ${this.spec}: ${reason}`;

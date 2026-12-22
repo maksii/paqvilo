@@ -411,8 +411,9 @@ function aadError(
 
 // federatedIssuers() returns [{ issuer, jwks: { keys } }] for verifying federated client assertions.
 // signingKey: the token signing pair { privateKey, publicKey } (RSA KeyObjects); by default every authority generates its own.
-// onUnknownClient({ clientId, grant }): a diagnostic log hook called when a request names no registered application; its
-// errors are ignored, so the answer never depends on it.
+// onUnknownClient({ clientId, grant }): a diagnostic log hook called when a request names no registered application.
+// onRefusedClient({ clientId, grant, error }): the same for any other refused token or device-code request, with its AADSTS
+// code; a device sign-in that is still pending is none. The errors of both are ignored, so the answer never depends on them.
 export function createAuthority({
   tenantId,
   applications,
@@ -422,6 +423,7 @@ export function createAuthority({
   accessTokenLifetimeSeconds = 3600,
   signingKey = null,
   onUnknownClient = () => {},
+  onRefusedClient = () => {},
 }) {
   // A generated pair is created on first use: a 2048-bit key pair blocks the event loop, and many runtimes never issue
   // a token. A supplied pair is used as given.
@@ -459,12 +461,20 @@ export function createAuthority({
     ['common', 'organizations', 'consumers', tenantId.toLowerCase()].includes(String(segment).toLowerCase());
   const findApp = (clientId) =>
     applications().find((item) => item.appId.toLowerCase() === String(clientId).toLowerCase());
-  const reportUnknownClient = (clientId, grant) => {
+  const reportTo = (hook, detail) => {
     try {
-      onUnknownClient({ clientId, grant });
+      hook(detail);
     } catch {
       // A failing diagnostic hook never changes the answer.
     }
+  };
+  const reportUnknownClient = (clientId, grant) => reportTo(onUnknownClient, { clientId, grant });
+  // `answer(code, description)` with every refusal reported first, except the poll of a pending device sign-in.
+  const reported = (answer, { clientId, grant }) => {
+    return (code, description) => {
+      if (code !== 70016) reportTo(onRefusedClient, { clientId, grant, error: `AADSTS${code}` });
+      return answer(code, description);
+    };
   };
   // Interactive users only: application users, non-interactive, disabled and oid-less rows cannot sign in or be picked.
   const interactive = (row) =>
@@ -888,7 +898,8 @@ export function createAuthority({
   const handleDeviceCode = ({ origin, tenantSegment, form = {} }) => {
     const now = clock();
     const json = (result) => ({ ...result, headers: { ...TOKEN_HEADERS } });
-    const fail = (code, description) => json(aadError(code, { description, origin, now }));
+    const answer = (code, description) => json(aadError(code, { description, origin, now }));
+    const fail = reported(answer, { clientId: form.client_id, grant: DEVICE_GRANT });
     if (!knownTenant(tenantSegment))
       return fail(
         90002,
@@ -898,7 +909,7 @@ export function createAuthority({
     const app = findApp(form.client_id);
     if (!app) {
       reportUnknownClient(form.client_id, DEVICE_GRANT);
-      return fail(
+      return answer(
         700016,
         `Application with identifier '${form.client_id}' was not found in the directory '${tenantId}'.`,
       );
@@ -1161,8 +1172,8 @@ export function createAuthority({
     return null;
   };
 
-  const resolveTokenClient = (form, headers, failure) => {
-    const basic = parseBasic(headers.authorization);
+  // `failure` reports a refusal; `answer` only answers, for the unknown application that has a report of its own.
+  const resolveTokenClient = (form, basic, { failure, answer }) => {
     const clientId = form.client_id ?? basic?.clientId;
     if (!clientId)
       return { result: failure(900144, "The request body must contain the following parameter: 'client_id'.") };
@@ -1171,13 +1182,13 @@ export function createAuthority({
       reportUnknownClient(clientId, form.grant_type);
       if (form.grant_type === JWT_BEARER)
         return {
-          result: failure(
+          result: answer(
             65001,
             `The user or administrator has not consented to use the application with ID '${clientId}'. Send an interactive authorization request for this user and resource.`,
           ),
         };
       return {
-        result: failure(
+        result: answer(
           700016,
           `Application with identifier '${clientId}' was not found in the directory '${tenantId}'. This can happen if the application has not been installed by the administrator of the tenant or consented to by any user in the tenant. You may have sent your authentication request to the wrong tenant.`,
         ),
@@ -1185,7 +1196,7 @@ export function createAuthority({
     }
     if (!grantAllowed(app, form.grant_type))
       return { result: failure(700016, `The client is not permitted to use the grant type '${form.grant_type}'.`) };
-    return { basic, clientId, app };
+    return { app };
   };
 
   const tokenResource = (form, version, origin, failure) => {
@@ -1238,12 +1249,14 @@ export function createAuthority({
   const handleToken = ({ origin, tenantSegment, form = {}, headers = {}, version = 'v2.0', browserOrigin = null }) => {
     const now = clock();
     const reply = (result) => ({ ...result, headers: { ...TOKEN_HEADERS } });
-    const failure = (code, description) => reply(aadError(code, { description, origin, now }));
+    const basic = parseBasic(headers.authorization);
+    const answer = (code, description) => reply(aadError(code, { description, origin, now }));
+    const failure = reported(answer, { clientId: form.client_id ?? basic?.clientId, grant: form.grant_type });
     const grantFailure = validateTokenGrant(tenantSegment, form, failure);
     if (grantFailure) return grantFailure;
-    const client = resolveTokenClient(form, headers, failure);
+    const client = resolveTokenClient(form, basic, { failure, answer });
     if (client.result) return client.result;
-    const { basic, app } = client;
+    const { app } = client;
     const crossOrigin = crossOriginRefusal(browserOrigin, form, basic, app);
     if (crossOrigin) return failure(9002326, crossOrigin);
     const auth = authenticateClient(app, form, basic, { origin, tenantSegment, now });

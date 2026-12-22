@@ -1,4 +1,11 @@
-import { CONFIGURATION_ERROR_CODES, catalogueOptions, loadCatalogue, loadConfig, mirageOnlySite } from '../config.mjs';
+import {
+  CONFIGURATION_ERROR_CODES,
+  catalogueOptions,
+  loadCatalogue,
+  loadConfig,
+  mirageOnlySite,
+  noEnvironments,
+} from '../config.mjs';
 import { analyzeProject, validateAnalysisPolicy } from '../analysis/index.mjs';
 import { analysisLabelPath, analysisLabelRoots } from '../analysis/inventory.mjs';
 import {
@@ -318,7 +325,9 @@ function checkEnvironmentOption(catalogue, args) {
   if (environments.includes(args.env)) return;
   throw Object.assign(
     new Error(
-      `Unknown environment "${args.env}" for site "${name}". Known: ${environments.join(', ') || '(none)'}. Run "${paqviloCommand(['lense', 'list'], { script: 'list', config: catalogue.configFile })}" to see them.`,
+      !environments.length
+        ? noEnvironments(name, catalogue.configFile)
+        : `Unknown environment "${args.env}" for site "${name}". Known: ${environments.join(', ')}. Run "${paqviloCommand(['lense', 'list'], { script: 'list', config: catalogue.configFile })}" to see them.`,
     ),
     { code: 'invalid_argument' },
   );

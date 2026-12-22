@@ -2,6 +2,7 @@ import { unknownNameError } from '../lense/cli-contract.mjs';
 import { parseOptions } from '../lense/cli-options.mjs';
 import fs from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isSolutionRoot, SOLUTION_ROOT_KINDS } from './solution-root-path.mjs';
 
 const string = (label, extra = {}) => ({ type: 'string', label, ...extra });
 const flag = () => ({ type: 'boolean' });
@@ -282,15 +283,21 @@ export const TOOL_SCHEMAS = {
   },
 };
 
-// Kept here with node:fs and node:url only: help loads this file (test/cli-help-guard.mjs) and never calls the check.
+// Kept here with node:fs, node:url and the Solution root rule only: help loads this file (test/cli-help-guard.mjs) and never calls the check.
 // pathToFileURL resolves a relative path against the working directory, as path.resolve does.
 const resolvePath = (value) => fileURLToPath(pathToFileURL(value));
 const ABSOLUTE = /^(?:[a-z]:)?[\\/]/i;
-const NOUN = { file: 'file', 'file-list': 'file', dir: 'directory', module: 'module file' };
+const NOUN = {
+  file: 'file',
+  'file-list': 'file',
+  dir: 'directory',
+  module: 'module file',
+  'solution-root': 'directory or Solution ZIP',
+};
 
 /**
  * Refuses a path option whose file or directory does not exist, in one line naming the option, the path and the
- * problem. `kinds` maps option names to 'file', 'dir' or 'module' (a module option given as a package specifier, not
+ * problem. `kinds` maps option names to 'file', 'dir', 'solution-root' or 'module' (a module option given as a package specifier, not
  * a path, is left to the module loader); options without a value are skipped.
  */
 export function assertPathOptions(values, kinds) {
@@ -326,6 +333,10 @@ function assertPathOption(option, kind, value) {
   } catch {
     throw new Error(`--${option} ${NOUN[kind]} not found: ${resolved}. Pass an existing ${NOUN[kind]}.`);
   }
+  if (kind === 'solution-root') {
+    if (isSolutionRoot(resolved)) return;
+    throw new Error(`--${option} must name ${SOLUTION_ROOT_KINDS}, but ${resolved} is another kind of file.`);
+  }
   if (kind === 'dir' ? !stats.isDirectory() : !stats.isFile())
     throw new Error(
       `--${option} must name a ${NOUN[kind]}, but ${resolved} is a ${stats.isDirectory() ? 'directory' : 'file'}.`,
@@ -335,7 +346,13 @@ function assertPathOption(option, kind, value) {
 // The input path options of each tool that must name an existing file or directory (assertPathOptions).
 const catalogueInputs = { config: 'file', repo: 'dir' };
 const TOOL_PATHS = {
-  'bootstrap-report': { ...catalogueInputs, source: 'dir', 'solution-root': 'dir', project: 'file', state: 'file' },
+  'bootstrap-report': {
+    ...catalogueInputs,
+    source: 'dir',
+    'solution-root': 'solution-root',
+    project: 'file',
+    state: 'file',
+  },
   'parity-suite': {
     ...catalogueInputs,
     source: 'dir',
@@ -362,11 +379,11 @@ const TOOL_PATHS = {
   'functions-host': { app: 'dir', services: 'file', broker: 'file' },
   'capture-shell': { config: 'file' },
   'liquid-inventory': { ...catalogueInputs, portal: 'dir' },
-  'webapi-inventory': { ...catalogueInputs, portal: 'dir', 'solution-root': 'dir' },
+  'webapi-inventory': { ...catalogueInputs, portal: 'dir', 'solution-root': 'solution-root' },
   'render-sweep': {
     ...catalogueInputs,
     source: 'dir',
-    'solution-root': 'dir',
+    'solution-root': 'solution-root',
     project: 'file',
     cases: 'file',
     expectations: 'file',

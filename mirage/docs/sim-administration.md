@@ -1072,7 +1072,8 @@ Earlier hashes are replaced in place (`history.replaceState`), so bookmarks and 
   standalone host), `plugins` (`uploadedAssemblies`, and `steps` counted by mode), `companions` (`state`, `services`, or
   `null`), `stateFile` and `configuration` (`changed`, the changed `settings` names, `loadable: false` when the files
   cannot be loaded; `null` when the runtime was not started by the command line from a configuration file). It lists
-  `emptySolutionRoots` when a selected Solution root holds no Solution. `?summary=1` leaves `running` out.
+  `emptySolutionRoots` when a selected Solution root holds no Solution, and `warnings` when the secret of a Dataverse
+  application is not set. `?summary=1` leaves `running` out.
 - `docs`: documentation keys mapped to `{ href, path, label }`; `href` points at the release tag of the installed
   version (`main` for a prerelease). The Power Pages `GET /_sim/api/state` carries it too.
 - `csrf` (see [tokens](#tokens)), `adminUrl` (`<adminOrigin>/_sim/`) and, on the Power Pages host only, `appsUrl`.

@@ -75,7 +75,9 @@ export async function pickSiteAndEnv(catalogue, given = {}, current = {}, { allo
     ));
   const chosen = catalogue.sites[site];
   if (!chosen) throw new Error(`Unknown site "${site}". Known sites: ${sites.map(([n]) => n).join(', ')}`);
-  if (allowStandalone && !given.env && (await import('./config.mjs')).mirageOnlySite(chosen)) return { site };
+  const { mirageOnlySite, noEnvironments } = await import('./config.mjs');
+  if (allowStandalone && !given.env && mirageOnlySite(chosen)) return { site };
+  if (!Object.keys(chosen.environments).length) throw new Error(noEnvironments(site, catalogue.configFile));
   const env =
     given.env ??
     (await choose(

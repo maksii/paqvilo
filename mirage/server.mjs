@@ -1425,7 +1425,7 @@ async function startSimulator(options) {
   });
   if (deploymentProfile && Object.keys(profileConfig.profiles).length)
     throw error('Use deploymentProfiles or the legacy deploymentProfile option, not both.');
-  const deploymentPin = portalDeploymentPin(portalGroup ? createHash('sha256').update(sourceDir).digest('hex') : null);
+  const deploymentPin = portalDeploymentPin(portalGroup ? sourceDir : null);
   let persistedPin = deploymentPin.read((sharedOrganization?.store.state ?? initial)?.simulator);
   let restoredState, restoredStorage;
   if (stateFile && !sharedOrganization) {
@@ -5447,6 +5447,7 @@ async function startSimulator(options) {
       operations: organizationHost.operations(),
       services: startupProfile?.companionServices,
       emptySolutionRoots: emptyRoots(solutionScan),
+      unsetSecrets: organization?.unsetSecrets(),
     });
   const statusSnapshot = () => store.snapshot({ sections: ['settings', 'simulator'] });
   // The status route: the status, then what runs and whether the configuration changed. ?summary=1 needs neither.
@@ -6107,7 +6108,11 @@ async function startSimulator(options) {
       scenario,
       strict,
       portal,
-      diagnostics: [...(activeProfiles.diagnostics ?? []), ...packState.drift()],
+      diagnostics: [
+        ...(activeProfiles.diagnostics ?? []),
+        ...packState.drift(),
+        ...(organization?.unsetSecrets() ?? []),
+      ],
       graph: buildSourceGraph({
         scan: solutionScan,
         metadata: solutionMetadata,

@@ -449,7 +449,7 @@
       "type": ["string", "null"]
     },
     "solutionRoots": {
-      "description": "Solution folders, relative to the portal checkout root.",
+      "description": "Unpacked Solution folders and Solution ZIPs, relative to the portal checkout root.",
       "type": ["array", "null"],
       "items": { "type": "string" }
     },

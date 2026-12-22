@@ -359,8 +359,8 @@ profiles:
   Standard output stays private. Capture stops once the group is ready.
 - After all services are ready, Mirage applies the service variables, rule flags and [operation modes](operations.md)
   together using the administration validators and one runtime reload. Unknown definitions, rule IDs and
-  unavailable operation modes fail startup. For an unknown rule ID or operation key, the error names the service, the
-  key and close matches. Service overrides take precedence for their lifetime. Administration edits
+  unavailable operation modes fail startup. For an unknown definition, rule ID or operation key, the error names the
+  service, the key and close matches. A selected Solution must contain the definition of every variable. Service overrides take precedence for their lifetime. Administration edits
   to controlled values or replacement of a controlled operations map or outbound policy return HTTP 409.
   Reset, import, presets and scenario switches also return HTTP 409 if they would change a controlled setting.
   Checkpoints and state exports retain the earlier values and unrelated edits. Shutdown or startup failure stops owned children.
@@ -480,8 +480,8 @@ With `presetMode: bootstrap` the state outlives the pack version that seeded it.
   `groupMetadata`) differs. Without a version, only the options are compared.
 
 The warnings appear in the startup output, `paqvilo mirage status`, `paqvilo mirage preflight` (with the same
-`--profile` and `--state` as the start) and on the **Data packs** page of `/_sim/`. `startupPreset.drift` lists them in
-JSON output.
+`--profile` and `--state` as the start; without `--state`, both use the default state file of the selected site) and on
+the **Data packs** page of `/_sim/`. `startupPreset.drift` lists them in JSON output.
 
 | Code                          | Meaning                                                                          |
 | ----------------------------- | -------------------------------------------------------------------------------- |
@@ -575,6 +575,29 @@ or permissions clears the grants and slice receipts so the selected datasets can
 paqvilo mirage data scaffold --source ./portal-export --solution-root ./solutions/Core --profile smoke --state .paqvilo/state.json
 paqvilo mirage data generate --pack customer-demo --pack-module ./pack/pack.mjs --profile deep --state .paqvilo/state.json
 ```
+
+`data generate` needs a pack with a `dataset` function, here `./pack/pack.mjs`:
+
+```js
+export default {
+  id: 'customer-demo',
+  name: 'Customer demo',
+  description: 'Invented local records for this project',
+  matches: ({ portal }) => portal?.website?.name === 'Customer portal',
+  presets: () => ({}),
+  dataset: ({ counts }) => ({
+    mappings: { sample_item: { entitySet: 'sample_items', idColumn: 'sample_itemid' } },
+    tables: {
+      sample_item: Array.from({ length: counts.items ?? 2 }, (_, index) => ({
+        sample_itemid: `11111111-1111-4111-8111-${String(index + 1).padStart(12, '0')}`,
+        sample_name: `Item ${index + 1}`,
+      })),
+    },
+  }),
+};
+```
+
+The fixed IDs make a repeated run find its own rows. Add `--count items=20` for more of them.
 
 `data scaffold` needs no pack: `smoke` (the default) creates minimal rows and `dev` fills writable columns from
 metadata, deterministically (IDs and links included); `--rows N` sets the rows per table. Review its `report`: rows per

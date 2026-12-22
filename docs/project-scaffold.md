@@ -16,10 +16,14 @@ If Paqvilo is already installed, start the first command with `npx --no-install 
 the generated editor files and work through the [completion checks](#completion-checks).
 
 ```sh
+git init
 npm run editor:refresh
 npm run check:scaffold
 npm run check:project
 ```
+
+`check:project` needs the portal sources in a Git repository, because Lense compares them with a Git baseline. Leave
+`git init` out when the sources are in their own Git checkout.
 
 The first `npx` invocation can download the toolkit. The generator itself only writes files. It creates no sources, runtime state, `.env`,
 lockfile or `node_modules`. `setup` runs consumer dependency preparation: first install creates the lockfile; subsequent
@@ -85,7 +89,9 @@ project still has markers.
 integration/path checks and the existing all-site doctor Sources/Mirage gate. It checks export/Solution layouts,
 pack/project files and every mapped profile path, including nonselected profiles, without executing pack code. Output
 contains diagnostic codes, status and paths, not deployment or observed values. Doctor may probe ignored state/cache and
-loopback port availability; it does not contact a portal. Initial `--check`/`configure` still work before cloning. In a
+loopback port availability; it does not contact a portal. Initial `--check`/`configure` still work before cloning.
+Sources outside a Git repository fail the gate with `BASELINE_UNAVAILABLE` while `markup` is enabled: run `git init` in
+the folder that holds them. When Git finds a repository but cannot read it, run `git status` there for the reason. In a
 repository without commits, the markup baseline is skipped with a warning ("the repository has no commits yet") instead
 of failing `lense doctor` and `init --ready`; changed scope (`scope: changed`) still needs an existing commit.
 

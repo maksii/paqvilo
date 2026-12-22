@@ -21,6 +21,7 @@ const sources = new Map(
     '../mirage/tool-registry.mjs',
     '../mirage/tool-options.mjs',
     '../mirage/tool-help.mjs',
+    '../mirage/solution-root-path.mjs',
   ].map((name) => {
     const url = new URL(name, import.meta.url);
     return [url.href, fs.readFileSync(url, 'utf8')];

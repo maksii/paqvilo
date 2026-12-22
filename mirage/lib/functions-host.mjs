@@ -678,7 +678,8 @@ export async function startFunctionsHost({
       },
       onLog({ output, category, level = 0, message, exception }) {
         if (output !== undefined) return log('output', output);
-        log(LEVELS[level] ?? 'info', [`${category}: ${message}`, exception?.message].filter(Boolean).join('\n'));
+        const text = [[category, message].filter(Boolean).join(': '), exception?.message].filter(Boolean).join('\n');
+        if (text) log(LEVELS[level] ?? 'info', text);
       },
       onExit: fail,
     });

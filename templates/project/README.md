@@ -19,7 +19,8 @@ project-specific plug-in workflows can add them.
    not prevent configuration. Select the personal layer for ignored overrides.
 3. {{editorStep}} Settings apply on the next preview start; restart only your owned
    previews after reviewing the changes.
-4. Resolve `npm run check:scaffold`, then run `npm run check:project`. The latter gates
+4. Resolve `npm run check:scaffold`. Run `git init` unless this folder or your source checkout is
+   already in a Git repository, then run `npm run check:project`. The latter gates
    all sites' Sources/Mirage readiness and mapped paths without executing pack code.
    `npm run check:setup`, which setup also runs, checks Node, Git and the effective browser.
 5. Run `npm run mirage:dev` locally; it reads the catalogue. (`npm run mirage:init` is optional:

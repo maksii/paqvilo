@@ -598,6 +598,7 @@ function profileDefaultLocation({ setup, project }) {
       operations: organizationHost.operations(),
       services: options.companionServices,
       emptySolutionRoots: emptyRoots(sources.scan),
+      unsetSecrets: organization?.unsetSecrets(),
     });
   // The status route: the status, then what runs and whether the configuration changed. ?summary=1 needs neither.
   const statusAnswer = async ({ summary } = {}) => {
@@ -702,7 +703,7 @@ function profileDefaultLocation({ setup, project }) {
       simulation,
       scenario,
       strict,
-      diagnostics: [...(profile?.diagnostics ?? []), ...packState.drift()],
+      diagnostics: [...(profile?.diagnostics ?? []), ...packState.drift(), ...(organization?.unsetSecrets() ?? [])],
       graph: buildSourceGraph({
         scan: sources.scan,
         metadata: sources.metadata,
@@ -1198,7 +1199,7 @@ function profileDefaultLocation({ setup, project }) {
         const seeds = Object.values(values).includes(null)
           ? solutionSeedRows(sources.solutionData, { environmentVariables: configuredVariables() })
           : {};
-        applyEnvironmentOverrides(store, store.state, values, seeds.environmentvariablevalue);
+        applyEnvironmentOverrides(store, store.state, values, { baselineRows: seeds.environmentvariablevalue });
       });
     const environmentRoutes = createEnvironmentRoutes({
       csrf: () => adminToken,

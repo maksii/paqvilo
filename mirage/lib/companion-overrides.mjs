@@ -142,10 +142,16 @@ function guardedState(store, { values, rules, operations }, scoped, error) {
   };
 }
 
-function batchEdit({ values, rules, operations }, store, editRuleBatch) {
+// Who set an environment variable, for an error about it: the definition may be missing for one service of several.
+const variableOwner = (apps) => (name) => {
+  const services = apps.filter((app) => Object.hasOwn(app.environmentVariables ?? {}, name)).map((app) => app.name);
+  return services.length ? ` of companion service ${services.join(', ')}` : '';
+};
+
+function batchEdit({ values, rules, operations, apps = [] }, store, editRuleBatch) {
   return (state) => {
     if (Object.keys(operations).length) state.simulator.operations = { ...state.simulator.operations, ...operations };
-    if (Object.keys(values).length) applyEnvironmentOverrides(store, state, values);
+    if (Object.keys(values).length) applyEnvironmentOverrides(store, state, values, { owner: variableOwner(apps) });
     if (Object.keys(rules).length) {
       // Preserve the administrator's prior undo slot. Service teardown uses its own inverse.
       const undo = state.pluginBatchUndo;

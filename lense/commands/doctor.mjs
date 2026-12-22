@@ -4,6 +4,7 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { catalogueOptions, loadCatalogue, resolveConfig, mirageOnlySite, TOOL_ROOT } from '../config.mjs';
 import { OverlaySession } from '../session.mjs';
+import { GIT_MISSING_MESSAGE, gitMarkerExists } from '../git.mjs';
 import { mirageReadiness } from './mirage.mjs';
 import { observedText } from '../../mirage/admin/observed-text.mjs';
 import { duplicateYamlDiagnostics } from '../yaml-diagnostics.mjs';
@@ -212,18 +213,45 @@ function applyMirageReadinessGate(report, args) {
   if (args.mirage) report.ready = report.ready && report.mirage.ready;
 }
 
+const BASELINE_ACTIONS = {
+  'no-repository':
+    'The sources are not in a Git repository. Run git init in the folder that holds them to use markup patches; changed scope also needs a commit.',
+  'repository-unreadable':
+    'Git cannot read the repository that holds the sources. Run git status in their folder: it names the reason, for example a damaged .git or an owner that Git does not trust.',
+  'no-commits': 'The repository has no commits yet. Commit the sources to use changed scope.',
+  'git-missing': GIT_MISSING_MESSAGE,
+  'unknown-ref': 'Use an existing local commit/ref for changed scope and markup patches.',
+};
+
+function unavailableBaselineReason({ sourceDir, outsideRepository, unborn, error }) {
+  if (outsideRepository) return gitMarkerExists(sourceDir) ? 'repository-unreadable' : 'no-repository';
+  if (unborn) return 'no-commits';
+  return error?.includes(GIT_MISSING_MESSAGE) ? 'git-missing' : 'unknown-ref';
+}
+
+/** The error of a doctor report whose `baseline` is unavailable, and what to do about it. */
+export const baselineError = ({ requested, unavailable }) => ({
+  message: `Baseline "${requested}" is unavailable. ${BASELINE_ACTIONS[unavailable]}`,
+  action: BASELINE_ACTIONS[unavailable],
+});
+
 export function inspectCheckout(
   cfg,
   { started = performance.now(), session = new OverlaySession(cfg), timings = false } = {},
 ) {
   const errors = [];
   const warnings = [...session.model.warnings];
+  const baseline = {
+    requested: cfg.site.markup.baseline,
+    commit: session.baseline.available ? session.baseline.commit : null,
+    ...(!session.baseline.available && { unavailable: unavailableBaselineReason(session.baseline) }),
+  };
   if (!session.baseline.available && session.baseline.unborn && cfg.site.scope !== 'changed') {
     warnings.push(
       `Baseline "${cfg.site.markup.baseline}" is skipped: the repository has no commits yet. Commit the sources to enable changed scope and markup patches.`,
     );
   } else if (!session.baseline.available) {
-    const message = `Baseline "${cfg.site.markup.baseline}" is unavailable. Use an existing local commit/ref for changed scope and markup patches.`;
+    const { message } = baselineError(baseline);
     (cfg.site.scope === 'changed' || cfg.site.markup.enabled ? errors : warnings).push(message);
   }
   inspectRouteFiles(cfg, errors);
@@ -234,10 +262,7 @@ export function inspectCheckout(
     ...(cfg.sourceSelection && { sourceSelection: cfg.sourceSelection }),
     format: session.model.format,
     scope: cfg.site.scope,
-    baseline: {
-      requested: cfg.site.markup.baseline,
-      commit: session.baseline.available ? session.baseline.commit : null,
-    },
+    baseline,
     counts: {
       pages: session.model.pages.size,
       webFiles: session.model.webFiles.length,

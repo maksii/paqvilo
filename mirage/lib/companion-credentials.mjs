@@ -46,7 +46,10 @@ export function companionCredentials(service, { dataverse, applications, managed
   const secret = app.secretEnvironmentVariable
     ? process.env[app.secretEnvironmentVariable]
     : provision(dataverse.organization, app.appId, revocations);
-  if (!secret) throw new Error('The local application secretEnvironmentVariable is not set.');
+  if (!secret)
+    throw new Error(
+      `The environment variable ${app.secretEnvironmentVariable} (secretEnvironmentVariable of the local application ${app.appId}) is not set.`,
+    );
   return { ...identity, MIRAGE_CLIENT_ID: app.appId, MIRAGE_CLIENT_SECRET: secret };
 }
 

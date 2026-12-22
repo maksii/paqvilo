@@ -43,7 +43,9 @@ The output shows `[redacted]` in place of connection strings, their keys and set
 ## Run it with Mirage
 
 Add a companion service. Mirage chooses the port, waits until every function is loaded and stops the worker with the
-runtime. If `Program.cs` throws, `captureStderr` shows its error in the startup failure.
+runtime. If `Program.cs` throws, `captureStderr` shows its error in the startup failure. With `logFile`, the output of the
+host goes to `.paqvilo/mirage/companions/functions.log`, or to `.paqvilo/mirage/companions/<site>/functions.log` for a
+portal of a catalogue.
 
 ```yaml
 dataverse:
@@ -66,6 +68,7 @@ companionServices:
     port: 0
     admin: false
     captureStderr: true
+    logFile: true
     stdin: pipe
     outbound: loopback-only
     managedIdentity: true
@@ -76,6 +79,11 @@ companionServices:
 - `MIRAGE_DATAVERSE_ORIGIN` holds the address of the local organization. With `managedIdentity`, `DefaultAzureCredential`
   gets tokens for it.
 - `outbound: loopback-only` refuses calls to other hosts.
+- With `port: 0` every start uses another port. The line `Functions host ready at http://127.0.0.1:PORT` in the log file
+  names it; `mirage start` and `mirage status` print the path of the file. Set `port` to a free fixed number when a test
+  or a tool calls the functions directly.
+- `environmentVariables` sets a variable that plug-ins and flows read. A selected Solution must contain the definition of
+  `sample_OrdersUrl`, otherwise the start stops and names it. Leave the line out when nothing reads the address.
 - `stdin: pipe` ends the host and its worker when the runtime is killed. Without it, the next start or stop of the runtime
   ends them.
 - `env` replaces settings of `local.settings.json`, here with the local [storage endpoints](azure-sdk-endpoints.md).

@@ -27,7 +27,8 @@ export const TOOL_HELP = {
     options: {
       ...catalogueHelp,
       source: 'Exported portal source directory (instead of --site).',
-      'solution-root': "Unpacked Solution root (default: the site's own, else discovered beside the source).",
+      'solution-root':
+        "Unpacked Solution folder or Solution ZIP (default: the site's own, else discovered beside the source).",
       'solution-order': 'Derive the layer order from the Solutions (default), or keep the listed order with explicit.',
       project: 'Mirage project file (instead of --site or --source).',
       profile: 'Startup profile of a Power Pages catalogue site whose settings and operation modes apply.',
@@ -51,7 +52,7 @@ export const TOOL_HELP = {
     options: {
       ...catalogueHelp,
       source: 'Exported portal source directory (instead of --site).',
-      'solution-root': 'Unpacked Solution root (default: discovered next to the source).',
+      'solution-root': 'Unpacked Solution folder or Solution ZIP (default: discovered next to the source).',
       project: 'Mirage project file (instead of --site or --source).',
       portal: 'Portal of --project (default: its defaultPortal).',
       persona:
@@ -91,7 +92,7 @@ export const TOOL_HELP = {
     options: {
       ...catalogueHelp,
       portal: 'Exported portal source directory (instead of --site).',
-      'solution-root': 'Unpacked Solution root that describes the tables.',
+      'solution-root': 'Unpacked Solution folder or Solution ZIP that describes the tables.',
       'client-wrapper':
         "Name of the site's own Web API client object, such as App.WebApi, whose calls count as requests.",
       json: 'Print the report as JSON.',

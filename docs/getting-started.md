@@ -141,8 +141,17 @@ Its `pages` should list your pages; review any `diagnostics`. Settings and expor
 Run `npm run check:scaffold` to locate unfinished choices. The default project also includes markers in
 `pack/pack.mjs` for the pack description and website match, and in `test-browser/smoke.test.mjs` for local
 fixtures and assertions. The generated `docs/acceptance.md` explains how to add a test. You can preview a
-readable export while finishing these tasks. Once you resolve the markers, run `npm run editor:refresh`
-to update generated editor files and `npm run check:project` to check every site's configuration and paths offline.
+readable export while finishing these tasks. Once you resolve the markers, run:
+
+```sh
+git init
+npm run editor:refresh
+npm run check:project
+```
+
+Lense compares your sources with Git, so the folder that holds them must be in a Git repository; a first commit can
+wait. Skip `git init` when the sources are in their own Git checkout. `editor:refresh` updates generated editor files and
+`check:project` checks every site's configuration and paths offline.
 
 ## 3. Work locally with Mirage
 
@@ -170,10 +179,10 @@ Scaffolding generates rows only for tables whose Solution metadata it finds; the
 
 ## 4. Preview live with Lense
 
-Lense compares local files with a Git baseline to patch literal markup. If the export is not yet committed:
+Lense compares local files with a Git baseline to patch literal markup. If the export is not yet committed, commit it
+(run `git init` first if you skipped it above):
 
 ```sh
-git init
 git config core.longpaths true
 git add sources/portal-export
 git commit -m "Baseline portal export"

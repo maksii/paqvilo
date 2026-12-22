@@ -95,8 +95,9 @@ composes the host over an in-memory store exactly as a running host of that conf
 `GET /_sim/api/preflight` of that host. Differences: operation modes are the source defaults (no `/_sim/` overrides).
 The startup preset (`--preset`, else the site's `mirage.preset`) is applied first, so rows it seeds resolve as on a
 fresh host. Declared `localServices` are probed on loopback; each instantiated storage and messaging provider is probed
-through its `preflight()` (see [storage providers](storage-providers.md#contract)); the source graph is bound with the
-active deployment profile.
+through its `preflight()` (see [storage providers](storage-providers.md#contract)); the portal is imported and the source
+graph is bound with the active deployment profile (the one pinned in the saved state, else the default), so a `pages`
+file or module that stops a start stops preflight as well (exit 2).
 
 `preflight(options)` from `paqvilo/mirage` returns the same report without exiting. It takes the `createSimulator`
 options (including `connections`, `secrets`, `canvas`, `dataverse`, `projectRoot` and `packs`; already loaded packs go

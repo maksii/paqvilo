@@ -85,7 +85,7 @@ const INPUT_PATHS = {
   project: 'file',
   source: 'dir',
   repo: 'dir',
-  'solution-root': 'dir',
+  'solution-root': 'solution-root',
   scenario: 'file',
   'pack-module': 'module',
 };
@@ -141,7 +141,7 @@ const OPTION_HELP = Object.freeze({
   'source-profile': ['NAME', 'Use a named local source profile for this launch, or default to bypass profiles.'],
   project: ['FILE', 'Mirage project file.'],
   portal: ['ID', 'Portal of --project (default: its defaultPortal).'],
-  'solution-root': ['DIR', 'Unpacked solution root (repeatable).'],
+  'solution-root': ['DIR', 'Unpacked Solution folder or Solution ZIP (repeatable).'],
   'solution-order': ['derived|explicit', 'Keep the listed solution order with explicit.'],
   'data-model': ['standard|enhanced', 'Data model of a YAML source (a .powerpages-site export defaults to enhanced).'],
   runtime: ['power-pages|model-driven|dataverse-api', 'Runtime kind.'],
@@ -393,10 +393,13 @@ function startedSources(cfg, roots, simulator) {
   };
 }
 
-/** The selected Solution roots a started runtime found empty, for its start report. */
-function emptyRootsReport(simulator) {
-  const { emptySolutionRoots } = simulator[RUNNING]?.() ?? {};
-  return emptySolutionRoots ? { emptySolutionRoots } : {};
+/** The files an inspected project was read from. */
+const projectFiles = ({ configFile, localFile }) => ({ configFile, ...(localFile ? { localFile } : {}) });
+
+/** The selected Solution roots a started runtime found empty and its configuration warnings, for its start report. */
+function sourceWarnings(simulator) {
+  const { emptySolutionRoots, warnings } = simulator[RUNNING]?.() ?? {};
+  return { ...(emptySolutionRoots ? { emptySolutionRoots } : {}), ...(warnings ? { warnings } : {}) };
 }
 
 async function inspectedSources(cfg, roots, order) {
@@ -420,9 +423,12 @@ function verifyChildBinding(args, cfg, roots) {
     throw new Error('The selected sources changed while Mirage was starting. Check the catalogue and start again.');
 }
 
-/** The runtime options, solution roots and startup-preset catalogue that preflight checks, resolved as serve resolves them. */
+/**
+ * The runtime options, solution roots, startup-preset catalogue and selected catalogue site (one that the command line
+ * leaves out included) that preflight checks, resolved as serve resolves them.
+ */
 async function preflightScope(args, { cwd, project, profileMirage, runtime }) {
-  let options;
+  let options, selected;
   let presetCatalogue = profileMirage;
   if (runtime.kind !== 'power-pages') {
     if (args.source || args.portal)
@@ -441,6 +447,7 @@ async function preflightScope(args, { cwd, project, profileMirage, runtime }) {
       solutionRoots: portal.solutionRoots,
       solutionOrder: project.solutionOrder,
       dataModel: portal.dataModel ?? undefined,
+      deploymentProfile: portal.deploymentProfile ?? undefined,
     };
   } else {
     const { loadConfig } = await import('../lense/config.mjs');
@@ -463,8 +470,9 @@ async function preflightScope(args, { cwd, project, profileMirage, runtime }) {
       dataModel: args['data-model'] ?? siteMirage?.dataModel ?? undefined,
     };
     presetCatalogue = siteMirage;
+    selected = cfg ? effectiveSelection(cfg, args) : undefined;
   }
-  return { options, presetCatalogue };
+  return { options, presetCatalogue, selected };
 }
 
 /** The scenario of preflight, named as the invocation spelled it in the report; null without --scenario. */
@@ -558,7 +566,7 @@ function preflightStateFile(args, { stateDir, project, siteSettings, runtime, ro
   if (project) return projectStateFile(project, args.portal ?? project.defaultPortal, path.join(simulator, 'projects'));
   if (siteSettings?.sourceSelection || siteSettings?.site?.organization)
     return catalogueStateFile(simulator, siteSettings, roots);
-  return path.join(simulator, args.site ?? 'default', 'state.json');
+  return path.join(simulator, args.site ?? siteSettings?.siteName ?? 'default', 'state.json');
 }
 
 /**
@@ -588,7 +596,7 @@ async function configurationCheckFor(command, args, cwd, site) {
 /** The options of the configuration that preflight and inspect check, resolved as serve resolves them. */
 async function checkedOptions(args, context) {
   const { cwd, project, profileMirage, runtime, simulation } = context;
-  const { options, presetCatalogue } = await preflightScope(args, { cwd, project, profileMirage, runtime });
+  const { options, presetCatalogue, selected } = await preflightScope(args, { cwd, project, profileMirage, runtime });
   const startup = startupPresetChoice(args, { project, catalogue: presetCatalogue });
   return {
     ...options,
@@ -599,7 +607,11 @@ async function checkedOptions(args, context) {
     dataPacks: [...(options.dataPacks ?? []), ...(args['pack-module'] ?? []).map((module) => ({ module }))],
     preset: startup.preset,
     presetMode: startup.presetMode,
-    stateFile: preflightStateFile(args, { ...context, roots: options.solutionRoots }),
+    stateFile: preflightStateFile(args, {
+      ...context,
+      siteSettings: selected ?? context.siteSettings,
+      roots: options.solutionRoots,
+    }),
   };
 }
 
@@ -955,6 +967,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
             runtime,
           });
           printInspection({
+            ...(project ? projectFiles(project) : {}),
             runtime,
             simulation,
             startupPreset: { name: choice.preset, mode: choice.presetMode, from: choice.from },
@@ -1085,7 +1098,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
               adminUrl: adminEntryOf(simulator),
               appsUrl: simulator.appsUrl,
               dataverse: started.dataverse,
-              ...emptyRootsReport(simulator),
+              ...sourceWarnings(simulator),
               discovery,
             });
             reportStartup({ phase: 'ready', elapsedMs: Math.round(performance.now()) });
@@ -1118,8 +1131,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
         ]);
         printInspection(
           {
-            configFile: project.configFile,
-            ...(project.localFile ? { localFile: project.localFile } : {}),
+            ...projectFiles(project),
             version: project.version,
             defaultPortal: project.defaultPortal,
             lcid: project.lcid,
@@ -1304,7 +1316,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
               liveWrites: simulator.live.status().liveWrites,
               // The organization API (origin, authority, tenant) the standalone report also prints; `enabled: false` when off.
               dataverse: startedDataverse,
-              ...emptyRootsReport(simulator),
+              ...sourceWarnings(simulator),
             };
           }),
           discovery,
@@ -1652,7 +1664,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
                 liveWrites: simulator.live.status().liveWrites,
                 // The organization API (origin, authority, tenant) the standalone report also prints; `enabled: false` when off.
                 dataverse: startedDataverse,
-                ...emptyRootsReport(simulator),
+                ...sourceWarnings(simulator),
               });
               reportStartup({ phase: 'ready', elapsedMs: Math.round(performance.now()) });
             }

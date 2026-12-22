@@ -95,10 +95,14 @@ function printReadyReport(report, config) {
   for (const group of ['completion', 'adoption', 'paths'])
     for (const item of report[group].diagnostics)
       print(`${item.file ?? '.'}${item.line ? ':' + item.line : ''}: [${item.code}] ${item.action ?? fallback}`);
-  for (const site of report.doctor.sites)
+  for (const site of report.doctor.sites) {
     print(
       `${site.ready ? 'READY' : 'ERROR'} ${site.site}: offline Lense/Sources/Mirage checks; ${site.profiles.filter((profile) => !profile.valid).length} invalid profile(s).`,
     );
+    // Codes and fixed advice only: the text of a doctor error can quote configured values.
+    for (const code of new Set(site.diagnostics.map((item) => item.code)))
+      print(`  [${code}] ${site.diagnostics.find((item) => item.code === code).action ?? 'See the doctor output.'}`);
+  }
   if (!report.doctor.ok) {
     // The catalogue the gate read, so the hint runs against the same one from the working directory.
     const catalogue = path.resolve(report.directory, config ?? 'paqvilo.config.yml');

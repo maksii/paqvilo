@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { recordSourceOf, materializeRecordSource } from './record-sources.mjs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { solutionRootKind } from '../solution-root-path.mjs';
 import {
   solutionContentFingerprint,
   solutionLayerFiles,
@@ -530,8 +531,9 @@ export async function discoverSolutionTrees(dir) {
 }
 
 // Setup can reject a folder only when it has ruled out both unpacked trees and loose metadata.
-// A partial scan of a large tree is inconclusive. The full import remains authoritative.
+// A partial scan of a large tree is inconclusive. The full import remains authoritative. A ZIP or metadata file is read.
 export async function hasSolutionMetadata(dir, maxFolders = 256) {
+  if (solutionRootKind(dir) === 'file') return !(await scanSolutionSources([dir])).diagnostics.some((d) => d.root);
   if ((await discoverSolutionTrees(dir)).length) return true;
   const queue = [dir];
   for (let i = 0; i < queue.length; i++) {
