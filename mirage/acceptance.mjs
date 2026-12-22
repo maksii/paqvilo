@@ -1,4 +1,4 @@
-import { isEntryPoint } from '../lense/entry-point.mjs';
+import { startedAsProgram } from './cli-output.mjs';
 import { requiredArgument } from './lib/required-argument.mjs';
 import fs from 'node:fs/promises';
 import { simulatorBackgroundRequest } from './lib/simulator-background-requests.mjs';
@@ -1658,7 +1658,7 @@ export const __testing = {
   endFlowPage,
 };
 
-if (isEntryPoint(import.meta.url)) {
+if (startedAsProgram(import.meta.url)) {
   try {
     const values = parseToolArgs('acceptance', toolArguments('acceptance'));
     assertToolOptions('acceptance', values, ['local', 'origin', 'cdp']);

@@ -5,7 +5,7 @@
  * browser (signed-in identity) or a cookie-free request/owned headless browser
  * (anonymous). Every saved value passes through normalisation and redaction.
  */
-import { isEntryPoint } from '../lense/entry-point.mjs';
+import { startedAsProgram } from './cli-output.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { selectedPluginSettings } from './lib/source-state.mjs';
@@ -5801,7 +5801,7 @@ async function cleanupMainResources(identity, live, anonymousCdp, browser, owned
   if (owned?.workspace) await fs.rm(owned.workspace, { recursive: true, force: true }).catch(() => {});
 }
 
-if (isEntryPoint(import.meta.url)) {
+if (startedAsProgram(import.meta.url)) {
   /* NOSONAR: module-level promise chain must not block evaluation */ main().catch((error) => {
     console.error(cliMessage(error));
     process.exitCode = error.exitCode ?? 1;

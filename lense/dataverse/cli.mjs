@@ -3,6 +3,9 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { parseOptions, DATAVERSE_OPTIONS, DATAVERSE_COMMAND_OPTIONS } from '../cli-options.mjs';
 import { dataverseCommandHelp } from '../cli-help.mjs';
+import { endOnLostReader } from '../signal-forwarding.mjs';
+
+endOnLostReader();
 
 // Operational modules load only once help is ruled out, so help reads no file and contacts nothing.
 let fileIdentity, sameFile, readInputFile, loadConnection, environmentOrigin, publicConnection, registerApplication;

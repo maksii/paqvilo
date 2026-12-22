@@ -26,8 +26,9 @@ const { parseOptions, SETUP_DOCTOR_OPTIONS, ANALYZE_OPTIONS } = await import('..
 const { MIRAGE_TOOLS, MIRAGE_TOOL_USAGE_EXIT, MIRAGE_LIFECYCLE, MIRAGE_CORE_COMMANDS, mirageToolHelp } =
   await import('../mirage/tool-registry.mjs');
 const { parseToolHelp } = await import('../mirage/tool-options.mjs');
-const { exitOnUnhandledTermination, exitStatus, forwardTerminationSignals } =
+const { endOnLostReader, exitOnUnhandledTermination, exitStatus, forwardTerminationSignals } =
   await import('../lense/signal-forwarding.mjs');
+endOnLostReader();
 
 const HELP = `paqvilo — Power Platform source development
 

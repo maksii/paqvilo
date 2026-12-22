@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { constants, cpSync } from 'node:fs';
 import { assertScaffoldPath, prepareScaffoldDirectory } from '../scaffold.mjs';
-import { forwardTerminationSignals } from '../signal-forwarding.mjs';
+import { endOnLostReader, forwardTerminationSignals } from '../signal-forwarding.mjs';
 import { parseOptions } from '../cli-options.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -318,6 +318,7 @@ Close the browser or press Ctrl+C to stop.\n`);
 }
 
 if (isEntryPoint(import.meta.url)) {
+  endOnLostReader();
   /* NOSONAR: module-level promise chain must not block evaluation */ runDemo().catch((error) => {
     console.error(`Mirage demo: ${error.message}`);
     process.exitCode = 1;

@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-import { isEntryPoint } from '../lense/entry-point.mjs';
-import { reportCliError } from './cli-output.mjs';
+import { startedAsProgram, reportCliError } from './cli-output.mjs';
 import { assertReportOutput } from './lib/report-output.mjs';
 /**
  * Read-only bootstrap quality report: what the Mirage derives from the portal
@@ -619,7 +618,7 @@ export function formatReport(report) {
   return lines.join('\n');
 }
 
-const isMain = isEntryPoint(import.meta.url);
+const isMain = startedAsProgram(import.meta.url);
 if (isMain) {
   try {
     const args = parseToolArgs('bootstrap-report', process.argv.slice(2));

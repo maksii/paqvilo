@@ -6,7 +6,7 @@
 // queued persisted lines and SSE frames. --json prints one envelope { schemaVersion: 1, ok, command, result } (watch: one
 // per line); a failure is { ok: false, error: { code, message, parameter? } }. A filter or setting the runtime (or the
 // same check before connecting) refuses prints `<code>: <message>` and exits 2; any other failure exits 1.
-import { isEntryPoint } from '../lense/entry-point.mjs';
+import { startedAsProgram } from './cli-output.mjs';
 import { once } from 'node:events';
 import { assertToolPaths, parseToolCommand, TOOL_ACTIONS } from './tool-options.mjs';
 import { mirageToolHelp } from './tool-registry.mjs';
@@ -421,4 +421,4 @@ export async function runTraceCommand(args, { stdout = process.stdout, stderr = 
   }
 }
 
-if (isEntryPoint(import.meta.url)) process.exitCode = await runTraceCommand(process.argv.slice(2));
+if (startedAsProgram(import.meta.url)) process.exitCode = await runTraceCommand(process.argv.slice(2));

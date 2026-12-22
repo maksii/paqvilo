@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
 import { startupProgress } from './startup-progress.mjs';
+import { endOnLostReader } from './signal-forwarding.mjs';
 import {
   commandExitCode,
   parseOptions,
@@ -9,6 +10,8 @@ import {
 } from './cli-options.mjs';
 import { invocationOptions, lenseActions, lenseCommandHelp } from './cli-help.mjs';
 import { failureDocument, jsonEnvelope } from './cli-envelope.mjs';
+
+endOnLostReader();
 
 // Loaded by the commands that read the catalogue: its settings contracts load the Mirage library, which help, a
 // refused command line and the commands that need no catalogue must not wait for.

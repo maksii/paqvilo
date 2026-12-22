@@ -94,6 +94,14 @@ npx --no-install paqvilo lense resources --config './My Portal/paqvilo.config.ym
 npx --no-install paqvilo mirage preflight --project './My Portal/mirage.project.yml' --json > preflight.json 2> preflight-errors.log
 ```
 
+A reader may close the output early (`paqvilo mirage preflight --json | head`). The command then ends without an error
+message and keeps its own exit status. `mirage serve` and other commands that run until you stop them shut down, as after
+Ctrl+C, the next time they print something.
+
+A reader may close the output early (`paqvilo mirage preflight --json | head`). The command then ends without an error
+message and keeps its own exit status. `mirage serve` and other commands that run until you stop them shut down as after
+Ctrl+C.
+
 | Commands                                                                                            | Output and exit status                                                                                                                                                                         |
 | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `init`, `setup`, `doctor --setup`                                                                   | `--json` supported; failure 1. `init --check` and `--ready` return 1 for unfinished projects.                                                                                                  |

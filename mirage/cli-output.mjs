@@ -1,3 +1,13 @@
+import { isEntryPoint } from '../lense/entry-point.mjs';
+import { endOnLostReader } from '../lense/signal-forwarding.mjs';
+
+/** Whether the tool at `moduleUrl` runs as its own program. One that does ends quietly when its output has no reader. */
+export function startedAsProgram(moduleUrl) {
+  const started = isEntryPoint(moduleUrl);
+  if (started) endOnLostReader();
+  return started;
+}
+
 /** The toolkit's CLI codes, kept as every paqvilo command reports them (docs/cli.md). */
 const TOOLKIT_CLI_CODES = new Set(['unsupported_option', 'invalid_argument', 'unknown_command', 'CONFIG_NOT_FOUND']);
 

@@ -113,6 +113,35 @@ export function onShutdownSignals(listener, { source = process, platform = proce
   };
 }
 
+// The reader of the output went away: EPIPE everywhere, EOF as Windows can also report it.
+const LOST_READER_CODES = new Set(['EPIPE', 'EOF']);
+const lostReaderHandled = new WeakSet();
+
+/**
+ * Ends a command quietly when the reader of its output closes early (`paqvilo ... | head`), instead of with a stack
+ * trace. A command that runs until it is told to stop listens for the shutdown signals: it gets one, once, and cleans up
+ * as usual. Any other command finishes with its own exit status and what it still writes is dropped.
+ */
+export function endOnLostReader(source = process) {
+  const stop = () => {
+    const signal = ['SIGTERM', 'SIGINT'].find((name) => stopOwners(source, name) > 0);
+    if (signal) source.emit(signal, signal);
+  };
+  for (const [stream, onLost] of [
+    [source.stdout, stop],
+    [source.stderr, () => {}],
+  ]) {
+    if (lostReaderHandled.has(stream)) continue;
+    lostReaderHandled.add(stream);
+    let lost = false;
+    stream.on('error', (error) => {
+      if (!LOST_READER_CODES.has(error.code)) throw error;
+      if (!lost) onLost();
+      lost = true;
+    });
+  }
+}
+
 const FORCED_EXIT_SIGNAL_COUNT = 3;
 
 /**

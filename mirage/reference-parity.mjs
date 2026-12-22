@@ -1,4 +1,4 @@
-import { isEntryPoint } from '../lense/entry-point.mjs';
+import { startedAsProgram } from './cli-output.mjs';
 import { requiredArgument } from './lib/required-argument.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -323,7 +323,7 @@ export function normalizeContract(body, contract) {
   return report;
 }
 
-if (process.argv[1] && isEntryPoint(import.meta.url)) {
+if (startedAsProgram(import.meta.url)) {
   // `process.argv[1] &&` stays: a dismissed CodeQL alert above is matched by the text that follows its line.
   try {
     const values = parseToolArgs('reference-parity', toolArguments('reference-parity'));

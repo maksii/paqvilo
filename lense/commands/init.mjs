@@ -3,6 +3,7 @@ import path from 'node:path';
 import { parseInitOptions } from '../cli-options.mjs';
 import { choose } from '../prompt.mjs';
 import { paqviloCommand } from '../command-hint.mjs';
+import { endOnLostReader } from '../signal-forwarding.mjs';
 
 // Loaded by the operation that needs them: each brings in the catalogue schema and with it every Mirage setting parser
 // (some 300 modules), which help and argument errors never use.
@@ -203,6 +204,7 @@ export async function runInit(args = process.argv.slice(2)) {
 }
 
 if (isEntryPoint(import.meta.url)) {
+  endOnLostReader();
   runInit()
     .then((code) => {
       process.exitCode = code;

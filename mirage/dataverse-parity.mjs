@@ -1,4 +1,4 @@
-import { isEntryPoint } from '../lense/entry-point.mjs';
+import { startedAsProgram } from './cli-output.mjs';
 import { csdlAttributes } from './lib/csdl-attributes.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -1106,7 +1106,7 @@ function operatorMessage(error) {
   if (error.code?.startsWith('ERR_PARSE_ARGS_')) return parseFailureMessage(error);
   return 'Dataverse parity command failed; inspect private journal and arguments. No automatic retry was attempted.';
 }
-if (isEntryPoint(import.meta.url))
+if (startedAsProgram(import.meta.url))
   /* NOSONAR: module-level promise chain must not block evaluation */ main().catch((error) => {
     console.error(operatorMessage(error));
     process.exitCode = 1;

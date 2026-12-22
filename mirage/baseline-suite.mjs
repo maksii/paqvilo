@@ -1,4 +1,4 @@
-import { isEntryPoint } from '../lense/entry-point.mjs';
+import { startedAsProgram } from './cli-output.mjs';
 import {
   validateScenarioId,
   validateCaptureLabel,
@@ -1064,7 +1064,7 @@ async function runCompareAction({ action, values, matrix, outDir, only }) {
   process.exitCode = report.totals.fail || report.totals.error ? 1 : 0;
 }
 
-if (isEntryPoint(import.meta.url)) {
+if (startedAsProgram(import.meta.url)) {
   /* NOSONAR: module-level promise chain must not block evaluation */ main().catch((error) => {
     console.error(error.message);
     process.exitCode = 1;

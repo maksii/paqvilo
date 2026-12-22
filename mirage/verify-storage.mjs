@@ -1,7 +1,8 @@
-import { reportCliError } from './cli-output.mjs';
+import { reportCliError, startedAsProgram } from './cli-output.mjs';
 import { parseToolArgs } from './tool-options.mjs';
 import { verifyStateStorage } from './lib/state-storage-check.mjs';
 
+startedAsProgram(import.meta.url);
 try {
   const values = parseToolArgs('verify-storage', process.argv.slice(2));
   if (values.help)
