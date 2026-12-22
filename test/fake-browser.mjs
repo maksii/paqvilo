@@ -41,7 +41,8 @@ export function fakeBrowser(online = {}) {
               requestId: params.requestId,
               frameId: 'main',
               request: { url },
-              ...(answer
+              // `blocked`: the browser refuses to send this one itself.
+              ...(answer && !answer.blocked
                 ? {
                     responseStatusCode: answer.status ?? 200,
                     responseHeaders: Object.entries(answer.headers ?? {}).map(([name, value]) => ({ name, value })),
@@ -108,7 +109,11 @@ export function fakeBrowser(online = {}) {
     return tab;
   };
   const answers = (requestId) => sent.filter((s) => s.requestId === requestId && s.method.startsWith('Fetch.'));
-  return { context, openTab, sent, fetched, staged, answers };
+  // The same without the steps of a request the browser sends itself: asking for the pause at its response, and reading
+  // that response.
+  const finalAnswers = (requestId) =>
+    answers(requestId).filter((s) => !s.interceptResponse && s.method !== 'Fetch.getResponseBody');
+  return { context, openTab, sent, fetched, staged, answers, finalAnswers };
 }
 
 /**

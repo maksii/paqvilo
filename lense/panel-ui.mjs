@@ -1208,6 +1208,7 @@ function panelBrowserImpl(data) {
       'page-first': 'not laid over: a page has the same address',
       'outside-export': 'not laid over: the file is outside your sources',
       'read-failed': 'not laid over: the local file could not be read',
+      'too-large': 'not laid over: too large',
       'not-served': 'not laid over',
       method: 'not laid over: only reads are laid over',
       bypass: 'not laid over: overrides are off (Online)',
