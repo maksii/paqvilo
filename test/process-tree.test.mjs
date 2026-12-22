@@ -1,7 +1,11 @@
 // @test-kind contract: ending a command ends every process it started and no other one, on an invented process table.
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import test from 'node:test';
 import { endProcessTree, processTable } from '../lense/process-tree.mjs';
+import { statLine } from './helpers/process-state.mjs';
 
 const ENVIRONMENT = 'PAQVILO_STAGE_MARKER=' + 'a'.repeat(32);
 const row = (pid, ppid, pgid, extra = {}) => ({
@@ -127,3 +131,35 @@ test('the process table of this system lists this process', { skip: process.plat
   assert.equal(own.ended, false);
   assert.ok(own.started);
 });
+
+for (const platform of ['linux', 'darwin'])
+  test(`the process table of ${platform} tells running, ending and ended processes apart`, async (t) => {
+    const descriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { ...descriptor, value: platform });
+    t.after(() => Object.defineProperty(process, 'platform', descriptor));
+    if (platform === 'linux') {
+      const lines = {
+        // 0x400000 is another flag of the kernel (PF_RANDOMIZE), 0x4 the one of a process that is shutting down.
+        '/proc/10/stat': statLine({ pid: 10, state: 'S', flags: 0x400000 }),
+        '/proc/11/stat': statLine({ pid: 11, state: 'R', flags: 0x400004 }),
+        '/proc/12/stat': statLine({ pid: 12, state: 'Z', flags: 0x400004 }),
+      };
+      t.mock.method(fs, 'readdirSync', () => ['10', '11', '12', 'self']);
+      t.mock.method(fs, 'readFileSync', (file) => lines[file]);
+    } else {
+      const started = 'Mon Jan  5 10:00:00 2026';
+      const stdout = `10 1 10 Ss+ ${started}\n11 1 11 ?E ${started}\n12 1 12 Z ${started}\n`;
+      const list = t.mock.method(childProcess, 'execFile', (_file, _args, _options, done) => done(null, stdout));
+      syncBuiltinESMExports();
+      t.after(() => {
+        list.mock.restore();
+        syncBuiltinESMExports();
+      });
+    }
+    const states = (await processTable()).map(({ pid, ended, ending }) => ({ pid, ended, over: ended || ending }));
+    assert.deepEqual(states, [
+      { pid: 10, ended: false, over: false },
+      { pid: 11, ended: false, over: true },
+      { pid: 12, ended: true, over: true },
+    ]);
+  });

@@ -1341,7 +1341,7 @@ function requestSignal(signal, interrupt, graceMs) {
     if (alive(entry.pid)) await force(entry, 'SIGKILL');
     // A process that was ended exits: the wait for it has no time limit and ends with the caller's signal. One that
     // could not be ended (its identity unread, or the system refused) is not waited for and is reported as remaining.
-    while (ended.has(entry) && !hasExited(entry.pid, alive) && !signal?.aborted) await sleep(100);
+    while (ended.has(entry) && alive(entry.pid) && !signal?.aborted) await sleep(100);
     return result;
   };
   const running = () =>
@@ -1364,7 +1364,7 @@ function requestSignal(signal, interrupt, graceMs) {
   }
   const remaining = [];
   for (const entry of targets) {
-    if (hasExited(entry.pid, alive)) continue;
+    if (!alive(entry.pid)) continue;
     const now = await current(entry);
     if (now == null || now === entry.processIdentity) remaining.push(entry);
   }
@@ -1435,22 +1435,6 @@ function requestSignal(signal, interrupt, graceMs) {
     removedDiscoveries,
     writesFiles: recorded ? [paths.ownershipFile] : [],
   };
-}
-
-/**
- * Whether a process that was signalled has exited. A Linux zombie (ended, not yet collected by its parent) has
- * released everything it held and still answers signal 0, so its state is read; elsewhere liveness decides.
- */
-function hasExited(pid, alive = isAlive) {
-  if (!alive(pid)) return true;
-  // A caller that supplies its own liveness answers for the process: the system's table is not asked about it.
-  if (process.platform !== 'linux' || alive !== isAlive) return false;
-  try {
-    const stat = fsSync.readFileSync(`/proc/${pid}/stat`, 'utf8');
-    return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) === 'Z';
-  } catch {
-    return true;
-  }
 }
 
 /** The failure of a stop that left a selected runtime running (`remaining`): it was not ended, whatever time passed. */

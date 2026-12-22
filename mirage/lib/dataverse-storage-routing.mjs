@@ -505,10 +505,20 @@ async function presentFiles(api, state, files) {
   let entries = 0,
     stale = [];
   if (state.files || state.annotations) {
-    const listed = [
-      ...(await listObjects(state.files, 'files/')),
-      ...(await listObjects(state.annotations, 'annotations/')),
-    ];
+    // Listed here and not with listObjects: the transaction starts in the turn of the last page, before other work can run.
+    const listed = [];
+    for (const [prefix, provider] of [
+      ['files/', state.files],
+      ['annotations/', state.annotations],
+    ]) {
+      let continuation = null;
+      while (provider) {
+        const page = await provider.list(prefix, { pageSize: 5000, continuation });
+        for (const item of page.items) listed.push({ key: item.key, etag: item.etag ?? '*' });
+        continuation = page.continuation;
+        if (!continuation) break;
+      }
+    }
     ({ entries, stale } = await store.transact(
       () => {
         const files = store.state.dataverse?.files ?? {};

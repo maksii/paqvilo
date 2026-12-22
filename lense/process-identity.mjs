@@ -43,15 +43,36 @@ function containerEnded(host, { platform = process.platform, leasesFile = LEASES
 /** Whether a record written on `host` belongs to another host than `here`, one whose processes cannot be judged here. */
 export const isForeignHost = (host, here = lockHost(), leases = {}) => host !== here && !containerEnded(host, leases);
 
-/** True when the process exists (EPERM: it exists but belongs to another account). */
+/** The fields of a /proc/<pid>/stat line from the third, the state, on: a program name can hold spaces and brackets. */
+const procFields = (stat) => stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+
+/**
+ * Whether a Linux process has ended and only waits for its parent to collect it (state Z, no other thread left). It has
+ * released all it held, but still answers signal 0 with its start time unchanged. In a container whose first process
+ * collects nothing it stays until the container ends. macOS and Windows collect what a killed command leaves behind.
+ */
+function uncollected(pid) {
+  if (process.platform !== 'linux') return false;
+  try {
+    const fields = procFields(fsSync.readFileSync(`/proc/${pid}/stat`, 'utf8'));
+    return fields[0] === 'Z' && Number(fields[17]) <= 1;
+  } catch {
+    return false; // hidden by the system, or gone since: the next question tells
+  }
+}
+
+/**
+ * True while the process runs (EPERM: it belongs to another account). Every lock, claim and record that names its owner
+ * by PID is judged by this, so an ended process that nobody has collected never holds one.
+ */
 export function isAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
-    return true;
   } catch (error) {
-    return error.code === 'EPERM';
+    if (error.code !== 'EPERM') return false;
   }
+  return !uncollected(pid);
 }
 
 const WINDOWS_SHELL = 'powershell.exe';
@@ -82,7 +103,7 @@ const psEnvironment = (env = process.env) => ({ ...env, LC_ALL: 'C', TZ: 'UTC' }
 const printedIdentity = (result) => (result.status === 0 ? result.stdout.trim() || null : null);
 
 /** Field 22 of a /proc/<pid>/stat line (the start time since boot). */
-const procStartField = (stat) => stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] ?? null;
+const procStartField = (stat) => procFields(stat)[19] ?? null;
 
 /** Field 22 of /proc/<pid>/stat, or undefined where /proc cannot be read. */
 function procIdentity(pid) {

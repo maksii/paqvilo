@@ -6,7 +6,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { constants, readFileSync } from 'node:fs';
 import { writeJsonStream } from './state-stream.mjs';
 import { DataError } from './data-error.mjs';
-import { isForeignHost, lockHost } from '../../lense/process-identity.mjs';
+import { isAlive, isForeignHost, lockHost } from '../../lense/process-identity.mjs';
 import { renameThroughSharingHoldsAsync } from './record-file-lease.mjs';
 
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -80,9 +80,9 @@ const companion = (file, token, suffix) => `${file}.paqvilo-${token}.${suffix}`;
  * system and machine name (`lockHost`); `ticks` (Linux) is the owner's start in clock ticks since boot. An older
  * toolkit's lock holds only `<pid>:<nonce>`: it names no host, so it is never judged stale here.
  *
- * A lock taken on this host is stale once its owner has ended: no process has its number (`process.kill(pid, 0)`
- * answers ESRCH; EPERM means one runs), the number is this thread's own and the thread holds no lock with that nonce,
- * or (Linux) the live process with that number started at another clock tick. No clock or age is compared: a live
+ * A lock taken on this host is stale once its owner has ended: no process with its number runs (`isAlive`; one that has
+ * ended and that nobody has collected does not), the number is this thread's own and the thread holds no lock with that
+ * nonce, or (Linux) the live process with that number started at another clock tick. No clock or age is compared: a live
  * owner is never reclaimed however long it writes. Residual case: off Linux, an unrelated process that reuses a dead
  * owner's number keeps that lock held (a conflict naming the process) until the process ends.
  *
@@ -136,11 +136,7 @@ function lockRecord(text) {
 }
 async function ownerEnded(record) {
   if (record.pid === process.pid && record.thread === threadId) return !heldNonces.has(nonceOf(record.owner));
-  try {
-    process.kill(record.pid, 0);
-  } catch (error) {
-    return error.code === 'ESRCH';
-  }
+  if (!isAlive(record.pid)) return true;
   if (!record.ticks) return false;
   const ticks = await startTicks(record.pid);
   return ticks !== null && ticks !== record.ticks;

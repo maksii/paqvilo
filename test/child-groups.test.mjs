@@ -1,6 +1,6 @@
 // @test-kind contract: the process trees a killed owner left behind are ended only when they are proved to be its own.
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -8,7 +8,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { childGroupRecorder, endLeftoverGroups } from '../lense/child-groups.mjs';
 import { isAlive, lockHost, START_TOKEN_OPTION } from '../lense/process-identity.mjs';
-import { isRunning } from './helpers/process-state.mjs';
+import { answersSignals, isRunning, SKIP_UNCOLLECTED, uncollectedProcess } from './helpers/process-state.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../mirage/testing/owned-fixture.mjs';
 
 const MARKER = 'a'.repeat(32);
@@ -42,7 +42,7 @@ function processTable(running, { platform = 'linux', ends = ['SIGTERM', 'SIGKILL
       host: OWNER.host,
       isForeign: () => true,
       alive: (pid) => table.has(pid),
-      uncollected: async () => false,
+      over: async () => false,
       identityOf: async (pid) => table.get(pid)?.start ?? null,
       members: async (group) => [...table].filter(([, entry]) => entry.group === group).map(([pid]) => pid),
       carriesMarker: async (pids, marker) => pids.some((pid) => table.get(pid).marker === marker),
@@ -168,6 +168,54 @@ test('Windows ends the recorded wrapper with its tree, by the token on its comma
   }
 });
 
+for (const [name, identity] of [
+  ['with', OWNER.identity],
+  ['without', null],
+])
+  test(`an owner ${name} a recorded start that ends while it is judged does not keep its trees`, async (t) => {
+    const stateDir = await recorded(t, { owner: { ...OWNER, identity } });
+    const { signals, overrides } = processTable({
+      100: { group: 100, start: OWNER.identity },
+      200: { group: 200, start: 'worker-start' },
+    });
+    // It answers the first question and has gone by the next, so that its start time can no longer be read.
+    const answers = [true];
+    const report = await endLeftoverGroups(stateDir, {
+      ...overrides,
+      alive: () => answers.shift() ?? false,
+      identityOf: async (pid) => (pid === OWNER.pid ? null : overrides.identityOf(pid)),
+    });
+    assert.deepEqual(report, { ended: [{ name: 'worker', pid: 200 }], kept: [] });
+    assert.deepEqual(signals, [[-200, 'SIGTERM']]);
+    assert.deepEqual(files(stateDir), []);
+  });
+
+test('an owner whose start cannot be read while it runs keeps its trees', async (t) => {
+  const stateDir = await recorded(t);
+  const { signals, overrides } = processTable({
+    100: { group: 100, start: null },
+    200: { group: 200, start: 'worker-start' },
+  });
+  assert.deepEqual(await endLeftoverGroups(stateDir, overrides), { ended: [], kept: [] });
+  assert.deepEqual(signals, []);
+  assert.equal(files(stateDir).length, 1);
+});
+
+test('an owner that the system is still closing does not keep its trees', async (t) => {
+  const stateDir = await recorded(t);
+  const { overrides } = processTable({
+    100: { group: 100, start: OWNER.identity },
+    200: { group: 200, start: 'worker-start' },
+  });
+  const asked = [];
+  const over = async (pid) => asked.push(pid) > 0;
+  assert.deepEqual(await endLeftoverGroups(stateDir, { ...overrides, over }), {
+    ended: [{ name: 'worker', pid: 200 }],
+    kept: [],
+  });
+  assert.deepEqual(asked, [OWNER.pid]);
+});
+
 test('a recorder marks a Windows tree on the command line and a POSIX tree in its environment', async (t) => {
   const stateDir = await stateFolder(t);
   const windows = childGroupRecorder(stateDir, {
@@ -247,83 +295,38 @@ test(
   },
 );
 
-/**
- * Starts a process whose parent can be stopped: a stopped parent does not collect it when it ends, as the first process
- * of a container that collects nothing. `end()` kills it and resolves once it has ended and still answers signal 0.
- */
-async function uncollectedProcess(t, env = {}) {
-  const script = `const child=require('node:child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{detached:true,stdio:'ignore'});
-    child.once('spawn',()=>console.log(String(child.pid)));setInterval(()=>{},1000);`;
-  const parent = spawn(process.execPath, ['-e', script], {
-    stdio: ['ignore', 'pipe', 'ignore'],
-    env: { ...process.env, ...env },
+test('a tree whose ended process nobody collects counts as ended', { skip: SKIP_UNCOLLECTED }, async (t) => {
+  const stateDir = await stateFolder(t);
+  const recorder = childGroupRecorder(stateDir, { pid: 2 ** 30 }); // an owner that does not run
+  const mark = recorder.launch();
+  const worker = await uncollectedProcess(t, mark.env);
+  recorder.add({ pid: worker.pid }, 'worker', mark);
+  await worker.stopParent();
+  assert.deepEqual(await endLeftoverGroups(stateDir), { ended: [{ name: 'worker', pid: worker.pid }], kept: [] });
+  assert.ok(answersSignals(worker.pid), 'nobody has collected it');
+  assert.equal(await isRunning(worker.pid), false);
+});
+
+test('the trees of a killed owner that nobody has collected are ended', { skip: SKIP_UNCOLLECTED }, async (t) => {
+  const stateDir = await stateFolder(t);
+  const owner = await uncollectedProcess(t);
+  const recorder = childGroupRecorder(stateDir, { pid: owner.pid });
+  const mark = recorder.launch();
+  const worker = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], {
+    detached: true,
+    stdio: 'ignore',
+    env: { ...process.env, ...mark.env },
   });
-  const closed = once(parent, 'close');
-  let pid;
+  const exited = once(worker, 'exit');
   ownedFixture(t).add(async () => {
-    if (pid && (await isRunning(pid))) process.kill(pid, 'SIGKILL');
-    // SIGKILL also ends a stopped process; the system then collects what it left.
-    parent.kill('SIGKILL');
-    await closed;
-  });
-  pid = Number(String((await once(parent.stdout, 'data'))[0]));
-  return {
-    pid,
-    /** Resolves once the parent has stopped, so that it can no longer collect the process. */
-    async stopParent() {
-      const state = () =>
-        spawnSync('ps', ['-o', 'stat=', '-p', String(parent.pid)], { encoding: 'utf8' }).stdout.trim();
-      parent.kill('SIGSTOP');
-      while (!state().startsWith('T')) await new Promise((resolve) => setImmediate(resolve));
-    },
-    async end() {
-      process.kill(pid, 'SIGKILL');
-      while (await isRunning(pid)) await new Promise((resolve) => setImmediate(resolve));
-      assert.ok(isAlive(pid), 'nobody has collected it');
-    },
-  };
-}
-
-test(
-  'a tree whose ended process nobody collects counts as ended',
-  { skip: process.platform === 'win32' && 'only POSIX keeps an ended process for its parent' },
-  async (t) => {
-    const stateDir = await stateFolder(t);
-    const recorder = childGroupRecorder(stateDir, { pid: 2 ** 30 }); // an owner that does not run
-    const mark = recorder.launch();
-    const worker = await uncollectedProcess(t, mark.env);
-    recorder.add({ pid: worker.pid }, 'worker', mark);
-    await worker.stopParent();
-    assert.deepEqual(await endLeftoverGroups(stateDir), { ended: [{ name: 'worker', pid: worker.pid }], kept: [] });
-    assert.ok(isAlive(worker.pid), 'nobody has collected it');
-    assert.equal(await isRunning(worker.pid), false);
-  },
-);
-
-test(
-  'the trees of a killed owner that nobody has collected are ended',
-  { skip: process.platform === 'win32' && 'only POSIX keeps an ended process for its parent' },
-  async (t) => {
-    const stateDir = await stateFolder(t);
-    const owner = await uncollectedProcess(t);
-    const recorder = childGroupRecorder(stateDir, { pid: owner.pid });
-    const mark = recorder.launch();
-    const worker = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], {
-      detached: true,
-      stdio: 'ignore',
-      env: { ...process.env, ...mark.env },
-    });
-    const exited = once(worker, 'exit');
-    ownedFixture(t).add(async () => {
-      worker.kill('SIGKILL');
-      await exited;
-    });
-    recorder.add(worker, 'worker', mark);
-    assert.deepEqual(await endLeftoverGroups(stateDir), { ended: [], kept: [] }, 'the owner still runs');
-    await owner.stopParent();
-    await owner.end();
-    assert.deepEqual(await endLeftoverGroups(stateDir), { ended: [{ name: 'worker', pid: worker.pid }], kept: [] });
-    assert.deepEqual(files(stateDir), []);
+    worker.kill('SIGKILL');
     await exited;
-  },
-);
+  });
+  recorder.add(worker, 'worker', mark);
+  assert.deepEqual(await endLeftoverGroups(stateDir), { ended: [], kept: [] }, 'the owner still runs');
+  await owner.stopParent();
+  await owner.end();
+  assert.deepEqual(await endLeftoverGroups(stateDir), { ended: [{ name: 'worker', pid: worker.pid }], kept: [] });
+  assert.deepEqual(files(stateDir), []);
+  await exited;
+});

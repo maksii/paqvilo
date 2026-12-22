@@ -2,27 +2,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
-import { processIdentity } from '../lense/process-identity.mjs';
+import { isAlive, processIdentity } from '../lense/process-identity.mjs';
 
 const variable = 'PAQ_CI_WORKSPACE_LEASE';
-// Errors other than "no such process" count as alive: a process that cannot be signalled may still own its workers.
-const alive = (pid) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code !== 'ESRCH';
-  }
-};
 // A member (or the owner) still owns the lease while its PID runs the process that joined. An identity that cannot be
 // read while the process runs keeps the lease: an unread identity is never taken for a reused PID. A PID that names no
 // process once the read has ended was reused by a process that ended during the read, so the recorded one has ended.
-export const leaseMemberAlive = (member, isAlive = alive, identityOf = processIdentity) => {
+export const leaseMemberAlive = (member, alive = isAlive, identityOf = processIdentity) => {
   if (!Number.isSafeInteger(member?.pid) || member.pid < 1) return true;
-  if (!isAlive(member.pid)) return false;
+  if (!alive(member.pid)) return false;
   if (typeof member.identity !== 'string') return true;
   const current = identityOf(member.pid);
-  return current === null ? isAlive(member.pid) : current === member.identity;
+  return current === null ? alive(member.pid) : current === member.identity;
 };
 const memberAlive = (member) => leaseMemberAlive(member);
 const valid = (owner) =>
@@ -233,7 +224,7 @@ export async function acquireCiWorkspaceLease(checkout, environment = process.en
     inherited.root === root &&
     inherited.pid === prior.pid &&
     inherited.token === prior.token &&
-    alive(prior.pid)
+    isAlive(prior.pid)
   ) {
     const member = path.join(members, `${process.pid}-${randomUUID()}.json`),
       identity = processIdentity(process.pid);

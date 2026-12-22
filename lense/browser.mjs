@@ -12,6 +12,7 @@ import { interceptOrigin } from './intercept.mjs';
 import { createInspectionProvenanceTransport } from './inspection-provenance-transport.mjs';
 import { refreshUrl } from './navigation.mjs';
 import { printable } from './printable.mjs';
+import { isAlive } from './process-identity.mjs';
 import { pageKey } from './html-rewriter.mjs';
 import {
   browserProfileInfo,
@@ -241,7 +242,7 @@ function removeLegacySessionFile(file) {
 // Chromium holds the profile lock in the user-data root: `lockfile` on Windows and `SingletonLock` on POSIX, a symbolic
 // link to `<hostname>-<pid>`. Both names are checked on every platform. The lock counts as held while its link is
 // present, unless it names another host or a process that has exited.
-export function profileLockPresent(userDataRoot, { hostname = os.hostname(), alive = processIsAlive } = {}) {
+export function profileLockPresent(userDataRoot, { hostname = os.hostname(), alive = isAlive } = {}) {
   return (
     lockFileExists(path.join(userDataRoot, 'lockfile')) ||
     singletonLockHeld(path.join(userDataRoot, 'SingletonLock'), hostname, alive)
@@ -265,16 +266,6 @@ function singletonLockHeld(file, hostname, alive) {
   const match = /^(.*)-(\d+)$/.exec(path.basename(target));
   if (!match) return true;
   return match[1] === hostname && alive(Number(match[2]));
-}
-
-// ESRCH is the only answer that means the process has exited; EPERM means it exists under another account.
-function processIsAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code !== 'ESRCH';
-  }
 }
 
 function throwBrowserLaunchError(err, profileDir, profile, b) {

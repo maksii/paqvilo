@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { detectSourceDialect } from '../../mirage/lib/source-dialect.mjs';
 import { solutionTreeAt } from '../../mirage/lib/solution-schema.mjs';
 import { portalSourceDir } from '../portal-model.mjs';
-import { newStartIdentity, START_TOKEN_OPTION, startTokenOf } from '../process-identity.mjs';
+import { isAlive, newStartIdentity, START_TOKEN_OPTION, startTokenOf } from '../process-identity.mjs';
 
 const SKIP = new Set(['node_modules', 'dist', 'coverage', 'bin', 'obj']);
 const posix = (file) => file.split(path.sep).join('/');
@@ -399,14 +399,6 @@ export async function previewSessions({ kind, file, sites = [], live }) {
 
 const ACTIONS = new Set(['start', 'stop', 'restart']);
 const operationFile = (file) => path.join(path.dirname(file), '.paqvilo', 'setup', 'preview-operation.json');
-const alive = (pid) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code === 'EPERM';
-  }
-};
 const savedAt = (file) =>
   fs.stat(file).then(
     (stat) => stat.mtimeMs,
@@ -437,7 +429,7 @@ export async function previewOperation(file, configuration) {
     for (const key of ['identity', 'revision', 'began']) delete shown[key];
     // The configurations of a folder share this file: what another one started is only waited for.
     const own = owner === undefined || owner === path.basename(file);
-    if (value.state === 'running' && alive(value.pid))
+    if (value.state === 'running' && isAlive(value.pid))
       return { ...shown, cancellable: own && value.step === 'start' && Boolean(runner) };
     if (!own) return null;
     if (value.state === 'running') {

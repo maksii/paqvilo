@@ -7,7 +7,6 @@ import { stopCodeAppDevServer } from './code-app-dev-stop.mjs';
 import { onShutdownSignals } from './signal-forwarding.mjs';
 
 const OUTPUT_TAIL = 4000;
-const POLL_MS = 50;
 /** The code of the error a caller receives when the user interrupts a preStart command. */
 export const PRE_START_INTERRUPTED = 'PRE_START_INTERRUPTED';
 
@@ -35,17 +34,6 @@ const endOf = (child, wrapped) =>
       });
     child.once('exit', (code, signal) => resolve({ code, signal }));
   });
-
-async function groupEnded(pid) {
-  for (;;) {
-    try {
-      process.kill(-pid, 0);
-    } catch {
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-  }
-}
 
 function failureText({ command }, end, log) {
   const how = end.error ? `could not start: ${end.error}` : `failed (${end.signal ?? 'exit code ' + end.code})`;
@@ -97,7 +85,7 @@ export function preStartRunner({
       const end = signal.aborted ? null : await Promise.race([ended, aborted]);
       if (end)
         return end.code === 0 ? null : Object.assign(new Error(failureText(entry, end, log)), { writesFiles: [log] });
-      await stop(child, platform === 'win32' ? ended : ended.then(() => groupEnded(child.pid)));
+      await stop(child, ended);
       throw Object.assign(new Error('Mirage startup was interrupted; the preStart command was stopped.'), {
         code: PRE_START_INTERRUPTED,
       });
