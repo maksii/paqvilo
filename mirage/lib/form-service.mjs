@@ -527,6 +527,16 @@ export function formAttachmentFileProblem(
   return null;
 }
 
+// Whether the server refuses an empty required column, by control kind. The page's own validators check every kind first;
+// a post reaches this rule only when page script removed them. Hosted captures cover the two kinds listed here. Any
+// other kind is refused, which is this simulator's choice until it is recorded.
+const EMPTY_REQUIRED_REFUSED = { text: true, lookup: false };
+function refusesEmptyRequired(field) {
+  const kind = nativeControlKind(field);
+  // A lookup drawn as a drop-down list is another control than the captured one.
+  return EMPTY_REQUIRED_REFUSED[kind === 'lookup' && field.lookupStyle === 'dropdown' ? 'dropdown' : kind] ?? true;
+}
+
 function validateFormAttachmentCount({ count, existing, limit, required, component, text }) {
   const invalid = (code, message) => {
     throw new DataError(message, 400, code, { validationErrors: [{ field: 'AttachFile', code, message }] });
@@ -2361,7 +2371,7 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
       field.richText && !/<img\b/i.test(String(value ?? ''))
         ? empty(richTextRequiredText(value, validationWork))
         : empty(scalar(value));
-    if (field.required && !field.hidden && !field.readOnly && requiredEmpty)
+    if (field.required && !field.hidden && !field.readOnly && requiredEmpty && refusesEmptyRequired(field))
       invalid(field, 'FormFieldRequired', field.requiredMessage || `${field.label} is a required field.`);
     // Native format CustomValidators are server-side, unlike the Web API's
     // JSON type checks. Validate before invoking either local or live providers.
