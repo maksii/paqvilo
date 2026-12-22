@@ -424,7 +424,11 @@ export function parseODataExpression(
     if (ODATA_COMPARISON.has(op)) {
       take();
       conditions++;
-      return { type: 'compare', op, left, right: unary() };
+      const right = unary();
+      // The service ignores what a text function is compared with, `eq false` and `ne true` included (recorded for the
+      // Dataverse and the portal Web API).
+      if (dialect === 'dataverse' && left.type === 'string' && right.kind === 'boolean') return left;
+      return { type: 'compare', op, left, right };
     }
     if (op === 'in') {
       if (dialect !== 'extended')
@@ -902,7 +906,7 @@ export function compileODataPredicate(ast, mapping, ctx) {
           if (resolved && !joined(resolved)) return false;
           const value = subjectFn(row, m, s);
           // A negated text condition takes the rows without a value.
-          if (isEmpty(value)) return ctx.nativeQuery ? false : null;
+          if (isEmpty(value)) return ctx.nativeQuery || ctx.negatedTextMatchesNull ? false : null;
           return matcher(value, resolved?.definition);
         };
       }

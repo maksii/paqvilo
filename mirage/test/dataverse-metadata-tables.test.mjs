@@ -1119,6 +1119,39 @@ test('an image column honours CanStoreFullImage on create and update, in metadat
 const refused = (status, innerCode, message) => (error) =>
   error.status === status && error.details.innerCode === innerCode && error.message === message;
 
+// @test-kind observation: recorded 2026-12-22, two runs: POST Attributes with the name of a column, its other letter case, another type, the primary name, the key and a lookup, on an invented table
+test('a new column cannot take the name of any column of its table, and the refusal repeats the name as sent', async () => {
+  const store = await fixtureStore();
+  const api = fakeApi(store);
+  await createBankAccount(api);
+  const attributes = `${entityPath('new_bankaccount')}/Attributes`;
+  await send(api, 'POST', attributes, { body: column('String', 'new_note', { MaxLength: 20 }) });
+  store.state.mappings.new_bankaccount.fields.new_region = { dataverseType: 'lookup', targets: ['account'] };
+  const before = Object.keys(store.state.mappings.new_bankaccount.fields);
+  for (const [type, name] of [
+    ['String', 'new_note'],
+    ['String', 'new_Note'],
+    ['String', 'NEW_NOTE'],
+    ['Integer', 'new_note'],
+    ['String', 'new_accountname'],
+    ['String', 'new_AccountName'],
+    ['String', 'new_bankaccountid'],
+    ['String', 'new_BankAccountId'],
+    ['String', 'new_region'],
+    ['Memo', 'new_Region'],
+  ])
+    await assert.rejects(
+      send(api, 'POST', attributes, { body: column(type, name) }),
+      refused(
+        400,
+        '0x80047013',
+        `An attribute with the specified name ${name} already exists for entity new_bankaccount.`,
+      ),
+      `${type} ${name}`,
+    );
+  assert.deepEqual(Object.keys(store.state.mappings.new_bankaccount.fields), before, 'nothing is written');
+});
+
 // @test-kind observation: table and column write refusals as live cov-operations-defs 1797628619745 answered them (def-patch-table, def-patch-column, def-put-column-type-change, def-post-column-duplicate, def-post-column-bad-prefix)
 test('PATCH on a table or a column, a column type change, a taken name and a missing prefix answer the live refusals', async () => {
   const store = await fixtureStore();

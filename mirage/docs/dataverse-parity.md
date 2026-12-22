@@ -104,6 +104,10 @@ differences:
 - `in-fiscal-period` is evaluated per value.
 - The last days of a 28-day-period year stay in period 13; a 29 February start falls on 28 February in other years.
 
+A Dataverse query grouped by `fiscal-period` answers text such as `2026-01` with the label "Quarter 1 FY2026", and one
+grouped by `fiscal-year` a number with the label "FY2026", over the Web API and SOAP and in plug-ins, as recorded. A
+group without a date has no value for the alias.
+
 ## Platform changes
 
 Source bootstrap reports Power Pages platform changes as portal diagnostics (bootstrap report, inspect and the panel);
@@ -342,6 +346,12 @@ field declaration. Portal OData retains its own null comparison behavior.
 text column in Liquid `fetchxml`, the portal Web API, the Dataverse Web API and plug-in queries (`FetchExpression` and
 `QueryExpression`). Add a `not-null` condition to leave these rows out. `DoesNotContain` in a `QueryExpression` fails with
 `0x80041120`.
+
+In a `$filter` of the Dataverse and the portal Web API, what `startswith`, `endswith` or `contains` is compared with is
+ignored, as recorded: `startswith(name,'A') eq false` answers the rows that do start with `A`. Write
+`not startswith(name,'A')` for the others; it includes the rows without a value. Mirage reads the `$filter` of List rows
+in a cloud flow, of server logic and of the `activitypointer` view in the same way, and so the filter rows of a flow
+trigger, which are not recorded.
 
 A FetchXML query that is not well-formed XML fails in every lane. Examples are a `<` in an attribute value (write `&lt;`), a
 quote that ends the value early, and an `&` that starts no entity:

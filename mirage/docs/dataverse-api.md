@@ -555,6 +555,8 @@ answers a SOAP fault (HTTP 500):
   `double`, a `bigint` column `long`. A column without a value is not part of `Entity.Attributes`. A retrieved `Entity`
   can be sent back whole: the columns the platform derives (`exchangerate`, `<money>_base`, the parts of a file or image
   column) are left out of the write.
+- `FormattedValues` holds the label of a number, amount, date, choice and yes/no column and the row's name for a lookup;
+  text and ids have none. An amount brings `transactioncurrencyid`, and the key column always comes back, both unasked.
 - `KeyAttributes` take text, number, choice, date and lookup (`EntityReference`) columns.
 - `Upsert` finds the row by `KeyAttributes` when the target has them, whatever its `Id`. A row created that way takes a
   non-empty `Id` of the target; which of the two Dataverse prefers when both name a row is not recorded.
@@ -573,7 +575,9 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   in a POST or PUT turn column security and column auditing on or off. A file or image column's `MaxSizeInKB` (a
   positive integer on PUT), and an image column's `CanStoreFullImage`, are stored on POST and PUT, and every upload
   route enforces the stored `MaxSizeInKB`. A column that a Solution or the platform defines cannot be changed or
-  deleted here (400 `0x80060888`), and a POST with its name answers 400 `0x80047013`; change it in the Solution.
+  deleted here (400 `0x80060888`); change it in the Solution. A POST with the name of a custom column, the
+  primary name, the key or a lookup of the table, in any letter case and with any type, answers 400 `0x80047013` with the
+  name as it was sent. A name without a customization prefix, such as `createdon`, answers 400 `0x80044366`.
 - Alternate keys: `Keys` POST and DELETE (`Keys(<MetadataId>)` or `Keys(LogicalName='…')`). A new key is `Pending`
   with a system job `Create index for {key} for table {table}` that checks its non-empty values under the record
   pipeline's collation: unique values make it `Active`, duplicates make it `Failed` and fail the job naming them.

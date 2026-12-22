@@ -1,5 +1,6 @@
-// Starts a local portal on an invented site: website.yml, the given site settings and initial state, and answers GET
-// requests (GET unless a method and JSON body are given, with any extra request headers) with their status and parsed JSON body; call.rows(table) reads the stored rows.
+// Starts a local portal on an invented site: website.yml, the given site settings, files and initial state, and answers GET
+// requests (GET unless a method and JSON body are given, with any extra request headers) with their status and parsed JSON
+// body; call.rows(table) reads the stored rows and call.url is the portal's address.
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,7 +15,7 @@ function parseJson(body) {
   }
 }
 
-export async function startPortalSite(t, { settings, initial, observed = null, name = 'site' }) {
+export async function startPortalSite(t, { settings = {}, files = {}, initial, observed = null, name = 'site' }) {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), `pp-${name}-`));
   ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
   await fs.writeFile(path.join(directory, 'website.yml'), `adx_websiteid: site\nadx_name: ${name}\n`);
@@ -22,6 +23,7 @@ export async function startPortalSite(t, { settings, initial, observed = null, n
     .map(([key, value]) => `- adx_name: ${key}\n  adx_value: '${value}'`)
     .join('\n');
   await fs.writeFile(path.join(directory, 'sitesetting.yml'), yaml);
+  for (const [file, content] of Object.entries(files)) await fs.writeFile(path.join(directory, file), content);
   const app = await createSimulator({ sourceDir: directory, initial, watch: false, observed });
   ownedFixture(t).add(() => app.close());
   const call = async (route, { method = 'GET', body, headers: extra = {} } = {}) => {
@@ -39,5 +41,6 @@ export async function startPortalSite(t, { settings, initial, observed = null, n
     return { status: response.status, json: parseJson(await response.text()) };
   };
   call.rows = (table) => app.store.snapshot().tables[table];
+  call.url = app.url;
   return call;
 }

@@ -166,7 +166,7 @@ function queryVirtualRecords({
     return execute(params);
   return store.retrieveMultipleOperation(
     logical,
-    sdkQuery ?? odataToSdkQuery(logical, params, store),
+    sdkQuery ?? odataToSdkQuery(logical, params, store, { nullsMatch: true }),
     localIdentity,
     (query) => {
       if (!['QueryExpression', 'QueryByAttribute'].includes(query.$type) || query.entityName !== logical)

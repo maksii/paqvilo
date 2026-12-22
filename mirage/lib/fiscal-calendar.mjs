@@ -146,10 +146,15 @@ export function fiscalPeriodOf(calendar, ms, offset = 0) {
 }
 
 const PERIOD_NAMES = { semiannually: 'Semester', quarterly: 'Quarter', monthly: 'Month' };
-/** The name of a grouped fiscal period "2026-04" in the default formats: "Quarter 4 FY2026". */
-export function fiscalPeriodName(settings, value) {
+/**
+ * The label of a grouped fiscal period "2026-04" or fiscal year 2026 in the default formats: "Quarter 4 FY2026", "FY2026"
+ * (recorded 2026-12-22, two runs); undefined for every other date grouping, whose label is the number's own.
+ */
+export function fiscalGroupLabel(store, grouping, value) {
+  if (grouping === 'fiscal-year' && value != null) return `FY${value}`;
+  if (grouping !== 'fiscal-period' || typeof value !== 'string') return undefined;
   const [year, period] = value.split('-').map(Number);
-  return `${PERIOD_NAMES[fiscalCalendar(settings).name] ?? 'Period'} ${period} FY${year}`;
+  return `${PERIOD_NAMES[fiscalCalendar(store.querySettings()).name] ?? 'Period'} ${period} FY${year}`;
 }
 
 /** The fiscal period `count` periods after (negative: before) { year, period }. */

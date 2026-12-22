@@ -18,7 +18,7 @@ const profile = {
   ],
 };
 const PARENTS = 5001;
-function setup(extraGrants = []) {
+function setup(extraGrants = [], secrets = []) {
   const parents = Array.from({ length: PARENTS }, (_, i) => ({
     x_parentid: id(1000 + i),
     x_name: 'p' + String(i).padStart(5, '0'),
@@ -60,7 +60,7 @@ function setup(extraGrants = []) {
         },
         x_secret: { entitySet: 'x_secrets', idColumn: 'x_secretid', fields: { x_name: { type: 'string' } } },
       },
-      tables: { x_parent: parents, x_child: children, x_secret: [] },
+      tables: { x_parent: parents, x_child: children, x_secret: secrets },
       permissions: [],
       plugins: [],
       settings: { permissionMode: 'enforce' },
@@ -94,6 +94,16 @@ test('List rows answers 5,000 rows with an @odata.nextLink whose skip token read
   const all = await list({ $orderby: 'x_name' }, { pagination: { minimumItemCount: 100000 } });
   assert.deepEqual([all.body.value.length, all.nextLink, all.body['@odata.nextLink']], [PARENTS, undefined, undefined]);
   await assert.rejects(async () => list({ $skiptoken: 'invented' }), { status: 400, code: 'LocalFlowExpression' });
+});
+
+// @test-kind observation: recorded 2026-12-22, two runs: a $filter of the Dataverse Web API that negates a text function or compares it with false; an invented table
+test('a $filter of List rows reads the text functions as the Dataverse Web API does', async () => {
+  const secrets = ['Alpha', 'Beta', null].map((x_name, i) => ({ x_secretid: id(300 + i), x_name }));
+  const { list } = setup([{ entity: 'x_secret', operations: ['read'] }], secrets);
+  const names = async ($filter) =>
+    (await list({ entityName: 'x_secrets', $filter })).body.value.map((row) => row.x_name ?? null);
+  assert.deepEqual(await names("startswith(x_name,'a') eq false"), ['Alpha']);
+  assert.deepEqual(await names("not startswith(x_name,'a')"), ['Beta', null]);
 });
 
 test('fetchXml runs through the secured SDK fetch with the same paging', async () => {
