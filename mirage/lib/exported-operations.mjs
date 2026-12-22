@@ -88,8 +88,8 @@ export function powerPagesFlowPayload(eventData, { portal, portalId = null, site
   return { ...injected, ...(plainObject(eventData) ? eventData : {}), ...injected };
 }
 
-// Whether a flow definition answers with a Response action anywhere (scopes, branches and loops included).
-const answersWithResponse = (actions) =>
+/** Whether a flow definition answers with a Response action anywhere (scopes, branches and loops included). */
+export const answersWithResponse = (actions) =>
   Object.values(actions ?? {}).some(
     (action) =>
       action?.type === 'Response' ||
@@ -1071,7 +1071,8 @@ export function runExportedCloudFlow({
 const FLOW_RESPONSE_TIMEOUT_MS = 120_000;
 
 /**
- * The answer of a Power Pages flow request whose run waited before its Response (runExportedCloudFlow marks it held): the
+ * The answer of a flow request whose run waited before its Response (runExportedCloudFlow marks it held, and so does the
+ * route of an HTTP Request trigger, sim-flow-routes.mjs): the
  * request waits, on the runtime clock, for the resumed run's Response or end, up to FLOW_RESPONSE_TIMEOUT_MS after
  * `requestedAt` (the request's arrival on the store clock; default now). Call it outside the store transaction, since the
  * resume writes. A run still waiting then answers 504 ResponseTimeout (the Power Pages route answers 400 BadGateway) and keeps

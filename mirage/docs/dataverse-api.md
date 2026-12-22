@@ -117,7 +117,8 @@ Three values connect an SDK:
 - **Org URL**: the `origin` from `GET /_sim/api/dataverse`, for example `http://127.0.0.1:53124`; with `tls: true`,
   `tlsOrigin`.
 - **Authority**: `<origin>/<tenantId>`.
-- **Scope**: `<origin>/.default`.
+- **Scope**: `<origin>/.default`. A client that calls [an HTTP flow of the tenant](operations.md#who-can-trigger-an-http-flow)
+  asks for `https://service.flow.microsoft.com//.default`.
 
 Request a token with `client_credentials` (the secret goes in the form body, not the URL), then call `WhoAmI`:
 

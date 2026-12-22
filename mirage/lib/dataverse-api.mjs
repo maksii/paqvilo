@@ -61,7 +61,7 @@ import { charsetPayload, encodeContent, webApiCharset, webApiCoding } from './ht
 import { DataError } from './data-error.mjs';
 import { bypassStepIds as parseBypassStepIds } from './plugin-bypass.mjs';
 import { withPluginRequestTag } from './plugin-request-tag.mjs';
-import { bearerRefusalReason, createAuthority, verifySecret } from './dataverse-auth.mjs';
+import { FLOW_SERVICE_AUDIENCES, bearerRefusalReason, createAuthority, verifySecret } from './dataverse-auth.mjs';
 import { companionApplications } from './companion-credentials.mjs';
 import { executeBatch, parseBatch, refusedBatchType } from './dataverse-batch.mjs';
 import {
@@ -3759,6 +3759,19 @@ export async function startDataverseApi({
       fieldSecurity: () => api.fieldSecurity ?? null,
     });
     api.tdsPort = tds?.port ?? null;
+    // Who calls an HTTP Request trigger (sim-flow-routes.mjs): a token of this tenant for the flow service.
+    api.flowCaller = (header) => {
+      const verdicts = [origin, tlsOrigin]
+        .filter(Boolean)
+        .map((issuer) =>
+          authority.verifyBearer(header, { origin: issuer, tenantId, audiences: FLOW_SERVICE_AUDIENCES }),
+        );
+      const verdict = verdicts.find(({ ok }) => ok) ?? verdicts[0];
+      // The list of allowed users takes e-mail addresses, which can differ from the sign-in name in the token.
+      return verdict.ok
+        ? { ...verdict, email: principals.byObjectId(verdict.claims.oid)?.internalemailaddress ?? null }
+        : verdict;
+    };
 
     return {
       origin,

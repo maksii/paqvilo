@@ -790,6 +790,8 @@ function profileDefaultLocation({ setup, project }) {
           errors.push(error);
         }
       };
+      // A caller that waits for a flow's Response is an active request itself: it is answered before the requests drain.
+      await cleanup(() => organization?.api?.flowRuns?.closeResponses());
       await cleanup(() => watcher?.close());
       // The admin listener stops first: its connections close before the main listener's.
       const adminStopped = stopListener(adminServer);

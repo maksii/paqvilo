@@ -89,10 +89,10 @@ test('runAfter failure handling is explicit and no successful response is invent
     reply: {
       type: 'Response',
       runAfter: { bad: ['Failed'] },
-      inputs: { statusCode: 422, body: "@outputs('bad')?['error']?['code']" },
+      inputs: { statusCode: 422, body: "@actions('bad')?['error']?['code']" },
     },
   });
-  assert.deepEqual(executeFlowDefinition({ definition: d, input: {} }), { status: 422, body: 'LocalFlowExpression' });
+  assert.deepEqual(executeFlowDefinition({ definition: d, input: {} }), { status: 422, body: 'InvalidTemplate' });
   d.actions.reply.runAfter.bad = ['Succeeded'];
   assert.throws(() => executeFlowDefinition({ definition: d, input: {} }), /without a Response/);
 });

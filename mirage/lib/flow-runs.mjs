@@ -202,7 +202,7 @@ export function createFlowRunStore({
     const entry = current();
     if (!entry) return;
     const ended = endedWait({ entry, wait: entry.wait });
-    let outcome = reason === 'timeout' ? timedOut() : { status: 'Succeeded', outputs: {} };
+    let outcome = reason === 'timeout' ? timedOut() : { status: 'Succeeded' };
     if (ended?.status) outcome = ended;
     if (resumeRun) return resumeRun(id, outcome, { waitId });
     if (reason === 'timeout')
@@ -532,7 +532,12 @@ export function createFlowRunStore({
         if (live.wait.secure) {
           live.journal[live.wait.actionPath] = sealedEntry(status, outcome.outputs);
           opened[live.wait.actionPath] = clone(outcome.outputs ?? {});
-        } else live.journal[live.wait.actionPath] = { status, outputs: clone(outcome.outputs ?? {}) };
+        }
+        // The end of a Wait has no outputs.
+        else {
+          const outputs = outcome.outputs ?? (live.wait.kind === 'delay' ? null : {});
+          live.journal[live.wait.actionPath] = { status, outputs: clone(outputs) };
+        }
         live.wait = null;
         delete live.answer;
         active.add(runId);
@@ -741,11 +746,16 @@ export function createHostFlowRuns({
   });
   // Requests held for a waiting run's Response (exported-operations.mjs awaitPortalFlowResponse): runId -> settle callbacks.
   const responseWaiters = new Map();
+  // The answers of runs that ended inside their own suspend() (their child had already ended), before the request could wait
+  // for them. Taken by awaitResponse; ponytail: a run that no request waits for leaves its answer here, bounded to 200 runs.
+  const earlyAnswers = new Map(),
+    suspending = new Set();
   let closed = false;
   const settleWaiters = (runId, value) => {
     const waiters = responseWaiters.get(runId);
     responseWaiters.delete(runId);
     for (const settle of waiters ?? []) settle(value);
+    return Boolean(waiters);
   };
   // Release HTTP requests before a host drains its handlers. Durable run timers belong to the later store close.
   const closeResponses = () => {
@@ -775,6 +785,11 @@ export function createHostFlowRuns({
    * then fails: the request no longer waits for it.
    */
   function awaitResponse(runId, timeoutMs) {
+    if (earlyAnswers.has(runId)) {
+      const answer = earlyAnswers.get(runId);
+      earlyAnswers.delete(runId);
+      return Promise.resolve(answer);
+    }
     return new Promise((resolve, reject) => {
       const scheduler = runs.scheduler();
       const waiters = responseWaiters.get(runId) ?? new Set();
@@ -811,7 +826,13 @@ export function createHostFlowRuns({
     if (answer === REPEATED) return null;
     // A run that waits again without having answered keeps its held requests; any other answer (a Response, the run's end,
     // a failed resume as null) settles them.
-    if (answer?.status !== 'Waiting' || answer.response) settleWaiters(runId, answer ?? { status: 'Failed' });
+    if (answer?.status !== 'Waiting' || answer.response) {
+      const settled = answer ?? { status: 'Failed' };
+      if (!settleWaiters(runId, settled) && suspending.has(runId)) {
+        earlyAnswers.set(runId, settled);
+        if (earlyAnswers.size > 200) earlyAnswers.delete(earlyAnswers.keys().next().value);
+      }
+    }
     return answer;
   }
   async function resumeOnce(runId, outcome, waitId) {
@@ -872,10 +893,19 @@ export function createHostFlowRuns({
   runs.setResumeRun(resumeRun);
   const closeTimers = runs.close;
   const cancelRun = runs.cancel;
+  const suspendRun = runs.suspend;
   const completeRun = runs.complete;
   return Object.assign(runs, {
     flowOf,
     resumeRun,
+    async suspend(runId, wait) {
+      suspending.add(runId);
+      try {
+        return await suspendRun(runId, wait);
+      } finally {
+        suspending.delete(runId);
+      }
+    },
     awaitResponse,
     closeResponses,
     closeResponse,

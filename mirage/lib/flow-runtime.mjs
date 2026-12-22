@@ -23,6 +23,7 @@ import { DATE_FUNCTIONS, evaluateDateFunction, waitDue } from './flow-dates.mjs'
 import { FLOW_EXPRESSION_ARITY, LOCALLY_UNAVAILABLE_FUNCTIONS } from './flow-expression-functions.mjs';
 import { NUMBER_FUNCTIONS, decimalArithmetic, floatDecimals, isDecimalResult } from './flow-number-functions.mjs';
 import { flowTicks } from './flow-ticks.mjs';
+import { inputsFailureText, parameterFailure, selectionFailure } from './flow-template-errors.mjs';
 import { TIME_FUNCTIONS } from './flow-time-functions.mjs';
 import { MAX_TIMER_DELAY, systemClock, systemIds } from './runtime-clock.mjs';
 import { inspectSchema, validateFlowInput } from './flow-input-schema.mjs';
@@ -414,7 +415,7 @@ function inspectRequestTrigger(trigger, settingErrors) {
     };
   }
   if (trigger.kind === 'Http') {
-    requestInputs(['schema', 'method']);
+    requestInputs(['schema', 'method', 'triggerAuthenticationType', 'triggerAllowedUsers']);
     if (trigger.inputs?.method !== undefined && !/^[A-Za-z]+$/.test(String(trigger.inputs.method)))
       settingErrors.push('Request trigger method must be an HTTP method.');
     return {
@@ -1323,13 +1324,19 @@ export function parseFlowExpression(source) {
         const key = parse();
         ws();
         if (source[i++] !== ']') fail('Flow property bracket is missing.');
-        node = checkedNode({ kind: 'property', object: node, key, optional });
+        node = checkedNode({ kind: 'property', object: node, key, optional, source });
       } else if (source[i] === '.') {
         i++;
         const key = /^\w+/.exec(source.slice(i));
         if (!key) fail('Flow property name is missing.');
         i += key[0].length;
-        node = checkedNode({ kind: 'property', object: node, key: { kind: 'literal', value: key[0] }, optional });
+        node = checkedNode({
+          kind: 'property',
+          object: node,
+          key: { kind: 'literal', value: key[0] },
+          optional,
+          source,
+        });
       } else {
         if (optional) fail('Optional property operator needs a property.');
         break;
@@ -1506,6 +1513,9 @@ function evaluateProperty(node, state) {
     parts = typeof key === 'string' && !own(object, key) ? key.split('/') : [key];
   for (const part of parts) {
     if (unsafe(String(part))) fail('Unsafe flow property.');
+    // A text, a number or a yes/no value has no properties, also not behind ?[...].
+    if (object != null && (typeof object !== 'object' || isExactNumeric(object)))
+      throw selectionFailure(node.source, part, object);
     if (object == null || !own(object, part)) {
       if (node.optional) return null;
       fail('Flow expression property is absent.', 400, 'LocalFlowExpression');
@@ -1527,7 +1537,7 @@ function evaluateVariableFunction(n, a, state) {
       return state.results[a[0]].outputs?.body ?? null;
     case 'outputs':
       if (!hasResult(state.results, a[0])) fail('Action output is unavailable.', 400, 'LocalFlowExpression');
-      return state.results[a[0]].outputs;
+      return state.results[a[0]].outputs ?? null;
     case 'actions':
       if (!hasResult(state.results, a[0])) fail('Action output is unavailable.', 400, 'LocalFlowExpression');
       return state.results[a[0]];
@@ -1612,12 +1622,12 @@ function evaluateComparison(n, a, name) {
 }
 // concat() reads null as empty text, as string() and an interpolation do.
 const concatFlowValues = (values) => values.map(flowText).join('');
+function flowLength(value) {
+  if (typeof value !== 'string' && !Array.isArray(value))
+    throw parameterFailure('length', 'an array or a string', value);
+  return value.length;
+}
 function evaluateFlowCollection(n, a) {
-  if (n === 'length') {
-    if (typeof a[0] !== 'string' && !Array.isArray(a[0]))
-      fail('length() requires a string or array.', 400, 'LocalFlowExpression');
-    return a[0].length;
-  }
   if (n === 'empty')
     return (
       a[0] == null ||
@@ -1687,6 +1697,7 @@ function evaluateTextFunction(n, a) {
 function evaluateCollectionFunction(n, a, node) {
   switch (n) {
     case 'length':
+      return flowLength(a[0]);
     case 'empty':
     case 'contains':
       return evaluateFlowCollection(n, a);
@@ -1726,12 +1737,12 @@ const VALUE_FUNCTIONS = {
   ...CONTENT_FUNCTIONS,
   ...NUMBER_FUNCTIONS,
   ...TIME_FUNCTIONS,
-  formdatavalue: ([name, key], state) => formValue(bodyOf(name, state), key),
-  formdatamultivalues: ([name, key], state) => formValues(bodyOf(name, state), key),
-  multipartbody: ([name, index], state) => multipartBody(bodyOf(name, state), index),
-  triggerformdatavalue: ([key], state) => formValue(state.input, key),
-  triggerformdatamultivalues: ([key], state) => formValues(state.input, key),
-  triggermultipartbody: ([index], state) => multipartBody(state.input, index),
+  formdatavalue: ([name, key], state) => formValue('formDataValue', bodyOf(name, state), key),
+  formdatamultivalues: ([name, key], state) => formValues('formDataMultiValues', bodyOf(name, state), key),
+  multipartbody: ([name, index], state) => multipartBody('multipartBody', bodyOf(name, state), index),
+  triggerformdatavalue: ([key], state) => formValue('triggerFormDataValue', state.input, key),
+  triggerformdatamultivalues: ([key], state) => formValues('triggerFormDataMultiValues', state.input, key),
+  triggermultipartbody: ([index], state) => multipartBody('triggerMultipartBody', state.input, index),
   iterationindexes: ([name], state) => iterationIndex(name, state),
 };
 const VALUE_FUNCTION_TOOLS = Object.freeze({ sameValue: (a, b) => sameJsonValue(a, b) });
@@ -1957,7 +1968,7 @@ function evaluateScopeResult(name, state) {
         secure = action.runtimeConfiguration?.secureData?.properties?.includes('outputs');
       return {
         name: child,
-        ...(secure || skipped || template ? {} : { outputs: clone(entry.outputs) }),
+        ...(secure || skipped || template || entry.outputs === undefined ? {} : { outputs: clone(entry.outputs) }),
         startTime: times.startTime ?? null,
         endTime: times.endTime ?? null,
         clientTrackingId: flow.runId,
@@ -2121,6 +2132,14 @@ function flowFailure(failed, text = 'Local triggered flow actions failed') {
       'LocalFlowFailed',
     ),
     failed,
+  );
+}
+/** Who may call an HTTP Request trigger, as its inputs name it (flow-trigger-callers.mjs checkTriggerCaller). */
+export function flowTriggerCallers(definition, store) {
+  const { triggerAuthenticationType, triggerAllowedUsers } = Object.values(definition?.triggers ?? {})[0]?.inputs ?? {};
+  return resolveFlowValue(
+    { triggerAuthenticationType, triggerAllowedUsers },
+    { variables: {}, parameters: flowParameters(definition, store).values, results: {}, items: [] },
   );
 }
 /** A sealed run (tracing): a Secret flow parameter or any secureData action, so no span of the run captures a payload. */
@@ -2352,7 +2371,7 @@ export function executeFlowDefinition({
     terminated = false,
     terminatedFailure = null,
     terminatedCancelled = false,
-    // A Response that failed because its Power Pages caller no longer waits (context.responseClosed).
+    // A Response that failed because its caller no longer waits (context.responseClosed).
     responseClosedFailed = false,
     cancelled = false,
     // The Failed and TimedOut actions of the run, as { key, loops, failed }, without those a later Until iteration settled.
@@ -2428,11 +2447,22 @@ export function executeFlowDefinition({
     until: waitDue(inputs, runClock(), name),
   });
   const packActions = runtime.flowActions?.() ?? {};
+  // An expression that fails while an action is evaluated fails that action as InvalidTemplate. The message around the reason
+  // is recorded for the expressions of the inputs of `name`; for the one of a condition or a loop (null) it is not.
+  const evaluated = (name, evaluate) => {
+    try {
+      return evaluate();
+    } catch (error) {
+      if (error?.code !== 'LocalFlowExpression') throw error;
+      const text = (sealedRun() && error.sealed) || error.message;
+      throw new DataError(name === null ? text : inputsFailureText(name, text), 400, 'InvalidTemplate');
+    }
+  };
   // The data operations of an action (Select, Query, Join, Table, ParseJson) draw through the action's draw context (volatileDraw).
   const dataContext = (name, frame, draws) => {
     const sc = { ...scope(frame), draws };
     return {
-      resolve: (v) => resolveFlowValue(v, sc),
+      resolve: (v) => evaluated(name, () => resolveFlowValue(v, sc)),
       maxIterations,
       validate: validateFlowInput,
       each: (values, fn) =>
@@ -2548,7 +2578,20 @@ export function executeFlowDefinition({
     if (state.first) throw state.first;
     return state.ok;
   };
-  const actionError = (called, error) => {
+  // The error of a failed action that a resume replays from its journal, or that a mock stands for, read from its outputs: what
+  // actionError() gave the call itself, so actions('X')?['error'] is the same before and after a wait.
+  const replayedFailure = (outputs, call) => {
+    const { code = 'LocalFlowError', message } = outputs?.error ?? {};
+    if (typeof message === 'string')
+      return call && code !== 'ActionTimedOut' ? { code: 'ActionFailed', message, cause: { code } } : { code, message };
+    return Number.isInteger(outputs?.statusCode) && outputs.statusCode >= 400 ? answerFailure(outputs) : null;
+  };
+  const answerFailure = ({ statusCode }) => ({
+    code: 'ActionFailed',
+    message: 'The action answered status ' + statusCode + '.',
+  });
+  const actionError = (called, error, failure) => {
+    if (failure && !called) return { error: failure };
     if (error?.code === 'ActionFailed') return { error: { code: error.code, message: error.message } };
     if (called && error)
       return {
@@ -2582,15 +2625,30 @@ export function executeFlowDefinition({
     }
   };
   const endActionSpan = (span, at, status, error, outputs) => {
-    if (capture()) span.output(() => outputs);
+    if (outputs !== undefined && capture()) span.output(() => outputs);
     span.end({
       status: actionSpanStatus(status),
       ...(error ? { error } : {}),
       attributes: { status, ...(attempts.has(at) ? { attempts: attempts.get(at).length } : {}) },
     });
   };
-  const finishStep = ({ name, key, at, action, frame, ctl, span, outputs, status, error, called, started }) => {
-    record(frame, name, { status, outputs, ...actionError(called, error) }, ctl.local, at, started);
+  const finishStep = ({
+    name,
+    key,
+    at,
+    action,
+    frame,
+    ctl,
+    span,
+    outputs,
+    status,
+    error,
+    failure,
+    called,
+    started,
+  }) => {
+    const answer = outputs === undefined ? { status } : { status, outputs };
+    record(frame, name, { ...answer, ...actionError(called, error, failure) }, ctl.local, at, started);
     trace(key, action, status, error, span);
     if (['Failed', 'TimedOut'].includes(status) && !failedAction()?.action.startsWith(key + '/'))
       failures.push({ key, loops: frame.loops, failed: failedActionOf({ key, at, action, status, error }) });
@@ -2614,7 +2672,9 @@ export function executeFlowDefinition({
       key = prefix + name,
       // The step's scope carries its draw context, so the volatile draws of its inputs are keyed by its path (volatileDraw).
       sc = { ...scope(frame), draws: { at: atOf(key, frame), next: 0, tape: volatileTape } },
-      resolve = (v) => resolveFlowValue(v, sc);
+      resolve = (v) => evaluated(name, () => resolveFlowValue(v, sc)),
+      resolveExpression = (v) => evaluated(null, () => resolveFlowValue(v, sc)),
+      test = (v, at = sc) => evaluated(null, () => condition(v, at));
     if (++budget > maxActions || runClock() > deadline)
       fail('Local flow execution limit exceeded.', 504, 'LocalFlowTimeout');
     const statuses = action.runAfter ?? {};
@@ -2669,6 +2729,7 @@ export function executeFlowDefinition({
     let outputs = {},
       status = 'Succeeded',
       error,
+      failure = null,
       called = false;
     // One failure rule for every provider-backed action (connector, Http, child flow, pack action): an answer of 400 or above
     // fails the action with ActionFailed and keeps { statusCode, headers, body } as its outputs. Thrown provider errors and an
@@ -2677,7 +2738,7 @@ export function executeFlowDefinition({
     const failedAnswer = () => {
       if (Number.isInteger(outputs?.statusCode) && outputs.statusCode >= 400) {
         status = 'Failed';
-        error = { code: 'ActionFailed', message: 'The action answered status ' + outputs.statusCode + '.' };
+        error = answerFailure(outputs);
       }
     };
     const iteration = (i, value) => ({
@@ -2693,7 +2754,10 @@ export function executeFlowDefinition({
         unconsumed.delete(at);
         status = override.status ?? 'Succeeded';
         if (!['Succeeded', 'Failed', 'Skipped', 'TimedOut'].includes(status)) fail('Invalid mock action status.');
-        outputs = clone(override.outputs ?? {});
+        // A Wait has no outputs.
+        outputs = action.type === 'Wait' && override.outputs == null ? undefined : clone(override.outputs ?? {});
+        if (['Failed', 'TimedOut'].includes(status))
+          failure = replayedFailure(outputs, action.type !== 'Wait' && mayWait(action));
       } else
         switch (action.type) {
           case 'Compose':
@@ -2750,10 +2814,10 @@ export function executeFlowDefinition({
             break;
           }
           case 'If': {
-            const test = condition(action.expression, sc);
-            if (typeof test !== 'boolean') fail('Flow condition must be boolean.');
-            skip(test ? action.else?.actions : action.actions, key + (test ? '/else/' : '/'), frame);
-            if (!(yield* run(test ? action.actions : action.else?.actions, key + (test ? '/' : '/else/'), frame, span)))
+            const met = test(action.expression);
+            if (typeof met !== 'boolean') fail('Flow condition must be boolean.');
+            skip(met ? action.else?.actions : action.actions, key + (met ? '/else/' : '/'), frame);
+            if (!(yield* run(met ? action.actions : action.else?.actions, key + (met ? '/' : '/else/'), frame, span)))
               status = 'Failed';
             break;
           }
@@ -2765,7 +2829,7 @@ export function executeFlowDefinition({
               action,
               frame,
               span,
-              resolve,
+              resolve: resolveExpression,
               key,
               maxIterations,
               capture,
@@ -2778,7 +2842,7 @@ export function executeFlowDefinition({
             });
             break;
           case 'Switch': {
-            const value = resolve(action.expression),
+            const value = resolveExpression(action.expression),
               entry = Object.entries(action.cases ?? {}).find(([, c]) => equivalent(c.case, value));
             for (const [branch, c] of Object.entries(action.cases ?? {}))
               if (branch !== entry?.[0]) skip(c.actions, key + '/case:' + branch + '/', frame);
@@ -2795,10 +2859,10 @@ export function executeFlowDefinition({
             break;
           }
           case 'Response': {
-            // A Power Pages caller that no longer waits for the run (its request answered, or it never waited): the action fails.
+            // A caller that no longer waits for the run (its request answered, or it never waited): the action fails.
             if (context.responseClosed?.()) {
               responseClosedFailed = true;
-              fail('The Power Pages request no longer waits for this Response.', 400, 'LocalFlowResponseClosed');
+              fail('The caller no longer waits for this Response.', 400, 'LocalFlowResponseClosed');
             }
             const answer = resolve(action.inputs ?? {}),
               code = Number(answer.statusCode ?? 200);
@@ -2878,7 +2942,7 @@ export function executeFlowDefinition({
               iteration,
               run,
               stopped,
-              condition,
+              condition: test,
               scope: (frame) => ({ ...scope(frame), draws: sc.draws }),
               now: (mark) => taped(`${at}|until|${mark}`, runClock),
               recovered: () => recoverLoop(key, frame),
@@ -2930,9 +2994,12 @@ export function executeFlowDefinition({
       if (signal?.aborted && called) status = 'Cancelled';
       else if (cause.status === 504) status = 'TimedOut';
       else status = 'Failed';
-      outputs = { error: { code: cause.code ?? 'LocalFlowError', message: cause.message } };
+      // An action that failed before it called a provider has an error and no outputs (recorded 2026-12-22). A failed call
+      // keeps its error in the outputs too: what a hosted action answers then is not recorded.
+      failure = { code: cause.code ?? 'LocalFlowError', message: cause.message };
+      outputs = called ? { error: failure } : undefined;
     }
-    finishStep({ name, key, at, action, frame, ctl, span, outputs, status, error, called, started });
+    finishStep({ name, key, at, action, frame, ctl, span, outputs, status, error, failure, called, started });
   };
   // The branch scheduler. Every action whose runAfter dependencies have all settled starts at once (concurrent branches run
   // together; a provider call that answers asynchronously leaves its sibling branches running) and a join waits for every
@@ -3595,7 +3662,7 @@ async function withFlowChain(store, chain, fn) {
             ...args.context,
             flow: { processId, name },
             ...(background ? { background } : {}),
-            // A Power Pages request that stopped waiting for this run (flow-runs.mjs closeResponse) fails its Response action.
+            // A request that stopped waiting for this run (flow-runs.mjs closeResponse) fails its Response action.
             ...(typeof runs.responseClosed === 'function' ? { responseClosed: () => runs.responseClosed(runId) } : {}),
             correlationId,
             runId,

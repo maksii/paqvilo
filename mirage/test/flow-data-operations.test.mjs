@@ -14,7 +14,14 @@ const flow = (actions, last) => ({
     Reply: {
       type: 'Response',
       runAfter: { [last]: ['Succeeded', 'Failed', 'TimedOut'] },
-      inputs: { statusCode: 200, body: { status: `@actions('${last}')['status']`, body: `@outputs('${last}')` } },
+      inputs: {
+        statusCode: 200,
+        body: {
+          status: `@actions('${last}')['status']`,
+          body: `@outputs('${last}')`,
+          error: `@actions('${last}')?['error']`,
+        },
+      },
     },
   },
 });
@@ -29,9 +36,9 @@ test('ParseJson parses text, validates the schema and fails on a mismatch', asyn
     flow({ Parse: { type: 'ParseJson', inputs: { content: '{"x_count":"two"}', schema } } }, 'Parse'),
   );
   assert.equal(bad.body.status, 'Failed');
-  assert.equal(bad.body.body.error.code, 'ValidationFailed');
+  assert.equal(bad.body.error.code, 'ValidationFailed');
   const invalid = await run(flow({ Parse: { type: 'ParseJson', inputs: { content: '{', schema: {} } } }, 'Parse'));
-  assert.equal(invalid.body.body.error.code, 'InvalidJSON');
+  assert.equal(invalid.body.error.code, 'InvalidJSON');
 });
 
 // @test-kind observation: https://johnliu.net/blog/2018/6/a-thesis-on-the-parse-json-action-in-microsoft-flow/ reports failures on later null and non-integral scores.
@@ -44,7 +51,7 @@ test('ParseJson checks every array item against the declared integer schema', as
   for (const value of [null, 1.5]) {
     const { body } = await parse(value, 'integer');
     assert.equal(body.status, 'Failed');
-    assert.equal(body.body.error.code, 'ValidationFailed');
+    assert.equal(body.error.code, 'ValidationFailed');
   }
   assert.equal((await parse(4, 'integer')).body.status, 'Succeeded');
   assert.equal((await parse(1.5, 'number')).body.status, 'Succeeded');
@@ -267,7 +274,7 @@ test('a pack flowActions handler runs as a journalled provider-backed action at 
     connectors,
     journal: (path, entry) => journal.push([path, entry.status]),
   });
-  assert.deepEqual(ok.body, { status: 'Succeeded', body: { body: { found: 'ab' } } });
+  assert.deepEqual(ok.body, { status: 'Succeeded', body: { body: { found: 'ab' } }, error: null });
   assert.deepEqual(seen[0], { type: 'x_Lookup', inputs: { code: 'ab' } });
   assert.deepEqual(journal, [['Look', 'Succeeded']]);
   assert.equal(

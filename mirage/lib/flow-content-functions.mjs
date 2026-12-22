@@ -16,6 +16,15 @@ import {
   xmlNodeXml,
   xmlToJson,
 } from './flow-xml.mjs';
+import {
+  formDataFailure,
+  jsonTextFailure,
+  multipartFailure,
+  parameterFailure,
+  repeatedFieldFailure,
+  xmlContentFailure,
+  xpathContentFailure,
+} from './flow-template-errors.mjs';
 import { evaluateXPath } from './flow-xpath.mjs';
 import { decodeContent, headerValue, isContentObject, wrappedText } from './http-content.mjs';
 import { securityElementEscape } from './liquid-dotnet.mjs';
@@ -26,7 +35,10 @@ const fail = (message) => {
 const BINARY = 'application/octet-stream';
 const XML = 'application/xml;charset=utf-8';
 const TEXT = 'text/plain;charset=utf-8';
-const contentObject = (type, bytes) => ({ '$content-type': type, $content: Buffer.from(bytes).toString('base64') });
+const contentObject = (type, bytes, encoding) => ({
+  '$content-type': type,
+  $content: Buffer.from(bytes, encoding).toString('base64'),
+});
 
 /** The text of a value as string(), concat() and an interpolation write it: a content object is its decoded text. */
 export const flowText = (value) => wrappedText(value) ?? flowValueText(value);
@@ -94,38 +106,51 @@ const fieldName = (part) => {
     match = /;\s*name\s*=\s*(?:"((?:[^"\\]|\\[^])*)"|([^;\s]+))/i.exec(disposition);
   return match ? (match[1]?.replaceAll(/\\([^])/g, '$1') ?? match[2]) : null;
 };
-/** The values of a form field: texts of form data, content objects of a multipart body. */
-export function formValues(body, key) {
+/** The values of a form field, for the function `name`: texts of form data, content objects of a multipart body. */
+export function formValues(name, body, key) {
   if (typeof key !== 'string') return fail('The name of a form field must be a string.');
   if (Array.isArray(body?.$formdata))
     return body.$formdata.filter((field) => field?.key === key).map(({ value }) => value);
   if (Array.isArray(body?.$multipart))
     return body.$multipart.filter((part) => fieldName(part) === key).map((part) => part.body);
-  return fail('The body holds no form data.');
+  throw formDataFailure(name, body);
 }
-/** The only value of a form field. */
-export function formValue(body, key) {
-  const values = formValues(body, key);
-  if (values.length > 1) return fail(`There are more than one items matching the field name '${key}'.`);
+/** The only value of a form field, for the function `name`. */
+export function formValue(name, body, key) {
+  const values = formValues(name, body, key);
+  if (values.length > 1) throw repeatedFieldFailure(name, key);
   return values.length ? values[0] : fail(`The form data has no field named '${key}'.`);
 }
-/** The body of the part at a position (from 0) of a multipart body. */
-export function multipartBody(body, index) {
-  if (!Array.isArray(body?.$multipart)) return fail('The body has no parts.');
+/** The body of the part at a position (from 0) of a multipart body, for the function `name`. */
+export function multipartBody(name, body, index) {
+  if (!Array.isArray(body?.$multipart)) throw multipartFailure(name, body);
   if (!Number.isSafeInteger(index) || index < 0 || index >= body.$multipart.length)
     return fail('The body has no part with this index.');
   return body.$multipart[index].body;
 }
 
 // ---- XML and JSON
-const isXml = (content) => /[/+]xml$/i.test(content.type.split(';')[0].trim());
+const mediaType = (content) => content.type.split(';')[0].trim().toLowerCase();
+const isXml = (content) => /[/+]xml$/.test(mediaType(content));
+// The kinds of content that xml() and json() refuse, by the names the service gives them.
+const formKind = (content) => {
+  const type = mediaType(content);
+  if (type === 'application/x-www-form-urlencoded') return 'UrlEncodedFormData';
+  return type.startsWith('multipart/') ? 'Multipart' : null;
+};
+const typedContent = (value) => (isContentObject(value) && value['$content-type'] ? decodeContent(value) : null);
 // The XML text of a value: a text as it is, binary content without the byte order mark that names its encoding.
 const xmlText = (value) => (typeof value === 'string' ? value : wrappedText(value)?.replace(/^\ufeff/, ''));
-function xmlDocument(value, name) {
-  const text = xmlText(value);
-  return text === undefined ? fail(`${name}() requires XML.`) : parseFlowXml(text);
-}
+// xml() keeps XML content as it is and names any other content XML without reading it: only xpath() and json() parse it.
 function xml([value]) {
+  const content = typedContent(value);
+  if (content) {
+    const refused = formKind(content);
+    if (refused) throw xmlContentFailure(refused);
+    return isXml(content)
+      ? contentObject(content.type, trimByteOrderMark([value]).$content, 'base64')
+      : contentObject(XML, content.bytes);
+  }
   const plain = xmlText(value);
   if (plain !== undefined) {
     parseFlowXml(plain);
@@ -136,19 +161,32 @@ function xml([value]) {
   return contentObject(XML, jsonToXml(value));
 }
 function json([value]) {
-  const content = isContentObject(value) && value['$content-type'] ? decodeContent(value) : null;
-  if (content && isXml(content)) return xmlToJson(xmlDocument(value, 'json'));
+  const content = typedContent(value);
+  if (content && isXml(content)) return xmlToJson(parseFlowXml(xmlText(value)));
+  if (typeof value !== 'string' && (!content || formKind(content)))
+    throw parameterFailure('json', 'a string or an XML', value);
+  const text = content ? wrappedText(value) : value;
   try {
-    return parseExactJson(content ? wrappedText(value) : value);
-  } catch {
+    return parseExactJson(text);
+  } catch (error) {
+    if (error instanceof SyntaxError) throw jsonTextFailure(text);
     return fail('Invalid JSON expression value.');
   }
 }
 // An element answers as XML content, any other node as its text.
 const nodeValue = (node) =>
   node.type === 'element' || node.type === 'document' ? contentObject(XML, xmlNodeXml(node)) : xmlNodeText(node);
+function xpathDocument(value) {
+  const text = xmlText(value);
+  if (text === undefined) return fail('xpath() requires XML.');
+  try {
+    return parseFlowXml(text);
+  } catch {
+    throw xpathContentFailure();
+  }
+}
 function xpath([value, expression]) {
-  const result = evaluateXPath(xmlDocument(value, 'xpath'), requireString(expression, 'xpath'));
+  const result = evaluateXPath(xpathDocument(value), requireString(expression, 'xpath'));
   if (Array.isArray(result)) return result.map(nodeValue);
   if (typeof result === 'number' && !Number.isFinite(result))
     return fail('The XPath expression answers no finite number.');
@@ -171,8 +209,18 @@ export const CONTENT_FUNCTIONS = {
   base64,
   encodebase64: base64,
   base64tobinary: ([value]) => contentObject(BINARY, base64Bytes(value, 'base64ToBinary')),
-  base64tojson: ([value]) => json([base64Bytes(value, 'base64ToJson').toString('utf8')]),
-  base64tostring: ([value]) => base64Bytes(value, 'base64ToString').toString('utf8'),
+  base64tojson([value]) {
+    const text = base64Bytes(value, 'base64ToJson').toString('utf8');
+    try {
+      return parseExactJson(text);
+    } catch {
+      return fail('Invalid JSON expression value.');
+    }
+  },
+  base64tostring([value]) {
+    if (typeof value !== 'string') throw parameterFailure('base64ToString', 'a string', value);
+    return base64Bytes(value, 'base64ToString').toString('utf8');
+  },
   decodebase64: ([value]) => base64Bytes(value, 'decodeBase64').toString('utf8'),
   binary,
   datauri: ([value]) =>

@@ -242,13 +242,17 @@ const ROUTES = [
   ['/flow-waits', BOTH, { GET: op('Waiting flow runs', { query: ['state'] }) }],
   ['/flow-waits/{waitId}', BOTH, { POST: body('Answer a wait', { status: 202 }) }],
   ['/flow-triggers', BOTH, { GET: op('Hosted flow triggers') }],
-  ['/flow-triggers/{flowId}', BOTH, { POST: body('Call an HTTP Request trigger; the flow chooses the answer') }],
+  [
+    '/flow-triggers/{flowId}',
+    BOTH,
+    { POST: body('Call an HTTP Request trigger; the flow chooses the answer, waited for up to 120 seconds') },
+  ],
   ['/flow-triggers/{flowId}/callback-url', BOTH, { POST: op('Create the signed callback URL of a trigger') }],
   [
     '/flow-triggers/{flowId}/triggers/{trigger}/paths/invoke',
     BOTH,
     // The signature of the URL authorises the call; its method and body are the trigger's.
-    { '*': op('Signed callback URL of an HTTP Request trigger', { token: false }) },
+    { '*': op('Signed callback URL of an HTTP Request trigger; it may need a bearer token', { token: false }) },
   ],
   ['/connections', BOTH, { GET: op('Connections that sign in with OAuth') }],
   ['/connections/{id}/authorize', BOTH, { POST: op('Start the sign-in of a connection', { status: 202 }) }],

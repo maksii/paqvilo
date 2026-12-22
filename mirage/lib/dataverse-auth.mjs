@@ -213,8 +213,17 @@ const carriesClientCredential = (form, basic) =>
 // A registered application's own API resource (its app id or api://<appId>), for tokens it exposes to its clients.
 const apiResource = (value, apps) =>
   apps.some((app) => [app.appId, `api://${app.appId}`].some((id) => id.toLowerCase() === String(value).toLowerCase()));
+/** The flow service as a token's resource and audience, per cloud, exactly as written
+ * (https://learn.microsoft.com/power-automate/oauth-authentication#audience-values). */
+export const FLOW_SERVICE_AUDIENCES = Object.freeze([
+  'https://service.flow.microsoft.com/',
+  'https://gov.service.flow.microsoft.us/',
+  'https://high.service.flow.microsoft.us/',
+  'https://service.powerautomate.cn/',
+  'https://service.flow.appsplatform.us/',
+]);
 const acceptedResource = (value, origin, apps = []) =>
-  [origin, `${origin}/`].includes(value) ||
+  [origin, `${origin}/`, ...FLOW_SERVICE_AUDIENCES].includes(value) ||
   String(value).toLowerCase() === DATAVERSE_APP_ID ||
   apiResource(value, apps);
 // The one resource named by a scope string (OIDC scopes ignored); null when empty, mixed, or not accepted.
@@ -1284,7 +1293,7 @@ export function createAuthority({
     return reply({ status: 200, body: tokenBody({ version, access, now, audience: resource }) });
   };
 
-  const verifyBearer = (header, { origin, tenantId: tenant = tenantId } = {}) => {
+  const verifyBearer = (header, { origin, tenantId: tenant = tenantId, audiences = [origin, `${origin}/`] } = {}) => {
     if (!header) return { ok: false, reason: 'missing' };
     const match = /^Bearer\s+(\S+)$/i.exec(header);
     const parts = match ? match[1].split('.') : [];
@@ -1304,7 +1313,7 @@ export function createAuthority({
     // auth-forged-signature-right-audience, IDX10214).
     const problem = lifetimeProblem(claims, clock());
     if (problem) return { ok: false, reason: problem };
-    const audienceOk = [claims.aud].flat().some((item) => item === origin || item === `${origin}/`);
+    const audienceOk = [claims.aud].flat().some((item) => audiences.includes(item));
     if (!audienceOk) return { ok: false, reason: 'audience' };
     if (!verifies(`${parts[0]}.${parts[1]}`, parts[2], signingKeys().publicKey))
       return { ok: false, reason: 'signature' };

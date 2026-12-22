@@ -84,7 +84,7 @@ test('a Wait delay suspends the run and the manual scheduler resumes it to Succe
   assert.equal(runs.get(waiting.runId).status, 'Waiting', 'not due yet');
   await scheduler.advance(1);
   assert.equal(runs.get(waiting.runId).status, 'Succeeded');
-  assert.deepEqual(runs.get(waiting.runId).journal.pause, { status: 'Succeeded', outputs: {} });
+  assert.deepEqual(runs.get(waiting.runId).journal.pause, { status: 'Succeeded', outputs: null });
 });
 
 test('an approval wait timeout resumes with TimedOut and the runAfter TimedOut branch runs', async (t) => {

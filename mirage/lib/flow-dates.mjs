@@ -3,6 +3,7 @@
 import { DataError } from './data-error.mjs';
 import { LiquidError, formatNetDate, parseNetDate } from './liquid-dotnet.mjs';
 import { dateCulture } from './liquid-number-format.mjs';
+import { inputsFailureText } from './flow-template-errors.mjs';
 import { systemClock, systemIds } from './runtime-clock.mjs';
 
 const fail = (message, status = 400, code = 'LocalFlowExpression') => {
@@ -144,8 +145,7 @@ function untilInstant(timestamp, name) {
     const word = [...text.matchAll(/[A-Za-z]+/g)].find(([letters]) => !KNOWN_WORDS.has(letters.toLowerCase())),
       detail = word ? ` There is an unknown word starting at index '${word.index}'.` : '';
     fail(
-      `Unable to process template language expressions in action '${name}' inputs at line '0' and column '0': ` +
-        `'The string '${timestamp}' was not recognized as a valid DateTime.${detail}'.`,
+      inputsFailureText(name, `The string '${timestamp}' was not recognized as a valid DateTime.${detail}`),
       400,
       'InvalidTemplate',
     );

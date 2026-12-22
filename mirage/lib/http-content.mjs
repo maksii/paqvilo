@@ -118,6 +118,8 @@ function multipartPart(bytes) {
   const blank = bytes.indexOf('\r\n\r\n'),
     headers = partHeaders(bytes.toString('utf8', 0, Math.max(blank, 0))),
     content = blank < 0 ? Buffer.alloc(0) : bytes.subarray(blank + 4);
+  // A flow lists the size of each part among its headers (recorded 2026-12-22).
+  if (headerValue(headers, 'content-length') === undefined) headers['Content-Length'] = String(content.length);
   return {
     headers,
     body: { '$content-type': headerValue(headers, 'content-type') ?? BINARY, $content: content.toString('base64') },
