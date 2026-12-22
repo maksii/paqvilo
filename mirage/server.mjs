@@ -12157,17 +12157,27 @@ async function startSimulator(options) {
       watched.once('ready', settled);
       watched.once('error', settled);
     });
-    watcher.on('all', (event, file) => {
-      if (closing) return;
+    const scheduleReload = () => {
       watchNotified++;
-      if (file) changedPaths.set(file, event);
-      sourceChanges.note(event, file ?? '');
       clearTimeout(watcherTimer);
       watcherTimer = setTimeout(() => {
         if (closing) return;
         announceWebFiles([...changedPaths]).catch(() => {});
         reload({ watched: true }).catch(() => {});
       }, 250);
+    };
+    watcher.on('all', (event, file) => {
+      if (closing) return;
+      if (file) changedPaths.set(file, event);
+      sourceChanges.note(event, file ?? '');
+      scheduleReload();
+    });
+    // Changes were lost, in the export or outside it: the next pass reads everything, also when one is running now.
+    watcher.on('lost', () => {
+      if (closing) return;
+      sourceChanges.unknown();
+      fullReloadRequested = true;
+      scheduleReload();
     });
     watcher.on('error', (err) => {
       sourceChanges.unknown();

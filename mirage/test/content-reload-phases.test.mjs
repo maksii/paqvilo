@@ -3,6 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { EventEmitter } from 'node:events';
+import { watchFiles } from '../../lense/watch-files.mjs';
+import { settleFileTimes } from './support/file-times.mjs';
 import { editAndSettle, writeSite } from './support/content-reload-site.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
 
@@ -57,7 +60,13 @@ const PHASES = {
   },
   full: {
     'reads the Solution': (t, site) =>
-      holdCall(t, fs, 'stat', (file) => String(file).startsWith(path.join(site.dir, 'solution'))),
+      holdCall(
+        t,
+        fs,
+        'stat',
+        // The watcher compares the watched files after its start, which is not a phase of the reload.
+        (file) => String(file).startsWith(path.join(site.dir, 'solution')) && !calledFrom('watch-files.mjs'),
+      ),
     'calculates the fingerprint': (t, site) =>
       holdCall(t, fs, 'readdir', (folder) => portalFolder(site)(folder) && calledFrom('sourceDirectoryDigest')),
     'starts its transaction': (t, site, app) =>
@@ -89,3 +98,33 @@ for (const [scope, phases] of Object.entries(PHASES))
       assert.match(await page(), /<i>Changed<\/i>.*<output>3:Task 1<\/output>/s);
       assert.equal(app.store.state.mappings.x_task.entitySet, scope === 'full' ? 'x_jobs' : 'x_tasks');
     });
+
+test('files whose changes the watcher loses while a reload is held are applied afterwards', guarded, async (t) => {
+  const site = await writeSite(t);
+  settleFileTimes(t);
+  // This watcher reports only what the test emits, and the comparison that also finds lost changes does not run.
+  const inner = Object.assign(new EventEmitter(), { close: async () => {} });
+  const create = () => {
+    queueMicrotask(() => inner.emit('ready'));
+    return inner;
+  };
+  const sourceWatcher = (roots, options, context) =>
+    watchFiles(roots, options, { ...context, create, checkDelay: 2 ** 30 });
+  const app = await site.start('state', { watch: true, sourceWatcher, tasks: TASKS });
+  const template = 'portal/web-templates/shared/Shared.webtemplate.source.html';
+  const edit = async (text) => {
+    await site.write(template, `<header>${text}</header>`);
+    inner.emit('all', 'change', path.join(site.dir, template));
+  };
+  // The first complete reload looks at every file; from then on a reload relies on the reported ones.
+  for (const text of ['one', 'two']) assert.equal((await editAndSettle(app, () => edit(text))).scope, 'portal-content');
+  const gate = PHASES.content['publishes the rows'](t, site, app);
+  const settled = editAndSettle(app, () => edit('three'));
+  await gate.entered;
+  await EDITS.full(site);
+  inner.emit('raw', 'change', null, { watchedPath: path.join(site.dir, 'portal') });
+  gate.release();
+  assert.equal((await settled).scope, 'full');
+  assert.match(await (await fetch(app.url + '/')).text(), /<header>three<\/header>.*<i>Changed<\/i>/s);
+  assert.equal(app.store.state.mappings.x_task.entitySet, 'x_jobs');
+});

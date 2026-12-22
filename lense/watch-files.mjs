@@ -104,6 +104,8 @@ function watchesChanged(except, sharedStream) {
  * `since` (milliseconds): when the reader of these files began to read them. A file changed after that and before the
  * watcher was ready is announced. Without it that starts when the watcher is ready.
  * `previous`: the watcher this one replaces. What it did not announce any more, this one does.
+ * `lost` is emitted at once when the watcher underneath reports that it lost changes: a reader that relies on the
+ * reported files alone has to read all of them again. The comparison still names the files.
  * `create` is the watcher underneath, `sharedStream` whether other watches can lose its events.
  */
 export function watchFiles(
@@ -128,6 +130,7 @@ export function watchFiles(
   const settleMs = options.awaitWriteFinish?.stabilityThreshold ?? 0;
   let closed = false,
     ready = false,
+    failed = false,
     timer = null,
     running = null,
     burst = { events: 0, last: 0 };
@@ -138,6 +141,11 @@ export function watchFiles(
     // A comparison that runs may have passed the file already: another one follows it.
     timer = setTimeout(() => (running ? running.then(later) : events.check()), checkDelay);
     timer.unref();
+  };
+  const lost = () => {
+    if (closed || !ready) return;
+    events.emit('lost');
+    later();
   };
   const countEvent = () => {
     const now = Date.now();
@@ -211,24 +219,31 @@ export function watchFiles(
     }
     events.emit('all', event, file, ...rest);
   });
-  // A notice without a name (a full buffer), one for a folder only and an error all mean: anything may have changed.
+  // A notice without a name (a full buffer), a changed folder (macOS: scan it again) and an error all mean: anything may
+  // have changed. A new, renamed or removed folder is ordinary work. So is a changed one right after the start: a root
+  // that was just created is reported like that, and the first comparison is still to come.
   inner.on('raw', (event, name, details) => {
     if (closed) return;
     const file = typeof name === 'string' ? path.resolve(details?.watchedPath ?? '', name) : null;
-    if (!file || (isFolder(file) && !options.ignored?.(file))) later();
+    if (!file) lost();
+    else if (isFolder(file) && !options.ignored?.(file)) {
+      if (event === 'change' && state.checked) lost();
+      else later();
+    }
     events.emit('raw', event, name, details);
   });
   inner.on('error', (error) => {
     if (closed) return;
-    later();
+    failed ||= !ready;
+    lost();
     events.emit('error', error);
   });
-  inner.on('lost', later);
+  inner.on('lost', lost);
   inner.on('ready', () => {
     if (closed) return;
     // The watcher underneath started again: what happened in between was not reported.
     if (ready) {
-      later();
+      lost();
       return;
     }
     state.since ??= Date.now();
@@ -236,6 +251,8 @@ export function watchFiles(
     later();
     watchesChanged(later, sharedStream);
     events.emit('ready');
+    // Its reader may have gone on after the error, without a watcher.
+    if (failed) lost();
   });
   events.add = (paths) => {
     watched.push(...[paths].flat());

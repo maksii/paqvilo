@@ -58,14 +58,19 @@ async function savedState(folder) {
   );
 }
 
-async function templateEditCost(t, { rows, solutionFiles }) {
-  const site = await writeSite(t, views(solutionFiles));
+/** Starts with a watcher whose first comparison of the watched files is done: it belongs to the start, not to an edit. */
+async function startCompared(site, options) {
   let watcher;
   const sourceWatcher = (...watched) => (watcher = watchSources(...watched));
-  const app = await site.start('state', { watch: true, sourceWatcher, tasks: tasks(rows) });
+  const app = await site.start('state', { watch: true, sourceWatcher, ...options });
   await app.settle();
-  // The comparison of the watched files that follows the start belongs to the start, not to the edit.
   await watcher.check();
+  return app;
+}
+
+async function templateEditCost(t, { rows, solutionFiles }) {
+  const site = await writeSite(t, views(solutionFiles));
+  const app = await startCompared(site, { tasks: tasks(rows) });
   const saved = await savedState(path.join(site.dir, 'state'));
   const work = { ...workOf(app.store) };
   let last;
@@ -393,7 +398,7 @@ const snippets = (count) =>
 /** What each kind of reload looks at in the export, apart from the edited template. */
 async function filesLookedAt(t, count) {
   const site = await writeSite(t, snippets(count));
-  const app = await site.start('state', { watch: true });
+  const app = await startCompared(site);
   const portal = path.join(site.dir, 'portal'),
     edited = path.relative(portal, path.join(site.dir, TEMPLATE));
   const edit = (mark) => async () => site.write(TEMPLATE, `${await site.read(TEMPLATE)}<!-- ${mark} -->`);

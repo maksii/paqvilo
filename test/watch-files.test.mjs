@@ -141,6 +141,43 @@ for (const [name, trigger] of Object.entries({
     await found;
   });
 
+test('a reader is told that changes were lost, but not for ordinary folder work', async (t) => {
+  const dir = folder(t, { 'sub/a.yml': 'one' });
+  const { inner, watcher } = watching(t, dir);
+  let lost = 0;
+  watcher.on('lost', () => lost++);
+  watcher.on('error', () => {});
+  const told = (notice) => {
+    const before = lost;
+    notice();
+    return lost - before;
+  };
+  const raw = (event, name) => () => inner.emit('raw', event, name, { watchedPath: dir });
+  const fail = () => inner.emit('error', new Error('Invented watcher failure.'));
+  assert.equal(told(fail), 0, 'nothing relies on a watcher that is not ready');
+  assert.equal(
+    told(() => inner.emit('ready')),
+    1,
+    'it became ready late, after an error',
+  );
+  assert.equal(told(raw('change', 'sub')), 0, 'the first comparison is still to come');
+  await watcher.check();
+  assert.equal(told(raw('change', 'sub')), 1, 'scan this folder again');
+  assert.equal(told(raw('change', null)), 1, 'the buffer was full');
+  assert.equal(told(fail), 1);
+  assert.equal(
+    told(() => inner.emit('lost')),
+    1,
+  );
+  assert.equal(
+    told(() => inner.emit('ready')),
+    1,
+    'it started again',
+  );
+  assert.equal(told(raw('rename', 'sub')), 0, 'a new folder');
+  assert.equal(told(raw('change', 'sub/a.yml')), 0);
+});
+
 test('a single save is not followed by a comparison, and asking for one covers the one still to come', async (t) => {
   const dir = folder(t, { 'a.yml': 'one' });
   t.mock.timers.enable({ apis: ['setTimeout'] });
