@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CLR_SKIP } from './fixtures/clr-sdk.mjs';
-import { checkPagedSuites, paged } from './support/paged-suites.mjs';
+import { checkPagedSuites, paged, SUITE_LIMIT } from './support/paged-suites.mjs';
 
 const areas = {
   'cloud flows': ['flow-triggers', 'flow-runs', 'portal-cloud-flow-hosted'],
@@ -12,12 +12,14 @@ const areas = {
   'outbox and queues': ['outbox', 'outbox-producers', 'connector-approvals-queue'],
 };
 
+// Each test runs a whole suite in its own process, so the limit is one for a suite and not for a single test.
 for (const [area, suites] of Object.entries(areas))
-  test(
-    `${area}: every table can be paged, and no paged row is copied as plain data`,
-    { skip: area === 'C# plug-ins' && CLR_SKIP },
-    (t) => checkPagedSuites(t, suites),
-  );
+  for (const suite of suites)
+    test(
+      `${area}, ${suite}: every table can be paged, and no paged row is copied as plain data`,
+      { skip: area === 'C# plug-ins' && CLR_SKIP, timeout: SUITE_LIMIT },
+      (t) => checkPagedSuites(t, [suite]),
+    );
 
 test('the guard reports each kind of copy, and not the one of the record-aware cloner', async (t) => {
   const seen = async (kind) => {
