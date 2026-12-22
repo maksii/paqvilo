@@ -1,16 +1,19 @@
 // Detached runner of a /_setup/ preview operation (lense/setup/preview.mjs): runs `paqvilo mirage stop` and/or
 // `paqvilo mirage start` for one configuration and site, and records progress in the operation file.
-// Arguments: <operation file> <start|stop|restart> <--config|--project> <file> [site] [resolved selection]
+// Arguments: <operation file> <start|stop|restart> <--config|--project> <file> <site> <resolved selection>
+// [--start-token <token>], which identifies this process on Windows (lense/process-identity.mjs).
 import fs from 'node:fs';
 import path from 'node:path';
+import { processIdentity } from '../process-identity.mjs';
 import { runMirageStep, stopSelectedPreview } from './preview-step.mjs';
 
-const [target, action, flag, file, site, encoded] = process.argv.slice(2);
+const [target, action, flag, file, site, encoded, , token] = process.argv.slice(2);
+const identity = token ? `token:${token}` : processIdentity(process.pid);
 const selection = JSON.parse(encoded ?? 'null');
 const record = (value) =>
   fs.writeFileSync(
     target,
-    JSON.stringify({ action, site: site || null, pid: process.pid, at: new Date().toISOString(), ...value }),
+    JSON.stringify({ action, site: site || null, pid: process.pid, identity, at: new Date().toISOString(), ...value }),
   );
 
 const options = selection ? ['--portals', 'selected', '--source-profile', selection.profile] : [];

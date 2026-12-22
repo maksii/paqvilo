@@ -1870,12 +1870,12 @@ async function quickSave(edits, saveForm) {
   finishQuickEdit(step);
 }
 function previewStep(action) {
-  if (action === 'stop' || action === 'restart') return 'stop';
-  return 'start';
+  return action === 'start' ? 'start' : 'stop';
 }
 async function previewAction(action, pid) {
   const target = quickTarget();
-  if (!target || previewWrite || preview?.operation?.state === 'running') return;
+  const cancel = action === 'cancel';
+  if (!target || previewWrite || (!cancel && preview?.operation?.state === 'running')) return;
   if (
     action === 'stop' &&
     liveRuntime() &&
@@ -1912,9 +1912,12 @@ async function previewAction(action, pid) {
     });
     preview = { ...preview, operation: data.operation };
     previewError = '';
+    if (cancel) notice('Preview stopped.');
   } catch (error) {
     preview = { ...preview, operation: previousOperation };
-    previewError = error.message;
+    // A start that goes on shows no error in its step.
+    if (cancel) notice(error.message, true);
+    else previewError = error.message;
   } finally {
     previewWrite = false;
   }

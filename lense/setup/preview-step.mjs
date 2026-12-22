@@ -7,8 +7,8 @@ import { fileURLToPath } from 'node:url';
 const BIN = fileURLToPath(new URL('../../bin/paqvilo.mjs', import.meta.url));
 
 // A stop waits for the work its runtime finishes, while the page can start no other operation. After this limit only the
-// wait ends, never the runtime. `mirage start` has limits of its own: one here would end the command, and its runtime
-// would go on starting without it.
+// wait ends, never the runtime. A start has no limit here: `mirage start` limits the silence of its runtime, and its
+// preStart commands may take as long as they need. The page can cancel a start (cancelPreviewStart in preview.mjs).
 const STOP_LIMIT_MS = 180_000;
 const STILL_STOPPING =
   'The preview has not stopped yet: it is still finishing its work. Check its status again in a moment.';

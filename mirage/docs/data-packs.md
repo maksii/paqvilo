@@ -371,10 +371,11 @@ profiles:
   If a child exits unexpectedly, Mirage stops its peers, restores the previous values and outbound policy, and
   reports `startupPreset.companionServices: stopped`. Stop Mirage before restarting the profile.
 - Services stop with the runtime, together with the processes they started. This also applies when a terminal closes
-  (`SIGHUP`) or when the `mirage dev` or `mirage serve` command is killed. If the runtime is killed,
-  its services end with it on Windows. On macOS and Linux, the next `mirage start`, `mirage dev` or `mirage stop` in the
-  same state folder ends the services it left behind. Paqvilo ends a process group only when its start time or its
-  private marker matches the record. Otherwise it leaves the group running and reports it.
+  (`SIGHUP`) or when the `mirage dev` or `mirage serve` command is killed. Windows gives `mirage serve` only about
+  five seconds after its window is closed. Work that needs longer is cut off, so stop it with **Ctrl+C**. If the runtime
+  is killed, its services end with it on Windows. On macOS and Linux, the next `mirage start`, `mirage dev` or
+  `mirage stop` in the same state folder ends the services it left behind. Paqvilo ends a process group only when its
+  start time or its private marker matches the record. Otherwise it leaves the group running and reports it.
 - `outbound: loopback-only` refuses HTTP calls of a service, and of the processes it starts, to other hosts.
   See [Outbound guard](#outbound-guard).
 - `stdin: pipe` lets a service end by itself when the runtime is killed: its standard input stays open, without data,

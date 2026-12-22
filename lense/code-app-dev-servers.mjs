@@ -18,14 +18,15 @@ function listenerKey(url) {
   return `${url.protocol}//loopback:${port}`;
 }
 // Only servers Paqvilo starts are refused on a shared listener; user-run apps may point at one server.
-function refuseSharedListeners(apps) {
+// `sameApp(first, app)` allows two entries on one listener that are one app.
+export function refuseSharedListeners(apps, sameApp = () => false) {
   const seen = new Map();
   for (const app of apps) {
     if (!app.devServer || !app.localAppUrl) continue;
     const url = appUrl(app),
       key = listenerKey(url),
       first = seen.get(key);
-    if (first)
+    if (first && !sameApp(first, app))
       throw new Error(
         `Code apps ${first.name} and ${app.name} share the dev server ${url.origin}; give each app its own port.`,
       );

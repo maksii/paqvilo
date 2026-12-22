@@ -7,6 +7,7 @@ import { setupTemplates } from './templates.mjs';
 import { settingsCatalogue } from './settings-catalogue.mjs';
 import { plannedTopology } from './topology.mjs';
 import {
+  cancelPreviewStart,
   exportCandidates,
   freePort,
   listFolders,
@@ -499,6 +500,11 @@ export async function createSetupHandler(options = {}) {
       else if (pathname === '/_setup/api/preview' && req.method === 'POST') {
         verified(req, origin);
         const { action, site = null, pid } = await body(req);
+        // A configuration file has one operation at a time, so a cancel names no target.
+        if (action === 'cancel') {
+          respond(res, 200, { operation: await cancelPreviewStart(store.file) });
+          return true;
+        }
         remember(await store.snapshot());
         if (store.kind !== 'project' && !sites.some((item) => item.id === site))
           throw setupError('Choose a configured target to run.');

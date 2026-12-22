@@ -9,13 +9,17 @@ import { randomInt } from 'node:crypto';
 const FIRST = 20_000;
 const END = 32_000;
 const ATTEMPTS = 50;
-// EACCES: Windows reserves port ranges (Hyper-V, WSL) that refuse a bind; such a port is skipped like a used one.
+// EACCES: Windows refuses a port that another program holds exclusively, or one in a reserved range (Hyper-V, WSL); it is
+// skipped like a used one.
 const UNAVAILABLE = new Set(['EADDRINUSE', 'EACCES']);
 
-/** Why Windows refuses a port that no program uses, from the `code` of the failed listen; '' for any other failure. */
+/**
+ * What makes Windows refuse a port with EACCES, the `code` of the failed listen: an exclusive use of the port, which
+ * includes every port of http.sys, or a reserved range. The code does not say which. '' for any other failure.
+ */
 export const windowsRefusal = (port, code, platform = process.platform) =>
   platform === 'win32' && code === 'EACCES'
-    ? `Windows refuses port ${port} (EACCES): it is often in a range reserved for Hyper-V, WSL or Docker, which "netsh int ipv4 show excludedportrange protocol=tcp" lists.`
+    ? `Windows refuses port ${port} (EACCES): another program holds it exclusively (IIS or another http.sys service), or it is in a range reserved for Hyper-V, WSL or Docker, which "netsh int ipv4 show excludedportrange protocol=tcp" lists.`
     : '';
 
 /** The code a listen on `port` fails with now, or null. */

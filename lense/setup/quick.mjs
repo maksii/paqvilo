@@ -809,8 +809,15 @@ function renderRunStep({ state, esc, target, session, operation, restartHint, pr
   if (live) return live;
   if (checking)
     return '<p class="quick-busy" role="status"><span class="quick-spinner" aria-hidden="true"></span>Checking whether your project is running…</p>';
-  if (operation?.state === 'running')
-    return `<p class="quick-busy" role="status"><span class="quick-spinner" aria-hidden="true"></span>${esc(operation.step === 'stop' ? 'Stopping the preview…' : 'Starting the preview… this can take a minute.')}</p>`;
+  if (operation?.state === 'running') {
+    const stopping = operation.step === 'stop';
+    // The preStart commands of a project can take any time. An operation without a PID has not begun yet.
+    const cancel =
+      !stopping && operation.pid
+        ? '<div class="toolbar"><button type="button" class="button" data-preview="cancel">Cancel start</button></div>'
+        : '';
+    return `<p class="quick-busy" role="status"><span class="quick-spinner" aria-hidden="true"></span>${esc(stopping ? 'Stopping the preview…' : 'Starting the preview… this can take a minute.')}</p>${cancel}`;
+  }
   // A failed start shows its reason without the startup log lines; the full message stays one click away.
   const failed = operationFailure(operation, target, esc);
   const error = previewError ? kitNotice(esc, previewError) : '';

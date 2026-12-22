@@ -172,7 +172,7 @@ test('a port in use names the port, --port 0 and whoami', async (t) => {
   }
 });
 
-test('a port that Windows refuses is not reported as used by another process', async (t) => {
+test('a port that Windows refuses names its causes, not a Mirage session to stop', async (t) => {
   const work = await workspace(t);
   work.host.portAvailable = async () => false;
   work.host.portRefusal = (port) => askWindowsRefusal(port, { platform: 'win32', codeOf: async () => 'EACCES' });
@@ -180,7 +180,10 @@ test('a port that Windows refuses is not reported as used by another process', a
   await work.writeCatalogue(config);
   const { status, stderr } = await work.run(['mirage', 'start', '--config', config, '--port', '50450']);
   assert.equal(status, 1);
-  assert.match(stderr, /^paqvilo: Windows refuses port 50450 .* Pass --port 0 \(any free port\) or another --port\.$/m);
+  assert.match(
+    stderr,
+    /^paqvilo: Windows refuses port 50450 .*another program holds it exclusively.* Pass --port 0 \(any free port\) or another --port\.$/m,
+  );
   assert.doesNotMatch(stderr, /another process|stop that session/);
   assert.deepEqual(work.host.launches, []);
 });

@@ -580,7 +580,10 @@ async function lockOwnership(
   return started > holder.at + REUSED_AFTER_MS ? 'reused' : 'held';
 }
 
-/** When each live PID of a record was last asked about: the question starts PowerShell, and the setup page polls. */
+/**
+ * The last answer about each live PID of a record and its time: the question starts PowerShell, and the setup page polls.
+ * A reused PID stays reused; a process that still ran is asked about again.
+ */
 const reuseAsked = new Map();
 const REUSE_ASKED_AGAIN_MS = 30_000;
 /**
@@ -593,10 +596,12 @@ export async function recordedPidReused(
   at,
   { startTimeOf = processStartTimeMs, platform = process.platform, signal } = {},
 ) {
+  if (platform !== 'win32') return false;
   const key = `${pid} ${at}`;
-  if (platform !== 'win32' || Date.now() - reuseAsked.get(key) < REUSE_ASKED_AGAIN_MS) return false;
+  const last = reuseAsked.get(key);
+  if (last && (last.reused || Date.now() - last.asked < REUSE_ASKED_AGAIN_MS)) return last.reused;
   const reused = (await lockOwnership({ pid, at }, { startTimeOf, platform, signal })) === 'reused';
-  if (!reused) reuseAsked.set(key, Date.now());
+  reuseAsked.set(key, { reused, asked: Date.now() });
   return reused;
 }
 
@@ -1870,34 +1875,49 @@ function endSessionOnLastRuntimeExit(portals, controller, runtimeEnded) {
   return runtimes;
 }
 
-async function startProjectCodeApps(cfg, launch, session, controller, paths) {
+async function declaredCodeApps(cfg, launch) {
   const project = launch.project ? await loadProject(launch.project) : null;
   const entries = project?.codeApps ?? cfg.mirageConfig?.codeApps ?? [];
   const root = project ? path.dirname(project.configFile) : cfg.configDir;
   const { loadCodeApps } = await import('../../mirage/lib/code-apps-config.mjs');
-  const apps = loadCodeApps(entries, root);
+  return loadCodeApps(entries, root);
+}
+
+async function startCodeAppServers(apps, session, controller, paths) {
   const { startCodeAppDevServers } = await import('../code-app-dev-servers.mjs');
-  const servers = await startCodeAppDevServers(apps, {
+  return startCodeAppDevServers(apps, {
     signal: controller.signal,
     mirageUrl: codeAppRuntimeOrigin(session),
     groups: childGroupRecorder(ownershipFolder(paths)),
     onFailure: (error) => controller.abort(error),
   });
-  return { apps, servers };
+}
+
+async function startProjectCodeApps(cfg, launch, session, controller, paths) {
+  const apps = await declaredCodeApps(cfg, launch);
+  return { apps, servers: await startCodeAppServers(apps, session, controller, paths) };
 }
 
 /**
  * Starts the Code App dev servers that the portals of a session declare and adds them to `started`. Portals of one
- * project file declare the same apps: they start once, for the runtime of the portal that comes first.
+ * project file declare the same apps: they start once, for the runtime of the portal that comes first. An app that
+ * portals of several files declare starts once too; two apps on one address are refused before any server starts.
  */
 async function startPortalCodeApps(portals, controller, paths, started) {
   const projects = new Set();
+  const declared = [];
   for (const { cfg, session } of portals) {
     const { project } = session.launch;
     if (project && projects.has(project)) continue;
     projects.add(project);
-    started.push((await startProjectCodeApps(cfg, session.launch, session, controller, paths)).servers);
+    declared.push({ session, apps: await declaredCodeApps(cfg, session.launch) });
   }
+  const { refuseSharedListeners } = await import('../code-app-dev-servers.mjs');
+  refuseSharedListeners(
+    declared.flatMap(({ apps }) => apps),
+    (first, app) => path.relative(first.dir, app.dir) === '',
+  );
+  for (const { session, apps } of declared) started.push(await startCodeAppServers(apps, session, controller, paths));
 }
 
 const closeCodeAppServers = (servers) =>

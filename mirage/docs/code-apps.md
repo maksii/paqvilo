@@ -244,7 +244,8 @@ descendants holding inherited handles. Keep dev commands in the foreground.
 
 A session with several portals (`--portals all`, or a project with more than one portal) starts the servers of each
 project once. `PAQVILO_MIRAGE_URL` then names the runtime of the portal that opens first, and the browser opens that
-portal instead of the workbench.
+portal instead of the workbench. Portals that declare the same app folder and address share one server. Different
+`devServer` apps on one address are refused, as in one portal.
 
 ## Run the invented example
 

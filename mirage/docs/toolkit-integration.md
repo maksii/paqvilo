@@ -180,8 +180,10 @@ as the recorded one, or does not end, is left alone and listed under `keptServic
 
 A foreground `mirage serve` process has no ownership record. `status` labels it `foreground` and `stop` reports its URL
 and PID under `foreground` in `--json` and leaves it running. End it with **Ctrl+C** in its terminal, or send `SIGINT`,
-`SIGTERM` or `SIGHUP` to the `paqvilo` process you started (macOS and Linux). On Windows **Ctrl+Break** and closing the
-terminal window stop `mirage serve` and `mirage dev` like **Ctrl+C**.
+`SIGTERM` or `SIGHUP` to the `paqvilo` process you started (macOS and Linux). On Windows **Ctrl+Break** stops
+`mirage serve` and `mirage dev` like **Ctrl+C**. Closing the terminal window stops them too, but Windows gives
+`mirage serve` only about five seconds to end. Requests, background jobs and saves that need longer are cut off, and the
+discovery file `session-<pid>.json` can stay. Use **Ctrl+C** to let `mirage serve` finish its work.
 
 A graceful stop finishes the background jobs and saves that are pending. When it takes longer than a few seconds,
 `mirage serve`, `mirage dev` and `mirage stop` say on stderr what they wait for, with a count: requests, background

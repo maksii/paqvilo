@@ -235,8 +235,8 @@ A rejected duplicate option is `invalid_argument`.
 - A path that cannot be read names its option: `--source portal cannot be accessed (permission denied); check its
 permissions.`
 - A port in use names the port, `--port 0` and the `paqvilo mirage whoami --url` command that shows whether a Mirage
-  uses it. A port in a range that Windows reserved is reported as refused by Windows, with the `netsh` command that lists
-  those ranges.
+  uses it. A port that Windows refuses is reported with both causes: another program, such as IIS, holds it exclusively,
+  or it is in a range that Windows reserved. The message has the `netsh` command that lists those ranges.
 - A Secret environment variable with a plain value names the Solution file, startup profile, project file or deployment
   profile that holds the value, and never the value.
 

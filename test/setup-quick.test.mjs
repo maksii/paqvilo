@@ -372,6 +372,8 @@ test('preview operations need the setup token, a known action and a configured t
   assert.equal((await post({ action: 'start', site: 'invented' }, null)).status, 403);
   assert.equal((await post({ action: 'deploy', site: 'invented' })).status, 400);
   assert.equal((await post({ action: 'start', site: 'other' })).status, 400);
+  assert.equal((await post({ action: 'cancel' }, null)).status, 403);
+  assert.equal((await post({ action: 'cancel' })).status, 409, 'nothing is starting');
   const status = await (await fetch(new URL('api/preview', server.url))).json();
   assert.deepEqual(status, { sessions: [], operation: null });
   assert.equal(

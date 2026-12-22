@@ -1,5 +1,7 @@
 // @test-kind contract: a port released for another process stays outside the range the system assigns to other sockets.
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import test from 'node:test';
 import { askWindowsRefusal, holdLoopbackPort } from '../lib/loopback-port.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
@@ -40,10 +42,34 @@ test('a refused address is reported and an exhausted range names itself', async 
   );
 });
 
-test('only a listen that Windows refuses with EACCES is worded as a reserved port', async () => {
+const BOTH_CAUSES =
+  /^Windows refuses port \d+ \(EACCES\): another program holds it exclusively .*, or .*netsh int ipv4 show/;
+
+test('only a listen that Windows refuses with EACCES names an exclusive use and a reserved range', async () => {
   const asked = (platform, code) => askWindowsRefusal(50_450, { platform, codeOf: async () => code });
-  assert.match(await asked('win32', 'EACCES'), /^Windows refuses port 50450 \(EACCES\): .*netsh int ipv4 show/);
+  assert.match(await asked('win32', 'EACCES'), BOTH_CAUSES);
   assert.equal(await asked('win32', 'EADDRINUSE'), '');
   assert.equal(await asked('win32', null), '', 'the port was released meanwhile');
   assert.equal(await asked('linux', 'EACCES'), '');
 });
+
+test(
+  'a port that a program holds exclusively is not only called reserved',
+  { skip: process.platform !== 'win32' && 'only Windows refuses such a port with EACCES' },
+  async (t) => {
+    const script =
+      '$held = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Any, 0); $held.ExclusiveAddressUse = $true; ' +
+      '$held.Start(); [Console]::Out.WriteLine($held.LocalEndpoint.Port); [void][Console]::In.ReadLine()';
+    const holder = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      stdio: ['pipe', 'pipe', 'inherit'],
+      windowsHide: true,
+    });
+    const ended = once(holder, 'exit');
+    ownedFixture(t).add(async () => {
+      holder.stdin.end();
+      await ended;
+    });
+    const [port] = await once(holder.stdout.setEncoding('utf8'), 'data');
+    assert.match(await askWindowsRefusal(Number(port)), BOTH_CAUSES);
+  },
+);

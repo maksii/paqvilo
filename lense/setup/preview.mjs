@@ -8,6 +8,15 @@ import { fileURLToPath } from 'node:url';
 import { detectSourceDialect } from '../../mirage/lib/source-dialect.mjs';
 import { solutionTreeAt } from '../../mirage/lib/solution-schema.mjs';
 import { portalSourceDir } from '../portal-model.mjs';
+import {
+  endRecordedWindowsProcess,
+  isAlive,
+  newStartIdentity,
+  processIdentityAsync,
+  START_TOKEN_OPTION,
+  startTokenOf,
+} from '../process-identity.mjs';
+import { endProcessTree } from '../process-tree.mjs';
 import { copiedPath } from './quick.mjs';
 
 const SKIP = new Set(['node_modules', 'dist', 'coverage', 'bin', 'obj']);
@@ -404,6 +413,7 @@ export async function previewSessions({ kind, file, sites = [], live }) {
 
 const ACTIONS = new Set(['start', 'stop', 'restart']);
 const operationFile = (file) => path.join(path.dirname(file), '.paqvilo', 'setup', 'preview-operation.json');
+const readOperation = async (file) => JSON.parse(await fs.readFile(operationFile(file), 'utf8'));
 /** Whether the runner of a `running` record still runs. Windows can give the PID of an ended one to another program. */
 async function runnerAlive({ pid, at }, { platform = process.platform, startTimeOf } = {}) {
   try {
@@ -421,7 +431,7 @@ async function runnerAlive({ pid, at }, { platform = process.platform, startTime
  */
 export async function previewOperation(file, system = {}) {
   try {
-    const value = JSON.parse(await fs.readFile(operationFile(file), 'utf8'));
+    const value = await readOperation(file);
     // A runner that died without a final record failed; a failure older than the configuration file no longer describes it.
     if (value.state === 'running' && !(await runnerAlive(value, system)))
       return { ...value, state: 'failed', message: value.message ?? 'The preview operation stopped unexpectedly.' };
@@ -453,6 +463,7 @@ export async function runPreviewOperation({ kind, file, site = null, action, sel
   const target = operationFile(file);
   await fs.mkdir(path.dirname(target), { recursive: true });
   const runner = fileURLToPath(new URL('./preview-runner.mjs', import.meta.url));
+  const token = newStartIdentity();
   const child = spawn(
     process.execPath,
     [
@@ -463,6 +474,7 @@ export async function runPreviewOperation({ kind, file, site = null, action, sel
       file,
       site ?? '',
       JSON.stringify(selection),
+      ...(token ? [START_TOKEN_OPTION, startTokenOf(token)] : []),
     ],
     { cwd: path.dirname(file), detached: true, stdio: 'ignore', windowsHide: true },
   );
@@ -472,9 +484,44 @@ export async function runPreviewOperation({ kind, file, site = null, action, sel
     state: 'running',
     step: action === 'restart' ? 'stop' : action,
     pid: child.pid,
+    identity: token ?? (await processIdentityAsync(child.pid)),
     at: new Date().toISOString(),
   };
   await fs.writeFile(target, JSON.stringify(record));
   child.unref();
+  return record;
+}
+
+// On macOS and Linux `mirage start` gets this long to end its preStart command and its runtime; what is left is killed.
+const CANCEL_GRACE_MS = 10_000;
+
+/** Ends a recorded runner with every process it started. A process that only has its PID is left alone. */
+async function endRunner({ pid, identity }) {
+  if (identity && process.platform === 'win32') {
+    const answer = await endRecordedWindowsProcess(pid, identity, { tree: true });
+    if (['ended', 'gone', 'other'].includes(answer)) return;
+  } else if (identity) {
+    const current = await processIdentityAsync(pid);
+    if (current === identity) return endProcessTree(pid, { graceMs: CANCEL_GRACE_MS });
+    if (current || !isAlive(pid)) return;
+  }
+  throw new Error(`The start could not be stopped. End process ${pid} yourself.`);
+}
+
+/**
+ * Ends the running start, also the one of a restart, with everything it began: a preStart command, the runtime and its
+ * services. The operation then reads as a stop that is done.
+ */
+export async function cancelPreviewStart(file) {
+  const current = await previewOperation(file);
+  const starting = (operation) => operation?.state === 'running' && operation.step === 'start';
+  const ended = () => Object.assign(new Error('The preview is no longer starting.'), { status: 409 });
+  if (!starting(current)) throw ended();
+  await endRunner(current);
+  // The start can end by itself before it is stopped: its own record stays. A record cut off by the stop is replaced.
+  const left = await readOperation(file).catch(() => current);
+  if (!starting(left) || left.pid !== current.pid) throw ended();
+  const record = { action: 'stop', site: current.site, state: 'done', step: 'stop', at: new Date().toISOString() };
+  await fs.writeFile(operationFile(file), JSON.stringify(record));
   return record;
 }

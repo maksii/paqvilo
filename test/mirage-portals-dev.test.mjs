@@ -112,29 +112,71 @@ fs.appendFileSync('starts.txt', process.env.PAQVILO_MIRAGE_URL + '\\n');
 http.createServer((request, response) => response.end('ready')).listen(Number(process.argv[2]), '127.0.0.1');
 `;
 
-test('a project with several portals starts its Code App dev servers once and stops them with the session', async (t) => {
-  const work = await workspace(t);
-  const appFolder = path.join(work.directory, 'app');
-  await fs.mkdir(appFolder);
-  await fs.writeFile(path.join(appFolder, 'power.config.json'), '{}');
-  await fs.writeFile(path.join(appFolder, 'server.mjs'), APP_SERVER);
+async function freePort() {
   const held = await holdLoopbackPort();
   const { port } = held.address();
   await new Promise((resolve) => held.close(resolve));
-  const localAppUrl = `http://127.0.0.1:${port}/`;
+  return port;
+}
+
+/** A Code App in the folder `name`: its configuration entry and the origins its server was started for. */
+async function codeApp(work, name, port) {
+  const folder = path.join(work.directory, name);
+  await fs.mkdir(folder);
+  await fs.writeFile(path.join(folder, 'power.config.json'), '{}');
+  await fs.writeFile(path.join(folder, 'server.mjs'), APP_SERVER);
+  return {
+    entry: {
+      name,
+      dir: `./${name}`,
+      localAppUrl: `http://127.0.0.1:${port}/`,
+      devServer: { command: [process.execPath, 'server.mjs', String(port)] },
+    },
+    starts: () => fs.readFile(path.join(folder, 'starts.txt'), 'utf8').catch(() => ''),
+  };
+}
+
+/** The selectors of a catalogue whose two sites declare one Code App each. */
+async function twoSitesWithApps(work, apps) {
+  const config = path.join(work.directory, 'paqvilo.config.yml');
+  await work.writeCatalogue(config, { all: true });
+  const catalogue = JSON.parse(await fs.readFile(config, 'utf8'));
+  Object.values(catalogue.sites).forEach((site, index) => (site.mirage.codeApps = [apps[index].entry]));
+  await fs.writeFile(config, JSON.stringify(catalogue));
+  return ['--config', config, '--portals', 'all'];
+}
+
+test('two sites with different Code Apps on one address are refused before a server starts', async (t) => {
+  const work = await workspace(t);
+  const port = await freePort();
+  const apps = [await codeApp(work, 'alpha', port), await codeApp(work, 'beta', port)];
+  const result = await develop(work, await twoSitesWithApps(work, apps), () => process.emit('SIGINT', 'SIGINT'));
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /Code apps alpha and beta share the dev server http:\S+; give each app its own port\./);
+  assert.deepEqual([await apps[0].starts(), await apps[1].starts()], ['', '']);
+  assert.deepEqual(running(work), [false, false]);
+});
+
+test('two sites with the same Code App share its server', async (t) => {
+  const work = await workspace(t);
+  const app = await codeApp(work, 'shared-items', await freePort());
+  const result = await develop(work, await twoSitesWithApps(work, [app, app]), () => process.emit('SIGINT', 'SIGINT'));
+  assert.equal(result.status, 0, result.stderr);
+  const first = work.host.launches.find((runtime) => runtime.values.site === 'first');
+  assert.equal(await app.starts(), `${first.url}\n`);
+  assert.deepEqual(running(work), [false, false]);
+});
+
+test('a project with several portals starts its Code App dev servers once and stops them with the session', async (t) => {
+  const work = await workspace(t);
+  const app = await codeApp(work, 'invented-items', await freePort());
+  const { localAppUrl } = app.entry;
   const project = path.join(work.directory, 'mirage.project.json');
   await fs.writeFile(
     project,
     JSON.stringify({
       ...portalProject(path.join(work.defaults, 'portal')),
-      codeApps: [
-        {
-          name: 'invented-items',
-          dir: './app',
-          localAppUrl,
-          devServer: { command: [process.execPath, 'server.mjs', String(port)] },
-        },
-      ],
+      codeApps: [app.entry],
     }),
   );
   let answered;
@@ -145,7 +187,7 @@ test('a project with several portals starts its Code App dev servers once and st
   assert.equal(result.status, 0, result.stderr);
   assert.equal(await answered, 'ready');
   const first = work.host.launches.find((runtime) => runtime.values.portal === 'first');
-  assert.equal(await fs.readFile(path.join(appFolder, 'starts.txt'), 'utf8'), `${first.url}\n`);
+  assert.equal(await app.starts(), `${first.url}\n`);
   await assert.rejects(fetch(localAppUrl), /fetch failed/);
   assert.deepEqual(running(work), [false, false]);
 });
