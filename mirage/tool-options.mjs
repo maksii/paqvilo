@@ -143,11 +143,17 @@ const TOOL_SCHEMAS = {
     }),
     to: string('TOPIC/SUBSCRIPTION=VALUE', {
       multiple: true,
-      about: 'Deliver to a subscription only the messages whose To property is VALUE.',
+      about: 'In-process Service Bus: deliver to a subscription only the messages whose To property is VALUE.',
     }),
-    'max-delivery-count': string('N', { about: 'Deliveries before a message is dead-lettered (default: 10).' }),
+    'max-delivery-count': string('N', {
+      about: 'In-process Service Bus: deliveries before a message is dead-lettered (default: 10).',
+    }),
     services: string('FILE', {
       about: 'Assembly with a public static ConfigureLocalServices(IServiceCollection) method.',
+    }),
+    'service-bus': string('runtime|in-process', {
+      about:
+        "runtime: the queues and topics of Mirage's Azure endpoints (default for a companion service that has them).",
     }),
     broker: string('FILE', {
       about: 'Module that exports createDispatcher, used in place of the in-process Service Bus.',

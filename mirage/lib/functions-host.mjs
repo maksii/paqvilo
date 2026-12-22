@@ -6,13 +6,21 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
-import { buildStartupHook, functionsApp } from './functions-app.mjs';
-import { amqp, dataBody, decodeAmqpMap, decodeAmqpMessage, encodeAmqpMessage, messageBody } from './functions-amqp.mjs';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { buildStartupHook, functionsApp, outputMask } from './functions-app.mjs';
+import {
+  amqp,
+  dataBody,
+  decodeAmqpMap,
+  decodeAmqpMessage,
+  encodeAmqpMessage,
+  jsonValue,
+  messageBody,
+} from './functions-amqp.mjs';
 import { createLocalDispatcher, entityPath } from './functions-dispatcher.mjs';
-import { applyCors, httpRoute, runHttpFunction, traceContext } from './functions-http.mjs';
+import { applyCors, httpRoute, loopbackName, runHttpFunction, traceContext } from './functions-http.mjs';
 import { findRoute } from './functions-routes.mjs';
-import { decodeMessage, encodeMessage } from './functions-protobuf.mjs';
+import { decodeMessage, encodeMessage, typedData } from './functions-protobuf.mjs';
 import { GRPC, grpcError } from './functions-rpc.mjs';
 import { startFunctionsWorker } from './functions-worker.mjs';
 
@@ -24,6 +32,8 @@ const LEVELS = ['trace', 'debug', 'info', 'warn', 'error', 'critical'];
 const SETTLEMENT = '/Settlement/';
 const DEFAULT_CONCURRENCY = 16;
 const DEFAULT_BATCH = 1000;
+const DEFAULT_RENEW_MS = 300_000;
+const DEFAULT_BODY_LIMIT = 104_857_600; // FUNCTIONS_REQUEST_BODY_SIZE_LIMIT in Azure
 const POLL_MS = 25;
 const MAX_ADMIN_BODY = 1024 * 1024;
 
@@ -73,7 +83,6 @@ function guidBytes(guid) {
   ]);
 }
 const NEVER = 253402300799999; // DateTimeOffset.MaxValue, which a message without a time to live reports.
-const plainValue = ({ type, value }) => (type === 'binary' ? value.toString('base64') : value);
 
 /** The message as its receiver sees it, encoded for a ServiceBusReceivedMessage parameter. */
 function receivedMessage(message) {
@@ -98,7 +107,7 @@ function triggerValues(message) {
   const expires = message.ttl === undefined ? NEVER : message.enqueuedTime + message.ttl;
   const enqueued = new Date(message.enqueuedTime).toISOString();
   const properties = Object.fromEntries(
-    Object.entries(message.applicationProperties).map(([key, value]) => [key, plainValue(value)]),
+    Object.entries(message.applicationProperties).map(([key, value]) => [key, jsonValue(value)]),
   );
   return {
     DeliveryCount: message.deliveryCount,
@@ -122,14 +131,13 @@ function triggerValues(message) {
     PartitionKey: message.annotations?.['x-opt-partition-key']?.value,
   };
 }
-const typed = (value) => (typeof value === 'string' ? { string: value } : { json: JSON.stringify(value) });
 function triggerMetadata(messages, many) {
   const rows = messages.map(triggerValues);
   const entries = Object.keys(rows[0]).map((name) =>
     many ? [name + 'Array', rows.map((row) => row[name] ?? null)] : [name, rows[0][name]],
   );
   return Object.fromEntries(
-    entries.filter(([, value]) => value !== undefined).map(([name, value]) => [name, typed(value)]),
+    entries.filter(([, value]) => value !== undefined).map(([name, value]) => [name, typedData(value)]),
   );
 }
 
@@ -160,12 +168,21 @@ export function outputMessages(data) {
     body: dataBody(body),
   });
   const text = (value) => message(Buffer.from(value, 'utf8'), 'text/plain');
-  if (data.bytes) return [message(data.bytes, 'application/octet-stream')];
+  const bytes = data.bytes ?? data.stream;
+  if (bytes) return [message(bytes, 'application/octet-stream')];
   if (data.string !== undefined) return data.string === '' ? [] : [text(data.string)];
   if (data.collectionString) return data.collectionString.string.map(text);
   if (data.collectionBytes) return data.collectionBytes.bytes.map((item) => message(item, 'application/octet-stream'));
+  const numbers =
+    data.collectionSint64?.sint64 ??
+    data.collectionDouble?.double ??
+    [data.int ?? data.double].filter((n) => n != null);
+  if (numbers.length) return numbers.map((n) => message(Buffer.from(String(n)), 'application/json'));
   if (data.json === undefined) return [];
-  const value = JSON.parse(data.json);
+  // Numbers keep the text the function wrote, also beyond JavaScript's range.
+  const value = JSON.parse(data.json, (_key, item, { source }) =>
+    typeof item === 'number' ? JSON.rawJSON(source) : item,
+  );
   const json = (item) =>
     typeof item === 'string' ? text(item) : message(Buffer.from(JSON.stringify(item), 'utf8'), 'application/json');
   return (Array.isArray(value) ? value : [value]).filter((item) => item !== null).map(json);
@@ -174,7 +191,8 @@ export function outputMessages(data) {
 function lengthPrefixed(bytes) {
   const items = [];
   for (let at = 0; at < bytes.length;) {
-    const end = at + 4 + bytes.readInt32BE(at);
+    const end = at + 4 + bytes.readUInt32BE(at);
+    if (end > bytes.length) throw new Error('A message of the batch is truncated.');
     items.push(bytes.subarray(at + 4, end));
     at = end;
   }
@@ -196,7 +214,6 @@ async function listening(uri, stopped) {
   }
 }
 
-const loopbackName = (host) => /^(?:localhost|127(?:\.\d+){3}|\[::1\])(?::\d+)?$/i.test(host ?? '');
 /** Administration paths answer local tools only: not a page of another origin, nor a name that resolves to loopback. */
 function administrator({ headers }) {
   if (!loopbackName(headers.host)) return false;
@@ -217,7 +234,7 @@ function refuse(response, error) {
 async function adminInput(request) {
   const chunks = [];
   let size = 0;
-  for await (const chunk of request) {
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
     if (size > MAX_ADMIN_BODY) throw Object.assign(new Error('The request body is too large.'), { status: 413 });
     chunks.push(chunk);
@@ -231,8 +248,39 @@ async function adminInput(request) {
   }
 }
 
+const WORK_PREFIX = 'paqvilo-functions-';
+/** A private folder for the startup hook. Its name holds the PID, by which a later start removes what a killed host left. */
+function workFolder(parent = os.tmpdir()) {
+  for (const name of fs.readdirSync(parent)) {
+    const pid = Number(/^paqvilo-functions-(\d+)-/.exec(name)?.[1] ?? 0);
+    if (!pid || alive(pid)) continue;
+    try {
+      fs.rmSync(path.join(parent, name), { recursive: true, force: true });
+    } catch {
+      // Another user's folder, or one whose worker is still ending.
+    }
+  }
+  return fs.mkdtempSync(path.join(parent, `${WORK_PREFIX}${process.pid}-`));
+}
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code !== 'ESRCH';
+  }
+}
+
+/** A TimeSpan of host.json, `hh:mm:ss` or `d.hh:mm:ss`, in milliseconds. */
+function timeSpan(text, fallback) {
+  const parts = /^(?:(\d+)\.)?(\d{1,2}):(\d{2}):(\d{2}(?:\.\d+)?)$/.exec(text ?? '');
+  if (!parts) return fallback;
+  const [days, hours, minutes, seconds] = parts.slice(1).map((part) => Number(part ?? 0));
+  return (((days * 24 + hours) * 60 + minutes) * 60 + seconds) * 1000;
+}
+
 /** How the worker process starts: the project's settings below the environment, and the startup hook. */
-function workerLaunch({ app, env, hook, services }) {
+function workerLaunch({ app, env, hook, later, services }) {
   const child = Object.fromEntries(
     Object.entries({ ...app.values, ...env }).filter(([key]) => !HOST_OWNED.has(key.toUpperCase())),
   );
@@ -247,6 +295,7 @@ function workerLaunch({ app, env, hook, services }) {
       FUNCTIONS_APPLICATION_DIRECTORY: app.root,
       AZURE_FUNCTIONS_ENVIRONMENT: child.AZURE_FUNCTIONS_ENVIRONMENT ?? 'Development',
       DOTNET_STARTUP_HOOKS: [child.DOTNET_STARTUP_HOOKS, hook.file].filter(Boolean).join(path.delimiter),
+      ...(later && { DOTNET_ROLL_FORWARD: 'Major' }),
       ...(services && { PAQVILO_FUNCTIONS_SERVICES: path.resolve(services) }),
     },
   };
@@ -268,12 +317,13 @@ function requireTimers(functions, names) {
  * @param {Record<string, number>} [options.timers] function name to an interval in milliseconds; other timers run on request
  * @param {Record<string, string>} [options.filters] `topic/subscription` to the only `To` value the subscription receives
  * @param {string} [options.services] assembly with a static ConfigureLocalServices(IServiceCollection) method
- * @param {(context: object) => object} [options.createDispatcher] another broker in place of the in-process one; the
- *   project's own ServiceBusClient registrations are then left alone
+ * @param {(context: object) => object} [options.createDispatcher] another broker in place of the in-process one. The
+ *   project's own ServiceBusClient registrations are left alone, unless the broker names a `connectionString` for them.
  * @param {Function} [options.prepareHook] test seam: supplies the compiled startup hook
  * @param {Function} [options.startWorker] test seam: starts the worker process
  * @param {(level: string, text: string) => void} [options.log]
- * @param {(error: Error) => void} [options.onExit] the worker ended by itself
+ * @param {(error: Error) => void} [options.onExit] the worker ended by itself, or the broker was lost
+ * @param {AbortSignal} [options.signal] ends a start that has not finished
  */
 export async function startFunctionsHost({
   app: directory,
@@ -286,9 +336,11 @@ export async function startFunctionsHost({
   createDispatcher,
   prepareHook = buildStartupHook,
   startWorker = startFunctionsWorker,
-  log = () => {},
+  log: write = () => {},
   onExit = () => {},
+  signal,
 }) {
+  signal?.throwIfAborted();
   const app = functionsApp(directory);
   const settings = { ...app.values, ...env };
   const names = new Map(Object.keys(settings).map((key) => [key.toUpperCase(), key]));
@@ -296,25 +348,50 @@ export async function startFunctionsHost({
   if (services && !fs.existsSync(services))
     throw new Error(`The service override assembly ${services} does not exist.`);
 
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'paqvilo-functions-'));
-  const dispatcher = createDispatcher
-    ? await createDispatcher({ app, setting, maxDeliveryCount, filters, log })
-    : createLocalDispatcher({
-        maxDeliveryCount,
-        filters: new Map(
-          Object.entries(filters).map(([name, to]) => {
-            const [topic, subscription] = name.split('/');
-            return [entityPath({ topic, subscription }), to];
-          }),
-        ),
-      });
+  // The startup hook's client reaches this process through an address that no other program can guess.
+  const access = randomBytes(24).toString('hex');
+  const masked = outputMask(settings, [access]);
+  const maskedError = (error) => {
+    const message = masked(error.message);
+    return message === error.message ? error : new Error(message);
+  };
+  const log = (level, text) => write(level, masked(text));
+  const bodyLimit = Number(setting('FUNCTIONS_REQUEST_BODY_SIZE_LIMIT')) || DEFAULT_BODY_LIMIT;
+
+  // Ends the host when something it depends on is gone; before it is ready, the start fails with the same error.
+  let lost = null,
+    ready = false;
+  const fail = (error) => {
+    lost ??= error;
+    // The first loss is what ended the host, also when closing the rest fails.
+    if (!ready) return;
+    const report = () => onExit(maskedError(lost));
+    close().then(report, report);
+  };
+  // Follows `signal` until the host is ready: what is open then ends through close().
+  const starting = new AbortController();
+  const stopStart = () => starting.abort(signal.reason);
+  signal?.addEventListener('abort', stopStart, { once: true });
+  const localDispatcher = () =>
+    createLocalDispatcher({
+      maxDeliveryCount,
+      filters: new Map(
+        Object.entries(filters).map(([name, to]) => {
+          const [topic, subscription] = name.split('/');
+          return [entityPath({ topic, subscription }), to];
+        }),
+      ),
+    });
+  const work = workFolder();
   const intervals = [];
   const running = new Map();
-  let worker = null,
+  let dispatcher = null,
+    worker = null,
     server = null,
     functions = [],
     closing;
 
+  const settledByFunction = new Set();
   const settlement = (action) => async (bytes) => {
     const request = decodeMessage('SettleRequest', bytes);
     try {
@@ -323,6 +400,7 @@ export async function startFunctionsHost({
         reason: request.deadLetterReason?.value,
         description: request.deadLetterErrorDescription?.value,
       });
+      if (action !== 'renew') settledByFunction.add(request.lockToken);
     } catch (error) {
       throw grpcError(GRPC.FAILED_PRECONDITION, error.message);
     }
@@ -337,9 +415,9 @@ export async function startFunctionsHost({
   };
   // The startup hook's ServiceBusClient.
   const posts = {
-    '/send': async (entity, body) =>
+    [`/${access}/send`]: async (entity, body) =>
       JSON.stringify(await dispatcher.send(entity, lengthPrefixed(body).map(decodeAmqpMessage))),
-    '/cancel': async (entity, body) => {
+    [`/${access}/cancel`]: async (entity, body) => {
       await dispatcher.cancel(entity, JSON.parse(body.toString('utf8')));
       return '[]';
     },
@@ -399,35 +477,46 @@ export async function startFunctionsHost({
     const { trigger } = fn;
     const many = (trigger.cardinality ?? '').toLowerCase() === 'many';
     const autoComplete = trigger.autoCompleteMessages ?? hostBus.autoCompleteMessages ?? true;
-    await dispatcher.subscribe({
+    const subscription = {
       queue: trigger.queueName,
       topic: trigger.topicName,
       subscription: trigger.subscriptionName,
       connection: trigger.connection,
       maxMessages: many ? (hostBus.maxMessageBatchSize ?? DEFAULT_BATCH) : 1,
       concurrency: many ? 1 : (hostBus.maxConcurrentCalls ?? DEFAULT_CONCURRENCY),
+      renewMs: timeSpan(hostBus.maxAutoLockRenewalDuration, DEFAULT_RENEW_MS),
       failed: (error) => log('error', `Service Bus trigger of ${fn.name}: ${error.message}`),
       async handler(messages) {
         const succeeded = await invoke(fn, messagePayload(fn, messages)).then(
           () => true,
           () => false,
         );
-        // With manual settlement a message the function left alone stays with the dispatcher, which returns it.
-        if (succeeded && !autoComplete) return;
-        for (const { lockToken } of messages)
+        for (const { lockToken } of messages) {
+          if (settledByFunction.delete(lockToken)) continue;
+          // With manual settlement a message the function left alone stays with the dispatcher, which returns it.
+          if (succeeded && !autoComplete) continue;
           try {
             await dispatcher.settle(lockToken, succeeded ? 'complete' : 'abandon');
-          } catch {
-            // The function has settled it.
+          } catch (error) {
+            if (!closing) log('warn', `A message of ${fn.name} was not settled: ${error.message}`);
           }
+        }
       },
-    });
+    };
+    try {
+      await dispatcher.subscribe(subscription);
+    } catch (error) {
+      throw new Error(`Service Bus trigger of ${fn.name}: ${error.message}`, { cause: error });
+    }
   }
 
+  const busyFunctions = () => Object.fromEntries([...running].filter(([, count]) => count > 0));
   async function state() {
+    // Before the bus as well: a function that sends its last message and ends between the two readings was not idle.
+    const before = Object.keys(busyFunctions()).length;
     const bus = await dispatcher.idle();
-    const busy = Object.fromEntries([...running].filter(([, count]) => count > 0));
-    return { ...bus, idle: bus.idle && !Object.keys(busy).length, functions: busy };
+    const functions = busyFunctions();
+    return { ...bus, idle: bus.idle && !before && !Object.keys(functions).length, functions };
   }
   /** Waits until nothing runs or waits for a function, or until `signal` aborts; returns the state it ended with. */
   async function drain(signal) {
@@ -502,7 +591,7 @@ export async function startFunctionsHost({
     const found = findRoute(routes, request.method, url.pathname);
     if (found) {
       const { capabilities } = worker;
-      return runHttpFunction({ ...found, request, response, url, capabilities, invoke });
+      return runHttpFunction({ ...found, request, response, url, capabilities, invoke, limit: bodyLimit });
     }
     if (url.pathname === '/' && ['GET', 'HEAD'].includes(request.method))
       return response.writeHead(200, { 'content-type': 'text/plain' }).end('The local Functions host is running.\n');
@@ -517,33 +606,53 @@ export async function startFunctionsHost({
         server.closeAllConnections();
         await stopped;
       }
-      await dispatcher.close();
-      await worker?.close();
-      fs.rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      try {
+        await dispatcher?.close();
+      } finally {
+        try {
+          await worker?.close();
+        } finally {
+          fs.rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        }
+      }
     })());
 
   try {
+    dispatcher = createDispatcher
+      ? await createDispatcher({ app, setting, maxDeliveryCount, filters, log, failed: fail, signal: starting.signal })
+      : localDispatcher();
     const hook = prepareHook(app, work);
+    const later = !setting('DOTNET_ROLL_FORWARD') && hook.later;
+    if (later)
+      log(
+        'warn',
+        `The project targets ${later.name} ${later.version}, which is not installed. It runs on ${later.found}.`,
+      );
     worker = await startWorker({
       appRoot: app.root,
       calls,
       posts,
-      launch: workerLaunch({ app, env, hook, services }),
-      endpoint: (uri) => (createDispatcher ? {} : { PAQVILO_FUNCTIONS_SERVICE_BUS: uri }),
+      launch: workerLaunch({ app, env, hook, later, services }),
+      signal: starting.signal,
+      endpoint(uri) {
+        const address = createDispatcher ? dispatcher.connectionString : `${uri}/${access}/`;
+        return address ? { PAQVILO_FUNCTIONS_SERVICE_BUS: address } : {};
+      },
       onLog({ output, category, level = 0, message, exception }) {
-        if (output) return log('output', output.trimEnd());
+        if (output !== undefined) return log('output', output);
         log(LEVELS[level] ?? 'info', [`${category}: ${message}`, exception?.message].filter(Boolean).join('\n'));
       },
-      onExit(error) {
-        close().then(() => onExit(error), onExit);
-      },
+      onExit: fail,
     });
-    functions = worker.functions.map((item) => describeFunction(item, setting));
+    functions = worker.functions.map(({ error, ...item }) =>
+      describeFunction({ ...item, error: error && masked(error) }, setting),
+    );
     requireTimers(functions, Object.keys(timers));
     const enabled = (type) => functions.filter((fn) => !fn.error && !fn.disabled && kind(fn.trigger) === type);
     for (const fn of functions.filter((item) => item.error)) log('warn', `${fn.name} is not started: ${fn.error}`);
     for (const fn of enabled('httptrigger')) fn.route = httpRoute(fn, app.host);
-    if (worker.capabilities.HttpUri) await listening(worker.capabilities.HttpUri, () => closing);
+    if (worker.capabilities.HttpUri)
+      await listening(worker.capabilities.HttpUri, () => closing || lost || starting.signal.aborted);
     // Together, so that a message sent while the worker started reaches every subscription of its topic.
     await Promise.all(enabled('servicebustrigger').map(subscribe));
     server = http.createServer((request, response) => {
@@ -553,11 +662,17 @@ export async function startFunctionsHost({
       server.once('error', reject);
       server.listen(port, '127.0.0.1', resolve);
     });
+    if (lost) throw lost;
+    starting.signal.throwIfAborted();
+    ready = true;
+    signal?.removeEventListener('abort', stopStart);
+    await dispatcher.start?.();
     for (const fn of functions)
       if (timers[fn.name]) intervals.push(setInterval(() => runTimer(fn).catch(() => {}), timers[fn.name]));
     return { origin: `http://127.0.0.1:${server.address().port}`, functions: functions.map(listed), drain, close };
   } catch (error) {
+    signal?.removeEventListener('abort', stopStart);
     await close();
-    throw error;
+    throw maskedError(starting.signal.aborted ? starting.signal.reason : error);
   }
 }

@@ -181,13 +181,22 @@ function varint(input) {
   return Buffer.from(bytes);
 }
 
+const INTEGER_BITS = { int32: 32, int64: 64, sint64: 64 };
+/** The value of an integer field. A fraction or a number that does not fit is an error, never a changed value. */
+function integerValue(type, value, label) {
+  const whole = typeof value === 'bigint' || Number.isInteger(value) ? BigInt(value) : null;
+  if (whole === null || BigInt.asIntN(INTEGER_BITS[type], whole) !== whole)
+    throw new RangeError(`${label} needs a whole number of ${INTEGER_BITS[type]} bits.`);
+  return whole;
+}
+
 const scalar = {
   string: (value) => Buffer.from(String(value), 'utf8'),
   bytes: (value) => Buffer.from(value.buffer, value.byteOffset, value.byteLength),
   bool: (value) => varint(value ? 1 : 0),
   int32: varint,
   int64: varint,
-  sint64: (value) => varint((BigInt(value) << 1n) ^ (BigInt(value) >> 63n)),
+  sint64: (value) => varint((value << 1n) ^ (value >> 63n)),
   double: (value) => {
     const bytes = Buffer.alloc(8);
     bytes.writeDoubleLE(value);
@@ -195,9 +204,10 @@ const scalar = {
   },
 };
 
-function field(number, type, value) {
+function field(number, type, value, label) {
   const wire = wireOf(type);
-  const body = scalar[type] ? scalar[type](value) : encodeMessage(type, value);
+  const given = INTEGER_BITS[type] ? integerValue(type, value, label) : value;
+  const body = scalar[type] ? scalar[type](given) : encodeMessage(type, given);
   const key = varint((number << 3) | wire);
   return wire === LENGTH ? [key, varint(body.length), body] : [key, body];
 }
@@ -208,13 +218,14 @@ export function encodeMessage(type, value) {
   for (const [name, [number, fieldType, kind]] of Object.entries(MESSAGES[type])) {
     const item = value[name];
     if (item === undefined || item === null) continue;
-    if (kind === list) for (const entry of item) parts.push(...field(number, fieldType, entry));
+    const label = `${type}.${name}`;
+    if (kind === list) for (const entry of item) parts.push(...field(number, fieldType, entry, label));
     else if (kind === map)
       for (const [key, entry] of Object.entries(item)) {
-        const pair = Buffer.concat([...field(1, 'string', key), ...field(2, fieldType, entry)]);
+        const pair = Buffer.concat([...field(1, 'string', key), ...field(2, fieldType, entry, label)]);
         parts.push(varint((number << 3) | LENGTH), varint(pair.length), pair);
       }
-    else parts.push(...field(number, fieldType, item));
+    else parts.push(...field(number, fieldType, item, label));
   }
   return Buffer.concat(parts);
 }
@@ -252,13 +263,15 @@ class Reader {
   }
 }
 
+// Beyond the safe range a number would change; such a value stays a BigInt.
+const integer = (value) => (Number.isSafeInteger(Number(value)) ? Number(value) : value);
 const read = {
   string: (raw) => raw.toString('utf8'),
   bytes: (raw) => Buffer.from(raw),
   bool: (raw) => raw !== 0n,
   int32: (raw) => Number(BigInt.asIntN(32, raw)),
-  int64: (raw) => Number(BigInt.asIntN(64, raw)),
-  sint64: (raw) => Number(BigInt.asIntN(64, (raw >> 1n) ^ -(raw & 1n))),
+  int64: (raw) => integer(BigInt.asIntN(64, raw)),
+  sint64: (raw) => integer(BigInt.asIntN(64, (raw >> 1n) ^ -(raw & 1n))),
   double: (raw) => raw.readDoubleLE(0),
 };
 const decodeValue = (type, raw) => (read[type] ? read[type](raw) : decodeMessage(type, raw));
@@ -317,4 +330,15 @@ export function decodeMessage(type, bytes) {
     } else result[known.name] = decodeValue(known.fieldType, raw);
   }
   return result;
+}
+
+/** A value as the Functions host maps it: text, bytes and fractions have a kind of their own, the rest is JSON. */
+export function typedData(value) {
+  if (value === null) return {};
+  if (typeof value === 'string') return { string: value };
+  if (Buffer.isBuffer(value)) return { bytes: value };
+  if (typeof value === 'number' && Number.isFinite(value) && !Number.isInteger(value)) return { double: value };
+  return {
+    json: JSON.stringify(value, (_key, item) => (typeof item === 'bigint' ? JSON.rawJSON(String(item)) : item)),
+  };
 }

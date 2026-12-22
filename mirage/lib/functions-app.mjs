@@ -6,6 +6,8 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { compileCached, compileCacheKey, fileDigest } from './compile-cache.mjs';
 import { buildEnvironment } from './clr-dotnet.mjs';
+import { companionRedactions } from './companion-redaction.mjs';
+import { safeLine } from './companion-stderr.mjs';
 import { dotnetToolchain } from './clr-toolchain.mjs';
 
 const HOOK_SOURCE = fileURLToPath(new URL('./functions-startup-hook.cs', import.meta.url));
@@ -25,9 +27,31 @@ function settingsFile(directory, name) {
   if (!fs.existsSync(file)) return {};
   try {
     return parseSettingsJson(read(file));
-  } catch (error) {
-    throw new Error(`${name} of the Functions project is not valid JSON: ${error.message}`, { cause: error });
+  } catch {
+    // The parser's own message quotes the text around the mistake, which can be a secret.
+    throw new Error(`${name} of the Functions project is not valid JSON.`);
   }
+}
+
+const SECRET_NAME = /key|secret|password|pwd|token|credential|connection|signature|csrf/i;
+const SHELL_FOLDER = /^(?:old)?pwd$/i; // the shell's working directory, not a password
+const SECRET_VALUE = /(?:AccountKey|SharedAccessKey|SharedAccessSignature|Password|Pwd)\s*=/i;
+const MIN_SECRET = 8; // a shorter value would also mask ordinary words
+/**
+ * Returns the function that masks secrets in output text: values of settings that sound secret, connection strings and the
+ * keys inside them, and the values in `more`.
+ */
+export function outputMask(settings, more = []) {
+  const secret = Object.entries(settings)
+    .filter(([name, value]) => (SECRET_NAME.test(name) && !SHELL_FOLDER.test(name)) || SECRET_VALUE.test(value))
+    .map(([, value]) => String(value))
+    .filter((value) => value.length >= MIN_SECRET);
+  const values = companionRedactions([...secret, ...more], { lines: true });
+  return (text) =>
+    String(text)
+      .split(/\r?\n/)
+      .map((line) => safeLine(line, values))
+      .join('\n');
 }
 
 /** Reads the build output `directory` of an isolated-worker project. */
@@ -82,11 +106,27 @@ function managedAssembly(file) {
   return bytes.readUInt32LE(directories + 14 * 8) !== 0;
 }
 
-function hookReferences(app, dotnetRoot) {
+/** The shared frameworks of the project as this machine has them, and whether the project itself accepts a later major. */
+function frameworksOf(app, dotnetRoot) {
   const config = JSON.parse(read(app.worker.replace(/\.(?:dll|exe)$/i, '') + '.runtimeconfig.json')).runtimeOptions;
-  const frameworks = config.frameworks ?? (config.framework ? [config.framework] : []);
+  const wanted = config.frameworks ?? (config.framework ? [config.framework] : []);
+  return {
+    rollsForward: /^(?:Latest)?Major$/i.test(config.rollForward ?? ''),
+    found: wanted.map((item) => ({ ...item, folder: sharedFramework(dotnetRoot, item) })),
+  };
+}
+/** The first framework that only a later major version serves here, unless the project already accepts one. */
+function laterFramework({ rollsForward, found }) {
+  if (rollsForward) return null;
+  const later = found.find(
+    ({ version, folder }) => Number.parseInt(path.basename(folder), 10) > Number.parseInt(version, 10),
+  );
+  return later ? { name: later.name, version: later.version, found: path.basename(later.folder) } : null;
+}
+
+function hookReferences(app, frameworks) {
   const byName = new Map();
-  for (const folder of [...frameworks.map((item) => sharedFramework(dotnetRoot, item)), app.root])
+  for (const folder of [...frameworks.map((item) => item.folder), app.root])
     for (const file of fs.readdirSync(folder))
       // The project's own copy of an assembly wins over the framework's, as it does at run time when it is newer.
       if (/\.dll$/i.test(file)) byName.set(file.toLowerCase(), path.join(folder, file));
@@ -94,11 +134,15 @@ function hookReferences(app, dotnetRoot) {
   return [...byName.values()].filter(managedAssembly);
 }
 
-/** Compiles the startup hook for this project, or takes it from the compile cache, into `into`; returns its path. */
+/**
+ * Compiles the startup hook for this project, or takes it from the compile cache, into `into`. Returns its `file`, the
+ * `dotnet` that runs the worker and, when the project's .NET version is not installed, the `later` one that takes its place.
+ */
 export function buildStartupHook(app, into, { toolchain = dotnetToolchain(), run = spawnSync } = {}) {
   if (!toolchain)
     throw new Error('The local Functions host needs a .NET SDK, version 10 or later, to prepare the worker.');
-  const references = hookReferences(app, toolchain.root);
+  const frameworks = frameworksOf(app, toolchain.root);
+  const references = hookReferences(app, frameworks.found);
   const has = (name) => references.some((file) => path.basename(file).toLowerCase() === name);
   const defines = [
     ...(has('azure.messaging.servicebus.dll') ? ['SERVICE_BUS'] : []),
@@ -135,5 +179,5 @@ export function buildStartupHook(app, into, { toolchain = dotnetToolchain(), run
       return null;
     },
   });
-  return { file: path.join(into, HOOK), dotnet: toolchain.dotnet };
+  return { file: path.join(into, HOOK), dotnet: toolchain.dotnet, later: laterFramework(frameworks) };
 }

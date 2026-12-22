@@ -2,13 +2,15 @@
 // loads its functions and invokes them.
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { createInterface } from 'node:readline';
 import { startFunctionsRpc } from './functions-rpc.mjs';
 
 const HOST_VERSION = '4.0.0.0'; // NOSONAR: a version number, not an address.
 const MAX_MESSAGE_BYTES = 2 ** 31 - 1;
 const SUCCESS = 1;
 // How long a worker may take to stop by itself before it is ended. It only decides when to escalate.
-const STOP_GRACE_MS = 5000;
+// With the time a broker gives running functions (2 s), below the 5 s after which Mirage kills a companion service.
+const STOP_GRACE_MS = 2500;
 const OUTPUT_CHARS = 16_384;
 
 const failure = (result, fallback) =>
@@ -28,8 +30,18 @@ export function crashSummary(output) {
  * @param {(log: object) => void} options.onLog receives RpcLog messages and plain output lines
  * @param {(error: Error) => void} options.onExit called once when a started worker ends without close()
  * @param {object} options.calls unary gRPC calls the worker can make
+ * @param {AbortSignal} [options.signal] ends a start that has not finished
  */
-export async function startFunctionsWorker({ launch, appRoot, onLog, onExit, calls, posts, endpoint = () => ({}) }) {
+export async function startFunctionsWorker({
+  launch,
+  appRoot,
+  onLog,
+  onExit,
+  calls,
+  posts,
+  endpoint = () => ({}),
+  signal,
+}) {
   const workerId = randomUUID();
   const pending = new Map();
   const connected = Promise.withResolvers();
@@ -50,6 +62,7 @@ export async function startFunctionsWorker({ launch, appRoot, onLog, onExit, cal
   const rpc = await startFunctionsRpc({
     calls,
     posts,
+    maxMessage: MAX_MESSAGE_BYTES,
     onWorker(id, connection) {
       if (id !== workerId || link) return null;
       link = connection;
@@ -68,6 +81,10 @@ export async function startFunctionsWorker({ launch, appRoot, onLog, onExit, cal
       };
     },
   });
+  if (signal?.aborted) {
+    await rpc.close();
+    throw signal.reason;
+  }
   const uri = `http://127.0.0.1:${rpc.port}`;
   const child = spawn(
     launch.command,
@@ -100,11 +117,12 @@ export async function startFunctionsWorker({ launch, appRoot, onLog, onExit, cal
   const exited = new Promise((resolve) => child.once('close', resolve));
   for (const stream of [child.stdout, child.stderr]) {
     stream.setEncoding('utf8');
-    stream.on('data', (chunk) => {
-      output = (output + chunk).slice(-OUTPUT_CHARS);
-      if (started) onLog({ output: chunk });
-    });
+    stream.on('data', (chunk) => (output = (output + chunk).slice(-OUTPUT_CHARS)));
+    // Whole lines, so that a value to mask is never split between two of them.
+    createInterface({ input: stream, crlfDelay: Infinity }).on('line', (line) => started && onLog({ output: line }));
   }
+  const stopStart = () => end(signal.reason);
+  signal?.addEventListener('abort', stopStart, { once: true });
   child.once('error', (error) => end(new Error(`The worker ${launch.command} could not start: ${error.message}`)));
   child.once('close', (code, signal) => {
     const detail = crashSummary(output);
@@ -116,7 +134,13 @@ export async function startFunctionsWorker({ launch, appRoot, onLog, onExit, cal
     const requestId = randomUUID();
     const answer = Promise.withResolvers();
     pending.set(requestId, answer);
-    link.send({ requestId, ...message });
+    try {
+      link.send({ requestId, ...message });
+    } catch (error) {
+      // Only this request fails: nothing of it was sent.
+      pending.delete(requestId);
+      answer.reject(new Error(`The request to the worker cannot be encoded: ${error.message}`, { cause: error }));
+    }
     return answer.promise;
   }
   const stopped = (ms) =>
@@ -127,17 +151,29 @@ export async function startFunctionsWorker({ launch, appRoot, onLog, onExit, cal
         resolve(true);
       });
     });
+  /** Asks the worker to stop by itself; one that cannot be asked is ended. */
+  function terminate() {
+    try {
+      if (!link) return void child.kill();
+      const gracePeriod = { seconds: Math.floor(STOP_GRACE_MS / 1000), nanos: (STOP_GRACE_MS % 1000) * 1e6 };
+      link.send({ requestId: randomUUID(), workerTerminate: { gracePeriod } });
+    } catch {
+      child.kill();
+    }
+  }
   let closed;
   const close = () =>
     (closed ??= (async () => {
       closing = true;
-      if (child.pid && child.exitCode === null && child.signalCode === null) {
-        link?.send({ requestId: randomUUID(), workerTerminate: { gracePeriod: { seconds: STOP_GRACE_MS / 1000 } } });
-        if (!link) child.kill();
-        if (!(await stopped(STOP_GRACE_MS))) child.kill('SIGKILL');
-        await exited;
+      try {
+        if (child.pid && child.exitCode === null && child.signalCode === null) {
+          terminate();
+          if (!(await stopped(STOP_GRACE_MS))) child.kill('SIGKILL');
+          await exited;
+        }
+      } finally {
+        await rpc.close();
       }
-      await rpc.close();
     })());
 
   try {
@@ -169,6 +205,7 @@ export async function startFunctionsWorker({ launch, appRoot, onLog, onExit, cal
     );
     if (ended) throw ended;
     started = true;
+    signal?.removeEventListener('abort', stopStart);
     return {
       functions,
       capabilities,
@@ -191,6 +228,7 @@ export async function startFunctionsWorker({ launch, appRoot, onLog, onExit, cal
   } catch (error) {
     const detail = crashSummary(output);
     await close();
+    if (signal?.aborted) throw signal.reason;
     throw detail && !error.message.includes(detail)
       ? new Error(`${error.message}\n${detail}`, { cause: error })
       : error;

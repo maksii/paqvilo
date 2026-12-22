@@ -473,8 +473,9 @@ const boundText = (timeoutMs) => (timeoutMs == null ? 'before the probe ended' :
  * Opens a connection: TCP → SASL header → sasl-mechanisms → sasl-init PLAIN → sasl-outcome → AMQP header → open → begin.
  * credentials() → { user, password } is called once during SASL. signal (optional) aborts every wait. timeoutMs bounds each
  * wait; null leaves the waits to signal alone (a probe's idle guard). onProgress(step) is called as each step completes (connect,
- * sasl-header, sasl-outcome, amqp-header, open, begin, and later attach, detach, close). Resolves to
- * { attach, transfer, take, settle, detach, close, failed }; any failure rejects with a ProviderError and destroys the socket.
+ * sasl-header, sasl-outcome, amqp-header, open, begin, and later attach, detach, close). onLost(error) is called once when the
+ * connection ends without close(). Resolves to { attach, transfer, take, stopWaiting, settle, settleConfirmed, detach, close,
+ * failed }; any failure rejects with a ProviderError and destroys the socket.
  */
 export async function connectAmqp({
   host,
@@ -485,11 +486,13 @@ export async function connectAmqp({
   signal = null,
   provider = null,
   onProgress = () => {},
+  onLost = () => {},
 }) {
   const waits = new Map(),
     links = new Map(),
     byRemote = new Map(),
-    sending = new Map();
+    sending = new Map(),
+    settling = new Map();
   let phase = 'connect',
     input = Buffer.alloc(0),
     failure = null,
@@ -548,6 +551,7 @@ export async function connectAmqp({
     for (const wait of waits.values()) wait.reject(error);
     for (const link of links.values()) link.failure ??= error;
     socket.destroy();
+    if (!closing) onLost(error);
   }
   const abort = () =>
     fail(unavailable(`The Service Bus emulator did not answer ${boundText(timeoutMs)}.`, 'AMQP_TIMEOUT', provider));
@@ -662,12 +666,10 @@ export async function connectAmqp({
   }
 
   function handleTransfer(f, payload) {
+    nextIncomingId = (nextIncomingId + 1) >>> 0; // counts frames, not messages (2.5.6): the peer's window depends on it
     const link = byRemote.get(f[0]);
     if (!link) return;
-    if (!link.partial) {
-      link.partial = { deliveryId: f[1], tag: f[2], settled: f[4] === true, chunks: [] };
-      nextIncomingId = (f[1] ?? nextIncomingId) + 1;
-    }
+    link.partial ??= { deliveryId: f[1], tag: f[2], settled: f[4] === true, chunks: [] };
     if (payload?.length) link.partial.chunks.push(payload);
     if (f[5] === true) return; // more frames of this delivery follow
     const delivery = link.partial;
@@ -685,10 +687,11 @@ export async function connectAmqp({
   }
 
   function handleDisposition(f) {
-    if (f[0] !== true) return; // only the broker's settlement of our transfers is awaited
+    // The broker settles our transfers as their receiver, and confirms our settlements as the sender.
+    const [ids, kind] = f[0] === true ? [sending, 'delivery'] : [settling, 'settled'];
     const first = f[1],
       last = f[2] ?? first;
-    for (const id of sending.keys()) if (id >= first && id <= last) answer(`delivery:${id}`, f[4] ?? null);
+    for (const id of ids.keys()) if (id >= first && id <= last) answer(`${kind}:${id}`, f[4] ?? null);
   }
 
   function handleDetach(f) {
@@ -705,6 +708,7 @@ export async function connectAmqp({
     for (const key of [`attach:${link.name}`, `credit:${link.name}`, `filled:${link.name}`, `drain:${link.name}`])
       waits.get(key)?.reject(link.failure);
     for (const [id, owner] of sending) if (owner === link) waits.get(`delivery:${id}`)?.reject(link.failure);
+    for (const [id, owner] of settling) if (owner === link) waits.get(`settled:${id}`)?.reject(link.failure);
   }
 
   function handleEnd(f) {
@@ -862,6 +866,7 @@ export async function connectAmqp({
         wanted: Infinity,
         partial: null,
         draining: false,
+        stopped: false,
         failure: null,
         queue: Promise.resolve(),
       };
@@ -892,8 +897,9 @@ export async function connectAmqp({
       onProgress('attach');
       return link;
     },
-    /** Send message bytes unsettled and await the broker's disposition: accepted resolves, rejected throws its error. */
-    transfer(link, payload) {
+    /** Send message bytes unsettled and await the broker's disposition: accepted resolves, rejected throws its error. format is
+     * the message-format of the transfer (2.7.5); 0 is one plain message. */
+    transfer(link, payload, { format = 0 } = {}) {
       return exclusive(link, async () => {
         live(link);
         while (link.credit <= 0) {
@@ -914,7 +920,7 @@ export async function connectAmqp({
               described(
                 CODE.transfer,
                 at === 0
-                  ? [uint(link.handle), uint(id), tag, uint(0), false, more]
+                  ? [uint(link.handle), uint(id), tag, uint(format), false, more]
                   : [uint(link.handle), null, null, null, null, more],
               ),
               payload.subarray(at, at + room),
@@ -951,7 +957,7 @@ export async function connectAmqp({
         link.wanted = max - taken.length;
         try {
           flow(link, link.wanted);
-          if (waitMs > 0) await soft(expect(`filled:${link.name}`, 'messages', waitMs));
+          if (waitMs > 0 && !link.stopped) await soft(expect(`filled:${link.name}`, 'messages', waitMs));
           if (link.buffer.length < link.wanted) {
             link.draining = true;
             const drained = expect(`drain:${link.name}`, `drain answer for '${link.address}'`);
@@ -965,10 +971,28 @@ export async function connectAmqp({
         return taken.concat(link.buffer.splice(0, max - taken.length));
       });
     },
+    /** Ends the wait of the running take, and of every later one: each drains and returns what has arrived. */
+    stopWaiting(link) {
+      link.stopped = true;
+      answer(`filled:${link.name}`);
+    },
     /** Settle a received delivery (2.7.6) with an outcome; Service Bus answers nothing to a receiver's settled disposition. */
     settle(link, deliveryId, state) {
       live(link);
       send(described(CODE.disposition, [true, uint(deliveryId), uint(deliveryId), true, state]));
+    },
+    /** Settle a received delivery and wait until the broker has done it; a refusal, such as a lost lock, throws its error. */
+    async settleConfirmed(link, deliveryId, state) {
+      live(link);
+      const confirmed = expect(`settled:${deliveryId}`, `settlement answer for '${link.address}'`);
+      settling.set(deliveryId, link);
+      try {
+        send(described(CODE.disposition, [true, uint(deliveryId), uint(deliveryId), false, state]));
+        const outcome = await confirmed;
+        if (outcome?.descriptor === CODE.rejected) throw amqpError(outcome.value?.[0], provider, `'${link.address}': `);
+      } finally {
+        settling.delete(deliveryId);
+      }
     },
     async detach(link) {
       if (failure || link.failure || !links.has(link.name)) return;

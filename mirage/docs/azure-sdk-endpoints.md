@@ -58,6 +58,7 @@ Endpoint=sb://127.0.0.1:<port>;SharedAccessKeyName=RootManageSharedAccessKey;Sha
 
 Mirage masks the connection strings and their keys in the log file and the captured error output of a companion service.
 With `outbound: loopback-only` a service still reaches the endpoints, because they listen on loopback.
+The local [Azure Functions host](azure-functions.md#service-bus) connects its triggers and bindings by itself.
 
 Generated keys are created once per state directory, in `azure-endpoints/keys.json`, readable by you only. Delete the
 file while the runtime is stopped to get new keys. The `development` keys are public: any local process can use them.

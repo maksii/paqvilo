@@ -1,15 +1,18 @@
 #!/usr/bin/env node
 // Runs a built .NET isolated-worker Azure Functions project locally, usually as a Mirage companion service.
+import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { isEntryPoint } from '../lense/entry-point.mjs';
 import { reportCliError } from './cli-output.mjs';
 import { startFunctionsHost } from './lib/functions-host.mjs';
+import { connectRuntimeServiceBus } from './lib/functions-service-bus.mjs';
 import { parseToolArgs } from './tool-options.mjs';
 import { assertToolOptions, toolArguments } from './tool-registry.mjs';
 
 const TOOL = 'functions-host';
+const RUNTIME_BUS = 'MIRAGE_SERVICEBUS_CONNECTION_STRING'; // set for companion services when the endpoints are on
 const DEFAULT_PORT = 7071; // Azure Functions Core Tools' port.
 const UNITS = { ms: 1, s: 1000, m: 60_000, h: 3_600_000 };
 const MIN_INTERVAL_MS = 100;
@@ -44,6 +47,27 @@ function filter(value, name) {
   return value;
 }
 
+/**
+ * The connection string of the runtime's Service Bus, or null for the in-process one. A companion service uses the runtime's
+ * when it has one, so that plug-ins, flows and functions share their queues.
+ */
+function runtimeBus(values, env) {
+  const choice = values['service-bus'] ?? (env[RUNTIME_BUS] && !values.broker ? 'runtime' : 'in-process');
+  if (!['runtime', 'in-process'].includes(choice)) throw new Error('--service-bus must be runtime or in-process.');
+  if (values.broker && values['service-bus']) throw new Error('Use either --broker or --service-bus.');
+  if (choice === 'in-process') return null;
+  if (!env[RUNTIME_BUS])
+    throw new Error(
+      `--service-bus runtime needs ${RUNTIME_BUS}. Turn on providers.azureEndpoints and start this host as a companion service.`,
+    );
+  const unused = ['to', 'max-delivery-count'].find((name) => values[name] !== undefined);
+  if (unused)
+    throw new Error(
+      `--${unused} applies to the in-process Service Bus. Set it in providers.messaging, or add --service-bus in-process.`,
+    );
+  return env[RUNTIME_BUS];
+}
+
 /** The host options of a command line and environment. */
 export function functionsHostOptions(args, env = process.env) {
   const values = parseToolArgs(TOOL, args);
@@ -56,12 +80,24 @@ export function functionsHostOptions(args, env = process.env) {
     maxDeliveryCount: integer('max-delivery-count', values['max-delivery-count'] ?? '10', 1, 2000),
     services: values.services && path.resolve(values.services),
     broker: values.broker && path.resolve(values.broker),
+    runtimeBus: runtimeBus(values, env),
   };
 }
 
+// A companion service with `stdin: pipe` reads end of file when its runtime is gone, however that ended.
+function whenRuntimeEnds(stop) {
+  if (!process.env.MIRAGE_COMPANION_ORIGIN) return;
+  const input = fs.fstatSync(0);
+  if (!input.isFIFO() && !input.isSocket()) return;
+  process.stdin.once('end', stop).once('error', stop).resume();
+  process.stdin.unref?.();
+}
+
 async function main() {
-  const { broker, ...options } = functionsHostOptions(toolArguments(TOOL));
+  const { broker, runtimeBus: connectionString, ...options } = functionsHostOptions(toolArguments(TOOL));
   let createDispatcher;
+  if (connectionString)
+    createDispatcher = ({ failed, signal }) => connectRuntimeServiceBus({ connectionString, failed, signal });
   if (broker) {
     ({ createDispatcher } = await import(pathToFileURL(broker).href));
     if (typeof createDispatcher !== 'function') throw new Error(`${broker} must export a createDispatcher function.`);
@@ -71,24 +107,39 @@ async function main() {
     (level === 'error' || level === 'warn' || level === 'critical' ? process.stderr : process.stdout).write(
       (level === 'output' ? '' : `[${level}] `) + text + '\n',
     );
+  const stopping = new AbortController();
   const starting = startFunctionsHost({
     ...options,
     createDispatcher,
     log,
+    signal: stopping.signal,
     onExit(error) {
+      // A signal to the process group reaches the worker as well, whose end is then no failure.
+      if (stopping.signal.aborted) return;
       process.stderr.write(error.message + '\n');
       process.exit(1);
     },
   });
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'])
-    process.once(signal, () => {
-      starting
-        .then((host) => host.close())
-        .catch(() => {})
-        .finally(() => process.exit(0));
-    });
-  const host = await starting;
+  const stop = () => {
+    stopping.abort(new Error('The local Functions host was stopped.'));
+    let code = 0;
+    starting
+      .then((host) => host.close())
+      .catch((error) => {
+        if (error === stopping.signal.reason) return;
+        process.stderr.write(error.message + '\n');
+        code = 1;
+      })
+      .finally(() => process.exit(code));
+  };
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, stop);
+  whenRuntimeEnds(stop);
+  const host = await starting.catch((error) => {
+    if (!stopping.signal.aborted) throw error;
+  });
+  if (!host) return; // stop() ends the process
   process.stdout.write(`Functions host ready at ${host.origin}\n`);
+  if (connectionString) process.stdout.write("  Service Bus: the runtime's queues and topics\n");
   for (const fn of host.functions) process.stdout.write(`  ${fn.name}: ${describe(fn, host.origin)}\n`);
 }
 function describe(fn, origin) {

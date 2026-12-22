@@ -45,6 +45,36 @@ public sealed class OrderFunctions(OrderLog log, IClock clock, ServiceBusClient 
         return response;
     }
 
+    /// <summary>What a function beside Mirage reaches: the local organization with a managed identity token, and no other host.</summary>
+    [Function("Reach")]
+    public async Task<HttpResponseData> Reach([HttpTrigger(AuthorizationLevel.Anonymous, "get", Route = "reach")] HttpRequestData request)
+    {
+        static string Variable(string name) => Environment.GetEnvironmentVariable(name)!;
+        var origin = Variable("MIRAGE_DATAVERSE_ORIGIN");
+        using var http = new HttpClient();
+        using var ask = new HttpRequestMessage(HttpMethod.Get,
+            $"{Variable("IDENTITY_ENDPOINT")}?api-version=2019-08-01&resource={Uri.EscapeDataString(origin)}");
+        ask.Headers.Add("X-IDENTITY-HEADER", Variable("IDENTITY_HEADER"));
+        using var granted = await http.SendAsync(ask);
+        using var token = JsonDocument.Parse(await granted.Content.ReadAsStringAsync());
+        using var call = new HttpRequestMessage(HttpMethod.Get, $"{origin}/api/data/v9.2/WhoAmI");
+        call.Headers.Authorization = new("Bearer", token.RootElement.GetProperty("access_token").GetString());
+        using var answer = await http.SendAsync(call);
+        string external;
+        try
+        {
+            using var _ = await http.GetAsync("https://contoso.example.test/");
+            external = "reached";
+        }
+        catch (Exception error)
+        {
+            external = error.GetBaseException().Message;
+        }
+        var response = request.CreateResponse(HttpStatusCode.OK);
+        await response.WriteAsJsonAsync(new { WhoAmI = (int)answer.StatusCode, External = external });
+        return response;
+    }
+
     // ASP.NET Core types need ConfigureFunctionsWebApplication.
     [Function("Echo")]
     public IActionResult Echo([HttpTrigger(AuthorizationLevel.Anonymous, "get", "put", Route = "echo/{*rest}")] HttpRequest request, string? rest) =>

@@ -1,4 +1,5 @@
 // A Functions worker without .NET: the worker's side of the protocol, for tests of the local Functions host.
+import fs from 'node:fs';
 import http2 from 'node:http2';
 import process from 'node:process';
 import { decodeMessage, encodeMessage } from '../../lib/functions-protobuf.mjs';
@@ -9,6 +10,12 @@ if (process.env.FAKE_CRASH) {
     'Unhandled exception. Contoso.ConfigurationException: invented configuration error\n   at Program\n',
   );
   process.exit(7);
+}
+if (process.env.FAKE_SILENT) {
+  // A worker that never connects.
+  fs.writeFileSync(process.env.FAKE_SILENT, String(process.pid));
+  setInterval(() => {}, 60_000);
+  await new Promise(() => {});
 }
 const frame = (body) => {
   const prefix = Buffer.alloc(5);
@@ -72,6 +79,29 @@ const FUNCTIONS = {
   Silent: [http(['get'], 'silent'), () => ({})],
   Fail: [http(['get'], 'fail'), () => ({ result: { status: 0, exception: { message: 'invented failure' } } })],
   Exit: [http(['get'], 'exit'), () => process.exit(9)],
+  Headers: [
+    http(['get'], 'headers'),
+    ({ http: request }) =>
+      reply('body', {
+        statusCode: request.nullableQuery.status?.value ?? request.query.status ?? '200',
+        headers: {
+          'x-kept': 'yes',
+          'content-length': '999',
+          connection: 'x-hop',
+          'x-hop': '1',
+          'proxy-authenticate': 'x',
+        },
+      }),
+  ],
+  Print: [
+    http(['post'], 'print'),
+    ({ http: request }) => {
+      const text = request.body.bytes.toString();
+      process.stdout.write(text + '\n');
+      if (!request.query.fail) return reply('printed');
+      return { result: { status: 0, exception: { message: text } } };
+    },
+  ],
   Release: [http(['post'], 'release'), () => (held.splice(0).forEach((resume) => resume()), reply('released'))],
   Subscriber: [
     [bus({ topicName: '%Topic%', subscriptionName: 'all' })],
@@ -130,7 +160,11 @@ function receive(message) {
   } else if (message.functionLoadRequest)
     send({ requestId, functionLoadResponse: { functionId: message.functionLoadRequest.functionId, result: ok } });
   else if (message.invocationRequest) invocation(requestId, message.invocationRequest);
-  else if (message.workerTerminate) process.exit(0);
+  else if (message.workerTerminate) {
+    if (process.env.FAKE_TERMINATED)
+      fs.writeFileSync(process.env.FAKE_TERMINATED, JSON.stringify(message.workerTerminate.gracePeriod));
+    process.exit(0);
+  }
 }
 let bytes = Buffer.alloc(0);
 stream.on('data', (chunk) => {

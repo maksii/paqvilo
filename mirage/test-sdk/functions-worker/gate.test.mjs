@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startFunctionsHost } from '../../lib/functions-host.mjs';
+import { createServiceBusEmulatorBus } from '../../lib/message-bus.mjs';
 import { makeTemporaryDirectory } from '../../testing/owned-fixture.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -59,6 +60,75 @@ function command(t, args = [], env = {}) {
     return found[1];
   };
   return run;
+}
+
+const drained = async (origin) => (await fetch(origin + '/admin/drain', { method: 'POST' })).json();
+const workerOf = async (origin) => (await (await fetch(origin + '/admin/host/status')).json()).processId;
+
+// The runtime owns the queues, the organization, its identities and the network policy of the service.
+const IDENTITY = '33333333-3333-4333-8333-333333333333';
+const SHARED = {
+  providers: {
+    azureEndpoints: { key: 'development', storage: false },
+    messaging: {
+      local: {
+        kind: 'local-queue',
+        queues: { cleanup: {}, poison: { maxDeliveryCount: 2 } },
+        topics: { orders: { subscriptions: { billing: { filters: [{ to: 'billing' }] }, inspect: {} } } },
+      },
+    },
+  },
+  dataverse: { managedIdentities: [{ clientId: IDENTITY, displayName: 'Orders', roles: ['Basic User'] }] },
+  service: { stdin: 'pipe', outbound: 'loopback-only', managedIdentity: true },
+};
+
+/** A started runtime with the host as its companion. → { origin, url, runtime (its process ID), stop } */
+async function companion(t, { service = {}, dataverse = {}, ...settings } = {}) {
+  const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-functions-gate-'));
+  const project = path.join(directory, 'mirage.project.yml');
+  await fs.writeFile(
+    project,
+    JSON.stringify({
+      version: 2,
+      runtime: { kind: 'dataverse-api' },
+      dataverse: { enabled: true, port: 0, tls: false, tds: { enabled: false }, ...dataverse },
+      watch: false,
+      companionServices: [
+        {
+          name: 'functions',
+          command: [process.execPath, cli, 'mirage', 'functions-host', '--app', app],
+          port: 0,
+          admin: false,
+          captureStderr: true,
+          rewriteFrom: ['https://functions.example.test/'],
+          ...service,
+        },
+      ],
+      ...settings,
+    }),
+  );
+  const run = (action) => {
+    const args = [cli, 'mirage', action, '--project', project, '--port', '0', '--json'];
+    return spawnSync(process.execPath, args, { cwd: directory, encoding: 'utf8', windowsHide: true });
+  };
+  let stopped = false;
+  const stop = ({ killed = false } = {}) => {
+    if (stopped) return;
+    stopped = true;
+    const result = run('stop');
+    if (!killed) assert.equal(result.status, 0, result.stdout + result.stderr);
+  };
+  t.after(async () => {
+    stop({ killed: true });
+    await fs.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+  const result = run('start');
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const started = JSON.parse(result.stdout);
+  assert.equal(started.runtime.startupPreset.companionServices, 'ready');
+  const { config } = await (await fetch(started.url + '/_sim/api/state')).json();
+  const origin = config.pluginOutbound.rewrites[0].to.replace(/\/$/, '');
+  return { origin, url: started.url, runtime: started.pid, stop };
 }
 
 test(NAME, { skip }, async (t) => {
@@ -159,47 +229,109 @@ test(NAME, { skip }, async (t) => {
     await until(() => !alive(processId));
   });
 
-  await t.test('Mirage runs the host as a companion and leaves no process behind', async (t) => {
+  await t.test('a project whose .NET version is missing runs on a later one, and the log says so', async (t) => {
     const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-functions-gate-'));
-    const project = path.join(directory, 'mirage.project.yml');
-    await fs.writeFile(
-      project,
-      JSON.stringify({
-        version: 2,
-        runtime: { kind: 'dataverse-api' },
-        dataverse: { enabled: true, port: 0, tls: false, tds: { enabled: false } },
-        watch: false,
-        companionServices: [
-          {
-            name: 'functions',
-            command: [process.execPath, cli, 'mirage', 'functions-host', '--app', app],
-            port: 0,
-            admin: false,
-            captureStderr: true,
-            rewriteFrom: ['https://functions.example.test/'],
-          },
-        ],
-      }),
+    let host;
+    // The host first: its worker runs in the folder.
+    t.after(async () => {
+      try {
+        await host?.close();
+      } finally {
+        await fs.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      }
+    });
+    await fs.cp(app, directory, { recursive: true });
+    const file = path.join(directory, 'Contoso.Orders.runtimeconfig.json');
+    const config = JSON.parse(await fs.readFile(file, 'utf8'));
+    delete config.runtimeOptions.rollForward; // what a project has that does not ask for it
+    await fs.writeFile(file, JSON.stringify(config));
+    const env = { ...process.env };
+    delete env.DOTNET_ROLL_FORWARD;
+    const warnings = [];
+    host = await startFunctionsHost({
+      app: directory,
+      env,
+      log: (level, text) => level === 'warn' && warnings.push(text),
+    });
+    assert.equal((await fetch(host.origin + '/api/log')).status, 200);
+    const runtimes = spawnSync('dotnet', ['--list-runtimes'], { encoding: 'utf8' }).stdout;
+    const installed =
+      /^Microsoft\.NETCore\.App 10\./m.test(runtimes) && /^Microsoft\.AspNetCore\.App 10\./m.test(runtimes);
+    assert.equal(
+      warnings.filter((text) => /which is not installed\. It runs on 1[1-9]\./.test(text)).length,
+      installed ? 0 : 1,
     );
-    const mirage = (action) => {
-      const args = [cli, 'mirage', action, '--project', project, '--port', '0', '--json'];
-      const result = spawnSync(process.execPath, args, { cwd: directory, encoding: 'utf8', windowsHide: true });
-      assert.equal(result.status, 0, result.stdout + result.stderr);
-      return JSON.parse(result.stdout);
-    };
-    t.after(() => fs.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
-    const started = mirage('start');
-    let worker;
+  });
+
+  await t.test('Mirage runs the host as a companion and leaves no process behind', async (t) => {
+    const { origin, stop } = await companion(t);
+    const worker = await workerOf(origin);
     try {
-      assert.equal(started.runtime.startupPreset.companionServices, 'ready');
-      const { config } = await (await fetch(started.url + '/_sim/api/state')).json();
-      const origin = config.pluginOutbound.rewrites[0].to.replace(/\/$/, '');
-      worker = (await (await fetch(origin + '/admin/host/status')).json()).processId;
       assert.equal((await fetch(origin + '/api/orders/1', { method: 'POST', body: '{"quantity":1}' })).status, 202);
-      assert.equal((await (await fetch(origin + '/admin/drain', { method: 'POST' })).json()).idle, true);
+      assert.equal((await drained(origin)).idle, true);
     } finally {
-      mirage('stop');
+      stop();
     }
     await until(() => !alive(worker));
+  });
+
+  await t.test("beside Mirage's Azure endpoints the functions share the runtime's queues and topics", async (t) => {
+    const { origin, url, runtime, stop } = await companion(t, SHARED);
+    const worker = await workerOf(origin);
+    const read = async () => (await (await fetch(origin + '/api/log')).json()).Entries;
+
+    // The SDK sender of a function, through the declared filter, to a trigger with one message and one with a batch.
+    assert.equal((await fetch(origin + '/api/orders/7', { method: 'POST', body: '{"quantity":3}' })).status, 202);
+    assert.equal((await drained(origin)).idle, true);
+    assert.deepEqual((await read()).toSorted(), [
+      'billing:{"Id":"7","Quantity":3}:order-7:1',
+      'inspect:order-7:billing:invented-correlation:submitted:north:3:',
+    ]);
+    // Another client of the same endpoint, whose message a function settles itself.
+    const status = await (await fetch(url + '/_sim/api/status')).json();
+    const bus = createServiceBusEmulatorBus({
+      settings: {
+        connectionString: 'env:CONTOSO_BUS',
+        amqpPort: Number(new URL(status.providers.azureEndpoints.serviceBus.endpoint).port),
+      },
+      env: {
+        // The public development key of the Service Bus emulator, which the project selects.
+        CONTOSO_BUS:
+          'Endpoint=sb://127.0.0.1;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;',
+      },
+    });
+    t.after(() => bus.close());
+    await bus.send('cleanup', { from: 'another client' });
+    // An output binding to the same queue, and a function that always fails.
+    assert.equal((await fetch(origin + '/admin/functions/Cleanup', { method: 'POST' })).status, 202);
+    assert.equal((await fetch(origin + '/api/poison', { method: 'POST' })).status, 204);
+    assert.equal((await drained(origin)).idle, true);
+    const later = (await read()).slice(2).toSorted();
+    assert.deepEqual(later, [
+      'audit:cleanup requested:1',
+      'audit:cleanup requested:2',
+      'audit:{"from":"another client"}:1',
+      'audit:{"from":"another client"}:2',
+      'poison:p1',
+      'poison:p1',
+      'timer',
+    ]);
+    const [dead] = await bus.receive('poison/$deadletterqueue', { waitMs: 5000 });
+    assert.equal(dead.deliveryCount, 3, 'two failed deliveries, then this one from the dead-letter queue');
+
+    const reach = await (await fetch(origin + '/api/reach')).json();
+    assert.equal(reach.WhoAmI, 200);
+    assert.match(reach.External, /loopback only .*contoso\.example\.test/);
+
+    // A killed runtime can stop nothing: the host sees the end of its input and ends its worker.
+    process.kill(runtime, 'SIGKILL');
+    await until(() => !alive(worker));
+    await until(() =>
+      fetch(origin + '/admin/host/status').then(
+        () => false,
+        () => true,
+      ),
+    );
+    stop({ killed: true });
   });
 });

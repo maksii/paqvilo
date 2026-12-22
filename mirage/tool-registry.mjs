@@ -19,7 +19,7 @@ export const MIRAGE_TOOLS = Object.freeze({
     '--local LOOPBACK_ORIGIN --origin HTTPS_ORIGIN --cdp LOOPBACK_URL --plan FILE --output DIRECTORY [--local-contact ID | --local-configured-persona] [--local-role NAME ...]',
   'query-inventory': '--portal DIRECTORY [--json]',
   'functions-host':
-    '--app DIR [--port PORT] [--timer NAME=INTERVAL]... [--to TOPIC/SUBSCRIPTION=VALUE]... [--max-delivery-count N] [--services FILE] [--broker FILE]',
+    '--app DIR [--port PORT] [--timer NAME=INTERVAL]... [--to TOPIC/SUBSCRIPTION=VALUE]... [--max-delivery-count N] [--services FILE] [--service-bus runtime|in-process | --broker FILE]',
   verify: '--local LOOPBACK_ORIGIN --origin HTTPS_ORIGIN --cdp LOOPBACK_URL [--path /] --output DIRECTORY',
   'verify-storage': '[--json] (disposable 600,000-row storage/performance check; about 2 GiB free memory)',
   'capture-shell':

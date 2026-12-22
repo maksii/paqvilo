@@ -304,6 +304,7 @@ export const REQUIRED_RELEASE_FILES = [
   'mirage/lib/importer.mjs',
   'mirage/functions-host.mjs',
   'mirage/lib/functions-host.mjs',
+  'mirage/lib/functions-service-bus.mjs',
   'mirage/lib/functions-startup-hook.cs',
   'mirage/lib/project-config.mjs',
   'mirage/admin/index.html',

@@ -1,7 +1,8 @@
 // Runs inside a local Azure Functions worker before its Program.cs (DOTNET_STARTUP_HOOKS). It
 // 1. ends the worker when the Functions host that started it is gone (the worker itself only closes its connection);
-// 2. applies local service overrides after the project has registered its own services: the Service Bus client that sends to
-//    the host's dispatcher, and the ConfigureLocalServices method of the assembly the developer names.
+// 2. applies local service overrides after the project has registered its own services: a Service Bus client that reaches
+//    the host's dispatcher or the runtime's local Service Bus endpoint, and the ConfigureLocalServices method of the
+//    assembly the developer names.
 // Compiled against the project's own assemblies; SERVICE_BUS and AZURE_CLIENTS name the SDKs it carries.
 using System;
 using System.Collections.Generic;
@@ -77,7 +78,11 @@ namespace Paqvilo.Functions
         {
 #if SERVICE_BUS
             var endpoint = Environment.GetEnvironmentVariable("PAQVILO_FUNCTIONS_SERVICE_BUS");
-            if (!string.IsNullOrEmpty(endpoint)) UseLocalServiceBus(services, new LocalServiceBusClient(endpoint));
+            // A connection string names an endpoint that speaks AMQP, which the SDK's own client reaches; else it is the host's.
+            if (!string.IsNullOrEmpty(endpoint))
+                UseLocalServiceBus(services, endpoint.StartsWith("Endpoint=", StringComparison.OrdinalIgnoreCase)
+                    ? new ServiceBusClient(endpoint)
+                    : new LocalServiceBusClient(endpoint));
 #endif
             var overrides = Environment.GetEnvironmentVariable("PAQVILO_FUNCTIONS_SERVICES");
             if (!string.IsNullOrEmpty(overrides)) Apply(overrides, services);
@@ -102,7 +107,7 @@ namespace Paqvilo.Functions
         }
 
 #if SERVICE_BUS
-        private static void UseLocalServiceBus(IServiceCollection services, LocalServiceBusClient client)
+        private static void UseLocalServiceBus(IServiceCollection services, ServiceBusClient client)
         {
             // Keyed registrations keep their key; senders the project registers come from the client that is resolved here.
             for (var index = 0; index < services.Count; index++)

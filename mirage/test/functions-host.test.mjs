@@ -6,70 +6,13 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
-import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
+import { functionsApp, parseSettingsJson } from '../lib/functions-app.mjs';
+import { createLocalDispatcher } from '../lib/functions-dispatcher.mjs';
 import { startFunctionsHost } from '../lib/functions-host.mjs';
 import { startFunctionsWorker } from '../lib/functions-worker.mjs';
-import { functionsApp, parseSettingsJson } from '../lib/functions-app.mjs';
 import { functionsHostOptions } from '../functions-host.mjs';
-import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
-
-const fake = fileURLToPath(new URL('./support/functions-fake-worker.mjs', import.meta.url));
-
-const running = new Map();
-
-async function project(t, files = {}) {
-  const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-functions-test-'));
-  // Hooks run in the order they are added: the host, whose worker runs in the folder, closes first.
-  t.after(async () => {
-    await running.get(directory)?.close();
-    await fs.rm(directory, { recursive: true, force: true });
-  });
-  const all = {
-    'worker.config.json': JSON.stringify({
-      description: { language: 'dotnet-isolated', defaultExecutablePath: 'dotnet', defaultWorkerPath: 'Contoso.dll' },
-    }),
-    'host.json': '{ "version": "2.0" }',
-    'local.settings.json': `{
-      // Core Tools accepts comments and trailing commas.
-      "Values": { "Topic": "topic", "Schedule": "0 0 * * * *", "Bus": "https://not-a-comment.example.test", },
-      "Host": { "CORS": "https://contoso.example.test" }
-    }`,
-    ...files,
-  };
-  for (const [name, text] of Object.entries(all)) await fs.writeFile(path.join(directory, name), text);
-  return directory;
-}
-
-async function start(t, { files, env, ...options } = {}) {
-  const lines = [];
-  const app = await project(t, files);
-  let launched;
-  const host = await startFunctionsHost({
-    app,
-    env: { ...process.env, PORT: '1', MIRAGE_CSRF: 'invented', DOTNET_STARTUP_HOOKS: 'first', ...env },
-    prepareHook: () => ({ file: 'second', dotnet: 'dotnet' }),
-    startWorker(worker) {
-      launched = worker.launch;
-      return startFunctionsWorker({ ...worker, launch: { ...worker.launch, command: process.execPath, args: [fake] } });
-    },
-    log: (level, text) => lines.push(`${level} ${text}`),
-    ...options,
-  });
-  running.set(app, host);
-  const call = async (method, at, body, headers) => {
-    const response = await fetch(host.origin + at, { method, body, headers });
-    const text = await response.text();
-    return { status: response.status, headers: response.headers, text, json: () => JSON.parse(text) };
-  };
-  return {
-    host,
-    lines,
-    launched,
-    call,
-    log: async () => (await call('GET', '/api/log')).json(),
-    drain: async () => (await call('POST', '/admin/drain')).json(),
-  };
-}
+import { fake, project, start } from './support/functions-host-fixture.mjs';
 
 test('an HTTP function gets the request and its output binding runs the subscribed functions', async (t) => {
   const { call, log, drain } = await start(t, { filters: { 'topic/filtered': 'nobody' } });
@@ -217,6 +160,82 @@ test('a worker that fails to start or ends by itself is reported with its own er
   assert.match((await ended.promise).message, /exited \(9\)/);
 });
 
+// A worker over the Node program, started without a host.
+const nodeLaunch = (cwd, env) => ({ command: process.execPath, args: [fake], cwd, env: { ...process.env, ...env } });
+const gone = (pid) => assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+
+test('a stopped worker is asked to end, and neither it nor its listener stays', async (t) => {
+  const directory = await project(t);
+  const asked = path.join(directory, 'asked.json');
+  let uri;
+  const worker = await startFunctionsWorker({
+    appRoot: directory,
+    calls: {},
+    posts: {},
+    launch: nodeLaunch(directory, { FAKE_TERMINATED: asked }),
+    endpoint: (address) => ((uri = address), {}),
+    onLog() {},
+    onExit() {},
+  });
+  t.after(() => worker.close());
+  await worker.close();
+  assert.deepEqual(JSON.parse(await fs.readFile(asked, 'utf8')), { seconds: 2, nanos: 500_000_000 });
+  gone(worker.pid);
+  await assert.rejects(fetch(uri), (error) => error.cause?.code === 'ECONNREFUSED');
+});
+
+test('an invocation that cannot be encoded fails alone', async (t) => {
+  let broken = true;
+  const { call, lines, drain, log } = await start(t, {
+    filters: { 'topic/filtered': 'nobody' },
+    async startWorker(options) {
+      const launch = { ...options.launch, command: process.execPath, args: [fake] };
+      const worker = await startFunctionsWorker({ ...options, launch });
+      const invoke = (id, payload) => {
+        const data = broken ? { triggerMetadata: { invented: { int: 2.5 } } } : {};
+        return worker.invoke(id, { ...payload, ...data });
+      };
+      return { ...worker, invoke };
+    },
+  });
+  assert.equal((await call('POST', '/api/orders/7', 'payload')).status, 500);
+  assert.ok(
+    lines.includes(
+      'error Failed Orders: The request to the worker cannot be encoded: TypedData.int needs a whole number of 64 bits.',
+    ),
+    lines.join('\n'),
+  );
+  broken = false;
+  assert.equal((await call('POST', '/api/orders/7', 'payload')).status, 202);
+  assert.equal((await drain()).idle, true);
+  assert.deepEqual(await log(), ['all:first:1', 'all:second:1']);
+});
+
+test('a worker that is killed ends its host, which names that cause even when the rest fails to close', async (t) => {
+  const app = await project(t);
+  const ended = Promise.withResolvers();
+  let worker;
+  const host = await startFunctionsHost({
+    app,
+    prepareHook: () => ({ file: 'second', dotnet: 'dotnet' }),
+    async startWorker(options) {
+      worker = await startFunctionsWorker({ ...options, launch: nodeLaunch(app) });
+      return worker;
+    },
+    createDispatcher: () => ({
+      ...createLocalDispatcher({ maxDeliveryCount: 10, filters: new Map() }),
+      close: () => Promise.reject(new Error('invented bus failure')),
+    }),
+    onExit: ended.resolve,
+  });
+  t.after(() => host.close().catch(() => {}));
+  process.kill(worker.pid, 'SIGKILL');
+  assert.match((await ended.promise).message, /exited \(SIGKILL\)/);
+  await assert.rejects(fetch(host.origin), (error) => error.cause?.code === 'ECONNREFUSED');
+  const left = (await fs.readdir(os.tmpdir())).filter((name) => name.startsWith(`paqvilo-functions-${process.pid}-`));
+  assert.deepEqual(left, []);
+});
+
 test('an app folder must hold a built .NET isolated worker', async (t) => {
   const directory = await project(t, { 'worker.config.json': '{"description":{"language":"node"}}' });
   assert.throws(() => functionsApp(directory), /runs \.NET isolated-worker projects, not node/);
@@ -239,4 +258,108 @@ test('command options are checked before anything starts', () => {
     [['--max-delivery-count', '0'], /--max-delivery-count must be an integer from 1/],
   ])
     assert.throws(() => parse(...args), message);
+});
+
+test('a companion service uses the bus of its runtime unless an option says otherwise', () => {
+  const env = { MIRAGE_SERVICEBUS_CONNECTION_STRING: 'Endpoint=sb://127.0.0.1:5000;SharedAccessKey=invented' };
+  const parse = (args, given = env) => functionsHostOptions(['--app', path.dirname(fake), ...args], given).runtimeBus;
+  assert.equal(parse([]), env.MIRAGE_SERVICEBUS_CONNECTION_STRING);
+  assert.equal(parse(['--service-bus', 'runtime']), env.MIRAGE_SERVICEBUS_CONNECTION_STRING);
+  assert.equal(parse(['--service-bus', 'in-process', '--to', 'orders/billing=x']), null);
+  assert.equal(parse(['--broker', fake]), null);
+  assert.equal(parse([], {}), null);
+  for (const [args, message, given] of [
+    [['--service-bus', 'other'], /must be runtime or in-process/],
+    [['--service-bus', 'runtime'], /needs MIRAGE_SERVICEBUS_CONNECTION_STRING/, {}],
+    [['--service-bus', 'runtime', '--broker', fake], /either --broker or --service-bus/],
+    [['--to', 'orders/billing=x'], /--to applies to the in-process Service Bus/],
+    [['--max-delivery-count', '3'], /--max-delivery-count applies to the in-process Service Bus/],
+  ])
+    assert.throws(() => parse(args, given), message);
+});
+
+test('a project runs on a later .NET version when its own is missing, and the log says so', async (t) => {
+  const later = { name: 'Microsoft.NETCore.App', version: '10.0.0', found: '11.0.0' };
+  const prepareHook = () => ({ file: 'second', dotnet: 'dotnet', later });
+  const rolled = await start(t, { prepareHook });
+  assert.equal(rolled.launched.env.DOTNET_ROLL_FORWARD, 'Major');
+  assert.ok(
+    rolled.lines.includes(
+      'warn The project targets Microsoft.NETCore.App 10.0.0, which is not installed. It runs on 11.0.0.',
+    ),
+  );
+  const chosen = await start(t, { prepareHook, env: { DOTNET_ROLL_FORWARD: 'LatestMajor' } });
+  assert.equal(chosen.launched.env.DOTNET_ROLL_FORWARD, 'LatestMajor');
+  assert.ok(!chosen.lines.some((line) => line.includes('is not installed')));
+});
+
+test('a function result keeps its own headers but none of the connection', async (t) => {
+  const { call } = await start(t);
+  const answer = await call('GET', '/api/headers');
+  assert.deepEqual([answer.status, answer.text], [200, 'body']);
+  assert.equal(answer.headers.get('x-kept'), 'yes');
+  assert.equal(answer.headers.get('content-length'), '4');
+  for (const name of ['x-hop', 'proxy-authenticate']) assert.equal(answer.headers.get(name), null, name);
+  const refused = await call('GET', '/api/headers?status=99');
+  assert.deepEqual([refused.status, refused.text, refused.headers.get('x-kept')], [500, '', null]);
+});
+
+test('a start that is stopped ends its worker and removes its folder', async (t) => {
+  const stopping = new AbortController();
+  const pidFile = path.join(await project(t), 'worker.pid');
+  const starting = start(t, { signal: stopping.signal, env: { FAKE_SILENT: pidFile } });
+  starting.catch(() => {});
+  let pid = 0;
+  while (!pid) pid = Number(await fs.readFile(pidFile, 'utf8').catch(() => 0));
+  stopping.abort(new Error('invented stop'));
+  await assert.rejects(starting, /invented stop/);
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  const left = (await fs.readdir(os.tmpdir())).filter((name) => name.startsWith(`paqvilo-functions-${process.pid}-`));
+  assert.deepEqual(left, []);
+});
+
+test('a start removes the folder of a host that was killed and keeps those of running ones', async (t) => {
+  const { pid } = spawnSync(process.execPath, ['-e', '']);
+  const [ended, alive] = [pid, process.ppid].map((id) => path.join(os.tmpdir(), `paqvilo-functions-${id}-invented`));
+  t.after(() => fs.rm(alive, { recursive: true, force: true }));
+  for (const folder of [ended, alive]) await fs.mkdir(folder, { recursive: true });
+  await start(t);
+  await assert.rejects(fs.stat(ended), { code: 'ENOENT' });
+  assert.ok((await fs.stat(alive)).isDirectory());
+});
+
+// @test-kind security: connection strings, their keys and secret settings that a worker prints do not reach the host's output.
+test('secrets of the settings are masked in output and errors', async (t) => {
+  const key = 'aW52ZW50ZWQta2V5LWZvci10ZXN0cw==';
+  const connection = `Endpoint=sb://contoso.example.test/;SharedAccessKeyName=invented;SharedAccessKey=${key}`;
+  const settings = JSON.stringify({
+    Values: { Topic: 'topic', Schedule: 'x', Bus: connection, ApiKey: 'invented-api-key' },
+  });
+  const { call, lines } = await start(t, { files: { 'local.settings.json': settings } });
+  await call('POST', '/api/print', `one ${connection}\ntwo ${key}\nthree invented-api-key\nfour plain`);
+  while (!lines.includes('output four plain')) await new Promise((resolve) => setTimeout(resolve, 5));
+  await call('POST', '/api/print?fail=1', key);
+  const text = lines.join('\n');
+  assert.match(text, /Failed Print: /);
+  for (const secret of [key, 'invented-api-key']) assert.equal(text.includes(secret), false);
+  const broken = await project(t, { 'local.settings.json': `{ "Values": { "Bus": "${key}" "Next": 1 } }` });
+  assert.throws(
+    () => functionsApp(broken),
+    (error) => /local\.settings\.json .* is not valid JSON\.$/.test(error.message) && !error.cause,
+  );
+});
+
+// @test-kind security: a request body has a size limit, stated in advance or not.
+test('a request body over the limit is refused with 413', async (t) => {
+  const { call, host } = await start(t, { env: { FUNCTIONS_REQUEST_BODY_SIZE_LIMIT: '7' } });
+  assert.equal((await call('POST', '/api/orders/7', 'payload')).status, 202);
+  assert.equal((await call('POST', '/api/orders/7', 'payload!')).status, 413);
+  const request = http.request(host.origin + '/api/orders/7', { method: 'POST' });
+  request.on('error', () => {}); // the host closes the connection after its answer
+  request.write('pay');
+  request.write('load!');
+  const [response] = await once(request, 'response');
+  response.resume();
+  assert.equal(response.statusCode, 413);
+  request.destroy();
 });

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import net from 'node:net';
 import { array, CODE, described, encode, encodeMessage, sym, uuid } from '../lib/amqp-client.mjs';
 import { createServiceBusEmulatorBus } from '../lib/message-bus.mjs';
+import { ENTITY_STATE } from '../lib/service-bus-endpoint.mjs';
 import { ownedClose } from '../testing/owned-fixture.mjs';
 import { amqpConnection, busToken, SAS_TOKEN_TYPE, startEndpoints } from './support/azure-endpoints.mjs';
 
@@ -237,4 +238,24 @@ test('malformed frames close the connection and the endpoint keeps serving', asy
   }
   const sender = await amqp.link('orders', { role: 'sender' });
   assert.equal((await sender.send(message('still here'))).descriptor, CODE.accepted);
+});
+
+// @test-kind security: the state of an entity is told only to a client that holds a token for it.
+test('the entity state request needs a token for every entity it names', async (t) => {
+  const { port, key, broker } = await open(t);
+  await broker.publish('orders', { body: 'a' });
+  const amqp = await amqpConnection(t, { port });
+  const cbs = await amqp.requests('$cbs');
+  const name = 'amqps://127.0.0.1/orders';
+  await cbs.call({ operation: 'put-token', type: SAS_TOKEN_TYPE, name }, busToken(name, { key }));
+  const management = await amqp.requests('orders/$management');
+  const state = async (...entities) => {
+    const { applicationProperties, body } = await management.call(
+      { operation: ENTITY_STATE },
+      new Map([['entities', entities]]),
+    );
+    return [applicationProperties.statusCode, body?.idle, body?.entities?.length];
+  };
+  assert.deepEqual(await state('orders'), [200, false, 1]);
+  assert.equal((await state('orders', 'short'))[0], 401);
 });

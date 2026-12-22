@@ -161,6 +161,80 @@ const DECODERS = new Map([
   [0xd1, (d) => amqp('map', d.map(true))],
 ]);
 
+const TICKS_PER_SECOND = 10_000_000n;
+const UNIX_EPOCH_TICKS = 621_355_968_000_000_000n;
+const isoTime = (ms) => (Math.abs(Number(ms)) <= 8.64e15 ? new Date(Number(ms)).toISOString() : String(ms));
+/** .NET's text of a TimeSpan: `[-][d.]hh:mm:ss[.fffffff]`. */
+function timeSpanText(value) {
+  const ticks = value < 0n ? -value : value;
+  const seconds = ticks / TICKS_PER_SECOND;
+  const two = (number) => String(number).padStart(2, '0');
+  const days = seconds / 86_400n;
+  const fraction = ticks % TICKS_PER_SECOND;
+  const time = [(seconds / 3600n) % 24n, (seconds / 60n) % 60n, seconds % 60n].map(two).join(':');
+  const sign = value < 0n ? '-' : '';
+  const dayPart = days ? `${days}.` : '';
+  const fractionPart = fraction ? '.' + String(fraction).padStart(7, '0') : '';
+  return sign + dayPart + time + fractionPart;
+}
+/** decimal128 with a binary integer coefficient (IEEE 754), which the .NET client writes; null for NaN and infinity. */
+function decimalText(bytes) {
+  const bits = BigInt('0x' + bytes.toString('hex'));
+  const exponent = Number((bits >> 113n) & 0x3fffn) - 6176;
+  if (((bits >> 125n) & 3n) === 3n) return null;
+  const digits = String(bits & ((1n << 113n) - 1n));
+  const sign = bits >> 127n ? '-' : '';
+  if (exponent > 0) return `${sign}${digits}e${exponent}`;
+  const padded = digits.padStart(1 - exponent, '0');
+  const point = padded.length + exponent;
+  return sign + padded.slice(0, point) + (exponent ? '.' + padded.slice(point) : '');
+}
+// The constructors that are kept as bytes: char, decimal128 and uuid.
+const RAW_JSON = {
+  0x73: (bytes) => String.fromCodePoint(bytes.readUInt32BE(0)),
+  0x94: (bytes) => {
+    const text = decimalText(bytes);
+    return text === null ? 'NaN' : JSON.rawJSON(text);
+  },
+  0x98: (bytes) => bytes.toString('hex').replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-'),
+};
+// .NET types without an AMQP type of their own, as Azure.Messaging.ServiceBus describes them.
+const DESCRIBED_JSON = {
+  'com.microsoft:datetime-offset': ({ value }) => isoTime((BigInt(value) - UNIX_EPOCH_TICKS) / 10_000n),
+  'com.microsoft:timespan': ({ value }) => timeSpanText(BigInt(value)),
+};
+const exactNumber = (value) => (typeof value === 'bigint' ? JSON.rawJSON(String(value)) : value);
+/** As the Functions host writes a fraction: 2 as 2.0, and the names of NaN and infinity, which JSON does not have. */
+function floating(value) {
+  if (!Number.isFinite(value)) return String(value);
+  return Number.isInteger(value) && Math.abs(value) < 1e15 ? JSON.rawJSON(value + '.0') : value;
+}
+/** The shortest number that is this 32-bit one: 1.1, not 1.100000023841858. */
+function single(value) {
+  for (let digits = 1; digits < 9; digits++) {
+    const short = Number(value.toPrecision(digits));
+    if (Math.fround(short) === Math.fround(value)) return short;
+  }
+  return value;
+}
+const JSON_VALUES = {
+  long: exactNumber,
+  ulong: exactNumber,
+  float: (value) => floating(single(value)),
+  double: floating,
+  timestamp: isoTime,
+  binary: (value) => value.toString('base64'),
+  list: (items) => items.map(jsonValue),
+  map: (entries) => Object.fromEntries(entries.map(([key, value]) => [String(key.value), jsonValue(value)])),
+  raw: (bytes) => RAW_JSON[bytes[0]]?.(bytes.subarray(1)) ?? bytes.toString('base64'),
+  described: ({ descriptor, value }) =>
+    ((value.type === 'long' && DESCRIBED_JSON[descriptor.value]) || jsonValue)(value),
+};
+/** A typed value as JSON.stringify writes it in the binding data of a function: numbers exactly, times as ISO text. */
+export function jsonValue({ type, value }) {
+  return JSON_VALUES[type] ? JSON_VALUES[type](value) : value;
+}
+
 const entriesToObject = (entries) => {
   const result = Object.create(null);
   for (const [key, value] of entries) result[key.value] = value;
@@ -181,6 +255,8 @@ const mapOf = (type, values) =>
       .filter(([, value]) => value)
       .map(([key, value]) => [amqp(type, key), value]),
   );
+/** Typed values by name as the bytes of an AMQP map. */
+export const encodeAmqpMap = (values) => encodeValue(mapOf('string', values));
 
 /**
  * One message: `properties` (messageId, to, subject, correlationId, contentType, replyTo, sessionId, ... as typed values),
@@ -197,11 +273,13 @@ export function decodeAmqpMessage(bytes) {
     if (type !== 'described') throw new Error('An AMQP message section must be a described type.');
     const code = value.descriptor.value;
     const content = value.value.value;
-    if (code === SECTIONS.header) message.ttl = content[2]?.value ?? undefined;
-    else if (code === SECTIONS.messageAnnotations) message.annotations = entriesToObject(content);
+    if (code === SECTIONS.header) {
+      message.ttl = content[2]?.value ?? undefined;
+      message.deliveryCount = content[4]?.value ?? 0;
+    } else if (code === SECTIONS.messageAnnotations) message.annotations = entriesToObject(content);
     else if (code === SECTIONS.properties)
       content.forEach((item, index) => {
-        if (item.value !== null) message.properties[PROPERTY_FIELDS[index][0]] = item;
+        if (item.value !== null && PROPERTY_FIELDS[index]) message.properties[PROPERTY_FIELDS[index][0]] = item;
       });
     else if (code === APPLICATION_PROPERTIES) message.applicationProperties = entriesToObject(content);
     else if (code !== SECTIONS.deliveryAnnotations && code !== FOOTER) body.push(bytes.subarray(start, decoder.at));

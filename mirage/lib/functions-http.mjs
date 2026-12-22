@@ -9,12 +9,16 @@ const SAME_SITE = [null, 'lax', 'strict', 'none'];
 const HOP_BY_HOP = new Set([
   'connection',
   'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
   'proxy-connection',
   'te',
   'trailer',
   'transfer-encoding',
   'upgrade',
 ]);
+
+export const loopbackName = (host) => /^(?:localhost|127(?:\.\d+){3}|\[::1\])(?::\d+)?$/i.test(host ?? '');
 
 /** The route of an HTTP trigger: host.json's prefix, then the trigger's route or the function's name. */
 export function httpRoute({ name, trigger }, host) {
@@ -26,9 +30,16 @@ export function httpRoute({ name, trigger }, host) {
   };
 }
 
-async function requestBody(request) {
+const tooLarge = () => Object.assign(new Error('The request body is too large.'), { status: 413 });
+async function requestBody(request, limit) {
   const chunks = [];
-  for await (const chunk of request) chunks.push(chunk);
+  let size = 0;
+  // Leaving the loop must not end the connection, which still carries the answer.
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > limit) throw tooLarge();
+    chunks.push(chunk);
+  }
   return Buffer.concat(chunks);
 }
 const nullable = (entries) => Object.fromEntries(entries.map(([key, value]) => [key, { value }]));
@@ -64,7 +75,7 @@ function rpcRequest({ request, url, values, body, capabilities }) {
 
 function setCookie({ name, value, domain, path, expires, secure, httpOnly, sameSite, maxAge }) {
   const parts = [`${name}=${encodeURIComponent(value ?? '')}`];
-  if (expires?.value) parts.push('expires=' + new Date(expires.value.seconds * 1000).toUTCString());
+  if (expires?.value) parts.push('expires=' + new Date(Number(expires.value.seconds) * 1000).toUTCString());
   if (maxAge) parts.push('max-age=' + Math.trunc(maxAge.value ?? 0));
   if (domain?.value) parts.push('domain=' + domain.value);
   parts.push('path=' + (path?.value || '/'));
@@ -85,9 +96,12 @@ function writeResult(response, data) {
   if (!data) return response.writeHead(204).end();
   if (!data.http) return response.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' }).end(dataBytes(data));
   const { statusCode, headers, cookies, body } = data.http;
-  for (const [key, value] of Object.entries(headers)) response.setHeader(key, value);
+  // Node.js frames the body and states its length.
+  for (const [key, value] of Object.entries(endToEnd(headers)))
+    if (key.toLowerCase() !== 'content-length') response.setHeader(key, value);
   if (cookies.length) response.setHeader('set-cookie', cookies.map(setCookie));
-  return response.writeHead(Number(statusCode) || 200).end(dataBytes(body));
+  response.statusCode = Number(statusCode) || 200;
+  return response.end(dataBytes(body));
 }
 
 /** W3C trace context of an invocation: the caller's, or a new one. */
@@ -98,14 +112,24 @@ export function traceContext(headers = {}) {
   return { traceParent, traceState: headers.tracestate ?? '' };
 }
 
-const forwardedHeaders = (headers) =>
-  Object.fromEntries(Object.entries(headers).filter(([key]) => !HOP_BY_HOP.has(key.toLowerCase())));
+/** Without the headers of one connection: the known ones and those that `Connection` names (RFC 9110, 7.6.1). */
+function endToEnd(headers) {
+  const [, connection = ''] = Object.entries(headers).find(([key]) => key.toLowerCase() === 'connection') ?? [];
+  const named = new Set(
+    String(connection)
+      .split(',')
+      .map((item) => item.trim().toLowerCase()),
+  );
+  return Object.fromEntries(
+    Object.entries(headers).filter(([key]) => !HOP_BY_HOP.has(key.toLowerCase()) && !named.has(key.toLowerCase())),
+  );
+}
 
 /**
  * Forwards the request to the worker's web server while the worker runs the invocation that the header names. The answer
  * is held back until its first byte: a function that throws ends its request without an error of its own.
  */
-function forward({ target, request, response, invocationId, invocation }) {
+function forward({ target, request, response, invocationId, invocation, limit }) {
   return new Promise((resolve, reject) => {
     const { hostname, port } = new URL(target);
     const outgoing = http.request({
@@ -113,22 +137,22 @@ function forward({ target, request, response, invocationId, invocation }) {
       port,
       method: request.method,
       path: request.url,
-      headers: { ...forwardedHeaders(request.headers), 'x-ms-invocation-id': invocationId },
+      headers: { ...endToEnd(request.headers), 'x-ms-invocation-id': invocationId },
     });
     const fail = (error) => {
       outgoing.destroy();
       reject(error);
     };
     invocation.catch(fail);
-    outgoing.once('error', reject);
+    outgoing.on('error', reject);
     response.once('close', () => outgoing.destroy());
     outgoing.once('response', (incoming) => {
       const begin = () => {
         if (response.headersSent) return;
         response.statusCode = incoming.statusCode;
-        response.setHeaders(new Map(Object.entries(forwardedHeaders(incoming.headers))));
+        response.setHeaders(new Map(Object.entries(endToEnd(incoming.headers))));
       };
-      incoming.once('error', reject);
+      incoming.on('error', reject);
       incoming.on('data', (chunk) => {
         begin();
         if (!response.write(chunk)) {
@@ -144,6 +168,11 @@ function forward({ target, request, response, invocationId, invocation }) {
         }, reject);
       });
     });
+    let size = 0;
+    request.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > limit) fail(tooLarge());
+    });
     request.pipe(outgoing);
   });
 }
@@ -155,9 +184,23 @@ function returned(invocation, bindings) {
   return value && Object.keys(value).length ? value : invocation.outputData.find((item) => item.data?.http)?.data;
 }
 
-/** Answers a request with an HTTP-triggered function. `invoke(fn, payload)` runs it and its other output bindings. */
-export async function runHttpFunction({ route, values, request, response, url, capabilities, invoke }) {
+/** An empty answer in place of what the function had begun; `kept` are the headers from before it ran. */
+function answerFailure(response, status, kept) {
+  if (response.headersSent) return response.destroy();
+  for (const name of response.getHeaderNames()) response.removeHeader(name);
+  response.setHeaders(new Map(Object.entries(kept)));
+  // The rest of a refused body is not read, so the connection cannot carry another request.
+  if (status === 413) response.setHeader('connection', 'close');
+  return response.writeHead(status, { 'content-length': '0' }).end();
+}
+
+/**
+ * Answers a request with an HTTP-triggered function. `invoke(fn, payload)` runs it and its other output bindings. `limit` is
+ * the largest request body in bytes.
+ */
+export async function runHttpFunction({ route, values, request, response, url, capabilities, invoke, limit }) {
   const { fn } = route;
+  const kept = { ...response.getHeaders() };
   const invocationId = randomUUID();
   const abandoned = new AbortController();
   response.once('close', () => response.writableFinished || abandoned.abort());
@@ -170,24 +213,24 @@ export async function runHttpFunction({ route, values, request, response, url, c
   };
   const input = (data) => ({ triggerMetadata, inputData: [{ name: fn.trigger.name, data: { http: data } }] });
   try {
+    if (Number(request.headers['content-length'] ?? 0) > limit) throw tooLarge();
     if (capabilities.HttpUri) {
       const data = capabilities.RequiresRouteParameters
         ? rpcRequest({ request, url, values, body: Buffer.alloc(0), capabilities })
         : {};
       const invocation = invoke(fn, { ...base, ...input(data) });
-      await forward({ target: capabilities.HttpUri, request, response, invocationId, invocation });
+      await forward({ target: capabilities.HttpUri, request, response, invocationId, invocation, limit });
       return;
     }
-    const body = await requestBody(request);
+    const body = await requestBody(request, limit);
     const result = await invoke(fn, {
       ...base,
       ...input(rpcRequest({ request, url, values, body, capabilities })),
     });
     writeResult(response, returned(result, fn.bindings));
-  } catch {
+  } catch (error) {
     // The host has reported the failure; the caller sees what Azure returns.
-    if (response.headersSent) response.destroy();
-    else response.writeHead(500, { 'content-length': '0' }).end();
+    answerFailure(response, error.status ?? 500, kept);
   }
 }
 
