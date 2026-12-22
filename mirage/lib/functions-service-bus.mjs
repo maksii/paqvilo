@@ -30,7 +30,7 @@ const CLOSE_GRACE_MS = 2000;
 const DEFAULT_RENEW_MS = 300_000; // maxAutoLockRenewalDuration of host.json
 const MIN_RENEW_MS = 100;
 
-const field = (text, name) => new RegExp(`(?:^|;)\\s*${name}=([^;]*)`, 'i').exec(text)?.[1].trim() ?? '';
+const field = (text, name) => new RegExp(String.raw`(?:^|;)\s*${name}=([^;]*)`, 'i').exec(text)?.[1].trim() ?? '';
 function endpointOf(connectionString) {
   const url = URL.parse(field(connectionString, 'Endpoint'));
   if (url?.protocol !== 'sb:' || !url.port || !loopbackName(url.host))
