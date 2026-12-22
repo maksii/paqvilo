@@ -16,6 +16,7 @@ import { overlayRegisteredSteps } from './dataverse-plugin-registration.mjs';
 import { bulkMessageAvailabilityRecord } from './bulk-message-availability.mjs';
 import { pluginBypassOwnership } from './plugin-bypass.mjs';
 import { operationHandlers, describe as serverLogicDescribe } from './exported-operations.mjs';
+import { flowGrants } from './flow-grants.mjs';
 import { FlowIdentities } from './flow-identities.mjs';
 import { operationLayers } from './operation-defaults.mjs';
 import { operationCatalogue } from './operation-catalogue.mjs';
@@ -112,6 +113,18 @@ const canonical = (value) =>
 // apps' logic runs headlessly, rendering is the canvas:rendering requirement; code-apps-http.mjs).
 const APP_SURFACES = Object.freeze({ canvas: 'behaviour', codeApps: 'contract' });
 const definitionOf = (workflow) => workflow?.definition?.properties?.definition ?? workflow?.definition?.definition;
+
+// Preflight lists, per cloud flow with Dataverse steps, the backend grants its flow identity needs (flow-grants.mjs).
+function withFlowGrants(c, store) {
+  const workflows = c.workflows();
+  return c.operations().map((item) => {
+    if (item.kind !== 'cloud-flow') return item;
+    const definition = definitionOf(workflows.get(canonical(item.processId)) ?? workflows.get(item.processId));
+    if (!definition) return item;
+    const needed = flowGrants(definition, { store, steps: item.configuration?.steps });
+    return needed.grants.length || needed.unresolved.length ? { ...item, details: needed } : item;
+  });
+}
 
 /**
  * Whether a simulation level keeps durable local files (state, blobs, caches, certificates). Only `dry-run` is memory-only;
@@ -835,6 +848,13 @@ const DATAVERSE_LOG_FIELDS = {
   clientId: 'clientId',
   grant: 'grant',
   hint: 'hint',
+  // A query that passed the local join limit (fetchxml-engine.mjs refuseJoin).
+  link: 'link',
+  table: 'table',
+  joinRows: 'joinRows',
+  linkRows: 'linkRows',
+  limit: 'limit',
+  setting: 'setting',
 };
 function dataverseLogDetail(detail) {
   if (detail instanceof Error) return { reason: detail.message };
@@ -2208,7 +2228,7 @@ function hostReports(c) {
         registry: c.registry(),
         graph: sourceGraph,
         operations: [
-          ...c.operations(),
+          ...withFlowGrants(c, store),
           ...classicWorkflowReadiness(store, {
             handlers: c.handlers.workflows,
             overrides: c.workflowOverrides,

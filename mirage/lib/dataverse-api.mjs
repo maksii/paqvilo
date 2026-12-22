@@ -1,13 +1,8 @@
 import { readRawBody } from './http-body.mjs';
 import { keepIdleConnections } from './idle-connections.mjs';
-import {
-  accessNamesOf,
-  entryMessageActive,
-  maskOfNames,
-  recordSharingChange,
-  runEntryMessage,
-  sharedMaskOf,
-} from './plugin-platform-messages.mjs';
+import { entryMessageActive, recordSharingChange, runEntryMessage } from './plugin-platform-messages.mjs';
+import { retrievePrincipalAccess } from './dataverse-principal-access.mjs';
+import { UNSIMULATED_OPERATIONS } from './dataverse-unsimulated-operations.mjs';
 import { dataverseHttpReaderContext } from './dataverse-scalar-reader.mjs';
 import { parseEntityReference } from './data.mjs';
 import { entitySetMapping } from './dataverse-values.mjs';
@@ -21,7 +16,6 @@ import {
   operationContext,
   platformSignature,
   segmentNotFound,
-  unsupportedTable,
 } from './dataverse-operation-signatures.mjs';
 import { assertFunctionReferences, referenceLink } from './dataverse-function-references.mjs';
 import { isIntermediateAttributeType } from './dataverse-metadata-shape.mjs';
@@ -72,7 +66,6 @@ import { executeBatch, parseBatch, refusedBatchType } from './dataverse-batch.mj
 import {
   grantAccess,
   modifyAccess,
-  ownershipOf,
   parseAccessMask,
   privilegeId,
   revokeAccess,
@@ -760,7 +753,10 @@ function soap(c) {
   if (c.req.method === 'GET')
     throw unauthorized(
       { reason: 'missing' },
-      c.url.searchParams.has('SdkClientVersion') ? {} : { challenge: SOAP_GET_CHALLENGE },
+      // The SDKs write the name in different cases (ServiceClient sends SDKClientVersion).
+      [...c.url.searchParams.keys()].some((name) => name.toLowerCase() === 'sdkclientversion')
+        ? {}
+        : { challenge: SOAP_GET_CHALLENGE },
     );
   return methodNotAllowed(c);
 }
@@ -957,72 +953,13 @@ async function principalAccess(d, c, route, subjectId, common) {
   const reference = referenceLink(parseFunctionParameters(route.params, c.url.searchParams).Target, d.store);
   const target = referenceRoute(reference, c.origin, route.version);
   if (target?.kind !== 'entity') throw new DataError('Invalid argument.', 400, 'InvalidKey');
-  const logical = d.store.resolveMapping(target.set).logicalName;
-  // Access is answered for rows that have an owner (live open29 plain.091, open30 call.021 to call.025).
-  if (
-    ownershipOf(logical, d.store.state.tables?.[logical], d.store.resolveMapping(logical)) !== 'user' ||
-    logical === 'systemuser'
-  )
-    throw unsupportedTable('RetrievePrincipalAccess', logical);
-  const rowId = parseKey(target.key)?.id ?? target.key;
-  // No Retrieve pipeline runs before RetrievePrincipalAccess (recorded native webApiNamed).
-  const row = d.store.get(logical, rowId, common.identity, { skipPluginRead: true });
-  if (!row) {
-    // The platform's own account and contact services name their table by its schema name (live open30 call.026).
-    const own = { account: 'Account', contact: 'Contact' }[logical];
-    throw own
-      ? new DataError(`Entity '${own}' With Id = ${rowId} Does Not Exist`, 404, 'NotFound', {
-          innerCode: '0x80040217',
-          httpStatus: 404,
-          service: `Microsoft.Crm.Common.ObjectModel.${own}Service`,
-        })
-      : new DataError(`${logical} With Id = ${rowId} Does Not Exist`, 404, 'NotFound', { id: rowId });
-  }
-  // RetrievePrincipalAccess runs its own pipeline (Target the row, Principal the bound subject; recorded native
-  // webApiNamed), as the SDK path does (plugin-platform-messages.mjs).
-  const subjectTable = principalTableOf(route.set);
-  if (subjectTable !== 'organization' && entryMessageActive(d.store, 'RetrievePrincipalAccess', logical, common)) {
-    let answer;
-    await runEntryMessage(d.store, {
-      message: 'RetrievePrincipalAccess',
-      entity: logical,
-      id: rowId,
-      inputs: {
-        Target: { $type: 'EntityReference', logicalName: logical, id: rowId, name: null },
-        Principal: { $type: 'EntityReference', logicalName: subjectTable, id: subjectId, name: null },
-      },
-      context: common,
-      main: () => {
-        answer = principalAccessAnswer(d, c, route, subjectId, common, logical, row);
-        return { AccessRights: { $type: 'AccessRights', value: maskOfNames(answer.body.AccessRights) } };
-      },
-    });
-    return answer;
-  }
-  return principalAccessAnswer(d, c, route, subjectId, common, logical, row);
-}
-
-function principalAccessAnswer(d, c, route, subjectId, common, logical, row) {
-  let AccessRights;
-  if (route.set === 'systemusers') {
-    const subject = d.principals.byId(subjectId);
-    if (!subject)
-      throw new DataError(`systemuser With Id = ${subjectId} Does Not Exist`, 404, 'NotFound', { id: subjectId });
-    AccessRights = d.principals.principalAccess({ user: subject, entity: logical, row });
-  } else if (route.set === 'teams') {
-    const team = d.store.get('team', subjectId, common.identity, { skipPluginRead: true });
-    if (!team) throw new DataError(`team With Id = ${subjectId} Does Not Exist`, 404, 'NotFound', { id: subjectId });
-    AccessRights = d.principals.teamAccess({ team, entity: logical, row });
-  } else {
-    AccessRights = d.principals.organizationAccess({ entity: logical });
-  }
-  // A team's direct share gives it the shared rights on the row (recorded native webApiNamed: a team holding only a
-  // share answers them), as on the SDK path. A user's share without the table privilege stays None (local model).
-  if (route.set === 'teams')
-    AccessRights = accessNamesOf(
-      maskOfNames(AccessRights) |
-        sharedMaskOf(d.store, logical, row[d.store.resolveMapping(logical).idColumn], subjectId),
-    );
+  const AccessRights = await retrievePrincipalAccess(d, {
+    logical: d.store.resolveMapping(target.set).logicalName,
+    rowId: parseKey(target.key)?.id ?? target.key,
+    subjectTable: principalTableOf(route.set),
+    subjectId,
+    context: common,
+  });
   return {
     status: 200,
     body: {
@@ -2826,9 +2763,31 @@ function assertUnqualifiedUnbound(route) {
   if (route.kind === 'function' && route.qualified) throw segmentNotFound(`Microsoft.Dynamics.CRM.${route.name}`);
 }
 
+// The operation a request calls: the Microsoft.Dynamics.CRM. segment after a set or a row, or the one segment at the
+// service root that names no entity set.
+function calledOperation(d, route, url) {
+  if (route.kind === 'boundAction' || route.kind === 'boundFunction') return route.name;
+  const [first, second] = pathSegments(url.pathname);
+  return first && !second && !entitySetNamed(d.store, first.name) ? first.name : null;
+}
+
+// A standard operation without a handler is a gap in the simulator, not the not-found of a mistyped name. A registered
+// operation (a custom API, a platform provider) answers as usual whatever its name.
+function assertSimulated(d, route, { url, method }) {
+  if (method !== 'GET' && method !== 'POST') return;
+  const name = calledOperation(d, route, url);
+  if (name && UNSIMULATED_OPERATIONS.has(name) && !d.operations.has(name))
+    throw new DataError(
+      `The standard operation '${name}' is not simulated by Mirage.`,
+      501,
+      'LocalOperationNotSimulated',
+    );
+}
+
 export async function operationCall(d, route, common) {
   const ops = d.operations;
   assertUnqualifiedUnbound(route);
+  assertSimulated(d, route, common);
   assertActionCall(d, route, common.method);
   assertBoundName(d, route, common);
   assertPlatformCall(d, route, common);
@@ -3543,6 +3502,7 @@ export function createDataverseHandler(deps) {
       if (error?.details?.routing || result.unmetered)
         result.headers = { ...result.headers, 'x-ms-service-request-id': randomUUID() };
       log('dataverse request failed', {
+        ...error?.details?.permissionDiagnostic,
         requestId,
         path: c.url?.pathname,
         status: result.status,

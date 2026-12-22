@@ -55,7 +55,7 @@ import { pluginStepBypassed, pluginBypassOwnership } from './plugin-bypass.mjs';
 import { denied } from './dataverse-fls.mjs';
 import { changedColumns, dataverseHost } from './power-fx-dataverse.mjs';
 import { uuidV5 } from './dataverse-security.mjs';
-import { authorizeGrant, validateServiceProfile } from './local-organization-service.mjs';
+import { authorizeGrant, grantsMessage, messageName, validateServiceProfile } from './local-organization-service.mjs';
 import { child, childText, parseSolutionXml } from './solution-xml.mjs';
 import {
   customMessageRows,
@@ -2010,14 +2010,16 @@ function resolveInternalMessageTarget(store, principal, target) {
 
 function internalMessageContext(api, { principal, name, target = null, parameters = {} } = {}) {
   validateServiceProfile(principal);
-  if (!principal.grants.some((grant) => grant.message === name && grant.operations.includes('execute')))
+  if (!grantsMessage(principal.grants, name))
     throw new DataError(`Local backend profile denied execute on ${name}.`, 403, 'LocalBackendPermissionDenied');
+  // The registry holds bare names.
+  const message = messageName(name);
   const { store, registry } = api;
   const { binding, entity, row, mapping } = resolveInternalMessageTarget(store, principal, target);
   const op =
-    registry.find({ name, kind: 'action', binding, entity }) ??
-    registry.find({ name, kind: 'function', binding, entity });
-  if (!op) throw notFound(name);
+    registry.find({ name: message, kind: 'action', binding, entity }) ??
+    registry.find({ name: message, kind: 'function', binding, entity });
+  if (!op) throw notFound(message);
   const user = api.principals?.byId?.(principal.userId) ?? null;
   if (!user)
     throw new DataError(
@@ -2027,7 +2029,7 @@ function internalMessageContext(api, { principal, name, target = null, parameter
     );
   const action = op.kind === 'action',
     origin = 'http://localhost';
-  const url = new URL(`${origin}/api/data/v9.2/${name}`);
+  const url = new URL(`${origin}/api/data/v9.2/${message}`);
   let bindingTarget;
   if (binding === 'entity') bindingTarget = { mapping, id: row[mapping.idColumn], row };
   else if (binding === 'collection') bindingTarget = { mapping };
@@ -2053,12 +2055,12 @@ function internalMessageContext(api, { principal, name, target = null, parameter
   // span and the writes it makes nest under it.
   const span = {
     kind: action ? 'action' : 'function',
-    name: entity ? `${name} ${entity}` : name,
+    name: entity ? `${message} ${entity}` : message,
     module: 'dataverse',
-    operation: name,
+    operation: message,
     entity: entity ?? null,
     recordId: row ? String(row[mapping.idColumn]) : null,
-    attributes: { message: name, binding, caller: 'internal', systemUserId: user.systemuserid ?? null },
+    attributes: { message, binding, caller: 'internal', systemUserId: user.systemuserid ?? null },
     input: () => ({ parameters }),
   };
   return { op, context, span };

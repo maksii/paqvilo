@@ -20,6 +20,7 @@ import {
   preferenceApplied,
 } from './dataverse-odata.mjs';
 import { formattedValue, guidKey } from './dataverse-values.mjs';
+import { standardFields } from './dataverse-standard.mjs';
 import { contentDisposition, fileColumnDisposition, fileColumnNameHeader } from './response-headers.mjs';
 import { authorizeGrant, validateServiceProfile } from './local-organization-service.mjs';
 import { denied as fieldDenied } from './dataverse-fls.mjs';
@@ -335,11 +336,27 @@ const kindOf = (def) => {
   const type = String(def?.dataverseType ?? def?.columnMetadata?.type ?? '').toLowerCase();
   return type === 'file' || type === 'image' ? type : null;
 };
+// A standard table's own file and image columns. A Solution that customises the table exports only the columns it adds
+// or changes, so these are in neither part of its mapping.
+const standardMedia = new Map();
+function standardMediaColumns(logical) {
+  if (!standardMedia.has(logical))
+    standardMedia.set(
+      logical,
+      Object.entries(standardFields(logical)).filter(([, def]) => kindOf(def)),
+    );
+  return standardMedia.get(logical);
+}
 /**
  * A table's columns by logical name: Solution-imported columns live in mapping.fieldMetadata, project mappings and
- * API-created columns in mapping.fields (which wins for a column in both).
+ * API-created columns in mapping.fields (which wins for a column in both). A standard table's file and image columns
+ * the mapping does not state come last, so the mapping's own columns keep their order (audit column numbers).
  */
-export const columnsOf = (mapping) => ({ ...mapping?.fieldMetadata, ...mapping?.fields });
+export const columnsOf = (mapping) => {
+  const columns = { ...mapping?.fieldMetadata, ...mapping?.fields };
+  for (const [column, def] of standardMediaColumns(mapping?.logicalName)) columns[column] ??= def;
+  return columns;
+};
 const NOTE_TABLES = new Set(['annotation', 'activitymimeattachment']);
 const fileColumn = (mapping, column) => {
   const def = columnsOf(mapping)[column],

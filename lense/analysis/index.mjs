@@ -133,7 +133,8 @@ export function analyzeProject(
   const findings = [],
     seen = new Set();
   let truncated = false;
-  const emit = (ruleId, source, field, offset) => {
+  // `detail` adds what a rule's fixed message cannot say about this finding, such as the names it is about.
+  const emit = (ruleId, source, field, offset, detail) => {
     if (truncated) return;
     const rule = byId.get(ruleId);
     if (!rule) throw new Error(`Unknown analysis rule: ${ruleId}`);
@@ -153,7 +154,7 @@ export function analyzeProject(
       confidence: rule.confidence,
       domain: rule.domain,
       ...location,
-      message: rule.message,
+      message: detail ? `${rule.message} ${detail}` : rule.message,
       remediation: rule.remediation,
       references: rule.references,
     });

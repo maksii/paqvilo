@@ -246,6 +246,27 @@ loader failures behind `solution-source` rows and the findings behind `portal:` 
 The report never contains configured values: secrets, connection strings and connection ids appear only as present or
 absent, and a probe message names the variable or loopback origin, never its value.
 
+### Flow grants
+
+A `cloud-flow` row of a flow with Dataverse steps carries `details`, the grants its flow identity needs (a pack
+`flowIdentities` entry or a connection principal; a local user's roles cover them instead):
+
+```json
+{
+  "grants": [
+    { "entity": "x_item", "operations": ["read", "update"] },
+    { "entity": "x_item_tag", "operations": ["create"] },
+    { "message": "x_Echo", "operations": ["execute"] }
+  ],
+  "unresolved": [{ "action": "Get_a_row", "reason": "The table is not known." }]
+}
+```
+
+The list covers the row trigger's table, the tables each action reads or writes (lookup binds, `$expand` and FetchXML
+tables, both sides of a relationship and its intersect table) and the messages of bound and unbound actions. Mocked and
+disabled actions need none. A table, relationship or action name that an expression decides is in `unresolved`. Grants
+that only the run can require (cascades, plug-ins) are not listed.
+
 ### Exit codes
 
 | Code | Meaning                                                                                                  |
