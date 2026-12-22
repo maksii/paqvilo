@@ -1146,31 +1146,57 @@ export async function install(
     );
   }
 
+  const isStored = ({ mapping, id, key, retained }) => {
+    if (retained)
+      return (store.state.dataverse?.retained?.[mapping.logicalName] ?? []).some((row) =>
+        sameGuid(row[mapping.idColumn], id),
+      );
+    return store.rowIndex(mapping, store.state.tables[mapping.logicalName] ?? [], key) >= 0;
+  };
+
+  // A row that is gone when its turn comes, as a child the cascade of an earlier delete removed, is a success when the
+  // same query selected it; a later query does not select it, so it is not counted at all (recorded 2026-12-22, two runs).
+  // Only a row this store holds can be found gone: a virtual table's rows are its provider's.
   async function deleteBulkTargets(targets, live, counts, job, jobId) {
-    const run = liveRuns.get(job.requestId);
-    for (const { mapping, id, key, queryIndex, retained } of targets) {
-      if (!live()) {
-        counts.stopped = true;
-        break;
-      }
-      run.target = { logical: mapping.logicalName, id };
-      try {
-        if (retained) await deleteRetainedRow(job, mapping, id);
-        else await deleteRow(job, mapping, key);
-        // The delete counts its row in its own transaction; this covers one whose table answers without the write hooks.
-        if (run.target) await writeRows(() => void countRow(jobId, 'successcount'));
-        counts.deleted += 1;
-      } catch (error) {
+    const stored = new Set(targets.filter(isStored));
+    const isGone = (target) => stored.has(target) && !isStored(target);
+    for (const selected of Map.groupBy(targets, ({ queryIndex }) => queryIndex).values()) {
+      for (const target of selected.filter((row) => !isGone(row))) {
         // A row refused because the run stopped (reset, cancel or a newer run) is not a failure of the job.
-        if (!live()) {
+        const outcome = live() ? await deleteBulkTarget(target, { live, isGone, job, jobId }) : { stopped: true };
+        if (outcome.stopped) {
           counts.stopped = true;
-          break;
+          return;
         }
-        await recordFailure(jobId, mapping, id, error, queryIndex);
-        counts.failed += 1;
-        counts.firstError ??= `${error?.code ?? 'Error'}: ${error?.message ?? error}`;
+        if (outcome.error) {
+          counts.failed += 1;
+          counts.firstError ??= outcome.error;
+        } else counts.deleted += 1;
       }
     }
+  }
+
+  // Deletes one selected row and counts it on the job: {} for a success, { error } for a failure, { stopped } when the run
+  // ended meanwhile.
+  async function deleteBulkTarget(target, { live, isGone, job, jobId }) {
+    const { mapping, id, key, queryIndex, retained } = target;
+    const run = liveRuns.get(job.requestId);
+    const countSuccess = () => writeRows(() => void countRow(jobId, 'successcount'));
+    run.target = { logical: mapping.logicalName, id };
+    try {
+      if (retained) await deleteRetainedRow(job, mapping, id);
+      else await deleteRow(job, mapping, key);
+      // The delete counts its row in its own transaction; this covers one whose table answers without the write hooks.
+      if (run.target) await countSuccess();
+    } catch (error) {
+      if (!live()) return { stopped: true };
+      if (!isGone(target)) {
+        await recordFailure(jobId, mapping, id, error, queryIndex);
+        return { error: `${error?.code ?? 'Error'}: ${error?.message ?? error}` };
+      }
+      await countSuccess();
+    }
+    return {};
   }
 
   /* NOSONAR */ async function runBulkDelete(jobId, submission, tables, span) {

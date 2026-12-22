@@ -392,6 +392,54 @@ test('the team and email messages take the row and the members they name', async
   assert.match(faultText(unnamed.xml), /requires the parameter EmailId/);
 });
 
+// @test-kind observation: recorded 2026-12-22, two runs: every AddToQueue moves the one queue item of a record, a wrong source moves nothing, a second item is refused, and the text of a closed email stays
+test('AddToQueue moves the one queue item of a record, and a closed email keeps its text', async () => {
+  const queues = [];
+  for (const name of ['First', 'Second', 'Third']) queues.push((await post('queues', { name })).queueid);
+  const [first, second, third] = queues;
+  const { activityid } = await post('emails', { subject: 'Queued' });
+  const request = (to, from) => ({
+    DestinationQueueId: typed('e:guid', to),
+    Target: reference('email', activityid),
+    ...(from ? { SourceQueueId: typed('e:guid', from) } : {}),
+  });
+  const items = async () =>
+    (await session.call(`queueitems?$select=_queueid_value&$filter=_objectid_value eq ${activityid}`)).body.value.map(
+      (item) => [item.queueitemid, item._queueid_value],
+    );
+  const added = async (...queue) => attributesOf(await execute('AddToQueue', request(...queue))).QueueItemId.text;
+  const refusal = async (name, parameters) => {
+    const { status, xml } = await session.execute(name, parameters);
+    return [status, Number(/<ErrorCode>(-?\d+)/.exec(xml)[1]) >>> 0, faultText(xml)];
+  };
+  const id = await added(first);
+  assert.equal(await added(second), id);
+  assert.equal(await added(first, second), id);
+  assert.deepEqual(await items(), [[id, first]]);
+  assert.deepEqual(await refusal('AddToQueue', request(second, third)), [
+    500,
+    0x80040524,
+    `Could not find any queue item associated with the Target with id: ${activityid} in the specified SourceQueueId: ${third}. Either the SourceQueueId or Target is invalid or the queue item does not exist.`,
+  ]);
+  const item = entity('queueitem', { queueid: reference('queue', second), objectid: reference('email', activityid) });
+  assert.deepEqual(await refusal('Create', { Target: item }), [
+    500,
+    0x80040526,
+    `An active Queue Item already exists for the object with objectId = ${activityid} and objectidtypecode = 4202`,
+  ]);
+  assert.deepEqual(await items(), [[id, first]]);
+
+  await execute('SendEmail', { EmailId: typed('e:guid', activityid), IssueSend: flag(false), TrackingToken: text('') });
+  for (const column of ['subject', 'description']) {
+    const Target = entity('email', { [column]: text('Changed') }, { id: activityid });
+    assert.deepEqual(await refusal('Update', { Target }), [
+      500,
+      0x8004023b,
+      'Cannot update subject or description unless email is in draft status',
+    ]);
+  }
+});
+
 test('InitializeFrom answers an Entity with the parent as a reference', async () => {
   const id = await session.create({ x_name: 'origin' });
   const initialize = (extra) =>

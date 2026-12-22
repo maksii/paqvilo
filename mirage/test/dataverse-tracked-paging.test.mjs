@@ -157,6 +157,67 @@ test('a tracked read of an elastic table keeps both rows that share a key in two
   }
 });
 
+// @test-kind observation: recorded 2026-12-22, two runs: a delta over one key in two partitions of an elastic table
+test('a delta of an elastic table tracks the row of each partition on its own, in the order of the changes', async (t) => {
+  const sim = await start(t, { seeded: 2 });
+  const { x_part } = sim.store.state.tables;
+  for (const n of [1, 2]) x_part.push({ x_partid: id(n), x_name: `q${n}`, partitionid: 'q' });
+  const reader = client(sim, 'x_part');
+  const row = (n, partition) => `x_parts(x_partid=${id(n)},partitionid='${partition}')`;
+  const remove = async (n, partition) => assert.equal((await sim.send('DELETE', row(n, partition))).status, 204);
+  const rename = async (n, partition, x_name) =>
+    assert.ok((await sim.send('PATCH', row(n, partition), { x_name })).status < 300);
+  let { delta } = await reader.first(100);
+  const changes = async (size = 100) => {
+    const count = await sim.send('GET', `x_parts/$count?${/\$deltatoken=[^&]*/.exec(delta)[0]}`);
+    const entries = [];
+    for (let link = delta; link;) {
+      const page = await sim.send('GET', link, undefined, { prefer: `odata.maxpagesize=${size}` });
+      assert.equal(page.status, 200, page.text);
+      entries.push(...page.json.value);
+      if (page.json['@odata.deltaLink']) delta = relative(page.json['@odata.deltaLink']);
+      link = page.json['@odata.nextLink'] && relative(page.json['@odata.nextLink']);
+    }
+    assert.equal(count.text.replace(/^\uFEFF/, ''), String(entries.length));
+    return entries;
+  };
+  const named = (entries) =>
+    entries.map((entry) => (entry.reason ? [entry.id, 'deleted'] : [entry.x_partid, entry.partitionid, entry.x_name]));
+
+  // One partition's row is deleted and the other's changed: the key is in the answer twice, in the order it happened.
+  await remove(1, 'p');
+  await rename(1, 'q', 'changed');
+  const first = await changes();
+  assert.deepEqual(named(first), [
+    [id(1), 'deleted'],
+    [id(1), 'q', 'changed'],
+  ]);
+  assert.deepEqual(Object.keys(first[0]).sort(), ['@odata.context', 'id', 'reason']);
+  // The row answers every column, although the tracked read selected one.
+  const whole = (await sim.send('GET', 'x_parts')).json.value.find((part) => part.x_name === 'changed');
+  assert.ok('modifiedon' in whole && 'versionnumber' in whole);
+  assert.deepEqual(first[1], whole);
+
+  // Changed and then deleted in one partition: one entry. Page by page the answer is the same.
+  await rename(2, 'p', 'changed');
+  await rename(2, 'q', 'kept');
+  await remove(2, 'p');
+  assert.deepEqual(named(await changes(1)), [
+    [id(2), 'q', 'kept'],
+    [id(2), 'deleted'],
+  ]);
+
+  // Deleted in both partitions: two equal entries.
+  await rename(2, 'p', 'again');
+  await changes();
+  await remove(2, 'q');
+  await remove(2, 'p');
+  const both = await changes();
+  assert.equal(both.length, 2);
+  assert.deepEqual(both[0], both[1]);
+  assert.deepEqual(await changes(), []);
+});
+
 test('a tracked read of an elastic table keeps its place among the partitions of one key while rows are written', async (t) => {
   for (const sizes of [1, 2, [2, 1], [1, 3], [3, 2]]) {
     const sim = await start(t, { seeded: 1 });

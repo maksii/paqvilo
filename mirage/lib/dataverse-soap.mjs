@@ -38,7 +38,7 @@ import { privilegeDeniedError } from './dataverse-security.mjs';
 import { fieldKind, isDateOnlyField } from './dataverse-values.mjs';
 import { decimalParts, decimalText, isExactNumeric, parseNumericLiteral } from './exact-numeric.mjs';
 import { FORMATTED } from './webapi-format.mjs';
-import { isFileCompanion } from './dataverse-files.mjs';
+import { fileColumnKind, isFileCompanion } from './dataverse-files.mjs';
 import { metadataRequests } from './dataverse-soap-metadata.mjs';
 import { objectTypeCode } from './dataverse-metadata.mjs';
 import { tableTypeCode } from './record-filter.mjs';
@@ -545,9 +545,11 @@ function attributesJson(s, entity) {
 
 // A column the platform derives and a Solution export does not state: exchangerate, <money>_base, the parts of a file or an
 // image. A client that writes a retrieved Entity back sends them: the organization service leaves out what is not valid for
-// the write, where the Web API refuses a property it does not know.
+// the write, where the Web API refuses a property it does not know. It leaves out a file column too, whatever its value:
+// only the file messages change a file (recorded 2026-12-22, two runs: another row's file id, an unknown id and null).
 function isDerivedColumn(s, mapping, name) {
   const { store, metadataFields } = s.api;
+  if (fileColumnKind(mapping, name) === 'file') return true;
   if (store.fieldDefinition(mapping.logicalName, name, metadataFields)) return false;
   if (isFileCompanion(mapping, name)) return true;
   if (name === 'exchangerate') return columnOf(s, mapping.logicalName, name) !== undefined;
@@ -960,9 +962,9 @@ function keyPredicate(s, target) {
 
 async function upsertRow(s, target) {
   const mapping = mappingOf(s.api, target.logicalName);
-  // The SDK writes an unset Entity.Id as the empty GUID. Key attributes name the row first, as in a plug-in's SDK Upsert,
-  // and a row created by its key takes the caller's own id (a local choice: no recording carries both). Without a key the
-  // row's id names it (Entity.Id or the primary key column); the empty GUID alone creates a row.
+  // The SDK writes an unset Entity.Id as the empty GUID. Key attributes name the row first, and a row created by its key
+  // takes the caller's own id; upsertRefusal (upsert-target.mjs) checks the two together. Without a key the row's id names it
+  // (Entity.Id or the primary key column); the empty GUID alone creates a row.
   const id = idOf(s.api, target) ?? target.id;
   const keyed = target.keyAttributes?.size > 0;
   const key = keyed || !id ? pathKey(keyPredicate(s, target)) : id;

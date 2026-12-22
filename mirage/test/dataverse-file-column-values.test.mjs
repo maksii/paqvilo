@@ -1,8 +1,9 @@
 // What a create or update stores in a file column: the id of the file the row already holds, or null to remove it.
-// @test-kind unproven: no recording sends the file id of another row or null; both answers are local choices.
+// The organization service leaves a file column out of every write (test/sdk-file-column-writes.test.mjs).
+// @test-kind unproven: no recording sends the file id of another row or null over the Web API; both answers are local choices.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { entity, faultText, soapSession, typed } from './support/soap-session.mjs';
+import { entity, soapSession, typed } from './support/soap-session.mjs';
 
 const upload = (session, id, content, name = 'note.txt') =>
   session.request(`x_items(${id})/x_doc`, {
@@ -41,8 +42,6 @@ test('a row does not take the file of another row', async (t) => {
   await json('x_items/Microsoft.Dynamics.CRM.UpdateMultiple', 'POST', {
     Targets: [{ '@odata.type': type, x_itemid: other, x_doc: fileId }],
   });
-  const soap = await session.execute('Create', { Target: entity('x_item', { x_doc: typed('e:guid', fileId) }) });
-  assert.match(faultText(soap.xml), refused);
   // Nothing was written, and both rows keep their own file, also after the other row is gone.
   assert.equal((await session.call('x_items?$select=x_name')).body.value.length, 2);
   assert.deepEqual(await read(session, other), { status: 200, text: 'mine' });
@@ -75,7 +74,6 @@ test('null in a file column removes the file and its name', async (t) => {
         method: 'POST',
         body: { Targets: [{ '@odata.type': 'Microsoft.Dynamics.CRM.x_item', x_itemid: id, x_doc: null }] },
       }),
-    SOAP: () => session.execute('Update', { Target: entity('x_item', { x_doc: '<b:value i:nil="true"/>' }, { id }) }),
   };
   for (const [name, clear] of Object.entries(clearings)) {
     assert.equal((await upload(session, id, name)).status, 204);

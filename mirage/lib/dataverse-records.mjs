@@ -1,3 +1,4 @@
+import { columnsOfKey, displayLabel, duplicateKeyError, keyLabel, upsertRefusal } from './upsert-target.mjs';
 import { ownsChange, runOwned } from './dataverse-transaction-context.mjs';
 import { QUERY_FAULTS } from './dataverse-condition-checks.mjs';
 import { cloneStateData } from './state-clone.mjs';
@@ -173,7 +174,7 @@ import {
   maskedOperand,
   unknownPropertyError,
 } from './dataverse-fls.mjs';
-import { createChangeLog, encodeDeltaToken, nextRowVersion } from './dataverse-changes.mjs';
+import { changeKey, createChangeLog, encodeDeltaToken, nextRowVersion } from './dataverse-changes.mjs';
 import {
   componentDefaults,
   disabledFile,
@@ -822,16 +823,16 @@ const deltaLinkOf = (c, base, token) => linkOf(c, base, '$deltatoken', encodeDel
 
 // An alternate-key duplicate from the store answers the Web API's 412 Entity Key wording. fn may answer a promise (a store write on
 // the asynchronous pipeline, data.mjs createRecordAsync); its rejection is translated the same way.
-function translateKeyViolation(mapping, data, columnName, fn) {
+function translateKeyViolation(mapping, data, columnName, fn, labelOfKey) {
   try {
     const result = fn();
     return typeof result?.then === 'function'
       ? result.catch((error) => {
-          throw keyViolation(mapping, data, columnName, error);
+          throw keyViolation(mapping, data, columnName, error, labelOfKey);
         })
       : result;
   } catch (error) {
-    throw keyViolation(mapping, data, columnName, error);
+    throw keyViolation(mapping, data, columnName, error, labelOfKey);
   }
 }
 // The answer of CreateMultiple, UpdateMultiple and UpsertMultiple, whose rows are written in one statement: a value of an
@@ -841,21 +842,16 @@ const bulkKeyViolation = () =>
     ' Sql error: The operation attempted to insert a duplicate value for an attribute with a unique constraint. CRM ErrorCode: -2147012606 Sql ErrorCode: -2146232060 Sql Number: 2601',
     '0x80073002',
   );
-function keyViolation(mapping, data, columnName, error) {
+function keyViolation(mapping, data, columnName, error, labelOfKey) {
   if (error?.code !== 'DuplicateRecord' || !String(error.message).startsWith('A record that has the attribute values'))
     return error;
-  const attributesOf = (key) => key.attributes ?? key.keyAttributes ?? [];
   const keys = mapping.alternateKeys ?? [];
-  const key = keys.find((item) => attributesOf(item).every((name) => name in data)) ?? keys[0];
+  const key = keys.find((item) => columnsOfKey(item).every((name) => name in data)) ?? keys[0];
   if (!key) return error;
   if (columnName === null) return bulkKeyViolation();
-  const columns = attributesOf(key).map(columnName);
-  const keyName = key.name ?? attributesOf(key).join('_');
-  return new DataError(
-    `Entity Key ${keyName} violated. A record with the same value for ${columns.join(', ')} already exists. A duplicate record cannot be created. Select one or more unique values and try again.`,
-    412,
-    'DuplicateRecord',
-    { innerCode: '0x80060892', keyName, columns },
+  return duplicateKeyError(
+    labelOfKey?.(key) ?? key.name ?? columnsOfKey(key).join('_'),
+    columnsOfKey(key).map(columnName),
   );
 }
 
@@ -1691,6 +1687,13 @@ function trackedMark(rows, id, order) {
   const own = version ? Number(version) : 0;
   if (own && Number.isSafeInteger(own) && rows.filter((row) => versionOf(row) === own).length < 2) return String(own);
   return trackedRowMark(version, id, lastOf('partitionid'));
+}
+
+// The request without its $select list, which formats every column of a row.
+function wholeRowContext(c) {
+  const url = new URL(c.url);
+  url.searchParams.delete('$select');
+  return { ...c, url };
 }
 
 // The changes a delta page delivers, from the place its cookie names: a row's own version, or how many entries the pages
@@ -3971,13 +3974,16 @@ export function createRecordHandlers({
   }
 
   // Resolves the addressed row by primary key or alternate key; row is null when absent.
-  // The message names a column as the organization labels it.
+  // The message names a key and a column as the organization labels them.
+  const columnLabel = (definition) => displayLabel(store, definition);
   const withKeyViolation = (mapping, data, fn) =>
-    translateKeyViolation(mapping, data, (name) => columnLabel(readDefinition(mapping, name)) ?? name, fn);
-  const columnLabel = (definition) =>
-    definition?.labels?.[store.state.settings?.languageCode ?? 1033] ??
-    definition?.label ??
-    Object.values(definition?.labels ?? {})[0];
+    translateKeyViolation(
+      mapping,
+      data,
+      (name) => columnLabel(readDefinition(mapping, name)) ?? name,
+      fn,
+      (key) => keyLabel(store, mapping, key),
+    );
   function lookupKey(c, mapping, text) {
     if (readsNatively(c) && repeatsKeyName(text)) throw keyNamesRepeated();
     const parsed = parseKey(text);
@@ -4232,6 +4238,8 @@ export function createRecordHandlers({
   // the first page's version (live cov6-operations 1797653526063 r6-delta-follow-paged, .next1 and .next2). A page resumes
   // at a place in the change log, which later writes leave alone. A row changed again since the first page is left to the
   // new delta link, whose version it is past.
+  // Each partition's row of an elastic table is tracked on its own, so one id can be both changed and deleted in one answer,
+  // in the order it happened, and its rows answer every column whatever $select names (recorded 2026-12-22, two runs).
   async function deltaPage(c, mapping) {
     const mark = decodeTrackedToken(c.url.searchParams.get('$skiptoken'));
     // Minted before the read: a commit that lands during it shows up in the next delta, not lost between the two.
@@ -4240,16 +4248,28 @@ export function createRecordHandlers({
     const { entries, newer } = await changes.window(mapping.logicalName, revision, max);
     const { start, markOf } = deltaWindow(entries, { max, last: mark?.last ?? 0 });
     const due = entries.slice(start);
-    const changed = due.filter(({ id, deleted }) => !deleted && !newer.has(id)).map(({ id }) => id);
-    const options = secured(c, { ids: changed });
+    const changed = due.filter((entry) => !entry.deleted && !newer.has(changeKey(entry)));
+    const options = secured(c, { ids: [...new Set(changed.map(({ id }) => id))] });
+    const elastic = isElastic(mapping);
+    const params = collectionParams(c, mapping);
+    if (elastic) params.delete('$select');
     const rows = changed.length
-      ? (await store.query(mapping.logicalName, collectionParams(c, mapping), c.identity, undefined, options)).value
+      ? (await store.query(mapping.logicalName, params, c.identity, undefined, options)).value
       : [];
-    // An elastic table holds an id once per partition.
-    const byId = Map.groupBy(rows, (row) => String(row[mapping.idColumn]).toLowerCase());
-    const served = due.flatMap(({ id, deleted }, at) => {
+    const byKey = new Map(
+      rows.map((row) => [
+        changeKey({ id: row[mapping.idColumn], ...(elastic ? { partition: row.partitionid ?? null } : {}) }),
+        row,
+      ]),
+    );
+    const delivered = new Set(changed);
+    const served = due.flatMap((entry, at) => {
+      const { id, deleted } = entry;
       const index = start + at;
-      if (!deleted) return (byId.get(id) ?? []).map((row) => ({ index, row }));
+      if (!deleted) {
+        const row = delivered.has(entry) ? byKey.get(changeKey(entry)) : null;
+        return row ? [{ index, row }] : [];
+      }
       const context = contextFor(c, `${mapping.entitySet}/$deletedEntity`);
       return [{ index, entry: { '@odata.context': context, id, reason: 'deleted' } }];
     });
@@ -4259,8 +4279,11 @@ export function createRecordHandlers({
     const page = served.filter(({ index }) => index <= lastIndex);
     // A delta page carries no metadata version (live cov2-operations delta-follow-with-annotations).
     const body = { '@odata.context': contextFor(c, `${suffixFor(c, mapping)}/$delta`) };
+    const reader = elastic ? wholeRowContext(c) : c;
     body.value = page.map(({ row, entry }) =>
-      row ? keepAnnotations(formatRow(c, mapping, row, { etag: true, expand: [] }), c.include) : entry,
+      row
+        ? keepAnnotations(formatRow(reader, mapping, row, { etag: true, expand: [], allColumns: elastic }), c.include)
+        : entry,
     );
     if (served.length > page.length)
       body['@odata.nextLink'] = deltaNextLink(c, mapping, {
@@ -6398,6 +6421,17 @@ export function createRecordHandlers({
     // An Update the caller has no privilege for is refused before any step, also the existence read (recorded native
     // privilegeSecond: PATCH answers 403 with no step).
     if (key.row) authorize(c, logical, 'update', mapping, key.row);
+    // An SDK Upsert that names a row by its key and by its Id.
+    const refusal =
+      key.alternate && c.sdkCreateId
+        ? upsertRefusal(store, mapping, {
+            id: c.sdkCreateId,
+            key: key.alternate,
+            keyRow: key.row,
+            definitionOf: (name) => readDefinition(mapping, name),
+          })
+        : null;
+    if (refusal) throw refusal;
     if (ifMatch == null) {
       const read = upsertExistenceCheck(c, mapping, key, body);
       if (typeof read?.then === 'function') await read;
@@ -7827,7 +7861,7 @@ export function createRecordHandlers({
   function touchInternal(c, logical, row) {
     const mapping = store.resolveMapping(logical);
     store.touchRow(row, row, store.systemColumnsFor(systemColumns(internalContext(c), false), mapping, {}));
-    changes.note?.(mapping.logicalName, row[mapping.idColumn]);
+    changes.note?.(mapping.logicalName, row);
   }
   // The PreOperation stamps of an SDK CreateMultiple/UpdateMultiple's records (native sdkSurface: as a Web API bulk
   // request's; an update's are its modification stamps only). targets: the request's SDK entities.

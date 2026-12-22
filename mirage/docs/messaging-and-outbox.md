@@ -211,14 +211,15 @@ connector ID for an action without a reference. Read the entries with `GET /_sim
 ### Email outbox
 
 - `SendEmail` with `IssueSend` false captures an `email` entry `delivered`; with `IssueSend` true it is `queued`. Both
-  run inside the message's transaction, so a rolled-back send captures nothing.
+  run inside the message's transaction, so a rolled-back send captures nothing. `IssueSend` false on an email that is
+  already sent changes nothing and captures no second entry.
 - Addresses come from the email's `sender`, `torecipients`, `cc`, `bcc` and its `activityparty` rows (participation
   types 1–4); the body is `description` as HTML; `source` is `{ kind: 'SendEmail', id }`; attachments are listed as
   `{ name, contentType, size, key: null }` and their bytes stay where the row's storage keeps them.
 - `BackgroundSendEmail` marks the queued entries of the emails it returns `delivered`; the email rows keep Pending Send.
 - `CreateAndSendNewEmail`, `SendEmailFromTemplate` and `SendTemplate` capture nothing. `SendEmailFromTemplate` sets the
-  template's subject and text on its `Target` email, new or stored, and leaves it Pending Send; an email that is not open
-  is refused.
+  template's subject and text on its `Target` email, new or stored, and leaves it Pending Send; an email that is completed,
+  canceled or sent is refused, because its subject and text cannot change (405 `0x8004023b`).
 
 ## Service endpoint delivery
 
