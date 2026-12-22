@@ -30,6 +30,7 @@ import {
 import { delegatedPluginParent } from './plugin-delegation.mjs';
 import { internalStageContext, internalStageSource, internalStepReference } from './plugin-internal-stage.mjs';
 import { standardFieldDefinition } from './dataverse-standard.mjs';
+import { fileColumnKind } from './dataverse-files.mjs';
 import { collectPackExport } from './pack-exports.mjs';
 import { workflowAssemblies } from './clr-workflow-assemblies.mjs';
 import { inspectAssembly } from './clr-assembly-reader.mjs';
@@ -1647,9 +1648,13 @@ export function pluginHandlerServices({ store, invokingUserId, initiatingUserId,
     const idOf = (service, entity, row) => row[service.mapping(entity).idColumn];
     return {
       create: (entity, values) =>
-        call('Create', entity, undefined, (service) => idOf(service, entity, service.create(entity, values ?? {}))),
+        call('Create', entity, undefined, (service) =>
+          idOf(service, entity, service.create(entity, withoutFileColumns(store, entity, values ?? {}))),
+        ),
       update: (entity, id, values) =>
-        void call('Update', entity, id, (service) => service.update(entity, id, values ?? {})),
+        void call('Update', entity, id, (service) =>
+          service.update(entity, id, withoutFileColumns(store, entity, values ?? {})),
+        ),
       remove: (entity, id) => void call('Delete', entity, id, (service) => service.remove(entity, id)),
       retrieve: (entity, id) => call('Retrieve', entity, id, (service) => service.get(entity, id)),
       fetch: (xml) =>
@@ -2129,12 +2134,23 @@ function storedLookups(store, entity, row) {
 }
 const hasCollectionCriteria = (filter) =>
   Boolean(filter?.anyAllFilterLinkEntity || filter?.filters?.some(hasCollectionCriteria));
+// A file column is left out of an SDK write, whatever its value: only the file messages change a file (recorded 2026-12-22,
+// two runs: another row's file id, an unknown id and null).
+function withoutFileColumns(store, logicalName, values) {
+  const mapping = store.resolveMapping(logicalName);
+  return Object.fromEntries(Object.entries(values).filter(([name]) => fileColumnKind(mapping, name) !== 'file'));
+}
+const withoutFileValues = (store, entity) =>
+  entity?.$type === 'Entity' && entity.attributes
+    ? { ...entity, attributes: withoutFileColumns(store, entity.logicalName, entity.attributes) }
+    : entity;
 /* NOSONAR */ function* executeSdkMethod({ store, service, message, responseToken, awaitIo }) {
   const args = message.arguments ?? [];
   switch (message.method) {
     case 'CreateMultiple':
     case 'UpdateMultiple': {
-      const bulk = service.bulk(message.method.toLowerCase(), args[0].entities, { responseToken, awaitIo });
+      const targets = args[0].entities?.map((entity) => withoutFileValues(store, entity));
+      const bulk = service.bulk(message.method.toLowerCase(), targets, { responseToken, awaitIo });
       const result = awaitIo ? yield bulk : bulk;
       return message.method === 'CreateMultiple'
         ? { $type: 'GuidArray', values: result.ids.map((value) => typed('Guid', value)) }
@@ -2165,7 +2181,7 @@ const hasCollectionCriteria = (filter) =>
           return created.value;
         };
       assertKnownAttributes(store, entity);
-      const values = sdkValueToRecord(entity);
+      const values = sdkValueToRecord(withoutFileValues(store, entity));
       for (const { rel, entities } of related.filter((binding) => binding.rel.many === false)) {
         if (entities.length !== 1)
           throw new DataError('A many-to-one deep insert takes exactly one related row.', 400, 'InvalidArgument', {
@@ -2204,7 +2220,7 @@ const hasCollectionCriteria = (filter) =>
       const entity = args[0];
       if (entity?.$type !== 'Entity') fail('SDK Update requires an Entity.');
       assertKnownAttributes(store, entity);
-      const values = sdkValueToRecord(entity);
+      const values = sdkValueToRecord(withoutFileValues(store, entity));
       const options = {
         responseToken,
         ifMatch: message.requestOptions?.ifMatch,

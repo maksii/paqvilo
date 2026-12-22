@@ -42,6 +42,7 @@ import {
   revokeAccessNow,
 } from './dataverse-security.mjs';
 import { nextRowVersion } from './dataverse-changes.mjs';
+import { upsertRefusal } from './upsert-target.mjs';
 
 const EMPTY = '00000000-0000-0000-0000-000000000000';
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -703,6 +704,17 @@ export function executePlatformSdkMessage(args) {
           ]),
         );
         created = !found?.entities?.length;
+        const refusal =
+          keys && !isElastic(mapping)
+            ? upsertRefusal(store, mapping, {
+                id: target.id,
+                key: keys,
+                keyRow: found?.entities?.[0],
+                definitionOf: (name) =>
+                  store.fieldDefinition(mapping.logicalName, name, store.recordPipeline?.readFields),
+              })
+            : null;
+        if (refusal) throw refusal;
         if (delegated) store.pluginMainOperation = delegated;
         if (!keys) yield* awaitPluginIo(invoke(created ? 'Create' : 'Update', [target]));
         else {
@@ -1035,6 +1047,7 @@ const SDK_REQUESTS = {
   RetrieveTeamPrivileges: { bound: ['team', 'TeamId'] },
   SendEmail: { bound: ['email', 'EmailId'] },
   DeliverPromoteEmail: { bound: ['email', 'EmailId'] },
+  AddToQueue: { bound: ['queue', 'DestinationQueueId'], body: rowBody('SourceQueue', 'queue') },
   AddPrivilegesRole: { bound: ['role', 'RoleId'] },
   ReplacePrivilegesRole: { bound: ['role', 'RoleId'] },
   RemovePrivilegeRole: { bound: ['role', 'RoleId'], body: rowBody('Privilege', 'privilege') },
@@ -1067,7 +1080,9 @@ function operationValues(store, contract, parameters, op) {
     Object.entries(contract?.body ? contract.body(parameters) : parameters)
       .filter(
         ([key]) =>
-          !SYSTEM_PARAMETERS.has(key) && key !== contract?.bound?.[1] && !(op.binding === 'entity' && key === 'Target'),
+          !SYSTEM_PARAMETERS.has(key) &&
+          key !== contract?.bound?.[1] &&
+          !(op.binding === 'entity' && !contract?.bound && key === 'Target'),
       )
       .map(([key, value]) => [key, sdkToWebValue(store, value)]),
   );

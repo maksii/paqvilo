@@ -236,6 +236,46 @@ describe('activity, email and queue messages', () => {
     assert.equal(row.trackingtoken, 'CRM:1234');
   });
 
+  // @test-kind observation: recorded 2026-12-22, two runs: completed, canceled and sent emails
+  describe('a closed email', () => {
+    const REFUSED = ['0x8004023b', 'Cannot update subject or description unless email is in draft status'];
+    const patch = (id, body) => request('PATCH', `emails(${id})`, appToken, body);
+    const sendNow = (id) => act(`emails(${id})/Microsoft.Dynamics.CRM.SendEmail`, { IssueSend: false });
+    const stateOf = (id) => {
+      const row = rowOf('email', 'activityid', id);
+      return [row.statecode, row.statuscode];
+    };
+    const closed = {
+      completed: (id) => patch(id, { statecode: 1, statuscode: 2 }),
+      canceled: (id) => patch(id, { statecode: 2, statuscode: 5 }),
+      sent: sendNow,
+    };
+    for (const [name, close] of Object.entries(closed))
+      it(`${name}: keeps its subject and description until it is reopened, and can be sent and deleted`, async () => {
+        const id = await draft(`Closed ${name}`);
+        assert.ok((await close(id)).status < 300);
+        assert.notEqual(stateOf(id)[0], 0);
+        for (const body of [{ subject: 'Changed' }, { description: 'Changed' }]) {
+          const response = await patch(id, body);
+          refused(response, 405);
+          assert.deepEqual([response.json.error.code, response.json.error.message], REFUSED);
+        }
+        assert.equal((await patch(id, { prioritycode: 2 })).status, 204);
+        const before = structuredClone(rowOf('email', 'activityid', id));
+        assert.deepEqual([before.subject, before.description], [`Closed ${name}`, 'Draft body']);
+        assert.equal((await sendNow(id)).status, 200);
+        assert.deepEqual(stateOf(id), [1, 3]);
+        const row = rowOf('email', 'activityid', id);
+        assert.ok(row.senton);
+        if (name === 'sent') assert.deepEqual(row, before);
+        assert.equal((await patch(id, { statecode: 0, statuscode: 1 })).status, 204);
+        assert.equal((await patch(id, { subject: 'Changed', description: 'Changed' })).status, 204);
+        assert.equal(rowOf('email', 'activityid', id).subject, 'Changed');
+        assert.ok((await close(id)).status < 300);
+        assert.equal((await request('DELETE', `emails(${id})`, appToken)).status, 204);
+      });
+  });
+
   it('BackgroundSendEmail returns the pending emails and changes none', async () => {
     const response = await act('BackgroundSendEmail', { Query: null });
     assert.equal(response.status, 200, response.text);
@@ -534,7 +574,7 @@ describe('activity, email and queue messages', () => {
         assert.equal(rows('email').length, count);
         assert.deepEqual(sent(id), expected());
         assert.equal(rowOf('email', 'activityid', id).prioritycode, target(id).prioritycode ?? 1);
-        refused(await send(target(id)), 400, /not open/);
+        refused(await send(target(id)), 405, /Cannot update subject or description unless email is in draft status/);
       }
     });
 
@@ -713,23 +753,35 @@ describe('activity, email and queue messages', () => {
       second = idIn(await act('queues', { name: 'Second' }));
     });
 
+    // @test-kind observation: recorded 2026-12-22, two runs: every add moves the one queue item of a record
     it('a record is in one queue at a time, with or without SourceQueue', async () => {
       const id = await draft('Queued');
       const email = ref('emails', id);
+      const only = await added(first, email);
       for (const [queue, extra] of [
         [first, {}],
         [first, {}],
         [second, {}],
         [first, { SourceQueue: ref('queues', second) }],
-        // SourceQueue does not hold the record.
-        [second, { SourceQueue: ref('queues', queueId) }],
+        [second, { SourceQueue: ref('queues', first) }],
         [first, { QueueItemProperties: { title: 'Again' } }],
       ]) {
-        const item = await added(queue, email, extra);
-        assert.deepEqual(queuesOf(id), [[item, queue]]);
+        assert.equal(await added(queue, email, extra), only);
+        assert.deepEqual(queuesOf(id), [[only, queue]]);
       }
       assert.equal(rowOf('queueitem', 'queueitemid', queuesOf(id)[0][0]).title, 'Again');
-      // A picked item is replaced by an unassigned one; an inactive one stays as history.
+      // SourceQueue does not hold the record: nothing moves.
+      const wrong = await add(second, email, { SourceQueue: ref('queues', queueId) });
+      refused(wrong, 400);
+      assert.deepEqual(
+        [wrong.json.error.code, wrong.json.error.message],
+        [
+          '0x80040524',
+          `Could not find any queue item associated with the Target with id: ${id} in the specified SourceQueueId: ${queueId}. Either the SourceQueueId or Target is invalid or the queue item does not exist.`,
+        ],
+      );
+      assert.deepEqual(queuesOf(id), [[only, first]]);
+      // A picked item is unassigned when it moves; an inactive one stays as history.
       const [[picked]] = queuesOf(id);
       const pick = { SystemUser: ref('systemusers', basicId), RemoveQueueItem: false };
       assert.equal((await act(`queueitems(${picked})/Microsoft.Dynamics.CRM.PickFromQueue`, pick)).status, 204);
@@ -746,6 +798,43 @@ describe('activity, email and queue messages', () => {
       assert.ok(parallel.includes(queuesOf(id)[0][0]));
     });
 
+    // @test-kind observation: recorded 2026-12-22, two runs: a second active queue item of a record is refused on create
+    it('a record with an active queue item takes no second one by create', async () => {
+      const id = await draft('Queued by create');
+      const body = { 'queueid@odata.bind': `/queues(${first})`, 'objectid_email@odata.bind': `/emails(${id})` };
+      assert.equal((await act('queueitems', body)).status, 204);
+      const kept = queuesOf(id);
+      assert.equal(kept.length, 1);
+      for (const queue of [first, second]) {
+        const refusal = await act('queueitems', { ...body, 'queueid@odata.bind': `/queues(${queue})` });
+        refused(refusal, 400);
+        assert.deepEqual(
+          [refusal.json.error.code, refusal.json.error.message],
+          [
+            '0x80040526',
+            `An active Queue Item already exists for the object with objectId = ${id} and objectidtypecode = 4202`,
+          ],
+        );
+      }
+      assert.deepEqual(queuesOf(id), kept);
+      assert.equal(await added(second, ref('emails', id)), kept[0][0]);
+    });
+
+    // @test-kind contract: a record has one active queue item, also when one request creates the items of it
+    it('one bulk create makes no two queue items of a record', async () => {
+      const id = await draft('Queued twice');
+      const Targets = [first, second].map((queue) => ({
+        '@odata.type': 'Microsoft.Dynamics.CRM.queueitem',
+        'queueid@odata.bind': `/queues(${queue})`,
+        'objectid_email@odata.bind': `/emails(${id})`,
+      }));
+      const create = (targets) => act('queueitems/Microsoft.Dynamics.CRM.CreateMultiple', { Targets: targets });
+      refused(await create(Targets), 400, /0x80040526/);
+      assert.deepEqual(queuesOf(id), []);
+      assert.equal((await create(Targets.slice(0, 1))).status, 200);
+      assert.equal(queuesOf(id).length, 1);
+    });
+
     it('a received email can be in several queues, once in each', async () => {
       const id = await draft('Received');
       await store.transact(() => {
@@ -760,23 +849,29 @@ describe('activity, email and queue messages', () => {
         [b, second],
       ]);
       const c = await added(queueId, email, { SourceQueue: ref('queues', first) });
-      assert.deepEqual(queuesOf(id), [
-        [b, second],
-        [c, queueId],
-      ]);
+      assert.equal(c, a);
+      assert.deepEqual(
+        new Set(queuesOf(id).map(String)),
+        new Set(
+          [
+            [b, second],
+            [c, queueId],
+          ].map(String),
+        ),
+      );
     });
 
     it('a refused call leaves the record in its queue', async () => {
       const id = await draft('Kept');
       const item = await added(first, ref('emails', id));
-      const { createInternal } = store.recordPipeline;
-      store.recordPipeline.createInternal = async () => {
-        throw new Error('refused after the removal');
+      const { updateInternal } = store.recordPipeline;
+      store.recordPipeline.updateInternal = async () => {
+        throw new Error('refused before the move');
       };
       try {
         assert.equal((await add(second, ref('emails', id))).status, 500);
       } finally {
-        store.recordPipeline.createInternal = createInternal;
+        store.recordPipeline.updateInternal = updateInternal;
       }
       refused(await add(second, ref('emails', id), { SourceQueue: ref('queues', accountId) }), 404);
       assert.deepEqual(queuesOf(id), [[item, first]]);

@@ -404,6 +404,12 @@ Rows may be written while a client follows the pages of a tracked read or of a d
 row it delivered, whatever page size each request asks for. A row changed or deleted after the first page comes with the
 delta link of the last page. The first read can also show such a row again on a later page.
 
+An elastic table tracks the row of each partition on its own, as recorded. One id can be both changed and deleted in one
+answer, in the order it happened. A `$deletedEntity` entry has only the id, so two partitions' deletes are two equal
+entries, and a client cannot tell from the entry which partition's row is gone. A row that was changed and then deleted
+has one entry, deleted. The changed rows carry every column, whatever `$select` names. Dataverse delivers changes of an
+elastic table about 15 to 30 seconds late. Mirage does not simulate that delay: a change is in the next delta at once.
+
 | Case                                                                                   | Answer                                                                                              |
 | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | Token from before a restart or reset, trimmed from the log, or not issued by this host | 400 `0x80044352` (ExpiredVersionStamp), "Please perform a full sync."                               |
@@ -550,14 +556,24 @@ answers a SOAP fault (HTTP 500):
   party list.
   Parameters are read as the type the operation declares, so a custom API takes `decimal`, `Money` and `OptionSetValue`
   values. SDK requests that name the bound row in a parameter of their own (`AddMembersTeam`, `RemoveMembersTeam`,
-  `AddPrivilegesRole` and the other team, role and record team requests) run the bound action.
+  `AddToQueue`, `AddPrivilegesRole` and the other team, role and record team requests) run the bound action.
 - Values carry the SDK type of their column, also a whole number: a decimal column answers `decimal`, a float column
   `double`, a `bigint` column `long`. A column without a value is not part of `Entity.Attributes`. A retrieved `Entity`
   can be sent back whole: the columns the platform derives (`exchangerate`, `<money>_base`, the parts of a file or image
   column) are left out of the write.
 - `KeyAttributes` take text, number, choice, date and lookup (`EntityReference`) columns.
-- `Upsert` finds the row by `KeyAttributes` when the target has them, whatever its `Id`. A row created that way takes a
-  non-empty `Id` of the target; which of the two Dataverse prefers when both name a row is not recorded.
+- `Upsert` finds the row by `KeyAttributes` when the target has them. When the target also has an `Id`, the answer on a
+  standard table depends on which rows exist, as recorded; an `IOrganizationService` call of a plug-in answers the same:
+
+  | `Id`    | Key value | Answer                                                                                     |
+  | ------- | --------- | ------------------------------------------------------------------------------------------ |
+  | exists  | exists    | The row of the key is updated, `RecordCreated` false                                       |
+  | exists  | unknown   | `0x80060891` "A record with the specified key values does not exist in <table> entity"     |
+  | unknown | exists    | `0x80060892` "Entity Key <key> violated. …", with the display names of the key and columns |
+  | unknown | unknown   | A row is created with that `Id`                                                            |
+
+- A value for a file column in `Create`, `Update`, `Upsert` or a `*Multiple` message is ignored without an error, whether
+  it is `null`, another row's file id or an unknown id, as recorded. Use the file upload messages and `DeleteFile`.
 
 ### Metadata writes
 
@@ -604,10 +620,11 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   to update the note. A successful commit returns the original `AnnotationId` and the new `FileSizeInBytes`.
 - Download: `$value` (ranged reads included), `InitializeFileBlocksDownload` and `DownloadBlock`. `DeleteFile` clears
   the column.
-- A record write accepts `null` in a file or image column, which removes the content and its name, the file id the row
+- A Web API record write accepts `null` in a file or image column, which removes the content and its name, the file id the row
   already has, and the id of a temporary upload made by the same caller. The file id of another row answers 400
   `0x80040203` ("The file id sent for '…' is not the file of this … row. …"): two rows never share a file. These
-  rules and the message are local choices.
+  rules and the message are local choices. Over SOAP and in plug-ins a value for a file column is
+  [ignored](#soap-organization-service), as recorded.
 - Downloads answer `Content-Disposition` with `filename=<name>` when the name is an HTTP token, else a quoted ASCII
   fallback and `filename*=UTF-8''<name>`. `x-ms-file-name` on
   a download is the name when printable ASCII, else its UTF-8 percent-encoding; an upload header in raw UTF-8 bytes is
@@ -746,6 +763,19 @@ answers for most of them are not recorded; these rules are local choices:
 - Calendar rules repeat daily or weekly. Their hours follow the clock of the rule's time zone, and a night shift that
   began before the requested window is included.
 
+### Queues and email
+
+- A record has one active queue item. `AddToQueue` moves it to the destination queue and answers the same `QueueItemId`
+  each time, with or without `SourceQueue`. A source queue that does not hold the record answers 400 `0x80040524` and
+  moves nothing. `AddToQueueRequest` (`DestinationQueueId`, `SourceQueueId`) answers the same over SOAP and in plug-ins.
+  Creating a second `queueitem` for the record answers 400 `0x80040526`. A received email may be in
+  several queues, once in each, as [Learn](https://learn.microsoft.com/dotnet/api/microsoft.crm.sdk.messages.addtoqueuerequest)
+  describes.
+- The `subject` and `description` of a completed, canceled or sent email cannot be changed (405 `0x8004023b`). Other
+  columns can, the email can be deleted, and after it is reopened its text can be changed again.
+- `SendEmail` with `IssueSend` false completes the email as Sent and sets `senton`. An email that is already sent stays
+  as it is.
+
 ### Duplicate detection
 
 Rules come from `duplicaterule` rows and their `duplicaterulecondition` rows (a condition names its rule through
@@ -796,7 +826,9 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
   `bulkdeleteoperation` row and two `bulkdeletefailure` rows per row it could not delete: one with the row's own error
   number and `1 record(s) failed to be deleted. Error: <message>`, one with `-2147187659` and the platform's "One or
   more records consistently failed to be deleted" text; `failurecount` counts the row once. Jobs resume after a restart.
-  A row that several queries or a link select more than once is one target, counted once, for the first query. A monthly
+  A row that several queries or a link select more than once is one target, counted once, for the first query. A row that
+  the cascade of an earlier delete removed counts as a success when the same query found it, and is not counted by a
+  later query of the job; it is never a failure, as recorded. A monthly
   recurrence keeps the day it started on and takes the last day of a month without that day (31 January, 28 February,
   31 March): what Dataverse does there is not recorded. A next occurrence after the year 9999 is not queued.
 - `ParseImport`, `TransformImport` and `ImportRecordsImport` create rows from the CSV text of an `importfile`. Without an
