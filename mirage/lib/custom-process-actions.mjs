@@ -95,7 +95,7 @@ export const processActionMessage = (fact, publisherPrefix) =>
 
 /**
  * The custom process actions of the organization, each as a customapi row that carries its requestParameters and
- * responseProperties; `hasSteps` says its XAML holds designer steps, which are not run. Only activated ones unless `drafts`.
+ * responseProperties; `hasSteps` says its XAML holds designer steps. Only activated ones unless `drafts`.
  */
 export function processActionRows(store, { drafts = false } = {}) {
   const names = store.state.dataverse?.processActionMessages ?? {};

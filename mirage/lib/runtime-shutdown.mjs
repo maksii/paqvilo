@@ -24,10 +24,63 @@ export function holdShutdownSignals({ owner = process, exit = (code) => owner.ex
   };
 }
 
+const STOPPED_DURING_START = 'Mirage was asked to stop while it was starting.';
+
+/**
+ * Ends the start of a host that is closed before it is ready. `launch(start)` runs the start of the companion services with
+ * the signal that cancels it; `stop()` cancels, and `settled()` resolves once no start is in progress any more.
+ */
+export function startupStop() {
+  const controller = new AbortController();
+  const { signal } = controller;
+  let launching = Promise.resolve();
+  return {
+    stop: () => controller.abort(new Error(STOPPED_DURING_START)),
+    settled: () => launching,
+    throwIfStopped: () => signal.throwIfAborted(),
+    async launch(start) {
+      signal.throwIfAborted();
+      const started = start(signal);
+      launching = started.then(
+        () => {},
+        () => {},
+      );
+      try {
+        await started;
+      } catch (error) {
+        throw signal.aborted ? signal.reason : error;
+      }
+    },
+  };
+}
+
+/**
+ * The `onShutdown` of a command's runtimes. A request that arrives before registerRuntimeShutdown has its `stop` is
+ * remembered: `attach` answers it, and `throwIfAsked` ends a command that would start another runtime.
+ */
+export function shutdownRequest() {
+  let stop,
+    asked = false;
+  return {
+    onShutdown() {
+      asked = true;
+      return stop?.();
+    },
+    attach(registered) {
+      stop = registered;
+      return asked;
+    },
+    throwIfAsked() {
+      if (asked) throw new Error(STOPPED_DURING_START);
+    },
+  };
+}
+
 /**
  * Register shutdown only for the runtime and discovery path created by this command. When the launcher of the runtime
  * is gone, the dev servers it recorded in `stateDir` are ended as well: nobody else is left to do it. A stop that takes
- * longer says on stderr what it waits for; `pending()` gives the counts of each host (stop-progress.mjs).
+ * longer says on stderr what it waits for; `pending()` gives the counts of each host (stop-progress.mjs). `request` is the
+ * shutdownRequest of the command.
  */
 export function registerRuntimeShutdown({
   close,
@@ -36,6 +89,7 @@ export function registerRuntimeShutdown({
   pending = () => [],
   notice = {},
   held = null,
+  request = null,
   owner = process,
   input = owner.stdin,
   exit = (code) => owner.exit(code),
@@ -111,6 +165,7 @@ export function registerRuntimeShutdown({
   input?.on('data', data);
   const arrived = held?.release();
   if (arrived) signals(arrived);
+  if (request?.attach(stop)) void stop().catch((error) => write(error.message));
   // Detached `mirage start` uses ignored stdin, which ends immediately. Only an
   // explicit stop command or process signal owns shutdown; EOF is not a stop.
   return { stop, dispose };

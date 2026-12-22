@@ -260,7 +260,7 @@ or `null` per key, and `uploadedAssemblies` (`clr`, `placeholder`, `default`) co
 assembly. Both answer the receipt of
 [`PATCH /_sim/api/operations`](../mirage/docs/operations.md#change-several-operations-at-once).
 
-`plugins()` lists the declarative plug-in rules of a Power Pages runtime. `setPluginRules({ ruleA: false })` switches the
+`plugins()` lists the declarative plug-in rules of the runtime. `setPluginRules({ ruleA: false })` switches the
 named rules together and answers `{ batchId }`; it is not repeated after a lost connection.
 
 Evidence reads return sanitized data without headers or row bodies:

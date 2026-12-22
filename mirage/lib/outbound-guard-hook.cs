@@ -37,14 +37,18 @@ internal static class OutboundGuard {
   return member;
  }
 
- public static Uri Destination(Uri request,bool rewrite) {
+ public static Uri Destination(Uri request) {
   var destination=request;
-  if(rewrite)foreach(var rule in Rewrites)if(request.AbsoluteUri.StartsWith(rule.Key,StringComparison.Ordinal)){
+  foreach(var rule in Rewrites)if(request.AbsoluteUri.StartsWith(rule.Key,StringComparison.Ordinal)){
    destination=new Uri(rule.Value+request.AbsoluteUri.Substring(rule.Key.Length),UriKind.Absolute);
    break;
   }
   if(IsLoopback(destination))return destination;
-  throw new InvalidOperationException("Companion service HTTP permits loopback only (outbound: loopback-only). Refused "+request.Scheme+"://"+request.Authority+request.AbsolutePath);
+  throw new InvalidOperationException(Refusal(request));
+ }
+
+ static string Refusal(Uri request) {
+  return "Companion service HTTP permits loopback only (outbound: loopback-only). Refused "+request.Scheme+"://"+request.Authority+request.AbsolutePath;
  }
 
  // By name only: nothing is resolved.
@@ -53,11 +57,20 @@ internal static class OutboundGuard {
    (uri.HostNameType==UriHostNameType.IPv4&&uri.Host.StartsWith("127.",StringComparison.Ordinal));
  }
 
- // No inherited system proxy, and a second check for a handler that sends no request-start event.
+ // No inherited system proxy. It is also the only check for a SocketsHttpHandler without an ActivityHeadersPropagator, which
+ // sends no request-start event. Such a handler ignores an exception from here and connects directly, so it gets a proxy
+ // address where nothing listens instead: the request ends without a name resolution. .NET has no such hook for a handler
+ // that also sets UseProxy = false; that one is not guarded.
  sealed class LoopbackProxy:IWebProxy {
+  static readonly Uri Nowhere=new Uri("http://127.0.0.1:1/");
   public ICredentials Credentials{get;set;}
-  public Uri GetProxy(Uri request){Destination(request,false);return request;}
-  public bool IsBypassed(Uri request){Destination(request,false);return true;}
+  public bool IsBypassed(Uri request){return IsLoopback(request);}
+  public Uri GetProxy(Uri request) {
+   if(IsLoopback(request))return request;
+   // The error of the request names only the proxy address.
+   Console.Error.WriteLine(Refusal(request));
+   return Nowhere;
+  }
  }
 
  sealed class ListenerObserver:IObserver<object> {
@@ -74,7 +87,7 @@ internal static class OutboundGuard {
   public void OnNext(KeyValuePair<string,object> entry) {
    if(entry.Key!="System.Net.Http.HttpRequestOut.Start")return;
    var request=(HttpRequestMessage)entry.Value.GetType().GetProperty("Request").GetValue(entry.Value);
-   request.RequestUri=Destination(request.RequestUri,true);
+   request.RequestUri=Destination(request.RequestUri);
   }
   public void OnCompleted(){}
   public void OnError(Exception error){}

@@ -22,7 +22,15 @@ import { createPayloadReader } from './dataverse-payload-reader.mjs';
 import { invokeTrustedHandler } from './trusted-handler-invocation.mjs';
 import { descendants, parseSolutionXml } from './solution-xml.mjs';
 import { workflowActivities, unsupportedActivity } from './classic-workflow-activities.mjs';
-import { FAILED_STEP_CODE, parseClassicWorkflow, runClassicWorkflow } from './classic-workflow-xaml.mjs';
+import {
+  FAILED_STEP_CODE,
+  parseClassicWorkflow,
+  runClassicWorkflow,
+  stepsOfKind,
+  usesVariable,
+} from './classic-workflow-xaml.mjs';
+import { reportDeferredEffects } from './local-organization-service.mjs';
+import { awaitPluginIo, drivePluginIo } from './plugin-io.mjs';
 import { portalCallerUserId } from './plugin-portal-caller.mjs';
 import { organizationPrincipalContext } from './dataverse-principal-context.mjs';
 import { solutionLayerFiles } from './solution-content-fingerprint.mjs';
@@ -581,13 +589,18 @@ export function classicWorkflowReadiness(store, config) {
 
 // The writes of one run of a classic workflow, inside the caller's transaction. A handler or mock run logs a workflowlog row.
 // A throw fails the job (or rejects the request for a real-time run); the caller writes the failure log.
-async function runClassic(api, config, run) {
+// It answers a promise only when something it calls does: a synchronous run (run.synchronous) answers its result.
+function runClassic(api, config, run) {
   const { store } = api;
-  if (!store.hasOperationContext()) return store.withOperationContext(() => runClassic(api, config, run));
+  const work = () => drivePluginIo(classicSteps(api, config, run));
+  return store.hasOperationContext() ? work() : store.withOperationContext(work);
+}
+function* classicSteps(api, config, run) {
+  const { store } = api;
   // run.chain: the chain of the committed write that triggered a background run (its job runs on a later tick).
   const outer = run.chain ?? store.flowChain;
   if ((outer?.depth ?? 0) >= DEPTH_LIMIT) throw canceled(DEPTH_MESSAGE, '0x80044182');
-  const choice = classicChoice(config, run.row, api.store);
+  const choice = run.choice ?? classicChoice(config, run.row, api.store);
   const id = bare(run.row.workflowid);
   if (choice.mode === 'placeholder' || choice.mode === 'disabled') return placeholderRun(config, run, choice, id);
   const startedon = stampOf(api);
@@ -605,7 +618,7 @@ async function runClassic(api, config, run) {
   store.flowChain = { id: outer?.id ?? (api.ids ?? systemIds).uuid(), depth: (outer?.depth ?? 0) + 1 };
   let outcome;
   try {
-    outcome = await executeChoice(api, config, run, choice);
+    outcome = yield* executeChoice(api, config, run, choice);
   } finally {
     store.flowChain = previous;
   }
@@ -667,23 +680,25 @@ function placeholderRun(config, run, choice, id) {
 
 // A handler or interpreted run inside the run's flow chain: { status: 'succeeded' | 'canceled', message }. Each trace() line
 // is also a trace event on the run's workflow span (current here; tracedRun), so it reads in the trace.
-async function executeChoice(api, config, run, choice) {
+function* executeChoice(api, config, run, choice) {
   const trace = [];
   const span = api.store.traces?.enabled ? api.store.traces.current() : null;
   const traced = (text) => {
     trace.push(String(text));
     span?.event('trace', { message: String(text) });
   };
-  if (choice.mode === 'xaml') return interpretXaml(api, config, run, choice.program, traced);
-  const result = await invokeTrustedHandler(
-    api,
-    choice.handler,
-    { workflow: run.row, target: run.target, caller: run.caller, inputs: run.inputs },
-    {
-      workingTarget: true,
-      label: `The data pack's workflows handler for "${run.row?.name ?? run.row?.workflowid ?? 'this workflow'}"`,
-      trace: traced,
-    },
+  if (choice.mode === 'xaml') return yield* interpretXaml(api, config, run, choice.program, traced);
+  const result = yield* awaitPluginIo(
+    invokeTrustedHandler(
+      api,
+      choice.handler,
+      { workflow: run.row, target: run.target, caller: run.caller, inputs: run.inputs },
+      {
+        workingTarget: true,
+        label: `The data pack's workflows handler for "${run.row?.name ?? run.row?.workflowid ?? 'this workflow'}"`,
+        trace: traced,
+      },
+    ),
   );
   return { status: 'succeeded', message: result?.message ?? (trace.join('\n') || null) };
 }
@@ -748,7 +763,7 @@ const storedRowOf = (store, mapping, id) => {
 
 // One interpreted run (classic-workflow-xaml.mjs) over the primary row as stored now (the trigger's row when it is gone, as for
 // a delete). Each write gets its own copy of the run-as context: the record hooks key per-write state on the context object.
-function interpretXaml(api, config, run, program, trace) {
+function* interpretXaml(api, config, run, program, trace) {
   const { store } = api;
   const context = runAsContext(api, run);
   const write = () => ({ ...context });
@@ -756,7 +771,16 @@ function interpretXaml(api, config, run, program, trace) {
   // depth (hosted F2 state 0, s0a/s0b workflow.json execute:realtime); a background run's job does not (false, zero GUID).
   const portalWrite =
     run.realtime && run.portalCall ? { writeOptions: { inheritedPortalCall: run.portalCall } } : undefined;
-  const primary = store.resolveMapping(run.target.logicalName);
+  // A synchronous run writes on the synchronous record pipeline, as a synchronous SDK write does.
+  const written = (operation, entity, call) => {
+    if (!run.synchronous) return call(portalWrite);
+    const deferred = [];
+    const row = call({ ...portalWrite, sync: true, deferred });
+    reportDeferredEffects(deferred, { entity, operation, diagnostic: config.diagnostic });
+    return row;
+  };
+  // An unbound process action has no primary row.
+  const primary = run.target && store.resolveMapping(run.target.logicalName);
   const known = (table) => {
     try {
       return Boolean(store.resolveMapping(table));
@@ -764,47 +788,122 @@ function interpretXaml(api, config, run, program, trace) {
       return false;
     }
   };
-  const stored = storedRowOf(store, primary, bare(run.target.id));
+  const stored = primary && storedRowOf(store, primary, bare(run.target.id));
   // A waiting run resumes against the record as it is now; a record deleted meanwhile ends the job Canceled (local model).
   if (run.resume && !stored) throw canceled('The record this workflow waits on no longer exists.');
-  return runClassicWorkflow(
-    program,
-    {
-      primary: {
-        logicalName: primary.logicalName,
-        id: bare(run.target.id),
-        row: stored ?? run.target.row,
-      },
-      // The store's runtime clock, which the committed-job runner also reads for postponeuntil.
-      now: () => clockFunction(store.clock ?? systemClock)(),
-      idColumn: (table) => store.resolveMapping(table).idColumn,
-      hasTable: known,
-      read: (table, id) => {
-        const mapping = store.resolveMapping(table);
-        const row = storedRowOf(store, mapping, id);
-        if (row)
-          api.principals.authorize({
-            user: context.user,
-            entity: mapping.logicalName,
-            operation: 'read',
-            row,
-            mapping,
-          });
-        return row;
-      },
-      create: (table, data) => api.records.createInternal(write(), table, data, portalWrite),
-      update: (table, id, data) => api.records.updateInternal(write(), table, id, data, portalWrite),
-      ...workflowActivities(api, config, run, context, trace, portalWrite),
-      startChild: (request) => startChildWorkflow(api, config, run, context, request),
-      trace,
+  const host = {
+    primary: primary && {
+      logicalName: primary.logicalName,
+      id: bare(run.target.id),
+      row: stored ?? run.target.row,
     },
-    { resume: run.resume ?? null, suspendOnFailure: !run.realtime },
-  ).catch((error) => {
+    arguments: run.arguments,
+    // The store's runtime clock, which the committed-job runner also reads for postponeuntil.
+    now: () => clockFunction(store.clock ?? systemClock)(),
+    idColumn: (table) => store.resolveMapping(table).idColumn,
+    hasTable: known,
+    read: (table, id) => {
+      const mapping = store.resolveMapping(table);
+      const row = storedRowOf(store, mapping, id);
+      if (row)
+        api.principals.authorize({
+          user: context.user,
+          entity: mapping.logicalName,
+          operation: 'read',
+          row,
+          mapping,
+        });
+      return row;
+    },
+    create: (table, data) =>
+      written('create', table, (options) => api.records.createInternal(write(), table, data, options)),
+    update: (table, id, data) =>
+      written('update', table, (options) => api.records.updateInternal(write(), table, id, data, options)),
+    ...workflowActivities(api, config, run, context, trace, portalWrite),
+    startChild: (request) => drivePluginIo(childSteps(api, config, run, context, request)),
+    trace,
+  };
+  try {
+    const work = runClassicWorkflow(program, host, {
+      resume: run.resume ?? null,
+      suspendOnFailure: !run.realtime,
+      synchronous: run.synchronous,
+    });
+    return yield* awaitPluginIo(work);
+  } catch (error) {
     // A real-time run's failing step refuses the triggering write with 0x80040265 and the step's own message. The depth
     // guard of a chain of runs (0x80044182) keeps its own code.
     if (run.realtime && error?.details?.innerCode !== '0x80044182') throw native('0x80040265', error.message);
     throw error;
+  }
+}
+
+// The program of a process action, or why its steps are not run.
+const ENTITY_ARGUMENTS = new Set([3, 4]); // Entity and EntityCollection have no form in the interpreter
+function actionProgram(store, config, { row, specs, target, synchronous }) {
+  const { program, unsupported } = xamlOf(row);
+  if (!program) return { unsupported };
+  const entity = specs.find((spec) => ENTITY_ARGUMENTS.has(spec.type) && usesVariable(program, spec.uniquename));
+  if (entity) return { unsupported: `A step uses the argument ${entity.uniquename}, which holds rows.` };
+  if (program.waits) return { unsupported: 'A process action cannot use wait conditions or Postpone.' };
+  if (!target && program.activities.length)
+    return { unsupported: 'A custom workflow activity needs the record of a bound action.' };
+  const reason = unsupportedActivity(store, config, program);
+  return { program, unsupported: reason ?? (synchronous ? waitingStep(store, config, program) : null) };
+}
+
+// Why a synchronous SDK call cannot run a program: a step that answers later. Sending an e-mail stores its bytes, and a
+// pack handler of a real-time child workflow is asynchronous.
+function waitingStep(store, config, program, seen = new Set()) {
+  if (stepsOfKind(program, 'email').length) return 'A synchronous SDK call cannot run a step that sends an e-mail.';
+  for (const { workflowId } of stepsOfKind(program, 'child')) {
+    const child = workflowRow(store, workflowId);
+    if (!child || Number(child.mode) !== 1 || seen.has(workflowId)) continue;
+    seen.add(workflowId);
+    const choice = classicChoice(config, child, store);
+    if (choice.mode === 'handler')
+      return `A synchronous SDK call cannot run the pack handler of the child workflow ${workflowId}.`;
+    const reason = choice.program && waitingStep(store, config, choice.program, seen);
+    if (reason) return reason;
+  }
+  return null;
+}
+
+/**
+ * The designer steps of a custom process action, its main operation. Learn "Use Custom Process Actions with code": the
+ * real-time workflow of the action runs in the main operation stage; "Create a custom process action": always as the calling
+ * user. Answers { unsupported } when a step is outside the interpreted subset, else { run }, which runs the steps and answers
+ * the output arguments they set (synchronous: at once, for a synchronous SDK call; else it may answer a promise).
+ */
+function processActionSteps(api, config, { workflowId, specs, outputs, target, synchronous }) {
+  const row = workflowRow(api.store, workflowId);
+  const { program, unsupported } = actionProgram(api.store, config, {
+    row,
+    specs: [...specs, ...outputs],
+    target,
+    synchronous,
   });
+  if (unsupported || !program) return { unsupported };
+  function* steps({ inputs, user, caller, portalCall }) {
+    const values = new Map([...specs, ...outputs].map(({ uniquename: name }) => [name, inputs[name] ?? null]));
+    const work = runClassic(api, config, {
+      row: { ...row, mode: 1, runas: 1 },
+      choice: { mode: 'xaml', program },
+      target,
+      regarding: target,
+      user,
+      caller,
+      inputs,
+      arguments: values,
+      realtime: true,
+      synchronous,
+      ...(portalCall && { portal: true, portalCall }),
+    });
+    yield* awaitPluginIo(work);
+    const set = outputs.map(({ uniquename: name }) => [name, values.get(name)]);
+    return Object.fromEntries(set.filter(([, value]) => value !== null && value !== undefined));
+  }
+  return { run: (call) => drivePluginIo(steps(call)) };
 }
 
 // Start child workflow (Learn "Configure real-time workflow stages and steps": it starts a workflow configured as a child;
@@ -815,7 +914,7 @@ function interpretXaml(api, config, run, program, trace) {
 // parent's run-as user. A background child is a Ready job staged in the parent's transaction, so it commits or rolls back
 // with the parent's writes, and queued once that transaction commits; it runs as the child definition's owner, as an
 // event-started job does. Local model: the refusal of a missing, inactive or non-child definition is not hosted-checked.
-async function startChildWorkflow(api, config, run, context, { workflowId, table, id }) {
+function* childSteps(api, config, run, context, { workflowId, table, id }) {
   const { store } = api;
   const definition = workflowRow(store, workflowId);
   if (
@@ -832,8 +931,9 @@ async function startChildWorkflow(api, config, run, context, { workflowId, table
   const row = storedRowOf(store, mapping, bare(id));
   if (!row) throw failure(`StartChildWorkflow: ${mapping.logicalName}(${bare(id)}) does not exist.`);
   if (Number(definition.mode) === 1) {
-    await runClassic(api, config, {
+    const work = runClassic(api, config, {
       row: definition,
+      synchronous: run.synchronous,
       target: { logicalName: mapping.logicalName, id: bare(id), row },
       caller: run.caller,
       user: context.user,
@@ -843,6 +943,7 @@ async function startChildWorkflow(api, config, run, context, { workflowId, table
       ...(run.realtime && run.portal ? { portal: run.portal } : {}),
       ...(run.realtime && run.portalCall ? { portalCall: run.portalCall } : {}),
     });
+    yield* awaitPluginIo(work);
     return { queued: false };
   }
   const callerId = definitionOwnerId(store, definition);
@@ -1951,6 +2052,7 @@ export function workflowExtension(config = {}) {
     install(api) {
       api.executePortalListWorkflow = (input) =>
         attempt(api, settings, null, () => portalListRun(api, settings, input), input.verify);
+      api.processActionSteps = (request) => processActionSteps(api, settings, request);
       api.hasPortalFormWorkflow = (workflowId, entity) =>
         Boolean(portalFormWorkflow(api.store, settings, workflowId, entity));
       api.executePortalFormWorkflow = (input) =>

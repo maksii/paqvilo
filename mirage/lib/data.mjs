@@ -1783,12 +1783,28 @@ function validatePluginExpressionBag(bag) {
   }
 }
 
+// The file operations of a secondary action, by their name in the native file store.
+const SECONDARY_FILE_OPERATIONS = Object.freeze({ uploadFile: 'upload', deleteFile: 'delete' });
+const BASE64_CONTENT = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const SECONDARY_OPERATIONS = new Set(['create', 'update', 'delete', ...Object.keys(SECONDARY_FILE_OPERATIONS)]);
+
+function validateSecondaryFile(action) {
+  if (!action.match || typeof action.column !== 'string')
+    throw new DataError(`Secondary ${action.operation} requires match and column`);
+  safeName(action.column);
+  if (action.operation !== 'uploadFile') return;
+  if (action.fileName === undefined || own(action, 'content') === own(action, 'contentBase64'))
+    throw new DataError('Secondary uploadFile requires fileName and one of content and contentBase64');
+  for (const name of ['fileName', 'contentType', 'content', 'contentBase64']) checkPluginExpression(action[name]);
+}
+
 function validateSecondaryAction(action) {
   if (action.requireMatch != null && typeof action.requireMatch !== 'boolean')
     throw new DataError('Secondary requireMatch must be a boolean');
   if (action.foreach) checkPluginExpression(action.foreach);
-  if (!action.entity || !['create', 'update', 'delete'].includes(action.operation))
-    throw new DataError('Secondary action requires entity and create/update/delete operation');
+  if (!action.entity || !SECONDARY_OPERATIONS.has(action.operation))
+    throw new DataError('Secondary action requires entity and create/update/delete/uploadFile/deleteFile operation');
+  if (own(SECONDARY_FILE_OPERATIONS, action.operation)) validateSecondaryFile(action);
   if (action.operation !== 'create' && !action.match) throw new DataError('Secondary update/delete requires match');
   for (const bag of [action.match, action.set]) validatePluginExpressionBag(bag);
 }
@@ -7582,6 +7598,8 @@ export class DataStore {
     }
     const mapping = this.resolveMapping(action.entity);
     const targets = (this.state.tables[mapping.logicalName] ??= []);
+    if (own(SECONDARY_FILE_OPERATIONS, action.operation))
+      return this.applySecondaryFile(action, context, mapping, targets);
     const values = Object.fromEntries(
       Object.entries(action.set ?? {}).map(([key, value]) => [safeName(key), this.evaluate(value, context)]),
     );
@@ -7600,18 +7618,44 @@ export class DataStore {
     }
     this.insertRow(mapping.logicalName, targets, { [mapping.idColumn]: this.ids.uuid(), ...values });
   }
-  applySecondaryUpdate(action, context, mapping, targets, values) {
+  // Whether a row is one the action's `match` names.
+  secondaryMatcher(action, context, targets) {
     if (!action.match) throw new DataError('Secondary update/delete requires match');
-    const matches = Object.fromEntries(
-      Object.entries(action.match).map(([key, value]) => [key, this.evaluate(value, context)]),
-    );
-    if (
-      action.requireMatch &&
-      !targets.some((target) => Object.entries(matches).every(([key, value]) => equal(field(target, key), value)))
-    )
+    const matches = Object.entries(action.match).map(([key, value]) => [key, this.evaluate(value, context)]);
+    const matched = (target) => matches.every(([key, value]) => equal(field(target, key), value));
+    if (action.requireMatch && !targets.some(matched))
       throw new DataError('The backend action cannot find a matching related record', 400, 'InvalidPlugin');
+    return matched;
+  }
+  // The content goes through the native file store, with the checks of an upload. Like every secondary action it runs
+  // as the platform, so no table privilege or column security applies.
+  applySecondaryFile(action, context, mapping, targets) {
+    const files = this.recordPipeline?.organizationApi?.records?.fileContentSyncInternal;
+    if (!files) throw new DataError('File columns need an organization file store.', 501, 'InvalidPlugin');
+    const ids = targets.filter(this.secondaryMatcher(action, context, targets)).map((row) => row[mapping.idColumn]);
+    const operation = SECONDARY_FILE_OPERATIONS[action.operation];
+    const content = operation === 'upload' ? this.secondaryFileContent(action, context) : {};
+    for (const id of ids)
+      files(
+        { identity: { admin: true }, userId: null, caller: null, authorized: true },
+        { operation, entity: mapping.logicalName, id, column: action.column, ...content },
+      );
+  }
+  secondaryFileContent(action, context) {
+    const value = (name) => (own(action, name) ? this.evaluate(action[name], context) : undefined);
+    const encoded = value('contentBase64');
+    if (encoded !== undefined && !(typeof encoded === 'string' && BASE64_CONTENT.test(encoded)))
+      throw new DataError('Secondary uploadFile contentBase64 is not base64', 400, 'InvalidPlugin');
+    return {
+      fileName: value('fileName'),
+      contentType: value('contentType') ?? null,
+      bytes: encoded === undefined ? Buffer.from(String(value('content') ?? '')) : Buffer.from(encoded, 'base64'),
+    };
+  }
+  applySecondaryUpdate(action, context, mapping, targets, values) {
+    const matched = this.secondaryMatcher(action, context, targets);
     for (let index = targets.length - 1; index >= 0; index--)
-      if (Object.entries(matches).every(([key, value]) => equal(field(targets[index], key), value))) {
+      if (matched(targets[index])) {
         if (action.operation === 'delete') this.removeRow(mapping.logicalName, targets, index);
         else this.mutateRow(mapping.logicalName, targets, index, values);
       }

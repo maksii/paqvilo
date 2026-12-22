@@ -33,6 +33,14 @@ http.createServer((request, response) => response.end('ready')).listen(Number(pr
   note('pids ' + process.pid + ' ' + grandchild.pid));
 `;
 
+// A build: it fails while a service of an earlier start still runs, as it does when that service holds its output files.
+const build = `
+import fs from 'node:fs';
+const services = fs.existsSync('notes.txt') ? fs.readFileSync('notes.txt', 'utf8').match(/^pids .*/gm) ?? [] : [];
+for (const pid of services.flatMap((line) => line.split(' ').slice(1).map(Number)))
+  try { process.kill(pid, 0); console.log('still in use by ' + pid); process.exitCode = 3; } catch {}
+`;
+
 const notes = async (file) => (await fs.readFile(file, 'utf8')).trim().split('\n');
 const pidsOf = (lines) =>
   lines
@@ -56,6 +64,7 @@ async function site(t) {
   const file = path.join(directory, 'notes.txt');
   const config = path.join(directory, 'catalogue.json');
   await fs.writeFile(path.join(directory, 'service.mjs'), service);
+  await fs.writeFile(path.join(directory, 'build.mjs'), build);
   const worker = {
     name: 'worker',
     command: [process.execPath, 'service.mjs'],
@@ -74,6 +83,7 @@ async function site(t) {
   };
   const profiles = {
     team: { companionServices: [worker] },
+    built: { companionServices: [worker], preStart: [[process.execPath, 'build.mjs']] },
     stubborn: { companionServices: [stubborn] },
     cooperative: { companionServices: [{ ...worker, stdin: 'pipe', env: { ...worker.env, COOPERATIVE: 'yes' } }] },
   };
@@ -134,6 +144,17 @@ test('after a kill, the next start ends the companion services of the old runtim
   assert.ok(current.every(isAlive), 'the services of the new runtime run');
   assert.equal((await run(['mirage', 'stop', ...target])).status, 0);
   assert.deepEqual(current.map(isAlive), [false, false]);
+});
+
+test('after a kill, the preStart commands run once the old services have ended', { skip: POSIX_ONLY }, async (t) => {
+  const { target, start, services } = await site(t);
+  const { pid } = await start([...target, '--profile', 'built']);
+  const old = await services();
+  process.kill(pid, 'SIGKILL');
+  await ended([pid]);
+  await start([...target, '--profile', 'built']);
+  assert.deepEqual(old.map(isAlive), [false, false]);
+  assert.ok((await services()).every(isAlive), 'the services of the new runtime run');
 });
 
 test('a companion with a stdin pipe sees its end when the runtime is killed', { skip: POSIX_ONLY }, async (t) => {

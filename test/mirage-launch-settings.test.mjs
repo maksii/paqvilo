@@ -176,6 +176,17 @@ test('mirage serve starts its runtime with the configured heap limit', async (t)
   assertHeap(await heap(), 1200);
 });
 
+test('serve and preflight name the setting that raises a full heap, each with the options it has', async (t) => {
+  const { target, run } = await site(t, { dataPacks: ['./heap.mjs'], nodeHeapMb: 256 });
+  const serve = await run(['mirage', 'serve', ...target, '--port', '0', '--no-watch'], { FILL_HEAP: '1' });
+  assert.notEqual(serve.status, 0);
+  assert.match(serve.stderr, /the runtime aborted\..*--node-heap <MB> or mirage\.nodeHeapMb .*NODE_OPTIONS/);
+  const preflight = await run(['mirage', 'preflight', ...target], { FILL_HEAP: '1' });
+  assert.notEqual(preflight.status, 0);
+  assert.match(preflight.stderr, /preflight aborted\..*mirage\.nodeHeapMb .*NODE_OPTIONS/);
+  assert.doesNotMatch(preflight.stderr, /--node-heap/, 'preflight has no such option');
+});
+
 test('mirage preflight loads the sources with the heap limit of the profile and runs no preStart command', async (t) => {
   const { target, run, heap, notes } = await site(t, {
     dataPacks: ['./heap.mjs'],

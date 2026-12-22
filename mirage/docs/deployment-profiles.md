@@ -94,6 +94,9 @@ dev:
 }
 ```
 
+`${origin}` in a `Value` names the local runtime's [own origin](dataverse-plugins.md#clr-plug-in-http), so use it only in a
+file for local runs.
+
 ## Compute the patches
 
 A `pages` entry can name an ES module (`.mjs`) that returns the patches instead of listing them:

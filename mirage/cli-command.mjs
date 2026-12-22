@@ -1,4 +1,4 @@
-import { holdShutdownSignals, registerRuntimeShutdown } from './lib/runtime-shutdown.mjs';
+import { holdShutdownSignals, registerRuntimeShutdown, shutdownRequest } from './lib/runtime-shutdown.mjs';
 import { holdStartToken, lockHost } from '../lense/process-identity.mjs';
 import { startChannelReporter } from '../lense/start-channel.mjs';
 import fs from 'node:fs/promises';
@@ -625,6 +625,7 @@ export async function runMirageCommand( // NOSONAR: the command dispatch of the 
   // it, to that command (lense/start-channel.mjs).
   const announceStartup = processEntry ? startChannelReporter() : () => {};
   let heldSignals = null;
+  const shutdown = shutdownRequest();
   const reportStartup = (event) => {
     // From here on an interrupted start would leave companion services behind.
     if (command === 'serve' && event.phase === 'companion-services') heldSignals ??= holdShutdownSignals();
@@ -960,7 +961,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
             ...refreshOptions(args),
             presetConfiguration: startup.presetConfiguration,
             watch: !args['no-watch'] && project?.watch !== false,
-            onShutdown: () => stop?.(),
+            onShutdown: shutdown.onShutdown,
           });
           const discovery = path.join(stateDir, 'simulator', `session-${process.pid}.json`);
           try {
@@ -992,6 +993,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
               discovery,
               stateDir,
               held: heldSignals,
+              request: shutdown,
             }));
             const started = simulator.status();
             out(
@@ -1108,11 +1110,11 @@ Live access uses the selected connected browser identity. Exact parity requires 
         if (port && port + project.portals.length - 1 > 65535)
           throw new Error('The configured portal count exceeds the available port range.');
         const sessions = [];
-        let stop;
         // The portals share their Solution roots: each file is parsed once during startup.
         const sharedParses = shareSolutionParses();
         try {
           for (let index = 0; index < project.portals.length; index++) {
+            shutdown.throwIfAsked();
             const portal = project.portals[index];
             const stateFile = args.state
               ? portalStateFile(args.state, project, portal)
@@ -1146,7 +1148,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
               project: projectSummary(project, portal.id),
               deploymentProfile: portal.deploymentProfile ?? undefined,
               watch: !args['no-watch'] && project.watch !== false,
-              onShutdown: () => stop?.(),
+              onShutdown: shutdown.onShutdown,
               // A source with zero recognised pages is refused, naming its layout.
               requirePortalSource: true,
               allowLiveWrites: args['allow-live-writes'] === true,
@@ -1187,7 +1189,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
           ),
         );
         // Before the report: a caller may stop the runtime as soon as it reads the address.
-        ({ stop } = registerRuntimeShutdown({
+        registerRuntimeShutdown({
           close: async () => {
             const results = await Promise.allSettled(sessions.map(({ simulator }) => simulator.close()));
             const errors = results.filter((result) => result.status === 'rejected').map((result) => result.reason);
@@ -1197,7 +1199,8 @@ Live access uses the selected connected browser identity. Exact parity requires 
           discovery,
           stateDir,
           held: heldSignals,
-        }));
+          request: shutdown,
+        });
         out(
           JSON.stringify(
             {
@@ -1383,7 +1386,6 @@ Live access uses the selected connected browser identity. Exact parity requires 
               inputFiles: [sourceConfigFile, project?.configFile, stateFile],
             });
           }
-          let stop;
           const powerPagesSetup = () => {
             if (args.config)
               return {
@@ -1437,7 +1439,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
             deploymentProfile,
             dataModel,
             watch: command === 'serve' && !args['no-watch'] && project?.watch !== false,
-            ...(command === 'serve' ? { onShutdown: () => stop?.() } : {}),
+            ...(command === 'serve' ? { onShutdown: shutdown.onShutdown } : {}),
             // A source with zero recognised pages is refused, naming its layout.
             requirePortalSource: true,
             allowLiveWrites: args['allow-live-writes'] === true,
@@ -1551,13 +1553,14 @@ Live access uses the selected connected browser identity. Exact parity requires 
                 ),
               );
               // Before the report: a caller may stop the runtime as soon as it reads the address.
-              ({ stop } = registerRuntimeShutdown({
+              registerRuntimeShutdown({
                 close: () => simulator.close(),
                 pending: () => [simulator.pendingWork()],
                 discovery,
                 stateDir,
                 held: heldSignals,
-              }));
+                request: shutdown,
+              });
               const {
                 config: startedConfig,
                 status: startedStatus,

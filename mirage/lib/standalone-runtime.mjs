@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { launchRuntimeCompanions } from './runtime-companions.mjs';
+import { startupStop } from './runtime-shutdown.mjs';
 import { liveDataverseSettings } from './live-dataverse-settings.mjs';
 import { STATE_CLAIM } from './state-file-claim.mjs';
 import { onProjectCodeFault } from './project-code-watch.mjs';
@@ -100,6 +101,7 @@ import { largestTables } from './table-sizes.mjs';
 import { scenarioSettings } from './capability-report.mjs';
 import { createDashboardRoutes, routes as DASHBOARD_ROUTES } from './sim-dashboard-routes.mjs';
 import { createPackRoutes, routes as PACK_ROUTES } from './sim-pack-routes.mjs';
+import { createPluginRuleRoutes, routes as PLUGIN_RULE_ROUTES } from './plugin-rule-batch.mjs';
 import { createPackState, createPackStateRoutes, routes as PACK_STATE_ROUTES } from './pack-state.mjs';
 import {
   createEnvironmentRoutes,
@@ -547,12 +549,13 @@ function profileDefaultLocation({ setup, project }) {
   let profile = null;
   // Its EnvironmentVariables are limited to the definitions of the Solution data it applies with (withDefinedVariables).
   const loadProfile = async (solutionData = sources.solutionData) => {
-    const loaded = await activeDeploymentProfile({
+    const active = await activeDeploymentProfile({
       deploymentProfiles: options.deploymentProfiles,
       projectRoot,
       pin: store.state.simulator?.deploymentProfilePin ?? null,
       pinStateFile: stateFile ? path.resolve(stateFile) : null,
     });
+    const loaded = active && options[OWN_ORIGIN] ? await options[OWN_ORIGIN].profile(active) : active;
     return loaded && withDefinedVariables(loaded, solutionData.environmentVariables);
   };
   const configuredVariables = () => ({
@@ -612,6 +615,7 @@ function profileDefaultLocation({ setup, project }) {
       DASHBOARD_ROUTES,
       PACK_ROUTES,
       PACK_STATE_ROUTES,
+      PLUGIN_RULE_ROUTES,
       ENVIRONMENT_ROUTES,
       HOST_API_ROUTES,
       adminRoutes,
@@ -707,8 +711,10 @@ function profileDefaultLocation({ setup, project }) {
   let offlineSessions = () => [];
   let model;
   const HOST_API_ROUTES = ['/openapi.json', ...HOST_API.map(([prefix]) => prefix)];
+  const startup = startupStop();
   const close = () =>
     (closing ??= (async () => {
+      startup.stop();
       releaseProjectCodeFaults();
       const errors = [];
       const cleanup = async (fn) => {
@@ -727,6 +733,7 @@ function profileDefaultLocation({ setup, project }) {
       await cleanup(() => sourceComponents?.close());
       await cleanup(() => model?.close());
       // One close order (organization-host.mjs): backend, organization, API, managed identity.
+      await startup.settled();
       if (companions) {
         await cleanup(() => organizationHost.settle());
         await cleanup(() => companions.close());
@@ -1145,6 +1152,13 @@ function profileDefaultLocation({ setup, project }) {
       packState,
       edit: (run) => change(() => store.transact(() => run(store.state))),
     });
+    const pluginRuleRoutes = createPluginRuleRoutes({
+      store,
+      csrf: () => adminToken,
+      json,
+      jsonObjectBody: readAdminBody,
+      change,
+    });
     // Standalone publishes directly from the store without recompiling the portal. Restore the original Solution,
     // deployment profile or launch value on clear inside that same transaction.
     const setOverrides = (values) =>
@@ -1275,7 +1289,8 @@ function profileDefaultLocation({ setup, project }) {
           (await traceRoutes(req, res, url)) ||
           (await dashboardRoutes(req, res, url)) ||
           (await packRoutes(req, res, url)) ||
-          (await packStateRoutes(req, res, url))
+          (await packStateRoutes(req, res, url)) ||
+          (await pluginRuleRoutes(req, res, url))
         )
           return;
         if (await environmentRoutes(req, res, url)) return;
@@ -1383,6 +1398,7 @@ function profileDefaultLocation({ setup, project }) {
       });
     });
     localOrigin = `http://${host === '::1' ? '[::1]' : host}:${server.address().port}`;
+    options[OWN_ORIGIN]?.bound?.(localOrigin);
     await new Promise((resolve, reject) => {
       adminServer.once('error', reject);
       adminServer.listen(0, host, () => {
@@ -1555,31 +1571,35 @@ function profileDefaultLocation({ setup, project }) {
           ? commit()
           : organizationHost.applyOperationOverrides(operationModes.effective(next), commit);
       };
-      companions = await launchRuntimeCompanions(
-        [
+      await startup.launch(async (signal) => {
+        companions = await launchRuntimeCompanions(
+          [
+            {
+              services: options.companionServices,
+              portal: localOrigin,
+              admin: adminOrigin,
+              csrf: adminToken,
+              startupPreset,
+            },
+          ],
           {
-            services: options.companionServices,
-            portal: localOrigin,
-            admin: adminOrigin,
-            csrf: adminToken,
-            startupPreset,
+            dataverse,
+            applications: settings.applications,
+            store,
+            host: organizationHost,
+            saveState,
+            error: fail,
+            change,
+            diagnostic,
+            onShutdown: options.onShutdown,
+            startupPhase,
+            stateDir: options.stateDir,
+            signal,
           },
-        ],
-        {
-          dataverse,
-          applications: settings.applications,
-          store,
-          host: organizationHost,
-          saveState,
-          error: fail,
-          change,
-          diagnostic,
-          onShutdown: options.onShutdown,
-          startupPhase,
-          stateDir: options.stateDir,
-        },
-      );
+        );
+      });
     }
+    startup.throwIfStopped();
     startupTableSizes = largestTables(store.state.tables);
     bootstrapTimings.listenerMs = Math.round(performance.now() - startedAt);
     bootstrapTimings.startupMs = bootstrapTimings.listenerMs;

@@ -34,6 +34,7 @@ import { contextUrl } from './dataverse-odata.mjs';
 import { splitTopLevel } from './odata-query.mjs';
 import { xmlEscapeAttribute } from './fetchxml-engine.mjs';
 import { pluginFailure } from './plugin-fault.mjs';
+import { awaitPluginIo } from './plugin-io.mjs';
 import {
   pluginExecutionLifetime,
   pluginInvocationDepth,
@@ -1088,6 +1089,8 @@ function* runCustomApiMainOperation({
   properties,
   c,
   originalOutputs,
+  designer,
+  portalCall,
 }) {
   let mainOutputs = {};
   if (registration)
@@ -1101,6 +1104,10 @@ function* runCustomApiMainOperation({
       ? fxOutputsSync(api, row, ctx.inputs, properties, c, contextOf)
       : yield fxOutputs(api, row, ctx.inputs, properties, c, contextOf, timeoutMs);
   else if (original?.descriptor || original?.uploaded) mainOutputs = yield* originalOutputs();
+  else if (designer)
+    mainOutputs = yield* awaitPluginIo(
+      designer.run({ inputs: ctx.inputs, user: c.user, caller: c.caller ?? c.user, portalCall }),
+    );
   return mainOutputs;
 }
 
@@ -1174,14 +1181,25 @@ function portalCaller(store, c) {
   return { parentContext, isPortalsClientCall, portalsContactId, portalCall };
 }
 
-// A custom process action's designer steps are its native main operation; without a handler it is empty here.
-function reportSkippedSteps(api, row, handler) {
-  if (handler || !row.hasSteps) return;
+// A custom process action's designer steps are its native main operation (dataverse-workflows.mjs runs them). When one is
+// outside the interpreted subset, none runs: the main operation is empty and the call reports why.
+function designerSteps({ api, options, row, handler, properties, target, synchronous }) {
+  if (handler || !row.hasSteps) return null;
+  const steps = options.processActionSteps?.({
+    workflowId: row.customapiid,
+    specs: parametersOf(api.store, row),
+    outputs: properties,
+    target,
+    synchronous,
+  });
+  if (steps?.run) return steps;
+  const reason = steps?.unsupported ? ` ${steps.unsupported}` : '';
   api.diagnostic?.({
     code: 'CUSTOM_PROCESS_ACTION_STEPS_SKIPPED',
     severity: 'warning',
-    message: `The designer steps of the custom process action ${row.uniquename} are not run; its plug-in steps are. Register a pack customApis handler of that name to model them.`,
+    message: `The designer steps of the custom process action ${row.uniquename} are not run; its plug-in steps are.${reason} Register a pack customApis handler of that name to model them.`,
   });
+  return null;
 }
 
 function* invokeSteps(api, name, c, options, synchronous = false, span = null) {
@@ -1198,7 +1216,6 @@ function* invokeSteps(api, name, c, options, synchronous = false, span = null) {
     bindingType: Number(row.bindingtype ?? 0),
     handler: customApiHandlerKind(registration, row, original),
   });
-  reportSkippedSteps(api, row, registration);
   // The plug-in's type (the custom API name when the pack names none) and the trace lines its handler writes; it runs as
   // the main operation (stage 30) at the main operation's depth (its fault identity, D-R3-19).
   const plugin = {
@@ -1418,6 +1435,16 @@ function* invokeSteps(api, name, c, options, synchronous = false, span = null) {
       c,
       original,
       originalOutputs,
+      designer: designerSteps({
+        api,
+        options,
+        row,
+        handler: registration,
+        properties,
+        target: ctx.target ?? null,
+        synchronous,
+      }),
+      portalCall,
     });
     // Native MainOperation and synchronous PostOperation contain only authored
     // outputs. Missing declared properties are materialized by the response
@@ -2297,6 +2324,7 @@ export function install(api, options = {}) {
     runtimes: options.runtimes ?? previous?.runtimes ?? new Map(),
     mainRuntimeIds: previous?.mainRuntimeIds ?? new Set(),
     prepareRuntime: options.prepareRuntime,
+    processActionSteps: options.processActionSteps,
     preparing: previous?.preparing,
     // Read from the caller's options when a main operation runs (organization-host passes the catalogue or project value).
     get uploadedAssemblies() {

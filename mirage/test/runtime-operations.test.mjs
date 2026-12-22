@@ -157,3 +157,43 @@ test('plugins() lists the rules and setPluginRules() switches several with one r
   await assert.rejects(runtime.setPluginRules({ ruleB: false, missing: false }), { status: 404 });
   assert.deepEqual(enabled(), { ruleA: false, ruleB: undefined });
 });
+
+test('plugins() and setPluginRules() work on a standalone runtime, whose next write follows the switch', async (t) => {
+  const rule = {
+    id: 'number',
+    entity: 'x_widget',
+    operations: ['create'],
+    enabled: true,
+    set: { x_name: 'numbered' },
+  };
+  const [, { sim, call }] = await startAdminHosts(t, {
+    standalone: {
+      initial: {
+        version: 1,
+        permissions: [],
+        plugins: [rule, { ...rule, id: 'other', entity: 'x_other' }],
+        tables: { x_widget: [] },
+        mappings: {
+          x_widget: { entitySet: 'x_widgets', idColumn: 'x_widgetid', fields: { x_name: { type: 'string' } } },
+        },
+      },
+    },
+  });
+  const runtime = await connectRuntime({ origin: sim.url });
+  const create = (n) =>
+    sim.store.createRecord('x_widget', { x_widgetid: pluginId(n), x_name: 'typed' }, { admin: true }).x_name;
+  assert.deepEqual(
+    (await runtime.plugins()).map(({ id }) => id),
+    ['number', 'other'],
+  );
+  assert.equal(create(101), 'numbered');
+  const { batchId } = await runtime.setPluginRules({ number: false });
+  assert.equal((await runtime.plugins())[0].enabled, false);
+  assert.equal(create(102), 'typed');
+  await assert.rejects(runtime.setPluginRules({ other: false, missing: false }), { status: 404 });
+  assert.equal((await call('GET', '/api/plugins/other')).body.enabled, true, 'a refused change switches nothing');
+  assert.equal((await call('PATCH', '/api/plugins', { body: { rules: { other: false } }, token: false })).status, 403);
+  assert.deepEqual((await call('PATCH', '/api/plugins', { body: { undo: batchId } })).body, { undone: batchId });
+  assert.equal(create(103), 'numbered');
+  assert.equal((await call('PATCH', '/api/plugins/number', { body: { enabled: false } })).status, 405);
+});

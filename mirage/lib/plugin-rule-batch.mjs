@@ -54,3 +54,49 @@ export function editRuleBatch(state, patch, error, { choose = false } = {}) {
   state.pluginBatchUndo = { id: batchId, rules: previous, digest: digest(), ...(chosen.length && { chosen }) };
   return { batchId };
 }
+/** Applies one batch (`{ rules }` or `{ undo }`) as the administrator's choice; rules a companion service controls are refused. */
+export function applyRuleBatch(store, patch, error) {
+  const targets = Object.hasOwn(patch, 'undo') ? store.state.pluginBatchUndo?.rules : patch.rules;
+  store.companionScope?.assertWritable('plugins', Object.keys(targets ?? {}));
+  return store.transact(() => editRuleBatch(store.state, patch, error, { choose: true }), {
+    incremental: true,
+    isolated: true,
+  });
+}
+
+export const routes = Object.freeze(['/plugins']);
+const ROUTE = /^\/(?:_sim|__sim)\/api\/plugins(?:\/([^/]+))?$/;
+const refusal = (message, status = 400, code = 'INVALID_REQUEST') =>
+  Object.assign(new Error(message), { status, code });
+const ruleId = (value) => {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    throw refusal('Administration identifier has invalid URL encoding.');
+  }
+};
+
+/** The rule routes of a runtime without a portal: list the rules, and switch several or undo that. */
+export function createPluginRuleRoutes({ store, csrf, json, jsonObjectBody, change }) {
+  const read = (id) => {
+    const rules = structuredClone(store.state.plugins ?? []);
+    if (id === undefined) return rules;
+    const rule = rules.find((item) => item.id === ruleId(id));
+    if (!rule) throw refusal('Configuration item not found.', 404);
+    return rule;
+  };
+  return async (req, res, url) => {
+    const route = ROUTE.exec(url.pathname);
+    if (!route) return false;
+    if (req.method === 'GET') {
+      json(res, 200, read(route[1]));
+      return true;
+    }
+    if (req.method !== 'PATCH' || route[1] !== undefined) return false;
+    const token = csrf();
+    if (!token || req.headers['x-sim-csrf'] !== token) throw refusal('Missing simulator CSRF token.', 403);
+    const patch = await jsonObjectBody(req);
+    json(res, 200, await change(() => applyRuleBatch(store, patch, refusal)));
+    return true;
+  };
+}

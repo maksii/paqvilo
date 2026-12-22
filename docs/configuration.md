@@ -376,7 +376,8 @@ the folder of the file that declares it, with the environment of the calling com
 run the commands in order before they read the Solution sources, also when a runtime is already running. The portal
 source folder of a catalogue site must exist beforehand; a project's sources can be created by a command. When a command
 fails, nothing starts and the error shows the end of its output. The whole output is in the startup log that the error
-names. The commands do not count against `startupTimeout`. `mirage serve` and `mirage preflight` do not run them.
+names. Services that a killed runtime left behind are ended before the first command. The commands do not count against
+`startupTimeout`. `mirage serve` and `mirage preflight` do not run them.
 
 `nodeHeapMb` is the old space limit of the runtime process that `mirage start`, `dev` and `serve` start, and of
 `mirage preflight`, which loads the same sources. Size it from the

@@ -397,16 +397,23 @@ profiles:
   the services in the profile come before the configured ones. With `entraAuthority: local`, calls to
   `https://login.microsoftonline.com/` go to the local authority. The service gets the rewrites at its start. A later
   change through the administration API does not reach it.
-- In .NET the guard covers `HttpClient`, `HttpWebRequest` and `ClientWebSocket`. It is a startup hook that Mirage
-  compiles, so it needs a .NET SDK 10 or later. Without one, .NET processes do not start. Commands such as
-  `dotnet run` are guarded too and cannot restore packages. Build the service first.
-- In Node.js the guard covers every TCP and TLS connection, including `fetch`, `http`, `https` and `net`. Rewrites
-  apply to `fetch`, `http` and `https`. A redirect to a rewritten address is refused.
+- In .NET the guard covers `HttpClient`, `HttpWebRequest` and `ClientWebSocket`, with one exception: a
+  `SocketsHttpHandler` with both `ActivityHeadersPropagator = null` and `UseProxy = false` is not guarded. With
+  `ActivityHeadersPropagator = null` alone, a call to another host is refused, also when a rewrite matches. Its error is
+  a refused connection to `127.0.0.1:1`; the service's standard error names the host. The guard is a
+  startup hook that Mirage compiles, so it needs a .NET SDK 10 or later. Without one, .NET processes do not start.
+  Commands such as `dotnet run` are guarded too and cannot restore packages. Build the service first.
+- In Node.js the guard covers every TCP and TLS connection, including `fetch`, `http`, `https` and `net`, also in worker
+  threads. Rewrites apply to `fetch`, `http` and `https`. A redirect to a rewritten address is refused.
+- The guard allows no proxy, not even on loopback, because a proxy forwards requests to other hosts. The service does not
+  get `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` (upper or lower case) and `NODE_USE_ENV_PROXY`. The diagnostic
+  `COMPANION_PROXY_IGNORED` names the ones it had. A Node.js child process that gets them again ignores them with a warning.
 - Mirage sets `DOTNET_STARTUP_HOOKS` and `NODE_OPTIONS` in the service environment. Child processes inherit them. Values
   from the service's own `env` still run, after the guard.
 - The guard protects trusted code from mistakes. It is not a sandbox. It does not cover other runtimes, .NET Framework,
-  native or ahead-of-time compiled .NET programs, raw .NET sockets, UDP, or a child started without the inherited
-  environment. Use network isolation of the operating system when you need a guarantee.
+  native or ahead-of-time compiled .NET programs, raw .NET sockets, UDP, a child process started without the inherited
+  environment, or a client library that opens its own connection to a proxy on loopback that the code
+  names. Use network isolation of the operating system when you need a guarantee.
 
 ## Additive dataset fragments
 
@@ -740,6 +747,29 @@ web hook), so the rule and the step it models never both run. It applies when an
 disabled, unsupported or not registered, and without an organization. A `/_sim/` mode choice takes effect on the next
 write; reapplying the preset is not needed. The skipped evaluation's `rule` trace event and `plugin` log line carry
 `reason: 'pluginStepsExecuting'` and the step ids.
+
+A rule's `secondary` list writes other rows once the rule applied: `{ entity, operation, match, set }` with `create`,
+`update` or `delete`. Two operations write a file or image column of the rows `match` names:
+
+```js
+secondary: [
+  {
+    entity: 'contoso_report',
+    operation: 'uploadFile',
+    match: { contoso_reportid: '$record.contoso_reportid' },
+    column: 'contoso_document',
+    fileName: { op: 'concat', args: ['$record.contoso_name', '.txt'] },
+    content: { op: 'concat', args: ['Report for ', '$record.contoso_name'] },
+    contentType: 'text/plain',
+  },
+];
+```
+
+`content` is text (UTF-8); `contentBase64` takes bytes instead. `deleteFile` takes `entity`, `match` and `column` and
+clears the column. An upload passes the size, extension and image checks of a Web API upload and rolls back with the
+write. Like every secondary action it runs as the platform: no table permission, security role or column security
+applies, and it starts no plug-in step or flow. A rule has no download: only a
+[JavaScript handler](dataverse-plugins.md#model-a-write) can use the bytes of a file.
 
 A rule with `after: { delayMs }` (whole milliseconds, 0 to 600000; `id` required; create/update only; no `validate`)
 models an external service that writes a row's outcome later, such as a cloud flow whose HTTP call returns at once and

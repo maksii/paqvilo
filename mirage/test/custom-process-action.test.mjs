@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { clrId, clrSolution } from './support/clr-solution.mjs';
+import { write } from './support/designer-steps.mjs';
 import { execute, refValue, pair, str } from './support/soap-requests.mjs';
 
 const ACCOUNT = clrId(70),
@@ -75,7 +76,7 @@ const source = `
     svc.Update(new Entity("account", target.Id) { ["accountnumber"] = (string)answer.Results["Reply"] });
   } }`;
 
-async function host(t, { steps: designerSteps } = {}) {
+async function host(t, { steps: designerSteps, handlers = '' } = {}) {
   const { app, call, soap } = await clrSolution(t, {
     source,
     types: ['Mark', 'Repeat', 'Caller'],
@@ -101,8 +102,9 @@ async function host(t, { steps: designerSteps } = {}) {
         actionName: 'Microsoft.Dynamics.CRM.x_DoWork',
       }),
       ...flow(UNBOUND_FLOW, 'Unbound', 'PerformUnboundAction', { actionName: 'x_Tally', 'item/Subject': 'hi' }),
-      'pack.mjs': `export default { id: 'contoso-pack', name: 'Contoso', description: 'Invented', matches: () => true, presets: () => ({}),
-        flowIdentities: ${JSON.stringify({ [BOUND_FLOW]: flowProfile, [UNBOUND_FLOW]: flowProfile })} };`,
+      'pack.mjs': `import { localOrganizationService } from '${new URL('../lib/local-organization-service.mjs', import.meta.url)}';
+        export default { id: 'contoso-pack', name: 'Contoso', description: 'Invented', matches: () => true, presets: () => ({}),
+        flowIdentities: ${JSON.stringify({ [BOUND_FLOW]: flowProfile, [UNBOUND_FLOW]: flowProfile })}${handlers} };`,
     },
   });
   const request = async (method, suffix, body) => {
@@ -243,4 +245,49 @@ test('a call of an action whose XAML holds designer steps reports that they were
   const skipped = (await diagnostics()).filter((item) => item.code === 'CUSTOM_PROCESS_ACTION_STEPS_SKIPPED');
   assert.equal(skipped.length, 1);
   assert.match(skipped[0].message, /x_Tally/);
+});
+
+const stepsSkipped = async (diagnostics) =>
+  (await diagnostics()).filter((item) => item.code === 'CUSTOM_PROCESS_ACTION_STEPS_SKIPPED');
+const contactOfSubject = write('Create', 'contact', 'lastname', 'Subject');
+const lastNames = async (request, name) =>
+  (await request('GET', `contacts?$select=lastname&$filter=lastname eq '${name}'`)).body.value.length;
+
+test('an Execute call of a plug-in runs the designer steps of the action', async (t) => {
+  const { request, diagnostics } = await host(t, { steps: contactOfSubject });
+  const id = clrId(72);
+  const created = await request('POST', 'accounts', { accountid: id, name: 'Caller', description: 'execute' });
+  assert.equal(created.status, 204, JSON.stringify(created.body));
+  assert.equal((await request('GET', `accounts(${id})?$select=accountnumber`)).body.accountnumber, 'ababab');
+  assert.equal(await lastNames(request, 'ab'), 1);
+  assert.deepEqual(await stepsSkipped(diagnostics), []);
+});
+
+test('an Execute call of a plug-in on the synchronous pipeline runs the designer steps too', async (t) => {
+  // The handler writes synchronously, so the plug-in on that write and its own Execute call are synchronous as well.
+  const id = clrId(73);
+  const { request, diagnostics } = await host(t, {
+    steps: contactOfSubject,
+    handlers: `, customApis: { x_DoWork: ({ api }) => {
+      if (api.store.tableRows('account').some((row) => row.accountid === '${id}')) return { outputs: {} };
+      const caller = api.store.tableRows('systemuser').find((row) => row.applicationid);
+      localOrganizationService(api.store, { userId: caller.systemuserid, evidence: 'Invented caller',
+        grants: [{ entity: 'account', operations: ['create'] }] })
+        .create('account', { accountid: '${id}', name: 'Caller', description: 'execute' });
+      return { outputs: {} };
+    } }`,
+  });
+  const answer = await request('POST', bound('x_DoWork'), {});
+  assert.equal(answer.status, 204, JSON.stringify(answer.body));
+  assert.equal((await request('GET', `accounts(${id})?$select=accountnumber`)).body.accountnumber, 'ababab');
+  assert.equal(await lastNames(request, 'ab'), 1);
+  assert.deepEqual(await stepsSkipped(diagnostics), []);
+});
+
+test('the SOAP Execute request runs the designer steps of the action', async (t) => {
+  const { request, soap, diagnostics } = await host(t, { steps: contactOfSubject });
+  const response = await soap('Execute', execute('OrganizationRequest', 'x_Tally', [pair('Subject', str('soap'))]));
+  assert.equal(response.status, 200, await response.text());
+  assert.equal(await lastNames(request, 'soap'), 1);
+  assert.deepEqual(await stepsSkipped(diagnostics), []);
 });

@@ -315,9 +315,19 @@ const ROUTES = [
       ? [path, PORTAL, methods]
       : [path, BOTH, Object.fromEntries(Object.entries(methods).map(portalWrite))],
   ),
+  // The standalone host lists its rules and switches several; only the Power Pages host adds, edits and removes one.
   ...collection('/plugins', 'Declarative plug-in rules', {
-    patch: 'Switch several rules (`rules`), undo that (`undo`), or change the rule `id` names',
-  }),
+    patch:
+      'Switch several rules (`rules`), undo that (`undo`), or, on a Power Pages runtime, change the rule `id` names',
+  }).map(([path, , methods]) => [
+    path,
+    BOTH,
+    Object.fromEntries(
+      Object.entries(methods).map((entry) =>
+        entry[0] === 'PATCH' && !path.includes('{') ? entry : portalWrite(entry),
+      ),
+    ),
+  ]),
   ...collection('/permissions', 'Table permissions', { query: [] }),
   ...collection('/endpoints', 'Local endpoints'),
   ['/datasets', BOTH, { GET: op('Startup datasets in the state, preset rules and open drift findings') }],

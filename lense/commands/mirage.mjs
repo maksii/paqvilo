@@ -2451,9 +2451,7 @@ export async function start(
   startup.check();
   args.startup?.phase('existing runtime and ownership', cfg.siteName);
   // A killed runtime or dev command leaves its services running, on ports and files this start may need.
-  const leftover = await endLeftoverGroups(ownershipFolder(paths));
-  if (leftover.ended.length)
-    args.startup?.phase('left-over services', `ended ${leftover.ended.map((item) => item.name).join(', ')}`);
+  await endLeftoverServices(paths, args.startup);
   startup.check();
   const owned = await ownedSessions(paths);
   // Another host's runtime is never reused: this host cannot reach or judge its process.
@@ -3837,8 +3835,13 @@ async function prepareLaunch(cfg, args, runPreStart) {
   if (args['no-pre-start'] !== true && settings.preStart.length) args.preStartMs = await runPreStart(settings.preStart);
 }
 
-const preStartOf = (args, paths) =>
-  preStartRunner({
+async function endLeftoverServices(paths, progress) {
+  const { ended } = await endLeftoverGroups(ownershipFolder(paths));
+  if (ended.length) progress?.phase('left-over services', `ended ${ended.map((item) => item.name).join(', ')}`);
+}
+
+function preStartOf(args, paths) {
+  const run = preStartRunner({
     progress: args.startup,
     groups: childGroupRecorder(ownershipFolder(paths)),
     openLog: async () => {
@@ -3846,6 +3849,12 @@ const preStartOf = (args, paths) =>
       return path.join(paths.logRoot, `startup-${Date.now()}-${randomBytes(6).toString('hex')}.log`);
     },
   });
+  return async (commands) => {
+    // A build fails while a service of a killed runtime holds its output files or its port.
+    await endLeftoverServices(paths, args.startup);
+    return run(commands);
+  };
+}
 
 /** Prepares each plan in turn; sites that share a command run it once. */
 async function preparePlans(plans, args, paths) {

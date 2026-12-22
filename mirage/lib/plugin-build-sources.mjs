@@ -6,10 +6,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseSetting } from './config-keys.mjs';
 import { assemblyDebugInfo, readPortablePdb } from './portable-pdb.mjs';
-import { descendants, parseSolutionXml } from './solution-xml.mjs';
+import { readPluginProject } from './plugin-project-items.mjs';
 
 const MAX_ENTRIES = 100_000;
-const MAX_PROJECT_BYTES = 4 * 1024 * 1024;
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 const listOf = (value) => (Array.isArray(value) ? value : [value]);
 const inside = (folder, file) =>
@@ -64,60 +63,6 @@ function sourceTrees(excluded, diagnostics) {
   };
 }
 
-// The MSBuild properties a path in a project file commonly uses. Any other property leaves `$(` in the value.
-function expander(file) {
-  const values = {
-    msbuildthisfiledirectory: path.dirname(file) + '/',
-    msbuildprojectdirectory: path.dirname(file),
-    msbuildprojectname: path.basename(file, path.extname(file)),
-  };
-  return (text) =>
-    slashes(text)
-      .replace(/\$\((\w+)\)/g, (token, name) => values[name.toLowerCase()] ?? token)
-      .replace(/%([\da-f]{2})/gi, (_token, hex) => String.fromCodePoint(Number.parseInt(hex, 16)));
-}
-
-// `../Common/**/*.cs` compiles files below `../Common`.
-function fixedPart(item) {
-  const parts = item.split('/');
-  const pattern = parts.findIndex((part) => /[*?]/.test(part));
-  return pattern < 0 ? item : [...parts.slice(0, pattern), ''].join('/');
-}
-
-/** `{ file, folder, name, references, links, complete }`; `complete` is false when a path in it cannot be resolved. */
-function readProject(file) {
-  const xml = parseSolutionXml(
-    readBounded(file, MAX_PROJECT_BYTES)
-      .toString('utf8')
-      .replace(/^\uFEFF/, ''),
-    {
-      recover: true,
-    },
-  );
-  const expand = expander(file),
-    folder = path.dirname(file);
-  const paths = (element, attribute) =>
-    descendants(xml, element)
-      .flatMap((item) => String(item.attrs[attribute] ?? '').split(';'))
-      .map((item) => expand(item.trim()))
-      .filter(Boolean);
-  const references = paths('ProjectReference', 'Include'),
-    imports = paths('Import', 'Project').filter((item) => /\.projitems$/i.test(item)),
-    links = paths('Compile', 'Include');
-  const absolute = (item) => path.resolve(folder, item);
-  return {
-    file,
-    folder,
-    name: expand(descendants(xml, 'AssemblyName').at(-1)?.text.trim() || path.basename(file, path.extname(file))),
-    references: references.map(absolute),
-    // A shared project (.projitems) compiles the files beside it; a pattern compiles the files below its fixed part.
-    links: [...imports.map((item) => path.dirname(item)), ...links.map(fixedPart)]
-      .filter((item) => !item.includes('$('))
-      .map(absolute),
-    complete: ![...references, ...imports, ...links].some((item) => item.includes('$(')),
-  };
-}
-
 /** Loads projects on demand: `project(file)`, or null with a diagnostic when the file cannot be read. */
 function projectReader(diagnostics) {
   const projects = new Map();
@@ -125,7 +70,7 @@ function projectReader(diagnostics) {
     if (!projects.has(file)) {
       let project = null;
       try {
-        project = readProject(file);
+        project = readPluginProject(file);
       } catch (error) {
         diagnostics.push({
           code: 'PLUGIN_ASSEMBLY_SOURCES_UNAVAILABLE',
@@ -140,34 +85,44 @@ function projectReader(diagnostics) {
   };
 }
 
-/** The project files and every project they reference, or null when one of them cannot be followed. */
+/**
+ * The project files and every project they reference, or null when one of them cannot be followed. `maybe` marks a project
+ * that only a conditional reference reaches.
+ */
 function projectClosure(files, project) {
   const found = new Map(),
-    pending = [...files];
+    pending = files.map((file) => ({ file, maybe: false }));
   while (pending.length) {
-    const file = pending.pop();
-    if (found.has(file)) continue;
+    const { file, maybe } = pending.pop();
+    if (found.has(file) && (maybe || !found.get(file).maybe)) continue;
     const next = project(file);
     if (!next?.complete) return null;
-    found.set(file, next);
-    pending.push(...next.references);
+    found.set(file, { ...next, maybe });
+    pending.push(...next.references.map((reference) => ({ file: reference.file, maybe: maybe || reference.maybe })));
   }
   return [...found.values()];
 }
 
-// A nested folder with its own project belongs to that project.
-function projectSources({ folder, links }, tree, excluded) {
+// A nested folder with its own project belongs to that project. `unsure` marks a file that only a build can tell about.
+function projectSources({ folder, links, shared, state, maybe }, tree, excluded) {
   const { sources, projects } = tree(folder);
   const nested = projects.map((file) => path.dirname(file)).filter((other) => other !== folder);
   const own = sources.filter(({ file }) => !nested.some((other) => inside(other, file)));
-  const linked = links
-    .filter((link) => !inside(folder, link) && !excluded(link))
-    .flatMap((link) => {
-      const stat = fs.statSync(link, { throwIfNoEntry: false });
-      if (stat?.isDirectory()) return tree(link).sources;
-      return stat && /\.cs$/i.test(link) ? [{ file: link, mtimeMs: stat.mtimeMs, sourceRoot: path.dirname(link) }] : [];
-    });
-  return [...own, ...linked];
+  const outside = (at) => !inside(folder, at) && !excluded(at);
+  const linked = links.filter(outside).flatMap((link) => {
+    const stat = fs.statSync(link, { throwIfNoEntry: false });
+    if (stat?.isDirectory()) return tree(link).sources;
+    return stat && /\.cs$/i.test(link) ? [{ file: link, mtimeMs: stat.mtimeMs, sourceRoot: path.dirname(link) }] : [];
+  });
+  const compiled = (sources, stateOf) =>
+    sources
+      .map((source) => ({ ...source, state: stateOf(source.file) }))
+      .filter((source) => source.state !== 'no')
+      .map(({ state: answer, ...source }) => ({ ...source, ...((maybe || answer === 'maybe') && { unsure: true }) }));
+  const beside = shared
+    .filter((item) => outside(item.folder))
+    .flatMap((item) => compiled(tree(item.folder).sources, () => (item.maybe ? 'maybe' : 'yes')));
+  return [...compiled(own, (file) => state(file, true)), ...compiled(linked, (file) => state(file, false)), ...beside];
 }
 
 // ---- Content comparison -------------------------------------------------------------------------------------------------
@@ -270,6 +225,17 @@ function staleBuild(assembly, build, { file, sourceRoot, reason }, project) {
   };
 }
 
+const uncertainBuild = (assembly, build, { file, sourceRoot }, project) => ({
+  code: 'PLUGIN_ASSEMBLY_BUILD_UNCERTAIN',
+  severity: 'info',
+  assemblyId: assembly.id,
+  sourceRoot,
+  sourceFile: file,
+  file: build.file,
+  project: project.file,
+  message: `Plug-in source ${file} is newer than ${build.file}, but a condition or an MSBuild value decides whether the project compiles it. Rebuild the assembly if it does.`,
+});
+
 const hashesUnavailable = (assembly, build, reason) => ({
   code: 'PLUGIN_ASSEMBLY_SOURCE_HASHES_UNAVAILABLE',
   severity: 'warning',
@@ -284,10 +250,10 @@ function compareContent(assembly, build, projects, sourcesOf, diagnostics) {
     missing = [];
   for (const project of projects) {
     const sources = sourcesOf(project);
-    const documents = buildDocuments(path.dirname(build.file), project.name);
+    const documents = project.names.map((name) => buildDocuments(path.dirname(build.file), name)).find(Boolean);
     const result = contentChange(project.folder, sources, documents);
     if (result.change) return { change: result.change, unknown: [] };
-    if (!result.compared && sources.length) missing.push(project.name);
+    if (!result.compared && sources.length) missing.push(project.names[0]);
     unknown.push(...result.unknown);
   }
   if (missing.length)
@@ -305,10 +271,11 @@ export function pluginBuildSourceCheck(setting, diagnostics) {
     project = projectReader(diagnostics);
   const roots = [...new Set(listOf(folders))].map(tree);
   const everything = roots.flatMap(({ sources }) => sources);
-  const byName = Map.groupBy(
-    [...new Set(roots.flatMap(({ projects }) => projects))].filter((file) => project(file)),
-    (file) => project(file).name.toLowerCase(),
-  );
+  // A conditional AssemblyName gives a project several names.
+  const byName = new Map();
+  for (const file of new Set(roots.flatMap(({ projects }) => projects)))
+    for (const name of new Set(project(file)?.names.map((item) => item.toLowerCase())))
+      byName.set(name, [...(byName.get(name) ?? []), file]);
   const sourcesOf = (item) => projectSources(item, tree, excluded);
   return (assembly, build) => {
     const mtimeMs = fs.statSync(build.file, { throwIfNoEntry: false })?.mtimeMs;
@@ -320,8 +287,10 @@ export function pluginBuildSourceCheck(setting, diagnostics) {
       ({ change, unknown: candidates } = compareContent(assembly, build, projects, sourcesOf, diagnostics));
     else if (compare === 'content')
       diagnostics.push(hashesUnavailable(assembly, build, `no project builds ${assembly.name}`));
-    const newest = newestOf(candidates);
+    const newest = newestOf(candidates.filter(({ unsure }) => !unsure)),
+      unsure = newestOf(candidates.filter((source) => source.unsure));
     if (!change && newest?.mtimeMs > mtimeMs) change = { ...newest, reason: 'newer' };
     if (change) diagnostics.push(staleBuild(assembly, build, change, projects && project(files[0])));
+    else if (unsure?.mtimeMs > mtimeMs) diagnostics.push(uncertainBuild(assembly, build, unsure, project(files[0])));
   };
 }

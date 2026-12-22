@@ -408,6 +408,20 @@ export function authorizeGrant(store, profile, entity, operation, row) {
   return logical;
 }
 
+/** Reports each effect of a synchronous record write that fails after the write returned (dataverse-records.mjs drive). */
+export function reportDeferredEffects(deferred, { entity, operation, diagnostic }) {
+  for (const effect of deferred)
+    Promise.resolve(effect).catch((error) =>
+      diagnostic?.({
+        code: 'SDK_DEFERRED_EFFECT',
+        severity: 'warning',
+        entity,
+        operation,
+        message: `An asynchronous record hook of a synchronous SDK ${operation} failed after the call returned: ${String(error?.message ?? error)}`,
+      }),
+    );
+}
+
 /** The SDK IOrganizationService of an explicit local backend profile. Writes and reads go through the organization's
  * internal entries (records, default store.recordPipeline: dataverse-records.mjs createInternal/updateInternal/removeInternal/
  * readInternal) after the explicit-grant checks, so an SDK write runs the Web API rules (state defaults, record hooks, audit
@@ -495,21 +509,7 @@ export function localOrganizationService(store, profile, records, { diagnostic =
   const internal = (operation, entity, run) => {
     const deferred = [];
     const result = run({ sync: true, deferred, authorized: true });
-    for (const effect of deferred) {
-      Promise.resolve(effect).catch((error) =>
-        diagnostic({
-          code: 'SDK_DEFERRED_EFFECT',
-          severity: 'warning',
-          entity: store.resolveMapping(entity).logicalName,
-          operation,
-          message:
-            'An asynchronous record hook of a synchronous SDK ' +
-            operation +
-            ' failed after the call returned: ' +
-            String(error?.message ?? error),
-        }),
-      );
-    }
+    reportDeferredEffects(deferred, { entity: store.resolveMapping(entity).logicalName, operation, diagnostic });
     return result;
   };
   // A virtual table's synchronous provider read ({ rows }), or null when the table is read locally.

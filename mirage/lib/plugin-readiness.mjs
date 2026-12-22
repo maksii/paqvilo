@@ -6,7 +6,8 @@ import path from 'node:path';
 import { DOTNET_MIN_MAJOR, clrToolchain } from './clr-toolchain.mjs';
 
 // Build findings a strict preflight blocks on: the configured build is unusable, or nobody can tell that it is current.
-// The others are warnings only: the exported file runs instead, or timestamps replaced the comparison by content.
+// The others are warnings only: the exported file runs instead, or timestamps replaced the comparison by content, or
+// only a build can tell whether the project compiles a newer file.
 const UNMET_BUILD = new Set([
   'PLUGIN_ASSEMBLY_BUILD_STALE',
   'PLUGIN_ASSEMBLY_SOURCES_UNAVAILABLE',
@@ -14,7 +15,11 @@ const UNMET_BUILD = new Set([
   'PLUGIN_ASSEMBLY_BUILDS_UNAVAILABLE',
 ]);
 const BUILD_MISSING = 'PLUGIN_ASSEMBLY_BUILD_MISSING';
-const WARNED_BUILD = new Set([BUILD_MISSING, 'PLUGIN_ASSEMBLY_SOURCE_HASHES_UNAVAILABLE']);
+const WARNED_BUILD = new Set([
+  BUILD_MISSING,
+  'PLUGIN_ASSEMBLY_SOURCE_HASHES_UNAVAILABLE',
+  'PLUGIN_ASSEMBLY_BUILD_UNCERTAIN',
+]);
 
 /** Whether pluginBuildFindings answers for this finding, so a report lists it from there only. */
 export const isPluginBuildFinding = (item) => UNMET_BUILD.has(item.code) || WARNED_BUILD.has(item.code);

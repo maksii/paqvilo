@@ -148,7 +148,13 @@ export function createBlobStore({ store, bindings, providerOf, defaultStorage })
   }
   const record = (target, item, entry) =>
     change((all) => {
-      all[target.id].blobs[target.name] = { ...entry, etag: item.etag, contentType: item.contentType };
+      // Defined, not assigned: `__proto__` is a valid blob name.
+      Object.defineProperty(all[target.id].blobs, target.name, {
+        value: { ...entry, etag: item.etag, contentType: item.contentType },
+        configurable: true,
+        enumerable: true,
+        writable: true,
+      });
     });
   // guard(current) throws when the request's conditions do not hold. The provider repeats the check on the ETag it saw,
   // because a flow action writes without this lock.
@@ -234,7 +240,9 @@ export function createBlobStore({ store, bindings, providerOf, defaultStorage })
           const current = await head(account, name, blob);
           if (current && Object.keys(current.tags).length) results.push({ container: name, name: blob, tags });
         }
-    return results.sort((a, b) => ordinal(a.container, b.container) || ordinal(a.name, b.name));
+    // The order of the names the pages continue after: container `a-b` comes before `a/`.
+    const place = ({ container: owner, name }) => `${owner}/${name}`;
+    return results.sort((a, b) => ordinal(place(a), place(b)));
   }
 
   // --- Blocks: staged as objects of their own until a block list names them.

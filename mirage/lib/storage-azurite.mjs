@@ -4,8 +4,15 @@
 // Blob REST reference: https://learn.microsoft.com/rest/api/storageservices/blob-service-rest-api; Azurite differences:
 // https://learn.microsoft.com/azure/storage/common/storage-use-azurite#differences-between-azurite-and-azure-storage
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { ProviderError, STORAGE_OPERATIONS, requestBound, validateKey } from './storage-provider.mjs';
+import {
+  ProviderError,
+  STORAGE_OPERATIONS,
+  isProviderErrorCode,
+  requestBound,
+  validateKey,
+} from './storage-provider.mjs';
 import { isLoopbackUrl, loopbackFetch } from './dataverse-webhooks.mjs';
+import { syncIo } from './sync-io-bridge.mjs';
 import { clockFunction, systemClock } from './runtime-clock.mjs';
 import { tracedFetch } from './trace-hosts.mjs';
 import { stripTrailingCharacter } from './text-scanning.mjs';
@@ -289,6 +296,21 @@ export function createAzuriteStorage({
       return fail('NotFound', `${message} A committed block was not staged for this key.`, azure);
     if (status === 400) return fail('Unsupported', message, azure);
     return fail('Unavailable', message, azure);
+  }
+
+  // The whole object for a caller that cannot await (a plug-in handler's SDK call). The worker of the synchronous bridge
+  // reads the connection string from the process environment itself, so only a provider configured there has the operation.
+  const bridged = !config.error && process.env[variable] === raw;
+  function readSync(key) {
+    if (closed) throw fail('Unavailable', `Storage provider '${id}' is closed.`);
+    const { connectionString } = settings;
+    const request = { id, settings: { connectionString, container, timeoutMs: requestTimeoutMs }, key };
+    try {
+      return Buffer.from(syncIo('azurite-get', request, { timeoutMs: requestTimeoutMs }));
+    } catch (error) {
+      const known = isProviderErrorCode(error.code);
+      throw fail(known ? error.code : 'Unavailable', error.message, error.details?.innerCode ?? error.code);
+    }
   }
 
   const ensureContainer = () =>
@@ -636,6 +658,8 @@ export function createAzuriteStorage({
       health = { ready: result.ready, reason: result.reason ?? null };
       return result;
     },
+
+    ...(bridged ? { readSync } : {}),
 
     /** Last observed endpoint state { ready: true | false | null (not contacted yet), reason } for the host graph. Never the key. */
     health() {

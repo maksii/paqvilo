@@ -12,9 +12,9 @@ import { dotnetCompile } from '../mirage/lib/clr-dotnet.mjs';
 import { dotnetToolchain } from '../mirage/lib/clr-toolchain.mjs';
 import { companionPolicy } from '../mirage/lib/companion-overrides.mjs';
 import { effectiveRewrites, parseSetting } from '../mirage/lib/config-keys.mjs';
-import { outboundGuard } from '../mirage/lib/outbound-guard.mjs';
+import { outboundGuard, proxyVariables } from '../mirage/lib/outbound-guard.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../mirage/testing/owned-fixture.mjs';
-import { workspace } from './mirage-stop-workspace.mjs';
+import { fixtureStatusURL, workspace } from './mirage-stop-workspace.mjs';
 
 const toolchain = dotnetToolchain();
 const DOTNET_SKIP = !toolchain && 'needs a .NET SDK 10 or later';
@@ -158,6 +158,109 @@ test('Node services and their children reach loopback and rewritten addresses on
   assert.equal(worker, 'PAQVILO_OUTBOUND_REFUSED');
 });
 
+// A client library with its own agent, a proxy named by the code, and Node's own proxy support.
+const proxyCalls = `
+import http from 'node:http';
+import https from 'node:https';
+import net from 'node:net';
+import { spawnSync } from 'node:child_process';
+import { Worker } from 'node:worker_threads';
+const [external, proxy, local] = process.argv.slice(2);
+const { hostname, port } = new URL(proxy);
+const failure = (error) => (error.cause ?? error).code;
+const viaFetch = (url) => fetch(url).then((response) => response.text(), failure);
+const viaRequest = (send, ...args) => new Promise((resolve) => {
+  const request = send(...args, async (response) => {
+    let text = '';
+    for await (const chunk of response) text += chunk;
+    resolve(text);
+  });
+  request.on('connect', () => resolve('tunnel')).on('error', (error) => resolve(failure(error)));
+  request.end();
+});
+const toProxy = new https.Agent();
+toProxy.createConnection = () => net.connect(port, hostname);
+const worker = (env) => new Promise((resolve) => {
+  const code = \`fetch(\${JSON.stringify(external)}).then(() => 'answered', (error) => error.cause.code)
+    .then((text) => require('node:worker_threads').parentPort.postMessage([text, process.env.OWN ?? null]))\`;
+  new Worker(code, { eval: true, env }).on('message', resolve).on('error', (error) => resolve(String(error)));
+});
+const proxied = { NODE_USE_ENV_PROXY: '1', HTTPS_PROXY: proxy, https_proxy: proxy };
+const result = {
+  fetch: await viaFetch(external),
+  https: await viaRequest(https.get, external),
+  agent: await viaRequest(https.get, external, { agent: toProxy }),
+  tunnel: await viaRequest(http.request, { hostname, port, method: 'CONNECT', path: 'example.invalid:443' }),
+  absolute: await viaRequest(http.request, { hostname, port, path: 'http://example.invalid/x' }),
+  local: await viaFetch(local + 'direct'),
+  absoluteLocal: await viaRequest(http.request, { hostname, port, path: local + 'direct' }),
+  variables: Object.keys(process.env).filter((name) => /proxy/i.test(name)),
+  worker: await worker({ OWN: 'kept' }),
+  workerProxy: await worker({ OWN: 'kept', ...proxied }),
+};
+if (!process.env.NESTED) {
+  const env = { ...process.env, ...proxied, NESTED: '1' };
+  const child = spawnSync(process.execPath, process.argv.slice(1), { env, encoding: 'utf8' });
+  result.child = JSON.parse(child.stdout);
+  result.warned = child.stderr.includes('[PAQVILO_OUTBOUND_PROXY]');
+}
+console.log(JSON.stringify(result));
+`;
+
+test('a proxy on loopback and a worker with its own environment are no way out for Node services', async (t) => {
+  const directory = await folder(t);
+  const local = await target(t);
+  const asked = [];
+  const proxy = http.createServer((request, response) => {
+    asked.push(request.url);
+    response.end('proxied');
+  });
+  proxy.on('connect', (request, socket) => {
+    asked.push(request.url);
+    socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+  });
+  proxy.listen(0, '127.0.0.1');
+  await once(proxy, 'listening');
+  ownedFixture(t).add(() => {
+    proxy.closeAllConnections();
+    proxy.close();
+  });
+  const address = `http://127.0.0.1:${proxy.address().port}`;
+  const script = path.join(directory, 'proxies.mjs');
+  fs.writeFileSync(script, proxyCalls);
+  const guard = guardFor(t, [], { toolchain: null });
+  const own = {
+    PATH: process.env.PATH,
+    NODE_USE_ENV_PROXY: '1',
+    HTTPS_PROXY: address,
+    all_proxy: address,
+    NO_PROXY: 'x',
+  };
+  assert.deepEqual(proxyVariables(own), ['HTTPS_PROXY', 'NODE_USE_ENV_PROXY', 'all_proxy']);
+  const { stdout, stderr } = await output(process.execPath, [script, EXTERNAL, address, local], {
+    env: guard.environment(own, [process.execPath]),
+  });
+  assert.ok(stdout, stderr);
+  const { child, warned, ...result } = JSON.parse(stdout);
+  const refused = 'PAQVILO_OUTBOUND_REFUSED';
+  assert.deepEqual(result, {
+    fetch: refused,
+    https: refused,
+    agent: refused,
+    tunnel: refused,
+    absolute: refused,
+    local: 'GET /direct',
+    absoluteLocal: 'proxied',
+    variables: ['NO_PROXY'],
+    worker: [refused, 'kept'],
+    workerProxy: [refused, 'kept'],
+  });
+  assert.deepEqual(child, result);
+  assert.equal(warned, true);
+  // Only what the code itself sent to a local address through the proxy.
+  assert.deepEqual(asked, [local + 'direct', local + 'direct']);
+});
+
 function compile(source, out, target = 'exe') {
   const inputs = {
     csc: path.join(toolchain.sdkDirectory, 'Roslyn', 'bincore', 'csc.dll'),
@@ -200,6 +303,7 @@ test(
       ...['client', 'noproxy', 'webrequest'].flatMap((kind) => [kind, EXTERNAL]),
       ...['websocket', 'wss://example.invalid/socket', 'client', local + 'away', 'client', RELAY + 'a?b=1'],
       ...['post', RELAY + 'body', 'webrequest', RELAY + 'c', 'client', local + 'direct'],
+      ...['nopropagator', EXTERNAL, 'nopropagator', local + 'direct'],
     ];
     const expected = [
       'hook kept',
@@ -210,11 +314,20 @@ test(
       'post network POST /target/body posted',
       'webrequest network GET /target/c',
       'client network GET /direct',
+      // This handler ignores the guard's error, so its proxy is a dead address on loopback: no name is resolved.
+      /^nopropagator network SocketException: /,
+      'nopropagator network GET /direct',
     ];
     const env = guard.environment(own, ['dotnet']);
     for (const prefix of [[], [program, 'start', toolchain.dotnet]]) {
       const { stdout, stderr } = await output(toolchain.dotnet, [...prefix, program, ...calls], { env });
-      assert.deepEqual(stdout.trim().split(/\r?\n/), expected, stderr);
+      const lines = stdout.trim().split(/\r?\n/);
+      assert.equal(lines.length, expected.length, stdout + stderr);
+      expected.forEach((line, index) =>
+        line instanceof RegExp ? assert.match(lines[index], line) : assert.equal(lines[index], line, stderr),
+      );
+      assert.match(stderr, /Refused https:\/\/example\.invalid\/private\r?\n/);
+      assert.doesNotMatch(stderr, /token/);
     }
   },
 );
@@ -274,6 +387,7 @@ const report = {
   own: await call('https://worker.contoso.invalid/b'),
   entra: (await call('https://login.microsoftonline.com/common/discovery/v2.0/keys')).slice(0, 8),
   resolved,
+  proxy: process.env.HTTPS_PROXY ?? null,
   switches: ['NODE_OPTIONS', 'DOTNET_STARTUP_HOOKS', 'PAQVILO_OUTBOUND_REWRITES'].filter((name) => name in process.env),
 };
 fs.writeFileSync('report.json', JSON.stringify(report));
@@ -289,6 +403,7 @@ test('the option guards a started service with the configured rewrites, and with
     name: 'worker',
     command: [process.execPath, 'service.mjs'],
     port: 0,
+    env: { HTTPS_PROXY: 'http://user:invented@127.0.0.1:9' },
     entraAuthority: 'local',
     pluginOutbound: { rewrites: [{ from: 'https://worker.contoso.invalid/', to: local + 'worker/' }] },
   };
@@ -313,8 +428,13 @@ test('the option guards a started service with the configured rewrites, and with
     JSON.stringify({ sourceRoot: defaults, sites: { portal: { source: 'portal', environments, mirage } } }),
   );
   const site = ['--config', config, '--site', 'portal'];
+  const ignored = {};
   const report = async (profile) => {
-    await start([...site, '--profile', profile]);
+    const session = await start([...site, '--profile', profile]);
+    const { diagnostics } = await (await fetch(new URL('/_sim/api/diagnostics', fixtureStatusURL(session)))).json();
+    ignored[profile] = diagnostics
+      .filter(({ code }) => code === 'COMPANION_PROXY_IGNORED')
+      .map(({ message }) => message);
     assert.equal((await run(['mirage', 'stop', ...site])).status, 0);
     return JSON.parse(await fs.promises.readFile(path.join(directory, 'report.json'), 'utf8'));
   };
@@ -324,6 +444,7 @@ test('the option guards a started service with the configured rewrites, and with
     own: 'ENOTFOUND',
     entra: 'ENOTFOUN',
     resolved: ['example.invalid', 'relay.contoso.invalid', 'worker.contoso.invalid', 'login.microsoftonline.com'],
+    proxy: worker.env.HTTPS_PROXY,
     switches: [],
   });
   const guarded = await report('guarded');
@@ -334,6 +455,7 @@ test('the option guards a started service with the configured rewrites, and with
     own: 'GET /worker/b',
     entra: guarded.entra,
     resolved: [],
+    proxy: process.env.HTTPS_PROXY ?? null,
     switches: ['NODE_OPTIONS', 'DOTNET_STARTUP_HOOKS', 'PAQVILO_OUTBOUND_REWRITES'],
   });
   if (toolchain)
