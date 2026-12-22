@@ -148,6 +148,7 @@ import {
   withStoreOperationContext,
 } from './store-operation-context.mjs';
 import { executeFetch, parseXmlDocument, planFetch, structuralIntersects } from './fetchxml-engine.mjs';
+import { fetchColumnReads, odataColumnReads } from './query-column-reads.mjs';
 import {
   columnValue,
   compileODataPredicate,
@@ -5666,8 +5667,8 @@ export class DataStore {
    * Read copies of rows whose computed columns hold their computed value (lazy, once per copy); rows of a table
    * without computed columns are returned as they are. A computed column that reads itself (a cycle) reads null.
    */
-  // ponytail: one shallow copy per row of a table with computed columns per query; an index of computed values keyed
-  // by row version is the upgrade if such tables grow large.
+  // ponytail: one shallow copy per row of a table with computed columns per query that can read one (readsComputed); an
+  // index of computed values keyed by row version is the upgrade if such tables grow large.
   withComputed(logical, rows) {
     const columns = this.computedColumns(logical);
     if (!columns) return rows;
@@ -5697,6 +5698,29 @@ export class DataStore {
       return row;
     });
   }
+  /**
+   * Whether a query can read a computed column of the table, so that it needs withComputed copies. `columnReads()`
+   * (query-column-reads.mjs) answers what the query names; without it, or in doubt, it can. The key, the primary name, the
+   * currency and the keys of relationships are read without being named.
+   */
+  readsComputed(mapping, columnReads) {
+    const columns = this.computedColumns(mapping.logicalName);
+    const reads = columns && columnReads?.();
+    if (!reads || reads.wholeRows(mapping.logicalName)) return true;
+    const implicit = new Set([
+      mapping.idColumn,
+      mapping.nameColumn,
+      standardTableDef(mapping.logicalName)?.primaryNameAttribute,
+      'transactioncurrencyid',
+      ...Object.values(mapping.relationships ?? {}).map((rel) => rel?.from),
+    ]);
+    return [...columns.keys()].some((column) => {
+      if (implicit.has(column) || reads.names(column)) return true;
+      if (!reads.navigates) return false;
+      const definition = this.fieldDefinition(mapping.logicalName, column);
+      return !definition || fieldKind(definition) === 'lookup';
+    });
+  }
   /** One column of one row as every query reads it: the computed value for a computed column, else the stored value. */
   fieldValue(logical, row, column) {
     const name = this.resolveMapping(logical).logicalName;
@@ -5722,7 +5746,8 @@ export class DataStore {
     // Row filters are read-only (the security read filter, or a backend profile that copies the row
     // itself), so they receive the stored row. `subset` restricts one read to known rows (id reads).
     // Computed columns (setComputedColumns) read their computed value in every query engine: filter, order, $apply,
-    // FetchXML conditions, orders, aggregates and the projection all see withComputed rows, never the stored value.
+    // FetchXML conditions, orders, aggregates and the projection all see withComputed rows, never the stored value. A
+    // query that can read no computed column of a table (options.columnReads) gets its stored rows, uncopied.
     // backendRowsMask(name) returns null or a function giving the row as this caller may evaluate it (column security nulls
     // the columns it cannot read), so no predicate, order, aggregate, join or lambda at any depth sees a hidden value.
     const masks = new Map();
@@ -5730,11 +5755,22 @@ export class DataStore {
       if (!masks.has(name)) masks.set(name, options.backendRowsMask?.(name) ?? null);
       return masks.get(name);
     };
+    const computedRead = new Map();
+    const readsComputed = (name) => {
+      if (!computedRead.has(name)) {
+        const mapping = this.resolveMapping(name);
+        // Row parts and masks take a row of their own to change.
+        const changesRows = Boolean(options.rowParts?.(mapping) || maskOf(name));
+        computedRead.set(name, changesRows || this.readsComputed(mapping, options.columnReads));
+      }
+      return computedRead.get(name);
+    };
     const backend = (name, rows) => {
       countWork(this, 'rowsVisited', rows.length);
       const kept = options.backendRowsFilter
         ? rows.filter((row) => options.backendRowsFilter(name, row) === true)
         : rows;
+      if (!readsComputed(name)) return kept;
       let computed = this.withComputed(name, kept);
       const parts = options.rowParts?.(this.resolveMapping(name));
       if (parts) computed = computed.map(parts);
@@ -5785,7 +5821,17 @@ export class DataStore {
       if (options.permissionLinkNodes?.has(node) || options.rawQueryNodes?.has(node))
         return backend(name, readCopies(subset ?? sourceRows(name)));
       if (subset) return backend(name, visibleRows(name, subset));
-      if (!readable.has(name)) readable.set(name, backend(name, visibleRows(name)));
+      if (readable.has(name)) return readable.get(name);
+      // One render's queries share these rows (fetchCache): stored rows stay apart from the copies a later query needs.
+      const stored = `${name}\u0000stored`;
+      if (!readsComputed(name)) {
+        if (!readable.has(stored)) readable.set(stored, backend(name, visibleRows(name)));
+        return readable.get(stored);
+      }
+      readable.set(
+        name,
+        readable.has(stored) ? this.withComputed(name, readable.get(stored)) : backend(name, visibleRows(name)),
+      );
       return readable.get(name);
     };
     const key = (value) => {
@@ -6641,7 +6687,9 @@ export class DataStore {
       nativeSyntax: options.nativeQuery === true,
       relatedOrder: options.portalRequest === true,
     };
-    const ctx = this.queryContext(identity, { ...options, dialect });
+    // A row filter of the host reads whole rows.
+    const columnReads = () => (options.backendRowFilter ? null : odataColumnReads(p, queryOptions));
+    const ctx = this.queryContext(identity, { ...options, dialect, columnReads });
     const rows = this.queryRows(m, p, queryOptions, ctx, options);
     // Ordering on a calculated column over a parent or another calculated column is
     // ignored without an error.
@@ -9556,7 +9604,9 @@ export class DataStore {
           : nodes,
       );
     }
-    const ctx = this.queryContext(identity, { ...options, permissionLinkNodes, rawQueryNodes });
+    // An OData filter beside the FetchXML names its columns outside the plan.
+    const columnReads = () => (options.rootODataFilter ? null : fetchColumnReads(plan, rootMapping.logicalName));
+    const ctx = this.queryContext(identity, { ...options, permissionLinkNodes, rawQueryNodes, columnReads });
     // Scalar OData adapters also execute FetchXML internally. Only the authored
     // Liquid and portal API inputs qualify for portal FetchXML value rules.
     const portalAuthoredFetch =

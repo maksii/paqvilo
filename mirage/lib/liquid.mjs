@@ -17,7 +17,8 @@ import { normalizePortalPath, portalField, pageTemplateKind, pageTemplateInactiv
 import { metaFilterOptionGroups } from './metafilters.mjs';
 import { DataError } from './data-error.mjs';
 import { multiChoiceText } from './webapi-format.mjs';
-import { canPreviewUnpublished, pageAccess, pageRuleMatcher, shortcutAccess } from './page-access.mjs';
+import { canPreviewUnpublished, pageRuleMatcher, visitorAccess } from './page-access.mjs';
+import { portalRecordsOfKind, webTemplateLookup } from './portal-records.mjs';
 import { enhancedArticlePageError, enhancedContentAccessLevels } from './content-access-levels.mjs';
 import { siteSetting, servicePages } from './redirects.mjs';
 import { reconcileFooterLogos } from './footer-capture.mjs';
@@ -1989,16 +1990,14 @@ export function createPortalRenderer(
    * an administrator, who holds both; which right each object reads is inferred from the classic portal's permissions.
    * Preview Unpublished Entities alone is not an editing right. Web link sets use Manage Web Link Sets (buildWeblinks).
    */
-  const editingRights = (identity, user, accessOptions) => {
+  const editingRights = (identity, user, access) => {
     if (!user) return { snippets: false, page: () => false };
     const matchesRole = pageRuleMatcher(portal, identity);
     return {
-      snippets: (portal.websiteAccess ?? []).some(
-        (access) => access.manageContentSnippets && matchesRole(access.roleIds),
-      ),
+      snippets: (portal.websiteAccess ?? []).some((right) => right.manageContentSnippets && matchesRole(right.roleIds)),
       page: (pageId) => {
         const target = portal.pages.find((item) => item.id === pageId);
-        return Boolean(target) && pageAccess(portal, target, identity, accessOptions).reason === 'grant-change';
+        return Boolean(target) && access.target(target).reason === 'grant-change';
       },
     };
   };
@@ -2034,18 +2033,8 @@ export function createPortalRenderer(
       MANAGED_DISPLAY_NAMES[nameKey(name)] ?? (builtinSource(String(name)) !== undefined ? String(name) : undefined);
     return managed && builtinSource(managed) !== undefined ? managed : undefined;
   };
-  const findTemplate = (name) => {
-    if (name == null) return undefined;
-    const wanted = String(name);
-    let match;
-    for (const [key, template] of Object.entries(portal.templates ?? {})) {
-      if (!template || typeof template !== 'object') continue;
-      const templateName = template.name ?? key;
-      if (templateName === wanted) return template;
-      if (match === undefined && nameKey(templateName) === nameKey(wanted)) match = template;
-    }
-    return match;
-  };
+  // Read again when a render starts (liquidContextFor), so an include costs one lookup however many templates there are.
+  let findTemplate = webTemplateLookup(portal);
   /** EntityFileSystem (active web templates by name) then EmbeddedResourceFileSystem. */
   async function loadTemplateSource(name, context) {
     // A runtime template has no source reference: its render-template span is named by the include name (D-R3-14).
@@ -2671,9 +2660,7 @@ export function createPortalRenderer(
       user: user ? liquidRecord(user, undefined, { multiSelect: choiceColumns('contact') }) : null,
       snippets: null,
       settings: new SettingsDrop(portal.settings, (name) => {
-        const record = (portal.records ?? []).find(
-          (item) => item.kind === 'sitesetting' && nameKey(item.name) === nameKey(name),
-        );
+        const record = portalRecordsOfKind(portal, 'sitesetting').find((item) => nameKey(item.name) === nameKey(name));
         return record ? sourceIndex(languageId).source(record, 'value') : null;
       }),
       weblinks: null,
@@ -2742,30 +2729,33 @@ export function createPortalRenderer(
       sourceIndex: sourceIndex(languageId),
     });
     const accessOptions = { now: clock(), languageId, previewCookie: extra.previewCookie };
-    const rights = editingRights(identity, context.user, accessOptions);
+    // One decision per page for the whole render: navigation, breadcrumbs, web links and editing rights share them.
+    const access = visitorAccess(portal, identity, accessOptions);
+    const rights = editingRights(identity, context.user, access);
     context.__editRights = rights;
     context.snippets.editable = rights.snippets;
     // page.breadcrumbs pass the same access check as page.parent: an ancestor the visitor may not read is left out.
     // Inferred (fails closed): hosted session F3 captured page.parent only.
     current.breadcrumbs = current.breadcrumbs.filter((crumb) => {
       const ancestor = portal.pages.find((item) => item.id === crumb.id);
-      return Boolean(ancestor) && pageAccess(portal, ancestor, identity, accessOptions).allowed;
+      return Boolean(ancestor) && access.target(ancestor).allowed;
     });
     const visible = (p) =>
       !portalField(localizedPortalPage(p, languageId).metadata ?? {}, 'hiddenfromsitemap', false) &&
-      pageAccess(portal, p, identity, accessOptions).allowed;
+      access.target(p).allowed;
+    const pagesByParent = Map.groupBy(portal.pages, (p) => p.parentId);
     const nodes = new Map(portal.pages.map((p) => [p.id, decorate(p)]));
     for (const p of portal.pages) {
       const node = nodes.get(p.id);
       node.parent = nodes.get(p.parentId) ?? null;
       node.entity = { ...node, id: p.id, logical_name: 'adx_webpage' };
-      node.children = portal.pages.filter((c) => c.parentId === p.id && visible(c)).map((c) => nodes.get(c.id));
+      node.children = (pagesByParent.get(p.id) ?? []).filter(visible).map((c) => nodes.get(c.id));
     }
     // Shortcuts are sitemap children whose URLs point to existing pages/files;
     // hidden target pages may still be exposed through an authorized shortcut.
     for (const shortcut of portal.shortcuts ?? []) {
       const parentNode = nodes.get(shortcut.parentId);
-      if (!parentNode || !shortcut.url || !shortcutAccess(portal, shortcut, identity, accessOptions).allowed) continue;
+      if (!parentNode || !shortcut.url || !access.shortcut(shortcut).allowed) continue;
       // Shortcut names are internal metadata; sitemap navigation exposes Title.
       const child = {
         ...shortcut,
@@ -2804,10 +2794,7 @@ export function createPortalRenderer(
     // page.parent passes the same access check as the page (hosted session F3, AUTH-07e: a draft parent is empty for an
     // anonymous visitor and set for an administrator who may preview it).
     const parentPage = portal.pages.find((p) => p.id === page.parentId);
-    current.parent =
-      parentPage && pageAccess(portal, parentPage, identity, accessOptions).allowed
-        ? (nodes.get(parentPage.id) ?? null)
-        : null;
+    current.parent = parentPage && access.target(parentPage).allowed ? (nodes.get(parentPage.id) ?? null) : null;
     // PageDrop.Editable (hosted session F3: false for an anonymous visitor, true for an administrator): Grant Change.
     current.editable = rights.page(page.id);
     current.children = nodes.get(page.id)?.children ?? [];
@@ -2838,8 +2825,8 @@ export function createPortalRenderer(
     };
     // A site marker's output is rendered for the marker record and its target page (render provenance).
     const markerRecords = new Map();
-    for (const record of portal.records ?? [])
-      if (record.kind === 'sitemarker' && !markerRecords.has(record.name)) markerRecords.set(record.name, record);
+    for (const record of portalRecordsOfKind(portal, 'sitemarker'))
+      if (!markerRecords.has(record.name)) markerRecords.set(record.name, record);
     const recordedMarker = (name, target) => {
       const marker = sitemapMarker(target);
       setRecordSources(marker, [recordRef(markerRecords.get(name)?.id, languageId), recordRef(target?.id, languageId)]);
@@ -2852,7 +2839,8 @@ export function createPortalRenderer(
     context.weblinks = buildWeblinks({
       identity,
       page,
-      accessOptions,
+      languageId,
+      access,
       previewUnpublished,
       ancestorIds: new Set(current.breadcrumbs.map((crumb) => crumb.id)),
     });
@@ -2867,12 +2855,9 @@ export function createPortalRenderer(
     });
     return context;
   }
-  function buildWeblinks({ identity, page, accessOptions, previewUnpublished, ancestorIds }) {
-    const { languageId } = accessOptions;
+  function buildWeblinks({ identity, page, languageId, access, previewUnpublished, ancestorIds }) {
     const matchesRole = pageRuleMatcher(portal, identity);
-    const canEdit = (portal.websiteAccess ?? []).some(
-      (access) => access.manageWebLinkSets && matchesRole(access.roleIds),
-    );
+    const canEdit = (portal.websiteAccess ?? []).some((right) => right.manageWebLinkSets && matchesRole(right.roleIds));
     const publishingStates = new Map((portal.publishingStates ?? []).map((state) => [guidText(state.id), state]));
     const inVisibleState = (record) => {
       const reference = portalField(record.metadata ?? record, 'publishingstateid');
@@ -2922,7 +2907,7 @@ export function createPortalRenderer(
       if (!inVisibleState(item)) return false;
       if (!item.pageId || item.disable_page_validation) return true;
       const target = portal.pages.find((p) => p.id === item.pageId);
-      return !target || pageAccess(portal, target, identity, accessOptions).allowed;
+      return !target || access.target(target).allowed;
     };
     const convertSet = (set) => ({
       ...Object.fromEntries(
@@ -2982,6 +2967,7 @@ export function createPortalRenderer(
   /** Build a LiquidContext over a plain context object (contextForPage output or test data). */
   function liquidContextFor(context) {
     if (context instanceof LiquidContext) return context;
+    findTemplate = webTemplateLookup(portal);
     const metadata = context?.page?.metadata;
     const environment = applyObservedLiquidObjects(
       { ...context },
@@ -3757,10 +3743,9 @@ export function createPortalRenderer(
       ),
     );
     const enhanced = portal.format === 'enhanced';
-    return (portal.records ?? [])
+    return portalRecordsOfKind(portal, 'webrole')
       .filter(
         (record) =>
-          record.kind === 'webrole' &&
           Number(record.statecode ?? 0) === 0 &&
           wanted.has(
             String(record.name ?? '')

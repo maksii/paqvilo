@@ -1,6 +1,7 @@
 import { requiredArgument } from './required-argument.mjs';
 import { addDatasetPermissions, isDatasetPermission } from './dataset-permissions.mjs';
 import { portalField } from './importer.mjs';
+import { portalRecordsOfKind } from './portal-records.mjs';
 import { accountWebRoleIds } from './platform-changes.mjs';
 import { guidKey } from './dataverse-values.mjs';
 import { contactRoleAssignments } from './site-tables.mjs';
@@ -37,8 +38,8 @@ const scopes = {
 const clone = (value) => structuredClone(value);
 
 export function portalWebRoles(portal) {
-  return (portal.records ?? [])
-    .filter((record) => record.kind === 'webrole' && Number(scalar(portalField(record, 'statecode', 0))) !== 1)
+  return portalRecordsOfKind(portal, 'webrole')
+    .filter((record) => Number(scalar(portalField(record, 'statecode', 0))) !== 1)
     .map((record) => ({
       id: id(record.id),
       name: record.name ?? portalField(record, 'name'),

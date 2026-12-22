@@ -578,6 +578,8 @@ export function createPortalAuthorization({
   return {
     describe,
     customAccessEnabled: () => describe().state === CUSTOM_ACCESS_ENABLED_STATE,
+    /** Whether the visitor's last sync failed, which denies it everything; kept in memory, so no data revision tells it. */
+    mappingFailed: (identity = {}) => enhanced(identity) && unusable.has(userIdOf(identity)),
     /** The table permissions of `granted` that the mapped user's Dataverse privileges keep (data.mjs rules()). */
     filterRules(granted, entity, operation, identity = {}) {
       if (!enhanced(identity) || !granted.length || !RIGHT[operation]) return granted;
