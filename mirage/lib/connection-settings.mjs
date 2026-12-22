@@ -18,7 +18,7 @@ function credentialFree(value, label, depth = 0) {
   }
 }
 const PROVIDER =
-  /^(?:dataverse|http|fixture|memory-queue|azure-blob|azure-queues|azure-tables|approvals|pack:[\w.-]+|custom-connector:[\w.-]+)$/;
+  /^(?:dataverse|http|fixture|memory-queue|azure-blob|azure-queues|azure-tables|approvals|outbox|pack:[\w.-]+|custom-connector:[\w.-]+)$/;
 const AUTH_KEYS = ['apiKey', 'username', 'password', 'token', 'clientId', 'clientSecret'];
 function validateConnectionPrincipalAndEvidence(entry, at) {
   const principal = entry.principal;
@@ -164,7 +164,7 @@ export function validateBlobConnection(entry, at) {
       throw new Error(`${at}.connector must be a connector id`);
     if (entry.provider !== undefined && (typeof entry.provider !== 'string' || !PROVIDER.test(entry.provider)))
       throw new Error(
-        `${at}.provider must be dataverse, http, fixture, memory-queue, azure-blob, azure-queues, azure-tables, approvals, pack:<id> or custom-connector:<name>`,
+        `${at}.provider must be dataverse, http, fixture, memory-queue, azure-blob, azure-queues, azure-tables, approvals, outbox, pack:<id> or custom-connector:<name>`,
       );
     validateConnectionPrincipalAndEvidence(entry, at);
     if (entry.provider === 'azure-queues') validateQueueConnection(entry, at);
