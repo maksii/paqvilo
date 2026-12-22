@@ -12,6 +12,28 @@ const failure = (file, profile, reason, cause) =>
     code: 'InvalidDeploymentProfile',
   });
 
+// Node keeps a loaded module for the life of the process, and one that threw while loading as well: a module that this
+// one imports stays as it was first read. A missing or misspelled import is looked up again.
+const MISSING_EXPORT = /does not provide an export named|Named export '.+' not found/;
+const IMPORTED_ONCE =
+  'Mirage loads the modules that a pages module imports once per process: if you changed one of them, restart Mirage.';
+const OWN_CODE = new URL('./', import.meta.url).href;
+
+/** True when the error was thrown by code of a module that the pages module imports. */
+function thrownInImport(file, error) {
+  const frame = String(error?.stack ?? '')
+    .split('\n')
+    .find((line) => /^\s+at /.test(line) && !/[ (]node:/.test(line) && !line.endsWith('(<anonymous>)'));
+  return Boolean(frame) && !frame.includes(`${pathToFileURL(file).href}?`) && !frame.includes(OWN_CODE);
+}
+
+/** The error's text, with the restart hint when a stale import can be its cause. */
+function reasonOf(file, error) {
+  const message = String(error?.message ?? error);
+  if (!MISSING_EXPORT.test(message) && !thrownInImport(file, error)) return message;
+  return `${message.trimEnd().replace(/\.$/, '')}. ${IMPORTED_ONCE}`;
+}
+
 /**
  * The function a registered pages module default-exports. Like a data pack, the module is project code that runs with
  * this process's rights: only a path the configuration names is imported. An edited module is imported again.
@@ -29,7 +51,7 @@ export async function loadPagesModule(file, profile) {
     );
     imported = await import(url.href);
   } catch (error) {
-    throw failure(file, profile, `could not be loaded: ${error?.message ?? error}`, error);
+    throw failure(file, profile, `could not be loaded: ${reasonOf(file, error)}`, error);
   }
   if (typeof imported.default !== 'function')
     throw failure(file, profile, 'must default-export a function that returns the record patches.');
@@ -49,6 +71,6 @@ export async function pagesModulePatches(file, { profile, portal, validate }) {
     validate(patches);
     return patches;
   } catch (error) {
-    throw failure(file, profile, `failed: ${error?.message ?? error}`, error);
+    throw failure(file, profile, `failed: ${reasonOf(file, error)}`, error);
   }
 }

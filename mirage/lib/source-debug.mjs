@@ -48,7 +48,7 @@ export function debugScript(body, target, { line = 0, column = 0, source, inline
     }
     // Encoded/folded fields are not line-preserving. Name their export without
     // inventing identity mappings to unrelated lines in the containing document.
-    if (!scalar) return text + `\n//# sourceURL=${sourceUrl.href}\n`;
+    if (!scalar) return withComment(text, `\n//# sourceURL=${sourceUrl.href}\n`);
     if (scalar) {
       const offset = sourceText.indexOf(scalar.srcToken.source, scalar.range[0]);
       if (offset >= 0) {
@@ -65,6 +65,10 @@ export function debugScript(body, target, { line = 0, column = 0, source, inline
     `\n//# sourceURL=${sourceUrl.href}\n//# sourceMappingURL=${identityMapUrl(file, text.split(/\r\n?|\n/).length, sourceText, { line, column, subsequentColumn })}\n`
   );
 }
+
+// A page's copy is annotated when its context is built and again when the editable tag parses it: text that already ends
+// with this very comment stays as it is, so the offsets of the first pass still prove its source.
+const withComment = (text, comment) => (text.endsWith(comment) ? text : text + comment);
 
 /** Append debugger metadata only to executable inline script bodies. */
 export function debugMarkup(source, file, { onEdits } = {}) {

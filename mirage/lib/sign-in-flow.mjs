@@ -12,6 +12,7 @@ import {
 } from 'node:crypto';
 import { startIdentityProvider } from './identity-provider.mjs';
 import {
+  admissionProviderDiagnostic,
   authenticationSettings,
   contactFieldsFromClaims,
   emailClaim,
@@ -24,6 +25,7 @@ import {
 } from './external-login.mjs';
 import { authRoute, parseCookies, returnUrlParameter, safeReturnUrl } from './auth-session.mjs';
 import { loginPath } from './redirects.mjs';
+import { storedInstant } from './liquid-dotnet.mjs';
 import { localizedSnippet } from './portal-languages.mjs';
 import { tracedFetch } from './trace-hosts.mjs';
 import { registrationSnippetText } from './registration-snippet-text.mjs';
@@ -1461,8 +1463,8 @@ export function createExternalSignIn({
           .toLowerCase() === wanted.toLowerCase(),
     );
     if (!row || !active(row)) return refusedInvitation('The invitation code is not valid.');
-    const expiry = row.adx_expirydate ? new Date(String(scalar(row.adx_expirydate))) : null;
-    // adx_expirydate is date-only: the invitation is valid through that day.
+    const expiry = row.adx_expirydate ? new Date(storedInstant(scalar(row.adx_expirydate))) : null;
+    // adx_expirydate is date-only: the invitation is valid through that day (UTC, as is a value without a zone).
     if (
       expiry &&
       !Number.isNaN(expiry.getTime()) &&
@@ -2147,6 +2149,7 @@ export function createExternalSignIn({
     route,
     begin,
     beginSiteAdmission,
+    admissionDiagnostic: () => admissionProviderDiagnostic(providerList()),
     acceptsOrigin,
     status,
     identities,

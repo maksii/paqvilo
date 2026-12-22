@@ -1164,9 +1164,14 @@ function effectiveProfileChanges(changes, profile) {
     templates[t.id] = t;
     templates[t.name] = t;
   }
-  const snippets = {};
-  const snippetRank = snippetLanguageRank(language, id(field(website, 'defaultlanguage')));
+  const snippetRank = pageSnippetRank(language, field(website, 'defaultlanguage'));
   const snippetRows = byKind('contentsnippet').sort((a, b) => snippetRank(a) - snippetRank(b));
+  // The preferred record's name comes first: a lookup that ignores letter case takes the first name (snippetNames).
+  const snippets = Object.fromEntries(
+    snippetRows
+      .toSorted((a, b) => snippetRank(b) - snippetRank(a))
+      .flatMap((r) => [r.name, r._originalName ?? r.name].map((name) => [name, undefined])),
+  );
   const snippetTranslations = {};
   for (const r of snippetRows) {
     const value = await source(r, 'value.html', 'value');
@@ -1685,26 +1690,43 @@ export function snippetLanguageRank(languageId, defaultLanguageId = null) {
   };
 }
 
-/** Shared effective snippet identity, matching last-wins importer language selection. */
-export function effectiveSnippetRecords(records, languageId, defaultLanguageId) {
-  const website = records.find((record) => record.kind === 'website');
-  const rank = snippetLanguageRank(
-    languageId,
-    defaultLanguageId === undefined ? field(website ?? {}, 'defaultlanguage') : defaultLanguageId,
-  );
+/**
+ * Order of preference on a page in `languageId`: a snippet in that language, else the one the site's default language
+ * shows (snippetLanguageRank for that language). A local model as well: no hosted page has settled the order.
+ */
+export function pageSnippetRank(languageId, defaultLanguageId) {
+  const selected = id(languageId),
+    rank = snippetLanguageRank(defaultLanguageId, defaultLanguageId);
+  return (record) => (selected && id(field(record, 'contentsnippetlanguageid')) === selected ? 4 : rank(record));
+}
+
+const websiteDefaultLanguage = (records) =>
+  field(records.find((record) => record.kind === 'website') ?? {}, 'defaultlanguage');
+
+/** Shared effective snippet identity: per name the record of the highest rank. */
+export function effectiveSnippetRecords(
+  records,
+  languageId,
+  defaultLanguageId = websiteDefaultLanguage(records),
+  rank = snippetLanguageRank(languageId, defaultLanguageId),
+) {
   const winners = new Map(),
     exact = new Map();
   const rows = records
     .filter((record) => record.kind === 'contentsnippet' && Number(field(record, 'statecode', 0)) !== 1)
     .sort((a, b) => rank(a) - rank(b));
-  for (const record of rows) {
-    exact.set(String(record.name), record);
-    if (record._originalName) exact.set(record._originalName, record);
-  }
-  for (const [name, record] of exact) if (!winners.has(name.toLowerCase())) winners.set(name.toLowerCase(), record);
-  Object.defineProperty(winners, 'resolve', {
-    value: (name) => exact.get(String(name)) ?? winners.get(String(name).toLowerCase()),
-  });
+  const names = (record) => [String(record.name), record._originalName ?? String(record.name)];
+  for (const record of rows) for (const name of names(record)) exact.set(name, record);
+  for (const name of rows.toSorted((a, b) => rank(b) - rank(a)).flatMap(names))
+    if (!winners.has(name.toLowerCase())) winners.set(name.toLowerCase(), exact.get(name));
+  // Names that differ only in case are one snippet: a record in a selected language (rank 3 and above) wins before the
+  // exact spelling of a lower one.
+  const resolve = (name) => {
+    const same = exact.get(String(name)),
+      best = winners.get(String(name).toLowerCase());
+    return same && (rank(best) < 3 || rank(same) === rank(best)) ? same : best;
+  };
+  Object.defineProperty(winners, 'resolve', { value: resolve });
   Object.defineProperty(winners, 'records', { value: () => [...new Set(exact.values())] });
   return winners;
 }

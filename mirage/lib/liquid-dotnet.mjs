@@ -509,6 +509,11 @@ export function parseNetDate(value, { clock = systemClock } = {}) {
   if (m) return parseTimeOnlyNetDate(m, clock);
   return null;
 }
+/**
+ * The instant, in milliseconds, of a date that an export or the local data holds: one written without a zone is UTC,
+ * whatever the time zone of this computer. NaN when the value is no date.
+ */
+export const storedInstant = (value) => parseNetDate(value)?.getTime() ?? Date.parse(String(value ?? ''));
 function parseIsoNetDate(match) {
   const ms = match[7] ? Number(match[7].padEnd(7, '0').slice(0, 3)) : 0;
   const date = utcDate(+match[1], +match[2] - 1, +match[3], +(match[4] ?? 0), +(match[5] ?? 0), +(match[6] ?? 0), ms);

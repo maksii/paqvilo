@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { effectiveSnippetRecords, portalField } from './importer.mjs';
+import { portalField } from './importer.mjs';
+import { pageSnippetRecords } from './page-snippets.mjs';
+import { localizedSnippet } from './portal-languages.mjs';
 import { siteSetting } from './redirects.mjs';
 
 const TITLE = "We're sorry, but something went wrong (500)";
@@ -15,9 +17,9 @@ const escape = (value) =>
 /** Drop authored Liquid from a custom error snippet without invoking the renderer. */
 function errorSnippetMarkup(portal, languageId) {
   if (!portal?.records) return '';
-  const record = effectiveSnippetRecords(portal.records, languageId).resolve('Portal Generic Error');
+  const record = pageSnippetRecords(portal, languageId).resolve('Portal Generic Error');
   if (!record) return '';
-  const source = portal.snippetTranslations?.[languageId]?.[record.name] ?? portal.snippets?.[record.name];
+  const source = localizedSnippet(portal, record.name, languageId);
   if (!source?.trim()) return '';
   const opening = /\{\{|\{%/g;
   let result = '',

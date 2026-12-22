@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
 import { componentIdentity, componentContent } from '../../lense/portal-model.mjs';
-import { portalField, effectiveSnippetRecords } from './importer.mjs';
+import { portalField } from './importer.mjs';
+import { pageSnippetRecords } from './page-snippets.mjs';
 import { createModelDrivenMetadataIndex } from '../../lense/model-driven-metadata.mjs';
 import { readLocalFileSync, realLocalPath } from '../../lense/local-file.mjs';
 import { runInSteps } from './cooperative.mjs';
@@ -243,7 +244,7 @@ function indexPageScripts(portal, add) {
 }
 
 function indexSnippets(portal, language, fieldOrigin, add, records, snippets) {
-  const effectiveSnippets = effectiveSnippetRecords(portal.records ?? [], language);
+  const effectiveSnippets = pageSnippetRecords(portal, language);
   for (const record of (portal.records ?? []).filter((r) => r.kind === 'contentsnippet')) {
     const value = fieldOrigin(record, 'value').value;
     const ref = add(record, 'value', typeof value === 'string' ? value : '');

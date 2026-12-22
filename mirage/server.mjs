@@ -5532,7 +5532,10 @@ async function startSimulator(options) {
             },
           ]
         : []),
-      ...[privateSiteAdmission() ? admissionLifetimeDiagnostic(portal) : null].filter(Boolean),
+      ...[
+        privateSiteAdmission() ? admissionLifetimeDiagnostic(portal) : null,
+        privateSiteAdmission() ? externalSignIn?.admissionDiagnostic() : null,
+      ].filter(Boolean),
       ...(cfg.importDiagnostics ?? []),
       ...(appliedPermissionModel?.diagnostics ?? []),
       ...withStepVerdicts(solutionMetadata.diagnostics ?? [], organizationHost.operations()),
