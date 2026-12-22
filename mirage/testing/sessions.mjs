@@ -48,11 +48,45 @@ function acceptCookie(entry, target, cookies) {
     throw failure('Portal visitor exceeded its cookie bound.', 'PortalCookieLimit');
   cookies.set(key, { name, value, path, expires: Number.isFinite(expires) ? expires : null });
 }
-// Reading the body is part of the request: a connection lost or a deadline passed there is named the same way.
+// The body stream of a response with its failures named. It takes the response's own stream at the first read only, so a
+// caller that merely looks at body still reads it with text() or clones the response.
+function namedStream(ownBody, named) {
+  let reader;
+  return new ReadableStream({
+    type: 'bytes',
+    async pull(controller) {
+      reader ??= ownBody().getReader();
+      const { done, value } = await reader.read().catch((error) => named(error, true));
+      if (!done) return controller.enqueue(value);
+      controller.close();
+      controller.byobRequest?.respond(0);
+    },
+    cancel: (reason) => (reader ?? ownBody()).cancel(reason),
+  });
+}
+
+// Reading the body is part of the request: a connection lost or a deadline passed there is named the same way, however
+// the caller reads it.
 function nameBodyFailures(response, named) {
-  for (const read of ['arrayBuffer', 'blob', 'formData', 'json', 'text']) {
+  for (const read of ['arrayBuffer', 'blob', 'bytes', 'formData', 'json', 'text']) {
     const original = response[read]?.bind(response);
     if (original) response[read] = () => original().catch((error) => named(error, true));
+  }
+  const clone = response.clone?.bind(response);
+  if (clone) response.clone = () => nameBodyFailures(clone(), named);
+  const owner = Object.getPrototypeOf(response);
+  if (owner && 'body' in owner) {
+    const ownBody = () => Reflect.get(owner, 'body', response);
+    let stream;
+    Object.defineProperty(response, 'body', {
+      configurable: true,
+      enumerable: true,
+      get() {
+        if (!ownBody()) return null;
+        stream ??= namedStream(ownBody, named);
+        return stream;
+      },
+    });
   }
   return response;
 }

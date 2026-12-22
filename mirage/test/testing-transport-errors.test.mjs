@@ -84,6 +84,60 @@ test('later requests of an open session name a lost connection and a stopped run
   for (const call of calls) await assert.rejects(call(), unreachable(runtime.origin));
 });
 
+async function streamed(body) {
+  const chunks = [];
+  for await (const chunk of body) chunks.push(chunk);
+  return Buffer.concat(chunks).toString();
+}
+const READS = {
+  arrayBuffer: (response) => response.arrayBuffer(),
+  bytes: (response) => response.bytes(),
+  'the body stream': (response) => streamed(response.body),
+  'a byte reader of the body': (response) => response.body.getReader({ mode: 'byob' }).read(new Uint8Array(200)),
+  'text of a clone': (response) => response.clone().text(),
+  'the body stream of a clone': (response) => streamed(response.clone().body),
+  'text of a clone of a clone': (response) => response.clone().clone().text(),
+};
+
+test('every way to read the body of a session answer names a lost connection', async (t) => {
+  const runtime = await switchableRuntime(t);
+  const session = await createPortalSession({ origin: runtime.origin });
+  runtime.mode = 'half';
+  for (const [name, read] of Object.entries(READS)) {
+    const response = await session.request('/page');
+    // The bytes sent before the loss arrive first through a byte reader.
+    const failing = name.startsWith('a byte reader')
+      ? async () => {
+          const reader = response.body.getReader({ mode: 'byob' });
+          while (!(await reader.read(new Uint8Array(200))).done);
+        }
+      : () => read(response);
+    await assert.rejects(failing(), lost(runtime.origin), name);
+  }
+});
+
+test('the body of a complete session answer reads as that of fetch', async (t) => {
+  const runtime = await switchableRuntime(t);
+  const session = await createPortalSession({ origin: runtime.origin });
+  const expected = await (await fetch(`${runtime.origin}/page`)).text();
+  const answer = () => session.request('/page');
+  assert.equal(await streamed((await answer()).body), expected);
+  assert.equal(Buffer.from(await (await answer()).bytes()).toString(), expected);
+  const { value } = await READS['a byte reader of the body'](await answer());
+  assert.equal(Buffer.from(value).toString(), expected);
+  // Looking at body, or cloning, leaves the answer readable.
+  const response = await answer();
+  assert.equal(response.body, response.body);
+  assert.equal(response.bodyUsed, false);
+  const copy = response.clone();
+  assert.equal(await streamed(response.body), expected);
+  assert.equal(response.bodyUsed, true);
+  assert.equal(await copy.text(), expected);
+  await assert.rejects(response.text(), TypeError);
+  await (await answer()).body.cancel();
+  assert.equal((await session.request('/page', { method: 'HEAD' })).body, null);
+});
+
 test('the client deadline answers RuntimeTimeout for both clients and for an open session', async (t) => {
   const runtime = await switchableRuntime(t);
   const session = await createPortalSession({ origin: runtime.origin, timeoutMs: 5000 });

@@ -133,6 +133,7 @@ test('UpsertMultiple answers one UpsertResponse for each target, by id or by alt
   assert.deepEqual(titles('z_item').toSorted(), ['changed by id', 'changed by key', 'new by id', 'new by key']);
 });
 
+// @test-kind unproven: the Web API's refusal is recorded, the SOAP fault for it is not; it carries the same code and text
 test('DeleteMultiple on a standard table answers the fault of the Web API action', async (t) => {
   const { web, execute, titles } = await start(t);
   await execute('CreateMultiple', { Targets: entities('z_item', [{ id: KNOWN, z_title: 'kept' }]) });
@@ -171,7 +172,7 @@ test('elastic rows are upserted and deleted in bulk by id or by their id and par
 });
 
 test('RetrievePrincipalAccess answers the rights of the Web API function', async (t) => {
-  const { web, execute } = await start(t);
+  const { web, execute, store } = await start(t);
   await execute('CreateMultiple', { Targets: entities('z_item', [{ id: KNOWN, z_title: 'owned' }]) });
   const me = (await web('GET', 'WhoAmI')).json;
   for (const [table, set, id] of [
@@ -192,6 +193,37 @@ test('RetrievePrincipalAccess answers the rights of the Web API function', async
     const rights = /<b:key>AccessRights<\/b:key><b:value i:type="g:AccessRights">([^<]*)</.exec(overSoap.text)?.[1];
     assert.equal(rights, overWeb.json.AccessRights.replaceAll(',', ''), table);
   }
+  // A team, before and after a row is shared with it.
+  const team = await web('POST', 'teams', {
+    name: 'Invented team',
+    'businessunitid@odata.bind': `/businessunits(${me.BusinessUnitId})`,
+  });
+  assert.equal(team.status, 204, team.text);
+  const { teamid } = store.tableRows('team').find((row) => row.name === 'Invented team');
+  const teamRights = async () => {
+    const overSoap = await execute('RetrievePrincipalAccess', {
+      Target: single('z_item', KNOWN),
+      Principal: single('team', teamid),
+    });
+    assert.equal(overSoap.status, 200, overSoap.text);
+    const overWeb = await web(
+      'GET',
+      `teams(${teamid})/Microsoft.Dynamics.CRM.RetrievePrincipalAccess(Target=@t)?@t={'@odata.id':'z_items(${KNOWN})'}`,
+    );
+    const rights = /<b:key>AccessRights<\/b:key><b:value i:type="g:AccessRights">([^<]*)</.exec(overSoap.text)?.[1];
+    assert.equal(rights, overWeb.json.AccessRights.replaceAll(',', ''));
+    return rights;
+  };
+  assert.equal(await teamRights(), 'None');
+  const granted = await web('POST', 'GrantAccess', {
+    Target: { '@odata.type': 'Microsoft.Dynamics.CRM.z_item', z_itemid: KNOWN },
+    PrincipalAccess: {
+      Principal: { '@odata.type': 'Microsoft.Dynamics.CRM.team', teamid },
+      AccessMask: 'ReadAccess, WriteAccess',
+    },
+  });
+  assert.equal(granted.status, 204, granted.text);
+  assert.equal(await teamRights(), 'ReadAccess WriteAccess');
   const wrong = await execute('RetrievePrincipalAccess', {
     Target: single('z_item', KNOWN),
     Principal: single('z_item', KNOWN),

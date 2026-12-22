@@ -8,7 +8,6 @@ const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhWmuxQAAAABJRU5ErkJggg==',
   'base64',
 );
-const PNG_SIGNATURE = PNG.subarray(0, 8);
 
 // A customised standard table exports only what the Solution adds: one text column here.
 const customised = (name) =>
@@ -38,7 +37,7 @@ test('the entity image of a customised Contact uploads and downloads', async (t)
   assert.equal(upload.status, 204);
   const value = await request(`${row}/entityimage/$value`);
   assert.equal(value.status, 200);
-  assert.deepEqual((await bytesOf(value)).subarray(0, 8), PNG_SIGNATURE);
+  assert.deepEqual(await bytesOf(value), PNG);
   const read = await call(`${row}?$select=x_note,entityimage_url,entityimageid`);
   assert.equal(read.status, 200);
   assert.equal(read.body.x_note, 'kept');
@@ -71,7 +70,7 @@ test('InitializeFileBlocksUpload takes the entity image of a customised Contact'
   assert.equal(committed.status, 200, JSON.stringify(committed.body));
   const value = await request(`${row}/entityimage/$value`);
   assert.equal(value.status, 200);
-  assert.deepEqual((await bytesOf(value)).subarray(0, 8), PNG_SIGNATURE);
+  assert.deepEqual(await bytesOf(value), PNG);
 });
 
 test("a standard table's file and image columns follow the mapping's own, which win", () => {

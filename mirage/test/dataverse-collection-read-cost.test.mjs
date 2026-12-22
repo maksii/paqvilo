@@ -14,11 +14,11 @@ const ROWS = 40;
 let secrets = 0;
 
 // A wide table below a parent table. metadataFields answers per table, as the Solution metadata of a runtime does.
-async function wideApi(t) {
+async function wideApi(t, columns = 60) {
   const text = { dataverseType: 'nvarchar' };
   const parentLookup = { dataverseType: 'lookup', targets: ['x_parent'] };
   const wide = { x_name: text, x_parentid: parentLookup };
-  for (let index = 0; index < 60; index++) wide[`x_col${index}`] = text;
+  for (let index = 0; index < columns; index++) wide[`x_col${index}`] = text;
   const fields = { x_wide: wide, x_parent: { x_name: text } };
   const s = emptyState();
   const mapping = (logicalName, relationships) => ({
@@ -42,7 +42,19 @@ async function wideApi(t) {
     x_name: `Row ${n}`,
     x_parentid: PARENT,
   }));
-  const calls = { order: [], fields: 0, scans: 0 };
+  const calls = { order: [], fields: 0, scans: 0, columns: 0 };
+  // Every column the metadata of the wide table is asked for.
+  const counted = new Proxy(wide, {
+    ownKeys: (target) => {
+      const keys = Reflect.ownKeys(target);
+      calls.columns += keys.length;
+      return keys;
+    },
+    get: (target, name) => {
+      calls.columns++;
+      return target[name];
+    },
+  });
   const signedIn = await signedInDataverse(t, {
     app: APP,
     secret: `PAQ_READ_COST_SECRET_${process.pid}_${++secrets}`,
@@ -50,7 +62,7 @@ async function wideApi(t) {
     settings: { tds: { enabled: false } },
     metadataFields: (logical) => {
       calls.fields++;
-      return fields[logical];
+      return logical === 'x_wide' ? counted : fields[logical];
     },
   });
   const { metadata, store } = signedIn.api.organization;
@@ -69,7 +81,7 @@ async function wideApi(t) {
   };
   const request = jsonRequests(signedIn);
   const measured = async (path) => {
-    Object.assign(calls, { order: [], fields: 0, scans: 0 });
+    Object.assign(calls, { order: [], fields: 0, scans: 0, columns: 0 });
     const answer = await request('GET', path);
     assert.equal(answer.status, 200, answer.text);
     return { rows: answer.json.value, json: answer.json, ...calls };
@@ -114,6 +126,19 @@ test('more rows of a collection read look up no more table metadata and enumerat
     assert.equal(many.fields, few.fields, name);
     assert.ok(few.scans > 0, name);
     assert.equal(many.scans, few.scans, name);
+  }
+});
+
+test('more rows look at no more columns of a table, whether it has 10 or 150', async (t) => {
+  for (const columns of [10, 150]) {
+    const { measured } = await wideApi(t, columns);
+    for (const [name, path] of Object.entries(READS)) {
+      await measured(path(2));
+      const few = await measured(path(2));
+      const many = await measured(path(ROWS));
+      assert.ok(few.columns > 0, name);
+      assert.equal(many.columns - few.columns, 0, `${name}, ${columns} columns`);
+    }
   }
 });
 

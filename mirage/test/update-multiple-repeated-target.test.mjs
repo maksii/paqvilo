@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createOrganizationBackend } from '../lib/organization-backend.mjs';
 import { pluginCatalogue } from '../lib/exported-plugins.mjs';
+import { executeBulkRecords } from '../lib/plugin-bulk.mjs';
 import { dispatchSdkCall } from '../lib/plugin-clr.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { startPortalAndDataverse } from './portal-dataverse-site-fixture.mjs';
@@ -209,4 +210,50 @@ test('the diagnostics list names the table and the ignored columns once per requ
     { of: 'x_item', severity: 'warning', rows: 1, repeatedTargets: 2, ignoredColumns: ['x_name', 'x_note'] },
   );
   assert.doesNotMatch(JSON.stringify(findings), /secret-value/);
+});
+
+// @test-kind contract: the work of an UpdateMultiple grows with its targets, not with their square; counted as reads of the targets' IDs and as list searches
+test('UpdateMultiple reads each target a fixed number of times, with and without a repeated row', async (t) => {
+  const cost = async (count, repeated) => {
+    const initial = site();
+    const ids = Array.from({ length: count }, (_, n) => id(4, n + 1));
+    initial.tables.x_item = ids.map((key) => ({ x_itemid: key, x_name: 'before', statecode: 0, statuscode: 1 }));
+    const { store } = await readFixture(t, initial);
+    const identity = { admin: true };
+    let reads = 0;
+    const entry = (key) => {
+      let value = key;
+      return {
+        $type: 'Entity',
+        logicalName: 'x_item',
+        attributes: { x_name: 'after' },
+        get id() {
+          reads++;
+          return value;
+        },
+        set id(next) {
+          value = next;
+        },
+      };
+    };
+    const targets = (repeated ? [...ids.slice(count / 2), ...ids.slice(count / 2)] : ids).map(entry);
+    const { includes } = Array.prototype;
+    let long = 0;
+    Array.prototype.includes = function (...args) {
+      if (this.length >= count / 2) long++;
+      return includes.apply(this, args);
+    };
+    try {
+      executeBulkRecords({ store, entity: 'x_item', operation: 'updatemultiple', targets, identity, authorize() {} });
+    } finally {
+      Array.prototype.includes = includes;
+    }
+    return { perTarget: reads / count, long };
+  };
+  for (const repeated of [false, true]) {
+    const small = await cost(20, repeated);
+    const large = await cost(80, repeated);
+    assert.ok(small.perTarget > 0);
+    assert.deepEqual(large, { perTarget: small.perTarget, long: 0 }, repeated ? 'repeated' : 'plain');
+  }
 });
