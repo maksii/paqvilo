@@ -10,7 +10,7 @@ import { createLocalDiskStorage } from '../lib/storage-local-disk.mjs';
 import { createMemoryStorage } from '../lib/storage-memory.mjs';
 import { fixedClock } from '../lib/runtime-clock.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
-import { holdFile, withoutWaits } from './support/held-file.mjs';
+import { HOLDS_ON_WINDOWS, holdFile, withoutWaits } from './support/held-file.mjs';
 
 async function localDisk(t) {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'storage-local-'));
@@ -128,7 +128,7 @@ async function storedObject(t) {
 }
 const text = async ({ body }) => Buffer.concat(await Array.fromAsync(body)).toString();
 
-test('local-disk writes wait for a program that has the index open for a moment', async (t) => {
+test('local-disk writes wait for a program that has the index open for a moment', HOLDS_ON_WINDOWS, async (t) => {
   const { open, storage, index } = await storedObject(t);
   const uploading = holdFile(t, index);
   await storage.put('x/two', Buffer.from('two'));

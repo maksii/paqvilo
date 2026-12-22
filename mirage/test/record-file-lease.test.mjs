@@ -13,10 +13,12 @@ import {
   stateRecordOwner,
   openRecordReader,
   claimRecordDirectory,
+  waitOutSharingHold,
 } from '../lib/record-file-lease.mjs';
 import * as leaseModule from '../lib/record-file-lease.mjs';
 import { RecordPageSession } from '../lib/record-tables.mjs';
 import { encodeRecordReferences, decodeRecordReferences, restoreRecordReferences } from '../lib/record-state.mjs';
+import { withoutWaits } from './support/held-file.mjs';
 
 // The Windows short (8.3) name of a path. The path reaches cmd.exe through the environment, so `&`, `^` or `%` in a
 // user's temporary folder is not parsed as command syntax.
@@ -499,4 +501,35 @@ test('stale temporaries of exited processes are removed, and an unmarked directo
   ownedFixture(t).add(() => reader.close());
   assert.equal(reader.ownedDirectory, false);
   assert.equal(reader.info().ownership, 'missing-owner-marker');
+});
+
+// @test-kind contract: a refused file replacement is tried again on Windows only, where an open file causes it (mirage/docs/state-storage.md "Write integrity")
+test('a refused replacement waits for another program on Windows and is answered as it is elsewhere', async (t) => {
+  withoutWaits(t);
+  const refusal = Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+  for (const platform of ['win32', 'linux', 'darwin']) {
+    const attempts = async (action) => {
+      let made = 0;
+      const answer = await waitOutSharingHold('state.json', () => action(++made), platform).catch((error) => error);
+      return { made, answer };
+    };
+    assert.deepEqual(await attempts(async () => 'replaced'), { made: 1, answer: 'replaced' });
+    const refused = await attempts(async () => {
+      throw refusal;
+    });
+    if (platform === 'win32') {
+      const released = await attempts(async (attempt) => {
+        if (attempt < 3) throw refusal;
+        return 'replaced';
+      });
+      assert.deepEqual(released, { made: 3, answer: 'replaced' });
+      assert.ok(refused.made > 3 && refused.made < 100, `${refused.made} attempts`);
+      assert.match(refused.answer.message, /^state\.json cannot be written \(EBUSY\): another program, /);
+      assert.equal(refused.answer.code, 'EBUSY');
+      assert.equal(refused.answer.cause, refusal);
+    } else {
+      assert.equal(refused.made, 1, platform);
+      assert.equal(refused.answer, refusal);
+    }
+  }
 });

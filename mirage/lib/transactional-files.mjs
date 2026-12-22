@@ -90,12 +90,12 @@ const companion = (file, token, suffix) => `${file}.paqvilo-${token}.${suffix}`;
  * `<pid>:<nonce>`: it names no host, so it is never judged stale here.
  *
  * A lock taken on this host is stale once its owner has ended: no process has its number (`process.kill(pid, 0)`
- * answers ESRCH; EPERM means one runs), the number is this thread's own and the thread holds no lock with that nonce,
- * (Linux) the live process with that number started at another clock tick, or (Windows) the pipe of the owner's start
- * token no longer exists: the system removes it with the owner, whoever has the number now. No clock or age is compared:
- * a live owner is never reclaimed however long it writes. Residual case: on macOS, and for a lock without `start`, an
- * unrelated process that reuses a dead owner's number keeps that lock held (a conflict naming the process) until the
- * process ends.
+ * answers ESRCH; EPERM means a process of another account has it), the number is this thread's own and the thread holds
+ * no lock with that nonce, (Linux) the live process with that number started at another clock tick, or (Windows) the
+ * pipe of the owner's start token no longer exists: the system removes it with the owner, whoever has the number now. No
+ * clock or age is compared: a live owner is never reclaimed however long it writes. Residual case: on macOS, for a lock
+ * without `ticks` or `start`, and where /proc hides the process, an unrelated process that reuses a dead owner's number
+ * keeps that lock held (a conflict naming the process) until the process ends.
  *
  * A stale lock is reclaimed under a guard, itself a writer lock on `<lock>.paqvilo-<owner nonce>.reclaim`: only one
  * reclaimer per stale owner proceeds, and since no later lock records that nonce, the lock it removes is the one it
@@ -161,7 +161,8 @@ async function ownerEnded(record) {
   try {
     process.kill(record.pid, 0);
   } catch (error) {
-    return error.code === 'ESRCH';
+    // EPERM: a process of another account has the number; whether it is the owner is judged as for any other process.
+    if (error.code !== 'EPERM') return error.code === 'ESRCH';
   }
   if (startTokenOf(record.start) && process.platform === 'win32') return startTokenReleased(startTokenOf(record.start));
   if (!record.ticks) return false;

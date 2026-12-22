@@ -295,9 +295,11 @@ async function throughSharingHolds(action, attempts) {
     }
   }
 }
-/** Runs `action`, which replaces `file` or opens it for writing, again while another program holds the file (a virus
- * scanner, a backup, a sync client), for at most about two seconds. A longer hold fails and names the file. */
-export async function waitOutSharingHold(file, action) {
+/** Runs `action`, which replaces `file` or opens it for writing. On Windows it runs again while another program holds
+ * the file (a virus scanner, a backup, a sync client), for at most about two seconds; a longer hold fails and names the
+ * file. Elsewhere an open file refuses neither, so a refusal is final and answered as it is. */
+export async function waitOutSharingHold(file, action, platform = process.platform) {
+  if (platform !== 'win32') return action();
   try {
     return await throughSharingHolds(action, WRITE_RETRY_ATTEMPTS);
   } catch (error) {

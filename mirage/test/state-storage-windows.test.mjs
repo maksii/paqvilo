@@ -9,7 +9,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { DataStore } from '../lib/data.mjs';
 import { stateFileSignature } from '../lib/state-storage.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
-import { holdFile, withoutWaits } from './support/held-file.mjs';
+import { HOLDS_ON_WINDOWS, holdFile, withoutWaits } from './support/held-file.mjs';
 
 // hang guard only: a blocked synchronous child cannot be ended by the test runner
 const CLI_HANG_GUARD_MS = 170_000;
@@ -171,29 +171,35 @@ for (const [journal, hold] of [
 ]) {
   const format = journal ? 'journal' : 'JSON';
   // @test-kind contract: a write waits for another program that has the state file open for a moment instead of failing the request (mirage/docs/state-storage.md "Write integrity")
-  test(`a write waits for a program that has the ${format} state file open for a moment`, async (t) => {
-    const { root, file, store, kept } = await savedStore(t, journal);
-    const held = holdFile(t, file, hold);
-    await store.create('item', { itemid: 'two' });
-    assert.equal(held.refusals, 2);
-    assert.equal(store.lastSave.mode, journal ? 'journal' : 'checkpoint');
-    assert.deepEqual(await kept(), ['one', 'two']);
-    assert.deepEqual(await fs.readdir(root), ['state.json']);
-  });
+  test(
+    `a write waits for a program that has the ${format} state file open for a moment`,
+    HOLDS_ON_WINDOWS,
+    async (t) => {
+      const { root, file, store, kept } = await savedStore(t, journal);
+      const held = holdFile(t, file, hold);
+      await store.create('item', { itemid: 'two' });
+      assert.equal(held.refusals, 2);
+      assert.equal(store.lastSave.mode, journal ? 'journal' : 'checkpoint');
+      assert.deepEqual(await kept(), ['one', 'two']);
+      assert.deepEqual(await fs.readdir(root), ['state.json']);
+    },
+  );
 
-  // @test-kind contract: a hold that does not end fails the write, keeps the last saved state and names the file (mirage/docs/state-storage.md "Write integrity")
-  test(`a ${format} state file that stays open fails the write, names the file and keeps the saved state`, async (t) => {
+  // @test-kind contract: a refusal that does not end fails the write and keeps the last saved state; on Windows, after a wait, with a message that names the file (mirage/docs/state-storage.md "Write integrity")
+  test(`a ${format} state file that stays refused fails the write and keeps the saved state`, async (t) => {
     const { root, file, store, kept } = await savedStore(t, journal);
-    const before = await fs.readFile(file);
+    const before = await fs.readFile(file),
+      waits = process.platform === 'win32';
     withoutWaits(t);
     const held = holdFile(t, file, { ...hold, times: Infinity });
     await assert.rejects(store.create('item', { itemid: 'two' }), (error) => {
       assert.equal(error.code, hold.code);
       assert.equal(error.persistenceFailure, true);
-      assert.ok(error.message.startsWith(`${file} cannot be written (${hold.code}): another program`), error.message);
+      const expected = waits ? `${file} cannot be written (${hold.code}): another program` : `${hold.code}: `;
+      assert.ok(error.message.startsWith(expected), error.message);
       return true;
     });
-    assert.ok(held.refusals > 2 && held.refusals < 100, `${held.refusals} attempts`);
+    assert.ok(waits ? held.refusals > 2 && held.refusals < 100 : held.refusals === 1, `${held.refusals} attempts`);
     assert.deepEqual(
       store.tableRows('item').map((row) => row.itemid),
       ['one'],
@@ -204,7 +210,7 @@ for (const [journal, hold] of [
   });
 
   // @test-kind contract: the wait never overwrites an edit made while the file was held (mirage/docs/state-storage.md "Write integrity")
-  test(`an edit made while the ${format} state file is held is a conflict and stays`, async (t) => {
+  test(`an edit made while the ${format} state file is held is a conflict and stays`, HOLDS_ON_WINDOWS, async (t) => {
     const { file, store } = await savedStore(t, journal);
     const edited = Buffer.concat([await fs.readFile(file), Buffer.from('\n')]);
     const held = holdFile(t, file, { ...hold, times: 1, onRefusal: () => fs.writeFile(file, edited) });
@@ -215,30 +221,26 @@ for (const [journal, hold] of [
 }
 
 // @test-kind contract: a real open handle refuses the replacement on Windows, and the write lands once it is closed (mirage/docs/state-storage.md "Write integrity")
-test(
-  'Windows: a write lands once the reader of the state file has closed it',
-  { skip: process.platform === 'win32' ? false : 'POSIX replaces an open file' },
-  async (t) => {
-    const { file, store, kept } = await savedStore(t, false);
-    const reader = await fs.open(file, 'r'),
-      rename = fs.rename;
-    let refused = null;
-    const replaced = t.mock.method(fs, 'rename', async (...args) => {
-      try {
-        return await rename(...args);
-      } catch (error) {
-        refused ??= error.code;
-        await reader.close().catch(() => {});
-        throw error;
-      }
-    });
+test('Windows: a write lands once the reader of the state file has closed it', HOLDS_ON_WINDOWS, async (t) => {
+  const { file, store, kept } = await savedStore(t, false);
+  const reader = await fs.open(file, 'r'),
+    rename = fs.rename;
+  let refused = null;
+  const replaced = t.mock.method(fs, 'rename', async (...args) => {
+    try {
+      return await rename(...args);
+    } catch (error) {
+      refused ??= error.code;
+      await reader.close().catch(() => {});
+      throw error;
+    }
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    replaced.mock.restore();
     syncBuiltinESMExports();
-    t.after(() => {
-      replaced.mock.restore();
-      syncBuiltinESMExports();
-    });
-    await store.create('item', { itemid: 'two' });
-    assert.equal(refused, 'EPERM', 'the open reader refused the first replacement');
-    assert.deepEqual(await kept(), ['one', 'two']);
-  },
-);
+  });
+  await store.create('item', { itemid: 'two' });
+  assert.equal(refused, 'EPERM', 'the open reader refused the first replacement');
+  assert.deepEqual(await kept(), ['one', 'two']);
+});

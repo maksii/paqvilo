@@ -1,6 +1,6 @@
 // @test-kind contract: the guided setup workspace saves, validates and serves configuration as the product designs it.
 import { makeTemporaryDirectory, ownedFixture } from '../mirage/testing/owned-fixture.mjs';
-import { holdFile } from '../mirage/test/support/held-file.mjs';
+import { HOLDS_ON_WINDOWS, holdFile } from '../mirage/test/support/held-file.mjs';
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -1225,28 +1225,32 @@ test('a save that outlasts the old stale window keeps its lock against a second 
 });
 
 // @test-kind contract: a save waits while another program has the configuration open, and never overwrites an edit made meanwhile.
-test('a save waits for a program that has the configuration file open and keeps an edit made meanwhile', async (t) => {
-  const directory = await work(t),
-    file = path.join(directory, 'paqvilo.config.yml');
-  await fs.writeFile(file, YAML.stringify(minimal));
-  const store = new SetupStore({ directory, processEnv: {} });
-  const saving = holdFile(t, file);
-  await edit(store, 'shared', [set(['sites', 'portal', 'mirage', 'port'], 8801)]);
-  assert.equal(saving.refusals, 2);
-  assert.equal(YAML.parse(await fs.readFile(file, 'utf8')).sites.portal.mirage.port, 8801);
+test(
+  'a save waits for a program that has the configuration file open and keeps an edit made meanwhile',
+  HOLDS_ON_WINDOWS,
+  async (t) => {
+    const directory = await work(t),
+      file = path.join(directory, 'paqvilo.config.yml');
+    await fs.writeFile(file, YAML.stringify(minimal));
+    const store = new SetupStore({ directory, processEnv: {} });
+    const saving = holdFile(t, file);
+    await edit(store, 'shared', [set(['sites', 'portal', 'mirage', 'port'], 8801)]);
+    assert.equal(saving.refusals, 2);
+    assert.equal(YAML.parse(await fs.readFile(file, 'utf8')).sites.portal.mirage.port, 8801);
 
-  const edited = '# saved in an editor\n' + YAML.stringify(minimal);
-  holdFile(t, file, { times: 1, onRefusal: () => fs.writeFile(file, edited) });
-  await assert.rejects(
-    edit(store, 'shared', [set(['sites', 'portal', 'mirage', 'port'], 8802)]),
-    (error) => error.status === 409 && /changed while saving/.test(error.message),
-  );
-  assert.equal(await fs.readFile(file, 'utf8'), edited);
-  assert.deepEqual(
-    (await fs.readdir(directory)).filter((name) => name.endsWith('.tmp') || name.endsWith('.lock')),
-    [],
-  );
-});
+    const edited = '# saved in an editor\n' + YAML.stringify(minimal);
+    holdFile(t, file, { times: 1, onRefusal: () => fs.writeFile(file, edited) });
+    await assert.rejects(
+      edit(store, 'shared', [set(['sites', 'portal', 'mirage', 'port'], 8802)]),
+      (error) => error.status === 409 && /changed while saving/.test(error.message),
+    );
+    assert.equal(await fs.readFile(file, 'utf8'), edited);
+    assert.deepEqual(
+      (await fs.readdir(directory)).filter((name) => name.endsWith('.tmp') || name.endsWith('.lock')),
+      [],
+    );
+  },
+);
 
 /** The number of a live process other than this one: an owned node child that ends when its input ends. */
 async function liveHolder(t) {

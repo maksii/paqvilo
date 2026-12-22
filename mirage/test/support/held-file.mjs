@@ -4,6 +4,11 @@ import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import timers from 'node:timers/promises';
 
+/** Test options of a wait for such a program: on the other systems an open file refuses nothing, so nothing waits. */
+export const HOLDS_ON_WINDOWS = {
+  skip: process.platform === 'win32' ? false : 'only Windows refuses to replace a file that a program has open',
+};
+
 /** Replaces `object[name]` for one test, also where the product imports it by name. */
 function replaced(t, object, name, implementation) {
   const mocked = t.mock.method(object, name, implementation);

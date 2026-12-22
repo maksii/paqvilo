@@ -1,10 +1,8 @@
 import { createHash, createPrivateKey, generateKeyPairSync, randomBytes, sign, X509Certificate } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { isIP } from 'node:net';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { restrictToCurrentUser } from './flow-vault.mjs';
 import { waitOutSharingHold } from './record-file-lease.mjs';
 
@@ -238,7 +236,7 @@ async function writeTrustCertificateIfAllowed(file, cert) {
 async function restrictKeyFile(file) {
   try {
     if (process.platform !== 'win32') await chmod(file, 0o600);
-    else if (!isRestricted(file)) restrictToCurrentUser(file);
+    else restrictToCurrentUser(file);
   } catch (error) {
     process.emitWarning(
       `Other users of this computer may be able to read ${file}: its permissions cannot be changed.`,
@@ -257,20 +255,25 @@ const systemTool = (name, ...args) =>
   });
 
 // Whether the one entry of a Windows file's access list is the current user's, set on the file with full access. The
-// account is compared by its security identifier: the tools print names in the console's code page, which has no
-// characters for many of them, while a saved access list holds identifiers in UTF-16.
+// account is compared by its security identifier: icacls prints names in the console's code page, which has no
+// characters for many of them. Whatever cannot be found out counts as not private, so the file is restricted then.
 function isRestricted(file) {
-  const [, account] = /"(S-[\d-]+)"/.exec(systemTool('whoami.exe', '/user', '/fo', 'csv', '/nh').stdout) ?? [];
-  if (!account) return false;
-  // A saved access list names the built-in administrator account by its abbreviation.
-  const trustee = account.endsWith('-500') ? 'LA' : account;
-  const directory = mkdtempSync(join(tmpdir(), 'paqvilo-acl-'));
   try {
-    const saved = join(directory, 'acl.txt');
-    if (systemTool('icacls.exe', file, '/save', saved).status !== 0) return false;
-    return new RegExp(String.raw`\nD:[A-Z]*\(A;;FA;;;${trustee}\)\s*$`).test(readFileSync(saved, 'utf16le'));
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
+    const target = resolve(file),
+      listed = systemTool('icacls.exe', target),
+      [entry, ...others] = listed.stdout
+        .trim()
+        .split(/\r?\n\s*\r?\n/)[0]
+        .split('\n');
+    // An entry taken from the folder has (I) before its rights.
+    if (listed.status !== 0 || others.length || !entry.trim().endsWith(':(F)')) return false;
+    const [, account] = /"(S-[\d-]+)"/.exec(systemTool('whoami.exe', '/user', '/fo', 'csv', '/nh').stdout) ?? [];
+    if (!account) return false;
+    // The answer names the file only when an entry of its access list is this account's.
+    const found = systemTool('icacls.exe', target, '/findsid', `*${account}`);
+    return found.status === 0 && found.stdout.includes(sep + basename(target));
+  } catch {
+    return false;
   }
 }
 
@@ -280,7 +283,8 @@ export async function ensureCertificate(file, options = {}) {
   const clock = options.clock ?? (() => Date.now());
   if (!file) return { ...createSelfSignedCertificate(options), file: null, trustFile: null };
   const reused = await readUsable(file, clock, options.hosts ?? DEFAULT_HOSTS);
-  if (reused) await restrictKeyFile(file);
+  // A new file is always restricted; only a reused one can be private already.
+  if (reused && (process.platform !== 'win32' || !isRestricted(file))) await restrictKeyFile(file);
   if (reused) return { ...reused, file, trustFile: await writeTrustCertificateIfAllowed(file, reused.cert) };
   const generated = createSelfSignedCertificate(options);
   await mkdir(dirname(file), { recursive: true });

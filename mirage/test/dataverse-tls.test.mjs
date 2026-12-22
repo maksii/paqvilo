@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import childProcess, { spawnSync, execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import { once } from 'node:events';
-import { readFileSync, writeFileSync } from 'node:fs';
+import fs from 'node:fs';
 import https from 'node:https';
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os, { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
@@ -14,7 +14,7 @@ import { test } from 'node:test';
 import { createSelfSignedCertificate, ensureCertificate } from '../lib/dataverse-tls.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { tlsTools } from './tls-tools-fixture.mjs';
-import { holdFile } from './support/held-file.mjs';
+import { HOLDS_ON_WINDOWS, holdFile } from './support/held-file.mjs';
 
 // Taken before a test replaces it.
 const { userInfo } = os;
@@ -144,45 +144,48 @@ test('ensureCertificate reuses a valid file and regenerates one that expires wit
   assert.notEqual(nearExpiry.fingerprint256, first.fingerprint256);
 });
 
+/** Runs icacls (Windows), which must succeed; answers what it printed. */
+function icacls(...args) {
+  const result = spawnSync(join(process.env.SystemRoot, 'System32', 'icacls.exe'), args, { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout;
+}
+const entries = (file) =>
+  icacls(file)
+    .replace(file, '')
+    .split(/\r?\n\r?\n/)[0]
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+/** The one entry of the file's access list gives the current user full control and is the file's own. */
+function restricted(file) {
+  const found = entries(file);
+  assert.equal(found.length, 1, found.join(' | '));
+  assert.ok(found[0].toLowerCase().endsWith(`\\${userInfo().username.toLowerCase()}:(f)`), found[0]);
+}
+
 test(
   'the certificate file takes no permissions from its folder on Windows',
   { skip: process.platform === 'win32' ? false : 'POSIX modes apply' },
   async (t) => {
     const dir = await makeTemporaryDirectory(join(tmpdir(), 'paqvilo-tls-'));
     t.after(() => rm(dir, { recursive: true, force: true }));
-    const icacls = (...args) => {
-      const result = spawnSync(join(process.env.SystemRoot, 'System32', 'icacls.exe'), args, { encoding: 'utf8' });
-      assert.equal(result.status, 0, result.stderr);
-      return result.stdout;
-    };
     // Everyone (S-1-1-0) may read what is created in the folder.
     icacls(dir, '/grant', '*S-1-1-0:(OI)(CI)R');
     const file = join(dir, 'mirage.pem');
-    const entries = () =>
-      icacls(file)
-        .replace(file, '')
-        .split(/\r?\n\r?\n/)[0]
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter(Boolean);
-    const restricted = () => {
-      const found = entries();
-      assert.equal(found.length, 1, found.join(' | '));
-      assert.ok(found[0].toLowerCase().endsWith(`\\${userInfo().username.toLowerCase()}:(f)`), found[0]);
-    };
     const first = await ensureCertificate(file, { clock: () => ISSUED });
-    restricted();
+    restricted(file);
     // A file that an earlier version wrote has its folder's permissions: it is reused and restricted.
     icacls(file, '/reset');
-    assert.ok(entries().length > 1);
+    assert.ok(entries(file).length > 1);
     assert.equal((await ensureCertificate(file, { clock: () => ISSUED })).fingerprint256, first.fingerprint256);
-    restricted();
+    restricted(file);
     // The same permissions as entries of the file itself are no more private.
     icacls(file, '/reset');
     icacls(file, '/inheritance:d');
-    assert.ok(entries().length > 1 && !icacls(file).includes('(I)'));
+    assert.ok(entries(file).length > 1 && !icacls(file).includes('(I)'));
     await ensureCertificate(file, { clock: () => ISSUED });
-    restricted();
+    restricted(file);
     // Permissions that cannot be changed are reported.
     icacls(file, '/reset');
     const { SystemRoot } = process.env;
@@ -199,7 +202,76 @@ test(
   },
 );
 
-// @test-kind contract: a certificate file that is private already is recognised without PowerShell, whatever letters the account name has
+/** Replaces `object[name]`, also where the product imports it by name; answers how to undo that. */
+function substitute(t, object, name, implementation) {
+  const { mock } = t.mock.method(object, name, implementation);
+  syncBuiltinESMExports();
+  return () => {
+    mock.restore();
+    syncBuiltinESMExports();
+  };
+}
+
+// @test-kind security: a certificate file ends private to the current user also when the check for its present permissions cannot be made
+for (const [obstacle, hinder] of [
+  [
+    'no temporary file can be made',
+    (t, dir) => {
+      const before = ['TEMP', 'TMP'].map((name) => [name, process.env[name]]);
+      for (const [name] of before) process.env[name] = join(dir, 'no-such-folder');
+      return () => {
+        for (const [name, value] of before)
+          if (value === undefined) delete process.env[name];
+          else process.env[name] = value;
+      };
+    },
+  ],
+  [
+    'a temporary folder cannot be removed',
+    (t) =>
+      substitute(t, fs, 'rmSync', (target) => {
+        throw Object.assign(new Error(`EPERM: operation not permitted, rm '${target}'`), { code: 'EPERM' });
+      }),
+  ],
+  [
+    'the tools that read permissions do not start',
+    (t) => {
+      const { spawnSync: original } = childProcess;
+      return substitute(t, childProcess, 'spawnSync', (command, ...rest) =>
+        basename(command) === 'powershell.exe'
+          ? original(command, ...rest)
+          : { status: null, stdout: null, stderr: null, error: new Error('spawnSync EPERM') },
+      );
+    },
+  ],
+])
+  test(
+    `a new and a reused certificate file are private when ${obstacle}`,
+    { skip: process.platform === 'win32' ? false : 'POSIX modes apply' },
+    async (t) => {
+      const dir = await makeTemporaryDirectory(join(tmpdir(), 'paqvilo-tls-'));
+      t.after(() => rm(dir, { recursive: true, force: true }));
+      icacls(dir, '/grant', '*S-1-1-0:(OI)(CI)R');
+      const reused = join(dir, 'reused.pem'),
+        created = join(dir, 'created.pem');
+      const { fingerprint256 } = await ensureCertificate(reused, { clock: () => ISSUED });
+      icacls(reused, '/reset');
+      assert.ok(entries(reused).length > 1);
+      const undo = hinder(t, dir);
+      try {
+        assert.equal((await ensureCertificate(reused, { clock: () => ISSUED })).fingerprint256, fingerprint256);
+        await ensureCertificate(created, { clock: () => ISSUED });
+      } finally {
+        undo();
+      }
+      for (const file of [reused, created]) {
+        assert.match(await readFile(file, 'utf8'), /-----BEGIN PRIVATE KEY-----/);
+        restricted(file);
+      }
+    },
+  );
+
+// @test-kind contract: a certificate file that is private already is recognised without PowerShell, whatever account runs Mirage and whatever letters its name has
 test(
   'a private certificate file is recognised by the identifier of the account, not by its name',
   { skip: process.platform === 'win32' ? false : 'POSIX modes apply' },
@@ -207,50 +279,65 @@ test(
     const dir = await makeTemporaryDirectory(join(tmpdir(), 'paqvilo-tls-'));
     t.after(() => rm(dir, { recursive: true, force: true }));
     const file = join(dir, 'mirage.pem');
-    let administrator = false;
+    // The account that runs Mirage, and the file whose access list is read for it; null: this one's.
+    let other = null;
     const started = [],
       { spawnSync: original } = childProcess;
-    const replaced = [
-      t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
+    const undo = [
+      substitute(t, childProcess, 'spawnSync', (command, args, options) => {
         const tool = basename(command).toLowerCase();
         started.push(tool);
-        if (administrator && tool === 'whoami.exe')
-          return { status: 0, stdout: '"contoso\\admin","S-1-5-21-1-2-3-500"\r\n' };
-        const result = original(command, args, options);
-        if (administrator && tool === 'icacls.exe')
-          writeFileSync(args.at(-1), readFileSync(args.at(-1), 'utf16le').replace(/S-[\d-]+/, 'LA'), 'utf16le');
-        return result;
+        if (other && tool === 'whoami.exe') return { status: 0, stdout: `"contoso\\service","${other.account}"\r\n` };
+        return original(command, other && tool === 'icacls.exe' ? [other.file, ...args.slice(1)] : args, options);
       }),
       // An account whose name the console code page cannot show, so the tools print another one.
-      t.mock.method(os, 'userInfo', () => ({ ...userInfo(), username: 'Łukasz-Олена' })),
+      substitute(t, os, 'userInfo', () => ({ ...userInfo(), username: 'Łukasz-Олена' })),
     ];
-    syncBuiltinESMExports();
-    t.after(() => {
-      for (const { mock } of replaced) mock.restore();
-      syncBuiltinESMExports();
-    });
-    const first = await ensureCertificate(file, { clock: () => ISSUED });
-    assert.ok(started.includes('powershell.exe'), 'a new file is made private');
-    // The second round is the built-in administrator account, which a saved access list writes as LA.
-    for (administrator of [false, true]) {
+    t.after(() => undo.forEach((restore) => restore()));
+    const { fingerprint256 } = await ensureCertificate(file, { clock: () => ISSUED });
+    assert.deepEqual(started, ['powershell.exe'], 'a new file is made private without a check');
+    const startedFor = async (account) => {
+      other = account;
       started.length = 0;
-      assert.equal((await ensureCertificate(file, { clock: () => ISSUED })).fingerprint256, first.fingerprint256);
-      assert.deepEqual(started, ['whoami.exe', 'icacls.exe']);
+      assert.equal((await ensureCertificate(file, { clock: () => ISSUED })).fingerprint256, fingerprint256);
+      return started.slice();
+    };
+    assert.deepEqual(await startedFor(null), ['icacls.exe', 'whoami.exe', 'icacls.exe']);
+    // Local System, Local Service and Network Service, each with a file that only this account can use.
+    for (const account of ['S-1-5-18', 'S-1-5-19', 'S-1-5-20']) {
+      other = null;
+      const own = join(dir, account, 'mirage.pem');
+      await mkdir(join(dir, account));
+      await writeFile(own, '');
+      icacls(own, '/inheritance:r', '/grant', `*${account}:F`);
+      try {
+        assert.deepEqual(await startedFor({ account, file: own }), ['icacls.exe', 'whoami.exe', 'icacls.exe'], account);
+        // The same file is not private to another account, such as the administrator of a domain.
+        const domain = { account: 'S-1-5-21-1-2-3-500', file: own };
+        assert.equal((await startedFor(domain)).at(-1), 'powershell.exe');
+      } finally {
+        // This account may remove the file again.
+        icacls(own, '/reset');
+      }
     }
   },
 );
 
 // @test-kind contract: a renewed certificate replaces the earlier file once another program has closed it
-test('a renewed certificate waits for a program that has the earlier file open for a moment', async (t) => {
-  const dir = await makeTemporaryDirectory(join(tmpdir(), 'paqvilo-tls-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  const file = join(dir, 'mirage.pem');
-  await writeFile(file, 'not a certificate');
-  const held = holdFile(t, file);
-  const { cert } = await ensureCertificate(file);
-  assert.equal(held.refusals, 2);
-  assert.ok((await readFile(file, 'utf8')).startsWith(cert));
-});
+test(
+  'a renewed certificate waits for a program that has the earlier file open for a moment',
+  HOLDS_ON_WINDOWS,
+  async (t) => {
+    const dir = await makeTemporaryDirectory(join(tmpdir(), 'paqvilo-tls-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const file = join(dir, 'mirage.pem');
+    await writeFile(file, 'not a certificate');
+    const held = holdFile(t, file);
+    const { cert } = await ensureCertificate(file);
+    assert.equal(held.refusals, 2);
+    assert.ok((await readFile(file, 'utf8')).startsWith(cert));
+  },
+);
 
 test(
   'the CA is path-length 0 and name-constrained, and a leaf for another name fails verification',
