@@ -282,6 +282,12 @@ resolved inputs and journalled like connector actions, see [data packs](data-pac
   Any action accepts `runtimeConfiguration.staticResult` with `staticResultOptions` `Disabled` (and its `name`), which
   has no effect: the action runs.
 
+- **Conditions.** `If` and `Until` take an expression string or a condition object, `{ "<function>": operands }`, whose
+  operands can be condition objects. An `and` or `or` object takes one or more operands (the designer writes one row as
+  `{ "and": [predicate] }`), stops at the first operand that decides and needs Boolean operands. The `and()` and `or()`
+  expression functions take two or more arguments. An unknown function, a wrong operand count or another value in a
+  condition refuses the flow before it runs.
+
 ### Expressions
 
 The interpreter implements these functions, and refuses an argument count outside each one's range before execution:
