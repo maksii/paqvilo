@@ -810,12 +810,13 @@ function adapterRunner(surface, adapter) {
  * Registers the recorded cases of every case file under `cases`. Each file's surface is its parent directory
  * name; its adapter is `<adapters>/<surface>.mjs`, imported once per surface. An adapter exports either a default
  * stateless `run(input, context)`, or `open(context)` resolving to `{ run(input, context), close() }`; `open` wins
- * when both are exported. A stateful session is closed by an `after` hook registered once per case file.
+ * when both are exported. A stateful session is closed by an `after` hook registered once per case file, after the tests
+ * of that file ended, whenever the hook runs.
  * @param {object} options
  * @param {URL|string} options.cases directory of case files (searched recursively)
  * @param {URL|string} options.adapters directory of adapter modules
  * @param {URL|string} [options.knownGaps] directory of `<surface>.json` known-gap files
- * @param {Function} [options.test] test registrar, default node:test `test`
+ * @param {Function} [options.test] test registrar, default node:test `test`; it answers a promise that ends with the test
  * @param {Function} [options.after] hook registrar, default node:test `after`
  * @returns {Promise<{ files: number, cases: number }>} case files and cases registered
  * @throws {Error} when an adapter cannot be imported or exports neither `run` nor `open`
@@ -841,8 +842,14 @@ export async function replayParityDirectory(options = {}) {
       modules.set(surface, await import(pathToFileURL(path.join(adapterDir, `${surface}.mjs`)).href));
     }
     const adapter = adapterRunner(surface, modules.get(surface));
-    const loaded = replayParityCases(file, adapter.run, { test, knownGaps: readKnownGaps(gapDir, surface) });
-    if (adapter.close) after(adapter.close);
+    const ended = [];
+    const loaded = replayParityCases(file, adapter.run, {
+      test: (name, run) => void ended.push(test(name, run)),
+      knownGaps: readKnownGaps(gapDir, surface),
+    });
+    // Node starts the hooks once every test registered so far has ended, and runs each only once. With a name filter that
+    // is while adapters are still imported: the skipped tests end at once. So the hook waits for the cases of its file.
+    if (adapter.close) after(() => Promise.allSettled(ended).then(adapter.close));
     registered += loaded.cases.length;
   }
   return { files: files.length, cases: registered };

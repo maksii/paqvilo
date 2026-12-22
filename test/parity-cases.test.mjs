@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import {
@@ -1116,6 +1117,57 @@ test('replayParityDirectory: a stateful adapter is opened once per file, shared 
   assert.equal(outcomes.get(`${SURFACE}/${SUITE}#add`), null);
   assert.equal(outcomes.get(`${SURFACE}/${SUITE}#list`), null);
   assert.deepEqual(globalThis.parityTestLog, [['open', SURFACE], ['run', '1+2'], ['run', 'list'], ['close']]);
+});
+
+test('replayParityDirectory: a run filtered by name closes the session after the last case of the suite', (t) => {
+  const root = tempDir(t);
+  writeCaseFile(root, validFile());
+  // Each case signals that it runs, then leaves Node a whole turn to go on with the hooks.
+  writeAdapter(
+    root,
+    SURFACE,
+    `export async function open() {
+  globalThis.parityTestLog.push('open');
+  return {
+    async run(input) {
+      globalThis.caseRuns.resolve();
+      await new Promise(setImmediate);
+      globalThis.parityTestLog.push(input.expression);
+      return input.expression === 'list' ? { items: [{ id: 'a', n: 1 }, { id: 'b', n: 2 }] } : { kind: 'number', value: 3 };
+    },
+    close() {
+      globalThis.parityTestLog.push('close');
+    },
+  };
+}
+`,
+  );
+  const runner = path.join(root, 'replay.test.mjs');
+  fs.writeFileSync(
+    runner,
+    `import { writeSync } from 'node:fs';
+import { after, test } from 'node:test';
+import { replayParityDirectory } from ${JSON.stringify(new URL('../mirage/testing/parity-cases.mjs', import.meta.url))};
+globalThis.parityTestLog = [];
+globalThis.caseRuns = Promise.withResolvers();
+process.on('exit', () => writeSync(2, JSON.stringify(globalThis.parityTestLog)));
+// The filter ends this test at once, so Node starts the hooks before the suite is registered.
+after(() => globalThis.caseRuns.promise);
+await test('of another suite', () => {});
+await new Promise(setImmediate);
+await replayParityDirectory({
+  cases: new URL('./cases/', import.meta.url),
+  adapters: new URL('./adapters/', import.meta.url),
+});
+`,
+  );
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name !== 'NODE_TEST_CONTEXT'));
+  const result = spawnSync(process.execPath, [`--test-name-pattern=${SURFACE}/${SUITE}`, runner], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.equal(result.stderr, JSON.stringify(['open', '1+2', 'list', 'close']));
+  assert.equal(result.status, 0, result.stdout);
 });
 
 test('replayParityDirectory: a rejected open fails every case of the file without reopening', async (t) => {
