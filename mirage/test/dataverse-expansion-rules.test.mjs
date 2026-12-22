@@ -93,6 +93,67 @@ test('a collection below many-to-many peers is refused under the first nested na
   );
 });
 
+// @test-kind observation: Dataverse Web API v9.2 GET with a many-to-many expansion beside, above and below other expansions on default tables, collection and keyed reads, captured 2026-12-22
+test('a many-to-many expansion is read beside nested lookups and refused where a collection nests', async (t) => {
+  const get = await rulesApi(t, {
+    configure: (s) => {
+      const toMaker = { dataverseType: 'lookup', targets: ['maker'] };
+      s.mappings.maker.fields.parentmakerid = toMaker;
+      s.mappings.maker.relationships.parentmakerid = {
+        entity: 'maker',
+        from: 'parentmakerid',
+        to: 'makerid',
+        many: false,
+      };
+      s.tables.maker[0].parentmakerid = MAKER(2);
+      s.mappings.tag.fields.ownermakerid = toMaker;
+      s.mappings.tag.relationships = {
+        ownermakerid: { entity: 'maker', from: 'ownermakerid', to: 'makerid', many: false },
+      };
+    },
+  });
+  const tags = 'widget_tags($select=name)';
+  const lookups = 'makerid($select=name;$expand=parentmakerid($select=name))';
+  const collection = 'widget_parts($select=name;$expand=widgetid($select=name))';
+  const read = (expand, path = 'widgets?$top=1&') => get(`${path}$select=name&$expand=${expand}`);
+  const flat = (await read(tags)).json.value[0];
+  for (const [expand, order] of [
+    [`${tags},${lookups}`, ['widget_tags', 'widget_tags@odata.nextLink', 'makerid']],
+    [`${lookups},${tags}`, ['makerid', 'widget_tags', 'widget_tags@odata.nextLink']],
+  ]) {
+    const answer = await read(expand);
+    assert.equal(answer.status, 200, answer.text);
+    const [row] = answer.json.value;
+    assert.deepEqual(
+      Object.keys(row).filter((key) => order.includes(key)),
+      order,
+    );
+    assert.equal(row.makerid.parentmakerid.name, 'Bolt');
+    assert.deepEqual(row.widget_tags, flat.widget_tags);
+    assert.equal(row.widget_tags.length, 1);
+    assert.equal(row['widget_tags@odata.nextLink'], flat['widget_tags@odata.nextLink']);
+  }
+  const nestedBelowTags = 'widget_tags($select=name;$expand=ownermakerid($select=name))';
+  for (const expand of [`${tags},${lookups}`, nestedBelowTags])
+    assert.equal((await read(expand, `widgets(${WIDGET(1)})?`)).status, 200);
+  const refused = async (expand, name, verb = 'cannot', path = undefined) => {
+    const { status, json } = await read(expand, path);
+    assert.deepEqual(
+      [status, json.error.code, json.error.message],
+      [
+        400,
+        '0x80060888',
+        `The navigation property '${name}' ${verb} be expanded. Only many-to-one relationships are supported for nested expansion.`,
+      ],
+    );
+  };
+  await refused(`${tags},${collection}`, 'widgetid');
+  await refused(`${collection},${tags}`, 'widgetid');
+  await refused(nestedBelowTags, 'ownermakerid');
+  await refused(`maker_widgets($select=name;$expand=${tags})`, 'widget_tags', 'cannot', 'makers?$top=1&');
+  await refused(`widgetid($select=name;$expand=${tags})`, 'widget_tags', "can't", 'parts?$top=1&');
+});
+
 // q17w-s7 p.single.116, open20 star.002
 test('child collections link their next page by how they were expanded', async (t) => {
   const get = await rulesApi(t);

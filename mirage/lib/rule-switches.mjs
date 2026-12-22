@@ -28,13 +28,3 @@ export function chooseRules(state, ids, choice = true) {
 }
 
 export const ruleChosen = (state, id) => chosen(state).includes(id);
-
-/** A profile that switches a rule the state does not hold is refused by name. */
-export function assertKnownRules(rules, switches, profile) {
-  const known = new Set(rules.map((rule) => rule.id));
-  const missing = Object.keys(switches ?? {}).filter((id) => !known.has(id));
-  if (missing.length)
-    throw new Error(
-      `The startup profile '${profile}' switches plug-in rules that the state does not have: ${missing.join(', ')}. Rules: ${[...known].join(', ') || 'none'}.`,
-    );
-}

@@ -59,6 +59,7 @@ export const MIRAGE_COMMAND_OPTIONS = Object.freeze({
     'pack-module',
     'no-watch',
     'allow-live-writes',
+    'node-heap',
     'start-token',
     'json',
   ],
@@ -167,6 +168,7 @@ export function parseMirageOptions(argv) {
     'no-watch': { type: 'boolean' },
     // Live create, update and delete requests are impossible without this runtime flag.
     'allow-live-writes': { type: 'boolean' },
+    'node-heap': { type: 'string' },
     // standard or enhanced: the data model of a YAML source (a .powerpages-site export
     // defaults to enhanced); a project portal and a catalogue site set dataModel instead.
     'data-model': { type: 'string' },

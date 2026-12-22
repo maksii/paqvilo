@@ -6,13 +6,26 @@ const BUFFER_CHARS = 8192;
 const REPORT_CHARS = 1000;
 const REPORT_LINES = 5;
 
-function redactions(apps, portals) {
+// Values Mirage itself gives a service that are no secrets: addresses and IDs of this local runtime.
+const ASSIGNED =
+  /^(?:PORT|MIRAGE_(?:COMPANION_ORIGIN|ORIGIN|PORTAL_ORIGIN|DATAVERSE_ORIGIN|AUTHORITY_URL|TENANT_ID|CLIENT_ID))$/;
+
+/**
+ * The texts to mask in the output of `apps`: every declared or forwarded value and the runtime credentials. A log that is
+ * read line by line would be useless without its addresses and with every "true" masked, so `known` leaves those out.
+ */
+export function redactions(apps, portals, { known = false } = {}) {
   const credentials = portals.map((portal) => portal.csrf);
-  for (const app of apps) credentials.push(...Object.values(app.devServer.env));
-  return companionRedactions(credentials, { lines: true });
+  const plain = new Set(['true', 'false']);
+  for (const app of apps)
+    for (const [name, value] of Object.entries(app.devServer.env)) {
+      if (ASSIGNED.test(name)) plain.add(value);
+      credentials.push(value);
+    }
+  return companionRedactions(known ? credentials.filter((value) => !plain.has(value)) : credentials, { lines: true });
 }
 
-function safeLine(input, values) {
+export function safeLine(input, values) {
   let line = stripVTControlCharacters(input);
   const labeled = auditText(line)
     .replace(/\b(?:csrf|authorization|cookie)\s*[:=].*/gi, '[redacted]')

@@ -48,7 +48,8 @@ function validateDevServerShape(dev, at) {
 // A NUL or a line break cannot survive the launcher's command line, so each one is refused in every element.
 const UNSAFE_COMMAND_CHARACTERS = ['\0', '\r', '\n'];
 const unsafeCommandElement = (value) => UNSAFE_COMMAND_CHARACTERS.some((character) => value.includes(character));
-function validateDevServerCommand(command, at) {
+/** Refuses a command that is not an argument list the launcher can pass on. */
+export function validateCommand(command, label) {
   if (
     !Array.isArray(command) ||
     !command.length ||
@@ -57,7 +58,7 @@ function validateDevServerCommand(command, at) {
     command.some((value) => typeof value !== 'string' || unsafeCommandElement(value))
   )
     throw new Error(
-      `${at}.devServer.command must be a nonempty array of strings whose first element is not blank and none contains NUL or a line break`,
+      `${label} must be a nonempty array of strings whose first element is not blank and none contains NUL or a line break`,
     );
 }
 function validateDevServerEnv(env, at) {
@@ -78,7 +79,7 @@ function validateDevServerTimeout(timeoutMs, at) {
 }
 function validateDevServer(dev, at, relative) {
   validateDevServerShape(dev, at);
-  validateDevServerCommand(dev.command, at);
+  validateCommand(dev.command, `${at}.devServer.command`);
   const server = { command: [...dev.command] };
   if (dev.cwd != null) server.cwd = relative('devServer.cwd', dev.cwd, APP_DIRECTORY);
   if (dev.env != null) server.env = validateDevServerEnv(dev.env, at);

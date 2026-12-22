@@ -980,6 +980,9 @@ test('mirage takes the shutdown guard from signal-forwarding, so the standalone 
   const mirageSource = fs.readFileSync(new URL('../lense/commands/mirage.mjs', import.meta.url), 'utf8');
   const devSource = fs.readFileSync(new URL('../lense/commands/dev.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(mirageSource, /guardShutdownSignals\s*\}\s*=\s*await import\(['"]\.\/dev\.mjs['"]\)/);
-  assert.match(mirageSource, /import \{ guardShutdownSignals \} from '\.\.\/signal-forwarding\.mjs';/);
+  assert.match(
+    mirageSource,
+    /import \{ guardShutdownSignals, onShutdownSignals \} from '\.\.\/signal-forwarding\.mjs';/,
+  );
   assert.doesNotMatch(devSource, /export \{ guardShutdownSignals \}/);
 });

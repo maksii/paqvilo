@@ -39,6 +39,9 @@ import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
 
 const cli = fileURLToPath(new URL('../cli.mjs', import.meta.url));
 const NEW_KEYS = [
+  'startupTimeout',
+  'preStart',
+  'nodeHeapMb',
   'companionServices',
   'connectorScripts',
   'connections',

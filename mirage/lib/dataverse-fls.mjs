@@ -503,10 +503,11 @@ function createFieldSecurity({
     /**
      * Projection hook: a secured column the caller may not read becomes null and loses its annotations; a readable one with a
      * masking rule answers its masked value unless c.unmasked (UnMaskedData=true) and CanReadUnmasked allow the clear value.
-     * single: a single-record read (Retrieve), which CanReadUnmasked One Record unmasks.
+     * single: a single-record read (Retrieve), which CanReadUnmasked One Record unmasks. resolved: see mask.
      */
-    project(c, mapping, formatted, { prefix = '', single = false } = {}) {
-      const names = fieldNames(c.user, mapping);
+    project(c, mapping, formatted, { prefix = '', single = false, resolved = new Map() } = {}) {
+      if (!resolved.has(mapping.logicalName)) resolved.set(mapping.logicalName, fieldNames(c.user, mapping));
+      const names = resolved.get(mapping.logicalName);
       if (!names.secured.length && !names.hidden.length) return;
       const view = { unmask: c.unmasked === true, single: single === true };
       for (const row of [].concat(formatted) /* NOSONAR: preserve concat spreadability semantics */)
@@ -705,7 +706,7 @@ export const fieldSecurity = {
       });
     }
     api.recordHooks.add('project', (c, mapping, formatted, info = {}) =>
-      fls.project(c, mapping, formatted, { single: info.single === true }),
+      fls.project(c, mapping, formatted, { single: info.single === true, resolved: info.maskNames }),
     );
     api.recordHooks.add('beforeWrite', (c, mapping, change) => fls.beforeWrite(c, mapping, change));
     // The API awaits install, so the seed is committed before the first request.

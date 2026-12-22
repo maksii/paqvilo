@@ -82,9 +82,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // whole keys.
 const SECRET_KEY =
   /password|passwd|secret|token|auth(?:orization|entication)|cookie|credential|apikey|signature|sharedaccesssignature|authvalue|connectionstring|saskey|sharedaccesskey|accountkey|instrumentationkey|popreceipt|function(?:s)?key|subscriptionkey|privatekey|^sas$|^sig$/i; // NOSONAR: regex kept: a rewrite would change matches or captures
-// `invitation` matches as a whole key and `invitationcode` anywhere in the key, through isSecretKey.
+// `invitation` matches as a whole key; `invitationcode` and `identityheader` anywhere in the key, through isSecretKey.
 const SECRET_KEY_EXACT = new Set(['invitation']);
-const SECRET_KEY_PART = ['invitationcode'];
+const SECRET_KEY_PART = ['invitationcode', 'identityheader'];
 const isSecretKey = (key) => {
   const lower = key.toLowerCase();
   return SECRET_KEY.test(key) || SECRET_KEY_EXACT.has(lower) || SECRET_KEY_PART.some((part) => lower.includes(part));

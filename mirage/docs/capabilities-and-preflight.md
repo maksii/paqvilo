@@ -85,7 +85,9 @@ npx --no-install paqvilo mirage preflight --config ./paqvilo.config.yml --site p
 npx --no-install paqvilo mirage preflight --source ./portal-export --solution-root ./solutions/Core --json
 ```
 
-The command resolves inputs like `serve`, loads the sources once and starts no listener. `composeHostDescription()`
+The command resolves inputs like `serve`, loads the sources once and starts no listener. With `--profile` it uses the
+settings of that startup profile, `nodeHeapMb` included. It runs no
+[`preStart` command](../../docs/configuration.md#start-commands-and-limits): create generated sources first. `composeHostDescription()`
 composes the host over an in-memory store exactly as a running host of that configuration does, so its records match
 `GET /_sim/api/preflight` of that host. Differences: operation modes are the source defaults (no `/_sim/` overrides).
 The startup preset (`--preset`, else the site's `mirage.preset`) is applied first, so rows it seeds resolve as on a

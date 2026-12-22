@@ -146,15 +146,21 @@ const sharedOptionHelp = {
     audit: '  --strict          fail on blocked or unmapped resources',
   },
   'startup-timeout': {
-    'mirage start':
-      '  --startup-timeout <ms> longest start-up silence without progress\n                    (default: 120000; absolute cap 600000 ms)',
-    'mirage dev':
-      '  --startup-timeout <ms> longest start-up silence without progress\n                    (default: 120000; absolute cap 600000 ms)',
-    mirage:
-      '  --startup-timeout <ms> start/dev: longest start-up silence without progress\n                    (default: 120000; absolute cap 600000 ms)',
     'model-driven':
       '  --startup-timeout <ms> dev: longest start-up silence without progress\n                    (default: 120000; absolute cap 600000 ms)',
+    mirage:
+      '  --startup-timeout <ms> start/dev: longest start-up silence without progress\n                    (default: mirage.startupTimeout, else 120000; absolute cap 600000 ms)',
+    ...Object.fromEntries(
+      ['start', 'dev'].map((action) => [
+        `mirage ${action}`,
+        '  --startup-timeout <ms> longest start-up silence without progress\n                    (default: mirage.startupTimeout, else 120000; absolute cap 600000 ms)',
+      ]),
+    ),
   },
+  'node-heap': {
+    '*': "  --node-heap <MB>  heap limit of the runtime's Node process\n                    (default: mirage.nodeHeapMb, else NODE_OPTIONS or Node's own limit)",
+  },
+  'no-pre-start': { '*': '  --no-pre-start    do not run the mirage.preStart commands' },
   'allow-live-writes': {
     mirage: null,
     '*': "  --allow-live-writes let the runtime send create, update and delete\n                    requests to the live environment once _sim's live-writes switch is on\n                    (default: off; without it no live write can leave the runtime)",

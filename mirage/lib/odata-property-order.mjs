@@ -34,10 +34,21 @@ export function mappedODataPropertyOrder(mapping) {
   return validateODataPropertyOrder(property.value);
 }
 
-/** Reorder existing property/annotation groups without reading or admitting any columns. */
+// The rows of a page share one order array: it is checked and ranked once, not once per row.
+const ranks = new WeakMap();
+function rankOf(order) {
+  let rank = ranks.get(order);
+  if (!rank) {
+    rank = new Map(validateODataPropertyOrder(order).map((name, index) => [name, index]));
+    ranks.set(order, rank);
+  }
+  return rank;
+}
+
+/** Reorder existing property/annotation groups without reading or admitting any columns. An order is not changed after use. */
 export function orderODataProperties(value, order) {
   if (order === undefined || order === null) return value;
-  const rank = new Map(validateODataPropertyOrder(order).map((name, index) => [name, index]));
+  const rank = rankOf(order);
   const groups = new Map();
   const entries = Object.entries(value).map(([key, item], index) => ({
     key,

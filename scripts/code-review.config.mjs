@@ -106,6 +106,7 @@ export const testEntries = [
   'mirage/test-volume/*.test.mjs',
   // Independently spawned synthetic workers/volume commands use filesystem URLs.
   'mirage/test-sdk/cert-auth/msal-child.mjs',
+  'mirage/test-sdk/tds/identity-child.mjs',
   'mirage/test-volume/state-storage.mjs',
 ];
 export const ignored = [

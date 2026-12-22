@@ -320,12 +320,36 @@ test('sites of one organization run with the defaults and switches of all of the
   assert.deepEqual(await notesOf(app, 'OPERATION_DEFAULT_UNKNOWN'), []);
 });
 
-test('a profile that switches an unknown rule is refused by name', async (t) => {
-  const { start } = await operationFixture(t);
-  await assert.rejects(
-    start({ packs: [contoso()], startupProfile: profile({ pluginRules: { stamp: false } }) }),
-    /startup profile 'work' switches plug-in rules that the state does not have: stamp\. Rules: stamp-order, second/,
-  );
+test('an unknown rule or operation of a group is named the same way for a profile and a companion service', async (t) => {
+  const { root, start } = await operationFixture(t);
+  await fs.writeFile(path.join(root, 'service.mjs'), service);
+  const missing = activeFlow + 'f';
+  const cases = [
+    [
+      { pluginRules: { 'stamp-orders': false } },
+      "pluginRules names an unknown rule 'stamp-orders'. Close matches: stamp-order.",
+    ],
+    [
+      { operations: { [missing]: disabled } },
+      `operations names an unknown operation '${missing}'. Close matches: ${activeFlow}`,
+    ],
+  ];
+  const named = { operationGroups: ['typo'] };
+  const worker = { name: 'worker', command: [process.execPath, 'service.mjs'], port: 0, ...named };
+  for (const [typo, message] of cases)
+    for (const [settings, owner] of [
+      [named, 'Startup profile work: '],
+      [{ companionServices: [worker] }, 'Companion service worker: '],
+    ]) {
+      const { profiles } = resolveCatalogueSettings(
+        { operationGroups: { typo }, profiles: { work: settings } },
+        { configDir: root, sourceRoot: root },
+      );
+      await assert.rejects(start({ packs: [contoso()], startupProfile: profiles.work }), (error) => {
+        assert.ok(error.message.includes(owner + message), error.message);
+        return true;
+      });
+    }
 });
 
 // @test-kind contract+security: a flow whose identity names a user has that user's security roles only, and no fallback identity

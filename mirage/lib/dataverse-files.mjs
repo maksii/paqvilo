@@ -1708,8 +1708,17 @@ export function install(api) {
     entry.ticks = imageTicks(now);
   };
 
+  // The image columns of each table a request projects: a page calls the hook per row, a wide table is searched once.
+  const projectedImages = new WeakMap();
+  const imagesOf = (c, mapping) => {
+    if (!projectedImages.has(c)) projectedImages.set(c, new Map());
+    const tables = projectedImages.get(c);
+    if (!tables.has(mapping)) tables.set(mapping, imageColumns(mapping));
+    return tables.get(mapping);
+  };
+
   function project(c, mapping, formatted, { whole = false, lead = null, ordered = [] } = {}) {
-    const images = imageColumns(mapping);
+    const images = imagesOf(c, mapping);
     if (!images.length) return;
     const files = filesRead(store);
     const stored = new Map();

@@ -90,8 +90,9 @@ A profile's own `operations` and `pluginRules`, inherited ones included, win ove
 key differently are refused unless the profile sets that key. An unknown group is refused with the list of groups.
 
 `pluginRules` of a profile switches declarative rules on or off while that profile runs. The state keeps the rules' own
-flags. A rule switched in `/_sim/` keeps that choice, and a companion service controls its own rules while it runs. A
-profile that names a rule the state does not have is refused.
+flags. A rule switched in `/_sim/` keeps that choice, and a companion service controls its own rules while it runs. An
+unknown rule or operation of a profile or a service, from a group or its own, stops the start. The error names the
+profile or service, the key and close matches.
 
 A separate persona runtime starts with the `operations` setting and the pack defaults. It does not take over the
 `operations` and `pluginRules` of the startup profile.

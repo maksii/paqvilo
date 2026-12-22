@@ -222,13 +222,17 @@ function startConfiguredChild(
   app,
   command,
   cwd,
-  { platform, mirageUrl, output, onFailure, isClosing, owned, spawnChild, inheritedEnv },
+  { platform, mirageUrl, output, captureOutput, onFailure, isClosing, owned, spawnChild, inheritedEnv, groups },
 ) {
   const launch = launchOf(command, cwd, { platform });
-  const child = spawnChild(launch.file, launch.args, {
+  const group = groups?.launch();
+  // A child that asks for it reads end of file when this process ends, however it ends. Nothing is written to it.
+  const stdin = app.stdin === 'pipe' ? 'pipe' : 'ignore';
+  const child = spawnChild(launch.file, [...launch.args, ...(group?.args ?? [])], {
     cwd,
     env: {
       ...inheritedEnv,
+      ...group?.env,
       ...app.devServer.env,
       ...(mirageUrl ? { PAQVILO_MIRAGE_URL: mirageUrl } : {}),
       PAQVILO_CODE_APP: app.name,
@@ -236,11 +240,14 @@ function startConfiguredChild(
     shell: false,
     detached: platform !== 'win32',
     windowsHide: true,
-    stdio: launch.wrapped ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['ignore', 'pipe', 'pipe'],
+    stdio: launch.wrapped ? [stdin, 'pipe', 'pipe', 'ipc'] : [stdin, 'pipe', 'pipe'],
   });
   const closed = new Promise((resolve) => child.once('close', resolve));
   owned.push({ child, closed });
-  if (launch.wrapped) child.send({ ...launch.message, cwd });
+  child.stdin?.on('error', () => {});
+  if (group && child.pid) groups.add(child, app.name, group);
+  if (launch.wrapped) child.send({ ...launch.message, cwd, ...(stdin === 'pipe' && { stdin: 'inherit' }) });
+  captureOutput?.(app, child);
   const tail = output && outputTail();
   if (output) {
     logOutput(app, child.stdout, output, tail);
@@ -311,6 +318,8 @@ async function startOwnedApp(app, url, state, watch) {
     platform: state.platform,
     mirageUrl: state.mirageUrl,
     output: state.output,
+    captureOutput: state.captureOutput,
+    groups: state.groups,
     onFailure: (failure) => {
       watch.abort.abort();
       state.reportFailure(failure, app);
@@ -351,7 +360,11 @@ async function startApp(app, state) {
   }
 }
 
-/** Start declared dev servers; reused listeners are never owned or stopped. */
+/**
+ * Start declared dev servers; reused listeners are never owned or stopped. `groups` (childGroupRecorder) records the
+ * started process trees, so that a later start or stop can end them when this process is killed. `captureOutput(app,
+ * child)` observes the output of a child from its start.
+ */
 export async function startCodeAppDevServers(
   apps,
   {
@@ -360,6 +373,8 @@ export async function startCodeAppDevServers(
     reuse = true,
     inheritedEnv = process.env,
     captureStderr,
+    captureOutput,
+    groups,
     releaseReservation,
     onFailure = () => {},
     output = (text) => process.stdout.write(text),
@@ -382,13 +397,20 @@ export async function startCodeAppDevServers(
   };
   const close = async () => {
     closing = true;
-    const results = await Promise.allSettled(owned.map(({ child, closed }) => stopCodeAppDevServer(child, closed)));
+    const results = await Promise.allSettled(
+      owned.map(async ({ child, closed }) => {
+        await stopCodeAppDevServer(child, closed);
+        groups?.remove(child);
+      }),
+    );
     const errors = results.filter((item) => item.status === 'rejected').map((item) => item.reason);
     if (errors.length) throw new AggregateError(errors, 'Could not stop Code App dev servers.');
   };
   const state = {
     reuse,
     captureStderr,
+    captureOutput,
+    groups,
     captures: new Map(),
     inheritedEnv,
     releaseReservation,

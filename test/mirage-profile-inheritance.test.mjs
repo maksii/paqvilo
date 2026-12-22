@@ -9,26 +9,27 @@ import { SetupStore } from '../lense/setup/store.mjs';
 import { loadProjectConfig } from '../mirage/lib/project-config.mjs';
 import { makeTemporaryDirectory } from '../mirage/testing/owned-fixture.mjs';
 
-const site = (profiles) => `sites:
+const site = (profiles, settings = '') => `sites:
   contoso:
     source: portal
     defaultEnv: local
     environments: { local: 'http://127.0.0.1:8787' }
     mirage:
+      ${settings}
       profiles:
 ${profiles.replace(/^/gm, '        ')}
 `;
-async function workspace(t, profiles) {
+async function workspace(t, profiles, settings) {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'profile-inheritance-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   await fs.mkdir(path.join(directory, 'portal/web-pages'), { recursive: true });
   await fs.writeFile(path.join(directory, 'portal/website.yml'), 'adx_name: Contoso\n');
   const config = path.join(directory, 'paqvilo.config.yml');
-  await fs.writeFile(config, site(profiles));
+  await fs.writeFile(config, site(profiles, settings));
   return { directory, config };
 }
-async function profilesOf(t, profiles) {
-  const { config } = await workspace(t, profiles);
+async function profilesOf(t, profiles, settings) {
+  const { config } = await workspace(t, profiles, settings);
   const catalogue = loadCatalogue({ config }, {});
   return resolveMirageConfig(catalogue.sites.contoso.mirage, { configDir: catalogue.configDir }).profiles;
 }
@@ -64,6 +65,39 @@ base:
   });
   assert.deepEqual(api.dataverse, { enabled: true, port: 0 });
   assert.equal(profiles.base.preset, 'core');
+});
+
+test('a profile inherits launch settings and whole companion services, and operation groups keep every service field', async (t) => {
+  const managedIdentity = '33333333-3333-4333-8333-333333333333';
+  const { base, api, quick } = await profilesOf(
+    t,
+    `base:
+  startupTimeout: 5000
+  nodeHeapMb: 900
+  preStart: [[node, prepare.mjs]]
+  companionServices:
+    - name: worker
+      command: [node, worker.mjs]
+      port: 0
+      stdin: pipe
+      outbound: loopback-only
+      logFile: true
+      managedIdentity: ${managedIdentity}
+      operationGroups: [quiet]
+api: { extends: base, nodeHeapMb: 1800, operationGroups: [quiet] }
+quick: { extends: api, preStart: [], companionServices: [] }`,
+    "operationGroups: { quiet: { pluginRules: { 'send-mail': false } } }",
+  );
+  assert.deepEqual([api.startupTimeout, api.nodeHeapMb, api.preStart], [5000, 1800, base.preStart]);
+  assert.deepEqual(api.preStart[0].command, ['node', 'prepare.mjs']);
+  assert.deepEqual(api.companionServices, base.companionServices);
+  const [worker] = api.companionServices;
+  assert.deepEqual(
+    [worker.stdin, worker.outbound, worker.managedIdentity, worker.pluginRules, api.pluginRules],
+    ['pipe', 'loopback-only', managedIdentity, { 'send-mail': false }, { 'send-mail': false }],
+  );
+  assert.ok(worker.logFile);
+  assert.deepEqual([quick.startupTimeout, quick.preStart, quick.companionServices], [5000, [], []]);
 });
 
 test('the launch opens the inherited start page', async (t) => {
