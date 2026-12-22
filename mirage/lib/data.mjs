@@ -428,6 +428,20 @@ function applyLaneChanges(store, changes, committed) {
   store.rowIndexes = null;
 }
 
+// The files a lane's SDK calls put on their rows or released: a row holds only its file's id, the content is kept beside
+// the tables.
+function applyLaneFiles(state, base, committed) {
+  const before = base.dataverse?.files ?? {},
+    after = committed.dataverse?.files ?? {};
+  for (const id of Object.keys(before)) if (!Object.hasOwn(after, id)) delete state.dataverse?.files?.[id];
+  for (const [id, entry] of Object.entries(after)) {
+    if (Object.hasOwn(before, id)) continue;
+    state.dataverse ??= {};
+    state.dataverse.files ??= {};
+    state.dataverse.files[id] = cloneStateData(entry);
+  }
+}
+
 function applyLaneChange(store, change, rows) {
   const index = rows.findIndex((row) => change.keyOf(row) === change.key);
   if (change.create) {
@@ -3748,6 +3762,7 @@ export class DataStore {
         this.transact(
           () => {
             applyLaneChanges(this, changes, committed);
+            if (changes.length) applyLaneFiles(this.state, lane.base, committed);
             for (const row of traces) {
               const rows = (this.state.tables.plugintracelog ??= []);
               if (!rows.some((value) => value.plugintracelogid === row.plugintracelogid))

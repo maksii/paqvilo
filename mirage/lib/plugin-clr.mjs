@@ -1621,6 +1621,18 @@ export function pluginHandlerServices({ store, invokingUserId, initiatingUserId,
         call('RetrieveMultiple', sdkFetchTables(xml)[0], undefined, (service) =>
           cloneStateData(service.fetch(xml).entities ?? []),
         ),
+      uploadFile: (entity, id, column, fileName, bytes, { contentType } = {}) =>
+        void call('Update', entity, id, (service) =>
+          service.file('upload', entity, id, column, { fileName, bytes, contentType }),
+        ),
+      downloadFile: (entity, id, column) => {
+        const file = call('Retrieve', entity, id, (service) => service.file('download', entity, id, column));
+        if (!file) return null;
+        const { content, ...facts } = file;
+        return { ...facts, bytes: Buffer.from(content, 'base64') };
+      },
+      deleteFile: (entity, id, column) =>
+        void call('Update', entity, id, (service) => service.file('delete', entity, id, column)),
     };
   };
   return { organizationService: factory, service: factory() };

@@ -76,6 +76,8 @@ export function assertProvider(provider) {
     fail("operation 'sas' needs verifySas(url)");
   if (provider.preflight !== undefined && typeof provider.preflight !== 'function')
     fail('preflight must be a function when present');
+  if (provider.readSync !== undefined && typeof provider.readSync !== 'function')
+    fail('readSync must be a function when present');
 }
 
 /** The default idle bound of a readiness probe: a provider that makes no progress for this long has given no answer. */
@@ -279,6 +281,14 @@ export function guardProvider(provider, { counters = () => null } = {}) {
       throw mapError(error, id);
     }
   };
+  if (typeof provider.readSync === 'function')
+    guarded.readSync = (key) => {
+      try {
+        return provider.readSync(validateKey(key, id));
+      } catch (error) {
+        throw mapError(error, id);
+      }
+    };
   if (typeof provider.compact === 'function') guarded.compact = () => provider.compact();
   // A probe the bound aborted can still be in its cleanup: close waits for each probe started through this wrapper that
   // has not settled yet.

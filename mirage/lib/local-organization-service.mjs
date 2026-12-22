@@ -988,6 +988,19 @@ export function localOrganizationService(store, profile, records, { diagnostic =
         }),
       );
     },
+    /** Uploads, downloads or deletes the content of a file or image column (dataverse-files.mjs fileContentSyncInternal). */
+    file(operation, entity, id, column, content = {}) {
+      if (!records?.fileContentSyncInternal)
+        fail('File columns need an organization file store.', 'LocalPluginSdkUnsupported', 501);
+      const row = store.get(entity, id, localIdentity, { skipPluginRead: true });
+      if (!row) notFound(store, entity, id);
+      authorize(entity, operation === 'download' ? 'read' : 'update', row);
+      // Column security is checked for a Dataverse user, as the roles above are; SYSTEM and an explicit grant pass it.
+      const user = profile.dataverseSecurity;
+      const c = { ...context(), ...(user && user !== 'system' ? { user } : { authorized: true }) };
+      const run = () => records.fileContentSyncInternal(c, { ...content, operation, entity, id, column });
+      return operation === 'download' ? run() : store.sdkMutation(run);
+    },
     executeMessageSync: (name, target, parameters) => executeMessage(name, target, parameters, false),
     executeMessageAsync: (name, target, parameters) => executeMessage(name, target, parameters, true),
     mapping: (entity) => store.resolveMapping(entity),
@@ -1021,6 +1034,7 @@ export function localOrganizationService(store, profile, records, { diagnostic =
       'associateAsync',
       'disassociateAsync',
       'bulk',
+      'file',
       'executeMessageSync',
       'executeMessageAsync',
       'messageUpdate',

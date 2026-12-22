@@ -953,15 +953,21 @@ saved row; Delete patches are refused. Completed or timed-out handler continuati
 A handler writes other rows through `service`, an organization service running as the step's `UserId` (its impersonating
 user, else the calling user), or `organizationService(userId)` (`null` is SYSTEM): `create(table, values)` answers the
 new id, `update(table, id, values)`, `remove(table, id)`, `retrieve(table, id)` answers the row and `fetch(fetchXml)`
-the rows. Values are store records (a lookup is `{ id, logical_name }`). Each call is one SDK request, as from a CLR
+the rows. Values are store records (a lookup is `{ id, logical_name }`). File and image columns have their own calls:
+`uploadFile(table, id, column, fileName, bytes, { contentType })` stores a Buffer or `Uint8Array`, `downloadFile(table,
+id, column)` answers `{ fileName, contentType, bytes }` or `null` for an empty column, and `deleteFile(table, id,
+column)` clears it. The Web API then reads the file as usual (`<column>/$value`, `<column>_name`). An upload passes the
+checks of a Web API upload: size, blocked extension, image format, table privilege and column security. The bytes move
+to the [storage provider](storage-providers.md) after the commit. A download of bytes that a provider without `readSync`
+holds (Azurite, or a pack provider) fails with `SdkFileDownloadUnsupported`. Each call is one SDK request, as from a CLR
 plug-in: the run-as user's security roles authorize it (`0x80040220` without the privilege; SYSTEM is not checked), and
 it runs the record pipeline, including declarative rules, synchronous steps and asynchronous jobs one level deeper. A
 synchronous handler's writes join the triggering transaction and roll back with it. An asynchronous handler runs from
-its System Job after the triggering write has committed, outside any transaction: each request stands alone, and a
-throw fails the job while the triggering row and completed requests stay. The job waits `asyncStartDelayMs`; tests
-drive it with a manual scheduler (`runDue()`, `advance(ms)`) and `settle()`. The service needs an organization and is
-closed once the handler returns (`LocalPluginExecutionExpired`). A portal request's steps and jobs run as the site's
-host application user (created before the first portal write, see Portal context), so `service` writes as that user.
+its System Job after the triggering write has committed, outside any transaction: each request stands alone, and a throw
+fails the job while the triggering row and completed requests stay. The job waits `asyncStartDelayMs`; tests drive it
+with a manual scheduler (`runDue()`, `advance(ms)`) and `settle()`. The service needs an organization and is closed once
+the handler returns (`LocalPluginExecutionExpired`). A portal request's steps and jobs run as the site's host
+application user (created before the first portal write, see Portal context), so `service` writes as that user.
 
 An asynchronous handler also receives `defer(delayMs, data)` (0 to 600000 ms, at most 10 per run) to model work an
 external service finishes after the step, such as a copy that completes a minute later. Each call stages another job of
