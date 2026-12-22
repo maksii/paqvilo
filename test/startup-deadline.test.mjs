@@ -93,6 +93,17 @@ test('startup cancellation releases late work and removes signal listeners', asy
   assert.equal(process.listenerCount('SIGINT'), listeners);
 });
 
+test('a closed terminal cancels the start as an interrupt does', { skip: process.platform === 'win32' }, async () => {
+  const listeners = process.listenerCount('SIGHUP');
+  const deadline = startupDeadline();
+  assert.equal(process.listenerCount('SIGHUP'), listeners + 1);
+  // Only the deadline's own listener receives it, the test runner keeps its signals.
+  process.listeners('SIGHUP').at(-1)('SIGHUP');
+  assert.equal(deadline.signal.reason.code, 'startup_cancelled');
+  deadline.close();
+  assert.equal(process.listenerCount('SIGHUP'), listeners);
+});
+
 test('work abandoned by a deadline that has already ended keeps a rejection handler', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const deadline = startupDeadline(1000);

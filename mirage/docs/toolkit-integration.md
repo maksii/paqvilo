@@ -10,7 +10,8 @@ npx --no-install paqvilo mirage dev --config ./paqvilo.config.yml --site portal
 ```
 
 `paqvilo mirage init` writes the same selection to `.paqvilo/mirage/<site>.project.yml` and prints the `dev` command
-that runs it with `--project`; the catalogue form above does not read that file.
+that runs it with `--project`; the catalogue form above does not read that file. With `--force` it replaces an existing
+file, which stays as it was when the new one does not load.
 
 ## The panel
 
@@ -142,6 +143,10 @@ configuration changed since start (uploadedAssemblies): restart needed
 runtime that does not answer is listed with what its discovery record said when it started, without the configuration
 check. A stopped runtime is not listed.
 
+A runtime that is shutting down is listed as `stopping` (`stopping: true` and `ready: false` in `--json`) until it ends.
+A further `stop` waits for it. The discovery file of a runtime that is gone is removed, also when another program now has
+its process ID.
+
 ## Which runtimes status and stop select
 
 With `--project F`, `status` and `stop` select the runtimes started for F. Otherwise they select the catalogue site
@@ -164,7 +169,8 @@ is still selected by its old name.
 `--solution-root` and `--port`. For a member of a shared organization, `--port` is that member's own port. A runtime
 started by an earlier version has no environment in its record, so stop it without `--env`.
 
-`stop` acts only on selected background runtimes whose ownership it can verify on this host. Both commands report
+`stop` acts only on selected background runtimes whose ownership it can verify on this host. When a selected one cannot be
+verified, `stop` leaves it running, reports it and exits with status 2. Both commands report
 other toolkit-owned runtimes in the same state folder under `others`, each with the `status` command that selects it.
 
 A runtime ends with the command that owns it. When a `mirage dev`, `mirage serve` or `mirage demo` command is killed, its
@@ -188,6 +194,9 @@ stdout does not change. To end a stop without waiting:
 - `mirage serve`: press **Ctrl+C** again. The line says how often: the runtime absorbs the second signal and exits at the
   third, and on macOS and Linux the command itself repeats the first one after a second.
 - `mirage dev` and `mirage stop`: press **Ctrl+C** while they wait. The runtime then has 5 seconds before it is ended.
+
+`mirage stop` stops the selected runtimes at the same time. It names a runtime that has not answered the request to stop,
+and that runtime does not hold up the others.
 
 Jobs that did not run stay saved and run after the next start.
 

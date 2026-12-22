@@ -20,7 +20,7 @@ import { createModelDrivenOverlay, importModelDrivenProject } from '../model-dri
 import { modelDrivenTargets, readTargetMappings, modelDrivenTargetSessions } from '../model-driven-targets.mjs';
 import { startupProgress, startupWaitOptions, waitForStartupPage } from '../startup-progress.mjs';
 import { startupDeadline } from '../startup-deadline.mjs';
-import { guardShutdownSignals } from '../signal-forwarding.mjs';
+import { guardShutdownSignals, onShutdownSignals } from '../signal-forwarding.mjs';
 import { createModelDrivenMetadataIndex } from '../model-driven-metadata.mjs';
 
 const cleanError = (error) =>
@@ -498,8 +498,7 @@ export async function closeModelDrivenResources(steps, onError) {
   };
   context.once('close', stop);
   browser?.once('disconnected', stop);
-  process.once('SIGINT', stop);
-  process.once('SIGTERM', stop);
+  const releaseSignals = onShutdownSignals(stop);
   try {
     const openPage = () => startupWait(context.newPage(), (late) => late.close());
     // An attached session with a selected profile already holds its tab in that profile.
@@ -749,8 +748,7 @@ export async function closeModelDrivenResources(steps, onError) {
     clearTimeout(timer);
     clearTimeout(reloadTimer);
     retry?.close();
-    process.off('SIGINT', stop);
-    process.off('SIGTERM', stop);
+    releaseSignals();
     context.off('close', stop);
     browser?.off('disconnected', stop);
     page?.off('close', stop);

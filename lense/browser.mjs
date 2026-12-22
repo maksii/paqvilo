@@ -143,11 +143,17 @@ function browserWindowSettings(profile, profileDir, headless) {
 function appendDebuggerArgs(args, debugPort) {
   if (debugPort) args.push(`--remote-debugging-port=${debugPort}`, '--remote-debugging-address=127.0.0.1');
 }
-// The Lense command that opened the browser handles interrupts and closes it. Playwright's own handlers would exit the
-// process in the middle of that cleanup, so they are never installed. Playwright's exit hook closes a browser left behind
-// when the process exits normally.
+// The Lense command that opened the browser handles interrupts and a closed terminal, and closes it. Playwright's own
+// handlers would close the browser or exit the process in the middle of that cleanup, so they are never installed.
+// Playwright's exit hook closes a browser left behind when the process exits normally.
 export function launchOptions(b, headless, args, guardMs) {
-  return { ...browserLaunchSettings(b, headless, args), timeout: guardMs, handleSIGINT: false, handleSIGTERM: false };
+  return {
+    ...browserLaunchSettings(b, headless, args),
+    timeout: guardMs,
+    handleSIGINT: false,
+    handleSIGTERM: false,
+    handleSIGHUP: false,
+  };
 }
 function browserLaunchSettings(b, headless, args) {
   return windowsLaunchOptions({

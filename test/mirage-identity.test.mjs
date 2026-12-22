@@ -92,6 +92,7 @@ test('a server that is not Mirage, a redirect and a malformed document are not a
     [answering(404, 'Not found', 'text/html'), /HTTP 404/],
     [answering(302, '', 'text/plain', { location: 'https://elsewhere.example/' }), /HTTP 302/],
     [answering(403, { error: { code: 'INVALID_REQUEST' } }), /HTTP 403/],
+    [answering(503, { error: { code: 'SimulatorClosing' } }), /HTTP 503: a Mirage answers this while it shuts down/],
     [answering(200, '<html>', 'text/html'), /not JSON/],
     [answering(200, '{not json'), /not JSON/],
     [answering(200, { ...IDENTITY, service: 'other' }), /not a Mirage identity document/],

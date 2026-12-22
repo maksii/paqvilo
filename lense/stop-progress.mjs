@@ -86,13 +86,17 @@ export async function announceWaiting(
   }
 }
 
-/** announceWaiting for a command that waits for runtimes it has told to stop: [{ pid, log }] still running. */
+/**
+ * announceWaiting for a command that waits for runtimes it has told to stop: [{ pid, log, unanswered }] still running.
+ * `unanswered`: the runtime has not answered the request to stop, so it may not know of it.
+ */
 export const announceStoppingRuntimes = (work, running, { hint = '', delayMs = RELAY_DELAY_MS, ...options } = {}) =>
   announceWaiting(
     work,
     async () => {
       const lines = await Promise.all(
-        running().map(async ({ pid, log }) => {
+        running().map(async ({ pid, log, unanswered }) => {
+          if (unanswered) return `mirage   pid ${pid} has not answered the request to stop.`;
           const waits = log ? await loggedPendingWork(log) : null;
           const reason = waits ? `: waiting for ${waits}` : '';
           return `mirage   pid ${pid} is still stopping${reason}.`;

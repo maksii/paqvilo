@@ -1,3 +1,4 @@
+import { onShutdownSignals, shutdownSignalCounter } from './signal-forwarding.mjs';
 import { STARTUP_PAGE_CAP_MS, STARTUP_PAGE_SILENCE_MS } from './startup-progress.mjs';
 
 // Page events that show a start is still moving: requests, responses and navigations such as a sign-in redirect.
@@ -100,15 +101,13 @@ export function startupDeadline(value = STARTUP_PAGE_SILENCE_MS, { clock = globa
     controller.abort(reason);
     rejectDeadline(reason);
   };
-  process.once('SIGINT', abort);
-  process.once('SIGTERM', abort);
+  const releaseSignals = onShutdownSignals(shutdownSignalCounter({ onFirst: abort }));
   schedule();
   const onPageEvent = () => touch();
   const close = () => {
     clearTimer();
     detachPages();
-    process.off('SIGINT', abort);
-    process.off('SIGTERM', abort);
+    releaseSignals();
   };
   return {
     signal: controller.signal,

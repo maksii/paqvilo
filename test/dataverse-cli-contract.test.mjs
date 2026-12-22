@@ -8,6 +8,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { runProcess } from '../lense/dataverse/connection.mjs';
+import { readInputFile } from '../lense/dataverse/input-file.mjs';
 
 const CLI_HANG_GUARD_MS = 170_000; // hang guard only: a blocked synchronous child cannot be ended by the test runner
 
@@ -201,6 +202,52 @@ test('malformed credential input does not expose file contents in diagnostics', 
     );
     assert.doesNotMatch(result.stdout, /invented-private-value/);
   }
+});
+
+// @test-kind security+contract: a JSON input takes a byte order mark, and one that holds no object or no connection is refused without its content
+test('JSON inputs take a byte order mark and refuse anything but an object', async (t) => {
+  const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-dataverse-input-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, 'input.json');
+  const answer = (...args) => {
+    const result = run(...args, '--json');
+    assert.doesNotMatch(result.stdout + result.stderr, /invented-private-value/);
+    return { status: result.status, ...JSON.parse(result.stdout) };
+  };
+  const refused = async (content, message, option = 'connection', command = 'inspect') => {
+    await fs.writeFile(file, content);
+    const result = answer(command, `--${option}`, file);
+    assert.equal(result.status, 1, content);
+    assert.equal(result.error.message, message);
+  };
+  // The record of a registration that did not finish is shown like a connection.
+  const pending = { schemaVersion: 1, environmentUrl: 'https://contoso.example.test', state: 'FailedOrUnknown' };
+  await fs.writeFile(file, `\uFEFF${JSON.stringify(pending)}`);
+  const shown = answer('inspect', '--connection', file);
+  assert.equal(shown.status, 0);
+  assert.equal(shown.environmentUrl, pending.environmentUrl);
+
+  await refused('\uFEFF{"a":1 x', `--connection ${file} is not valid JSON (line 1, column 8). Fix the file.`);
+  for (const content of ['null', '["invented-private-value"]', '"invented-private-value"', '7'])
+    for (const [option, command] of [
+      ['connection', 'inspect'],
+      ['manifest', 'plan'],
+    ])
+      await refused(content, `--${option} ${file} does not hold a JSON object. Fix the file.`, option, command);
+  await refused(
+    '{"name":"invented-private-value"}',
+    `--connection ${file} has no environmentUrl, so it is not a connection file. Pass the file that register or connect wrote.`,
+  );
+  await refused(JSON.stringify({ ...pending, schemaVersion: 2 }), 'Unsupported connection schema.');
+});
+
+// @test-kind contract: the form and view files of a manifest take a byte order mark
+test('the files a manifest names take a byte order mark', async (t) => {
+  const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-dataverse-files-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, 'form.xml');
+  await fs.writeFile(file, '\uFEFF<form>\uFEFF</form>');
+  assert.equal(await readInputFile(file), '<form>\uFEFF</form>', 'only the mark at the start is dropped');
 });
 
 // @test-kind security+contract: PAC runner preserves Unicode and metacharacters as arguments and hides start errors

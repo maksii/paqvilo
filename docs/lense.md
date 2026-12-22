@@ -243,10 +243,10 @@ individual outcomes, and evidence paths. Configured form script kinds that the p
   run on a private page fails with `<path> needs a sign-in (ended on <sign-in URL>)` and prints the rerun command with
   `--headed --signed-in`, and a missed deadline fails with `Sign-in did not complete within the configured deadline`.
   Both report `errorCode` `VERIFY_FAILED`, coverage `incomplete` and exit status 1 after removing the temporary copy.
-  An interrupt (Ctrl+C, SIGINT, SIGTERM) ends the run with `errorCode` `VERIFY_INTERRUPTED` and exit status 1 after
-  closing the panel, interception, watcher and browser and removing the temporary copy (kept when `PAQVILO_KEEP_TEMP`
-  is set). A second signal is absorbed; a third writes `Forced exit: cleanup did not finish.` and exits 130 (SIGINT) or
-  143 (SIGTERM).
+  An interrupt (Ctrl+C, SIGINT, SIGTERM, or a closed terminal on macOS and Linux) ends the run with `errorCode`
+  `VERIFY_INTERRUPTED` and exit status 1 after closing the panel, interception, watcher and browser and removing the
+  temporary copy (kept when `PAQVILO_KEEP_TEMP` is set). A second signal is absorbed; a third writes
+  `Forced exit: cleanup did not finish.` and exits 130 (SIGINT) or 143 (SIGTERM).
 - `mirage start` refuses settings that differ from a live runtime owning the same state file, naming its pid and file;
   stop it or pass `--state <other file>`. A runtime recorded on another host (Windows and WSL, or runners sharing a
   checkout) is never listed, selected, pruned or signalled here, and a start on its state file is refused; when that

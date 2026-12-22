@@ -105,7 +105,7 @@ const sharedOptionHelp = {
     'mirage dev': '  --path <urlpath>  optional first tab only',
     mirage: '  --path <urlpath>  dev: optional first tab only',
   },
-  url: { 'mirage whoami': '  --url <url>       the address to ask, such as http://127.0.0.1:8787' },
+  url: { 'mirage whoami': '  --url <url>       the address to ask, such as http://127.0.0.1:8787 or localhost:8787' },
   'browser-profile': { '*': '  --browser-profile <name> named persistent toolkit browser profile' },
   profile: {
     'mirage start': '  --profile <name>  startup profile of the site (mirage.profiles)',

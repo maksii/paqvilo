@@ -168,15 +168,19 @@ function executeEarlyCommand(command, values, output) {
 async function inspectDataverseConnection(values, output) {
   if (!values.connection) throw new Error('--connection required');
   const details = publicConnection(await readInputJson(values.connection, 'connection'));
-  if (details.environmentUrl != null) {
-    try {
-      const url = new URL(details.environmentUrl);
-      if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Invalid environment URL protocol');
-      details.environmentUrl = `${url.origin}${url.pathname === '/' ? '' : url.pathname}${url.search ? '?[redacted]' : ''}`;
-    } catch {
-      throw new Error('Connection environmentUrl is invalid.');
-    }
+  // A connection and the record of an unfinished registration both name their environment.
+  if (details.environmentUrl == null)
+    throw new Error(
+      `--connection ${values.connection} has no environmentUrl, so it is not a connection file. Pass the file that register or connect wrote.`,
+    );
+  try {
+    const url = new URL(details.environmentUrl);
+    if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Invalid environment URL protocol');
+    details.environmentUrl = `${url.origin}${url.pathname === '/' ? '' : url.pathname}${url.search ? '?[redacted]' : ''}`;
+  } catch {
+    throw new Error('Connection environmentUrl is invalid.');
   }
+  if (details.schemaVersion !== 1) throw new Error('Unsupported connection schema.');
   output(details);
 }
 

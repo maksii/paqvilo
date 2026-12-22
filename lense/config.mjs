@@ -20,6 +20,7 @@ import { resolveLocalOverrides } from '../mirage/lib/local-overrides.mjs';
 import { detectFormat, portalSourceDir, unsupportedSourceLayout } from './portal-model.mjs';
 import { validateDebuggerMode } from './browser-profile.mjs';
 import { paqviloCommand } from './command-hint.mjs';
+import { fileProblem } from './file-failure.mjs';
 import { selectProfile, sourceProfileName } from './source-profiles.mjs';
 export { sourceProfileName } from './source-profiles.mjs';
 import {
@@ -191,12 +192,35 @@ function shownFile(file, cwd) {
   return relative && !relative.startsWith('..') && !path.isAbsolute(relative) ? relative : file;
 }
 
-function readYamlFile(file, readText, cwd) {
-  if (!fs.existsSync(file)) return null;
-  // A project may supply a bounded reader. Its size/identity refusals are not YAML syntax errors.
-  const text = readText?.(file);
+const MISSING = new Set(['ENOENT', 'ENOTDIR']);
+
+/**
+ * The text of a configuration file, or null when it does not exist. A project may supply a bounded reader (`readText`),
+ * whose size and identity refusals pass unchanged. A folder is told by its kind: Windows refuses to open one with the
+ * code of a missing permission.
+ */
+function readConfigurationText(file, readText, cwd) {
+  const refused = (code) => configurationError(`${shownFile(file, cwd)} ${fileProblem(code)}.`);
   try {
-    return YAML.parse(text ?? fs.readFileSync(file, 'utf8'), { merge: true }) ?? {};
+    if (fs.statSync(file).isDirectory()) throw Object.assign(new Error('a folder'), { code: 'EISDIR' });
+  } catch (error) {
+    if (MISSING.has(error.code)) return null;
+    throw refused(error.code);
+  }
+  const text = readText?.(file);
+  if (text != null) return text;
+  try {
+    return fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    throw refused(error.code);
+  }
+}
+
+function readYamlFile(file, readText, cwd) {
+  const text = readConfigurationText(file, readText, cwd);
+  if (text === null) return null;
+  try {
+    return YAML.parse(text, { merge: true }) ?? {};
   } catch (err) {
     // YAML errors quote file contents (a value may be a token), so only the reason code and position are exposed, as
     // for a Mirage project file (mirage/lib/project-config.mjs), and the cause is not chained.
@@ -237,7 +261,8 @@ const TOOL_VARIABLES = new Set([
 /** The .env next to the config file, with the shell's PAQVILO_* variables laid over it. */
 export function readEnvSettings(configDir, processEnv = process.env, readText) {
   const file = path.join(configDir, '.env');
-  const fromFile = fs.existsSync(file) ? parseEnv(readText?.(file) ?? fs.readFileSync(file, 'utf8')) : {};
+  // A byte order mark (Windows PowerShell 5.1 writes one) is not part of the first name.
+  const fromFile = parseEnv((readConfigurationText(file, readText, process.cwd()) ?? '').replace(/^\uFEFF/, ''));
   const out = {};
   const origin = {};
   for (const [source, vars] of [
