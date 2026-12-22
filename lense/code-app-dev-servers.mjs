@@ -1,6 +1,7 @@
 // Supervise only explicitly configured local Code App development servers for one Mirage dev session.
 import { spawn } from 'node:child_process';
 import { stopCodeAppDevServer } from './code-app-dev-stop.mjs';
+import { environmentValue, mergeEnvironments } from './environment-names.mjs';
 import { codeAppLocalUrl, pinnedLocalFetch } from '../mirage/lib/code-apps-config.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -47,8 +48,9 @@ function isFile(file) {
     return false;
   }
 }
-const pathDirectories = (env) => (env.PATH ?? '').split(path.delimiter).filter(Boolean);
-const pathExtensions = (env) => (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean);
+const pathDirectories = (env) => (environmentValue(env, 'PATH', 'win32') ?? '').split(path.delimiter).filter(Boolean);
+const pathExtensions = (env) =>
+  (environmentValue(env, 'PATHEXT', 'win32') ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean);
 // The file a command resolves to. A name with a path is resolved as given; a bare name is tried with each PATHEXT entry, in
 // order, in each PATH directory, and the first regular file wins.
 function resolvedFile(name, cwd, env, exists) {
@@ -114,7 +116,7 @@ function assertShimLineSafe(values) {
 function shimInvocation(file, args, env) {
   assertShimLineSafe([file, ...args]);
   const line = [cmdEscape(file), ...args.map(shimArgument)].join(' ');
-  return { file: env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c', `"${line}"`] };
+  return { file: environmentValue(env, 'ComSpec', 'win32') || 'cmd.exe', args: ['/d', '/s', '/c', `"${line}"`] };
 }
 // On Windows every command runs under the wrapper, which keeps its process tree addressable. A .cmd or .bat file is
 // sent to the wrapper as an already-escaped interpreter line with verbatim arguments; other commands use ordinary
@@ -238,14 +240,16 @@ function startConfiguredChild(
   const stdin = app.stdin === 'pipe' ? 'pipe' : 'ignore';
   const child = spawnChild(launch.file, [...launch.args, ...(group?.args ?? [])], {
     cwd,
-    env: {
-      ...NO_BUILD_SERVERS,
-      ...inheritedEnv,
-      ...group?.env,
-      ...app.devServer.env,
-      ...(mirageUrl ? { PAQVILO_MIRAGE_URL: mirageUrl } : {}),
-      PAQVILO_CODE_APP: app.name,
-    },
+    env: mergeEnvironments(
+      [
+        NO_BUILD_SERVERS,
+        inheritedEnv,
+        group?.env,
+        app.devServer.env,
+        { ...(mirageUrl ? { PAQVILO_MIRAGE_URL: mirageUrl } : {}), PAQVILO_CODE_APP: app.name },
+      ],
+      platform,
+    ),
     shell: false,
     // POSIX: the child leads its process group. Windows: the wrapper stays out of the job that ends with this process, so
     // it outlives a killed owner and ends the tree it started.

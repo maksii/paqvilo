@@ -130,6 +130,40 @@ test('a companion gets the program folders and the machine names of its runtime,
   assert.equal(values.get('MSBUILDDISABLENODEREUSE'), '0', 'the env of the service wins');
 });
 
+test(
+  'a Windows companion reads its own settings in any spelling (win32 only)',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-companion-names-'));
+    ownedFixture(t).remove(() => removeFixtureDirectory(directory));
+    await fs.writeFile(path.join(directory, 'start.mjs'), report);
+    await fs.writeFile(path.join(directory, '.env'), 'Ctso_File_Setting=file\n');
+    const shared = process.env.DOTNET_CLI_USE_MSBUILD_SERVER;
+    ownedFixture(t).add(() => {
+      delete process.env.DOTNET_CLI_USE_MSBUILD_SERVER;
+      if (shared !== undefined) process.env.DOTNET_CLI_USE_MSBUILD_SERVER = shared;
+    });
+    process.env.DOTNET_CLI_USE_MSBUILD_SERVER = 'shell';
+    const passEnv = ['dotnet_Cli_Use_Msbuild_Server', 'CTSO_FILE_SETTING'];
+    const env = { path: 'contoso-tools', useSharedCompilation: 'true', port: '1', mirage_csrf: 'own' };
+    const companions = await startCompanions([{ ...parse({ passEnv, env }), dir: directory }], {
+      csrf: 'issued',
+      attach: async () => {},
+      onFailure() {},
+      onRestoreFailure() {},
+    });
+    await companions.close();
+    const received = Object.entries(JSON.parse(await fs.readFile(path.join(directory, 'environment.json'), 'utf8')));
+    const valuesOf = (wanted) => received.filter(([name]) => name.toUpperCase() === wanted).map(([, value]) => value);
+    assert.deepEqual(valuesOf('PATH'), ['contoso-tools'], 'env replaces an inherited name');
+    assert.deepEqual(valuesOf('USESHAREDCOMPILATION'), ['true'], 'env replaces a default');
+    assert.deepEqual(valuesOf('DOTNET_CLI_USE_MSBUILD_SERVER'), ['shell'], 'passEnv replaces a default');
+    assert.deepEqual(valuesOf('CTSO_FILE_SETTING'), ['file'], 'passEnv finds the name in the .env file');
+    assert.notDeepEqual(valuesOf('PORT'), ['1'], 'the allocated port stays');
+    assert.deepEqual(valuesOf('MIRAGE_CSRF'), ['issued'], 'the names Mirage supplies stay its own');
+  },
+);
+
 const script = `
 import fs from 'node:fs';
 const { CUSTOM_ROOT, LOCAL_SETTING, MIRAGE_CLIENT_SECRET, MIRAGE_CSRF, MIRAGE_CLIENT_ID, MIRAGE_AUTHORITY_URL } = process.env;

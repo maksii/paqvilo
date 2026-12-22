@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseEnv } from 'node:util';
+import { environmentValue } from '../../lense/environment-names.mjs';
 import { companionProcessOptions } from './startup-profiles.mjs';
 
 function localEnvironment(dir) {
@@ -20,7 +21,8 @@ export function companionEnvironment(service) {
     if (Object.hasOwn(process.env, key)) selected[key] = process.env[key];
     else {
       local ??= localEnvironment(service.dir);
-      if (Object.hasOwn(local, key)) selected[key] = local[key];
+      const value = environmentValue(local, key);
+      if (value !== undefined) selected[key] = value;
     }
   }
   return selected;

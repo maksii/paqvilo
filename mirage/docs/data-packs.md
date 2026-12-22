@@ -309,6 +309,7 @@ profiles:
   environment. The process still runs as trusted local code.
 - A .NET build in a service starts no shared build server: Mirage sets `MSBUILDDISABLENODEREUSE=1`,
   `DOTNET_CLI_USE_MSBUILD_SERVER=0` and `UseSharedCompilation=false`. A value in `env` or `passEnv` takes precedence.
+- On Windows the case of a name in `env`, `passEnv` and the `.env` file does not matter.
 - With [Azure SDK endpoints](azure-sdk-endpoints.md) on, the child also gets `MIRAGE_AZURE_STORAGE_CONNECTION_STRING` and
   `MIRAGE_SERVICEBUS_CONNECTION_STRING`. `${storageConnectionString}` and `${serviceBusConnectionString}` place them in
   `env` or `environmentVariables`. Mirage masks them like the client secret.

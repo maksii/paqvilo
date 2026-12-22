@@ -223,7 +223,8 @@ an online session.
   expanded or executed. A bare name resolves on `PATH` with each `PATHEXT` extension; a name with a path is used as
   written. An `npm` command needs `npm_execpath`, or give the Node executable and npm CLI path. An element containing
   NUL or a line break is refused when the configuration is read.
-- `cwd`: relative to the app directory. `env`: string environment values.
+- `cwd`: relative to the app directory. `env`: string environment values. A value replaces the inherited one; on Windows
+  the case of a name does not matter.
 - `timeoutMs`: start-up hang guard, an integer from 1000 to 300000 (default 120000). It ends only a wait for a server
   that never answers; the error names the app, origin and bound.
 

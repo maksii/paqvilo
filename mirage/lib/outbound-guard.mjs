@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { environmentValue, mergeEnvironments } from '../../lense/environment-names.mjs';
 import { compileCached, compileCacheKey, compilerIdentity } from './compile-cache.mjs';
 import { dotnetCompile } from './clr-dotnet.mjs';
 import { dotnetToolchain } from './clr-toolchain.mjs';
@@ -84,13 +85,16 @@ export function outboundGuard(rewrites, { toolchain = dotnetToolchain(), run = s
       if (!toolchain && command[0] && isDotnet(command[0]))
         throw new Error('outbound: loopback-only needs a .NET SDK 10 or later to guard a .NET companion service.');
       const proxies = new Set(proxyVariables(env));
-      return {
-        ...Object.fromEntries(Object.entries(env).filter(([name]) => !proxies.has(name))),
-        PAQVILO_OUTBOUND_REWRITES: rules,
-        // Quoted: the installation folder may contain spaces.
-        NODE_OPTIONS: ['--require ' + JSON.stringify(NODE_GUARD), env.NODE_OPTIONS].filter(Boolean).join(' '),
-        DOTNET_STARTUP_HOOKS: [hook, env.DOTNET_STARTUP_HOOKS].filter(Boolean).join(path.delimiter),
-      };
+      const after = (guard, name, separator) => [guard, environmentValue(env, name)].filter(Boolean).join(separator);
+      return mergeEnvironments([
+        Object.fromEntries(Object.entries(env).filter(([name]) => !proxies.has(name))),
+        {
+          PAQVILO_OUTBOUND_REWRITES: rules,
+          // Quoted: the installation folder may contain spaces.
+          NODE_OPTIONS: after('--require ' + JSON.stringify(NODE_GUARD), 'NODE_OPTIONS', ' '),
+          DOTNET_STARTUP_HOOKS: after(hook, 'DOTNET_STARTUP_HOOKS', path.delimiter),
+        },
+      ]);
     },
   };
 }
