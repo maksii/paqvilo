@@ -3,7 +3,7 @@
 // Id that names a row while the key names none, and a key that names a row while the Id names none, are refused; when both
 // name none, the row is created with that Id.
 import { DataError } from './data-error.mjs';
-import { missingKeyError } from './dataverse-odata.mjs';
+import { missingKeyError } from './entity-reference.mjs';
 
 const EMPTY = '00000000-0000-0000-0000-000000000000';
 const DEFAULT_LANGUAGE = 1033;

@@ -8,6 +8,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import { copyState, createSimulator, readStateFile, stateFileHolder } from '../api.mjs';
 import { pagedRecordsOf } from '../lib/record-tables.mjs';
 import { flowVault } from '../lib/flow-vault.mjs';
@@ -237,6 +238,79 @@ test('a copy never replaces a state or its data, keeps the caches of the folder 
   const before = await tree(path.join(dir, 'copy'));
   await assert.rejects(copyState(stateFile, target), { code: 'StateFileExists' });
   assert.deepEqual(await tree(path.join(dir, 'copy')), before);
+});
+
+test('a file that is no state is neither copied, read nor started on, and nothing is made for it', async (t) => {
+  const { dir, stateFile } = await prepared(t, { persistence: { journalThresholdBytes: 0 } });
+  const [header, ...lines] = (await fs.readFile(stateFile, 'utf8')).split('\n');
+  const folderFiles = await fs.readdir(path.join(dir, 'source'), { recursive: true, withFileTypes: true });
+  const pages = folderFiles.find((entry) => entry.isFile() && entry.parentPath.includes('.records'));
+  const files = {
+    text: 'just text',
+    empty: '',
+    'JSON list': '[{"tables":{}}]',
+    'JSON number': '5',
+    'JSON null': 'null',
+    'package.json': '{"name":"contoso","version":"1.0.0","settings":{}}',
+    'discovery file': JSON.stringify({ version: 1, pid: 1, url: 'http://127.0.0.1:4100', stateFile }),
+    'half a state': '{"version":1,"tables":{',
+    'two states': '{"version":1}{"version":1}',
+    'compressed state': gzipSync('{"version":1,"tables":{}}'),
+    'journal without its header': lines.join('\n'),
+    'journal without a transaction': header + '\n',
+    'record page': await fs.readFile(path.join(pages.parentPath, pages.name)),
+  };
+  for (const [name, content] of Object.entries(files)) {
+    const file = path.join(dir, 'wrong', name);
+    const target = path.join(dir, 'copy', name, 'state.json');
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, content);
+    const refused = (error) => {
+      assert.equal(error.code, 'StateFileInvalid', `${name}: ${error.message}`);
+      assert.equal(error.status, 400, name);
+      assert.ok(error.message.includes(file), error.message);
+      return true;
+    };
+    await assert.rejects(copyState(file, target), refused);
+    await assert.rejects(copyLiveState(file, target), refused);
+    await assert.rejects(start(t, dir, target, { seedState: file }), refused);
+    if (name !== 'journal without a transaction') {
+      await assert.rejects(readStateFile(file), refused);
+      await assert.rejects(start(t, dir, file), refused);
+    }
+    assert.deepEqual(await fs.readFile(file), Buffer.from(content), `${name} is left as it is`);
+  }
+  // This release does not know what else belongs to a state of a newer one.
+  for (const [name, text] of [
+    ['newer journal', '{"$paqvilo":"mirage-state-journal-v9"}\n{"op":"begin"}\n'],
+    ['newer state', '{"version":99,"tables":{}}'],
+  ]) {
+    const file = path.join(dir, 'wrong', name);
+    await fs.writeFile(file, text);
+    await assert.rejects(copyState(file, path.join(dir, 'copy', name, 'state.json')), { code: 'StateVersion' });
+  }
+  const folder = { code: 'StateFileInvalid', status: 400, message: /it is a folder/ };
+  await assert.rejects(readStateFile(path.join(dir, 'source')), folder);
+  await assert.rejects(start(t, dir, path.join(dir, 'source')), folder);
+  await assert.rejects(copyState(path.join(dir, 'source'), path.join(dir, 'copy/folder/state.json')), {
+    code: 'StateFileNotFound',
+  });
+  await assert.rejects(copyState(path.join(dir, 'none'), path.join(dir, 'copy/none/state.json')), {
+    code: 'StateFileNotFound',
+  });
+  await assert.rejects(fs.stat(path.join(dir, 'copy')), { code: 'ENOENT' });
+});
+
+test('a state that lacks sections is still one: it is copied and started on', async (t) => {
+  const dir = await folder(t);
+  for (const [index, state] of [{}, { version: 1 }, { simulator: {} }, { settings: {} }].entries()) {
+    const file = path.join(dir, `state-${index}.json`);
+    const target = path.join(dir, `copy-${index}`, 'state.json');
+    await fs.writeFile(file, JSON.stringify(state));
+    await copyState(file, target);
+    assert.deepEqual(await readStateFile(target), state);
+  }
+  await start(t, dir, path.join(dir, 'copy-0', 'state.json'));
 });
 
 test(

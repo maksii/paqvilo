@@ -39,14 +39,14 @@ const ownPreset = (state, id) => {
 };
 
 // Where a preset comes from, or null for one the user stored in the state: its rules follow no pack.
-function presetSource(state, libraries, id) {
+export function presetSource(state, libraries, id) {
   const library = libraryWith(libraries, id);
   if (!library || ownPreset(state, id)) return null;
   return { preset: id, pack: presetDescriptor(library, id).pack ?? null };
 }
 
 // A preset as its library defines it, without the imported tables and mappings.
-function presetBody(state, libraries, id, options) {
+export function presetBody(state, libraries, id, options) {
   const own = ownPreset(state, id);
   if (own) return own;
   const library = libraryWith(libraries, id);
@@ -118,7 +118,7 @@ function followPack(stored, receipt, loaded) {
   return { plugins: changed ? plugins : stored, rules, report, changed };
 }
 
-const title = ({ preset, pack }) => `preset '${preset}'` + (pack ? ` of data pack '${pack}'` : '');
+export const presetTitle = ({ preset, pack }) => `preset '${preset}'` + (pack ? ` of data pack '${pack}'` : '');
 
 function driftFinding(source, stored, current, conflicts) {
   const rules = conflicts.map(({ id, reason }) => `${id} (${reason})`).join(', ');
@@ -130,7 +130,7 @@ function driftFinding(source, stored, current, conflicts) {
     current,
     rules: conflicts,
     message:
-      `The rules of ${title(source)} differ from the kept state (stored version ${stored}, current version ${current}): ${rules}. ` +
+      `The rules of ${presetTitle(source)} differ from the kept state (stored version ${stored}, current version ${current}): ${rules}. ` +
       `The stored rules stay in use. Start with ${REFRESH_RULES} to replace them with the rules of the loaded pack.`,
   };
 }
@@ -147,7 +147,7 @@ function followedFinding(source, stored, current, report) {
     stored,
     current,
     ...changes,
-    message: `The kept state takes over the changed rules of ${title(source)}: ${text.join('; ')}.`,
+    message: `The kept state takes over the changed rules of ${presetTitle(source)}: ${text.join('; ')}.`,
   };
 }
 
@@ -155,7 +155,7 @@ const unavailableFinding = (source, reason) => ({
   code: 'PACK_RULES_UNAVAILABLE',
   severity: 'warning',
   ...source,
-  message: `The rules of ${title(source)} could not be read (${reason}). The kept state uses its stored rules.`,
+  message: `The rules of ${presetTitle(source)} could not be read (${reason}). The kept state uses its stored rules.`,
 });
 
 // The rules of the loaded preset (undefined when it has none). Without declared `plugins` they are only known by running
@@ -163,7 +163,7 @@ const unavailableFinding = (source, reason) => ({
 // null says that there was no need to run it.
 function loadedRules(state, libraries, id, { refreshRules }) {
   const body = presetBody(state, libraries, id, { declaredOnly: true });
-  if (!body.generator) return body.plugins;
+  if (!body.generator || body.plugins) return body.plugins;
   const mayHold = Boolean(state.provenance?.presetRules) || state.plugins.length > 0;
   return refreshRules || mayHold ? presetBody(state, libraries, id).plugins : null;
 }
@@ -241,7 +241,7 @@ function unloadable(state, rule, cause, { stateFile, configured, libraries, appl
     owner = ` of dataset '${slice[0]}' of data pack '${pack}'`;
     ways = [`--refresh-dataset ${slice[0]} to replace that dataset`];
   } else if (source) {
-    owner = receipt ? ` of ${title(source)}` : `, probably of an earlier version of ${title(source)}`;
+    owner = receipt ? ` of ${presetTitle(source)}` : `, probably of an earlier version of ${presetTitle(source)}`;
     ways = [`${REFRESH_RULES} to use the rules of the loaded pack`];
   }
   if (!applying) ways.push('--preset-mode always with a preset to replace the local data');

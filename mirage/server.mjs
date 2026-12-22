@@ -28,6 +28,7 @@ import { createDashboardRoutes, routes as DASHBOARD_ROUTES } from './lib/sim-das
 import { createPackRoutes, routes as PACK_ROUTES } from './lib/sim-pack-routes.mjs';
 import { createPackState, createPackStateRoutes, routes as PACK_STATE_ROUTES } from './lib/pack-state.mjs';
 import { recordPresetRules } from './lib/pack-rules.mjs';
+import { recordPresetVersion } from './lib/preset-version.mjs';
 import {
   createEnvironmentRoutes,
   environmentVariableTable as sharedEnvironmentVariableTable,
@@ -159,6 +160,7 @@ import { emptyUnmappedLiquidFetchXml, observedLiquidEntityRead } from './lib/liq
 import { pagePathRefusal, pageQueryRefusal } from './lib/page-request-validation.mjs';
 import { observedPageErrorResponse, platformErrorDocument } from './lib/page-error-presentation.mjs';
 import { importedPermissions, initialState } from './lib/bootstrap.mjs';
+import { refreshReferencedTables } from './lib/referenced-tables.mjs';
 import { permissionCopyFinding } from './lib/permission-copies.mjs';
 import { contentPolicyDefaults as resolvePolicyDefaults } from './lib/content-policy-defaults.mjs';
 import { withFileSourceMap, identityMapUrl } from '../lense/source-map.mjs';
@@ -1874,6 +1876,7 @@ async function startSimulator(options) {
   const webApiTables = () => webApiTablesOf(sources().portal);
   portalGroup?.apiTables.push(webApiTables);
   portalGroup?.profiles.push(() => sources().activeProfiles);
+  portalGroup?.portals.push(() => sources().portal);
   const solutionBindings = (state) => {
     const bindings = portalGroup ? sharedProfileBindings(portalGroup.profiles) : sources().activeProfiles;
     return {
@@ -1894,13 +1897,16 @@ async function startSimulator(options) {
       }),
     };
   };
-  const applySolutions = (state, { owned = false } = {}) =>
-    applySolutionData(state, sources().solutionData, {
+  const applySolutions = (state, { owned = false } = {}) => {
+    const { portal: site, solutionData: metadata, generatedPresets: presetLibrary } = sources();
+    const applied = applySolutionData(state, metadata, {
       owned,
-      presetLibrary: sources().generatedPresets,
+      presetLibrary,
       webApiTables: portalGroup ? portalGroup.apiTables.flatMap((tables) => tables()) : webApiTables(),
       ...solutionBindings(state),
     });
+    return refreshReferencedTables(applied, portalGroup ? portalGroup.portals.map((read) => read()) : [site], metadata);
+  };
   const startPermissionIds = new Set(importedPermissions(portal).map((rule) => rule.id));
   const compilePermissions = (state) => {
     // Compile imported permissions from the requesting website even if a different site led a previous start.
@@ -2327,17 +2333,12 @@ async function startSimulator(options) {
   startupPhase('state-composition');
   if (sharedOrganization) {
     // Attach the website projection without seeding, importing the organization or registering events twice.
-    await store.transact(
-      async () => {
-        const state = store.snapshot(undefined, { forkTables: true });
-        for (const [logical, mapping] of Object.entries(bootstrapState.mappings)) {
-          state.mappings[logical] ??= mapping;
-          state.tables[logical] ??= [];
-        }
-        await replaceCompiledState(state, { nested: true });
-      },
-      { isolated: true },
-    );
+    const attach = () =>
+      store.transact(() => replaceCompiledState(store.snapshot(undefined, { forkTables: true }), { nested: true }), {
+        isolated: true,
+      });
+    // The first site's start has ended: at a simulation level this one's sources are a publication, as a reload's are.
+    await (storageAdapter ? storageAdapter.bootstrap(attach, () => store.state) : attach());
   } else {
     // The organization adds again what this stage resets; the last stage saves both.
     await store.initialize(() => replaceCompiledState(store.state), { deferSave: true });
@@ -4685,6 +4686,7 @@ async function startSimulator(options) {
     resetDatasetSlices(state, preset);
     applyPresetSections(state, preset, name);
     recordPresetRules(state, name, preset, [generatedPresets, builtinPresets]);
+    recordPresetVersion(state, name, preset, [generatedPresets, builtinPresets]);
     await addProfileDatasets(state);
     // Scenarios adjust persona/permissions in the same state replacement as their preset.
     if (adjust) await adjust(state);
@@ -11757,6 +11759,7 @@ async function startSimulator(options) {
     // The site's host application user exists with the site on the platform: a local one is created at start, so no
     // portal request (a rejected write, a Liquid POST) is the one that adds it. Idempotent; live mode creates none.
     if (config().mode !== 'live' && portal.website) await portalApplicationUser();
+    if (!sharedOrganization) store.declarePlatformTables();
     if (dataverseConfig.enabled && !sharedOrganization) {
       dataverseCertificate = dataverseConfig.tls ? await ensureCertificate(dataverseCertificatePath) : null;
       // The Arc challenge's secret files sit beside the project state (.paqvilo/mirage/); other shapes need no secret directory.

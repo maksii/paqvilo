@@ -14,6 +14,8 @@ export function configurationPresetDiagnostics(
 
 export interface PresetDescriptor extends JsonObject {
   name: string;
+  /** Recorded when the preset is applied; a kept state warns when the loaded pack has another version. */
+  version?: string | number;
 }
 /** The descriptor of one preset without its body, or null when the library has none. */
 export function presetDescriptor(library: PresetLibrary, id: string): PresetDescriptor | null;
@@ -21,7 +23,8 @@ export function presetDescriptor(library: PresetLibrary, id: string): PresetDesc
 export function defineLazyPreset(
   library: PresetLibrary,
   id: string,
-  entry: JsonObject,
+  /** `plugins` and `version` beside `load` or `createOwned` are read without generating the body. */
+  entry: JsonObject & { version?: string | number },
   options?: {
     pack?: string;
     finish?: (body: JsonObject, context?: { owned?: boolean }) => JsonObject;

@@ -3,37 +3,11 @@ import { requiredArgument } from './required-argument.mjs';
 import { portalField as field } from './importer.mjs';
 import { applyPlatformConfig } from './platform-config.mjs';
 import { bootstrapPresetLibrary } from './presets.mjs';
-import { pluralizeEntitySetName, standardTable } from './solution-standard.mjs';
+import { TABLE_NAME, activePermissions, addReferencedTables } from './referenced-tables.mjs';
 
-/* NOSONAR */ function ensureImportedTable(entity, { mappings, tables, metadata, missing }) {
-  if (!entity || !/^[a-z][a-z0-9_]*$/i.test(entity)) return;
-  entity = entity.toLowerCase();
-  if (!mappings[entity]) {
-    const imported = metadata?.mappings?.[entity];
-    if (imported) {
-      const { fieldMetadata: _fields, schemaComplete: _complete, ...mapping } = imported; // NOSONAR: binding is excluded from the rest object or is a placeholder
-      mappings[entity] = structuredClone(mapping);
-    } else {
-      const standard = standardTable(entity);
-      mappings[entity] = {
-        entitySet: standard?.entitySet ?? pluralizeEntitySetName(entity),
-        entitySetSource: standard ? 'dataverse-reference' : 'pluralized',
-        idColumn: standard?.primaryIdAttribute ?? `${entity}id`,
-        idColumnSource: standard ? 'dataverse-reference' : 'convention',
-        ...(standard?.primaryNameAttribute ? { nameColumn: standard.primaryNameAttribute } : {}),
-        relationships: {},
-        inferred: true,
-      };
-      if (metadata?.mappings) missing.add(entity);
-    }
-  }
-  tables[entity] ??= [];
-}
-
-function addImportedPermission(record, { ensure, roles, permissions, importDiagnostics }) {
+function addImportedPermission(record, { roles, permissions, importDiagnostics }) {
   const entity = field(record, 'entitylogicalname');
-  ensure(entity);
-  if (!entity || !/^[a-z][a-z0-9_]*$/i.test(entity)) {
+  if (!entity || !TABLE_NAME.test(entity)) {
     importDiagnostics.push({
       code: 'PERMISSION_ENTITY_UNRESOLVED',
       id: record.id,
@@ -99,14 +73,12 @@ function addImportedPermission(record, { ensure, roles, permissions, importDiagn
     });
 }
 
-const activePermissions = (portal) =>
-  portal.records.filter((r) => r.kind === 'tablepermission' && Number(field(r, 'statecode', 0)) !== 1);
 const roleNames = (portal) => new Map(portal.records.filter((r) => r.kind === 'webrole').map((r) => [r.id, r.name]));
 
 /** The local copies of the exported table permissions, as a new state gets them. */
 export function importedPermissions(portal) {
   const permissions = [];
-  const context = { ensure: () => {}, roles: roleNames(portal), permissions, importDiagnostics: [] };
+  const context = { roles: roleNames(portal), permissions, importDiagnostics: [] };
   for (const record of activePermissions(portal)) addImportedPermission(record, context);
   return permissions;
 }
@@ -126,27 +98,9 @@ export function initialState(
   const permissions = [];
   const importDiagnostics = [];
   const roles = roleNames(portal);
-  const missing = new Set();
-  const ensure = (entity) => ensureImportedTable(entity, { mappings, tables, metadata, missing });
-  for (const record of activePermissions(portal)) {
-    addImportedPermission(record, { ensure, roles, permissions, importDiagnostics });
-  }
-  for (const template of new Set(Object.values(portal.templates)))
-    for (const match of template.source.matchAll(/<(?:entity|link-entity)\b[^>]*\bname\s*=\s*["'](\w+)["']/gi))
-      ensure(match[1]);
-  for (const form of [...portal.forms, ...portal.lists]) ensure(form.entityName);
-  for (const [name, value] of Object.entries(portal.settings ?? {})) {
-    const table = /^Webapi\/([a-z][a-z0-9_]*)\/enabled$/i.exec(name)?.[1];
-    if (table && String(value).toLowerCase() === 'true') ensure(table);
-  }
-  for (const entity of [...missing].sort(/* NOSONAR: preserve default string coercion */))
-    importDiagnostics.push({
-      code: 'TABLE_METADATA_MISSING',
-      entity,
-      entitySet: mappings[entity].entitySet,
-      message:
-        'The portal references this table, but no selected solution layer defines it; its entity set and primary key use the documented Dataverse catalogue or the pluralization fallback.',
-    });
+  for (const record of activePermissions(portal))
+    addImportedPermission(record, { roles, permissions, importDiagnostics });
+  importDiagnostics.push(...addReferencedTables({ mappings, tables }, [portal], metadata));
   const anonymous = portal.records
     .filter((r) => r.kind === 'webrole' && field(r, 'anonymoususersrole', false))
     .map((r) => r.name);

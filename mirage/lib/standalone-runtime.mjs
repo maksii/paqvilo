@@ -400,6 +400,7 @@ function profileDefaultLocation({ setup, project }) {
     library: () => boot.presetLibrary,
     preset: options.preset,
     applying: startupPreset.applied,
+    mergesPresets: true,
     stateFile,
     refreshRules: options.refreshRules,
     diagnostic: (entry) => sourceDiagnostic(entry),

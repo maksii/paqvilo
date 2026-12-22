@@ -33,6 +33,7 @@ import { createFederatedSignIn } from './sign-in-federation.mjs';
 import { CLAIM_TYPES, FederationProblem } from './identity-federation.mjs';
 
 import { PROVIDER_PREFIXES as SETTING_PREFIX } from './identity-provider-settings.mjs';
+import { EXTERNAL_IDENTITY as IDENTITY_TABLE, INVITE_REDEMPTION as REDEMPTION_TABLE } from './platform-tables.mjs';
 
 /**
  * The portal side of external sign-in.
@@ -136,7 +137,6 @@ const keptClaims = (claims, skip = [], limit = 30) =>
   );
 // ASP.NET Identity's external sign-in cookie lives five minutes.
 const EXTERNAL_LIFETIME_MS = 5 * 60 * 1000;
-const IDENTITY_TABLE = 'adx_externalidentity';
 const INVITATION_TABLE = 'adx_invitation';
 // adx_invitation (Dataverse reference): adx_type Single 756150000 / Group 756150001;
 // statuscode Redeemed 756150001.
@@ -147,7 +147,6 @@ const INVITATION_GROUP = 756150001;
 const INVITATION_REDEEMED = 756150001;
 // The one answer of every refused invitation code, re-rendered with 200 (hosted session F4 AUTH-05d).
 const INVALID_INVITATION = 'Invalid invitation code.';
-const REDEMPTION_TABLE = 'adx_inviteredemption';
 const LEDGER_LIMIT = 200;
 const WEB_ROLE_TABLES = new Set(['adx_webrole', 'mspp_webrole', 'powerpagecomponent']);
 
@@ -398,34 +397,6 @@ export function createExternalSignIn({
       })
       .finish({ status: 201, rowCount: 1 });
   };
-  /** The documented adx_externalidentity table (Dataverse reference), when the data does not define it. */
-  const ensureIdentityTable = () => {
-    const mappings = (store.state.mappings ??= {});
-    const contact = contactMapping();
-    if (!mappings[IDENTITY_TABLE])
-      mappings[IDENTITY_TABLE] = {
-        entitySet: 'adx_externalidentities',
-        entitySetSource: 'dataverse-reference',
-        idColumn: 'adx_externalidentityid',
-        idColumnSource: 'dataverse-reference',
-        nameColumn: 'adx_username',
-        relationships: {
-          adx_contactid: {
-            entity: 'contact',
-            from: 'adx_contactid',
-            to: contact?.idColumn ?? 'contactid',
-            many: false,
-            schemaName: 'adx_contact_externalidentity',
-            type: 'many-to-one',
-            partner: 'adx_contact_externalidentity',
-          },
-        },
-        inferred: true,
-      };
-    store.state.tables ??= {};
-    store.state.tables[IDENTITY_TABLE] ??= [];
-    return store.resolveMapping(IDENTITY_TABLE);
-  };
   const addLedger = (entry) => {
     const simulator = (store.state.simulator ??= {});
     simulator.signInRegistrations = [...ledger(), { at: new Date(now()).toISOString(), ...entry }].slice(-LEDGER_LIMIT);
@@ -434,7 +405,7 @@ export function createExternalSignIn({
   // posts in process, never on the synchronous I/O bridge.
   /** Inside a transaction: an adx_externalidentity row linking the subject to the contact. */
   const createIdentityRow = async (provider, subject, contactId, kind, extra = {}) => {
-    const mapping = ensureIdentityTable();
+    const mapping = store.ensurePlatformTable(IDENTITY_TABLE);
     const contact = contactById(contactId);
     const row = await createRow(IDENTITY_TABLE, {
       [mapping.idColumn]: randomUUID(),
@@ -1510,22 +1481,6 @@ export function createExternalSignIn({
       ),
     ].filter((roleId) => known.has(roleId));
   }
-  /** The adx_inviteredemption activity table (Dataverse reference), when the data does not define it. */
-  const redemptionMapping = () => {
-    const mappings = (store.state.mappings ??= {});
-    mappings[REDEMPTION_TABLE] ??= {
-      entitySet: 'adx_inviteredemptions',
-      entitySetSource: 'dataverse-reference',
-      idColumn: 'activityid',
-      idColumnSource: 'dataverse-reference',
-      nameColumn: 'subject',
-      relationships: {},
-      inferred: true,
-    };
-    store.state.tables ??= {};
-    store.state.tables[REDEMPTION_TABLE] ??= [];
-    return store.resolveMapping(REDEMPTION_TABLE);
-  };
   /**
    * Inside a transaction: the documented redemption effects (account, web roles, redemption state) and the
    * adx_inviteredemption activity regarding the invitation, whose subject names the redeeming user (hosted session F4).
@@ -1557,7 +1512,7 @@ export function createExternalSignIn({
         : {}),
       ...(done ? { statuscode: INVITATION_REDEEMED } : {}),
     });
-    const redemption = redemptionMapping();
+    const redemption = store.ensurePlatformTable(REDEMPTION_TABLE);
     await createRow(redemption.logicalName, {
       [redemption.idColumn]: randomUUID(),
       subject: String(subject ?? contactName(contactById(contactId)) ?? ''),

@@ -26,6 +26,8 @@ import {
   takeNativeFormContactAssociation,
 } from './native-form-association.mjs';
 import { recordPresetRules } from './pack-rules.mjs';
+import { recordPresetVersion } from './preset-version.mjs';
+import { PLATFORM_TABLES, SITE_MEMBERSHIPS } from './platform-tables.mjs';
 import { ruleApplies } from './rule-switches.mjs';
 import {
   builtinPresets,
@@ -4993,11 +4995,39 @@ export class DataStore {
   storeSiteMembership(logical) {
     const derived = this.virtualTable(logical);
     if (!derived?.mapping?.siteMembership || own(this.state.tables, logical) || this.liveData()) return;
-    this.state.mappings[logical] ??= clone(derived.mapping);
+    this.#addPlatformMapping(logical, clone(derived.mapping));
     // Row by row: a journaled state file takes the rows of a new table from the row operations only.
     const rows = [];
     this.state.tables[logical] = rows;
     for (const row of derived.rows) this.insertRow(logical, rows, clone(row));
+  }
+  // A mapping that the runtime declares itself is no schema change of a user: the storage adapter accepts it at every
+  // simulation level (simulation-persistence.mjs platformMapping).
+  #addPlatformMapping(logical, mapping) {
+    this.state.mappings ??= {};
+    if (this.state.mappings[logical]) return;
+    this.state.mappings[logical] = mapping;
+    this.storageAdapter?.platformMapping(logical, mapping);
+  }
+  #platformMapping(logical) {
+    return PLATFORM_TABLES[logical](this.state.mappings?.contact?.idColumn ?? 'contactid');
+  }
+  /** The mapping of a table that the runtime keeps rows in, added with its empty table when the data does not define it. */
+  ensurePlatformTable(logical) {
+    this.#addPlatformMapping(logical, this.#platformMapping(logical));
+    this.state.tables ??= {};
+    this.state.tables[logical] ??= [];
+    return this.resolveMapping(logical);
+  }
+  /** Names these mappings to the storage adapter before any is added: an imported state can already have them. */
+  declarePlatformTables() {
+    if (!this.storageAdapter) return;
+    for (const logical of Object.keys(PLATFORM_TABLES))
+      this.storageAdapter.platformMapping(logical, this.#platformMapping(logical));
+    for (const logical of SITE_MEMBERSHIPS) {
+      const mapping = this.virtualTable(logical)?.mapping;
+      if (mapping?.siteMembership) this.storageAdapter.platformMapping(logical, clone(mapping));
+    }
   }
   liveData() {
     return this.state.simulator?.mode === 'live';
@@ -9472,6 +9502,7 @@ export class DataStore {
           const fileRows = owned ? Object.entries(this.state.tables ?? {}).filter(([table]) => owned(table)) : [];
           applyPresetSections(this.state, preset, { owned: true });
           recordPresetRules(this.state, name, preset, [generatedPresets, builtinPresets]);
+          recordPresetVersion(this.state, name, preset, [generatedPresets, builtinPresets], { merges: true });
           if (fileRows.length) this.state.tables ??= {};
           for (const [table, rows] of fileRows) this.state.tables[table] = rows;
           this.state = normalizeState(this.state, this.presetLibrary, this.platformConfig, true);

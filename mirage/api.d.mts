@@ -75,7 +75,7 @@ export interface DataPack extends JsonObject {
 export type PackSource = string | URL | DataPack;
 export type LoadedPacks = DataPack[] & { readonly diagnostics: Diagnostic[] };
 /** Presets by ID. A body is generated when it is first read. */
-export type PresetLibrary = Record<string, JsonObject>;
+export type PresetLibrary = Record<string, JsonObject & { version?: string | number }>;
 
 /** The persistent state: mappings, tables, permissions, presets and the simulator's settings. */
 export interface RuntimeState extends JsonObject {
@@ -589,8 +589,8 @@ export function applySolutionData(
 ): RuntimeState;
 
 /**
- * Copies a closed state file with everything that belongs to it. A state that a runtime holds is refused, and so is a
- * destination that has a state.
+ * Copies a closed state file with everything that belongs to it. A state that a runtime holds is refused, and so are a
+ * destination that has a state and a file that is no state (`StateFileInvalid`).
  */
 export function copyState(
   from: string,

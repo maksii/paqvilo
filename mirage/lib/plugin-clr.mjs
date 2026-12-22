@@ -30,7 +30,7 @@ import {
 import { delegatedPluginParent } from './plugin-delegation.mjs';
 import { internalStageContext, internalStageSource, internalStepReference } from './plugin-internal-stage.mjs';
 import { standardFieldDefinition } from './dataverse-standard.mjs';
-import { fileColumnKind } from './dataverse-files.mjs';
+import { fileColumnKind } from './dataverse-file-columns.mjs';
 import { collectPackExport } from './pack-exports.mjs';
 import { workflowAssemblies } from './clr-workflow-assemblies.mjs';
 import { inspectAssembly } from './clr-assembly-reader.mjs';

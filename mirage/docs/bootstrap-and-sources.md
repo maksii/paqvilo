@@ -74,8 +74,14 @@ metadata and packs supply project behaviour. State writes follow the
   folder that is new when it compares every file.
 - When the operating system reports that file events were lost, the watcher compares the watched files and reloads what
   changed. A notice about files that did not change starts no reload. Until the comparison is done every reload is full.
+- **New tables.** At a start on a kept state and at a full reload Mirage adds what the state lacks of the tables that
+  the sources name: those of the Solutions, and those in table permissions, FetchXML templates, basic forms, lists and
+  enabled Web API settings. A mapping or a table with rows that the state has stays as it is. A table that no selected
+  Solution defines gets an inferred mapping and the finding `TABLE_METADATA_MISSING`, which is gone once a Solution
+  defines the table, you give it another entity set or primary key, or the portal no longer names it.
 - Every other change gets a **full reload**: a Solution, plug-in or control file; a website, language, web role, table or
-  column permission, access rule or publishing state; a `Webapi/<table>/enabled` setting; a change of the data presets;
+  column permission, access rule or publishing state; a `Webapi/<table>/enabled` setting; a page part
+  that names a table no Solution defines and none did before; a change of the data presets;
   and any change that Mirage cannot prove to concern pages only. `POST /_sim/api/reload` always uses the full reload.
 - The table permissions have a source of their own. By default (`permissionSource: configured`) the first start copies
   the exported table permissions into the local state, where `/_sim/` can edit them, and a later edit of the export does

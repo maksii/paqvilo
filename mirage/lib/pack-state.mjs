@@ -1,5 +1,5 @@
 // How a kept state relates to the loaded packs, for both hosts: pack rules follow the pack before the state is
-// validated, changed datasets and rules are reported while they differ, and a refresh replaces them on request.
+// validated, a changed preset, dataset or rule is reported while it differs, and a refresh replaces them on request.
 // The administration routes are GET /_sim/api/datasets and /pack-rules, POST /datasets/<id>/refresh and
 // POST /pack-rules/refresh.
 import { sameToken } from './admin-origin.mjs';
@@ -7,6 +7,7 @@ import { STATE_ENTRY_CHECKS } from './data.mjs';
 import { DATASET_ERRORS, datasetError, nameList } from './dataset-error.mjs';
 import { preparePackRules, refreshPackRules } from './pack-rules.mjs';
 import { builtinPresets } from './presets.mjs';
+import { presetVersionFindings } from './preset-version.mjs';
 import { readStateFile } from './state-storage.mjs';
 
 const ROUTE = /^\/(?:_sim|__sim)\/api(\/(?:datasets|pack-rules)(?:\/.*)?)$/;
@@ -14,9 +15,13 @@ const ROUTE = /^\/(?:_sim|__sim)\/api(\/(?:datasets|pack-rules)(?:\/.*)?)$/;
 export const routes = Object.freeze(['/datasets', '/pack-rules']);
 
 const sliceDetails = (state, id) => state.provenance?.datasetSliceDetails?.[id];
+const isPresetVersion = ({ code }) => code === 'PRESET_DRIFT' || code === 'PRESET_VERSION_UNAVAILABLE';
+const isRules = (finding) => !finding.dataset && !isPresetVersion(finding);
 // A finding holds while the receipt it is about is the same: applying a preset, a reset or a refresh writes another.
 function receiptMark(state, finding) {
-  const receipt = finding.dataset ? sliceDetails(state, finding.dataset) : state.provenance?.presetRules;
+  let receipt = state.provenance?.presetRules;
+  if (finding.dataset) receipt = sliceDetails(state, finding.dataset);
+  else if (isPresetVersion(finding)) receipt = state.provenance?.presetVersions?.[finding.preset];
   return JSON.stringify(receipt ?? null, (key, value) => (key === 'added' ? undefined : value));
 }
 
@@ -29,13 +34,15 @@ const refreshIds = (value) => {
 /**
  * `state()` is the live state and `library()` the presets of the loaded packs. `preset` is the startup preset and
  * `applying` says that this start applies it. `datasets` are the slices of the startup profile, `groupDatasets` the
- * slice IDs of every site in a shared organization, and `sources()` what applyStartupDatasets takes.
+ * slice IDs of every site in a shared organization, and `sources()` what applyStartupDatasets takes. `mergesPresets` says
+ * that a preset replaces only its own tables, as in a runtime without a portal.
  */
 export function createPackState({
   state,
   library,
   preset,
   applying = false,
+  mergesPresets = false,
   stateFile = null,
   datasets = [],
   groupDatasets = [],
@@ -96,7 +103,7 @@ export function createPackState({
             preset: presetRules.preset,
             pack: presetRules.pack,
             count: presetRules.rules.length,
-            drift: differing.some((finding) => !finding.dataset),
+            drift: differing.some(isRules),
           }
         : null,
       drift: differing,
@@ -117,7 +124,13 @@ export function createPackState({
         stateFile,
         checks: STATE_ENTRY_CHECKS,
       });
-      for (const finding of prepared.findings) report(finding, prepared.state);
+      const versions = presetVersionFindings(prepared.state, {
+        libraries: libraries(),
+        configured: preset,
+        applying,
+        merges: mergesPresets,
+      });
+      for (const finding of [...prepared.findings, ...versions]) report(finding, prepared.state);
       return prepared;
     },
     requestedItems,
@@ -145,7 +158,7 @@ export function createPackState({
       refreshPackRules(snapshot, { libraries: libraries(), configured: preset, checks: STATE_ENTRY_CHECKS }),
     /** Forget the open findings of what was just refreshed. */
     settled(id) {
-      findings = findings.filter(({ finding }) => (id === undefined ? finding.dataset : finding.dataset !== id));
+      findings = findings.filter(({ finding }) => (id === undefined ? !isRules(finding) : finding.dataset !== id));
     },
   };
 }
@@ -183,7 +196,7 @@ export function createPackStateRoutes({ csrf, json, edit, packState, readBody })
     if (req.method === 'GET') {
       const { datasets, rules, drift } = packState.describe();
       if (relative === '/datasets') json(res, 200, { datasets, rules, drift });
-      else if (relative === '/pack-rules') json(res, 200, { rules, drift: drift.filter(({ dataset }) => !dataset) });
+      else if (relative === '/pack-rules') json(res, 200, { rules, drift: drift.filter(isRules) });
       else return false;
       return true;
     }
@@ -213,6 +226,7 @@ export async function savedStateFindings({
   preset,
   presetMode = 'always',
   library,
+  mergesPresets,
   datasets = [],
   sources,
 }) {
@@ -230,6 +244,7 @@ export async function savedStateFindings({
     library: () => library,
     preset,
     applying,
+    mergesPresets,
     stateFile,
     datasets,
     sources: () => sources,

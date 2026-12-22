@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { portalMetadataEntities, reapplySolutionMetadata } from './solution-metadata.mjs';
+import { referencedTables } from './referenced-tables.mjs';
 import { presetDescriptor } from './preset-registry.mjs';
 import { liesWithin, spellings } from './path-spellings.mjs';
 
@@ -94,6 +95,10 @@ function presetsEqual(previous, next, saved) {
   );
 }
 
+// The tables the portal names and no Solution defines: the state and the findings have them (refreshReferencedTables).
+const inferredTables = ({ portal, solutionData }) =>
+  new Set([...referencedTables(portal)].filter((name) => !solutionData?.mappings?.[name]));
+
 const profileBindings = (active) => [active.environmentVariables, active.connectionReferences];
 
 /**
@@ -101,13 +106,15 @@ const profileBindings = (active) => [active.environmentVariables, active.connect
  * reads the Solutions, applies them to the state and compiles the permissions. Each of those steps reads a known part
  * of the portal; when every such part is unchanged, the step would give what the state already has.
  *
- * `previous` and `next` hold `portal`, `generatedPresets`, `activeProfiles` and, for `previous`, `solutionMetadata`.
+ * `previous` and `next` hold `portal`, `generatedPresets`, `solutionData`, `activeProfiles` and, for `previous`,
+ * `solutionMetadata`.
  * Returns the Solution metadata for the new portal (the same object when no layout input changed), or null when the full
  * reload is needed.
  */
 export function contentReloadMetadata(previous, next, { savedPresets } = {}) {
   const unchanged =
     isDeepStrictEqual(portalMetadataEntities(previous.portal), portalMetadataEntities(next.portal)) &&
+    isDeepStrictEqual(inferredTables(previous), inferredTables(next)) &&
     isDeepStrictEqual(webApiTablesOf(previous.portal), webApiTablesOf(next.portal)) &&
     otherPartsEqual(previous.portal, next.portal) &&
     isDeepStrictEqual(accessRecords(previous.portal), accessRecords(next.portal)) &&
