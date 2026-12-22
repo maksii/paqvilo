@@ -1,0 +1,562 @@
+// The invented site and organization behind the upstream-* replay suites (paqvilo-developer upstream-feedback-parity,
+// recorded 2026-12-22 on an Enhanced, Bootstrap 5 site with classic table permissions and on its Dataverse organization):
+// thirteen tables under the invented prefix ctso_, the visitor's one web role with its table permissions, the Web API
+// settings, the seeded rows and the basic and multistep forms the recordings posted. The names have the length of the
+// recorded ones, so a character position in a recorded parse error still holds.
+// One simulator serves the site and its organization. A request takes one of these lanes, as it was recorded:
+//   page          a page whose web template is the recorded source, read with the recorded query string
+//   portal        the portal Web API (/_api)
+//   organization  the Dataverse Web API (/api/data/v9.2) of an application user: the System Administrator, or `reader`
+//   sdk           IOrganizationService as a plug-in receives it (dispatchSdkCall, which the plug-in host calls), as the
+//                 same users
+// `reader` may read every table but holds no column security profile, so ctso_secret is hidden from it.
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createSimulator } from '../../server.mjs';
+import { dispatchSdkCall } from '../../lib/plugin-clr.mjs';
+import { signInHeaders } from '../../testing/session.mjs';
+import { makeTemporaryDirectory, removeFixtureDirectory } from '../../testing/owned-fixture.mjs';
+
+/** The nth invented id of the fixture. */
+export const upstreamId = (n) => `c5c5c5c5-0000-4000-8000-${String(n).padStart(12, '0')}`;
+export const UPSTREAM_CONTACT = upstreamId(9001);
+const ADMINISTRATOR = upstreamId(9002),
+  READER = upstreamId(9003);
+export const UPSTREAM_ROLE = 'ctso up persona';
+const ROW = {
+  named: 1,
+  unnamed: 2,
+  quoted: 3,
+  angle: 4,
+  C1: 10,
+  T1: 11,
+  T2: 12,
+  O1: 13,
+  O2: 14,
+  grade: 20,
+  batch: 21,
+  line: 22,
+  label: 23,
+};
+
+/** The seeded rows a case names by key. */
+export const upstreamRows = Object.fromEntries(Object.entries(ROW).map(([key, n]) => [key, upstreamId(n)]));
+
+const text = { dataverseType: 'nvarchar', maxLength: 200 };
+const lookup = (target) => ({ dataverseType: 'lookup', targets: [target] });
+const one = (column, target) => ({ [column]: { entity: target, from: column, to: `${target}id`, many: false } });
+const STATE = {
+  dataverseType: 'state',
+  options: [
+    { value: 0, label: 'Active', defaultStatus: 1 },
+    { value: 1, label: 'Inactive', defaultStatus: 2 },
+  ],
+};
+const STATUS = {
+  dataverseType: 'status',
+  options: [
+    { value: 1, label: 'Active', state: 0 },
+    { value: 2, label: 'Inactive', state: 1 },
+  ],
+};
+const table = (name, set, fields, relationships = {}) => ({
+  logicalName: name,
+  entitySet: set,
+  idColumn: `${name}id`,
+  nameColumn: 'ctso_name',
+  fields: {
+    ctso_name: text,
+    statecode: STATE,
+    statuscode: STATUS,
+    createdon: { dataverseType: 'datetime' },
+    ...fields,
+  },
+  relationships,
+});
+const CHOICES = [
+  { value: 100000000, label: 'One' },
+  { value: 100000001, label: 'Two' },
+];
+
+const ORDERS_OF_CUSTOMER = 'ctso_customer_ctso_upcustomer_ctso_uporder';
+
+const mappings = () => ({
+  contact: { logicalName: 'contact', entitySet: 'contacts', idColumn: 'contactid', nameColumn: 'fullname' },
+  account: { logicalName: 'account', entitySet: 'accounts', idColumn: 'accountid', nameColumn: 'name' },
+  ctso_upitem: table('ctso_upitem', 'ctso_upitems', {
+    ctso_code: text,
+    ctso_secret: { ...text, columnMetadata: { isSecured: true } },
+  }),
+  ctso_upregion: table('ctso_upregion', 'ctso_upregions'),
+  ctso_upreq: table(
+    'ctso_upreq',
+    'ctso_upreqs',
+    { ctso_note: text, ctso_reqtext: text, ctso_region: lookup('ctso_upregion') },
+    one('ctso_region', 'ctso_upregion'),
+  ),
+  ctso_upreqb: table('ctso_upreqb', 'ctso_upreqbs', {
+    ctso_note: text,
+    ctso_choice: { dataverseType: 'picklist', options: CHOICES },
+    ctso_date: { dataverseType: 'datetime', dateTimeBehavior: 'DateOnly', format: 'DateOnly' },
+    ctso_number: { dataverseType: 'int' },
+    ctso_flag: { dataverseType: 'bit' },
+  }),
+  ctso_upcustomer: table(
+    'ctso_upcustomer',
+    'ctso_upcustomers',
+    {},
+    {
+      [ORDERS_OF_CUSTOMER]: { entity: 'ctso_uporder', from: 'ctso_upcustomerid', to: 'ctso_customer', many: true },
+    },
+  ),
+  ctso_uporder: table(
+    'ctso_uporder',
+    'ctso_uporders',
+    { ctso_customer: lookup('ctso_upcustomer') },
+    {
+      ...one('ctso_customer', 'ctso_upcustomer'),
+      ctso_uporder_upteam: {
+        entity: 'ctso_upteam',
+        from: 'ctso_uporderid',
+        to: 'ctso_upteamid',
+        many: true,
+        intersect: { entity: 'ctso_uporder_upteam', from: 'ctso_uporderid', to: 'ctso_upteamid' },
+      },
+    },
+  ),
+  ctso_upteam: table('ctso_upteam', 'ctso_upteams', { ctso_lead: lookup('contact') }, one('ctso_lead', 'contact')),
+  ctso_uporder_upteam: {
+    logicalName: 'ctso_uporder_upteam',
+    entitySet: 'ctso_uporder_upteamset',
+    idColumn: 'ctso_uporder_upteamid',
+    fields: { ctso_uporderid: lookup('ctso_uporder'), ctso_upteamid: lookup('ctso_upteam') },
+  },
+  ctso_upgrade: table('ctso_upgrade', 'ctso_upgrades'),
+  ctso_upbatch: table(
+    'ctso_upbatch',
+    'ctso_upbatchs',
+    { ctso_code: text, ctso_grade: lookup('ctso_upgrade') },
+    one('ctso_grade', 'ctso_upgrade'),
+  ),
+  ctso_upline: table(
+    'ctso_upline',
+    'ctso_uplines',
+    { ctso_code: text, ctso_batch: lookup('ctso_upbatch') },
+    one('ctso_batch', 'ctso_upbatch'),
+  ),
+  ctso_uplabel: table(
+    'ctso_uplabel',
+    'ctso_uplabels',
+    { ctso_text: text, ctso_grade: lookup('ctso_upgrade') },
+    one('ctso_grade', 'ctso_upgrade'),
+  ),
+  ctso_upstate: table('ctso_upstate', 'ctso_upstates'),
+});
+
+const ref = (n, logicalName, name) => ({ id: upstreamId(n), logical_name: logicalName, name });
+const row = (tableName, n, values) => ({
+  [`${tableName}id`]: upstreamId(n),
+  statecode: 0,
+  statuscode: 1,
+  ...values,
+});
+const tables = () => ({
+  contact: [{ contactid: UPSTREAM_CONTACT, fullname: 'Invented visitor', statecode: 0 }],
+  account: [],
+  ctso_upitem: [
+    row('ctso_upitem', ROW.named, { ctso_name: 'Alpha', ctso_code: 'named', ctso_secret: 'Alpha' }),
+    row('ctso_upitem', ROW.unnamed, { ctso_name: null, ctso_code: 'unnamed', ctso_secret: null }),
+  ],
+  ctso_upregion: [
+    row('ctso_upregion', ROW.quoted, { ctso_name: 'First "quoted" order' }),
+    row('ctso_upregion', ROW.angle, { ctso_name: 'Second <a&b> 50% order' }),
+  ],
+  ctso_upreq: [],
+  ctso_upreqb: [],
+  ctso_upcustomer: [row('ctso_upcustomer', ROW.C1, { ctso_name: 'C1' })],
+  ctso_upteam: ['T1', 'T2'].map((name) =>
+    row('ctso_upteam', ROW[name], { ctso_name: name, ctso_lead: ref(9001, 'contact', 'Invented visitor') }),
+  ),
+  ctso_uporder: ['O1', 'O2'].map((name) =>
+    row('ctso_uporder', ROW[name], { ctso_name: name, ctso_customer: ref(ROW.C1, 'ctso_upcustomer', 'C1') }),
+  ),
+  ctso_uporder_upteam: [
+    ['O1', 'T1'],
+    ['O1', 'T2'],
+    ['O2', 'T1'],
+  ].map(([order, team], index) => ({
+    ctso_uporder_upteamid: upstreamId(8001 + index),
+    ctso_uporderid: upstreamId(ROW[order]),
+    ctso_upteamid: upstreamId(ROW[team]),
+  })),
+  ctso_upgrade: [row('ctso_upgrade', ROW.grade, { ctso_name: 'G1' })],
+  ctso_upbatch: [
+    row('ctso_upbatch', ROW.batch, {
+      ctso_name: 'B1',
+      ctso_code: 'BC1',
+      ctso_grade: ref(ROW.grade, 'ctso_upgrade', 'G1'),
+    }),
+  ],
+  ctso_upline: [
+    row('ctso_upline', ROW.line, {
+      ctso_name: 'L1',
+      ctso_code: 'LC1',
+      ctso_batch: ref(ROW.batch, 'ctso_upbatch', 'B1'),
+    }),
+  ],
+  ctso_uplabel: [
+    row('ctso_uplabel', ROW.label, {
+      ctso_name: 'label one',
+      ctso_text: 'Text one',
+      ctso_grade: ref(ROW.grade, 'ctso_upgrade', 'G1'),
+    }),
+  ],
+  ctso_upstate: [],
+});
+
+const READ = ['read'],
+  EDIT = ['read', 'update', 'create', 'append', 'appendTo'];
+const permission = (n, entity, operations, extra = { scope: 'global' }) => ({
+  id: upstreamId(n),
+  entity,
+  roles: [UPSTREAM_ROLE],
+  operations,
+  ...extra,
+});
+const permissions = () => [
+  permission(101, 'ctso_upitem', READ),
+  permission(102, 'ctso_upregion', EDIT),
+  permission(103, 'ctso_upreq', EDIT),
+  permission(110, 'ctso_upcustomer', EDIT),
+  permission(111, 'ctso_upteam', READ, { scope: 'contact', field: 'ctso_lead' }),
+  // Orders are read through the teams they are linked to: a parent scope over an N:N relationship.
+  permission(112, 'ctso_uporder', READ, {
+    scope: 'parent',
+    parentPermissionId: upstreamId(111),
+    relationship: {
+      entity: 'ctso_upteam',
+      from: 'ctso_uporderid',
+      to: 'ctso_upteamid',
+      intersect: { entity: 'ctso_uporder_upteam', from: 'ctso_uporderid', to: 'ctso_upteamid' },
+    },
+  }),
+  permission(113, 'ctso_upline', READ),
+  permission(114, 'ctso_upbatch', READ),
+  permission(115, 'ctso_upgrade', READ),
+  permission(116, 'ctso_uplabel', READ),
+  permission(120, 'ctso_upreqb', EDIT),
+];
+
+const web = (name, fields) => ({ [`Webapi/${name}/enabled`]: 'true', [`Webapi/${name}/fields`]: fields });
+const SETTINGS = {
+  'Site/BootstrapV5Enabled': 'true',
+  ...web('ctso_upitem', 'ctso_upitemid,ctso_name,ctso_code,ctso_secret'),
+  ...web('ctso_upregion', 'ctso_upregionid,ctso_name'),
+  ...web('ctso_upreq', 'ctso_upreqid,ctso_name,ctso_note,ctso_reqtext,ctso_region'),
+  ...web('ctso_uporder', 'ctso_uporderid,ctso_name,ctso_customer'),
+  ...web('ctso_upline', 'ctso_uplineid,ctso_name,ctso_code,ctso_batch'),
+  ...web('ctso_uplabel', 'ctso_uplabelid,ctso_name,ctso_text,ctso_grade'),
+};
+
+// ---- The forms
+
+const field = (name, label, extra = {}) => ({ name, label, type: 'text', dataverseType: 'nvarchar', ...extra });
+const REQUEST = [
+  field('ctso_note', 'Note', { maxLength: 200 }),
+  field('ctso_reqtext', 'Required text', { maxLength: 200, required: true }),
+  field('ctso_region', 'Region', { type: 'lookup', dataverseType: 'lookup', target: 'ctso_upregion', required: true }),
+];
+const REQUEST_B = [
+  field('ctso_note', 'Note', { maxLength: 200 }),
+  field('ctso_choice', 'Required choice', {
+    type: 'select',
+    dataverseType: 'picklist',
+    options: CHOICES,
+    required: true,
+  }),
+  field('ctso_date', 'Required date', {
+    type: 'date',
+    dataverseType: 'datetime',
+    format: 'DateOnly',
+    dateTimeBehavior: 'DateOnly',
+    required: true,
+  }),
+  field('ctso_number', 'Required number', {
+    type: 'number',
+    dataverseType: 'int',
+    minimum: -2147483648,
+    maximum: 2147483647,
+    required: true,
+  }),
+  field('ctso_flag', 'Required flag', { type: 'checkbox', dataverseType: 'bit', required: true }),
+];
+// The customer form: its name and a subgrid of the customer's orders, whose view asks for distinct="false".
+const CUSTOMER = {
+  entity: 'ctso_upcustomer',
+  fields: [field('ctso_name', 'Name', { maxLength: 200 })],
+  layout: [
+    {
+      name: 'general',
+      columns: [
+        {
+          sections: [
+            {
+              name: 'general',
+              rows: [
+                [{ name: 'ctso_name' }],
+                [
+                  {
+                    type: 'subgrid',
+                    id: 'orders',
+                    entity: 'ctso_uporder',
+                    relationship: ORDERS_OF_CUSTOMER,
+                    viewId: upstreamId(5101),
+                    label: 'Orders',
+                    recordsPerPage: 10,
+                    fields: [{ name: 'ctso_name', label: 'Name' }],
+                    fetchXml:
+                      '<fetch version="1.0" mapping="logical" distinct="false"><entity name="ctso_uporder"><attribute name="ctso_name" /><attribute name="ctso_uporderid" /><order attribute="ctso_name" descending="false" /></entity></fetch>',
+                  },
+                ],
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ],
+};
+const INSERT = 100000000,
+  EDIT_MODE = 100000001;
+const componentSchemas = () => ({
+  reqinsert: { entity: 'ctso_upreq', fields: structuredClone(REQUEST) },
+  reqbinsert: { entity: 'ctso_upreqb', fields: structuredClone(REQUEST_B) },
+  customeredit: structuredClone(CUSTOMER),
+  reqsteps: {
+    initialStepId: upstreamId(172),
+    steps: [
+      {
+        stepId: upstreamId(172),
+        nextStepId: upstreamId(173),
+        entity: 'ctso_upreq',
+        title: 'ctso up Step One',
+        mode: INSERT,
+        fields: structuredClone(REQUEST),
+      },
+      {
+        stepId: upstreamId(173),
+        entity: 'ctso_upreq',
+        title: 'ctso up Step Two',
+        mode: EDIT_MODE,
+        fields: structuredClone(REQUEST.slice(0, 1)),
+      },
+    ],
+  },
+});
+
+const yaml = (fields) =>
+  Object.entries(fields)
+    .map(([key, value]) => `${key}: ${typeof value === 'string' ? JSON.stringify(value) : value}\n`)
+    .join('');
+// [page, template source, the page's form files]
+const FORM_PAGES = [
+  ['ctso-up-basic', "{% entityform name: 'ctso up Request Insert' %}"],
+  ['ctso-up-basic-b', "{% entityform name: 'ctso up Request B Insert' %}"],
+  ['ctso-up-customer', "{% entityform name: 'ctso up Customer Edit' %}"],
+  ['ctso-up-steps', "{% webform name: 'ctso up Request Steps' %}"],
+];
+// The form pages used the site's own page template; the probe pages printed their web template alone.
+const page = (name, source, headerAndFooter) => ({
+  [`${name}.webpage.yml`]: yaml({
+    adx_webpageid: name,
+    adx_name: name,
+    adx_partialurl: name,
+    adx_parentpageid: 'home',
+    adx_pagetemplateid: name,
+  }),
+  [`${name}.pagetemplate.yml`]: yaml({
+    adx_pagetemplateid: name,
+    adx_webtemplateid: name,
+    adx_usewebsiteheaderandfooter: headerAndFooter,
+  }),
+  [`${name}.webtemplate.yml`]: yaml({ adx_webtemplateid: name, adx_name: name }),
+  [`${name}.webtemplate.source.html`]: source,
+});
+const basicForm = (id, name, entity, settings = { adx_mode: INSERT }) => ({
+  [`${id}.basicform.yml`]: yaml({
+    adx_entityformid: id,
+    adx_name: name,
+    adx_entityname: entity,
+    adx_successmessage: `${name} saved`,
+    adx_hideformonsuccess: false,
+    adx_validationsummarylinksenabled: true,
+    ...settings,
+  }),
+});
+
+/** Writes the site source into `directory`; `settings` go over the recorded site settings (null removes one). */
+export async function writeUpstreamFixtureSite(directory, { settings = {}, pages = {} } = {}) {
+  const effective = Object.entries({ ...SETTINGS, ...settings }).filter(([, value]) => value !== null);
+  const files = {
+    'website.yml': yaml({ adx_websiteid: upstreamId(1000), adx_name: 'Invented upstream site' }),
+    'Home.webpage.yml': yaml({ adx_webpageid: 'home', adx_name: 'Home', adx_partialurl: '/', adx_isroot: true }),
+    'sitesetting.yml': effective.map(([name, value]) => `- adx_name: ${name}\n  adx_value: '${value}'\n`).join(''),
+    ...basicForm('reqinsert', 'ctso up Request Insert', 'ctso_upreq'),
+    ...basicForm('reqbinsert', 'ctso up Request B Insert', 'ctso_upreqb'),
+    ...basicForm('customeredit', 'ctso up Customer Edit', 'ctso_upcustomer', {
+      adx_mode: EDIT_MODE,
+      adx_entitysourcetype: 756150001,
+      adx_recordidquerystringparametername: 'id',
+    }),
+    'reqsteps.advancedform.yml': yaml({
+      adx_webformid: 'reqsteps',
+      adx_name: 'ctso up Request Steps',
+      adx_startnewsessiononload: true,
+      adx_multiplerecordsperuserpermitted: true,
+    }),
+  };
+  for (const [name, source] of FORM_PAGES) Object.assign(files, page(name, source, true));
+  for (const [name, source] of Object.entries(pages)) Object.assign(files, page(name, source, false));
+  for (const [file, source] of Object.entries(files)) await fs.writeFile(path.join(directory, file), source);
+}
+
+/** The simulator options of the site; `observed` are the recorded site's settings. */
+export const upstreamFixtureOptions = (sourceDir, observed) => ({
+  sourceDir,
+  observed,
+  watch: false,
+  port: 0,
+  initial: {
+    version: 1,
+    mappings: mappings(),
+    tables: tables(),
+    permissions: permissions(),
+    settings: { permissionMode: 'enforce' },
+    simulator: { mode: 'local', pageMode: 'local', live: {}, endpoints: [], componentSchemas: componentSchemas() },
+  },
+});
+
+// ---- One open site
+
+const json = (value) => {
+  try {
+    return JSON.parse(value);
+  } catch {
+    return null;
+  }
+};
+export async function openUpstreamSite({ observed, settings = {}, pages = {} } = {}) {
+  const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mirage-replay-upstream-'));
+  const variable = `PAQVILO_UPSTREAM_REPLAY_${process.pid}_${randomUUID().replaceAll('-', '').toUpperCase()}`;
+  process.env[variable] = randomUUID();
+  let app;
+  const close = async () => {
+    delete process.env[variable];
+    await app?.close();
+    await removeFixtureDirectory(directory);
+  };
+  try {
+    await writeUpstreamFixtureSite(directory, { settings, pages });
+    app = await createSimulator({
+      ...upstreamFixtureOptions(directory, observed),
+      dataverse: {
+        enabled: true,
+        tds: { enabled: false },
+        applications: [
+          [ADMINISTRATOR, 'Invented administrator', 'System Administrator'],
+          [READER, 'Invented reader', 'System Customizer'],
+        ].map(([appId, displayName, role]) => ({
+          appId,
+          displayName,
+          roles: [role],
+          secretEnvironmentVariable: variable,
+        })),
+      },
+    });
+  } catch (error) {
+    await close();
+    throw error;
+  }
+  const { cookie } = signInHeaders(app, UPSTREAM_CONTACT, { roles: [UPSTREAM_ROLE] });
+  const tokens = new Map();
+  const appId = (user) => (user === 'reader' ? READER : ADMINISTRATOR);
+  const token = async (user) => {
+    if (!tokens.has(user)) {
+      const { origin, tenantId } = app.dataverse;
+      const response = await fetch(`${origin}/${tenantId}/oauth2/v2.0/token`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'client_credentials',
+          client_id: appId(user),
+          client_secret: process.env[variable],
+          scope: `${origin}/.default`,
+        }),
+      });
+      tokens.set(user, (await response.json()).access_token);
+    }
+    return tokens.get(user);
+  };
+  const answer = async (response) => {
+    const body = await response.text();
+    return { status: response.status, headers: response.headers, text: body, body: json(body) };
+  };
+  return {
+    app,
+    directory,
+    cookie,
+    close,
+    page: async (name, query = {}) =>
+      answer(
+        await fetch(`${app.url}/${name}/?${new URLSearchParams(query)}`, { headers: { cookie, accept: 'text/html' } }),
+      ),
+    portal: async (method, target, body) =>
+      answer(
+        await fetch(app.url + target, {
+          method,
+          headers: {
+            cookie,
+            accept: 'application/json',
+            ...(method === 'GET' ? {} : { __RequestVerificationToken: app.portalToken }),
+            ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+          },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        }),
+      ),
+    organization: async (method, target, { body, rawBody, user, headers = {} } = {}) =>
+      answer(
+        await fetch(`${app.dataverse.origin}/api/data/v9.2/${target}`, {
+          method,
+          headers: {
+            authorization: `Bearer ${await token(user)}`,
+            prefer: 'odata.include-annotations="*"',
+            ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+            ...headers,
+          },
+          ...(body === undefined && rawBody === undefined ? {} : { body: rawBody ?? JSON.stringify(body) }),
+        }),
+      ),
+    // One IOrganizationService call of a plug-in running as `user`; a fault is its error code and message.
+    sdk: async (method, args, { user } = {}) => {
+      const userId = app.store
+        .tableRows('systemuser')
+        .find((candidate) => String(candidate.applicationid).toLowerCase() === appId(user)).systemuserid;
+      try {
+        const value = await dispatchSdkCall({
+          store: app.store,
+          profile: { userId, evidence: 'Invented replay plug-in', grants: [] },
+          message: { method, userId, arguments: args },
+          sdkFromSandbox: true,
+          invokingUserId: userId,
+          initiatingUserId: userId,
+          diagnostic: () => {},
+        });
+        return { error: null, value };
+      } catch (error) {
+        return { error: { code: error.details?.innerCode ?? error.code, message: error.message } };
+      }
+    },
+  };
+}
