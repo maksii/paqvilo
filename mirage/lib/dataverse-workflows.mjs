@@ -25,6 +25,8 @@ import { FAILED_STEP_CODE, parseClassicWorkflow, runClassicWorkflow } from './cl
 import { portalCallerUserId } from './plugin-portal-caller.mjs';
 import { organizationPrincipalContext } from './dataverse-principal-context.mjs';
 import { solutionLayerFiles } from './solution-content-fingerprint.mjs';
+import { processActionMessage } from './custom-process-actions.mjs';
+import { syncProcessActionMessages } from './dataverse-plugin-registration.mjs';
 import { contextUrl, dataverseError } from './dataverse-odata.mjs';
 import { ownerColumns, uuidV5 } from './dataverse-security.mjs';
 import { committedJobs, encodeEvent, liveJob, stageCommittedJobs, traceJob } from './committed-work.mjs';
@@ -174,7 +176,7 @@ function workflowFiles(layer, diagnostic) {
   }
 }
 
-function workflowFact(file, byName) {
+function workflowFact(file, byName, publisherPrefix) {
   const name = file.name.slice(file.name.indexOf('/') + 1);
   if (!/\.data\.xml$/i.test(name)) return null;
   let xml;
@@ -190,7 +192,7 @@ function workflowFact(file, byName) {
   const xamlName = fieldOf(node, 'XamlFileName') ?? (/\.json$/i.test(stem) ? null : stem);
   const xaml = companionText(byName, xamlName);
   const json = companionText(byName, fieldOf(node, 'JsonFileName') ?? (/\.json$/i.test(stem) ? stem : null));
-  return {
+  const fact = {
     id,
     // The definition's file in its Solution (its XAML, else its data.xml; the same in a folder or a ZIP), for reports.
     sourceFile: ((xaml !== null && companionFile(byName, xamlName)) || file).name,
@@ -219,13 +221,15 @@ function workflowFact(file, byName) {
     xaml,
     clientdata: json,
   };
+  const messageName = processActionMessage(fact, publisherPrefix);
+  return messageName ? { ...fact, messageName } : fact;
 }
 
-function workflowFacts(files) {
+function workflowFacts(files, publisherPrefix) {
   const byName = new Map(files.map((file) => [file.name.slice(file.name.indexOf('/') + 1).toLowerCase(), file]));
   const facts = [];
   for (const file of files) {
-    const fact = workflowFact(file, byName);
+    const fact = workflowFact(file, byName, publisherPrefix);
     if (fact) facts.push(fact);
   }
   return facts;
@@ -242,7 +246,7 @@ export async function readSolutionWorkflows(layers = [], { diagnostic = () => {}
     if (!layer.dir) continue;
     const files = workflowFiles(layer, diagnostic);
     if (files) {
-      for (const fact of workflowFacts(files)) facts.push(fact);
+      for (const fact of workflowFacts(files, layer.publisherPrefix)) facts.push(fact);
     }
   }
   return facts;
@@ -351,6 +355,9 @@ function seedWorkflows(store, facts) {
     else if (replaced.has(id)) counts.changed += 1;
   }
   seeded.workflow = [...ids];
+  dataverse.processActionMessages = Object.fromEntries(
+    facts.filter((fact) => fact.messageName).map((fact) => [fact.id, fact.messageName]),
+  );
   return counts;
 }
 
@@ -1910,6 +1917,7 @@ export function workflowExtension(config = {}) {
   const seed = (api) =>
     api.store.transact(() => {
       seedRows(api, factsOf(api.store));
+      syncProcessActionMessages(api);
     });
   return {
     name: 'dataverse-workflows',
@@ -1933,7 +1941,9 @@ export function workflowExtension(config = {}) {
     },
     /** Reseeds definitions and activations from facts inside the caller's transaction; returns { workflow: { added, changed, removed } }. */
     sync(api, facts = solutionFacts()) {
-      return { workflow: seedRows(api, factsOf(api.store, facts)) };
+      const workflow = seedRows(api, factsOf(api.store, facts));
+      syncProcessActionMessages(api);
+      return { workflow };
     },
     /** Indexes the current facts again: a transaction that held a sync rolled back. */
     index: (api) => void indexBypass(api, factsOf(api.store)),
@@ -1952,7 +1962,10 @@ export function workflowExtension(config = {}) {
         noteWrite(c, mapping, info);
       });
       api.recordHooks.add('afterWrite', (c, mapping, info) => {
-        if (mapping.logicalName === 'workflow') syncActivation(api, info.operation, info.id);
+        if (mapping.logicalName === 'workflow') {
+          syncActivation(api, info.operation, info.id);
+          syncProcessActionMessages(api);
+        }
         return afterWriteTriggers(api, settings, c, mapping, info);
       });
       // Background runs are durable committed jobs (committed-work.mjs): the stager writes their Ready rows inside the

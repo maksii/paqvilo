@@ -268,7 +268,15 @@ if (['lense', 'mirage'].includes(product) && args.length === 1 && ['--version', 
     exitOnUnhandledTermination();
     await import(program);
   } else {
-    const child = spawn(process.execPath, [fileURLToPath(new URL(program, import.meta.url)), ...forwarded], {
+    // `serve` runs in the child, whose heap limit has to be known when it starts.
+    const serves = program === '../mirage/cli.mjs' && (forwarded[0] === 'serve' || forwarded[0].startsWith('-'));
+    const heap =
+      serves && !hasFlag(forwarded, '--help', '-h')
+        ? await (await import('../mirage/lib/serve-heap.mjs')).serveHeap(forwarded)
+        : null;
+    const nodeOptions = heap ? [`--max-old-space-size=${heap}`] : [];
+    const entry = fileURLToPath(new URL(program, import.meta.url));
+    const child = spawn(process.execPath, [...nodeOptions, entry, ...forwarded], {
       stdio: 'inherit',
       windowsHide: true,
     });
@@ -280,6 +288,11 @@ if (['lense', 'mirage'].includes(product) && args.length === 1 && ['--version', 
     child.on('exit', (code, signal) => {
       stopForwarding();
       process.exitCode = exitStatus(code, signal);
+      // Node aborts when its heap is full; its own message is above this one.
+      if (serves && (signal === 'SIGABRT' || code === 134))
+        console.error(
+          'paqvilo: the runtime aborted. If its heap was full, raise the limit with --node-heap <MB> or mirage.nodeHeapMb (without them NODE_OPTIONS=--max-old-space-size=<MB> applies).',
+        );
       // A failed help parse must not prefix a JSON error with human-readable help.
       if (code === 0 && helpSupplement) console.log(helpSupplement);
     });

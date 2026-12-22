@@ -1,0 +1,88 @@
+// The loopback-only guard of a child process and everything it starts: a preload for Node and a startup hook for .NET.
+// Both are switched on through environment variables, which children inherit. The guard covers the standard clients of
+// trusted code; it is no sandbox.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { compileCached, compileCacheKey, compilerIdentity } from './compile-cache.mjs';
+import { dotnetCompile } from './clr-dotnet.mjs';
+import { dotnetToolchain } from './clr-toolchain.mjs';
+
+const NODE_GUARD = fileURLToPath(new URL('./outbound-guard-node.cjs', import.meta.url));
+const HOOK_SOURCE = fileURLToPath(new URL('./outbound-guard-hook.cs', import.meta.url));
+const HOOK_FILE = 'PaqviloOutboundGuard.dll';
+// hang guard only: the compiler needs a second
+const COMPILE_GUARD_MS = 120_000;
+
+/** Compiles the startup hook into `into`. The SDK's own netstandard reference needs no package download. */
+function buildHook(toolchain, into, run) {
+  const compile = [path.join(toolchain.sdkDirectory, 'ref', 'netstandard.dll')];
+  const inputs = { csc: path.join(toolchain.sdkDirectory, 'Roslyn', 'bincore', 'csc.dll'), compile };
+  compileCached({
+    key: compileCacheKey(['outbound-guard/1', compilerIdentity(inputs.csc), fs.readFileSync(HOOK_SOURCE)]),
+    files: [HOOK_FILE],
+    into,
+    build(folder) {
+      const out = path.join(folder, HOOK_FILE);
+      const build = dotnetCompile(toolchain, inputs, {
+        out,
+        target: 'library',
+        sources: [HOOK_SOURCE],
+        run,
+        timeout: COMPILE_GUARD_MS,
+      });
+      if (build.error || build.status !== 0)
+        throw new Error(
+          'The outbound guard for .NET companion services did not compile: ' +
+            String(build.error?.message ?? build.stdout + build.stderr).trim(),
+        );
+    },
+  });
+  return path.join(into, HOOK_FILE);
+}
+
+const isDotnet = (command) => /^dotnet(?:\.exe)?$/i.test(path.basename(command.replaceAll('\\', '/')));
+
+/**
+ * Prepares the guard for a set of child processes. `rewrites` is an ordered list of { from, to } URL prefixes, as
+ * pluginOutboundSettings returns it. `environment(env, command)` returns `env` with the guard switched on; startup hooks
+ * and Node options that `env` already sets keep running, after the guard. `close()` removes the compiled hook once the
+ * processes have ended.
+ */
+export function outboundGuard(rewrites, { toolchain = dotnetToolchain(), run = spawnSync } = {}) {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'paqvilo-outbound-guard-'));
+  const close = () => {
+    try {
+      fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
+    } catch {
+      /* a process that is still ending holds the file */
+    }
+  };
+  let hook;
+  try {
+    // Without an SDK the hook is a missing file: .NET then refuses to start the process instead of running it unguarded.
+    hook = toolchain
+      ? buildHook(toolchain, folder, run)
+      : path.join(folder, 'outbound-loopback-only-needs-a-dotnet-sdk-10-or-later.dll');
+  } catch (error) {
+    close();
+    throw error;
+  }
+  const rules = rewrites.map(({ from, to }) => `${from} ${to}`).join(' ');
+  return {
+    close,
+    environment(env, command = []) {
+      if (!toolchain && command[0] && isDotnet(command[0]))
+        throw new Error('outbound: loopback-only needs a .NET SDK 10 or later to guard a .NET companion service.');
+      return {
+        ...env,
+        PAQVILO_OUTBOUND_REWRITES: rules,
+        // Quoted: the installation folder may contain spaces.
+        NODE_OPTIONS: ['--require ' + JSON.stringify(NODE_GUARD), env.NODE_OPTIONS].filter(Boolean).join(' '),
+        DOTNET_STARTUP_HOOKS: [hook, env.DOTNET_STARTUP_HOOKS].filter(Boolean).join(path.delimiter),
+      };
+    },
+  };
+}

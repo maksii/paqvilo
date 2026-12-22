@@ -20,6 +20,7 @@
       "discoverPacks",
       "discoverSolutionRoots",
       "importSolutionData",
+      "readSolutionPluginAssemblies",
       "initialState",
       "loadPack",
       "loadSourceGraph",

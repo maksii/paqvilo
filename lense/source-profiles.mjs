@@ -86,7 +86,11 @@ function selectPluginSources(site, sourceRoot, selection) {
     const anchor = portal ?? solutions ?? plugins;
     return path.resolve(anchor?.root ?? sourceRoot, entry.sourceRoot);
   };
-  const pluginAssemblySources = Array.isArray(sources) ? sources.map(relocate) : relocate(sources);
+  const relocateAll = (entries) => (Array.isArray(entries) ? entries.map(relocate) : relocate(entries));
+  const { folders, exclude } = sources;
+  const pluginAssemblySources = folders
+    ? { ...sources, folders: relocateAll(folders), ...(exclude && { exclude: relocateAll(exclude) }) }
+    : relocateAll(sources);
   site.mirage = { ...site.mirage, pluginAssemblySources };
 }
 

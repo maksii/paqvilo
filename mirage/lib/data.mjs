@@ -438,6 +438,20 @@ function applyLaneChanges(store, changes, committed) {
   store.rowIndexes = null;
 }
 
+// The files a lane's SDK calls put on their rows or released: a row holds only its file's id, the content is kept beside
+// the tables.
+function applyLaneFiles(state, base, committed) {
+  const before = base.dataverse?.files ?? {},
+    after = committed.dataverse?.files ?? {};
+  for (const id of Object.keys(before)) if (!Object.hasOwn(after, id)) delete state.dataverse?.files?.[id];
+  for (const [id, entry] of Object.entries(after)) {
+    if (Object.hasOwn(before, id)) continue;
+    state.dataverse ??= {};
+    state.dataverse.files ??= {};
+    state.dataverse.files[id] = cloneStateData(entry);
+  }
+}
+
 function applyLaneChange(store, change, rows) {
   const index = rows.findIndex((row) => change.keyOf(row) === change.key);
   if (change.create) {
@@ -461,6 +475,9 @@ function applyLaneChange(store, change, rows) {
 // onto the latest committed state. Two writers touching the same row (or the same non-table section)
 // conflict; a rollback must never undo a successful callback, even when the CLR sandbox timed out.
 const callbackQueue = Symbol('callbackQueue');
+// The external request that runs beside a waiting CLR step (runPluginCallback): every transaction it opens uses that
+// step's callback queue.
+const callbackRequests = new AsyncLocalStorage();
 function callbackConflict() {
   throw new DataError('A concurrent Web API request changed data in use by the plug-in.', 409, 'StateConflict');
 }
@@ -3139,6 +3156,26 @@ export class DataStore {
     const options = read ? { skipSaveIfUnchanged: true, cloneResult: false } : { incremental: true };
     return this.transact(fn, { isolated: true, ...options, pluginVisible: false, [callbackQueue]: writes });
   }
+  /**
+   * Runs an external request that opens its own transactions (a $batch, a message) beside a transaction whose CLR step
+   * waits. Answers undefined when no step waits or the caller is inside a transaction. `fn` writes only through
+   * transact: the waiting transaction does not see any other change.
+   */
+  runPluginCallback(fn) {
+    const writes = this.#callbackWrites;
+    if (!writes || writes.closed || this.inTransaction()) return;
+    const request = { store: this, writes, closed: false };
+    return callbackRequests
+      .run(request, async () => fn())
+      .finally(() => {
+        request.closed = true;
+      });
+  }
+  /** The callback queue of the current external request; null once the step has returned or the request has ended. */
+  #requestCallbackQueue() {
+    const request = callbackRequests.getStore();
+    return request?.store === this && !request.closed && !request.writes.closed ? request.writes : null;
+  }
   async #finishPluginCallbacks(writes, boundary, frame, succeeded) {
     writes.closed = true;
     await writes.queue;
@@ -3221,6 +3258,13 @@ export class DataStore {
       })();
     if (privateInitialization && (!this.unpublished || this.initializationFailed))
       throw new Error('Private initialization requires an unpublished, usable store.');
+    const requestQueue = owner === this ? this.#requestCallbackQueue() : null;
+    if (requestQueue) {
+      owner = requestQueue;
+      // Isolation is the queue's need here, not the request's: a plain transaction stays invisible to IsInTransaction.
+      if (!isolated) pluginVisible = false;
+      isolated = true;
+    }
     this.contendReadLeases();
     const frame = { store: this, working: null, initializing: privateInitialization, deferSave, tracker: null };
     // Queued and running transactions (transactionPending): an independent read does not queue behind one.
@@ -3854,20 +3898,25 @@ export class DataStore {
    * a copy of the committed state, so the step sees its own writes while other operations do not. When the read ends
    * (closeReadLane) the rows its SDK writes left, its committed events and its trace rows commit in one transaction queued
    * behind the open ones, rebased onto the state they leave: created rows are inserted, changed columns set, deleted rows
-   * removed. ponytail: the rebase diffs the lane's tables against the state it started from (O(state) per lane, only for
-   * a read whose step writes) and keeps last-writer-wins columns; a row another transaction deleted meanwhile is not
-   * recreated by a column change. */
+   * removed. ponytail: the lane copies the state once (O(state) per lane, only for a read whose step writes) and keeps
+   * last-writer-wins columns; a row another transaction deleted meanwhile is not recreated by a column change. */
   openReadLane() {
     if (this.pluginReadOnly !== true || this.pluginRollbackBoundary || this.pluginReadLane) return;
-    const base = this._state,
-      frame = { store: this, working: this.copyState(base), initializing: false, parent: transactionFrames.getStore() },
+    // What the lane began on is a backup of its own copy: other requests go on changing the committed state in place, and
+    // a row they add meanwhile is not one the lane removed.
+    const working = this.copyState(this._state),
+      tracker = StateTracker.install(working, this.#tracking()),
+      base = tracker?.backup() ?? this.copyState(working),
+      frame = { store: this, working, initializing: false, parent: transactionFrames.getStore() },
       boundary = { backup: null, independentCommit: false, eventCount: 0, parent: null };
     const lane = {
       base,
+      tracker,
       frame,
       boundary,
       previous: {
         frame: frame.parent,
+        stateTracker: this.stateTracker,
         rowTransaction: this.rowTransaction,
         committedEventCandidates: this.committedEventCandidates,
       },
@@ -3877,6 +3926,7 @@ export class DataStore {
     this.pluginReadLane = lane;
     this.pluginRollbackBoundary = boundary;
     this.pluginReadOnly = false;
+    this.stateTracker = tracker;
     this.rowTransaction = null;
     this.committedEventCandidates = [];
   }
@@ -3888,6 +3938,7 @@ export class DataStore {
     if (!lane || lane === previous || lane.closed) return;
     lane.closed = true;
     const { boundary, frame } = lane,
+      base = backupView(lane.base),
       committed = boundary.independentCommit ? backupView(boundary.backup) : null,
       events = failure
         ? (this.committedEventCandidates ?? []).slice(0, boundary.eventCount)
@@ -3900,6 +3951,7 @@ export class DataStore {
     this.pluginReadLane = previous ?? null;
     this.pluginRollbackBoundary = null;
     this.pluginReadOnly = true;
+    this.stateTracker = lane.previous.stateTracker;
     this.rowTransaction = lane.previous.rowTransaction;
     this.committedEventCandidates = lane.previous.committedEventCandidates;
     this.rowIndexes = null;
@@ -3910,13 +3962,15 @@ export class DataStore {
         } catch {
           /* a note never changes the failure */
         }
-    const changes = committed ? laneChanges(lane.base, committed) : [];
+    const changes = committed ? laneChanges(base, committed) : [];
+    lane.tracker?.release();
     if (!changes.length && !events.length && !traces.length) return;
     const commit = this.withOperationContext(
       () =>
         this.transact(
           () => {
             applyLaneChanges(this, changes, committed);
+            if (changes.length) applyLaneFiles(this.state, base, committed);
             for (const row of traces) {
               const rows = (this.state.tables.plugintracelog ??= []);
               if (!rows.some((value) => value.plugintracelogid === row.plugintracelogid))

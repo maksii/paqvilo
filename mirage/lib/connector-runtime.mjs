@@ -548,7 +548,8 @@ function runDataverseBoundAction(store, operationId, context, entity, p, values,
     throw new DataError('The action name is missing.', 400, 'LocalFlowExpression');
   return entry({
     principal: context.principal,
-    name: p.actionName,
+    // The designer exports the namespace-qualified name; messages are registered by their bare names.
+    name: p.actionName.replace(/^Microsoft\.Dynamics\.CRM\./i, ''),
     target: operationId === 'PerformBoundAction' ? { entity, id: p.recordId } : null,
     parameters: values,
   });

@@ -30,17 +30,24 @@ function provision(organization, appId, revocations) {
   return secret;
 }
 
-export function companionCredentials(service, { dataverse, applications }, revocations) {
+function managedIdentityVariables(service, managedIdentity) {
+  if (!service.managedIdentity) return {};
+  if (!managedIdentity) throw new Error('Companion managedIdentity requires the local Dataverse API listener.');
+  return managedIdentity.processEnv(service.managedIdentity);
+}
+
+export function companionCredentials(service, { dataverse, applications, managedIdentity }, revocations) {
   if (service.entraAuthority && !dataverse)
     throw new Error('Companion entraAuthority requires the local Dataverse API listener.');
-  if (!service.clientId) return {};
+  const identity = managedIdentityVariables(service, managedIdentity);
+  if (!service.clientId) return identity;
   const app = applications.find((candidate) => candidate.appId === service.clientId.toLowerCase());
   if (!app || app.publicClient) throw new Error('Companion clientId requires a seeded local confidential application.');
   const secret = app.secretEnvironmentVariable
     ? process.env[app.secretEnvironmentVariable]
     : provision(dataverse.organization, app.appId, revocations);
   if (!secret) throw new Error('The local application secretEnvironmentVariable is not set.');
-  return { MIRAGE_CLIENT_ID: app.appId, MIRAGE_CLIENT_SECRET: secret };
+  return { ...identity, MIRAGE_CLIENT_ID: app.appId, MIRAGE_CLIENT_SECRET: secret };
 }
 
 export const secretMarker = '[companion secret]';
@@ -147,7 +154,7 @@ export function bindCompanionCredentials(scope, bindings, definitions, apps = []
   for (const {
     devServer: { env },
   } of apps) {
-    credentials.push(env.MIRAGE_CLIENT_SECRET, env.MIRAGE_CSRF);
+    credentials.push(env.MIRAGE_CLIENT_SECRET, env.MIRAGE_CSRF, env.IDENTITY_HEADER);
     temporaryValues.push(
       env.MIRAGE_AUTHORITY_URL,
       env.MIRAGE_DATAVERSE_ORIGIN,

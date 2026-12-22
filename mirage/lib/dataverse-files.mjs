@@ -1535,8 +1535,73 @@ export function install(api) {
     return { statusCode: answer.status ?? 204, body: {} };
   }
   const downloadFile = (c, target) => download(c, target);
+
+  /**
+   * The same content for a synchronous SDK call (a trusted plug-in handler's organization service,
+   * local-organization-service.mjs `file`), which has checked the row access and holds the savepoint: { operation:
+   * 'download' | 'upload' | 'delete', entity, id, column, fileName, bytes, contentType }. A download answers { fileName,
+   * contentType, content } (base64), or null for an empty column. The size, type, name and column security checks are the
+   * Web API's. The call cannot wait for a storage provider: an upload keeps its bytes in state and the storage routing
+   * moves them once the transaction has committed; a download reads a provider through its readSync.
+   */
+  function fileContentSyncInternal(c, { operation, entity, id, column, fileName = null, bytes, contentType = null }) {
+    const mapping = store.resolveMapping(entity);
+    const found = fileColumn(mapping, column);
+    if (!found) throw invalid(`'${column}' is not a file or image column of ${mapping.logicalName}.`);
+    const row = recordOf(store, mapping, id);
+    authorizeColumn(c, mapping, column, operation === 'download' ? 'read' : 'update', id);
+    if (operation === 'download') return heldContent(filesRead(store)[row[column]]);
+    const entry = operation === 'upload' ? uploadedEntry(mapping, id, found, { fileName, bytes, contentType }) : null;
+    if (!entry && row[column] == null) return null;
+    store.promoteRowTransaction();
+    const current = recordOf(store, mapping, id),
+      fileId = fileUuid(),
+      released = [];
+    if (entry) place(store, current, column, found.kind, entry, fileId, released);
+    else release(store, current, column, found.kind, released);
+    api.records.touchInternal(c, mapping.logicalName, current);
+    store.onCommit(() => {
+      if (released.length) storage()?.released(released);
+      if (entry && routed(fileKey(fileId))) storage().moveInline?.(fileId);
+    });
+    return null;
+  }
+  function heldContent(entry) {
+    if (!entry) return null;
+    const facts = { fileName: entry.name, contentType: entry.mimeType };
+    if (entry.data != null) return { ...facts, content: entry.data };
+    const provider = storage()?.files;
+    if (!provider?.readSync)
+      throw new DataError(
+        'The storage provider that holds the file has no synchronous read (readSync).',
+        501,
+        'SdkFileDownloadUnsupported',
+      );
+    return { ...facts, content: provider.readSync(entry.key).toString('base64') };
+  }
+  function uploadedEntry(mapping, id, { column, kind, def }, { fileName, bytes, contentType }) {
+    if (typeof fileName !== 'string' || !fileName) throw invalid('A file name is required.');
+    if (!(bytes instanceof Uint8Array)) throw invalid('The file content must be a Buffer or a Uint8Array.');
+    if (kind === 'file') assertExtensionAllowed(store.state, fileName);
+    const body = Buffer.from(bytes);
+    const entry = prepared({
+      logical: mapping.logicalName,
+      id,
+      column,
+      kind,
+      def,
+      name: fileName,
+      size: body.length,
+      head: body,
+      mimeType: contentType,
+      now: clock(),
+    });
+    entry.data = body.toString('base64');
+    return entry;
+  }
   fileContentInternal.kindOf = (entity, column) => fileColumn(store.resolveMapping(entity), column)?.kind ?? null;
   api.records.fileContentInternal = fileContentInternal;
+  api.records.fileContentSyncInternal = fileContentSyncInternal;
 
   // Synchronous without a storage route; a routed write returns the provider puts' promise (awaited inside the write).
   function beforeWriteImage(c, { mapping, operation, data, existing, files, puts, column, def }) {
@@ -1708,8 +1773,17 @@ export function install(api) {
     entry.ticks = imageTicks(now);
   };
 
+  // The image columns of each table a request projects: a page calls the hook per row, a wide table is searched once.
+  const projectedImages = new WeakMap();
+  const imagesOf = (c, mapping) => {
+    if (!projectedImages.has(c)) projectedImages.set(c, new Map());
+    const tables = projectedImages.get(c);
+    if (!tables.has(mapping)) tables.set(mapping, imageColumns(mapping));
+    return tables.get(mapping);
+  };
+
   function project(c, mapping, formatted, { whole = false, lead = null, ordered = [] } = {}) {
-    const images = imageColumns(mapping);
+    const images = imagesOf(c, mapping);
     if (!images.length) return;
     const files = filesRead(store);
     const stored = new Map();

@@ -20,7 +20,9 @@ import { contentPolicyDefaults } from './content-policy-defaults.mjs';
 import { validateLocalOverrides } from './local-overrides.mjs';
 import { pcfSettings } from './pcf-sources.mjs';
 import { isLoopbackUrl } from './loopback-url.mjs';
+import { destinationAtOrigin } from './runtime-origin.mjs';
 import { implicitGrantSettings } from './implicit-grant-settings.mjs';
+import { nodeHeapSetting, preStartSetting, startupTimeoutSetting } from './launch-settings.mjs';
 
 const PACK_ID = /^[a-z0-9][a-z0-9._-]*$/;
 const PRESET_ID = /^[\w.-]+$/;
@@ -61,6 +63,24 @@ function pluginSourceFolders(value, label, base, sourceRoot = base) {
   return Array.from(value, (folder, index) => pluginSourceFolder(folder, label + '[' + index + ']', base, sourceRoot));
 }
 
+/** A folder, a list of folders, or `{ folders, exclude, compare }` with the same folder forms. */
+function pluginSourceSettings(value, label, base, sourceRoot = base) {
+  if (!isPlainObject(value) || Object.hasOwn(value, 'sourceRoot'))
+    return pluginSourceFolders(value, label, base, sourceRoot);
+  if (Object.keys(value).some((key) => !['folders', 'exclude', 'compare'].includes(key)))
+    throw new Error(label + ' accepts only folders, exclude and compare, or only sourceRoot');
+  if (value.folders == null) throw new Error(label + '.folders must name at least one source folder');
+  if (value.compare !== undefined && !['time', 'content'].includes(value.compare))
+    throw new Error(label + '.compare must be time or content');
+  return {
+    folders: pluginSourceFolders(value.folders, label + '.folders', base, sourceRoot),
+    ...(value.exclude != null && {
+      exclude: pluginSourceFolders(value.exclude, label + '.exclude', base, sourceRoot),
+    }),
+    ...(value.compare && { compare: value.compare }),
+  };
+}
+
 function pluginPrefix(input, label, target) {
   text(input, label);
   const url = URL.parse(input);
@@ -80,8 +100,17 @@ function pluginPrefix(input, label, target) {
   return url.href;
 }
 
+// The origin of a runtime that does not listen yet: any loopback origin proves the rest of the prefix.
+const UNBOUND_ORIGIN = 'http://127.0.0.1:0';
+
+/** `${origin}/…` names the runtime's own origin. A configuration read before it listens keeps the text it checked. */
+function outboundDestination(input, label, origin) {
+  const url = pluginPrefix(destinationAtOrigin(input, origin ?? UNBOUND_ORIGIN), label, true);
+  return origin || destinationAtOrigin(input, UNBOUND_ORIGIN) === input ? url : input;
+}
+
 /** A rule replaces a complete origin and path prefix. The CLR host checks the resulting destination again. */
-export function pluginOutboundSettings(value, label = 'pluginOutbound') {
+export function pluginOutboundSettings(value, label = 'pluginOutbound', { origin } = {}) {
   if (value == null) return undefined;
   if (
     !isPlainObject(value) ||
@@ -98,10 +127,17 @@ export function pluginOutboundSettings(value, label = 'pluginOutbound') {
     const field = label + '.rewrites[' + index + ']';
     if (!isPlainObject(rule) || Object.keys(rule).some((key) => !['from', 'to'].includes(key)))
       throw new Error(field + ' accepts only from and to');
-    return { from: pluginPrefix(rule.from, field + '.from', false), to: pluginPrefix(rule.to, field + '.to', true) };
+    return {
+      from: pluginPrefix(rule.from, field + '.from', false),
+      to: outboundDestination(rule.to, field + '.to', origin),
+    };
   });
   return { allow: 'loopback', rewrites, ...(value.entraAuthority && { entraAuthority: value.entraAuthority }) };
 }
+
+/** The rewrites of a parsed policy, with Entra sent to the local Dataverse API at `origin` when the policy asks for it. */
+export const effectiveRewrites = ({ rewrites, entraAuthority }, origin) =>
+  entraAuthority && origin ? [...rewrites, { from: 'https://login.microsoftonline.com/', to: origin + '/' }] : rewrites;
 
 function choice(choices, message) {
   return (value, label) => {
@@ -315,6 +351,26 @@ export const MIRAGE_SETTINGS = Object.freeze({
     resolve: (value) => (Number.isInteger(value) ? value : null),
     fallback: null,
   },
+  // Read by the command that starts the runtime (launchChoices). They never decide whether a running one is reused,
+  // except the heap, which the start command compares itself.
+  startupTimeout: {
+    scopes: ['catalogue', 'project'],
+    option: null,
+    doc: 'Longest start-up silence of mirage start and dev in milliseconds (1000 to 600000, default 120000).',
+    parse: startupTimeoutSetting,
+  },
+  preStart: {
+    scopes: ['catalogue', 'project'],
+    option: null,
+    doc: 'Trusted commands (argument lists) that mirage start and dev run first; a failure stops the start.',
+    parse: preStartSetting,
+  },
+  nodeHeapMb: {
+    scopes: ['catalogue', 'project'],
+    option: null,
+    doc: "Heap limit of the runtime's Node process in MB (256 to 1048576).",
+    parse: nodeHeapSetting,
+  },
   companionServices: {
     scopes: ['project'],
     option: 'companionServices',
@@ -525,10 +581,10 @@ export const MIRAGE_SETTINGS = Object.freeze({
     scopes: ['catalogue', 'project'],
     option: 'pluginAssemblySources',
     identity: true,
-    doc: 'C# source folder or list of folders for stale build warnings. Use { sourceRoot: path } to follow a checkout.',
-    parse: (value, label, base) => pluginSourceFolders(value, label, base),
+    doc: 'C# source folder, list of folders or { folders, exclude, compare } for stale build warnings. Use { sourceRoot: path } to follow a checkout.',
+    parse: (value, label, base) => pluginSourceSettings(value, label, base),
     resolve: (value, { configDir, sourceRoot }) =>
-      pluginSourceFolders(value, 'mirage.pluginAssemblySources', configDir, sourceRoot),
+      pluginSourceSettings(value, 'mirage.pluginAssemblySources', configDir, sourceRoot),
   },
   // Trusted project content, as dataPacks are: every top-level *.dll joins each uploaded-assembly CLR runtime as an
   // assembly the platform sandbox supplies (plugin-uploaded.mjs readSandboxAssemblies), read once per host start.
@@ -831,11 +887,29 @@ export function runtimeIdentity(options = {}) {
         : value;
   }
   // A changed companion command or a different dataset must never reuse the previous profile's process.
-  if (options.startupProfile)
+  if (options.startupProfile) {
+    // The launch settings of a profile change how a runtime is started, not what it serves.
+    const { startupTimeout, preStart, nodeHeapMb, ...profile } = options.startupProfile; // NOSONAR: left out of the hash
     identity.startupProfile = createHash('sha256')
-      .update(JSON.stringify(stable(options.startupProfile)))
+      .update(JSON.stringify(stable(profile)))
       .digest('hex');
+  }
   return identity;
+}
+
+/**
+ * The launch settings of one site: the startup profile, else the project file, else the catalogue site. A command-line
+ * option replaces them where the command reads it.
+ */
+export function launchChoices(args = {}, { project = null, catalogue = null } = {}) {
+  const profiles = catalogue?.profiles ?? {};
+  const profile = Object.hasOwn(profiles, args.profile ?? '') ? profiles[args.profile] : null;
+  const choice = (key) => profile?.[key] ?? project?.[key] ?? catalogue?.[key] ?? null;
+  return {
+    startupTimeout: choice('startupTimeout'),
+    nodeHeapMb: choice('nodeHeapMb'),
+    preStart: choice('preStart') ?? [],
+  };
 }
 
 /** Where the startup preset comes from: the command line, the project file, the catalogue site, or none. */

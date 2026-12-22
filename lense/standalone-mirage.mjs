@@ -11,7 +11,8 @@ import {
 import { assertSourceProfileFlags } from '../mirage/tool-options.mjs';
 import { runtimeSettings } from '../mirage/lib/runtime-config.mjs';
 import { startupProgress, startupWaitOptions, waitForStartupPage } from './startup-progress.mjs';
-import { guardShutdownSignals } from './signal-forwarding.mjs';
+import { guardShutdownSignals, onShutdownSignals } from './signal-forwarding.mjs';
+import { companionLogLines } from './mirage-identity.mjs';
 import { logBrowserProfile } from './commands/dev.mjs';
 
 const standaloneBase = Object.freeze({ sourceDir: null, envName: 'local', portals: 'selected', origin: null });
@@ -140,8 +141,7 @@ export async function developStandalone(cfg, args, session, { open = openBrowser
   const browser = context.browser();
   context.once('close', stop);
   browser?.once('disconnected', stop);
-  source.once('SIGINT', stop);
-  source.once('SIGTERM', stop);
+  const releaseSignals = onShutdownSignals(stop, { source });
   signal?.addEventListener('abort', stop, { once: true });
   if (signal?.aborted) stop();
   try {
@@ -153,6 +153,7 @@ export async function developStandalone(cfg, args, session, { open = openBrowser
     if (!destination.startsWith('/') || destination.startsWith('//') || destination.includes('\\'))
       throw new Error('The starting path must be local to this runtime.');
     if (session.adminUrl) console.log(`admin       ${session.adminUrl}`);
+    for (const line of companionLogLines(session.runtime?.startupPreset)) console.log(`service     ${line}`);
     console.log(`Opening ${session.url}${destination}. Close the dedicated browser or press Ctrl+C to stop.`);
     const loaded = await waitForStartupPage(
       page,
@@ -171,8 +172,7 @@ export async function developStandalone(cfg, args, session, { open = openBrowser
     await stopped;
   } finally {
     progress.close();
-    source.off('SIGINT', stop);
-    source.off('SIGTERM', stop);
+    releaseSignals();
     signal?.removeEventListener('abort', stop);
     context.off('close', stop);
     browser?.off('disconnected', stop);

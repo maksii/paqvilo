@@ -1,6 +1,7 @@
 // @test-kind contract: Paqvilo's own state file (docs/state-storage.md): which commits are appended to the journal, what they write and what a reopened file holds
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { AsyncResource } from 'node:async_hooks';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -186,6 +187,102 @@ test('a job journals what the file keeps of a projected section, never the launc
     const live = store.snapshot();
     assert.deepEqual(await readStateFile(file), { ...live, settings: { ...live.settings, launchOnly: 'durable' } });
   }
+  assert.deepEqual([...new Set(modes)], ['journal']);
+});
+
+for (const outcome of ['commits', 'rolls back'])
+  test(`a request of several transactions beside a waiting step is journaled, and a step that ${outcome} keeps it`, async (t) => {
+    const { store, file, modes } = await journaledStore(t, widgetState({ unrelated: 20 }));
+    const { stateCopies } = store.work,
+      entered = Promise.withResolvers(),
+      release = Promise.withResolvers();
+    const outer = store.transact(
+      async () => {
+        store.mutateRow('widget', store.tableRows('widget'), 0, { name: 'Pending' });
+        store.isolatePluginTransaction();
+        entered.resolve();
+        await release.promise;
+        if (outcome === 'rolls back') throw new Error('Invented rejection');
+      },
+      { incremental: true },
+    );
+    const settledOuter = outer.catch((error) => error.message);
+    await entered.promise;
+    const insert = (jobid) => store.insertRow('job', store.tableRows('job'), { jobid });
+    await store.runPluginCallback(async () => {
+      for (const [name, options] of Object.entries({
+        plain: {},
+        tracked: { tracked: true },
+        journaled: { incremental: true },
+        changeset: { isolated: true },
+        snapshot: { lazyReadSnapshot: true, skipSaveIfUnchanged: true },
+      })) {
+        await store.transact(() => {
+          if (name === 'snapshot') store.ensureReadSnapshot();
+          insert(name);
+        }, options);
+        const saved = await readStateFile(file);
+        assert.equal(saved.tables.job.at(-1).jobid, name);
+        assert.equal(saved.tables.widget[0].name, 'Widget 0', 'the write of the waiting step is not in the file');
+      }
+      const failed = store.transact(
+        () => {
+          insert('failed');
+          throw new Error('Invented failure');
+        },
+        { isolated: true },
+      );
+      await assert.rejects(failed, /Invented failure/);
+    });
+    release.resolve();
+    assert.equal(await settledOuter, outcome === 'rolls back' ? 'Invented rejection' : undefined);
+    assert.equal(store.state.tables.widget[0].name, outcome === 'rolls back' ? 'Widget 0' : 'Pending');
+    assert.deepEqual(
+      store.state.tables.job.map((row) => row.jobid),
+      ['j1', 'plain', 'tracked', 'journaled', 'changeset', 'snapshot'],
+    );
+    assert.deepEqual(await readStateFile(file), store.snapshot());
+    assert.deepEqual([...new Set(modes)], ['journal']);
+    assert.equal(store.work.stateCopies, stateCopies);
+  });
+
+test('a read step that writes keeps the rows and files another request commits meanwhile', async (t) => {
+  const state = widgetState();
+  state.dataverse = { files: { old: { data: 'AA' } } };
+  const { store, file, modes } = await journaledStore(t, state);
+  const outside = AsyncResource.bind((fn) => fn()),
+    wrote = Promise.withResolvers(),
+    release = Promise.withResolvers();
+  // As a file upload of an SDK call does: the row and the content beside the tables change together.
+  const upload = (id) => {
+    store.promoteRowTransaction();
+    store.insertRow('widget', store.tableRows('widget'), { widgetid: id, name: id });
+    store.state.dataverse.files[id] = { data: 'BB' };
+  };
+  const read = store.withOperationContext(
+    async () => {
+      store.pluginReadOnly = true;
+      store.sdkMutation(() => {
+        upload('lane');
+        delete store.state.dataverse.files.old;
+      });
+      wrote.resolve();
+      await release.promise;
+      store.closeReadLane(null);
+    },
+    { fresh: true },
+  );
+  await wrote.promise;
+  await outside(() => store.transact(() => upload('other'), { incremental: true }));
+  release.resolve();
+  await read;
+  await store.settleReadLanes();
+  assert.deepEqual(
+    store.state.tables.widget.map((row) => row.widgetid),
+    ['w0', 'w1', 'w2', 'other', 'lane'],
+  );
+  assert.deepEqual(Object.keys(store.state.dataverse.files), ['other', 'lane']);
+  assert.deepEqual(await readStateFile(file), store.snapshot());
   assert.deepEqual([...new Set(modes)], ['journal']);
 });
 

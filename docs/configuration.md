@@ -303,6 +303,9 @@ report as a `PROJECT_CONFIG_KEY_UNKNOWN` warning; a version 2 file is refused.
 | `dataPacks`               | catalogue, project         | Trusted pack modules (`{ id, module }` or a path); [data packs](../mirage/docs/data-packs.md).                                                                                                                                                |
 | `connectorScripts`        | catalogue, project         | Trusted custom connector C# scripts (`{ connector, sha256 }`); any other `script.csx` is refused.                                                                                                                                             |
 | `port`                    | catalogue                  | Local port (default 8787; 0 chooses a free port).                                                                                                                                                                                             |
+| `startupTimeout`          | catalogue, project         | Longest start-up silence of `mirage start` and `dev` in milliseconds (1,000–600,000, default 120,000); [start commands and limits](#start-commands-and-limits).                                                                               |
+| `preStart`                | catalogue, project         | Trusted commands that `mirage start` and `dev` run first; [start commands and limits](#start-commands-and-limits).                                                                                                                            |
+| `nodeHeapMb`              | catalogue, project         | Heap limit of the runtime's Node process in MB (256–1,048,576); [start commands and limits](#start-commands-and-limits).                                                                                                                      |
 | `companionServices`       | project                    | [Trusted local companions](../mirage/docs/standalone-organization.md#companion-services) for a version 2 model-driven or Dataverse API project.                                                                                               |
 | `profiles`                | catalogue                  | [Startup profiles](../mirage/docs/data-packs.md#startup-profiles) for teams sharing a portal state.                                                                                                                                           |
 | `preset`                  | catalogue, project         | Startup data preset ID.                                                                                                                                                                                                                       |
@@ -323,16 +326,16 @@ report as a `PROJECT_CONFIG_KEY_UNKNOWN` warning; a version 2 file is refused.
 | `identityProvider`        | catalogue                  | Local sign-in chooser text, layout and assets; `newUser: auto \| always \| never` (default `auto` follows the site's registration settings); [pickers](../mirage/docs/persona-catalog.md#identity-provider-and-lense-pickers).                |
 | `deploymentProfiles`      | catalogue, project, portal | Deployment profile files; [deployment profiles](../mirage/docs/deployment-profiles.md).                                                                                                                                                       |
 | `platform`                | catalogue, project, portal | Platform settings with their evidence, e.g. `{ QueryLinkEntityLimit: 50, evidence: '...' }`; [configuration experiments](../mirage/docs/configuration-experiments.md).                                                                        |
-| `pluginOutbound`          | catalogue, project         | Loopback HTTP policy and optional URL prefix rewrites for CLR plug-ins. See [CLR plug-in HTTP](../mirage/docs/dataverse-plugins.md#clr-plug-in-http).                                                                                         |
+| `pluginOutbound`          | catalogue, project         | Loopback HTTP policy and optional URL prefix rewrites for CLR plug-ins; `${origin}/` names the runtime itself. See [CLR plug-in HTTP](../mirage/docs/dataverse-plugins.md#clr-plug-in-http).                                                  |
 | `uploadedAssemblies`      | catalogue, project         | `clr` (default) or `placeholder`: the default mode of a registered plug-in step whose type is in an assembly with uploaded content; [uploaded assemblies](../mirage/docs/dataverse-plugins.md#uploaded-assemblies-run-by-default).            |
 | `pluginAssemblyBuilds`    | catalogue, project         | Folder of locally built plug-in assemblies, `<assembly name>.dll`, used instead of the exported Solution file when name, version and public key token match; [Solution steps](../mirage/docs/dataverse-plugins.md#registration).              |
-| `pluginAssemblySources`   | catalogue, project         | C# folder or list for stale DLL checks. Mix file-relative strings with `{ sourceRoot: ../SolutionA/src }` to [follow a checkout](../mirage/docs/dataverse-plugins.md#registration).                                                           |
+| `pluginAssemblySources`   | catalogue, project         | C# folder, list or `{ folders, exclude, compare }` for stale DLL checks. Mix file-relative strings with `{ sourceRoot: ../SolutionA/src }` to [follow a checkout](../mirage/docs/dataverse-plugins.md#registration).                          |
 | `pluginSandboxAssemblies` | catalogue, project         | Folder of assemblies the platform sandbox supplies (top-level `*.dll`), added to every uploaded or exported plug-in assembly's CLR runtime unless its package has the same file; [plug-in dependencies](../mirage/docs/dataverse-plugins.md). |
 | `dataverse`               | catalogue, project         | Simulated Dataverse Web API on its own loopback origin; [Dataverse API](../mirage/docs/dataverse-api.md).                                                                                                                                     |
 | `runtime`                 | catalogue, project         | `power-pages`, `model-driven` or `dataverse-api`.                                                                                                                                                                                             |
 | `simulation`              | catalogue, project         | `dry-run`, `simulation` or `deep`.                                                                                                                                                                                                            |
 | `modelDriven`             | catalogue, project         | Model-driven host settings.                                                                                                                                                                                                                   |
-| `environmentVariables`    | project                    | Local environment-variable values by schema name.                                                                                                                                                                                             |
+| `environmentVariables`    | project                    | Local environment-variable values by schema name; `${origin}` names the runtime's own origin.                                                                                                                                                 |
 | `implicitGrant`           | project                    | `signingKeys` of `{ privateKeyFile, thumbprint }`: stable PEM RSA keys for implicit grant tokens; [implicit grant tokens](../mirage/docs/sim-administration.md#implicit-grant-tokens).                                                        |
 | `connections`             | catalogue, project         | Local connections by connection id; [operations](../mirage/docs/operations.md).                                                                                                                                                               |
 | `secrets`                 | catalogue, project         | Secrets by `<vault>/<secret>`: an environment variable or a DPAPI-protected value, never a literal. Hashed in the runtime identity.                                                                                                           |
@@ -343,6 +346,46 @@ report as a `PROJECT_CONFIG_KEY_UNKNOWN` warning; a version 2 file is refused.
 | `codeApps`                | catalogue, project         | Code apps served under `/_apps/code/`; [code apps](../mirage/docs/code-apps.md).                                                                                                                                                              |
 
 <!-- /settings-table -->
+
+### Start commands and limits
+
+```yaml
+mirage:
+  startupTimeout: 300000
+  nodeHeapMb: 8192
+  preStart:
+    - [npm, run, build:plugins]
+    - [node, scripts/generate-pack.mjs]
+  profiles:
+    large-data:
+      nodeHeapMb: 16384
+    no-build:
+      preStart: []
+```
+
+These settings belong to the command that starts the runtime. A [startup profile](../mirage/docs/data-packs.md#startup-profiles)
+can set each of them. A profile wins over the project file, which wins over the catalogue site. The options
+`--startup-timeout`, `--node-heap` and `--no-pre-start` win over all of them.
+
+`preStart` runs trusted code, like `companionServices`. Each command is a list of arguments and runs without a shell, in
+the folder of the file that declares it, with the environment of the calling command. `mirage start` and `mirage dev`
+run the commands in order before they read the Solution sources, also when a runtime is already running. The portal
+source folder of a catalogue site must exist beforehand; a project's sources can be created by a command. When a command
+fails, nothing starts and the error shows the end of its output. The whole output is in the startup log that the error
+names. The commands do not count against `startupTimeout`. `mirage serve` does not run them.
+
+`nodeHeapMb` is the old space limit of the runtime process that `mirage start`, `dev` and `serve` start. Without it
+Node's own limit applies, or the one in `NODE_OPTIONS`:
+
+```sh
+NODE_OPTIONS=--max-old-space-size=8192 npx paqvilo mirage start
+```
+
+A simulator embedded in your own process, such as a test runner, uses the heap of that process. Set `NODE_OPTIONS` for
+that process, or pass `--max-old-space-size` to its `node` command.
+
+Sites of a [shared organization](../mirage/docs/toolkit-integration.md#shared-organizations) run in one process. It uses
+the largest of their limits and runs each distinct command once.
 
 ### Local assets and compatibility
 

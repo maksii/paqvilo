@@ -5,6 +5,7 @@
 // those reads show: two pairs per API, one per endpoint; a Target field in position 0 for an API bound to a record, none for
 // one bound to a table; binding information on the api/data side only. No live API had a Float or Money value.
 import fs from 'node:fs';
+import { customMessageRows, messageParametersOf, messagePropertiesOf } from './custom-process-actions.mjs';
 import { uuidV5 } from './dataverse-security.mjs';
 
 const NAMESPACE = '5f0a5bd9-0c5e-4d55-9b0e-6d6f2a6b7c11';
@@ -70,8 +71,6 @@ const TABLES = {
     customizationlevel: INT,
   },
 };
-
-const idOf = (value) => String(value?.id ?? value ?? '').toLowerCase();
 
 // By binding type (customapi.bindingtype).
 const SCOPES = { 1: 'Entity', 2: 'EntitySet' };
@@ -166,11 +165,10 @@ function platformRows(messages) {
 function customApiRows(store, messages, definitions) {
   const rows = emptyRows();
   const typeCodes = new Map(definitions.map((table) => [table.LogicalName, table.ObjectTypeCode]));
-  for (const api of store.tableRows('customapi').filter((row) => messages.has(row.uniquename))) {
+  for (const api of customMessageRows(store).filter((row) => messages.has(row.uniquename))) {
     const name = api.uniquename;
     const binding = bindingOf(api, typeCodes);
-    const children = (table) => store.tableRows(table).filter((row) => idOf(row.customapiid) === idOf(api.customapiid));
-    const parameters = children('customapirequestparameter').map((row, index) => ({
+    const parameters = messageParametersOf(store, api).map((row, index) => ({
       name: row.uniquename,
       clrparser: CLR[Number(row.type)],
       parser: CLR[Number(row.type)],
@@ -178,7 +176,7 @@ function customApiRows(store, messages, definitions) {
       optional: row.isoptional === true,
       position: index + 1,
     }));
-    const response = children('customapiresponseproperty').map((row, index) => ({
+    const response = messagePropertiesOf(store, api).map((row, index) => ({
       name: row.uniquename,
       value: row.uniquename,
       clrformatter: CLR[Number(row.type)],

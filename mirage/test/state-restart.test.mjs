@@ -10,7 +10,14 @@ import { generatedProject, persistence, settled } from './support/generated-proj
 for (const host of ['startPortal', 'startStandalone'])
   test(`${host}: restarts without source changes write nothing to the state file`, async (t) => {
     const app = await generatedProject(t);
-    await settled(await app[host]());
+    // An activated custom process action is a message: its rows follow the workflow seed at every start.
+    await fs.writeFile(
+      path.join(app.solutionRoot, 'Workflows/InventedAction.xaml.data.xml'),
+      '<Workflow WorkflowId="{c0c0c0c0-0000-4000-8500-000000000001}" Name="Invented action"><Type>1</Type><Category>3</Category><Mode>1</Mode><UniqueName>InventedAction</UniqueName><PrimaryEntity>none</PrimaryEntity><StateCode>1</StateCode></Workflow>',
+    );
+    const first = await app[host]();
+    assert.ok(first.store.state.tables.sdkmessage.some((row) => row.name === 'x_InventedAction'));
+    await settled(first);
     const bytes = await fs.readFile(app.stateFile),
       { mtimeNs } = await fs.stat(app.stateFile, { bigint: true });
     for (let restart = 1; restart <= 2; restart++) {

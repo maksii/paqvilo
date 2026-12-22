@@ -89,14 +89,18 @@ test('$top or $orderby on a collection child is rejected only when the query nes
   );
 });
 
-test('a sibling N:N next to a nested expand is rejected under the N:N navigation name', () => {
-  expectError(
-    () => assertExpand(parseExpand('widget_tags($select=name),widget_gadgets($expand=owninguser)'), widget, resolve),
-    "The navigation property 'widget_tags' cannot be expanded. Only many-to-one relationships are supported for nested expansion.",
-  );
-  assert.doesNotThrow(() =>
-    assertExpand(parseExpand('widget_tags($select=name),primarygadgetid($select=name)'), widget, resolve),
-  );
+// @test-kind observation: Dataverse v9.2 GET systemusers with a flat many-to-many expansion beside a nested lookup (200) and beside a nested one-to-many collection (400), both orders, captured 2026-12-22
+test('a sibling N:N is refused only beside a nested collection, under the name nested below that collection', () => {
+  const beside = (sibling) => [`widget_tags($select=name),${sibling}`, `${sibling},widget_tags($select=name)`];
+  for (const text of beside('widget_gadgets($expand=owninguser)'))
+    for (const limited of [false, true])
+      expectError(
+        () => assertExpand(parseExpand(text), widget, resolve, false, { limited }),
+        "The navigation property 'owninguser' cannot be expanded. Only many-to-one relationships are supported for nested expansion.",
+      );
+  for (const sibling of ['primarygadgetid($select=name)', 'primarygadgetid($expand=owninguser($select=name))'])
+    for (const text of beside(sibling))
+      assert.doesNotThrow(() => assertExpand(parseExpand(text), widget, resolve, false, { limited: true }));
 });
 
 // @test-kind observation: Dataverse v9.2 GET keyed row and collection, lookup paging captures 2026-12-15.
@@ -125,10 +129,11 @@ test('a nested one-to-many child with $top is rejected even when its parent is s
   expectError(() => assertExpand(parseExpand('widget($expand=widget_gadgets($top=1))'), tree, resolve), PAGING);
 });
 
-test('nested expansion under an N:N navigation is rejected with the navigation name', () => {
+// @test-kind observation: Dataverse v9.2 GET systemusers with a lookup nested below a many-to-many expansion, captured 2026-12-22
+test('nested expansion under an N:N navigation is rejected with the nested navigation name', () => {
   expectError(
     () => assertExpand(parseExpand('widget_tags($select=name;$expand=owninguser)'), widget, resolve),
-    "The navigation property 'widget_tags' cannot be expanded. Only many-to-one relationships are supported for nested expansion.",
+    "The navigation property 'owninguser' cannot be expanded. Only many-to-one relationships are supported for nested expansion.",
   );
   assert.doesNotThrow(() => assertExpand(parseExpand('widget_tags($select=name)'), widget, resolve));
 });
