@@ -1,4 +1,4 @@
-import { readMessageRecords } from './dataverse-message-context.mjs';
+import { idKey as idText, readMessageRecords, writeMessageRecord } from './dataverse-message-context.mjs';
 // Activity, email and queue messages of the simulated Dataverse Web API: AppendRelatedParty and RemoveParent (activities),
 // the email messages (send, delivery, templates, tracking, mailbox folders) and the queue messages (queue items, members,
 // routing). Registered as extension operations (dataverse-operations.mjs), so the unbound ones also answer over SOAP's
@@ -12,14 +12,14 @@ import { readMessageRecords } from './dataverse-message-context.mjs';
 import { randomUUID } from 'node:crypto';
 import { DataError } from './data-error.mjs';
 import { parseEntityReference } from './data.mjs';
-import { belongsToActivity } from './dataverse-activity-parties.mjs';
+import { belongsToActivity, callerParties } from './dataverse-activity-parties.mjs';
 import { objectTypeCode } from './dataverse-metadata.mjs';
 import { modelOf } from './dataverse-misc-messages.mjs';
 import { annotationMatcher, contextUrl, parsePrefer } from './dataverse-odata.mjs';
 import { fullMetadata } from './dataverse-json-response.mjs';
 import { ownerColumns, teamsOfUser, uuidV5 } from './dataverse-security.mjs';
 import { createThroughPipeline } from './dataverse-files.mjs';
-import { standardTableDef } from './dataverse-standard.mjs';
+import { partyListMasks, standardPartyLists, standardTableDef } from './dataverse-standard.mjs';
 import { toFetchXml } from './dataverse-soap-query.mjs';
 
 // Email statuscode values from the standard option set (Draft 1 ... Pending Send 6, Sent 3).
@@ -49,7 +49,6 @@ const QUEUE_ITEM_PROTECTED = new Set([
 const invalid = (message, innerCode = INVALID) => new DataError(message, 400, 'InvalidRequest', { innerCode });
 const notFound = (logical, id) =>
   new DataError(`${logical} With Id = ${id} Does Not Exist`, 404, 'NotFound', { id, innerCode: '0x80040217' });
-const idText = (value) => String(value ?? '').toLowerCase();
 const refId = (value) => (value !== null && typeof value === 'object' ? value.id : value) ?? null;
 const ref = (logical, id) => (id == null ? null : { id, logical_name: logical, name: '' });
 const logicalOf = (type) => /^#?Microsoft\.Dynamics\.CRM\.(\w+)$/.exec(String(type ?? ''))?.[1] ?? null;
@@ -597,12 +596,73 @@ export async function sendEmail(api, ctx, { nested = false } = {}) {
   return respond(ctx, 'SendEmail', { Subject: ctx.target.row.subject ?? null });
 }
 
-// SendEmailFromTemplate: a draft from the template for Regarding, addressed to Target, then sent (Pending Send).
+// The Target email's columns with its party lists (from, to, cc and bcc, as an SDK request names them) as the collection of
+// parties a Web API body holds. A list replaces the parties of its own type; a stored email keeps its others.
+function withPartyCollection(api, columns, emailId) {
+  const lists = standardPartyLists('email').filter((name) => Array.isArray(columns[name]));
+  if (!lists.length) return columns;
+  const replaced = partyListMasks(lists);
+  const kept = (emailId ? callerParties(api.store, emailId, 'email') : [])
+    .filter((party) => !replaced.has(Number(party.participationtypemask)))
+    .map(({ partyid, participationtypemask, addressused }) => ({
+      participationtypemask,
+      ...(addressused == null ? {} : { addressused }),
+      ...(partyid?.logical_name && {
+        [`partyid_${partyid.logical_name}@odata.bind`]: `/${api.store.resolveMapping(partyid.logical_name).entitySet}(${partyid.id})`,
+      }),
+    }));
+  const named = lists.flatMap((name) => {
+    const [participationtypemask] = partyListMasks([name]);
+    // A party read from another email becomes a row of this one.
+    return columns[name].map(({ activitypartyid, activityid, ...party }) => ({ ...party, participationtypemask }));
+  });
+  const others = Object.fromEntries(Object.entries(columns).filter(([name]) => !lists.includes(name)));
+  return { ...others, email_activity_parties: [...named, ...kept] };
+}
+
+// The record a template is filled from: Regarding, or RegardingType and RegardingId as the SDK request names it.
+function regardingOf(api, args) {
+  if (args.Regarding == null && args.RegardingType && args.RegardingId) {
+    const mapping = api.store.resolveMapping(textOf(args, 'RegardingType'));
+    return { mapping, id: guidOf(args, 'RegardingId') };
+  }
+  return refOf(api, requiredOf(args, 'Regarding'), 'Regarding');
+}
+
+// The email a template is sent as: the Target email itself, new (without a key) or stored. The template's subject and body
+// replace its own. Only an open email is sent; that a completed one is refused is this module's choice.
+async function sendTargetEmail(api, ctx, targetRef, columns, regarding, templateId) {
+  authorize(api, ctx, regarding.mapping.logicalName, 'read', regarding.row);
+  if (targetRef) authorize(api, ctx, 'email', 'write', rowOf(api, ctx, targetRef));
+  else authorize(api, ctx, 'email', 'create');
+  const template = templateOf(api, ctx, templateId, regarding.mapping.logicalName);
+  let id = targetRef?.id ?? null;
+  await write(api, async () => {
+    if (id && Number(rowOf(api, ctx, targetRef).statecode ?? 0) !== 0)
+      throw invalid('The email is not open and cannot be sent.');
+    if (!id || Object.keys(columns).length)
+      id = await writeMessageRecord(api, ctx, 'email', withPartyCollection(api, columns, id), id);
+    await updated(api, ctx, 'email', id, { ...templatedFields(template, regarding), ...sendState(true) });
+  });
+  return { status: 200, body: await formatted(api, ctx, 'email', id) };
+}
+
+// SendEmailFromTemplate: sends the Target email with the template's text for Regarding (Pending Send). A Target of another
+// table is taken as the recipient of a draft made from the template, which is this module's own addition.
 async function sendEmailFromTemplate(api, ctx) {
   const args = argsOf(ctx);
   const templateId = guidOf(args, 'TemplateId');
-  const regardingRef = refOf(api, requiredOf(args, 'Regarding'), 'Regarding');
-  const targetRef = refOf(api, requiredOf(args, 'Target'), 'Target');
+  const regardingRef = regardingOf(api, args);
+  const { activityid: emailId, ...columns } = Object.fromEntries(
+    Object.entries(Object(requiredOf(args, 'Target'))).filter(([name]) => !name.startsWith('@')),
+  );
+  const newEmailTarget =
+    logicalOf(args.Target['@odata.type']) === 'email' && args.Target['@odata.id'] === undefined && emailId == null;
+  const targetRef = newEmailTarget ? null : refOf(api, args.Target, 'Target');
+  if (newEmailTarget || targetRef.mapping.logicalName === 'email') {
+    const regarding = { ...regardingRef, row: rowOf(api, ctx, regardingRef) };
+    return sendTargetEmail(api, ctx, targetRef, columns, regarding, templateId);
+  }
   const regarding = { ...regardingRef, row: rowOf(api, ctx, regardingRef) };
   const target = rowOf(api, ctx, targetRef);
   authorize(api, ctx, regarding.mapping.logicalName, 'read', regarding.row);
@@ -712,7 +772,23 @@ async function addPrincipalToQueue(api, ctx) {
   return { status: 204 };
 }
 
-// AddToQueue (bound to the destination queue): creates a queue item for Target, after removing it from SourceQueue when given.
+// The active queue items that putting a record into a queue replaces. A record is in one queue at a time; only a received
+// email may be in several, so it leaves the destination queue (one item per queue) and the source queue. An inactive item
+// stays as history. That a repeated call replaces the item instead of answering the present one is this module's choice.
+function replacedQueueItems(api, target, targetRow, queues) {
+  const severalQueues = target.mapping.logicalName === 'email' && Number(targetRow.statuscode) === RECEIVED;
+  return api.store
+    .tableRows('queueitem')
+    .filter(
+      (item) =>
+        idText(item.objectid) === idText(target.id) &&
+        [undefined, target.mapping.logicalName].includes(item.objectid?.logical_name) &&
+        Number(item.statecode ?? 0) === 0 &&
+        (!severalQueues || queues.some((id) => idText(item.queueid) === idText(id))),
+    );
+}
+
+// AddToQueue (bound to the destination queue): puts Target into the queue and takes it out of the queue it was in.
 async function addToQueue(api, ctx) {
   const args = argsOf(ctx);
   const target = refOf(api, requiredOf(args, 'Target'), 'Target');
@@ -726,19 +802,15 @@ async function addToQueue(api, ctx) {
     Object.entries(props).filter(([name]) => fields[name] && !QUEUE_ITEM_PROTECTED.has(name)),
   );
   authorize(api, ctx, target.mapping.logicalName, 'read', targetRow);
+  authorize(api, ctx, 'queue', 'read', ctx.target.row);
+  if (source) readOf(api, ctx, source);
   authorize(api, ctx, 'queueitem', 'create');
   const id = randomUUID();
   const now = new Date(api.clock ? api.clock() : Date.now()).toISOString();
   await write(api, async () => {
-    if (source) {
-      const moved = api.store
-        .tableRows('queueitem')
-        .filter(
-          (item) =>
-            idText(refId(item.queueid)) === idText(source.id) && idText(refId(item.objectid)) === idText(target.id),
-        );
-      for (const item of moved) await removed(api, ctx, 'queueitem', item.queueitemid);
-    }
+    const queues = [ctx.target.id, ...(source ? [source.id] : [])];
+    for (const item of replacedQueueItems(api, target, rowOf(api, ctx, target), queues))
+      await removed(api, ctx, 'queueitem', item.queueitemid);
     // objecttypecode is platform-set (IsValidForCreate false) from the object's table, and the exported option set lists
     // only some queue-enabled tables: the platform-built row is stored as built, without request value coercion.
     await api.records.createInternal(

@@ -5,9 +5,9 @@
 // ponytail: GetFeatureControlStringSettingsForNamespaceWithUserContext ignores its setting names and additional filters.
 import { DataError } from './data-error.mjs';
 import { argsOf, featureNotEnabled, registerAddon, STAMPED_COLUMNS } from './dataverse-addon-common.mjs';
+import { idKey as key } from './dataverse-message-context.mjs';
 import { stampMs } from './runtime-clock.mjs';
 
-const key = (value) => String(value ?? '').toLowerCase();
 const sameId = (a, b) => key(a) === key(b);
 const invalid = (message, innerCode = '0x80040203') => new DataError(message, 400, 'InvalidRequest', { innerCode });
 const notFound = (logical, id) =>

@@ -1,4 +1,13 @@
-import { idOf, argsOf, rowOf } from './dataverse-message-context.mjs';
+import {
+  idKey as key,
+  idOf,
+  argsOf,
+  readMessageRecords,
+  ref,
+  rowOf,
+  tablePrivilegeCheck,
+  writeMessageRecord,
+} from './dataverse-message-context.mjs';
 // Simulated Dataverse time zone and calendar messages: LocalTimeFromUtcTime, GetTimeZoneCodeByLocalizedName,
 // GetAllTimeZonesWithDisplayName, ExpandCalendar, QuerySchedule, Search, RetrieveExchangeAppointments, Book, Reschedule,
 // Validate, AddRecurrence, CreateInstance, CreateException, DeleteOpenInstances and ValidateRecurrenceRule.
@@ -8,12 +17,13 @@ import { idOf, argsOf, rowOf } from './dataverse-message-context.mjs';
 // Recurrence expands on demand from the series rule. Materialised instance rows win over generated occurrences.
 // ponytail: calendar rules repeat by RRULE FREQ=DAILY or WEEKLY only (other frequencies are refused), a lower rank trims a higher
 // one on the same span, and Book on a series validates attendees against the first occurrence only.
-import { randomUUID } from 'node:crypto';
 import { DataError } from './data-error.mjs';
-import { belongsToActivity } from './dataverse-activity-parties.mjs';
+import { parseEntityReference } from './data.mjs';
+import { belongsToActivity, callerParties, stampActivityAddresses } from './dataverse-activity-parties.mjs';
 import { fixedScaleNumeric } from './exact-numeric.mjs';
 import { metadataCacheMiss, unsupportedTable } from './dataverse-operation-signatures.mjs';
-import { privilegeName, uuidV5 } from './dataverse-security.mjs';
+import { ownerColumns, uuidV5 } from './dataverse-security.mjs';
+import { partyListMasks, standardPartyLists } from './dataverse-standard.mjs';
 import { organizationRecord } from './organization-context.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
 import { TIME_ZONE_DEFINITIONS, TIME_ZONE_IDS } from './platform-time-zones.mjs';
@@ -22,6 +32,8 @@ const MIN = 60000;
 const DAY = 86400000;
 const UTC_CODE = 92;
 const LOCALE_EN_US = 1033;
+const APPOINTMENT = 'appointment';
+const SERIES = 'recurringappointmentmaster';
 const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
 // Activity tables the scheduling messages process; another activity table has no Validate processor.
 const SCHEDULED_TABLES = new Set(['appointment', 'recurringappointmentmaster', 'serviceappointment']);
@@ -56,7 +68,6 @@ const ZONES = TIME_ZONE_IDS.map(([code, standardName, iana]) => ({
 }));
 const ZONE_BY_CODE = new Map(ZONES.map((zone) => [zone.code, zone]));
 
-const key = (value) => String(value ?? '').toLowerCase();
 const sameId = (a, b) => key(a) === key(b);
 /** Whether a value reads as a number above zero; an absent or non-numeric value does not. */
 const isPositive = (value) => Number(value) > 0;
@@ -316,42 +327,57 @@ function deletedOccurrences(master) {
   }
 }
 
-// Occurrences of a series that overlap [fromMs, toMs), in start order. Each is { startMs, endMs, materialized }: materialized
-// marks an occurrence that already has an instance or exception row, so callers read that row instead.
-function seriesOccurrences(store, master, fromMs, toMs) {
+// The recurrence of a series: its rule row, or the pattern columns of a series master written without one (a Web API create).
+function ruleOf(store, master) {
   const rule = rowOf(store, 'recurrencerule', 'ruleid', idOf(master.ruleid));
-  if (!rule) return [];
+  return rule ?? (master.recurrencepatterntype == null ? null : master);
+}
+
+// The start an instance row stands for in its series: the occurrence it was made for, wherever it was moved since.
+const occurrenceStart = (row) => Date.parse(row.originalstartdate ?? row.scheduledstart);
+
+const instancesOf = (store, master) =>
+  tableOf(store, 'appointment').filter((row) => sameId(row.seriesid, master.activityid));
+
+// The zone, first day (a day number), local time and minutes of a series' occurrences.
+function seriesFrame(master, rule) {
   const zone = zoneOf(master.utcconversiontimezonecode ?? UTC_CODE);
-  const first = wallOf(zone.iana, instantOf(rule.patternstartdate, 'PatternStartDate'));
-  const n0 = dayNumber(first.y, first.m, first.d);
-  const time = wallOf(zone.iana, instantOf(rule.starttime ?? rule.patternstartdate, 'StartTime'));
-  const durationMs = Number(rule.duration ?? master.duration ?? 0) * MIN;
-  const lastWindow = wallOf(zone.iana, toMs);
-  let lastDay = dayNumber(lastWindow.y, lastWindow.m, lastWindow.d);
+  const starttime = rule.starttime ?? rule.patternstartdate;
+  const first = wallOf(zone.iana, instantOf(rule.patternstartdate ?? starttime, 'PatternStartDate'));
+  const time = wallOf(zone.iana, instantOf(starttime, 'StartTime'));
+  return {
+    iana: zone.iana,
+    firstDay: dayNumber(first.y, first.m, first.d),
+    timeMs: (time.hh * 60 + time.mm) * MIN,
+    durationMs: Number(rule.duration ?? master.duration ?? 0) * MIN,
+  };
+}
+
+// Occurrences of a series that overlap [fromMs, toMs), in start order, each made when the caller asks for it: a series
+// without an end has thousands. Each is { startMs, endMs, materialized }: materialized marks an occurrence that already has
+// an instance or exception row, so callers read that row instead.
+function* seriesOccurrences(store, master, fromMs, toMs) {
+  const rule = ruleOf(store, master);
+  if (!rule) return;
+  const { iana, firstDay, timeMs, durationMs } = seriesFrame(master, rule);
+  const lastWindow = wallOf(iana, toMs);
+  let lastDay = Math.min(dayNumber(lastWindow.y, lastWindow.m, lastWindow.d), firstDay + MAX_DAYS - 1);
   const endType = Number(rule.patternendtype ?? END.noEnd);
-  if (endType === END.endDate) lastDay = Math.min(lastDay, dayNumber(...dateParts(zone.iana, rule.patternenddate)));
+  if (endType === END.endDate) lastDay = Math.min(lastDay, dayNumber(...dateParts(iana, rule.patternenddate)));
   const deleted = deletedOccurrences(master);
-  const rows = tableOf(store, 'appointment').filter((row) => sameId(row.seriesid, master.activityid));
-  const materialized = new Set(
-    rows.flatMap((row) => [Date.parse(row.originalstartdate), Date.parse(row.scheduledstart)]).filter(Number.isFinite),
-  );
+  const materialized = new Set(instancesOf(store, master).map(occurrenceStart));
   const limit = endType === END.occurrences ? Number(rule.occurrences) : Infinity;
-  const out = [];
   let index = 0;
-  for (let n = 0; n < MAX_DAYS && n0 + n <= lastDay; n += 1) {
-    const dayN = n0 + n;
-    const wall = fromDayNumber(dayN);
-    if (!dayMatches(rule, n0, dayN, wall)) continue;
+  for (let dayN = firstDay; dayN <= lastDay && index < limit; dayN += 1) {
+    if (!dayMatches(rule, firstDay, dayN, fromDayNumber(dayN))) continue;
     index += 1;
-    if (index > limit) break;
-    const startMs = utcFromWall(zone.iana, Date.UTC(wall.y, wall.m - 1, wall.d, time.hh, time.mm));
-    if (deleted.has(startMs)) continue;
+    // Two days cover every zone's distance from UTC: an earlier occurrence is counted without converting its time.
+    if (dayN * DAY + timeMs + durationMs + 2 * DAY < fromMs) continue;
+    const startMs = utcFromWall(iana, dayN * DAY + timeMs);
+    if (startMs >= toMs) return;
     const endMs = startMs + durationMs;
-    if (startMs >= toMs) break;
-    if (endMs <= fromMs) continue;
-    out.push({ startMs, endMs, materialized: materialized.has(startMs) });
+    if (!deleted.has(startMs) && endMs > fromMs) yield { startMs, endMs, materialized: materialized.has(startMs) };
   }
-  return out;
 }
 
 function dateParts(iana, value) {
@@ -359,38 +385,61 @@ function dateParts(iana, value) {
   return [w.y, w.m, w.d];
 }
 
+// The parties of an activity that do not attend it. The platform adds its regarding record (8) and its owner (9) to every
+// activity; a related record (13) is only named. An owner who attends is also the organizer or an attendee. A party without
+// a type attends.
+const NOT_ATTENDING = new Set([8, 9, 13]);
+const attends = (party) => !NOT_ATTENDING.has(Number(party.participationtypemask));
+// A completed (1) or cancelled (2) activity takes no time; an open (0) or scheduled (3) one does.
+const isOpen = (row) => ![1, 2].includes(Number(row.statecode ?? 0));
+
 // Busy blocks of a resource (an activityparty partyid) in [fromMs, toMs): its appointments, and the unmaterialised occurrences
-// of its series. Each block is { activityId, startMs, endMs }.
+// of its series. Each block is { activityId, startMs, endMs }; a resource that attends one activity twice has one block.
 function busyBlocks(store, resourceId, fromMs, toMs, exceptActivity = null) {
   const blocks = [];
-  for (const party of tableOf(store, 'activityparty').filter((row) => sameId(row.partyid, resourceId))) {
-    appendBusyParty(store, party, fromMs, toMs, exceptActivity, blocks);
+  const seen = new Set();
+  for (const party of tableOf(store, 'activityparty')) {
+    if (!sameId(party.partyid, resourceId) || !attends(party)) continue;
+    const activity = busyActivity(store, party);
+    if (!activity) continue;
+    const { logical, row } = activity;
+    const name = `${logical}:${key(row.activityid)}`;
+    if (seen.has(name)) continue;
+    seen.add(name);
+    if (!isOpen(row) || isExcepted(exceptActivity, logical, row)) continue;
+    blocks.push(...activityBlocks(store, logical, row, fromMs, toMs));
   }
   return blocks.sort((left, right) => left.startMs - right.startMs);
 }
 
-function appendBusyParty(store, party, fromMs, toMs, exceptActivity, blocks) {
+// The activity being booked or moved does not conflict with itself; the instances of a series are part of it.
+const isExcepted = (activity, logical, row) =>
+  activity != null &&
+  ((activity.logical === logical && sameId(row.activityid, activity.id)) ||
+    (activity.logical === SERIES && row.seriesid != null && sameId(row.seriesid, activity.id)));
+
+// The appointment or series of a party, as { logical, row }. An untyped party may name either.
+function busyActivity(store, party) {
   const activityId = idOf(party.activityid);
-  if (!activityId) return;
-  const row =
-    belongsToActivity(party, activityId, 'appointment') && rowOf(store, 'appointment', 'activityid', activityId);
-  if (row) {
-    if (exceptActivity?.logical === 'appointment' && sameId(activityId, exceptActivity.id)) return;
-    const startMs = Date.parse(row.scheduledstart);
-    const endMs = Date.parse(row.scheduledend);
-    if (row.statecode === 0 && startMs < toMs && fromMs < endMs) blocks.push({ activityId, startMs, endMs });
-    return;
+  if (!activityId) return null;
+  for (const logical of [APPOINTMENT, SERIES]) {
+    // By the store's key index: a resource may attend thousands of activities.
+    const mapping = belongsToActivity(party, activityId, logical) && mappingOf(store, logical);
+    const row = mapping && store.findByKey(mapping, activityId);
+    if (row) return { logical, row };
   }
-  appendBusySeries(store, party, activityId, fromMs, toMs, exceptActivity, blocks);
+  return null;
 }
 
-function appendBusySeries(store, party, activityId, fromMs, toMs, exceptActivity, blocks) {
-  if (!belongsToActivity(party, activityId, 'recurringappointmentmaster')) return;
-  if (exceptActivity?.logical === 'recurringappointmentmaster' && sameId(activityId, exceptActivity.id)) return;
-  const master = rowOf(store, 'recurringappointmentmaster', 'activityid', activityId);
-  if (!master) return;
-  for (const occurrence of seriesOccurrences(store, master, fromMs, toMs))
-    if (!occurrence.materialized) blocks.push({ activityId, startMs: occurrence.startMs, endMs: occurrence.endMs });
+function activityBlocks(store, logical, row, fromMs, toMs) {
+  const activityId = row.activityid;
+  if (logical === SERIES)
+    return [...seriesOccurrences(store, row, fromMs, toMs)]
+      .filter((occurrence) => !occurrence.materialized)
+      .map(({ startMs, endMs }) => ({ activityId, startMs, endMs }));
+  const startMs = Date.parse(row.scheduledstart);
+  const endMs = Date.parse(row.scheduledend);
+  return startMs < toMs && fromMs < endMs ? [{ activityId, startMs, endMs }] : [];
 }
 
 // ---- availability and calendar rules ----
@@ -469,80 +518,78 @@ function patternOf(text) {
 }
 
 // Blocks of a calendar's rules overlapping [fromMs, toMs): { startMs, endMs, rule, calendarId }. A leaf rule is a block at its
-// starttime, or inside an inner calendar at its offset from base (the day's local midnight). A pattern rule places a block, or
-// its inner calendar's rules, on each matching day of its effective interval, in its zone or the calendar's zone (default UTC).
-function expandRules(store, calendarId, fromMs, toMs, base = null, depth = 0) {
+// starttime, or inside an inner calendar at its offset on `day`: the matching day { dayN, zone } of the outer rule. A pattern
+// rule places a block, or its inner calendar's rules, on each matching day of its effective interval, in its zone or the
+// calendar's zone (default UTC); inside an inner calendar, on the outer rule's day only.
+function expandRules(store, calendarId, fromMs, toMs, day = null, depth = 0) {
   if (depth > MAX_NEST) return [];
   const calendar = rowOf(store, 'calendar', 'calendarid', calendarId);
   const blocks = [];
-  for (const rule of tableOf(store, 'calendarrule').filter((row) => sameId(idOf(row.calendarid), calendarId))) {
-    if (!rule.pattern) {
-      appendLeafRule(rule, calendarId, fromMs, toMs, base, blocks);
+  for (const rule of rulesOf(store, calendarId)) {
+    if (rule.pattern) {
+      const zone = zoneOf(rule.timezonecode ?? calendar?.timezonecode ?? day?.zone.code ?? UTC_CODE);
+      blocks.push(...patternBlocks(store, rule, { zone, calendarId, fromMs, toMs, day, depth }));
       continue;
     }
-    appendPatternRules(store, rule, { calendarZone: calendar?.timezonecode, calendarId, fromMs, toMs, depth, blocks });
+    const block = day ? dayBlock(rule, day) : fixedBlock(rule);
+    if (block && overlaps(block, fromMs, toMs)) blocks.push({ ...block, rule, calendarId });
   }
   return blocks;
 }
 
-function appendLeafRule(rule, calendarId, fromMs, toMs, base, blocks) {
-  let startMs;
-  if (base !== null) startMs = base + Number(rule.offset ?? 0) * MIN;
-  else startMs = rule.starttime ? Date.parse(rule.starttime) : Number.NaN;
-  const endMs = rule.duration != null ? startMs + Number(rule.duration) * MIN : Date.parse(rule.endtime);
-  if (Number.isFinite(startMs) && Number.isFinite(endMs) && startMs < toMs && fromMs < endMs)
-    blocks.push({ startMs, endMs, rule, calendarId });
+const rulesOf = (store, calendarId) =>
+  tableOf(store, 'calendarrule').filter((row) => sameId(idOf(row.calendarid), calendarId));
+const overlaps = ({ startMs, endMs }, fromMs, toMs) => startMs < toMs && fromMs < endMs;
+
+// The block of a rule with its own start time.
+function fixedBlock(rule) {
+  const startMs = rule.starttime ? Date.parse(rule.starttime) : Number.NaN;
+  return { startMs, endMs: rule.duration == null ? Date.parse(rule.endtime) : startMs + Number(rule.duration) * MIN };
 }
 
-function appendPatternRules(store, rule, { calendarZone, calendarId, fromMs, toMs, depth, blocks }) {
-  const zone = zoneOf(rule.timezonecode ?? calendarZone ?? UTC_CODE);
+// The block of a rule on a local day. The offset and the duration count minutes of the zone's clock from midnight, so hours
+// from 09:00 to 17:00 stay so on a day the clock changes, and an offset past 24 hours is on a later day.
+function dayBlock(rule, { dayN, zone }) {
+  const offsetMs = Number(rule.offset ?? 0) * MIN;
+  const startMs = utcFromWall(zone.iana, dayN * DAY + offsetMs);
+  if (!rule.pattern && rule.duration == null && rule.endtime) return { startMs, endMs: Date.parse(rule.endtime) };
+  const durationMs = Number(rule.duration ?? 0) * MIN;
+  const endMs = utcFromWall(zone.iana, dayN * DAY + offsetMs + durationMs);
+  // A start or an end inside the hour a clock skips has no instant of its own: the block keeps its length.
+  return { startMs, endMs: endMs > startMs ? endMs : startMs + durationMs };
+}
+
+// The minutes from midnight to the latest end of a rule's blocks, through its inner calendars.
+function reachOf(store, rule, depth) {
+  if (!rule.innercalendarid) return (Number(rule.offset) || 0) + (Number(rule.duration) || 0);
+  if (depth >= MAX_NEST) return 0;
+  return Math.max(0, ...rulesOf(store, idOf(rule.innercalendarid)).map((inner) => reachOf(store, inner, depth + 1)));
+}
+
+function patternBlocks(store, rule, { zone, calendarId, fromMs, toMs, day, depth }) {
   const recurrence = patternOf(rule.pattern);
-  const first = wallOf(zone.iana, fromMs);
-  const startDay = dayNumber(first.y, first.m, first.d);
-  const last = wallOf(zone.iana, toMs);
-  const endDay = dayNumber(last.y, last.m, last.d);
-  const effectiveStart = rule.effectiveintervalstart
-    ? dayNumber(...dateParts(zone.iana, rule.effectiveintervalstart))
-    : -Infinity;
-  const effectiveEnd = rule.effectiveintervalend
-    ? dayNumber(...dateParts(zone.iana, rule.effectiveintervalend))
-    : Infinity;
-  const anchor = Number.isFinite(effectiveStart) ? effectiveStart : startDay;
-  for (let dayN = startDay; dayN <= endDay && dayN - startDay < MAX_DAYS; dayN += 1)
-    appendPatternDay(store, rule, zone, recurrence, {
-      anchor,
-      effectiveStart,
-      effectiveEnd,
-      calendarId,
-      fromMs,
-      toMs,
-      depth,
-      dayN,
-      blocks,
-    });
-}
-
-function appendPatternDay(
-  store,
-  rule,
-  zone,
-  recurrence,
-  { anchor, effectiveStart, effectiveEnd, calendarId, fromMs, toMs, depth, dayN, blocks },
-) {
-  if (dayN < effectiveStart || dayN > effectiveEnd) return;
-  const wall = fromDayNumber(dayN);
-  if (!dayMatches(recurrence, anchor, dayN, wall)) return;
-  const midnight = utcFromWall(zone.iana, Date.UTC(wall.y, wall.m - 1, wall.d));
-  if (rule.innercalendarid) {
-    const dayFrom = Math.max(fromMs, midnight);
-    const dayTo = Math.min(toMs, midnight + DAY);
-    if (dayFrom < dayTo)
-      blocks.push(...expandRules(store, idOf(rule.innercalendarid), dayFrom, dayTo, midnight, depth + 1));
-    return;
+  const dayAt = (value) => dayNumber(...dateParts(zone.iana, value));
+  const firstDay = day?.dayN ?? dayAt(fromMs);
+  const effectiveStart = rule.effectiveintervalstart ? dayAt(rule.effectiveintervalstart) : -Infinity;
+  const effectiveEnd = rule.effectiveintervalend ? dayAt(rule.effectiveintervalend) : Infinity;
+  // Without an effective start the pattern counts from the window's first day.
+  const anchor = Number.isFinite(effectiveStart) ? effectiveStart : firstDay;
+  // A block of an earlier day may last into the window (a night shift): the days its length covers are read too.
+  // ponytail: a block longer than a year is found only from its last year on.
+  const earlier = Math.min(366, Math.max(0, Math.floor(reachOf(store, rule, depth) / (24 * 60))) + 1);
+  const from = day ? firstDay : Math.max(firstDay - earlier, effectiveStart);
+  const to = Math.min(day?.dayN ?? dayAt(toMs), effectiveEnd, firstDay + MAX_DAYS);
+  const blocks = [];
+  for (let dayN = from; dayN <= to; dayN += 1) {
+    if (dayN < effectiveStart || !dayMatches(recurrence, anchor, dayN, fromDayNumber(dayN))) continue;
+    if (rule.innercalendarid) {
+      blocks.push(...expandRules(store, idOf(rule.innercalendarid), fromMs, toMs, { dayN, zone }, depth + 1));
+      continue;
+    }
+    const block = dayBlock(rule, { dayN, zone });
+    if (overlaps(block, fromMs, toMs)) blocks.push({ ...block, rule, calendarId });
   }
-  const startMs = midnight + Number(rule.offset ?? 0) * MIN;
-  const endMs = startMs + Number(rule.duration ?? 0) * MIN;
-  if (startMs < toMs && fromMs < endMs) blocks.push({ startMs, endMs, rule, calendarId });
+  return blocks;
 }
 
 // Blocks from a lower rank trim the higher-rank blocks they cover (the rank direction is a guess).
@@ -689,26 +736,153 @@ function availableSpans(store, resourceId, fromMs, toMs) {
   return intersect(spans, [[fromMs, toMs]]);
 }
 
-// The attendees (resources) of an activity, from its activityparty rows.
-const attendeesOf = (store, activityId, logical = 'appointment') =>
-  tableOf(store, 'activityparty')
-    .filter((row) => belongsToActivity(row, activityId, logical))
-    .map((row) => idOf(row.partyid))
-    .filter(Boolean);
+// ---- parties ----
 
-function setAttendees(store, activityId, attendeeIds, logical = 'appointment') {
-  const parties = tableOf(store, 'activityparty');
-  for (let i = parties.length - 1; i >= 0; i -= 1)
-    if (belongsToActivity(parties[i], activityId, logical)) parties.splice(i, 1);
-  for (const partyId of attendeeIds) {
-    parties.push({
-      activitypartyid: randomUUID(),
-      activityid: { id: activityId, logical_name: logical },
-      partyid: partyId,
-      partyobjecttypecode: 'systemuser',
-      participationtypemask: 5,
-    });
+const REQUIRED_ATTENDEE = 5;
+// The tables a bare party id is looked up in, users first.
+const PARTY_TABLES = ['systemuser', 'contact', 'account', 'team', 'queue', 'equipment'];
+const PARTY_BIND = /^partyid(?:_\w+)?@odata\.bind$/;
+const TYPED = /^#?(?:Microsoft\.Dynamics\.CRM|mscrm)\.(\w+)$/;
+const typeOf = (entity) => TYPED.exec(String(entity?.['@odata.type'] ?? ''))?.[1] ?? null;
+
+const mappingOf = (store, name) => {
+  try {
+    return store.resolveMapping(name);
+  } catch {
+    return null;
   }
+};
+
+// The attendees (resources) of an activity, from its activityparty rows: each once, whatever its number of parties.
+function attendeesOf(store, activityId, logical = APPOINTMENT) {
+  const parties = tableOf(store, 'activityparty').filter((row) => belongsToActivity(row, activityId, logical));
+  return resourceIds(parties);
+}
+const resourceIds = (parties) => {
+  const attending = parties.filter(attends).map((party) => [key(party.partyid), idOf(party.partyid)]);
+  return [...new Map(attending.filter(([, id]) => id)).values()];
+};
+
+// The columns that name an activity's parties: its collection of them and its party-list columns.
+const partyColumns = (logical) => new Set([`${logical}_activity_parties`, ...standardPartyLists(logical)]);
+const listed = (value) => (Array.isArray(value) ? value : value?.value);
+
+/**
+ * The parties a message's activity columns name, as activityparty values ({ partyid, participationtypemask, addressused }):
+ * the activity's collection of parties, each with its own type, and its party-list columns (requiredattendees,
+ * optionalattendees, organizer, resources), each with the column's. Null when the columns name no parties at all. A list
+ * column replaces the parties of its own type: the others that `stored` ({ logical, row }) has stay.
+ */
+function partiesIn(api, c, logical, columns, stored = null) {
+  const { store } = api;
+  const collection = `${logical}_activity_parties`;
+  const lists = [];
+  const replaced = new Set();
+  for (const name of partyColumns(logical)) {
+    const entries = listed(columns[name]);
+    if (!Array.isArray(entries)) continue;
+    const [type = REQUIRED_ATTENDEE] = partyListMasks([name]) ?? [];
+    const parties = entries.map((entry) => partyOf(store, entry, type)).filter(Boolean);
+    if (name !== collection) {
+      replaced.add(type);
+      for (const party of parties) party.participationtypemask = type;
+    }
+    lists.push(parties);
+  }
+  if (!lists.length) return null;
+  // The platform drops a party of a type the activity has no column for.
+  const accepted = partyListMasks(standardPartyLists(logical));
+  const parties = lists.flat().filter((party) => !accepted || accepted.has(party.participationtypemask));
+  // The caller relates the activity to each record it names, as in a write of the activity itself.
+  for (const { partyid } of parties)
+    if (partyid?.logical_name) allow(api, c, partyid.logical_name, 'appendto', rowOfReference(store, partyid));
+  if (!stored || Array.isArray(listed(columns[collection]))) return parties;
+  const kept = copiedParties(store, stored.row.activityid, stored.logical);
+  return [...parties, ...kept.filter((party) => !replaced.has(Number(party.participationtypemask)))];
+}
+
+// One party: an activityparty body (a partyid bind, reference or id), a reference to the record itself, or its bare id.
+function partyOf(store, entry, type) {
+  const party = entry !== null && typeof entry === 'object' ? entry : {};
+  const partyid = partyRecord(store, party, entry);
+  if (!partyid && !party.addressused) return null;
+  return {
+    partyid,
+    participationtypemask: Number(party.participationtypemask ?? type),
+    ...(party.addressused ? { addressused: party.addressused } : {}),
+  };
+}
+
+function partyRecord(store, party, entry) {
+  const bind = Object.entries(party).find(([name, value]) => PARTY_BIND.test(name) && typeof value === 'string')?.[1];
+  if (bind !== undefined) return boundRecord(store, bind);
+  const named = party.partyid ?? entry;
+  if (named !== null && typeof named === 'object' && typeof named['@odata.id'] === 'string')
+    return boundRecord(store, named['@odata.id']);
+  const table = named?.logical_name ?? typeOf(named);
+  const mapping = table && table !== 'activityparty' ? mappingOf(store, table) : null;
+  if (mapping) return existingRecord(store, mapping, idOf(named.id ?? named[mapping.idColumn]));
+  const id = idOf(table === 'activityparty' ? null : named);
+  if (!id) return null;
+  const found = PARTY_TABLES.map((name) => mappingOf(store, name)).find(
+    (target) => target && store.findByKey(target, id),
+  );
+  // An id no table holds stays as it was given: a resource of a fixture without its own row.
+  return found ? ref(found.logicalName, id) : id;
+}
+
+// The entity set and key a link names: /set(key), set(key) or either after the service's address.
+function linkedRecord(link) {
+  const path = String(link).replace(/^(?:https?:\/\/[^/]+)?\/?(?:api\/data\/v[\d.]+\/)?/i, '');
+  const target = parseEntityReference(path);
+  if (!target) throw invalid(`Invalid entity reference '${path}'.`, '0x80048d19');
+  return target;
+}
+
+function boundRecord(store, link) {
+  const target = linkedRecord(link);
+  return existingRecord(store, store.resolveMapping(target.set), target.id);
+}
+
+function existingRecord(store, mapping, id) {
+  const row = id && store.findByKey(mapping, id);
+  if (!row) throw notFound(mapping.logicalName, id);
+  return ref(mapping.logicalName, row[mapping.idColumn]);
+}
+
+const rowOfReference = (store, { id, logical_name: logical }) => store.findByKey(store.resolveMapping(logical), id);
+
+// The parties of an activity as the parties of another one: its attendees, each with its type.
+const copiedParties = (store, activityId, logical) =>
+  callerParties(store, activityId, logical).map((party) => ({
+    partyid: party.partyid,
+    participationtypemask: party.participationtypemask ?? REQUIRED_ATTENDEE,
+    ...(party.addressused ? { addressused: party.addressused } : {}),
+  }));
+
+// Replaces the parties of an activity, except those the platform keeps for it (its owner and regarding record).
+async function setParties(api, c, logical, activityId, parties) {
+  const { store } = api;
+  for (const party of callerParties(store, activityId, logical))
+    await store.removeRecordAsync('activityparty', party.activitypartyid, c.identity);
+  for (const party of parties) {
+    const bound = typeof party.partyid === 'object' ? party.partyid : null;
+    const row = await store.createRecordAsync(
+      'activityparty',
+      {
+        ...party,
+        partyid: bound,
+        partyobjecttypecode: bound?.logical_name ?? 'systemuser',
+        activityid: { id: activityId, logical_name: logical },
+      },
+      c.identity,
+    );
+    if (!bound && party.partyid)
+      rowOf(store, 'activityparty', 'activitypartyid', row.activitypartyid).partyid = party.partyid;
+  }
+  stampActivityAddresses(store, logical, rowOf(store, logical, 'activityid', activityId), 'activityid', {
+    replace: true,
+  });
 }
 
 // Conflicts of the given attendees with the window, as ErrorInfo-shaped entries (ErrorInfoList, ResourceList).
@@ -727,59 +901,109 @@ const validationResult = (activityId, errors) => ({
   ValidationSuccess: errors.length === 0,
 });
 
-// Attendee ids from a body value: an array of GUIDs, references or party objects with partyid.
-function attendeeIdsOf(value) {
-  if (!Array.isArray(value)) return [];
-  return value.map((entry) => idOf(entry?.partyid ?? entry)).filter(Boolean);
+// ---- series ----
+
+// The recurrence columns a rule and its series master share.
+const RULE_COLUMNS = [
+  'recurrencepatterntype',
+  'interval',
+  'daysofweekmask',
+  'dayofmonth',
+  'monthofyear',
+  'isnthmonthly',
+  'isnthyearly',
+  'instance',
+  'firstdayofweek',
+  'patternstartdate',
+  'patternendtype',
+  'occurrences',
+  'patternenddate',
+  'starttime',
+  'endtime',
+  'duration',
+];
+const ruleColumns = (fields) =>
+  Object.fromEntries(RULE_COLUMNS.filter((name) => fields[name] != null).map((name) => [name, fields[name]]));
+// What an instance has from its series, and a series from the appointment it is made of.
+const SHARED_COLUMNS = [
+  'subject',
+  'description',
+  'location',
+  'category',
+  'subcategory',
+  'prioritycode',
+  'isalldayevent',
+  'regardingobjectid',
+];
+const sharedColumns = (row) =>
+  Object.fromEntries(SHARED_COLUMNS.filter((name) => row[name] != null).map((name) => [name, row[name]]));
+
+/** The window of a new or rescheduled series: its start and end times, or its start and duration. */
+function seriesWindow(fields) {
+  const startMs = optionalInstant(fields.starttime ?? fields.patternstartdate);
+  if (startMs === null) throw schedulingInvalid();
+  const endMs = optionalInstant(fields.endtime) ?? startMs + Number(fields.duration ?? 0) * MIN;
+  if (endMs < startMs) throw schedulingInvalid();
+  return { startMs, endMs };
 }
 
-// The series owned by a master row: its rule, with the master fields the rule lacks.
-function seriesRule(fields, master) {
-  return {
-    recurrencepatterntype: fields.recurrencepatterntype,
-    interval: fields.interval ?? 1,
-    daysofweekmask: fields.daysofweekmask,
-    dayofmonth: fields.dayofmonth,
-    monthofyear: fields.monthofyear,
-    isnthmonthly: fields.isnthmonthly,
-    isnthyearly: fields.isnthyearly,
-    instance: fields.instance,
-    firstdayofweek: fields.firstdayofweek ?? 0,
-    patternstartdate: fields.patternstartdate ?? master.scheduledstart,
-    patternendtype: fields.patternendtype ?? END.noEnd,
-    occurrences: fields.occurrences,
-    patternenddate: fields.patternenddate,
-    starttime: fields.starttime ?? master.scheduledstart,
-    endtime: fields.endtime ?? master.scheduledend,
-    duration: fields.duration,
+// The rule of a new series with the defaults of what its fields leave out, checked before anything is stored.
+function newRule(fields) {
+  const { startMs, endMs } = seriesWindow(fields);
+  const rule = {
+    interval: 1,
+    firstdayofweek: 0,
+    patternendtype: END.noEnd,
+    patternstartdate: iso(startMs),
+    starttime: iso(startMs),
+    endtime: iso(endMs),
+    duration: Math.round((endMs - startMs) / MIN),
+    ...ruleColumns(fields),
   };
-}
-
-// Creates a series: a rule row, a master row and its attendees. Returns the master row.
-function createSeries(store, fields, attendeeIds) {
-  const organizationId = organizationRecord(store)?.organizationid ?? ZERO_GUID;
-  const ruleid = randomUUID();
-  const activityid = randomUUID();
-  const master = {
-    activityid,
-    subject: fields.subject ?? '',
-    scheduledstart: fields.starttime ?? fields.patternstartdate,
-    scheduledend: fields.endtime,
-    duration: fields.duration,
-    utcconversiontimezonecode: fields.utcconversiontimezonecode ?? UTC_CODE,
-    ruleid,
-    deletedexceptionslist: '[]',
-    statecode: 0,
-    statuscode: 1,
-    instancetypecode: INSTANCE.master,
-    organizationid: organizationId,
-  };
-  const rule = { ...seriesRule(fields, master), ruleid, statecode: 0, statuscode: 1 };
   checkRule(rule);
-  tableOf(store, 'recurrencerule').push(rule);
-  tableOf(store, 'recurringappointmentmaster').push(master);
-  setAttendees(store, activityid, attendeeIds, 'recurringappointmentmaster');
-  return master;
+  return { rule, startMs, endMs };
+}
+
+/**
+ * Creates a series: its rule, its master with the fields the caller gave and its parties. `given` is the master's own
+ * columns, `carried` what it takes from the appointment it is made of. The caller owns both rows. Returns the master's id.
+ */
+async function createSeries(api, c, given, parties, carried = {}) {
+  const { rule, startMs, endMs } = newRule(given);
+  const activityid = await writeMessageRecord(api, c, SERIES, {
+    utcconversiontimezonecode: UTC_CODE,
+    ...ownColumns(SERIES, given),
+    ...rule,
+  });
+  const owner = ownerColumns(api.store, rowOf(api.store, SERIES, 'activityid', activityid).ownerid ?? callerRef(c));
+  const { ruleid } = await created(api, c, 'recurrencerule', { ...rule, ...owner });
+  await updated(api, c, SERIES, activityid, {
+    ...carried,
+    ruleid: ref('recurrencerule', ruleid),
+    scheduledstart: iso(startMs),
+    scheduledend: iso(endMs),
+    instancetypecode: INSTANCE.master,
+    deletedexceptionslist: '[]',
+  });
+  await setParties(api, c, SERIES, activityid, parties);
+  return activityid;
+}
+
+/**
+ * The start each occurrence of a series moves to when its rule changes from `before` to `after`: the same local day at the
+ * new time. A start that was no occurrence, or whose day the new pattern leaves out, has none (null) and stays.
+ */
+function occurrenceMoves(before, after) {
+  const from = seriesFrame(before.master, before.rule);
+  const to = seriesFrame(after.master, after.rule);
+  return (startMs) => {
+    if (!Number.isFinite(startMs)) return null;
+    const wall = wallOf(from.iana, startMs);
+    const dayN = dayNumber(wall.y, wall.m, wall.d);
+    const was = utcFromWall(from.iana, dayN * DAY + from.timeMs) === startMs;
+    if (!was || !dayMatches(after.rule, to.firstDay, dayN, fromDayNumber(dayN))) return null;
+    return utcFromWall(to.iana, dayN * DAY + to.timeMs);
+  };
 }
 
 // Validates a rule given as an object or a recurrencerule reference, and returns the description.
@@ -792,29 +1016,390 @@ function describeRule(rule) {
 
 // ---- operations ----
 
+// A message's checks, reads and writes run in one transaction: another caller's write cannot come between them, and a refusal
+// leaves nothing behind.
+const write = (api, fn) => api.change(() => api.store.transact(fn, { isolated: true }));
+const callerRef = (c) => ref('systemuser', c.user.systemuserid);
+// The caller's right on a row, or on the table without one. A message works on the rows the caller could write directly.
+const allow = (api, c, logical, operation, row = undefined) =>
+  api.principals.authorize({
+    user: c.user,
+    entity: logical,
+    operation,
+    row,
+    mapping: api.store.resolveMapping(logical),
+  });
+// Platform columns and rows a message writes itself, after it checked the caller's rights.
+const created = (api, c, logical, data) => api.records.createInternal(c, logical, data, { authorized: true });
+const updated = (api, c, logical, id, data) => api.records.updateInternal(c, logical, id, data, { authorized: true });
+const removed = (api, c, logical, id) => api.records.removeInternal(c, logical, id, { authorized: true });
+const respond = (c, name, payload) => ({
+  status: 200,
+  body: { '@odata.context': contextUrl(c.origin, c.version, `Microsoft.Dynamics.CRM.${name}Response`), ...payload },
+});
+const scheduled = (c, name, activityId, errors) =>
+  respond(c, name, { Notifications: [], ValidationResult: validationResult(activityId, errors) });
+
+// Scheduling keeps an appointment's times to the millisecond, the text its own rows have always had; every read answers
+// whole seconds.
+const keepTimes = (store, activityId, startMs, endMs) =>
+  Object.assign(rowOf(store, APPOINTMENT, 'activityid', activityId), {
+    scheduledstart: iso(startMs),
+    scheduledend: iso(endMs),
+  });
+
+// The record an entity argument names: its own key first, since any other column of it may hold an id too.
+const targetId = (target) =>
+  target !== null && typeof target === 'object'
+    ? idOf(target.activityid ?? target.id ?? target['@odata.id'] ?? null)
+    : idOf(target);
+
+// The columns of the activity a Book or Reschedule describes: its Target, over the same columns given beside it.
+const MESSAGE_ARGUMENTS = new Set(['Target', 'ReturnNotifications', 'RequiredAttendees', 'id']);
+function activityColumns(args) {
+  const target = args.Target !== null && typeof args.Target === 'object' ? args.Target : {};
+  const attendees = args.requiredattendees ?? args.RequiredAttendees;
+  return Object.fromEntries(
+    Object.entries({ ...args, ...(attendees ? { requiredattendees: attendees } : {}), ...target }).filter(
+      ([name]) => !name.startsWith('@') && !MESSAGE_ARGUMENTS.has(name),
+    ),
+  );
+}
+// Those the record itself is written with. The parties are rows of their own, and a series' next window follows its rule.
+function ownColumns(logical, columns) {
+  const parties = partyColumns(logical);
+  const skipped = logical === SERIES ? ['scheduledstart', 'scheduledend'] : [];
+  return Object.fromEntries(Object.entries(columns).filter(([name]) => !parties.has(name) && !skipped.includes(name)));
+}
+
+// The activity table a message's Target is of, or null when it does not say.
+function targetTable(store, message, args) {
+  const link = args.Target?.['@odata.id'];
+  const linked = typeof link === 'string' ? mappingOf(store, linkedRecord(link).set)?.logicalName : null;
+  const typed = typeOf(args.Target) ?? linked;
+  if (typed && typed !== APPOINTMENT && typed !== SERIES) throw unsupportedTable(message, typed);
+  return typed;
+}
+
+// The stored appointment or series a message names, as { logical, row }.
+function storedActivity(store, id, typed = null) {
+  for (const logical of typed ? [typed] : [APPOINTMENT, SERIES]) {
+    const row = rowOf(store, logical, 'activityid', id);
+    if (row) return { logical, row };
+  }
+  throw notFound(typed ?? APPOINTMENT, id);
+}
+
+function seriesOf(store, id) {
+  const master = id && rowOf(store, SERIES, 'activityid', id);
+  if (!master) throw notFound(SERIES, id);
+  return master;
+}
+
+// The time an activity takes; of a series, its first occurrence's.
+function windowOf(store, { logical, row }) {
+  const rule = logical === SERIES && row.scheduledstart == null ? ruleOf(store, row) : null;
+  if (rule) return seriesWindow(rule);
+  return { startMs: Date.parse(row.scheduledstart), endMs: Date.parse(row.scheduledend) };
+}
+
+/**
+ * Book: a new appointment or series is written when no attendee conflicts. A conflict answers 200 with ValidationSuccess
+ * false and writes nothing. A missing or reversed time fails with the documented 0x80060914.
+ */
+async function book(api, c) {
+  const args = argsOf(c);
+  const typed = targetTable(api.store, 'Book', args);
+  const columns = activityColumns(args);
+  const logical = typed ?? (columns.recurrencepatterntype === undefined ? APPOINTMENT : SERIES);
+  allow(api, c, logical, 'create');
+  const { startMs, endMs } =
+    logical === SERIES
+      ? newRule(columns)
+      : { startMs: optionalInstant(columns.scheduledstart), endMs: optionalInstant(columns.scheduledend) };
+  if (startMs === null || endMs === null || (logical === APPOINTMENT && endMs <= startMs)) throw schedulingInvalid();
+  const ownId = idOf(columns.activityid);
+  const { activityId, errors } = await write(api, async () => {
+    const parties = partiesIn(api, c, logical, columns) ?? [];
+    const errors = conflictsFor(api.store, resourceIds(parties), startMs, endMs, { id: ownId, logical });
+    if (errors.length) return { activityId: ownId ?? ZERO_GUID, errors };
+    if (logical === SERIES) return { activityId: await createSeries(api, c, columns, parties), errors };
+    const activityId = await writeMessageRecord(api, c, APPOINTMENT, {
+      ...ownColumns(APPOINTMENT, columns),
+      scheduledstart: iso(startMs),
+      scheduledend: iso(endMs),
+    });
+    keepTimes(api.store, activityId, startMs, endMs);
+    await setParties(api, c, APPOINTMENT, activityId, parties);
+    return { activityId, errors };
+  });
+  return scheduled(c, 'Book', activityId, errors);
+}
+
+/** Reschedule: moves an appointment or a series after the conflict check of Book; a conflict writes nothing. */
+async function reschedule(api, c) {
+  const { store } = api;
+  const args = argsOf(c);
+  const typed = targetTable(store, 'Reschedule', args);
+  const id = c.target?.id ?? targetId(args.Target) ?? idOf(args.activityid) ?? idOf(args.id);
+  allow(api, c, typed ?? APPOINTMENT, 'write');
+  if (!id) throw schedulingInvalid();
+  const { activityId, errors } = await write(api, async () => {
+    const activity = storedActivity(store, id, typed);
+    const { logical, row } = activity;
+    allow(api, c, logical, 'write', row);
+    const { activityid, ...columns } = activityColumns(args);
+    const stored = windowOf(store, activity);
+    // A time that is not given stays. A series names its window by starttime and endtime.
+    const startMs = optionalInstant(columns.scheduledstart ?? columns.starttime) ?? stored.startMs;
+    const endMs = optionalInstant(columns.scheduledend ?? columns.endtime) ?? stored.endMs;
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) throw schedulingInvalid();
+    const parties = partiesIn(api, c, logical, columns, activity);
+    const attendees = parties ? resourceIds(parties) : attendeesOf(store, row.activityid, logical);
+    const errors = conflictsFor(store, attendees, startMs, endMs, { id: row.activityid, logical });
+    if (errors.length) return { activityId: row.activityid, errors };
+    if (logical === SERIES) await moveSeries(api, c, row, columns, { startMs, endMs });
+    else {
+      const times = { scheduledstart: iso(startMs), scheduledend: iso(endMs) };
+      const changes = { ...ownColumns(APPOINTMENT, columns), ...times };
+      await writeMessageRecord(api, c, APPOINTMENT, changes, row.activityid);
+      keepTimes(store, row.activityid, startMs, endMs);
+    }
+    if (parties) await setParties(api, c, logical, row.activityid, parties);
+    return { activityId: row.activityid, errors };
+  });
+  return scheduled(c, 'Reschedule', activityId, errors);
+}
+
+/**
+ * Moves a series: its rule takes the new times and every other recurrence column the caller named; the pattern's days stay
+ * unless the caller named them. The open instances already made that still stand at their occurrence move with it. One that
+ * was moved on its own, is an exception or is closed keeps its time, but stands for the moved occurrence, so that
+ * occurrence is not made again; so do the deleted ones. An instance on a day the new pattern leaves out stays as it is.
+ */
+async function moveSeries(api, c, master, columns, { startMs, endMs }) {
+  const { store } = api;
+  const stored = ruleOf(store, master);
+  if (!stored) throw schedulingInvalid();
+  const rule = {
+    ...ruleColumns(stored),
+    ...ruleColumns(columns),
+    starttime: iso(startMs),
+    endtime: iso(endMs),
+    duration: Math.round((endMs - startMs) / MIN),
+  };
+  checkRule(rule);
+  const next = {
+    ...master,
+    utcconversiontimezonecode: columns.utcconversiontimezonecode ?? master.utcconversiontimezonecode,
+  };
+  const moved = occurrenceMoves({ master, rule: stored }, { master: next, rule });
+  const changes = instancesOf(store, master).flatMap((row) => instanceMove(row, moved, endMs - startMs));
+  // Every row is checked before the first one changes.
+  for (const { row } of changes) allow(api, c, APPOINTMENT, 'write', row);
+  const deleted = [...deletedOccurrences(master)].map((occurrence) => moved(occurrence) ?? occurrence);
+  await writeMessageRecord(api, c, SERIES, { ...ownColumns(SERIES, columns), ...rule }, master.activityid);
+  const ruleid = idOf(master.ruleid);
+  if (ruleid && stored !== master) await updated(api, c, 'recurrencerule', ruleid, rule);
+  await updated(api, c, SERIES, master.activityid, {
+    scheduledstart: iso(startMs),
+    scheduledend: iso(endMs),
+    deletedexceptionslist: JSON.stringify(deleted.map(iso)),
+  });
+  for (const { row, data } of changes) await updated(api, c, APPOINTMENT, row.activityid, data);
+}
+
+function instanceMove(row, moved, durationMs) {
+  const was = occurrenceStart(row);
+  const startMs = moved(was);
+  if (startMs === null) return [];
+  const data = { originalstartdate: iso(startMs) };
+  const follows =
+    isOpen(row) && Number(row.instancetypecode) !== INSTANCE.exception && Date.parse(row.scheduledstart) === was;
+  if (follows) Object.assign(data, { scheduledstart: iso(startMs), scheduledend: iso(startMs + durationMs) });
+  const changes = Object.entries(data).some(([name, value]) => Date.parse(row[name]) !== Date.parse(value));
+  return changes ? [{ row, data }] : [];
+}
+
+/** Validate: whether each appointment's or series' attendees are free at its time, itself left out. */
+function validate(api, c) {
+  const { store } = api;
+  tablePrivilegeCheck(api)(c, APPOINTMENT, 'Read');
+  const activities = argsOf(c).Activities;
+  if (!Array.isArray(activities)) throw invalid('Activities must be a collection.');
+  const Result = activities.map((activity) => {
+    // A typed activity of a table without a scheduling processor is refused before any row is read (recorded
+    // native Validate.absent with activitypointer).
+    const typed = typeOf(activity);
+    if (typed && !SCHEDULED_TABLES.has(typed)) throw unsupportedTable('Validate', typed);
+    const id = targetId(activity) ?? idOf(activity);
+    const found = [APPOINTMENT, SERIES]
+      .filter((logical) => !typed || typed === logical)
+      .map((logical) => ({ logical, row: rowOf(store, logical, 'activityid', id) }))
+      .find(({ row }) => row);
+    if (!found) throw notFound('activitypointer', id);
+    allow(api, c, found.logical, 'read', found.row);
+    const { startMs, endMs } = windowOf(store, found);
+    const attendees = attendeesOf(store, id, found.logical);
+    return validationResult(id, conflictsFor(store, attendees, startMs, endMs, { id, logical: found.logical }));
+  });
+  return respond(c, 'Validate', { Result });
+}
+
+/**
+ * AddRecurrence: makes the bound appointment the first instance of a new series that Target (a recurringappointmentmaster)
+ * describes. What Target leaves out is the appointment's: its text, regarding record, time and parties. Answers the series.
+ */
+async function addRecurrence(api, c) {
+  const { store } = api;
+  allow(api, c, APPOINTMENT, 'write');
+  allow(api, c, SERIES, 'create');
+  const seriesId = await write(api, async () => {
+    const appointment = rowOf(store, APPOINTMENT, 'activityid', c.target?.id);
+    if (!appointment) throw notFound(APPOINTMENT, c.target?.id);
+    allow(api, c, APPOINTMENT, 'write', appointment);
+    const { activityid, ...given } = activityColumns({ Target: argsOf(c).Target });
+    const names = Object.keys(given);
+    const carried = Object.fromEntries(
+      Object.entries(sharedColumns(appointment)).filter(
+        ([name]) =>
+          !names.some((other) => other === name || (other.startsWith(`${name}_`) && other.endsWith('@odata.bind'))),
+      ),
+    );
+    const fields = { starttime: appointment.scheduledstart, ...given };
+    if (fields.endtime == null && fields.duration == null) fields.endtime = appointment.scheduledend;
+    const parties =
+      partiesIn(api, c, SERIES, given, { logical: APPOINTMENT, row: appointment }) ??
+      copiedParties(store, appointment.activityid, APPOINTMENT);
+    const id = await createSeries(api, c, fields, parties, carried);
+    await updated(api, c, APPOINTMENT, appointment.activityid, {
+      seriesid: id,
+      originalstartdate: appointment.scheduledstart,
+      instancetypecode: INSTANCE.instance,
+    });
+    return id;
+  });
+  const { entitySet } = store.resolveMapping(SERIES);
+  const url = new URL(`/api/data/${c.version}/${entitySet}(${seriesId})`, c.origin);
+  return { status: 200, body: await readMessageRecords(api, c, url) };
+}
+
+/**
+ * CreateInstance: makes the next Count occurrences of a series that have no row yet, each with the series' text, regarding
+ * record, parties and owner. SeriesCanBeExpanded is true while occurrences remain beyond them.
+ */
+async function createInstance(api, c) {
+  const { store } = api;
+  const args = argsOf(c);
+  const count = integerOf(args.Count, 'Count');
+  if (count < 1) throw invalid('Count must be at least 1.');
+  allow(api, c, APPOINTMENT, 'create');
+  const SeriesCanBeExpanded = await write(api, async () => {
+    const master = seriesOf(store, targetId(args.Target) ?? c.target?.id);
+    allow(api, c, SERIES, 'write', master);
+    const pending = [];
+    for (const occurrence of seriesOccurrences(store, master, 0, Date.parse('2100-01-01T00:00:00Z'))) {
+      if (!occurrence.materialized) pending.push(occurrence);
+      // One more than asked for says whether the series can be expanded further.
+      if (pending.length > count) break;
+    }
+    const owner = ownerColumns(store, master.ownerid ?? callerRef(c));
+    const parties = copiedParties(store, master.activityid, SERIES);
+    for (const { startMs, endMs } of pending.slice(0, count)) {
+      const { activityid } = await created(api, c, APPOINTMENT, {
+        ...sharedColumns(master),
+        ...owner,
+        scheduledstart: iso(startMs),
+        scheduledend: iso(endMs),
+        seriesid: master.activityid,
+        originalstartdate: iso(startMs),
+        instancetypecode: INSTANCE.instance,
+      });
+      keepTimes(store, activityid, startMs, endMs);
+      await setParties(api, c, APPOINTMENT, activityid, parties);
+    }
+    return pending.length > count;
+  });
+  return respond(c, 'CreateInstance', { SeriesCanBeExpanded });
+}
+
+/**
+ * CreateException: an instance of a series becomes an exception (IsDeleted false), or its occurrence is deleted from the
+ * series (IsDeleted true, which records the original start in deletedexceptionslist). The series is the Target's seriesid.
+ */
+async function createException(api, c) {
+  const { store } = api;
+  const args = argsOf(c);
+  allow(api, c, APPOINTMENT, 'write');
+  const originalMs = instantOf(args.OriginalStartDate, 'OriginalStartDate');
+  const isDeleted = args.IsDeleted === true || args.IsDeleted === 'true';
+  const id = targetId(args.Target);
+  await write(api, async () => {
+    const target = id && rowOf(store, APPOINTMENT, 'activityid', id);
+    if (!target) throw notFound(APPOINTMENT, id);
+    const master = seriesOf(store, idOf(target.seriesid) ?? idOf(args.seriesid));
+    allow(api, c, SERIES, 'write', master);
+    if (!isDeleted) {
+      allow(api, c, APPOINTMENT, 'write', target);
+      await updated(api, c, APPOINTMENT, target.activityid, {
+        seriesid: master.activityid,
+        originalstartdate: iso(originalMs),
+        instancetypecode: INSTANCE.exception,
+      });
+      return;
+    }
+    allow(api, c, APPOINTMENT, 'read', target);
+    const instance = instancesOf(store, master).find((row) => occurrenceStart(row) === originalMs);
+    if (instance) allow(api, c, APPOINTMENT, 'delete', instance);
+    await updated(api, c, SERIES, master.activityid, {
+      deletedexceptionslist: JSON.stringify([...deletedOccurrences(master).add(originalMs)].map(iso)),
+    });
+    if (instance) await removed(api, c, APPOINTMENT, instance.activityid);
+  });
+  return respond(c, 'CreateException', { id: isDeleted ? ZERO_GUID : id });
+}
+
+// The status reason an appointment takes with each state (the platform's default for it).
+const STATE_STATUS = new Map([
+  [0, 1],
+  [1, 3],
+  [2, 4],
+  [3, 5],
+]);
+
+/**
+ * DeleteOpenInstances: deletes the open instances starting on or after SeriesEndDate, and moves the open ones already past to
+ * StateOfPastInstances. The past-instance state mapping and the boundary are a guess.
+ */
+async function deleteOpenInstances(api, c) {
+  const { store } = api;
+  const args = argsOf(c);
+  allow(api, c, SERIES, 'write');
+  const seriesEndMs = instantOf(args.SeriesEndDate, 'SeriesEndDate');
+  const statecode = integerOf(args.StateOfPastInstances, 'StateOfPastInstances');
+  if (!STATE_STATUS.has(statecode)) throw invalid('StateOfPastInstances must be 0, 1, 2 or 3.');
+  const nowMs = api.clock?.() ?? Date.now();
+  await write(api, async () => {
+    const master = seriesOf(store, targetId(args.Target) ?? c.target?.id);
+    allow(api, c, SERIES, 'write', master);
+    const open = instancesOf(store, master).filter(isOpen);
+    const deletes = open.filter((row) => Date.parse(row.scheduledstart) >= seriesEndMs);
+    const closes = open.filter(
+      (row) => !deletes.includes(row) && Date.parse(row.scheduledend) < nowMs && row.statecode !== statecode,
+    );
+    // Every row is checked before the first one changes, so a refusal leaves the series as it was.
+    for (const row of deletes) allow(api, c, APPOINTMENT, 'delete', row);
+    for (const row of closes) allow(api, c, APPOINTMENT, 'write', row);
+    for (const { activityid } of deletes) await removed(api, c, APPOINTMENT, activityid);
+    for (const { activityid } of closes)
+      await updated(api, c, APPOINTMENT, activityid, { statecode, statuscode: STATE_STATUS.get(statecode) });
+  });
+  return { status: 204 };
+}
+
 function operations(api) {
   const { store } = api;
-  const write = (fn) => api.change(() => store.transact(fn, { isolated: true }));
-  const need = (c, logical, right) => {
-    const privilege = privilegeName(right, api.principals.privilegeNoun(logical));
-    // A missing privilege reads undefined: only a positive depth grants it.
-    const granted = api.principals.privileges(c.user).get(privilege) > 0;
-    if (!granted) throw api.principals.deniedError(c.user, privilege, logical);
-  };
-  const respond = (c, name, payload) => ({
-    status: 200,
-    body: { '@odata.context': contextUrl(c.origin, c.version, `Microsoft.Dynamics.CRM.${name}Response`), ...payload },
-  });
-  const now = () => api.clock?.() ?? Date.now();
-  // The appointment or series a Book, Reschedule or Validate names: a target id, or a Target / Activities value in the body.
-  const targetRow = (c, args) => {
-    const id = c.target?.id ?? idOf(args.Target) ?? idOf(args.activityid) ?? idOf(args.id);
-    if (!id) throw schedulingInvalid();
-    const row =
-      rowOf(store, 'appointment', 'activityid', id) ?? rowOf(store, 'recurringappointmentmaster', 'activityid', id);
-    if (!row) throw notFound('appointment', id);
-    return row;
-  };
+  const need = tablePrivilegeCheck(api);
 
   return [
     {
@@ -1082,118 +1667,21 @@ function operations(api) {
       name: 'Book',
       kind: 'action',
       binding: 'unbound',
-      // A new appointment or series is written when no attendee conflicts. A conflict answers 200 with ValidationSuccess false
-      // and writes nothing. A missing or reversed time fails with the documented 0x80060914.
-      handle: async (c) => {
-        const args = argsOf(c);
-        const isSeries = args.recurrencepatterntype !== undefined;
-        need(c, 'appointment', 'Write');
-        const attendees = attendeeIdsOf(args.requiredattendees ?? args.RequiredAttendees);
-        if (isSeries) {
-          const startMs = optionalInstant(args.starttime ?? args.patternstartdate);
-          if (startMs === null) throw schedulingInvalid();
-          describeRule(args);
-          const errors = conflictsFor(store, attendees, startMs, startMs + Number(args.duration ?? 0) * MIN, null);
-          if (errors.length)
-            return respond(c, 'Book', { Notifications: [], ValidationResult: validationResult(ZERO_GUID, errors) });
-          let activityId = null;
-          await write(() => {
-            activityId = createSeries(store, args, attendees).activityid;
-          });
-          return respond(c, 'Book', { Notifications: [], ValidationResult: validationResult(activityId, []) });
-        }
-        const startMs = optionalInstant(args.scheduledstart);
-        const endMs = optionalInstant(args.scheduledend);
-        if (startMs === null || endMs === null || endMs <= startMs) throw schedulingInvalid();
-        const errors = conflictsFor(store, attendees, startMs, endMs, {
-          id: idOf(args.activityid),
-          logical: 'appointment',
-        });
-        const activityId = idOf(args.activityid) ?? randomUUID();
-        if (errors.length)
-          return respond(c, 'Book', { Notifications: [], ValidationResult: validationResult(activityId, errors) });
-        await write(() => {
-          tableOf(store, 'appointment').push({
-            activityid: activityId,
-            subject: args.subject ?? '',
-            scheduledstart: iso(startMs),
-            scheduledend: iso(endMs),
-            scheduleddurationminutes: Math.round((endMs - startMs) / MIN),
-            statecode: 0,
-            statuscode: 1,
-            instancetypecode: 0,
-          });
-          setAttendees(store, activityId, attendees);
-        });
-        return respond(c, 'Book', { Notifications: [], ValidationResult: validationResult(activityId, []) });
-      },
+      handle: (c) => book(api, c),
       csdl: null,
     },
     {
       name: 'Reschedule',
       kind: 'action',
       binding: 'unbound',
-      // Moves the appointment after the same conflict check as Book; a conflict writes nothing.
-      handle: async (c) => {
-        const args = argsOf(c);
-        need(c, 'appointment', 'Write');
-        const row = targetRow(c, args);
-        const startMs = optionalInstant(args.scheduledstart ?? args.starttime) ?? Date.parse(row.scheduledstart);
-        const endMs = optionalInstant(args.scheduledend ?? args.endtime) ?? Date.parse(row.scheduledend);
-        if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) throw schedulingInvalid();
-        const logical = 'ruleid' in row ? 'recurringappointmentmaster' : 'appointment';
-        const errors = conflictsFor(store, attendeesOf(store, row.activityid, logical), startMs, endMs, {
-          id: row.activityid,
-          logical,
-        });
-        if (errors.length)
-          return respond(c, 'Reschedule', {
-            Notifications: [],
-            ValidationResult: validationResult(row.activityid, errors),
-          });
-        // The transaction may replace the state, so the row is read again inside it.
-        await write(() => {
-          const current = rowOf(store, logical, 'activityid', row.activityid);
-          current.scheduledstart = iso(startMs);
-          current.scheduledend = iso(endMs);
-          // A series keeps its minutes on the master's duration; an appointment on scheduleddurationminutes.
-          const minutes = Math.round((endMs - startMs) / MIN);
-          if ('duration' in current) current.duration = minutes;
-          else current.scheduleddurationminutes = minutes;
-        });
-        return respond(c, 'Reschedule', { Notifications: [], ValidationResult: validationResult(row.activityid, []) });
-      },
+      handle: (c) => reschedule(api, c),
       csdl: null,
     },
     {
       name: 'Validate',
       kind: 'action',
       binding: 'unbound',
-      // Verifies that each appointment has available resources for its time. Activities is a collection of references.
-      handle: (c) => {
-        need(c, 'appointment', 'Read');
-        const activities = argsOf(c).Activities;
-        if (!Array.isArray(activities)) throw invalid('Activities must be a collection.');
-        const Result = activities.map((activity) => {
-          // A typed activity of a table without a scheduling processor is refused before any row is read (recorded
-          // native Validate.absent with activitypointer).
-          const typed = /^#?Microsoft\.Dynamics\.CRM\.(\w+)$/.exec(String(activity?.['@odata.type'] ?? ''))?.[1];
-          if (typed && !SCHEDULED_TABLES.has(typed)) throw unsupportedTable('Validate', typed);
-          const activityId = idOf(activity);
-          const row = rowOf(store, 'appointment', 'activityid', activityId);
-          if (!row) throw notFound('activitypointer', activityId);
-          const startMs = Date.parse(row.scheduledstart);
-          const endMs = Date.parse(row.scheduledend);
-          return validationResult(
-            activityId,
-            conflictsFor(store, attendeesOf(store, activityId), startMs, endMs, {
-              id: activityId,
-              logical: 'appointment',
-            }),
-          );
-        });
-        return respond(c, 'Validate', { Result });
-      },
+      handle: (c) => validate(api, c),
       csdl: null,
     },
     {
@@ -1201,64 +1689,14 @@ function operations(api) {
       kind: 'action',
       binding: 'entity',
       entity: 'appointment',
-      // Converts the bound appointment into the first instance of a new series described by Target (a recurringappointmentmaster).
-      handle: async (c) => {
-        need(c, 'appointment', 'Write');
-        const appointment = rowOf(store, 'appointment', 'activityid', c.target?.id);
-        if (!appointment) throw notFound('appointment', c.target?.id);
-        const fields = { ...argsOf(c).Target };
-        let master = null;
-        await write(() => {
-          const current = rowOf(store, 'appointment', 'activityid', appointment.activityid);
-          master = createSeries(
-            store,
-            { subject: current.subject, starttime: current.scheduledstart, endtime: current.scheduledend, ...fields },
-            attendeesOf(store, current.activityid),
-          );
-          current.seriesid = master.activityid;
-          current.instancetypecode = INSTANCE.instance;
-        });
-        return respond(c, 'AddRecurrence', { ...master });
-      },
+      handle: (c) => addRecurrence(api, c),
       csdl: null,
     },
     {
       name: 'CreateInstance',
       kind: 'action',
       binding: 'unbound',
-      // Materialises the next Count unexpanded occurrences of the series as instance rows. SeriesCanBeExpanded is true while
-      // occurrences remain beyond the materialised ones.
-      handle: async (c) => {
-        need(c, 'appointment', 'Write');
-        const args = argsOf(c);
-        const count = integerOf(args.Count, 'Count');
-        if (count < 1) throw invalid('Count must be at least 1.');
-        const id = idOf(args.Target) ?? c.target?.id;
-        const master = rowOf(store, 'recurringappointmentmaster', 'activityid', id);
-        if (!master) throw notFound('recurringappointmentmaster', id);
-        const horizon = Date.parse('2100-01-01T00:00:00Z');
-        const pending = seriesOccurrences(store, master, 0, horizon).filter((occurrence) => !occurrence.materialized);
-        const chosen = pending.slice(0, count);
-        await write(() => {
-          for (const occurrence of chosen) {
-            const instanceId = randomUUID();
-            tableOf(store, 'appointment').push({
-              activityid: instanceId,
-              subject: master.subject ?? '',
-              scheduledstart: iso(occurrence.startMs),
-              scheduledend: iso(occurrence.endMs),
-              scheduleddurationminutes: Math.round((occurrence.endMs - occurrence.startMs) / MIN),
-              seriesid: master.activityid,
-              originalstartdate: iso(occurrence.startMs),
-              instancetypecode: INSTANCE.instance,
-              statecode: 0,
-              statuscode: 1,
-            });
-            setAttendees(store, instanceId, attendeesOf(store, master.activityid, 'recurringappointmentmaster'));
-          }
-        });
-        return respond(c, 'CreateInstance', { SeriesCanBeExpanded: pending.length > chosen.length });
-      },
+      handle: (c) => createInstance(api, c),
       csdl: null,
     },
     {
@@ -1266,67 +1704,14 @@ function operations(api) {
       kind: 'action',
       binding: 'collection',
       entity: 'recurringappointmentmaster',
-      // An instance of a series becomes an exception (IsDeleted false), or is deleted from the series (IsDeleted true, which
-      // records the original start in deletedexceptionslist). The series is the Target's seriesid.
-      handle: async (c) => {
-        need(c, 'appointment', 'Write');
-        const args = argsOf(c);
-        const target = rowOf(store, 'appointment', 'activityid', idOf(args.Target));
-        if (!target) throw notFound('appointment', idOf(args.Target));
-        const seriesId = idOf(target.seriesid) ?? idOf(args.seriesid);
-        const master = rowOf(store, 'recurringappointmentmaster', 'activityid', seriesId);
-        if (!master) throw notFound('recurringappointmentmaster', seriesId);
-        const originalMs = instantOf(args.OriginalStartDate, 'OriginalStartDate');
-        const isDeleted = args.IsDeleted === true || args.IsDeleted === 'true';
-        await write(() => {
-          const currentMaster = rowOf(store, 'recurringappointmentmaster', 'activityid', master.activityid);
-          const current = rowOf(store, 'appointment', 'activityid', target.activityid);
-          if (isDeleted) {
-            const list = deletedOccurrences(currentMaster);
-            list.add(originalMs);
-            currentMaster.deletedexceptionslist = JSON.stringify([...list].map(iso));
-            const rows = tableOf(store, 'appointment');
-            const index = rows.findIndex(
-              (row) =>
-                sameId(row.seriesid, currentMaster.activityid) && Date.parse(row.originalstartdate) === originalMs,
-            );
-            if (index >= 0) rows.splice(index, 1);
-          } else {
-            current.seriesid = currentMaster.activityid;
-            current.originalstartdate = iso(originalMs);
-            current.instancetypecode = INSTANCE.exception;
-          }
-        });
-        return respond(c, 'CreateException', { id: isDeleted ? ZERO_GUID : target.activityid });
-      },
+      handle: (c) => createException(api, c),
       csdl: null,
     },
     {
       name: 'DeleteOpenInstances',
       kind: 'action',
       binding: 'unbound',
-      // Deletes open instances starting on or after SeriesEndDate, and moves open instances already past to StateOfPastInstances.
-      // The past-instance state mapping and the boundary are a guess.
-      handle: async (c) => {
-        need(c, 'appointment', 'Write');
-        const args = argsOf(c);
-        const id = idOf(args.Target) ?? c.target?.id;
-        const master = rowOf(store, 'recurringappointmentmaster', 'activityid', id);
-        if (!master) throw notFound('recurringappointmentmaster', id);
-        const endMs = instantOf(args.SeriesEndDate, 'SeriesEndDate');
-        const past = integerOf(args.StateOfPastInstances, 'StateOfPastInstances');
-        const nowMs = now();
-        await write(() => {
-          const rows = tableOf(store, 'appointment');
-          for (let i = rows.length - 1; i >= 0; i -= 1) {
-            const row = rows[i];
-            if (!sameId(row.seriesid, master.activityid) || row.statecode !== 0) continue;
-            if (Date.parse(row.scheduledstart) >= endMs) rows.splice(i, 1);
-            else if (Date.parse(row.scheduledend) < nowMs) row.statecode = past;
-          }
-        });
-        return { status: 204 };
-      },
+      handle: (c) => deleteOpenInstances(api, c),
       csdl: null,
     },
     {

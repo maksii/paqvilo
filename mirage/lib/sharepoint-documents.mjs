@@ -28,11 +28,11 @@
 // The SharePoint* error codes and their wording are local guesses; native ones are not documented.
 // ponytail: one head() per listed file to recover the original name and content type; store the name in the key when
 //   folders hold thousands of files.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { sameToken } from './admin-origin.mjs';
 import { DataError } from './data-error.mjs';
 import { assertAttachmentSize } from './platform-settings.mjs';
-import { guardProvider } from './storage-provider.mjs';
+import { guardProvider, MAX_KEY_LENGTH } from './storage-provider.mjs';
 import { clockFunction, storeScheduler, systemClock } from './runtime-clock.mjs';
 import { createThroughPipeline } from './dataverse-files.mjs';
 import { organizationPrincipalContext } from './dataverse-principal-context.mjs';
@@ -91,6 +91,23 @@ const refId = (ref) => (ref && typeof ref === 'object' ? ref.id : ref) ?? null;
 const encodeSegment = (text) =>
   [...lower(text)].map((ch) => (/[a-z0-9.-]/.test(ch) ? ch : `_${ch.codePointAt(0).toString(16)}_`)).join('');
 
+// The key of the file or folder `name` in the folder at `parent`. A name outside a-z takes several key characters each, so
+// a long one can pass the length a storage key may have: its segment is then the digest of the name (the metadata keeps
+// the name itself). encodeSegment never gives that form: "x" is no hexadecimal digit. A key that fits stays as it is.
+const KEY_ROOM = MAX_KEY_LENGTH - `/${FOLDER_MARKER}`.length;
+function childKey(parent, name) {
+  const key = `${parent}/${encodeSegment(name)}`;
+  if (key.length <= KEY_ROOM) return key;
+  const short = `${parent}/_x${createHash('sha256').update(lower(name)).digest('hex')}_`;
+  if (short.length <= KEY_ROOM) return short;
+  throw new DataError('The document name or folder path is too long.', 400, 'SharePointInvalidName');
+}
+// The name as its object's metadata. A blob metadata value is printable ASCII, so another name is stored percent-encoded.
+const nameMetadata = (name) => (/^[\x20-\x7e]*$/.test(name) ? { name } : { encodedname: encodeURIComponent(name) });
+const storedName = (metadata) =>
+  metadata?.encodedname === undefined ? metadata?.name : decodeURIComponent(metadata.encodedname);
+const siteFolderKey = (siteId, segments) => segments.reduce(childKey, `sharepoint/${encodeSegment(siteId)}`);
+
 function assertName(name) {
   if (
     typeof name !== 'string' ||
@@ -98,6 +115,7 @@ function assertName(name) {
     name === '.' ||
     name === '..' ||
     /[\\/\0]/.test(name) ||
+    !name.isWellFormed() ||
     name.length > 400
   )
     throw new DataError('The document name is not valid.', 400, 'SharePointInvalidName');
@@ -308,7 +326,7 @@ function pathOf(store, location) {
 
 const folderKey = (store, location) => {
   const { siteId, segments } = pathOf(store, location);
-  return ['sharepoint', encodeSegment(siteId), ...segments.map(encodeSegment)].join('/');
+  return siteFolderKey(siteId, segments);
 };
 
 function locationContext(api, locationId, identity, operation) {
@@ -418,12 +436,7 @@ function createApi(api) {
         statuscode: 1,
       };
       // Bytes before the row commit: an orphaned empty folder marker is harmless, a row without its folder is not.
-      const key = [
-        'sharepoint',
-        encodeSegment(lower(site.sharepointsiteid)),
-        encodeSegment(target.logical),
-        ...String(folder).split('/').filter(Boolean).map(encodeSegment),
-      ].join('/');
+      const key = siteFolderKey(site.sharepointsiteid, [target.logical, ...String(folder).split('/').filter(Boolean)]);
       await storage.put(`${key}/${FOLDER_MARKER}`, Buffer.alloc(0), { contentType: 'application/x-folder' });
       const c = pipelineContext(store, identity);
       if (!library) await createThroughPipeline(api, c, LOCATION, libraryRow);
@@ -442,7 +455,7 @@ function createApi(api) {
     const { folder } = locationContext(api, locationId, identity, operation);
     if (!Array.isArray(path) || path.length > MAX_FOLDER_DEPTH)
       throw new DataError('The folder path is not valid.', 400, 'SharePointInvalidName');
-    const key = [folder, ...path.map((segment) => encodeSegment(assertFolderName(segment)))].join('/');
+    const key = path.reduce((parent, segment) => childKey(parent, assertFolderName(segment)), folder);
     if (path.length && !(await storageOf(api).head(`${key}/${FOLDER_MARKER}`)))
       throw new DataError(`The folder '${path.join('/')}' does not exist in this location.`, 404, 'NotFound');
     return key;
@@ -467,7 +480,7 @@ function createApi(api) {
         const head = await storage.head(item.key);
         if (head)
           documents.push({
-            name: head.metadata?.name ?? rest,
+            name: storedName(head.metadata) ?? rest,
             size: head.size,
             etag: head.etag,
             contentType: head.contentType,
@@ -480,7 +493,7 @@ function createApi(api) {
     for (const segment of folders) {
       const marker = await storage.head(`${folder}/${segment}/${FOLDER_MARKER}`);
       if (marker)
-        named.push({ name: marker.metadata?.name ?? segment, folder: true, lastModified: marker.lastModified });
+        named.push({ name: storedName(marker.metadata) ?? segment, folder: true, lastModified: marker.lastModified });
     }
     const byName = (a, b) => a.name.localeCompare(b.name);
     return [...named.sort(byName), ...documents.sort(byName)];
@@ -492,7 +505,7 @@ function createApi(api) {
       throw new DataError(`Folders nest at most ${MAX_FOLDER_DEPTH} levels.`, 400, 'SharePointInvalidName');
     const parent = await folderOf(locationId, identity, 'write', path);
     assertNewName(name);
-    const key = `${parent}/${encodeSegment(name)}`;
+    const key = childKey(parent, name);
     const storage = storageOf(api);
     return withDocumentName(storage, key, 'folder', async () => {
       const marker = `${key}/${FOLDER_MARKER}`;
@@ -509,7 +522,7 @@ function createApi(api) {
       try {
         const stored = await storage.put(marker, Buffer.alloc(0), {
           contentType: 'application/x-folder',
-          metadata: { name },
+          metadata: nameMetadata(name),
           ifNoneMatch: '*',
         });
         return { name, folder: true, lastModified: stored.lastModified };
@@ -560,7 +573,7 @@ function createApi(api) {
         413,
         'SharePointFileTooLarge',
       );
-    const key = `${folder}/${encodeSegment(name)}`;
+    const key = childKey(folder, name);
     const storage = storageOf(api);
     return withDocumentName(storage, key, 'file', async () => {
       const claim = await claimName(storage, key, 'file', { now: apiNow(api) });
@@ -575,7 +588,7 @@ function createApi(api) {
       try {
         stored = await storage.put(key, body, {
           contentType: contentType ?? 'application/octet-stream',
-          metadata: { name },
+          metadata: nameMetadata(name),
           ...(ifMatch !== undefined ? { ifMatch } : {}),
         });
       } catch (error) {
@@ -598,7 +611,7 @@ function createApi(api) {
     const folder = await folderOf(locationId, identity, 'write', path);
     assertName(name);
     const storage = storageOf(api);
-    const key = `${folder}/${encodeSegment(name)}`;
+    const key = childKey(folder, name);
     const existed = await storage.delete(key, ifMatch !== undefined ? { ifMatch } : {});
     if (!existed) throw new DataError(`The document '${name}' does not exist in this location.`, 404, 'NotFound');
     await releaseName(storage, key);
@@ -609,9 +622,10 @@ function createApi(api) {
     const folder = await folderOf(locationId, identity, 'read', path);
     assertName(name);
     const missing = () => new DataError(`The document '${name}' does not exist in this location.`, 404, 'NotFound');
+    const key = childKey(folder, name);
     let found;
     try {
-      found = await storageOf(api).get(`${folder}/${encodeSegment(name)}`);
+      found = await storageOf(api).get(key);
     } catch (error) {
       if (error?.code === 'NotFound' || error?.status === 404) throw missing();
       throw error;
@@ -623,7 +637,7 @@ function createApi(api) {
       for await (const chunk of found.body) chunks.push(Buffer.from(chunk));
     else if (found.body) chunks.push(Buffer.from(found.body));
     return {
-      name: found.metadata?.name ?? name,
+      name: storedName(found.metadata) ?? name,
       bytes: Buffer.concat(chunks),
       contentType: found.contentType ?? 'application/octet-stream',
     };

@@ -201,6 +201,9 @@ test("user-local grid dates follow the user's zone with daylight saving", () => 
     '3/4/2026 1:30 PM',
   );
   assert.equal(requestTimeZone({ headers: { cookie: 'a=1; timeZoneCode=Europe%2FKyiv' } }, -180), 'Europe/Kyiv');
+  // A cookie that is not valid percent-encoding is ignored.
+  for (const value of ['100%', '%E0%A4'])
+    assert.equal(requestTimeZone({ headers: { cookie: `timeZoneCode=${value}` } }, undefined), null);
   // A platform zone code is not an IANA name; an offset that differs from this machine's has no zone.
   const now = new Date();
   assert.equal(requestTimeZone({ headers: { cookie: 'timeZoneCode=125' } }, now.getTimezoneOffset() + 60, now), null);

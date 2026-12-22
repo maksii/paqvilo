@@ -32,9 +32,13 @@ install option is given. Its capability record requires `provider:storage/sharep
 - **Storage layout.** The site is the `sharepointsite` row with `isdefault: true`, or `parentSite`. Location rows go
   through the record pipeline (hooks, ownership, plug-in steps) in one transaction. Bytes are stored under
   `sharepoint/<siteid>/<relative url segments>/<name>` with each segment lower-cased and characters outside
-  `[a-z0-9.-]` escaped as `_<hex>_`, so names are case-insensitive.
+  `[a-z0-9.-]` escaped as `_<hex>_`, so names are case-insensitive. A segment that would make the key longer than a
+  storage key may be is `_x<SHA-256 of the lower-cased name>_` instead. The name itself is in the object's metadata:
+  `name`, or `encodedname` (percent-encoded) when it is not printable ASCII.
 - **Limits.** The organization attachment limit (`MaxUploadFileSize`, compared with the base64 length; `/_sim`
   overrides apply) refuses larger uploads with `AttachmentTooLarge`. Subfolders nest at most 16 levels (a local bound).
+  A path whose key has no room left for another name answers `SharePointInvalidName` "The document name or folder path is
+  too long."
 - **Naming.** The default folder name is `<record name>_<record id>` ([documented
   format](https://learn.microsoft.com/dynamics365/customerengagement/on-premises/basics/manage-sharepoint-documents-document-locations-in-dynamics-365-apps)):
   the id upper-case without dashes, characters `" * : < > ? / \ |` dropped from the name. The record location is named

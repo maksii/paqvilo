@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { DataError } from './data-error.mjs';
 import { argsOf, callerColumns, registerAddon } from './dataverse-addon-common.mjs';
 import { parseDataverseRoute, parsePrefer } from './dataverse-odata.mjs';
-import { tablePrivilegeCheck } from './dataverse-message-context.mjs';
+import { idKey as key, tablePrivilegeCheck } from './dataverse-message-context.mjs';
 import { stampMs } from './runtime-clock.mjs';
 import { parseXmlDocument, planFetch } from './fetchxml-engine.mjs';
 
@@ -15,7 +15,6 @@ const STATE_QUEUED = 0;
 const STATE_PROCESSING = 1;
 const STATE_PROCESSED = 2;
 const SLA = { NotSet: 0, In: 1, AtRisk: 2, Out: 3 };
-const key = (value) => String(value ?? '').toLowerCase();
 const sameId = (a, b) => key(a) === key(b);
 const invalid = (message, innerCode = '0x80040203') => new DataError(message, 400, 'InvalidRequest', { innerCode });
 const minutes = (count) => count * 60000;
@@ -281,13 +280,16 @@ function operations(api) {
       // Recomputes the SLA status of the queue's items that are not Processed. The status boundaries are guesses.
       signature: { params: [] },
       handle: async (c) => {
+        authorizeQueue(c);
         need(c, 'workqueueitem', 'Write');
         const queueId = c.target.id;
         const ttl = Number(c.target.row.defaultitemtimetoliveinminutes) || 0;
         const at = api.clock();
         await write(() => {
-          for (const row of itemsOf(queueId))
-            if (row.statecode !== STATE_PROCESSED) row.slastatus = slaOf(row, ttl, at);
+          const open = itemsOf(queueId).filter((row) => row.statecode !== STATE_PROCESSED);
+          // Every item is checked before any is changed: one the caller may not write refuses the whole computation.
+          for (const row of open) authorizeItem(c, 'write', row);
+          for (const row of open) row.slastatus = slaOf(row, ttl, at);
         });
         return undefined;
       },
@@ -305,7 +307,14 @@ function operations(api) {
         const itemId = c.target.id;
         const entry = argsOf(c).item ?? {};
         await write(() => {
+          // The row as it is now: a write queued before this one may have removed it or changed its owner.
           const row = rowIn('workqueueitem', 'workqueueitemid', itemId);
+          if (!row)
+            throw new DataError(`workqueueitem With Id = ${itemId} Does Not Exist`, 404, 'NotFound', {
+              id: itemId,
+              innerCode: '0x80040217',
+            });
+          authorizeItem(c, 'write', row);
           let history = [];
           try {
             const parsed = JSON.parse(row.executioncontext || '[]');

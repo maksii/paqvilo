@@ -284,6 +284,93 @@ test('an identity without a systemuser id is audited as the SYSTEM user', async 
   assert.equal(auditRows(api)[0].userid.id, uuidV5(ORG, 'systemuser:SYSTEM'));
 });
 
+test('owner and customer columns read as lookups with the navigation of the referenced table', async () => {
+  const api = await setup();
+  const { mappings, tables } = api.store.state;
+  Object.assign(mappings.widget.fields, {
+    ownerid: { dataverseType: 'owner' },
+    buyerid: { dataverseType: 'Customer' },
+    secretid: { dataverseType: 'customer' },
+  });
+  for (const [logical, id] of [
+    ['company', USER],
+    ['person', CALLER],
+  ]) {
+    mappings[logical] = { logicalName: logical, entitySet: `${logical}s`, idColumn: `${logical}id`, fields: {} };
+    tables[logical] = [{ [`${logical}id`]: id }];
+    mappings.widget.relationships[`buyerid_${logical}`] = { entity: logical, from: 'buyerid', many: false };
+  }
+  api.fieldSecurity = { mask: (user, logical, row) => ({ ...row, secretid: undefined }) };
+  const reference = (logical, id) => ({ id, logical_name: logical, name: '' });
+  await api.store.create(
+    'widget',
+    { name: 'A', ownerid: reference('systemuser', USER), secretid: reference('company', USER) },
+    IDENTITY,
+  );
+  const id = widgetId(api);
+  for (const change of [
+    { ownerid: reference('team', CALLER), buyerid: reference('company', USER) },
+    { buyerid: reference('person', CALLER) },
+    { buyerid: null },
+  ]) {
+    await api.store.update('widget', id, change, IDENTITY);
+    await flush(api);
+  }
+  const annotated = (column, value, logical, navigation) =>
+    value == null
+      ? { [`_${column}_value`]: null }
+      : {
+          [`_${column}_value`]: value,
+          [`_${column}_value@Microsoft.Dynamics.CRM.lookuplogicalname`]: logical,
+          [`_${column}_value@Microsoft.Dynamics.CRM.associatednavigationproperty`]: navigation,
+        };
+  const type = { '@odata.type': '#Microsoft.Dynamics.CRM.widget' };
+  const details = (page) => page.body.AuditDetailCollection.AuditDetails.map((d) => [d.OldValue, d.NewValue]);
+  const [cleared, person, assigned, created] = details(await history(api, id));
+  assert.deepEqual(cleared, [
+    { ...type, ...annotated('buyerid', CALLER, 'person', 'buyerid_person') },
+    { ...type, ...annotated('buyerid', null) },
+  ]);
+  assert.deepEqual(person, [
+    { ...type, ...annotated('buyerid', USER, 'company', 'buyerid_company') },
+    { ...type, ...annotated('buyerid', CALLER, 'person', 'buyerid_person') },
+  ]);
+  assert.deepEqual(assigned, [
+    { ...type, ...annotated('ownerid', USER, 'systemuser', 'ownerid'), ...annotated('buyerid', null) },
+    {
+      ...type,
+      ...annotated('ownerid', CALLER, 'team', 'ownerid'),
+      ...annotated('buyerid', USER, 'company', 'buyerid_company'),
+    },
+  ]);
+  assert.equal(created[1]._secretid_value, null);
+  assert.equal(Object.hasOwn(created[1], 'secretid'), false);
+  // A value stored as a plain id belongs to the table that holds the row.
+  const row = tables.audit.at(-2);
+  api.store.state.dataverse.auditDetails[row.auditid].newValue.buyerid = CALLER;
+  const attribute = await op(api, 'RetrieveAttributeChangeHistory').handle({
+    origin: ORIGIN,
+    version: VERSION,
+    user: allowed(...READ),
+    params: { Target: { '@odata.id': `widgets(${id})` }, AttributeLogicalName: 'buyerid' },
+  });
+  assert.deepEqual(details(attribute)[1][1], {
+    ...type,
+    ...annotated('buyerid', CALLER, 'person', 'buyerid_person'),
+  });
+  const single = await op(api, 'RetrieveAuditDetails').handle({
+    origin: ORIGIN,
+    version: VERSION,
+    user: allowed(...READ),
+    params: {},
+    target: { id: row.auditid, row },
+  });
+  assert.equal(
+    single.body.AuditDetail.NewValue['_buyerid_value@Microsoft.Dynamics.CRM.associatednavigationproperty'],
+    'buyerid_person',
+  );
+});
+
 test('secured columns read as null in change history, and the history carries its @odata.context', async () => {
   const api = await setup();
   api.store.state.mappings.widget.fields.secret = text;

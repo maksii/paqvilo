@@ -532,7 +532,9 @@ answers a SOAP fault (HTTP 500):
   `RetrieveAllOptionSets`, `RetrieveRelationship` and `RetrieveMetadataChanges` (typed nested metadata queries and
   deletion stamps).
 - Any registered Web API action or function, named by `RequestName` on a generic `OrganizationRequest`
-  (`ExecuteWorkflowRequest` among them). A generic request without `i:type`, as WCF sends it, is read the same way.
+  (`ExecuteWorkflowRequest` among them). A generic request without `i:type`, as WCF sends it, is read the same way. An
+  `Entity` argument names its row by `Entity.Id` or its key column, and may hold party lists (`EntityCollection`
+  values such as `requiredattendees` or `to`). `Create` and `Update` still refuse a party list.
 
 ### Metadata writes
 
@@ -691,6 +693,24 @@ else the default refusal. Several response shapes and error codes are local choi
   (every column the new table also has, the account name from `companyname`, the opportunity name from `subject`), no
   account for a lead without a company name, no duplicate detection and the refusal texts. An organization without a lead table gets an insert-only stand-in (entity set `leads`, key `leadid`, the columns
   QualifyLead uses and the documented lead states and status reasons), so `$metadata` declares the bound type.
+
+### Scheduling
+
+`Book`, `Reschedule`, `Validate`, `AddRecurrence`, `CreateInstance`, `CreateException`, `DeleteOpenInstances`,
+`QuerySchedule`, `Search` and `ExpandCalendar` work on the stored appointments, series and calendars. The platform's own
+answers for most of them are not recorded; these rules are local choices:
+
+- A person is busy at each open or scheduled appointment and series that names them as attendee, organizer or resource.
+  The owner and the regarding record of an appointment do not attend it. A series is checked at its first occurrence.
+- `Book` and `Reschedule` read the `Target`: its columns, its times and its parties (`appointment_activity_parties`). A
+  conflict answers 200 with `ValidationSuccess` false and writes nothing; `Book` with an ID in use answers 412. Over
+  SOAP the parties are the SDK's party lists (`requiredattendees`, `optionalattendees`, `organizer`, `resources`); a list
+  replaces the parties of its own type only.
+- `Reschedule` of a series (`starttime`, `endtime`) moves its open instances with it. An instance that was moved on its
+  own, is an exception or is closed keeps its time.
+- A message changes only rows its caller could change directly. One refused instance leaves the whole series unchanged.
+- Calendar rules repeat daily or weekly. Their hours follow the clock of the rule's time zone, and a night shift that
+  began before the requested window is included.
 
 ### Duplicate detection
 

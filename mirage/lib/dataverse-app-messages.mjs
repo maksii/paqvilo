@@ -1,4 +1,4 @@
-import { idOf, argsOf, rowOf, tablePrivilegeCheck } from './dataverse-message-context.mjs';
+import { idKey as key, idOf, argsOf, rowOf, tablePrivilegeCheck } from './dataverse-message-context.mjs';
 // Simulated Dataverse model-driven app and report messages: RetrieveAppComponents, ValidateApp, RemoveAppComponents,
 // DownloadReportDefinition, GetReportHistoryLimit and SetReportRelated. Report rendering is not simulated:
 // DownloadReportDefinition returns the stored definition text, and nothing runs a report.
@@ -8,7 +8,6 @@ import { uuidV5 } from './dataverse-security.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
 
 const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
-const key = (value) => String(value ?? '').toLowerCase();
 const sameId = (a, b) => key(a) === key(b);
 
 const tableOf = (store, logical) => (store.state.tables[logical] ??= []);

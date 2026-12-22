@@ -11,7 +11,7 @@ import { idOf, registerAddon, STAMPED_COLUMNS } from './dataverse-addon-common.m
 import { contextUrl, parseDataverseRoute, parsePrefer } from './dataverse-odata.mjs';
 import { privilegeName, uuidV5 } from './dataverse-security.mjs';
 import { valueRowOf } from './dataverse-org-messages.mjs';
-import { messageCollection } from './dataverse-message-context.mjs';
+import { idKey as key, messageCollection } from './dataverse-message-context.mjs';
 import { toFetchXml } from './dataverse-soap-query.mjs';
 import { parseXmlDocument, planFetch } from './fetchxml-engine.mjs';
 import { assertNativeFetchXml, nativeFetchSchema, nativeNodeXml, SYSTEM_DATES } from './fetchxml-native.mjs';
@@ -509,7 +509,7 @@ const contains = (value, text) =>
   String(value ?? '')
     .toLowerCase()
     .includes(String(text).toLowerCase());
-const sameId = (a, b) => a != null && b != null && String(a).toLowerCase() === String(b).toLowerCase();
+const sameId = (a, b) => a != null && b != null && key(a) === key(b);
 
 // Rows the caller may read: the table read privilege, then the Dataverse row read filter (depth and shares), with the
 // secured columns masked as a records read masks them. No privilege is documented for the searches.
@@ -819,7 +819,6 @@ const CSDL = {
 // managed identity subjects and business process flows. The native signatures are in the registrations.
 
 const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
-const key = (value) => String(value ?? '').toLowerCase();
 const tableOf = (store, logical) => (store.state.tables[logical] ??= []);
 const DATAVERSE_NAMESPACE = uuidV5('6ba7b811-9dad-11d1-80b4-00c04fd430c8', 'paqvilo-dataverse'); // as dataverse-api.mjs
 const notFound = (logical, id) =>

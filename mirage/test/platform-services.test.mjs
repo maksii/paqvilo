@@ -669,6 +669,156 @@ test('native grid actions activate, deactivate, associate, disassociate and down
   }
 });
 
+async function associationFixture(t) {
+  const { simulatorFixture, parentId, otherParentId, acceptedId, pendingId, foreignId } =
+    await import('./fixtures/subgrid.mjs');
+  const tags = [1, 2].map((n) => `66666666-6666-6666-6666-66666666666${n}`);
+  const app = await simulatorFixture(t, {
+    edit: (state) => {
+      state.mappings.tag = { entitySet: 'tags', idColumn: 'tagkey', nameColumn: 'name' };
+      state.mappings.parent_tag = { entitySet: 'parent_tags', idColumn: 'parent_tagid', intersect: true };
+      state.mappings.parent.relationships.parent_tags = {
+        entity: 'tag',
+        from: 'parentkey',
+        to: 'tagkey',
+        many: true,
+        type: 'many-to-many',
+        schemaName: 'parent_tags',
+        intersect: { entity: 'parent_tag', from: 'parentkey', to: 'tagkey' },
+      };
+      state.tables.tag = tags.map((tagkey, index) => ({ tagkey, name: `Tag ${index}` }));
+      state.tables.parent_tag = [];
+      // The visitor may write only the children that name them as their contact.
+      const [parents, children] = state.permissions;
+      parents.operations.push('append', 'appendTo');
+      Object.assign(children, {
+        scope: 'contact',
+        field: 'contact',
+        operations: ['read', 'update', 'append', 'appendTo'],
+      });
+      state.permissions.push({ ...parents, id: 'editor-tag', entity: 'tag' });
+      for (const row of state.tables.child) row.contact = row.childkey === foreignId ? 'someone else' : 'editor';
+    },
+  });
+  const session = signInHeaders(app, 'editor', { roles: ['Editor'] });
+  const call = (action, schemaName, ids, target = { LogicalName: 'parent', Id: otherParentId }) =>
+    fetch(`${app.url}/_services/${action}/site`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', __RequestVerificationToken: app.csrf, ...session },
+      body: JSON.stringify({
+        Target: target,
+        Relationship: { SchemaName: schemaName },
+        RelatedEntities: ids.map((Id) => ({ LogicalName: 'related', Id })),
+      }),
+    });
+  return { app, call, parentId, otherParentId, acceptedId, pendingId, foreignId, tags };
+}
+const MISSING = '99999999-9999-4999-8999-999999999999';
+
+test('a refused record leaves a one-to-many association or disassociation of several records unwritten', async (t) => {
+  const { app, call, parentId, acceptedId, pendingId, foreignId } = await associationFixture(t);
+  const parents = () =>
+    app.store
+      .snapshot()
+      .tables.child.map((row) => [row.childkey, row.parentlookup?.id ?? row.parentlookup])
+      .filter(([id]) => id !== foreignId);
+  const before = parents();
+  for (const [refused, status] of [
+    [MISSING, 404],
+    [foreignId, 403],
+    ['nope', 400],
+  ]) {
+    for (const action of ['entity-lookup-associate', 'entity-grid-disassociate']) {
+      const response = await call(action, 'children', [acceptedId, refused, pendingId]);
+      assert.equal(response.status, status, `${action} ${refused}`);
+      assert.deepEqual(parents(), before, `${action} ${refused}`);
+    }
+  }
+  assert.equal((await call('entity-lookup-associate', 'children', [acceptedId], null)).status, 400);
+  assert.equal((await call('entity-lookup-associate', 'children', [acceptedId, pendingId, acceptedId])).status, 204);
+  assert.ok(parents().every(([, id]) => id !== parentId));
+  assert.equal((await call('entity-grid-disassociate', 'children', [acceptedId, pendingId])).status, 204);
+  assert.ok(parents().every(([, id]) => id == null));
+});
+
+test('a refused record leaves a many-to-many association or disassociation of several records unwritten', async (t) => {
+  const { app, call, tags } = await associationFixture(t);
+  const edges = () => app.store.snapshot().tables.parent_tag.map((row) => row.tagkey?.id ?? row.tagkey);
+  const missing = await call('entity-lookup-associate', 'parent_tags', [tags[0], MISSING, tags[1]]);
+  assert.equal(missing.status, 404);
+  assert.deepEqual(edges(), []);
+  assert.equal((await call('entity-lookup-associate', 'parent_tags', [tags[0], 'nope'])).status, 400);
+  assert.deepEqual(edges(), []);
+  assert.equal((await call('entity-lookup-associate', 'parent_tags', tags)).status, 204);
+  assert.deepEqual(edges(), tags);
+  assert.equal((await call('entity-grid-disassociate', 'parent_tags', [tags[0], MISSING])).status, 404);
+  assert.deepEqual(edges(), tags);
+  assert.equal((await call('entity-grid-disassociate', 'parent_tags', tags)).status, 204);
+  assert.deepEqual(edges(), []);
+});
+
+test('a live portal gets one association request per record and stops at the first refusal', async (t) => {
+  const { handleNativeService } = await import('../lib/native-services.mjs');
+  const { serveRoutes } = await import('./support/route-server.mjs');
+  const id = (digit) => `${String(digit).repeat(8)}-0000-4000-8000-000000000000`;
+  const relationships = {
+    parent_tags: { entity: 'tag', from: 'parentid', to: 'tagid', many: true, schemaName: 'parent_tags', intersect: {} },
+  };
+  const parent = { logicalName: 'parent', entitySet: 'parents', idColumn: 'parentid', relationships };
+  const requests = [];
+  const context = {
+    config: { mode: 'live' },
+    portal: { website: { id: id(9) } },
+    csrf: 'invented-token',
+    origin: 'http://localhost:3000',
+    identity: {},
+    store: new DataStore({ state: { mappings: { parent }, tables: {}, permissions: [], settings: {} } }),
+    change: (fn) => fn(),
+    liveMapping: (logical) => ({ entitySet: `${logical}s` }),
+    live: {
+      request: async (url, { method }) => {
+        requests.push(`${method} ${url}`);
+        return { status: requests.length === 2 ? 404 : 204 };
+      },
+    },
+  };
+  const origin = await serveRoutes(t, (req, res, url) => handleNativeService(req, res, url, context));
+  const response = await fetch(`${origin}/_services/entity-lookup-associate/${id(9)}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', __RequestVerificationToken: context.csrf },
+    body: JSON.stringify({
+      Target: { LogicalName: 'parent', Id: id(1) },
+      Relationship: { SchemaName: 'parent_tags' },
+      RelatedEntities: [2, 3, 4].map((digit) => ({ LogicalName: 'tag', Id: id(digit) })),
+    }),
+  });
+  assert.equal(response.status, 404);
+  assert.deepEqual(requests, Array(2).fill(`POST /_api/parents(${id(1)})/parent_tags/$ref`));
+});
+
+test('a grid answers when the time zone cookie is not valid percent-encoding', async (t) => {
+  const { simulatorFixture, parentId } = await import('./fixtures/subgrid.mjs');
+  const app = await simulatorFixture(t);
+  const session = signInHeaders(app, 'editor', { roles: ['Editor'] });
+  const page = await (await fetch(`${app.url}/?id=${parentId}`, { headers: session })).text();
+  const start = page.indexOf('class="entity-grid subgrid');
+  const [layout] = JSON.parse(
+    Buffer.from(/data-view-layouts="([^"]*)"/.exec(page.slice(start))[1], 'base64').toString('utf8'),
+  );
+  const response = await fetch(`${app.url}/_services/entity-subgrid-data.json/site`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      __RequestVerificationToken: app.csrf,
+      ...session,
+      cookie: [session.cookie, 'timeZoneCode=100%'].filter(Boolean).join('; '),
+    },
+    body: JSON.stringify({ base64SecureConfiguration: layout.Base64SecureConfiguration, page: 1, pageSize: 2 }),
+  });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).Records.length, 2);
+});
+
 test("list OData feeds are removed by default: /_odata falls through to the site's page-not-found handling", async () => {
   // Power Pages removed list OData feeds by June 2026 (the feed URL answers the 404 page).
   const list = {

@@ -418,6 +418,46 @@ describe('dataverse work-queue messages over HTTP', () => {
     assert.equal(itemsIn(Q.main).filter((row) => row.uniqueidbyqueue === 'parallel-unique').length, 1);
   });
 
+  it('an item created as a row is dequeued, computed and cleared like an enqueued one', async () => {
+    const mixed = queueId(12);
+    const send = async (method, path, body) => {
+      const result = await fetch(`${api.origin}/api/data/${VERSION}/${path}`, {
+        method,
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+          prefer: 'return=representation',
+        },
+        body: JSON.stringify(body),
+      });
+      assert.equal(result.status, 201, await result.clone().text());
+      return result.json();
+    };
+    await send('POST', 'workqueues', { workqueueid: mixed, name: 'Row queue', defaultitemtimetoliveinminutes: 60 });
+    const createRow = async (columns) =>
+      (await send('POST', 'workqueueitems', { ...columns, 'workqueueid@odata.bind': `/workqueues(${mixed})` }))
+        .workqueueitemid;
+    const first = await createRow({ name: 'first', uniqueidbyqueue: 'row-1' });
+    const second = await createRow({ name: 'second', expirydate: FUTURE });
+    const third = await createRow({ name: 'third', expirydate: PAST });
+    const duplicate = await queueCall(mixed, 'EnqueueWorkQueueItem', {
+      workQueueItem: { ...ITEM_TYPE, uniqueidbyqueue: 'row-1' },
+    });
+    assert.equal(duplicate.body.error.code, '0x80040237');
+    const plain = await queueCall(mixed, 'Dequeue', {});
+    assert.equal(plain.status, 200);
+    assert.equal(plain.body.workqueueitemid, first);
+    const query = `<fetch><entity name="workqueueitem"><attribute name="workqueueitemid"/><filter><condition attribute="workqueueid" operator="eq" value="${mixed}"/></filter></entity></fetch>`;
+    const queried = await queueCall(mixed, 'Dequeue', { request: JSON.stringify({ query }) });
+    assert.equal(queried.status, 200);
+    assert.equal(queried.body.workqueueitemid, second);
+    assert.equal((await queueCall(mixed, 'Dequeue', {})).status, 204, 'the third item has expired');
+    assert.equal((await queueCall(mixed, 'ComputeSlaWorkQueueItem')).status, 204);
+    assert.equal(rowOf('workqueueitem', 'workqueueitemid', third).slastatus, 3);
+    assert.equal((await queueCall(mixed, 'ClearWorkQueue')).status, 200);
+    for (const id of [first, second, third]) assert.equal(rowOf('workqueueitem', 'workqueueitemid', id), undefined);
+  });
+
   it('FetchXML consumers skip delayed/expired rows and reject a scalar request', async () => {
     const request = JSON.stringify({
       query: `<fetch><entity name="workqueueitem"><attribute name="workqueueitemid"/><filter><condition attribute="workqueueid" operator="eq" value="${Q.waiting}"/></filter></entity></fetch>`,
@@ -547,7 +587,7 @@ describe('work-queue messages check the row privileges of each item', () => {
   });
 
   // @test-kind security: a queue message checks the caller's read on the queue row first, so a Basic User gets 403 and no row changes.
-  it('enqueue, dequeue and clear answer 403 for a Basic User on an admin-owned queue, and change no row', async () => {
+  it('every queue message answers 403 for a Basic User on an admin-owned queue, and changes no row', async () => {
     const created = await send(adminToken, 'POST', 'workqueues', {
       workqueueid: ADMIN_QUEUE,
       name: 'Invented admin queue',
@@ -559,8 +599,55 @@ describe('work-queue messages check the row privileges of each item', () => {
     const dequeued = await bound(basicToken, 'workqueues', ADMIN_QUEUE, 'Dequeue', {});
     const cleared = await bound(basicToken, 'workqueues', ADMIN_QUEUE, 'ClearWorkQueue');
     assert.deepEqual([enqueued.status, dequeued.status, cleared.status], [403, 403, 403]);
+    const computed = await bound(basicToken, 'workqueues', ADMIN_QUEUE, 'ComputeSlaWorkQueueItem');
+    const noted = await bound(basicToken, 'workqueueitems', adminItem, 'AddWorkQueueItemProcessingHistoryEntry', {
+      item: { '@odata.type': '#Microsoft.Dynamics.CRM.expando', name: 'intruder' },
+    });
+    assert.deepEqual([computed.status, noted.status], [403, 403]);
     assert.equal(itemRow(adminItem).statecode, 0);
     assert.equal(JSON.stringify([store.state.tables.workqueue, store.state.tables.workqueueitem]), unchanged);
+  });
+
+  // @test-kind security: the SLA computation and the history entry write only items the caller may write
+  it('compute SLA refuses a queue with an item the caller may not write and changes none; own items are written', async () => {
+    const shared = queueId(27);
+    const basicUser = store.state.tables.systemuser.find((row) => row.applicationid === BASIC_APP);
+    await store.transact(() => {
+      store.state.tables.workqueue.push(
+        queue(shared, {
+          defaultitemtimetoliveinminutes: 60,
+          ...ownerColumns(store, { id: basicUser.systemuserid, logical_name: 'systemuser' }),
+        }),
+      );
+    });
+    const own = (await enqueue(basicToken, shared, { name: 'own', expirydate: PAST })).body.workQueueItemId;
+    assert.equal((await bound(basicToken, 'workqueues', shared, 'ComputeSlaWorkQueueItem')).status, 204);
+    assert.equal(itemRow(own).slastatus, 3);
+    const entry = { item: { '@odata.type': '#Microsoft.Dynamics.CRM.expando', name: 'attempt' } };
+    const noted = await bound(basicToken, 'workqueueitems', own, 'AddWorkQueueItemProcessingHistoryEntry', entry);
+    assert.equal(noted.status, 204);
+    const later = (await enqueue(basicToken, shared, { name: 'own later', expirydate: PAST })).body.workQueueItemId;
+    const foreign = (await enqueue(adminToken, shared, { name: 'admin job', expirydate: PAST })).body.workQueueItemId;
+    assert.equal((await bound(basicToken, 'workqueues', shared, 'ComputeSlaWorkQueueItem')).status, 403);
+    assert.deepEqual([itemRow(later).slastatus, itemRow(foreign).slastatus], [1, 1]);
+    assert.equal((await bound(adminToken, 'workqueues', shared, 'ComputeSlaWorkQueueItem')).status, 204);
+    assert.deepEqual([itemRow(later).slastatus, itemRow(foreign).slastatus], [3, 3]);
+    // The row is read again inside the write: an item that a write queued before it removed answers 404.
+    const { transact } = store;
+    store.transact = (fn, options) => {
+      store.transact = transact;
+      return transact.call(
+        store,
+        () => {
+          const rows = store.state.tables.workqueueitem;
+          rows.splice(rows.indexOf(itemRow(foreign)), 1);
+          return fn();
+        },
+        options,
+      );
+    };
+    const gone = await bound(adminToken, 'workqueueitems', foreign, 'AddWorkQueueItemProcessingHistoryEntry', entry);
+    assert.equal(gone.status, 404);
   });
 
   it('enqueue refuses a property the table does not have, and stamps the caller as the owner', async () => {

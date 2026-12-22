@@ -35,6 +35,8 @@ export class ProviderError extends DataError {
   }
 }
 
+/** The longest storage key; KEY admits no longer one. */
+export const MAX_KEY_LENGTH = 1024;
 const KEY = /^[a-z0-9][a-z0-9\-_./]{0,1023}$/;
 /** Returns the lower-case key or throws ProviderError InvalidKey. The rejected key is never echoed. */
 // A list prefix may end with the separator ({ prefix: true }); every other empty or . segment would alias a key after URL normalisation.
