@@ -1,8 +1,15 @@
+// @test-kind contract: the text, chunk boundaries and digests of persisted state are Paqvilo's own format
 // jsonChunks (state-stream.mjs) streams state for checkpoints, journals and digests. Persisted digests and journal
 // fragments depend on its exact text and chunk boundaries, so they stay JSON.stringify-compatible at any depth.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { jsonChunks } from '../lib/state-stream.mjs';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { jsonChunks, writeJsonStream } from '../lib/state-stream.mjs';
+import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 const CHUNK = 65536;
 
@@ -226,4 +233,43 @@ test('streamed state handles nesting deeper than the call stack and still reject
   const cycle = { rows: [] };
   cycle.rows.push({ parent: cycle });
   assert.throws(() => [...jsonChunks(cycle)], { name: 'TypeError', message: 'Cannot persist circular state' });
+});
+
+// @test-kind contract: a state file is written in large blocks, because every write waits for the thread pool; its bytes, digest and length stay those of the encoded state
+test('a state file is written in blocks of about 512 KiB with the bytes, digest and length of its text', async (t) => {
+  const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-state-blocks-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const { open } = fs;
+  let writes = 0;
+  const replaced = t.mock.method(fs, 'open', async (...args) => {
+    const handle = await open(...args),
+      { writeFile } = handle;
+    handle.writeFile = (...rest) => {
+      writes += 1;
+      return writeFile.apply(handle, rest);
+    };
+    return handle;
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    replaced.mock.restore();
+    syncBuiltinESMExports();
+  });
+  const block = 512 * 1024,
+    state = { rows: Array.from({ length: 12_000 }, (_, n) => ({ x_name: `Zoë ${n}`, x_note: 'payload '.repeat(24) })) },
+    text = JSON.stringify(state) + '\n',
+    size = Buffer.byteLength(text);
+  const file = path.join(directory, 'state.json');
+  const written = await writeJsonStream(file, state);
+  assert.deepEqual(written, { bytes: size, digest: createHash('sha256').update(text).digest('hex') });
+  assert.equal(await fs.readFile(file, 'utf8'), text);
+  assert.ok(size > 4 * block && writes <= Math.ceil(size / block), `${writes} writes of ${size} bytes`);
+
+  // A caller that only asks whether the state reaches a size gets no more than the chunk that reached it.
+  const probe = path.join(directory, 'probe.json');
+  const stopped = await writeJsonStream(probe, state, { stopAtBytes: 100_000 });
+  assert.equal(stopped.thresholdReached, true);
+  assert.ok(stopped.bytes >= 100_000 && stopped.bytes < 100_000 + 2 * CHUNK, String(stopped.bytes));
+  assert.ok(text.startsWith(await fs.readFile(probe, 'utf8')));
+  assert.equal((await fs.stat(probe)).size, stopped.bytes);
 });

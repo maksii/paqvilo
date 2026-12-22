@@ -1,12 +1,14 @@
 // @test-kind security: the CA Mirage creates for its loopback listener is constrained, renewed and private to the current user
 import assert from 'node:assert/strict';
-import { spawnSync, execFile } from 'node:child_process';
+import childProcess, { spawnSync, execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import { once } from 'node:events';
+import { readFileSync, writeFileSync } from 'node:fs';
 import https from 'node:https';
 import { readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir, userInfo } from 'node:os';
-import { join } from 'node:path';
+import os, { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
+import { syncBuiltinESMExports } from 'node:module';
 import { promisify } from 'node:util';
 import { test } from 'node:test';
 import { createSelfSignedCertificate, ensureCertificate } from '../lib/dataverse-tls.mjs';
@@ -14,6 +16,8 @@ import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.m
 import { tlsTools } from './tls-tools-fixture.mjs';
 import { holdFile } from './support/held-file.mjs';
 
+// Taken before a test replaces it.
+const { userInfo } = os;
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
 // A fixed issue time (whole seconds, as X.509 times are) so validity bounds are exact, not wall-clock dependent.
@@ -192,6 +196,47 @@ test(
     const [warning] = await warned;
     assert.equal(warning.code, 'PAQVILO_KEY_FILE_PERMISSIONS');
     assert.match(warning.message, /may be able to read .*mirage\.pem/);
+  },
+);
+
+// @test-kind contract: a certificate file that is private already is recognised without PowerShell, whatever letters the account name has
+test(
+  'a private certificate file is recognised by the identifier of the account, not by its name',
+  { skip: process.platform === 'win32' ? false : 'POSIX modes apply' },
+  async (t) => {
+    const dir = await makeTemporaryDirectory(join(tmpdir(), 'paqvilo-tls-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const file = join(dir, 'mirage.pem');
+    let administrator = false;
+    const started = [],
+      { spawnSync: original } = childProcess;
+    const replaced = [
+      t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
+        const tool = basename(command).toLowerCase();
+        started.push(tool);
+        if (administrator && tool === 'whoami.exe')
+          return { status: 0, stdout: '"contoso\\admin","S-1-5-21-1-2-3-500"\r\n' };
+        const result = original(command, args, options);
+        if (administrator && tool === 'icacls.exe')
+          writeFileSync(args.at(-1), readFileSync(args.at(-1), 'utf16le').replace(/S-[\d-]+/, 'LA'), 'utf16le');
+        return result;
+      }),
+      // An account whose name the console code page cannot show, so the tools print another one.
+      t.mock.method(os, 'userInfo', () => ({ ...userInfo(), username: 'Łukasz-Олена' })),
+    ];
+    syncBuiltinESMExports();
+    t.after(() => {
+      for (const { mock } of replaced) mock.restore();
+      syncBuiltinESMExports();
+    });
+    const first = await ensureCertificate(file, { clock: () => ISSUED });
+    assert.ok(started.includes('powershell.exe'), 'a new file is made private');
+    // The second round is the built-in administrator account, which a saved access list writes as LA.
+    for (administrator of [false, true]) {
+      started.length = 0;
+      assert.equal((await ensureCertificate(file, { clock: () => ISSUED })).fingerprint256, first.fingerprint256);
+      assert.deepEqual(started, ['whoami.exe', 'icacls.exe']);
+    }
   },
 );
 

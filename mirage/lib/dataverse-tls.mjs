@@ -1,8 +1,9 @@
 import { createHash, createPrivateKey, generateKeyPairSync, randomBytes, sign, X509Certificate } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { isIP } from 'node:net';
-import { userInfo } from 'node:os';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { restrictToCurrentUser } from './flow-vault.mjs';
 import { waitOutSharingHold } from './record-file-lease.mjs';
@@ -249,17 +250,28 @@ async function restrictKeyFile(file) {
   }
 }
 
-// Whether the one entry of a Windows file's access list is the current user's, set on the file: <computer>\<user>:(F).
+const systemTool = (name, ...args) =>
+  spawnSync(join(process.env.SystemRoot ?? String.raw`C:\Windows`, 'System32', name), args, {
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+
+// Whether the one entry of a Windows file's access list is the current user's, set on the file with full access. The
+// account is compared by its security identifier: the tools print names in the console's code page, which has no
+// characters for many of them, while a saved access list holds identifiers in UTF-16.
 function isRestricted(file) {
-  const icacls = join(process.env.SystemRoot ?? String.raw`C:\Windows`, 'System32', 'icacls.exe');
-  const { status, stdout } = spawnSync(icacls, [file], { encoding: 'utf8', windowsHide: true });
-  if (status !== 0) return false;
-  const entries = stdout
-    .replace(file, '')
-    .trim()
-    .split(/\r?\n\s*\r?\n/)[0]
-    .split('\n');
-  return entries.length === 1 && entries[0].trim().toLowerCase().endsWith(`\\${userInfo().username.toLowerCase()}:(f)`);
+  const [, account] = /"(S-[\d-]+)"/.exec(systemTool('whoami.exe', '/user', '/fo', 'csv', '/nh').stdout) ?? [];
+  if (!account) return false;
+  // A saved access list names the built-in administrator account by its abbreviation.
+  const trustee = account.endsWith('-500') ? 'LA' : account;
+  const directory = mkdtempSync(join(tmpdir(), 'paqvilo-acl-'));
+  try {
+    const saved = join(directory, 'acl.txt');
+    if (systemTool('icacls.exe', file, '/save', saved).status !== 0) return false;
+    return new RegExp(String.raw`\nD:[A-Z]*\(A;;FA;;;${trustee}\)\s*$`).test(readFileSync(saved, 'utf16le'));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 }
 
 // A null file keeps the CA in memory only: nothing is written where another local user could plant a key or a
