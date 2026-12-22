@@ -1022,6 +1022,26 @@ test('an interrupt during startup is reported as a cancellation with its own cod
   assert.ok(child.exitCode !== null || child.signalCode !== null, 'the owned child has exited');
 });
 
+test('a cancelled start of companion services is not called one of a Code App', async () => {
+  const interrupt = new Error('Invented reason to stop');
+  for (const [options, message] of [
+    [{}, 'Code App dev server startup was cancelled.'],
+    [{ kind: 'Companion service' }, 'Companion service startup was cancelled.'],
+  ])
+    await assert.rejects(
+      startCodeAppDevServers(
+        [{ name: 'x', dir: os.tmpdir(), localAppUrl: 'http://127.0.0.1:5389/', devServer: { command: ['x'] } }],
+        {
+          ...options,
+          signal: AbortSignal.abort(interrupt),
+          connect: refuseAll,
+          spawnChild: () => assert.fail('no start'),
+        },
+      ),
+      { message, code: CODE_APP_STARTUP_CANCELLED, cause: interrupt },
+    );
+});
+
 test('startup ends on readiness however late the server answers', async (t) => {
   // Each readiness probe and each poll pause advances the mocked clock. The server answers only after 35 s have passed,
   // so start-up waits past that point for readiness.

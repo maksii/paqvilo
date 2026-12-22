@@ -271,10 +271,10 @@ function throwIfStartupAborted(signal) {
 
 /** The error a caller receives when startup stops: the first child failure, else a cancellation with its own code. */
 export const CODE_APP_STARTUP_CANCELLED = 'CODE_APP_STARTUP_CANCELLED';
-function startupError(error, signal, failure) {
+function startupError(error, signal, failure, kind) {
   if (failure) return failure;
   if (!signal?.aborted) return error;
-  return Object.assign(new Error('Code App dev server startup was cancelled.'), {
+  return Object.assign(new Error(`${kind} startup was cancelled.`), {
     code: CODE_APP_STARTUP_CANCELLED,
     cause: signal.reason,
   });
@@ -369,6 +369,8 @@ export async function startCodeAppDevServers(
   apps,
   {
     signal,
+    // What the processes are, in the message of a cancelled start.
+    kind = 'Code App dev server',
     mirageUrl,
     reuse = true,
     inheritedEnv = process.env,
@@ -404,7 +406,7 @@ export async function startCodeAppDevServers(
       }),
     );
     const errors = results.filter((item) => item.status === 'rejected').map((item) => item.reason);
-    if (errors.length) throw new AggregateError(errors, 'Could not stop Code App dev servers.');
+    if (errors.length) throw new AggregateError(errors, `Could not stop ${kind}s.`);
   };
   const state = {
     reuse,
@@ -434,7 +436,7 @@ export async function startCodeAppDevServers(
       }
     return { close, owned: owned.length };
   } catch (error) {
-    const reason = startupError(error, signal, firstFailure?.failure);
+    const reason = startupError(error, signal, firstFailure?.failure, kind);
     await close();
     // Exit can precede the final stderr chunk. Read the failed child's diagnostic after its pipes close.
     const detail =

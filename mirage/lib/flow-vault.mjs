@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { keepOriginalSync } from './start-writes.mjs';
 
 export const VAULT_KEY_FILE = 'mirage-vault.key';
 const vaults = new Map();
@@ -63,6 +64,8 @@ function loadKey(stateDirectory) {
   const file = path.join(stateDirectory, VAULT_KEY_FILE);
   fs.mkdirSync(stateDirectory, { recursive: true });
   if (!fs.existsSync(file)) {
+    // The vault keeps its key in memory: a start that fails takes both back.
+    keepOriginalSync(file, { undone: () => vaults.delete(stateDirectory) });
     // Written and restricted under a temporary name, then linked to the key name: the link fails when another creation won,
     // so a concurrent first reader never sees an empty or partial key and the first key is never replaced.
     const key = randomBytes(32),

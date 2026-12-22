@@ -19,6 +19,7 @@ import { encodeRecordReferences, decodeRecordReferences, restoreRecordReferences
 import { cloneStateData } from './state-clone.mjs';
 import { applyMember, FileSections } from './state-members.mjs';
 import { textLines } from './text-lines.mjs';
+import { keepLength, keepOriginal } from './start-writes.mjs';
 
 const magicOf = (format) => `{"$paqvilo":"mirage-state-journal-v${format}"}\n`;
 // v1 holds plain operations and v2 adds record references. v3 has both and the member operations of a large section
@@ -616,6 +617,16 @@ export class StateStorage {
     }
     if (current !== this.signature) throw conflict();
   }
+  isUnchanged() {
+    return this.assertUnchanged().then(
+      () => true,
+      () => false,
+    );
+  }
+  /** Call it before a checkpoint replaces the file. */
+  async keepOriginal() {
+    await keepOriginal(this.file, { ours: () => this.isUnchanged() });
+  }
   async persistedDigest() {
     try {
       // Exact-byte hashes are established at load/checkpoint and advanced for
@@ -723,6 +734,7 @@ export class StateStorage {
   async appendChanges(entries, { state } = {}) {
     await this.assertUnchanged();
     if (this.committedBytes >= this.limitBytes) return false;
+    await keepLength(this.file, this.committedBytes, { ours: () => this.isUnchanged() });
     const handle = await open(this.file, 'r+');
     const { committedBytes: previousBytes, sections } = this,
       sectionEntries = [];

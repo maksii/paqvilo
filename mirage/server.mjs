@@ -2,6 +2,7 @@ import { requireRuntimeSources, selectsConfiguration } from './lib/required-argu
 import { assertKnownOptions } from './lib/known-options.mjs';
 import { assertPortalEntries, SIMULATOR_OPTIONS } from './lib/runtime-option-names.mjs';
 import { abortable, assertSignal, firstSignal, startSignal, throwIfAborted } from './lib/start-signal.mjs';
+import { recordStart } from './lib/start-writes.mjs';
 import { trailingParenthesized } from './lib/trailing-parenthesized.mjs';
 import {
   dataverseEnvironmentValue,
@@ -1169,7 +1170,8 @@ async function createPortalGroup(options, runtime) {
   if (runtime.kind !== 'power-pages' || !Array.isArray(options.additionalPortals))
     throw new Error('additionalPortals requires a Power Pages runtime and an array of portal options.');
   const { additionalPortals, ...primary } = options;
-  if (!additionalPortals.length) return createSimulator(primary);
+  // Not a start of its own: what it writes belongs to the start of the caller.
+  if (!additionalPortals.length) return startSimulator(primary);
   primary.preset = sharedStartupPreset(primary, additionalPortals);
   if (primary.startupProfile) primary.presetMode ??= 'bootstrap';
   const group = sharedOrganizationHost();
@@ -1203,11 +1205,14 @@ async function createPortalGroup(options, runtime) {
     }
     // All listeners and scoped datasets must be ready before starting any service.
     await group.launchCompanions(group.companionPortals);
-    group.organizationHost.resume();
+    if (!options.signal?.aborted) group.organizationHost.resume();
     ready = true;
     return Object.assign(owner, { additionalPortals: members });
   } catch (error_) {
-    await owner.close();
+    await owner.close().catch((cleanupError) => {
+      if (!Object.isExtensible(error_)) return;
+      error_.cleanupErrors = [...(error_.cleanupErrors ?? []), ...(cleanupError.errors ?? [cleanupError])];
+    });
     // A member that attached while the owner was closing.
     await Promise.allSettled(group.closeMembers.map((closeMember) => closeMember()));
     throw error_;
@@ -1221,11 +1226,30 @@ export async function createSimulator(options) {
   assertSignal(call, options?.signal);
   // The portals of a group start one after another, then their services: the call for the group ends that start.
   if (options?.[PORTAL_GROUP]) return startWith(options.signal, call, options);
-  const start = startSignal(options?.signal);
+  const start = startSignal(options?.signal),
+    writes = recordStart();
   try {
-    return await startWith(start.signal, call, start.signal ? { ...options, signal: start.signal } : options);
-  } finally {
+    const simulator = await writes.run(() =>
+      startWith(start.signal, call, start.signal ? { ...options, signal: start.signal } : options),
+    );
+    // From here on the start has succeeded, and an abort has no effect.
     start.release();
+    try {
+      await writes.keep();
+    } catch (error_) {
+      // Work that waited for the start failed: the caller gets no runtime to close.
+      await simulator.close();
+      throw error_;
+    }
+    return simulator;
+  } catch (error_) {
+    // The release of the state file has done this already; a start without one may have written pack data.
+    const undone = await Promise.allSettled([writes.undo()]);
+    const failures = undone.filter(({ status }) => status === 'rejected').map(({ reason }) => reason);
+    if (failures.length && Object.isExtensible(error_))
+      error_.cleanupErrors = [...(error_.cleanupErrors ?? []), ...failures];
+    start.release();
+    throw error_;
   }
 }
 
@@ -1265,7 +1289,6 @@ async function startSimulator(options) {
     }
   }
   const owners = new Set();
-  if (stateClaim) owners.add({ closeRecordStorage: () => stateClaim.release() });
   try {
     const simulator = await createPowerPagesSimulator({
       ...options,
@@ -1288,7 +1311,9 @@ async function startSimulator(options) {
     };
     for (const owner of owners) await attempt(() => owner.closeHost?.());
     for (const owner of owners) await attempt(() => owner.closeRecordStorage?.());
-    if (cleanupErrors.length && error && typeof error === 'object') error.cleanupErrors = cleanupErrors;
+    await attempt(() => stateClaim?.release());
+    if (cleanupErrors.length && Object.isExtensible(error))
+      error.cleanupErrors = [...(error.cleanupErrors ?? []), ...cleanupErrors];
     throw error;
   }
 }
@@ -2047,7 +2072,7 @@ async function startSimulator(options) {
   let lastAppliedPreset = null;
   // Display labels from older runtimes may have leaked into persisted state.
   const policyOrigin = (value) =>
-    value === 'runtime state (project default differs)' || value?.startsWith('project defaults')
+    value === 'runtime state (project default differs)' || String(value ?? '').startsWith('project defaults')
       ? 'project defaults'
       : 'runtime state';
   const seededInitialState = () => {
@@ -6817,7 +6842,12 @@ async function startSimulator(options) {
       });
     }
     if (method === 'POST' && relative === '/state/import') {
-      const read = () => largeJsonBody(req);
+      const read = async () => {
+        const body = await largeJsonBody(req);
+        // Objects that an earlier reset or import no longer needs go first, so the answer counts what is missing.
+        await organization?.api.storageRouting?.settle();
+        return body;
+      };
       return changeWithBody(change, read, async (readBody) => {
         const imported = readBody();
         if (!imported || typeof imported !== 'object' || Array.isArray(imported))
@@ -6836,13 +6866,9 @@ async function startSimulator(options) {
         if (Array.isArray(scenarios) && !Array.isArray(next.simulator.scenarios))
           next.simulator.scenarios = structuredClone(scenarios);
         validateConfig(next.simulator);
-        // As in /reset: an imported state may lack the Dataverse section, and the security rows must be re-seeded.
-        const complete = async () => {
-          store.state.dataverse ??= { applications: [] };
-          store.state.dataverse.applications ??= [];
-          await organization.seedAgain();
-        };
-        await saveState(next, { owned: true, complete: dataverse ? complete : null });
+        // As in /reset: an imported state may lack the Dataverse section or a part of it, whether the Dataverse API is on
+        // or not, and the security rows must be seeded again.
+        await saveState(next, { owned: true, complete: organization?.seedAgain });
         const storageRouting = organization?.api.storageRouting;
         if (dataverse) await organization.expireChanges();
         else await storageRouting?.verify();
@@ -11668,7 +11694,10 @@ async function startSimulator(options) {
   }
   // Closes everything the startup opened so far, then rethrows the startup error.
   const closeAfterStartupFailure = async (cause) => {
-    await close().catch((error_) => recordDiagnostic({ code: 'STARTUP_CLEANUP_FAILED', message: error_.message }));
+    await close().catch((error_) => {
+      recordDiagnostic({ code: 'STARTUP_CLEANUP_FAILED', message: error_.message });
+      if (Object.isExtensible(cause)) cause.cleanupErrors = error_.errors ?? [error_];
+    });
     throw cause;
   };
   try {
@@ -11752,7 +11781,9 @@ async function startSimulator(options) {
     // portal request (a rejected write, a Liquid POST) is the one that adds it. Idempotent; live mode creates none.
     if (config().mode !== 'live' && portal.website) await portalApplicationUser();
     if (dataverseConfig.enabled && !sharedOrganization) {
-      dataverseCertificate = dataverseConfig.tls ? await ensureCertificate(dataverseCertificatePath) : null;
+      dataverseCertificate = dataverseConfig.tls
+        ? await ensureCertificate(dataverseCertificatePath, { shared: dataverseCertificateFile != null })
+        : null;
       // The Arc challenge's secret files sit beside the project state (.paqvilo/mirage/); other shapes need no secret directory.
       dataverse = await organizationHost.startApi({
         host,
@@ -12495,6 +12526,7 @@ async function startSimulator(options) {
     for (const method of ['state', 'applyPreset', 'preflight', 'signIn', 'reload', 'close', RUNNING])
       simulator[method] = portalGroup.bind(simulator[method]);
   // The sites of a shared organization resume its saved work together, once every site is ready (createPortalGroup).
-  else organizationHost.resume();
+  // A start aborted this late is closed again and its files are put back, so nothing of it may run.
+  else if (!signal?.aborted) organizationHost.resume();
   return simulator;
 }

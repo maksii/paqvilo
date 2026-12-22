@@ -84,6 +84,7 @@ import {
 } from './state-tracking.mjs';
 import { jsonChunks, stateDigest } from './state-stream.mjs';
 import { belongsToActivity, stampActivityAddresses } from './dataverse-activity-parties.mjs';
+import { afterStart, isStarting } from './start-writes.mjs';
 import { StartupBaseline } from './startup-baseline.mjs';
 import { deltaTables, durableState, journalEntries, sectionDelta, stateDelta } from './state-delta.mjs';
 import { validatePersonaCatalog } from './persona-catalog.mjs';
@@ -1538,13 +1539,16 @@ function normalizeState(
   owned = false,
 ) {
   assertStateVersion(state);
+  const empty = emptyState();
   const result = {
-    ...emptyState(),
+    ...empty,
     ...(owned ? (value) => value : cloneInternal)(
       state ? { ...state, presets: compactBuiltinPresets(state.presets ?? {}, presetLibrary) } : state,
     ),
-    settings: { ...emptyState().settings, ...state?.settings },
+    settings: { ...empty.settings, ...state?.settings },
   };
+  // A section written as null starts empty, like one that the state lacks.
+  for (const section of Object.keys(empty)) result[section] ??= empty[section];
   validatePlatformOverrides(result.simulator?.platformOverrides);
   validateExperimentPresets(result.simulator?.experimentPresets);
   if (result.personaCatalog !== undefined)
@@ -2102,6 +2106,7 @@ export class DataStore {
   #compaction = null;
   #compacting = null;
   #compactionTimer = null;
+  #compactionDeferred = false;
   #compactionStopped = false;
   constructor({
     file = null,
@@ -2729,6 +2734,7 @@ export class DataStore {
         // Recheck immediately before replacement to catch non-cooperating edits
         // made while the temporary snapshot was being prepared.
         await this.storage.assertUnchanged();
+        await this.storage.keepOriginal();
         await rename(temp, this.file);
         syncDirectory(dirname(this.file));
         await this.storage.checkpointCommitted(prepared);
@@ -2789,6 +2795,15 @@ export class DataStore {
    */
   #scheduleCompaction() {
     if (this.#compactionTimer || this.#compactionStopped || this.unpublished || !this.storage?.compactionDue) return;
+    if (isStarting()) {
+      if (this.#compactionDeferred) return;
+      this.#compactionDeferred = true;
+      void afterStart(() => {
+        this.#compactionDeferred = false;
+        this.#scheduleCompaction();
+      });
+      return;
+    }
     this.#compactionTimer = setTimeout(() => {
       this.#compactionTimer = null;
       if (this.transactionPending()) this.#scheduleCompaction();

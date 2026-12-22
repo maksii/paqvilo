@@ -241,6 +241,12 @@ await starting; // rejects: name 'AbortError', code 'ABORT_ERR', cause: the reas
 - The start ends at its next phase. A wait for a companion service ends at once.
 - Listeners, companion services, file watchers, locks and temporary files of the start are gone when the call rejects.
   What could not be closed is in `error.cleanupErrors`.
+- The state file, its journal and the files beside it (`assets/`, `blobs/`, record pages, certificates, keys) are as
+  they were before the call, up to and including the wait for companion services. A first start leaves none of them. The
+  same holds for a start that fails. Log files of companion services stay, and so does a certificate at a
+  `dataverseCertificateFile` that you name, since other runtimes may use it.
+- Until the start ends, `<state file>.before-start/` keeps the originals of what it changes. One that could not be put
+  back stays there until the next start, and `error.cleanupErrors` names it.
 - The signal cancels only the start. It has no effect on a started runtime, its reloads or its profile switches: call
   `close()`.
 - A context does not pass its signal on. Give `context.createSimulator` its own.

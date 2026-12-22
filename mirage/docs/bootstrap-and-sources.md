@@ -167,6 +167,13 @@ Solution layers, tables, relationships, environment variables, plug-in assemblie
 - `diagnostics` lists a finding once. `origin` names the stage that found it: `portal`, `solution`, `metadata` or
   `bootstrap`, or `configuration` for a standalone project or profile file. Each has a `severity`, and errors come first.
   `--summary` prints only the counts and the errors ([findings](../../docs/cli.md#findings)).
+- The report does not generate the data of the startup preset or its datasets. Only when an exported step names a handler
+  that no Solution holds does it run the preset, because a `serviceendpoint` or `plugintype` row of the preset can be
+  that handler.
+- `--timings` adds `summary.timings` in milliseconds: `configurationMs` (start of the command and its settings),
+  `portalMs`, `solutionsMs`, `modelMs`, `pluginsMs` (step verdicts), `tableSizesMs` and `reportMs`. They add up to
+  `totalMs`. A standalone report has no `portalMs`. `cache` counts the Solution files that a portal report took from its
+  cache.
 
 ## Solution inventory
 

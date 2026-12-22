@@ -7,6 +7,7 @@ import path from 'node:path';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { ProviderError, STORAGE_OPERATIONS, validateKey } from './storage-provider.mjs';
 import { systemClock, systemIds } from './runtime-clock.mjs';
+import { keepFolder, keepOriginal } from './start-writes.mjs';
 
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const INDEX_VERSION = 1;
@@ -51,7 +52,10 @@ export function createLocalDiskStorage({
   let ready;
   const load = () =>
     (ready ??= (async () => {
-      for (const dir of ['objects', 'staging', 'tmp']) await fs.mkdir(within(dir), { recursive: true });
+      for (const dir of ['objects', 'staging', 'tmp']) {
+        keepFolder(within(dir));
+        await fs.mkdir(within(dir), { recursive: true });
+      }
       let text = null;
       try {
         text = await fs.readFile(within('index.json'), 'utf8');
@@ -97,6 +101,7 @@ export function createLocalDiskStorage({
     const temp = within('tmp', `index-${ids()}.json`);
     try {
       await durable(temp, JSON.stringify({ version: INDEX_VERSION, sequence, entries: Object.fromEntries(entries) }));
+      await keepOriginal(within('index.json'));
       await fs.rename(temp, within('index.json'));
     } catch (error_) {
       await fs.rm(temp, { force: true }).catch(() => {});
@@ -108,7 +113,10 @@ export function createLocalDiskStorage({
   const release = async (digests) => {
     const unused = new Set(digests);
     if (unused.size) for (const entry of index.values()) unused.delete(entry.sha256);
-    for (const digest of unused) await fs.rm(objectFile(digest), { force: true }).catch(() => {});
+    for (const digest of unused)
+      await keepOriginal(objectFile(digest))
+        .then(() => fs.rm(objectFile(digest), { force: true }))
+        .catch(() => {});
   };
   // Applies key changes (null deletes the key) with one write of the index, inside exclusive(). Reads see them once they are
   // on disk; when the write fails, every key is as it was. Then the replaced objects that no key has any more go.
@@ -196,6 +204,7 @@ export function createLocalDiskStorage({
     } catch {
       // The object of a buffer that was not written may have been released since.
       received.temp ??= (await streamToTemp(received.body)).temp;
+      await keepOriginal(target);
       await fs.rename(received.temp, target);
       writingTemps.delete(received.temp);
     }
@@ -241,6 +250,10 @@ export function createLocalDiskStorage({
     return entry;
   };
 
+  const discardStaged = async (dir) => {
+    await keepOriginal(dir);
+    await fs.rm(dir, { recursive: true, force: true });
+  };
   const blockName = (blockId) => {
     if (typeof blockId !== 'string' || !blockId || blockId.length > 1024)
       throw error('InvalidKey', 'Block id must be a non-empty string up to 1024 characters.');
@@ -279,6 +292,7 @@ export function createLocalDiskStorage({
         name = blockName(options.blockId);
       const { temp, size } = await streamToTemp(body, options.signal);
       try {
+        await keepOriginal(dir);
         await fs.mkdir(dir, { recursive: true });
         await fs.rename(temp, within('staging', path.basename(dir), name));
         writingTemps.delete(temp);
@@ -342,7 +356,7 @@ export function createLocalDiskStorage({
         for (const file of files) yield* (await fs.open(file, constants.O_RDONLY)).createReadStream();
       }
       const result = await storeObject(key, blocks(), options);
-      await fs.rm(dir, { recursive: true, force: true });
+      await discardStaged(dir);
       return result;
     },
 
@@ -414,7 +428,7 @@ export function createLocalDiskStorage({
         if (current) await update(new Map([[key, null]]));
         // Deleting a key also discards its uncommitted blocks, with or without a committed object (as the memory provider
         // does), so an abandoned or failed block upload leaves nothing under staging/.
-        await fs.rm(stagingDir(key), { recursive: true, force: true });
+        await discardStaged(stagingDir(key));
         return Boolean(current);
       });
     },
@@ -434,7 +448,7 @@ export function createLocalDiskStorage({
           ...keys,
           ...wanted.filter((item) => item.ifMatch === undefined).map(({ key }) => key),
         ]);
-        for (const key of discarded) await fs.rm(stagingDir(key), { recursive: true, force: true });
+        for (const key of discarded) await discardStaged(stagingDir(key));
         return keys;
       });
     },

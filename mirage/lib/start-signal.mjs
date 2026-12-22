@@ -46,7 +46,12 @@ export async function abortable(signal, work, discard = () => {}) {
     const { cleanupErrors } = error ?? {};
     throw Object.assign(abortError(signal.reason), cleanupErrors && { cleanupErrors });
   }
-  if (signal?.aborted) await discard(result);
-  throwIfAborted(signal);
-  return result;
+  if (!signal?.aborted) return result;
+  const stopped = abortError(signal.reason);
+  try {
+    await discard(result);
+  } catch (error) {
+    stopped.cleanupErrors = error?.errors ?? [error];
+  }
+  throw stopped;
 }

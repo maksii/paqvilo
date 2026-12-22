@@ -80,7 +80,8 @@ import { ATTACHMENT_COLUMNS, blobKeyOf } from './dataverse-files.mjs';
 import { guidKey } from './dataverse-values.mjs';
 import { organizationRecord } from './organization-context.mjs';
 import { clockFunction, systemClock, systemIds } from './runtime-clock.mjs';
-import { packDirectory } from './preset-registry.mjs';
+import { packDirectory, presetLibrary } from './preset-registry.mjs';
+import { presetChoices, presetRegistrations } from './presets.mjs';
 import { DataError } from './data-error.mjs';
 import { ASYNC_START_DELAY_MS, dataverseSettings } from './dataverse-settings.mjs';
 import { runtimeSettings } from './runtime-config.mjs';
@@ -2362,6 +2363,38 @@ function hostReports(c) {
   };
 }
 
+// An exported step whose handler neither the Solutions nor their registrations name (exported-plugins.mjs): a row of the
+// organization can still name it.
+const isPendingHandler = (step) => Boolean(step.eventHandlerId) && !step.serviceEndpointId && !step.assemblyId;
+
+/**
+ * The rows of the startup preset that decide what runs on a step. A preset is data, often a whole generated data set, so
+ * its factory runs only when an exported step waits for a handler that nothing else names. `presets` is the library that
+ * the caller has already listed; without one the packs are asked for their presets in that case alone.
+ */
+function startupRegistrations({ preset, presets, packs, portal, sources }) {
+  const none = { tables: {}, diagnostics: [] };
+  if (!preset) return none;
+  const run = (sources.metadata?.plugins?.steps ?? []).some(isPendingHandler);
+  if (!run && !presets) return none;
+  const library = presets ?? presetLibrary({ packs, portal, metadata: sources.solutionData });
+  if (!Object.hasOwn(library, preset))
+    throw new Error(`Unknown preset '${preset}'. ${presetChoices(preset, { library })}`);
+  const { tables, generated } = presetRegistrations(library, preset, { run });
+  const diagnostics =
+    generated && !run
+      ? [
+          {
+            code: 'PRESET_REGISTRATIONS_NOT_READ',
+            severity: 'info',
+            preset,
+            message: `The startup preset ${preset} generates its data when a start applies it. Plug-in steps, assemblies, service endpoints and custom APIs that it adds are not in this report.`,
+          },
+        ]
+      : [];
+  return { tables, diagnostics };
+}
+
 /**
  * composeHostDescription(options) → description: the listener-free composition the offline preflight shares with the running
  * hosts. It installs the organization over an in-memory store (no state directory, backend or listener), so the host
@@ -2373,7 +2406,8 @@ function hostReports(c) {
  *   config: { connections, secrets, providers, localServices, canvas, environmentVariables, dataverse }; packs: discoverPacks
  *   output; deploymentProfile: the active profile (activeDeploymentProfile / loadDeploymentProfiles output) or null;
  *   host: 'power-pages' | 'standalone' (default from runtime.kind); runtime; simulation (simulationSettings output);
- *   projectRoot; diagnostic.
+ *   projectRoot; diagnostic; preset: the startup preset, read for its registrations and never applied (startupRegistrations);
+ *   presets: the preset library, when the caller has listed it.
  * Returns { runtime, host, surfaces, registry, operations, providers, bindings, graph, canvas, preflight({ scenario, strict,
  * env, diagnostics }), close() }. A pack provider factory that throws rejects with PROVIDER_FACTORY_FAILED. The caller closes it.
  * The one difference from GET /_sim/api/preflight: operation modes are the source defaults (no /_sim/ overrides).
@@ -2392,6 +2426,7 @@ export async function composeHostDescription({
   diagnostic = () => {},
   env = process.env,
   preset = null,
+  presets = null,
 } = {}) {
   const settings = runtimeSettings(runtime);
   host ??= settings.kind === 'power-pages' ? 'power-pages' : 'standalone';
@@ -2400,20 +2435,17 @@ export async function composeHostDescription({
     dataverseApi: dataverseApiEnabled({ host, runtime: settings, dataverse: config.dataverse }),
     modelDriven: config.modelDriven?.enabled !== false,
   });
-  // A startup preset is applied as a fresh running host applies it (standalone-runtime.mjs), so rows the preset seeds
-  // (service endpoints, plug-in types) resolve here as they do on that host.
-  const boot =
-    preset && sources.solutionData
-      ? initialOrganizationState({
-          solutionData: sources.solutionData,
-          packs,
-          environmentVariables: config.environmentVariables,
-        })
-      : null;
-  const store = await new DataStore(
-    boot ? { state: boot.state, presetLibrary: boot.presetLibrary } : { state: emptyState() },
-  ).init();
-  if (preset) await store.applyPreset(preset, { returnSnapshot: false });
+  // The state a running host starts with (standalone-runtime.mjs). The packs only add their preset libraries to it.
+  const bootState = () =>
+    initialOrganizationState({
+      solutionData: sources.solutionData,
+      packs: [],
+      environmentVariables: config.environmentVariables,
+    }).state;
+  const registrations = startupRegistrations({ preset, presets, packs, portal, sources });
+  const state = preset && sources.solutionData ? bootState() : emptyState();
+  Object.assign(state.tables, registrations.tables);
+  const store = await new DataStore({ state }).init();
   const operationModes = operationLayers({ packs, setting: config.operations, profile: config.profileOperations });
   const modes = operationModes.effective({});
   const composed = await composeOrganizationHost({
@@ -2469,19 +2501,23 @@ export async function composeHostDescription({
     references: sources.solutionData?.connectionReferences,
   });
   // The boot mappings a running host starts its store with (standalone-runtime.mjs), so dashboard rows see the catalogue's tables.
-  const mappings = sources.solutionData
-    ? {
-        ...initialOrganizationState({ solutionData: sources.solutionData, packs }).state.mappings,
-        ...config.initial?.mappings,
-      }
-    : null;
-  const graph = sources.scan ? buildSourceGraph({ ...sources, portal, bindings, mappings }) : null;
+  let graph;
+  const sourceGraph = () => {
+    if (graph === undefined) {
+      const mappings = sources.solutionData ? { ...bootState().mappings, ...config.initial?.mappings } : null;
+      graph = sources.scan ? buildSourceGraph({ ...sources, portal, bindings, mappings }) : null;
+    }
+    return graph;
+  };
   return {
     runtime: settings,
     host,
     surfaces,
     bindings,
-    graph,
+    // Built for the callers that read it: a step verdict needs none.
+    get graph() {
+      return sourceGraph();
+    },
     canvas: composed.canvas,
     registry: composed.capabilities(),
     operations: composed.operations(),
@@ -2491,12 +2527,12 @@ export async function composeHostDescription({
     preflight: ({ scenario = null, strict = false, env = process.env, diagnostics = [] } = {}) =>
       composed.preflight({
         simulation,
-        graph,
+        graph: sourceGraph(),
         portal,
         scenario,
         strict,
         env,
-        diagnostics: [...(deploymentProfile?.diagnostics ?? []), ...diagnostics],
+        diagnostics: [...(deploymentProfile?.diagnostics ?? []), ...registrations.diagnostics, ...diagnostics],
       }),
     close: () => composed.close(),
   };

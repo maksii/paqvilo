@@ -42,6 +42,7 @@ import {
   formatSummary,
   originDiagnostics,
   pairs,
+  reportPhases,
   reportPlugins,
   reportTables,
   reportTableSizes,
@@ -49,6 +50,7 @@ import {
   standaloneReport,
   summarizedReport,
   tableSizeLines,
+  timingsLine,
 } from './lib/source-report.mjs';
 import {
   resolveDeploymentProfiles,
@@ -407,7 +409,7 @@ const isStandalone = (inputs) => (inputs.runtime?.kind ?? 'power-pages') !== 'po
 /** Collect the bootstrap report for one portal and its solution layers, or for a standalone runtime. */
 export async function bootstrapReport(inputs, { noCache = false, allFields = false } = {}) {
   if (isStandalone(inputs)) return standaloneReport(inputs, { allFields });
-  const timings = {};
+  const phases = reportPhases();
   const profileConfig = resolveDeploymentProfiles(inputs.deploymentProfiles, process.cwd(), {
     sourceDir: inputs.sourceDir,
     sourceRoot: inputs.sourceDir,
@@ -415,7 +417,7 @@ export async function bootstrapReport(inputs, { noCache = false, allFields = fal
   if (inputs.deploymentProfile && Object.keys(profileConfig.profiles).length)
     throw new Error('Use deploymentProfiles or legacy deploymentProfile, not both.');
   const activeProfiles = await loadDeploymentProfiles(profileConfig);
-  let started = performance.now();
+  phases.end('configurationMs');
   // Duplicate-copy commit lookups are cached beside the solution cache.
   const portalCache = await SolutionFileCache.open(
     noCache || !inputs.cacheFile ? null : path.join(path.dirname(inputs.cacheFile), 'portal-sources.json'),
@@ -434,8 +436,7 @@ export async function bootstrapReport(inputs, { noCache = false, allFields = fal
     ),
   );
   await portalCache.save();
-  timings.portalMs = Math.round(performance.now() - started);
-  started = performance.now();
+  phases.end('portalMs');
   const cache = await SolutionFileCache.open(noCache ? null : inputs.cacheFile);
   const scan = await scanSolutionSources(inputs.solutionRoots, {
     cache,
@@ -462,9 +463,7 @@ export async function bootstrapReport(inputs, { noCache = false, allFields = fal
     allowUnreadableRoots: true,
   });
   await cache.save();
-  timings.solutionsMs = Math.round(performance.now() - started);
-  timings.cache = { ...cache.stats, file: noCache ? null : inputs.cacheFile };
-  started = performance.now();
+  phases.end('solutionsMs');
   const webApiTables = Object.entries(portal.settings)
     .filter(([name, value]) => /^Webapi\/[^/]+\/enabled$/i.test(name) && String(value).toLowerCase() === 'true')
     .map(([name]) => name.split('/')[1].toLowerCase());
@@ -479,7 +478,7 @@ export async function bootstrapReport(inputs, { noCache = false, allFields = fal
   });
   const configured = buildPermissionModel(portal, state, { relationships: data.relationships, source: 'configured' });
   const exported = buildPermissionModel(portal, state, { relationships: data.relationships, source: 'exported' });
-  timings.modelMs = Math.round(performance.now() - started);
+  phases.end('modelMs');
 
   // Why the portal needs each table.
   const reasons = portalTableReasons(portal, webApiTables);
@@ -524,8 +523,11 @@ export async function bootstrapReport(inputs, { noCache = false, allFields = fal
       ),
     ),
   );
+  phases.end('reportMs');
   const plugins = await reportPlugins(inputs, { sources: { scan, schema, metadata, solutionData: data }, portal });
+  phases.end('pluginsMs');
   const sizes = await reportTableSizes(inputs.stateFile, state);
+  phases.end('tableSizesMs');
   const diagnostics = originDiagnostics({
     portal: portal.diagnostics,
     solution: schema.diagnostics,
@@ -592,7 +594,7 @@ export async function bootstrapReport(inputs, { noCache = false, allFields = fal
       environmentVariablesWithValues: data.environmentVariables.filter((v) => v.value !== undefined).length,
       webApiTables: webApiTables.length,
       diagnostics: sortObject(countBy(diagnostics, 'code')),
-      timings,
+      timings: {},
     },
     tables,
     portalTablesWithoutDefinition: missingTables,
@@ -621,6 +623,11 @@ export async function bootstrapReport(inputs, { noCache = false, allFields = fal
     siteSettings,
     tableSizes: sizes.tableSizes,
     diagnostics,
+  };
+  phases.end('reportMs');
+  report.summary.timings = {
+    ...phases.timings(),
+    cache: { ...cache.stats, file: noCache ? null : inputs.cacheFile },
   };
   return report;
 }
@@ -684,10 +691,7 @@ export function formatReport(report) {
     `Web API tables enabled: ${s.webApiTables}; with complete column metadata: ${report.webApiSettings.filter((w) => w.schemaComplete).length}`,
   );
   lines.push(...tableSizeLines(report.tableSizes), ...diagnosticLines(report));
-  if (s.timings)
-    add(
-      `Timings: portal ${s.timings.portalMs} ms, solutions ${s.timings.solutionsMs} ms (cache hits ${s.timings.cache.hits}, misses ${s.timings.cache.misses}), model ${s.timings.modelMs} ms`,
-    );
+  if (s.timings) add(timingsLine(s.timings));
   return lines.join('\n');
 }
 
@@ -708,9 +712,14 @@ if (isMain) {
         sourceRoots: [inputs.sourceDir, ...inputs.solutionRoots, inputs.selectedPluginRoot],
         inputFiles: [inputs.configFile, args.config, args.project, inputs.stateFile],
       });
+    // The clock of this process began when the command did.
+    const configured = Math.round(performance.now());
     const report = await bootstrapReport(inputs, { noCache: args['no-cache'], allFields: args['all-fields'] });
     // Two runs over the same sources print the same report: when it ran and how long it took are printed on request.
-    if (!args.timings) {
+    if (args.timings) {
+      report.summary.timings.configurationMs += configured;
+      report.summary.timings.totalMs += configured;
+    } else {
       delete report.generatedAt;
       delete report.summary.timings;
     }

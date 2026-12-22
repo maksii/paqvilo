@@ -26,6 +26,17 @@ import { printable } from '../../lense/printable.mjs';
 
 const TEXT_SIZES = 10;
 const TEXT_TABLES = 40;
+// The phases of a report in its text, in the order they run.
+const PHASE_NAMES = {
+  configurationMs: 'configuration',
+  portalMs: 'portal',
+  solutionsMs: 'solutions',
+  modelMs: 'model',
+  pluginsMs: 'steps',
+  tableSizesMs: 'table sizes',
+  reportMs: 'report',
+  totalMs: 'total',
+};
 
 export const countBy = (items, key) =>
   items.reduce((counts, item) => {
@@ -90,6 +101,40 @@ export function originDiagnostics(origins) {
   }
   return sortFindings(result);
 }
+
+/**
+ * How long each phase of a report took. `end(phase)` charges everything since the last call to that phase, so no work is
+ * left out and the phases add up to `totalMs`.
+ */
+export function reportPhases() {
+  const phases = {};
+  const started = performance.now();
+  let last = started;
+  return {
+    end(phase) {
+      const now = performance.now();
+      phases[phase] = (phases[phase] ?? 0) + now - last;
+      last = now;
+    },
+    timings: () =>
+      Object.fromEntries(
+        Object.entries({ ...phases, totalMs: last - started }).map(([phase, duration]) => [
+          phase,
+          Math.round(duration),
+        ]),
+      ),
+  };
+}
+
+/** The text of the timings: every phase that `--timings` asked for. */
+export const timingsLine = ({ cache, ...timings }) =>
+  `Timings: ${Object.entries(PHASE_NAMES)
+    .filter(([phase]) => timings[phase] !== undefined)
+    .map(([phase, name]) => {
+      const files = phase === 'solutionsMs' && cache ? ` (cache hits ${cache.hits}, misses ${cache.misses})` : '';
+      return `${name} ${timings[phase]} ms${files}`;
+    })
+    .join(', ')}`;
 
 /** The registered assemblies and steps, with the step verdicts a runtime of this configuration reaches. */
 export async function reportPlugins(inputs, { sources, portal = null }) {
@@ -235,9 +280,10 @@ export const formatSummary = ({ inputs, summary, findingSummary: found }) =>
 
 /** The report of a standalone runtime (dataverse-api, model-driven): its Solution sources, plug-ins, data and findings. */
 export async function standaloneReport(inputs, { allFields = false } = {}) {
+  const phases = reportPhases();
   const profileConfig = resolveDeploymentProfiles(inputs.deploymentProfiles, inputs.host.projectRoot);
   const profile = await loadDeploymentProfiles(profileConfig);
-  let started = performance.now();
+  phases.end('configurationMs');
   const sources = await loadOrganizationSources({
     solutionRoots: inputs.solutionRoots,
     solutionOrder: inputs.order,
@@ -249,16 +295,17 @@ export async function standaloneReport(inputs, { allFields = false } = {}) {
     pluginAssemblySources: inputs.pluginAssemblySources,
     selectedPluginRoot: inputs.selectedPluginRoot,
   });
-  const timings = { solutionsMs: Math.round(performance.now() - started) };
-  started = performance.now();
+  phases.end('solutionsMs');
   const { schema, solutionData } = sources;
   const { state } = initialOrganizationState({
     solutionData,
     environmentVariables: { ...profile.environmentVariables, ...inputs.environmentVariables },
   });
+  phases.end('modelMs');
   const plugins = await reportPlugins(inputs, { sources });
+  phases.end('pluginsMs');
   const sizes = await reportTableSizes(inputs.stateFile, state);
-  timings.modelMs = Math.round(performance.now() - started);
+  phases.end('tableSizesMs');
   const tables = reportTables(schema, { allFields, lcid: inputs.lcid });
   const relationships = Object.values(solutionData.relationships).sort((a, b) =>
     a.schemaName.toLowerCase() < b.schemaName.toLowerCase() ? -1 : 1,
@@ -273,6 +320,7 @@ export async function standaloneReport(inputs, { allFields = false } = {}) {
     metadata: plugins.diagnostics,
     bootstrap: [...(state.simulator?.importDiagnostics ?? solutionData.diagnostics), ...sizes.diagnostics],
   });
+  phases.end('reportMs');
   return {
     generatedAt: new Date().toISOString(),
     inputs: {
@@ -297,7 +345,7 @@ export async function standaloneReport(inputs, { allFields = false } = {}) {
       pluginAssemblies: plugins.pluginAssemblies.length,
       pluginSteps: sortObject(countBy(plugins.pluginSteps, 'status')),
       diagnostics: sortObject(countBy(diagnostics, 'code')),
-      timings,
+      timings: phases.timings(),
     },
     tables,
     relationships,
@@ -324,8 +372,6 @@ export function formatStandaloneReport(report) {
     ...tableSizeLines(report.tableSizes),
     ...diagnosticLines(report),
     // bootstrap-report prints how long it took only with --timings.
-    ...(summary.timings
-      ? [`Timings: solutions ${summary.timings.solutionsMs} ms, model ${summary.timings.modelMs} ms`]
-      : []),
+    ...(summary.timings ? [timingsLine(summary.timings)] : []),
   ].join('\n');
 }

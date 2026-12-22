@@ -2,6 +2,7 @@
 // unmodified SDK clients, over the state that flows and web hooks use. This module owns the keys, the listeners' lifecycle and
 // the connection strings. Keys leave it only through connectionStrings(), environment() and secrets().
 import { randomBytes } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createBlobStore } from './azure-blob-store.mjs';
@@ -11,6 +12,7 @@ import { queueRoutes } from './azure-queue-endpoint.mjs';
 import { listenStorage, xmlError } from './azure-storage-http.mjs';
 import { tableError, tableRoutes } from './azure-table-endpoint.mjs';
 import { SERVICE_BUS_KEY_NAME, startServiceBusEndpoint } from './service-bus-endpoint.mjs';
+import { keepOriginal } from './start-writes.mjs';
 import { ProviderError } from './storage-provider.mjs';
 
 const HOST = '127.0.0.1';
@@ -30,6 +32,8 @@ async function generatedKeys(stateDirectory) {
   const fresh = { storage: randomBytes(64).toString('base64'), serviceBus: randomBytes(32).toString('base64') };
   if (!stateDirectory) return fresh;
   const file = path.join(stateDirectory, 'azure-endpoints', 'keys.json');
+  // Only a missing file is written.
+  if (!existsSync(file)) await keepOriginal(file);
   await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   try {
     await fs.writeFile(file, JSON.stringify(fresh), { flag: 'wx', mode: 0o600 });

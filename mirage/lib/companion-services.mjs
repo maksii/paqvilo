@@ -208,6 +208,8 @@ export async function startCompanions(services, context) {
     revocations = [];
   const controller = new AbortController();
   const cancel = () => controller.abort();
+  // Whoever cancelled the start learns the reason it gave.
+  const cancelled = () => controller.abort(context.signal.reason);
   let supervisor,
     detach,
     closing,
@@ -233,8 +235,8 @@ export async function startCompanions(services, context) {
   };
   const releaseSignals = context.handleSignals ? onShutdownSignals(cancel) : () => {};
   // The start was cancelled, or the runtime was closed during it; once the services run, only close() stops them.
-  context.signal?.addEventListener('abort', cancel, { once: true });
-  if (context.signal?.aborted) cancel();
+  context.signal?.addEventListener('abort', cancelled, { once: true });
+  if (context.signal?.aborted) cancelled();
   try {
     let plan;
     try {
@@ -245,6 +247,7 @@ export async function startCompanions(services, context) {
       guard = guardOutbound(plan, context);
       supervisor = await startCodeAppDevServers(plan.apps, {
         reuse: false,
+        kind: 'Companion service',
         signal: controller.signal,
         inheritedEnv: Object.fromEntries(Object.entries(process.env).filter(([key]) => inherited.test(key))),
         releaseReservation: (app) => app.reservation?.launch(),
@@ -280,7 +283,7 @@ export async function startCompanions(services, context) {
     logs?.close();
     throw error;
   } finally {
-    context.signal?.removeEventListener('abort', cancel);
+    context.signal?.removeEventListener('abort', cancelled);
     releaseSignals();
   }
 }

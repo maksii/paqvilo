@@ -33,6 +33,8 @@ export const OWNED_PRESET = Symbol('paqvilo-mirage.owned-preset');
 // The body as the pack returns it, before the imported mappings and tables are layered in. `declaredOnly` runs no loader:
 // a lazy entry then answers the `plugins` declared beside its loader, or `{ generator }` with the name of the loader.
 export const PRESET_BODY = Symbol('paqvilo-mirage.preset-body');
+// True on an entry whose body only its factory (`load` or `createOwned`) knows.
+export const GENERATED_PRESET = Symbol('paqvilo-mirage.generated-preset');
 const packIdPattern = /^[a-z0-9][a-z0-9._-]*$/;
 const presetIdPattern = /^[\w.-]+$/;
 const reserved = new Set(['__proto__', 'constructor', 'prototype']);
@@ -535,6 +537,7 @@ export function defineLazyPreset(
   };
   const get = keptBody(build, { rebuilt: !generated });
   if (buildsPrivately({ owned, generated, detached })) get[OWNED_PRESET] = build;
+  get[GENERATED_PRESET] = generated;
   get[PRESET_BODY] = ({ declaredOnly = false } = {}) => {
     if (!declaredOnly) return loadBody();
     return declaredRules ?? (generated ? { generator: owned ? 'createOwned' : 'load' } : loadBody());

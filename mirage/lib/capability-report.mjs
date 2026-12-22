@@ -451,10 +451,9 @@ export async function standalonePreflight(options) {
 }
 
 // How the saved state differs from the loaded packs (pack-state.mjs), with the presets and datasets a start would use.
-async function savedFindings({ stateFile, preset, presetMode, startupProfile, packs, portal, sources }) {
-  const [{ savedStateFindings }, { presetLibrary }, { profileDatasets }] = await Promise.all([
+async function savedFindings({ stateFile, preset, presetMode, startupProfile, packs, portal, sources, presets }) {
+  const [{ savedStateFindings }, { profileDatasets }] = await Promise.all([
     import('./pack-state.mjs'),
-    import('./preset-registry.mjs'),
     import('./startup-profiles.mjs'),
   ]);
   const metadata = sources.solutionData;
@@ -462,7 +461,7 @@ async function savedFindings({ stateFile, preset, presetMode, startupProfile, pa
     stateFile,
     preset,
     presetMode,
-    library: presetLibrary({ portal, metadata, packs }),
+    library: presets(),
     datasets: profileDatasets(startupProfile?.datasets),
     sources: { packs, portal, metadata },
   });
@@ -476,16 +475,11 @@ async function secretFindings(description, stateFile) {
 }
 
 /** The preset a start applies to a fresh state: null for one that only the saved state has. An unknown preset is refused. */
-async function freshPreset(preset, { stateFile, portal, metadata, packs }) {
-  if (!preset) return null;
-  const [{ presetLibrary, presetDescriptor }, { presetChoices }] = await Promise.all([
-    import('./preset-registry.mjs'),
-    import('./presets.mjs'),
-  ]);
-  const library = presetLibrary({ portal, metadata, packs });
-  if (presetDescriptor(library, preset)) return preset;
+async function freshPreset(preset, { stateFile, library }) {
+  if (Object.hasOwn(library, preset)) return preset;
   const state = await savedPresets(stateFile);
   if (Object.hasOwn(state.presets ?? {}, preset)) return null;
+  const { presetChoices } = await import('./presets.mjs');
   throw new Error(`Unknown preset '${preset}'. ${presetChoices(preset, { state, library })}`);
 }
 
@@ -564,7 +558,7 @@ async function describeConfiguration({
   const [
     { loadOrganizationSources },
     catalogue,
-    { discoverPacks },
+    { discoverPacks, presetLibrary },
     { composeHostDescription, activeDeploymentProfile },
   ] = await Promise.all([
     import('./solution-runtime-source.mjs'),
@@ -620,6 +614,9 @@ async function describeConfiguration({
         await catalogue.importSolutionOperationSources(sources.scan.layers, portal.website),
       )
     : null;
+  // Listed once for the whole report, and only when something names a preset: a pack may do its work in presets().
+  let library;
+  const presets = () => (library ??= presetLibrary({ portal, metadata: sources.solutionData, packs }));
   const description = await composeHostDescription({
     sources,
     portal,
@@ -630,7 +627,7 @@ async function describeConfiguration({
     simulation: simulationSettings(simulation),
     projectRoot,
     env,
-    preset: await freshPreset(preset, { stateFile, portal, metadata: sources.solutionData, packs }),
+    ...(preset ? { preset: await freshPreset(preset, { stateFile, library: presets() }), presets: presets() } : {}),
     config: {
       connections,
       secrets,
@@ -648,7 +645,7 @@ async function describeConfiguration({
       profileOperations: startupProfile?.operations,
     },
   });
-  return { description, sources, packs, portal, observedSettings };
+  return { description, sources, packs, portal, observedSettings, presets };
 }
 
 async function composePreflight(options) {
@@ -668,7 +665,7 @@ async function composePreflight(options) {
     signal,
   } = options;
   const { readSandboxAssemblies } = await import('./plugin-uploaded.mjs');
-  const { description, sources, packs, portal, observedSettings } = await describeConfiguration(options);
+  const { description, sources, packs, portal, observedSettings, presets } = await describeConfiguration(options);
   try {
     throwIfAborted(signal);
     // The pluginSandboxAssemblies folder is read as the running host reads it at start (organization-host.mjs).
@@ -677,7 +674,16 @@ async function composePreflight(options) {
       : null;
     const savedState = simulationSettings(simulation)?.level === 'dry-run' ? null : stateFile;
     const saved = savedState
-      ? await savedFindings({ stateFile: savedState, preset, presetMode, startupProfile, packs, portal, sources })
+      ? await savedFindings({
+          stateFile: savedState,
+          preset,
+          presetMode,
+          startupProfile,
+          packs,
+          portal,
+          sources,
+          presets,
+        })
       : [];
     return await description.preflight({
       scenario,

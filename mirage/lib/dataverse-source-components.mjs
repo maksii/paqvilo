@@ -17,8 +17,12 @@ const system = (name) =>
 const keyOf = (table, id) => `${table}/${lower(id)}`;
 const idOf = (table) => (table === 'systemform' ? 'formid' : `${table}id`);
 const WORKFLOW = 'workflow';
-const settingsOf = (state) =>
-  ((state.dataverse ??= {}).sourceSolutionComponents ??= { version: 1, baseline: {}, overlays: {} }); // NOSONAR: preserve proxy access and assignment order
+const settingsOf = (state) => {
+  const settings = ((state.dataverse ??= {}).sourceSolutionComponents ??= { version: 1, baseline: {}, overlays: {} }); // NOSONAR: preserve proxy access and assignment order
+  settings.baseline ??= {};
+  settings.overlays ??= {};
+  return settings;
+};
 function deltaOf(source, row, idColumn) {
   const values = {},
     unset = [];

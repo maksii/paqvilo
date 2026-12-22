@@ -30,6 +30,7 @@ import { DataError } from './data-error.mjs';
 import { stringifyExactJson } from './exact-numeric.mjs';
 import { headerValue, readContent } from './http-content.mjs';
 import { readLocalFileSync } from '../../lense/local-file.mjs';
+import { keepOriginalSync } from './start-writes.mjs';
 
 // The probe answers of a command, kept per probe function: the default spawnSync has one entry, an injected probe its own.
 const probeCaches = new WeakMap();
@@ -338,6 +339,14 @@ export function createScriptHost({
     const previous = builds.get(dll);
     if (previous && !previous.controller.signal.aborted) return joinBuild(previous, signal);
     const shared = { controller: new AbortController(), promise: null, waiters: 0 };
+    // A start that fails ends the builds it began.
+    if (stateDirectory)
+      keepOriginalSync(dir, {
+        ending: () => {
+          shared.controller.abort();
+          return shared.promise?.catch(() => {});
+        },
+      });
     const build = () =>
       buildHost({ dir, dll, sdk, script, command, spawnImpl, tree, signal: shared.controller.signal });
     // A killed build may still be exiting in this folder, so a new build starts only once it has settled.

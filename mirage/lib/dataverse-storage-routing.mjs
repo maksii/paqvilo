@@ -17,6 +17,7 @@ import { DataError } from './data-error.mjs';
 import { assertAttachmentSize } from './platform-settings.mjs';
 import { guidKey } from './dataverse-values.mjs';
 import { binRows } from './dataverse-data-messages.mjs';
+import { afterStart } from './start-writes.mjs';
 import { STATE_COPY_ADVICE, STATE_IMPORT_LIMIT } from './state-import.mjs';
 import {
   ATTACHMENT_COLUMNS,
@@ -430,12 +431,12 @@ async function presentFiles(api, state, files) {
   // Each body is decoded only when the provider takes it.
   function* fileBodies() {
     for (const [id, entry] of inlineFiles(files)) {
-      const same = present.get(id);
-      if (same === false) continue;
+      if (present.get(id) === false) continue;
       const body = Buffer.from(String(entry.data), 'base64');
       fileMoves.push({ id, data: entry.data });
       bytes += body.length;
-      if (same) continue;
+      // Equal bytes are put as well: the sweep of the state before this one may still delete the object it listed, and
+      // only a new ETag keeps the object.
       yield { key: fileKey(id), body, options: { contentType: entry.mimeType } };
     }
   }
@@ -671,7 +672,8 @@ async function install(api, { storage, diagnostic } = {}) {
     await migrate(api, state);
   }
   await sweep(api, state);
-  await compact(state);
+  // A start that fails keeps the files its state still names, so it removes none before it has succeeded.
+  await afterStart(() => compact(state));
   await verifyReferenced(api, state);
 }
 

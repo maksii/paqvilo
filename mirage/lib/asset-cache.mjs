@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { inflateSync } from 'node:zlib';
 import { validateLivePath } from './live.mjs';
+import { keepFolder } from './start-writes.mjs';
 import {
   isManagedRichTextPreviewDocument,
   managedRichTextPreviewMaxBytes,
@@ -537,6 +538,7 @@ export class AssetCache {
     this.fetchImpl = fetchImpl;
   }
   async init() {
+    keepFolder(this.directory);
     await fs.mkdir(this.directory, { recursive: true });
     try {
       const value = JSON.parse(await fs.readFile(path.join(this.directory, 'manifest.json'), 'utf8'));
