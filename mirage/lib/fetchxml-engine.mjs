@@ -797,6 +797,7 @@ export function planFetch(
     dataverseIdentity = false,
     zeroCountUsesDefault = false,
     dataverseWebApi = false,
+    addsOrderColumns = dataverseWebApi,
     preferredPage = false,
   } = {},
 ) {
@@ -920,6 +921,7 @@ export function planFetch(
     datasource: (datasource ?? 'default').toLowerCase(),
     dataverseIdentity,
     dataverseWebApi,
+    addsOrderColumns,
   };
 }
 
@@ -2102,12 +2104,12 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
   // A direct Dataverse HTTP read also returns a root order column the query doesn't select (live q17 order.1/order.5: an
   // unselected order column is a row property, listed in the context only when the first row has it). top, distinct, an
   // order inside a link-entity and one that names a link leave the order columns out (live q17: 31 rows, open45), and a lookup order, which sorts by the
-  // name, adds nothing.
+  // name, adds nothing. A portal's Web API answers the same column (recorded live 2026-12-22, two equal runs).
   const linkOrders = (node) =>
     children(node, 'link-entity').some((link) => children(link, 'order').length || linkOrders(link));
   const namesLink = children(root, 'order').some((order) => order.attrs.entityname != null);
   if (
-    plan.dataverseWebApi &&
+    plan.addsOrderColumns &&
     !plan.aggregate &&
     !plan.distinct &&
     plan.top == null &&

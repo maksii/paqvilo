@@ -323,11 +323,20 @@ an alternate key binds its row and keeps the key in the Target.
   `ParentContext` and the bulk request's ids. Targets are
   typed (TotalRecordCount 0 at PreValidation, -1 and MinActiveRowVersion `"-1"` afterwards), each target has its own
   Context4 image set, and a delegated record runs only its own message's steps. UpdateMultiple keeps duplicate entries:
-  single Update steps run for each. The first entry per id supplies the columns, and the last entry that has `statecode`
-  or `statuscode` supplies the state (recorded on the Web API and through `IOrganizationService`; SOAP runs the same
-  message). A column that only a later entry sets is not written; that case is inferred. The diagnostics list shows
+  one UpdateMultiple step runs, and the single Update steps run for each entry. The columns of the entries are merged, and
+  the first value of a column stays. `statecode` and `statuscode` follow their own rule:
+
+  | Entries of one row that carry a state | Result                                                                                           |
+  | ------------------------------------- | ------------------------------------------------------------------------------------------------ |
+  | the last one and an earlier one       | the last state applies                                                                           |
+  | only the first or a middle one        | the state is ignored, the other columns are written                                              |
+  | only the last one                     | 400 `0x80048408` "-1 is not a valid state code on `<table>` with Id `<id>`."; nothing is written |
+
+  This was recorded on the Web API, the first row also through `IOrganizationService`; SOAP runs the same message. The
+  diagnostics list shows
   `UPDATE_MULTIPLE_TARGET_REPEATED` with the ignored columns. CLR bulk handlers may replace
   PreOperation Targets attribute collections; PostOperation Target changes reach later steps but not the saved row.
+
 - **Availability.** SDK CreateMultiple and UpdateMultiple work on a table whose catalogue has the message's filter
   (native custom tables do), authorized by the run-as user's roles; otherwise `0x80040800` "The '<message>' method does
   not support entities of type '<table>'. MessageProcessorCache returned MessageProcessor.Empty.". Elastic tables refuse

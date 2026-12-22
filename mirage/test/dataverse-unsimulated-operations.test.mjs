@@ -41,27 +41,33 @@ test('a standard operation without a handler answers 501 naming it, unbound and 
   }
 });
 
-test('a message Mirage runs over SOAP only says so', async (t) => {
-  const { web } = await start(t);
-  for (const [method, path] of [
-    ['POST', 'ExecuteFetch'],
-    ['GET', 'ExecuteFetch()'],
-  ]) {
-    const answer = await web(method, path, method === 'POST' ? {} : undefined);
-    assert.equal(answer.status, 501, `${method} ${path}: ${answer.text}`);
-    assert.equal(
-      answer.json.error.message,
-      "Mirage runs 'ExecuteFetch' over SOAP (the Organization service), not on the Web API.",
-    );
-  }
-});
-
 test('no operation Mirage runs is listed as not simulated', () => {
   const contracts = PLATFORM_OPERATIONS.map(([, attributes]) => attributes.Name);
   for (const name of contracts) assert.equal(unsimulatedOperation(name), null, name);
-  const onlyOverSoap = SOAP_MESSAGES.filter((name) => unsimulatedOperation(name));
-  assert.deepEqual(onlyOverSoap, ['ExecuteFetch']);
-  assert.doesNotMatch(unsimulatedOperation('ExecuteFetch'), NOT_SIMULATED);
+  assert.deepEqual(
+    SOAP_MESSAGES.filter((name) => unsimulatedOperation(name)),
+    [],
+  );
+});
+
+// @test-kind observation: recorded live 2026-12-22, two equal runs: five message names that are no Web API operation answer 404 0x80060888 and are absent from $metadata
+test('a message that only the SDK or the platform uses is not found', async (t) => {
+  const { web } = await start(t);
+  const metadata = await web('GET', '$metadata');
+  assert.equal(metadata.status, 200);
+  for (const [method, path, name] of [
+    ['POST', 'Send', 'Send'],
+    ['POST', 'Import', 'Import'],
+    ['GET', 'UtcTimeFromLocalTime()', 'UtcTimeFromLocalTime'],
+    ['POST', 'ExecuteFetch', 'ExecuteFetch'],
+    ['GET', bound(row, 'RetrieveMembersTeam()'), 'RetrieveMembersTeam'],
+  ]) {
+    const answer = await web(method, path, method === 'POST' ? {} : undefined);
+    assert.equal(answer.status, 404, `${method} ${path}: ${answer.text}`);
+    assert.equal(answer.json.error.code, '0x80060888', path);
+    assert.match(answer.json.error.message, /Resource not found for the segment '/);
+    assert.doesNotMatch(metadata.text, new RegExp(`<(?:Action|Function)(?:Import)? Name="${name}"`), name);
+  }
 });
 
 test('a mistyped name and a message that is no Web API operation keep the not-found', async (t) => {
@@ -72,10 +78,6 @@ test('a mistyped name and a message that is no Web API operation keep the not-fo
     ['POST', bound(row, 'DefinitelyATypo'), 'Microsoft.Dynamics.CRM.DefinitelyATypo'],
     ['POST', 'closeincident', 'closeincident'],
     ['POST', 'Create', 'Create'],
-    ['POST', 'Send', 'Send'],
-    ['POST', 'Import', 'Import'],
-    ['GET', 'UtcTimeFromLocalTime', 'UtcTimeFromLocalTime'],
-    ['GET', bound(row, 'RetrieveMembersTeam()'), 'Microsoft.Dynamics.CRM.RetrieveMembersTeam()'],
     ['POST', 'Microsoft.Dynamics.CRM.CloseIncident', 'Microsoft.Dynamics.CRM.CloseIncident'],
   ]) {
     const answer = await web(method, path, method === 'POST' ? {} : undefined);

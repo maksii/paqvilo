@@ -98,16 +98,21 @@ Then check the lists below for what your project uses.
 
 #### Pages and forms
 
-- Text from `request`, `params` and `user` stays HTML-encoded after `assign`, filters, `split`, `cycle` and loops, also
-  loops over `request.params`. Remove `escape` where a page now shows `&amp;lt;`.
-- Four forms print a request value as sent, as a hosted site does: `url_decode`, `capture` of an assigned value, an
-  argument of `append`, `replace` or `default`, and an `include` parameter. Add `escape` to these outputs.
-  [Text from the request and the user](../mirage/docs/liquid-parity.md#text-from-the-request-and-the-user) lists every
-  form and names those that are not recorded.
-- After `assign` or `split`, a request value equals only its encoded text (`'a&amp;b'`). Compare `request.params.x`
-  directly, or compare the encoded text.
-- A form with an empty required lookup is saved when page script removed the client check. Check it on the server, for
-  example in a plug-in, when page script can hide it.
+- An output encodes text from `request`, `params` and `user` once. Remove `escape` where a page now shows `&amp;lt;`.
+- Everything else takes this text as sent, as a hosted site does: filter arguments, `include` parameters, `cycle`, loops
+  over a list of `user`, `capture` of an assigned value, and `assign` with a filter such as `url_decode`. Assigned `user`
+  text prints as it is stored. Add `escape` to these outputs. See
+  [Text from the request and the user](../mirage/docs/liquid-parity.md#text-from-the-request-and-the-user).
+- After a plain `assign`, a value equals only its encoded text (`'a&amp;b'`). Compare `request.params.x` directly, or
+  compare the encoded text.
+- A loop over `request.params` prints no names and no values. Read each parameter by its name.
+- A Liquid tag ends at its first `%}`, also inside quotes. Move a `%}` out of a quoted text.
+- A page request with markup in a query value (`<b`, `&#`) or with `<`, `>` or `&` in its path answers 500, as a hosted
+  site does. Correct tests that expect the page. Send a FetchXML paging cookie in a form post. `observed.requestValidation: diagnostic` turns this
+  [rule](../mirage/docs/liquid-parity.md#refused-page-addresses) off.
+- A form with an empty required file is saved, and so is one with an empty required lookup when page script removed the
+  client check. Check both on the server, for example in a plug-in. A drop-down lookup is refused.
+- A URL-encoded POST to a page without a form target answers the page, not 400.
 - Update tests that compare the old date format message.
 - Ordinary portal pages use browser load timing. If a load handler depends on jQuery ready callbacks, enable
   [`mirage.compat.jqueryReadyBeforeLoad`](configuration.md#local-assets-and-compatibility).
@@ -130,15 +135,19 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   gets `count="5000"` and `page="1"` when it names no page size or page, and that `neq` is written as `ne`.
 - A plug-in step on a portal `/_api` read receives a `FetchExpression`.
 - A portal FetchXML query that uses a column of a table without the Web API enabled answers 403 `90040101`, not 404.
-- The portal Web API accepts a lookup bind that names another existing entity set. Correct tests that expect 400, or
-  404 for an unknown entity set.
+- A portal FetchXML answer also contains a column that the query uses only for ordering. Correct tests that compare whole
+  rows.
+- The portal Web API accepts a lookup bind or a lookup's `$ref` that names another existing entity set. Correct tests that
+  expect 400, or 404 for an unknown entity set. A `$ref` to a missing row answers 404.
 - Follow the returned `@odata.nextLink` and repeat `Prefer: odata.maxpagesize=N` on each
   [Dataverse request](../mirage/docs/dataverse-api.md#queries-and-metadata).
   [Portal paging](../mirage/docs/dataverse-parity.md#portal-web-api-paging) depends on permissions and site behaviour.
   Recheck tests that assume a filter or page boundary.
 - Include `@odata.type` on each standard-table target of `CreateMultiple`, `UpdateMultiple` and `UpsertMultiple`, or
   the request answers 400. See [bulk requests](../mirage/docs/dataverse-api.md#records-and-bulk).
-- Send one `UpdateMultiple` entry per row, with its final values.
+- Send one `UpdateMultiple` entry per row, with its final values. When entries repeat a row, their columns are merged, the
+  first value of a column stays. A state counts only when the last entry and an earlier one carry it: in the last entry alone
+  it answers 400, elsewhere it is ignored.
 - Send both `scheduledstart` and `scheduledend` when you move an appointment.
 - A Web API operation of Dataverse or Dynamics 365 that is not simulated, such as `CloseIncident`, answers 501 instead of 404.
 - The `managedidentity.subjectscope` label of value 1 is `EnviornmentScope`, as the table reference spells it.

@@ -1,4 +1,4 @@
-// @test-kind observation: recorded live 2026-12-22, two equal runs: a lookup bound through the entity set of another table with an ID of its own table (update, create and update in a change set of the Dataverse Web API; update and create of the portal Web API), and a set that does not exist on both
+// @test-kind observation: recorded live 2026-12-22, two equal runs: a lookup bound through the entity set of another table with an ID of its own table (update, create and update in a change set of the Dataverse Web API; update and create of the portal Web API), and a set that does not exist on both; a portal $ref through another set, with an ID of the lookup's table, with an ID of that set, and through a set that does not exist
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fault, startPortalAndDataverse } from './portal-dataverse-site-fixture.mjs';
@@ -140,6 +140,26 @@ test('a set that does not exist is refused on both lanes and nothing is written'
   }
 });
 
+test('a portal $ref reads its ID in the table of the lookup too', async (t) => {
+  // The answers do not depend on the observed reference errors of a site.
+  for (const observed of [undefined, { webApiReferenceErrors: 'unexpected' }]) {
+    const site = await start(t, { observed });
+    const put = (set, key) => {
+      const link = { '@odata.id': `${site.app.url}/_api/${set}(${key})` };
+      return site.portal('PUT', `x_orders(${ORDER})/x_regionref/$ref`, link);
+    };
+    const region = () => site.rows('x_order')[0].x_regionref ?? null;
+    const own = await put('x_tags', id(3));
+    assert.deepEqual(fault(own).slice(0, 2), [404, '9004010D'], own.text);
+    const unknown = await put('x_unknowns', REGION);
+    assert.deepEqual(fault(unknown).slice(0, 2), [400, '9004010D'], unknown.text);
+    assert.equal(region(), null);
+    const bound = await put('x_tags', REGION);
+    assert.equal(bound.status, 204, bound.text);
+    assert.deepEqual([region().id, region().logical_name], [REGION, 'x_region']);
+  }
+});
+
 // @test-kind security: the visitor needs AppendTo on the table the lookup points to, not on the table the link names
 test('the table permission on the lookup table applies when the link names another set', async (t) => {
   const site = await start(t);
@@ -153,5 +173,7 @@ test('the table permission on the lookup table applies when the link names anoth
   const other = await site.portal('PATCH', `x_orders(${ORDER})`, bind('x_tags'));
   assert.equal(direct.status, 403);
   assert.deepEqual(fault(other), fault(direct));
+  const link = { '@odata.id': `${site.app.url}/_api/x_tags(${REGION})` };
+  assert.equal((await site.portal('PUT', `x_orders(${ORDER})/x_regionref/$ref`, link)).status, 403);
   assert.equal(site.rows('x_order')[0].x_regionref ?? null, null);
 });

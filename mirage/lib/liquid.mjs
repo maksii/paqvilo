@@ -3004,17 +3004,16 @@ export function createPortalRenderer(
     );
     const diagnostics = Array.isArray(environment.__diagnostics) ? environment.__diagnostics : [];
     const hashes = new Map();
-    const observedParams = (options.observed ?? portal.observed)?.liquidRuntimeCompatibility === 'observed';
     const asHash = (value) => {
-      if (value == null || typeof value !== 'object' || (value instanceof LiquidHash && !observedParams)) return value;
-      // Only RequestDrop.Params has the observed pair accessor restrictions.
+      if (value == null || typeof value !== 'object') return value;
+      // Only RequestDrop.Params has the recorded pair accessor restrictions (captured 2026-12-22).
       // Clone caller-owned hashes so unrelated dictionaries retain their capabilities.
       if (!hashes.has(value))
         hashes.set(
           value,
           new LiquidHash(value instanceof LiquidHash ? new Map(value.entries()) : value, {
-            numericPairLookup: !observedParams,
-            namedPairLookup: !observedParams,
+            numericPairLookup: false,
+            namedPairLookup: false,
           }),
         );
       return hashes.get(value);

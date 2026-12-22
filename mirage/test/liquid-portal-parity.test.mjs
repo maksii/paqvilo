@@ -1755,7 +1755,7 @@ test('request.params carries cookies below form and query values and never the r
     'page-templates/Main.pagetemplate.yml': 'adx_pagetemplateid: main\nadx_webtemplateid: main',
     'web-templates/Main.webtemplate.yml': 'adx_webtemplateid: main\nadx_name: Main',
     'web-templates/Main.webtemplate.source.html':
-      '<p id="theme">{{ request.params.theme }}</p>{% for pair in request.params %}[{{ pair[0] | escape }}={{ pair[1] | escape }}]{% endfor %}',
+      '<p id="theme">{{ request.params.theme }}</p>{% assign all = request.params | json %}{{ all | escape }}',
   };
   for (const [name, body] of Object.entries(files)) {
     await fs.mkdir(path.dirname(path.join(dir, name)), { recursive: true });
@@ -1780,14 +1780,14 @@ test('request.params carries cookies below form and query values and never the r
   assert.match(cookieOnly, /<p id="theme">dark<\/p>/);
   const page = await (await fetch(`${app.url}/?theme=light`, { headers: { cookie } })).text();
   assert.match(page, /<p id="theme">light<\/p>/);
-  assert.match(page, /\[color=blue\]/);
-  assert.doesNotMatch(page, /\[theme=dark\]/);
+  assert.match(page, /&quot;color&quot;:&quot;blue&quot;/);
+  assert.doesNotMatch(page, /&quot;theme&quot;:&quot;dark&quot;/);
   for (const secret of [
     sessionName,
     'session-secret-7f3a',
     visitorName,
     visitor,
-    '[__RequestVerificationToken=',
+    '&quot;__RequestVerificationToken&quot;',
     'antiforgery-secret-91c2',
     '-request-binding-',
     'binding-fixture-',

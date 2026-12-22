@@ -1,7 +1,9 @@
 // Standard Dataverse operations a client can call through the Web API and Mirage has no handler for. Such a call is a gap
 // in the simulator, so the Web API says so (501) instead of answering the not-found it keeps for every other name.
 // Most messages of the platform catalogue are no Web API operation and keep the not-found: internal ones (Send, Route),
-// those the Web API offers as HTTP requests (Create, Assign) and those only the SDK has (RetrieveMembersTeam).
+// those the Web API offers as HTTP requests (Create, Assign) and those only the SDK has (RetrieveMembersTeam, ExecuteFetch).
+// Send, Import, UtcTimeFromLocalTime, ExecuteFetch and RetrieveMembersTeam answered 404 0x80060888 (recorded live 2026-12-22,
+// two runs).
 
 const names = (text) => text.trim().split(/\s+/);
 
@@ -28,12 +30,7 @@ const UNSIMULATED_OPERATIONS = new Set(
 `),
 );
 
-/** Messages Mirage runs over SOAP that are neither a Web API operation nor one of its HTTP requests. */
-const SOAP_ONLY_MESSAGES = new Set(['ExecuteFetch']);
-
 /** What to tell a caller of `name` when no handler answers it, or null for a name that finds nothing. */
 export function unsimulatedOperation(name) {
-  if (SOAP_ONLY_MESSAGES.has(name))
-    return `Mirage runs '${name}' over SOAP (the Organization service), not on the Web API.`;
   return UNSIMULATED_OPERATIONS.has(name) ? `The standard operation '${name}' is not simulated by Mirage.` : null;
 }

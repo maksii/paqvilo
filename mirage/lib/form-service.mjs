@@ -529,14 +529,13 @@ export function formAttachmentFileProblem(
 }
 
 // Whether the server refuses an empty required column, by control kind. The page's own validators check every kind first;
-// a post reaches this rule only when page script removed them. Hosted captures cover the kinds listed here. Any other
-// kind is refused, which is this simulator's choice until it is recorded. A yes/no control always posts a value, so a
-// post without one is not recorded either.
-const EMPTY_REQUIRED_REFUSED = { text: true, picklist: true, datetime: true, integer: true, lookup: false };
+// a post reaches this rule only when page script removed them. Hosted captures cover every kind but an image, rich text and a
+// yes/no control without a value, which always posts one; those are refused, which is this simulator's choice. The platform
+// saves a lookup chosen in a dialog and a file column empty; a file column has no client validator either.
+const SAVED_EMPTY = new Set(['lookup', 'file']);
 function refusesEmptyRequired(field) {
   const kind = nativeControlKind(field);
-  // A lookup drawn as a drop-down list is another control than the captured one.
-  return EMPTY_REQUIRED_REFUSED[kind === 'lookup' && field.lookupStyle === 'dropdown' ? 'dropdown' : kind] ?? true;
+  return !SAVED_EMPTY.has(kind) || (kind === 'lookup' && field.lookupStyle === 'dropdown');
 }
 
 // The server also takes a DateOnly column's midnight in UTC and saves its date (hosted capture 2026-12-22). Another time

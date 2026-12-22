@@ -133,8 +133,8 @@ test('UpsertMultiple answers one UpsertResponse for each target, by id or by alt
   assert.deepEqual(titles('z_item').toSorted(), ['changed by id', 'changed by key', 'new by id', 'new by key']);
 });
 
-// @test-kind unproven: the Web API's refusal is recorded, the SOAP fault for it is not; it carries the same code and text
-test('DeleteMultiple on a standard table answers the fault of the Web API action', async (t) => {
+// @test-kind observation: recorded live 2026-12-22, two equal runs: SOAP DeleteMultiple on a custom standard table faults with -2147220933 "DeleteMultiple has not yet been implemented" and keeps the rows
+test('DeleteMultiple on a standard table answers the recorded fault', async (t) => {
   const { web, execute, titles } = await start(t);
   await execute('CreateMultiple', { Targets: entities('z_item', [{ id: KNOWN, z_title: 'kept' }]) });
   const overWeb = await web('POST', 'z_items/Microsoft.Dynamics.CRM.DeleteMultiple', {
@@ -143,7 +143,8 @@ test('DeleteMultiple on a standard table answers the fault of the Web API action
   const overSoap = await execute('DeleteMultiple', { Targets: references([['z_item', KNOWN]]) });
   assert.equal(overWeb.status, 405, overWeb.text);
   assert.equal(overSoap.status, 500, overSoap.text);
-  assert.equal(errorCode(overSoap.text), Number.parseInt(overWeb.json.error.code, 16) | 0);
+  assert.equal(errorCode(overSoap.text), -2147220933);
+  assert.equal(overWeb.json.error.code, '0x8004023b');
   assert.match(overSoap.text, /DeleteMultiple has not yet been implemented/);
   assert.deepEqual(titles('z_item'), ['kept']);
 });

@@ -88,63 +88,83 @@ spacing.
 
 Text read from `request`, `params` or `user` is HTML-encoded on output unless `Site/EnableDefaultHtmlEncoding` is
 `false`; then every form below prints the text as it was sent. The rule does not depend on
-`liquidRuntimeCompatibility`. Text prints as sent only in the forms that a hosted capture shows; every form without a
-capture prints encoded.
+`liquidRuntimeCompatibility`. It was recorded on a hosted site on 2026-12-22, each request twice.
 
-Hosted captures cover these rules for request values:
+**The rule.** An output `{{ … }}` encodes such a value once, before its first filter. `escape` anywhere in the chain
+replaces that step. Everything else takes the text as sent: a filter argument, an `include` parameter, `cycle`, a loop over
+a list of `user`, and the filters of an `assign`. What a filter, an argument or a parameter makes of the text is ordinary
+text, and it prints as it is.
 
-- A value read directly keeps the text as sent for comparisons: `request.params.w == 'a&b'` is true. An argument of
-  `append`, `replace` or `default` and an `include` parameter also get the text as sent.
-- `assign` stores the encoded text, and filters read the encoded text: `{{ params.q | size }}` counts `&quot;` as six
-  characters, and after `{% assign w = request.params.w %}` only `w == 'a&amp;b'` is true. `url_decode` and `escape` on a
-  direct value start from the text as sent.
-- A page prints a direct or assigned value encoded once, and prints a filter's result as it is.
-- A piece of a list that a filter made from such text (`p[0]`, a loop item) is encoded text that the page encodes again.
-  A `split` that finds no delimiter returns the value itself, which prints encoded once.
-- `fetchxml` receives the encoded text, so the query stays valid XML and finds the value as sent.
-- `capture` keeps a direct value encoded, but an assigned value as sent.
+For `?q=a%26b%22|tail`, whose text is `a&b"|tail`:
 
-For `?q="<%26'|tail` with `{% assign a = request.params.q %}{% assign p = a | split: '|' %}`:
-
-| Output                                                                                               | Printed       |
-| ---------------------------------------------------------------------------------------------------- | ------------- |
-| `{{ params.q }}`, `{{ a }}`, `{{ params.q \| escape }}`, `{{ params.q \| json }}`                    | encoded once  |
-| `{{ a \| replace: 'x', 'y' }}`, `append`, `strip`, `downcase`, `join`, `default`, `{{ p \| first }}` | encoded once  |
-| `{{ params.q }}`, `{{ params.q \| escape }}`, `{{ a }}` or `{{ p[0] }}` inside `fetchxml`            | encoded once  |
-| `{% capture c %}{{ params.q }}{% endcapture %}{{ c }}`                                               | encoded once  |
-| `{{ a \| escape }}`, `{{ p[0] \| escape }}`, `{{ params.q \| xml_escape }}`                          | encoded twice |
-| `{{ p[0] }}`, `{% for x in p %}{{ x }}{% endfor %}`                                                  | encoded twice |
-| `{{ params.q \| url_decode }}`, also after `assign`                                                  | **as sent**   |
-| `{% assign d = params.q \| url_decode \| split: '\|' %}{{ d[0] }}`                                   | **as sent**   |
-| `{% capture c %}{{ a }}{% endcapture %}{{ c }}`                                                      | **as sent**   |
-| `{{ 'A' \| append: params.q }}`, a `replace` or `default` argument, also after `assign`              | **as sent**   |
-| `{% include 'part' given: params.q %}`: `{{ given }}` in the template                                | **as sent**   |
+| Template                                                                                            | Printed      |
+| --------------------------------------------------------------------------------------------------- | ------------ |
+| `{{ params.q }}`, `{{ params.q \| append: 'x' }}`, `json`, `default`, `escape`, `url_decode`        | encoded once |
+| `{% capture c %}{{ params.q }}{% endcapture %}{{ c }}`, `{{ params.q }}` inside `fetchxml`          | encoded once |
+| `{% assign d = params.q \| url_decode %}{{ d }}`, `{{ d \| json }}`                                 | **as sent**  |
+| `{% assign d = params.q \| url_decode \| split: '\|' %}`: `{{ d[0] }}`, `{{ d.first }}`, a loop     | **as sent**  |
+| `{{ 'A' \| append: params.q }}`, `prepend`, `replace`, `default`, `join`, also with further filters | **as sent**  |
+| `{% cycle params.q %}`                                                                              | **as sent**  |
+| `{% include 'part' given: params.q %}`: `{{ given }}` in the template                               | **as sent**  |
+| `{% include 'part' with params.q %}`: the template runs once for each character                     | **as sent**  |
+| `{% for x in user.roles %}{{ x }}{% endfor %}`, `{% assign r = user.roles \| join: ',' %}{{ r }}`   | **as sent**  |
 
 The "as sent" rows let a visitor inject markup, on the hosted site too. Escape such an output, for example
-`{{ c | escape }}`. In a script, `{{ params.q | url_decode | json }}` gives a quoted text without markup characters.
+`{{ d | escape }}`.
 
-These forms are not recorded. Mirage prints them encoded, and a hosted site may print the text as sent. Add `escape` to
-the output if your page relies on one of them:
+Some forms differ from the rule:
 
-- every form of `user` text other than `{{ user.x }}` itself. Filters and comparisons read the stored text, also after
-  `assign`;
-- a filter after `url_decode` other than `split` and `size`, `url_decode` of an assigned value, and a loop over, or
-  `first` and `last` of, the pieces of a decoded text;
-- a loop or `tablerow` over `request.params`, over a list of `user` or over the characters of a value, and `cycle`;
-- a list or object of `request` or `user` after a filter, printed directly or after `assign`;
-- a request value as an argument of a filter other than `append`, `replace` and `default`, and an assigned value as an
-  argument;
-- a further filter over one of the "as sent" outputs, or such an output inside `capture` or `fetchxml`;
-- a piece of a list inside `capture`, and the only piece of a `split` without a delimiter there.
+- **`assign` without a filter.** `{% assign a = params.q %}` stores the encoded text. `{{ a }}`, its filters, `fetchxml`, a
+  comparison, a filter argument and a loop over its characters use the encoded text. `capture`, `cycle`, an `include`
+  parameter and `url_decode` use the text as sent.
+- **`assign` of `user` text.** After `{% assign n = user.x %}`, `{{ n }}` and its filters use the stored text, so a stored
+  `<b>` reaches the page. `{{ n | json }}` is encoded when the text holds a `<`. A comparison uses the encoded text, while
+  `{{ n | size }}` counts the stored one.
+- **Pieces of an assigned value.** After `{% assign p = a | split: '|' %}`, `{{ p[0] }}` and a loop print the text encoded
+  twice. A list with one piece prints it encoded once.
+- **`url_decode` in an output.** It decodes `%xx` after the encoding. A visitor who sends `%253Cb%253E` gets a real `<b>`
+  from `{{ params.q | url_decode }}`, also with `json` after it. Quotes and `&` stay encoded.
+- **Comparisons.** A direct value compares as sent: `request.params.w == 'a&b'` is true. So does a piece of
+  `url_decode | split`. After `{% assign w = request.params.w %}` only `w == 'a&amp;b'` is true.
+- **Filter errors.** The error text of a filter shows the value encoded.
 
-`{{ request.url | url_decode }}` prints as sent, by the rule recorded for query parameters. That and how the result of
-`url_decode | split` compares with other text are not recorded.
+`{{ params.q | size }}` counts the encoded text: `&quot;` is six characters.
 
-A hosted site answers 500 to a query value with `<` directly before a letter, on every page. Mirage renders the page.
+Items of `request.params` have no key and no value: `{{ p[0] }}`, `{{ p.key }}` and `{{ p }}` print nothing in a loop, and
+`tablerow` answers "The given key was not present in the dictionary.". Read a parameter by its name.
 
-A tag ends at the first `%}` outside a quoted text. A quote without a partner in the rest of the source quotes nothing,
-as recorded for a condition with an unpaired quote. When the same quote occurs later on the page, the tag reads on to it;
-that case is not recorded.
+`{{ request.params | json }}` differs on purpose. A hosted site prints its server variables too, the visitor's cookies among
+them. Mirage prints the query values only. Do not use this output on a page.
+
+These forms are not recorded. Mirage prints them encoded:
+
+- a loop over the characters of a direct value;
+- an assigned `user` text inside `fetchxml`, as a filter argument or in a loop, and any assigned value in
+  `include … with`;
+- the filters `add_query`, `remove_query`, `path`, `path_and_query`, `base`, `host`, `liquid` and `html_safe_escape` over
+  such text print no markup characters.
+
+A tag `{% … %}` ends at its first `%}`, also inside a quoted text. This was recorded for a condition with an unpaired quote,
+which prints nothing; that a complete quoted text ends there too is inferred. An output `{{ … }}` may quote `}}`.
+
+### Refused page addresses
+
+A hosted site refuses some addresses before a page renders, signed in or not (recorded 2026-12-22, two runs). Mirage answers
+the same: status 500 with the site's own error page, titled "We're sorry, but something went wrong (500)".
+
+| Part of a page request | Refused                                                               | Accepted                           |
+| ---------------------- | --------------------------------------------------------------------- | ---------------------------------- |
+| Query value            | `<` before a letter, `!`, `/` or `?`, and `&#`, anywhere in the value | `<` before anything else, `&`, `>` |
+| Query parameter name   | nothing                                                               | everything                         |
+| Path                   | every `<`, `>` and `&`                                                | everything else                    |
+| Form post              | nothing by this rule; see [request validation](forms-lists-parity.md) | everything                         |
+
+A FetchXML paging cookie starts with `<cookie`, so a page address cannot carry it as it is. Send it in a form post.
+
+A private site sends a visitor without its cookie to the sign-in first, but answers a refused path with 500. The Web API,
+`/_sim/` and other local routes were not recorded and do not apply the rule. The diagnostics list shows
+`PAGE_QUERY_REQUEST_VALIDATION` or `PAGE_PATH_REQUEST_VALIDATION` without the text.
+[`observed.requestValidation: diagnostic`](../../docs/configuration.md) turns the rule off.
 
 ## Site observations
 
@@ -152,29 +172,29 @@ Set these in the site's `observed` block together with `observed.evidence` namin
 ([one text or one per setting](../../docs/configuration.md#observed-platform-behaviour)). Omitting a setting keeps the
 default.
 
-| Setting                         | Default      | Observed value and behaviour                                                                                                                                                                                                                                                                                    |
-| ------------------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `liquidEscapeOnce`              | `dotliquid`  | `passthrough`: `escape_once` returns its input unchanged                                                                                                                                                                                                                                                        |
-| `liquidStripHtmlScriptText`     | `remove`     | `preserve`: `strip_html` keeps script element text                                                                                                                                                                                                                                                              |
-| `liquidDecimalStringMultiply`   | `dotliquid`  | `convert`: string inputs, including string site settings, are converted before multiplying by a decimal                                                                                                                                                                                                         |
-| `liquidTimesDispatch`           | `dotliquid`  | `observed`: captured `times` errors for an integer input with a string operand and for string-array inputs; a decimal input converts a numeric string operand                                                                                                                                                   |
-| `liquidFilterErrors`            | `dotliquid`  | `observed`: captured overload, array batch/order and arithmetic error messages; floating-point division by zero keeps its numeric type                                                                                                                                                                          |
-| `liquidFilterRegistration`      | `dotliquid`  | `observed`: captured filter registration and currency signature; unknown filters still pass through                                                                                                                                                                                                             |
-| `liquidHtmlVoidSerialization`   | `dotliquid`  | `html`: parser-based void-element serialization for sanitized HTML and generated line breaks                                                                                                                                                                                                                    |
-| `liquidHtmlSafeInput`           | `excluded`   | `observed`: sanitized `input` elements keep `type`, `value` and `disabled`; executable attributes and unsafe schemes stay excluded                                                                                                                                                                              |
-| `liquidPathAndQueryFragment`    | `uri`        | `query`: captured fragment handling by `path_and_query`                                                                                                                                                                                                                                                         |
-| `liquidRelativeQueryResolution` | `preserve`   | `root`: relative `add_query`/`remove_query` paths resolve from the site root and drop their fragment                                                                                                                                                                                                            |
-| `liquidRuntimeCompatibility`    | `dotliquid`  | `observed`: string-array bounds errors, blank comparison and assignment, nil string-filter input, unsupported increment/decrement and for/else, parenthesized conditions, multiline parse errors, request-entry lookup restrictions; iterating `request.params` yields no key/value pairs (direct lookup works) |
-| `liquidObjectCompatibility`     | `dotliquid`  | `observed`: captured object member visibility and drop types; identity data and dynamic backend metadata errors are not synthesized                                                                                                                                                                             |
-| `liquidServiceTags`             | `dotliquid`  | `observed`: captured errors or empty output for absent form, list, view and server-logic records and unavailable search, and the chart tag's markup (its data service: [charts](#charts)); no successful service execution                                                                                      |
-| `liquidMissingData`             | `diagnostic` | `empty`: captured empty FetchXML and nil entity for an unmapped root table; known-table query, permission, linked-table and infrastructure failures stay intact                                                                                                                                                 |
-| `liquidEditableMetadata`        | `minimal`    | `observed`: source-derived CMS metadata URLs for the current page with the captured working flag; no authoring endpoints. Without the setting the metadata still renders for a signed-in user whose web role is on an exported website access permission (`adx_websiteaccess`)                                  |
-| `redirect301`                   | `configured` | `temporary`: redirect records configured as 301 answer 302; canonical slash redirects and other codes are unchanged                                                                                                                                                                                             |
-| `webTemplateResponseNewline`    | `none`       | `crlf`: no-header web template responses (including text and JSON) end with an appended CRLF                                                                                                                                                                                                                    |
-| `webFileMimeCharset`            | `utf8`       | `source`: web files keep the attachment MIME type without an added UTF-8 charset                                                                                                                                                                                                                                |
-| `siteMarkerRedirect`            | `resolve`    | `null-reference`: marker-only redirect records answer 500 with the captured exception message (a URL or page target still wins); the body is a local diagnostic                                                                                                                                                 |
-| `pageErrorPresentation`         | `diagnostic` | `generic-error`: see [error pages](#error-pages)                                                                                                                                                                                                                                                                |
-| `customErrors`                  | `enabled`    | `disabled`: the error page's `RTGE01` server log entry names the exception (admin center **Disable custom errors**); see [error pages](#error-pages)                                                                                                                                                            |
+| Setting                         | Default      | Observed value and behaviour                                                                                                                                                                                                                                                   |
+| ------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `liquidEscapeOnce`              | `dotliquid`  | `passthrough`: `escape_once` returns its input unchanged                                                                                                                                                                                                                       |
+| `liquidStripHtmlScriptText`     | `remove`     | `preserve`: `strip_html` keeps script element text                                                                                                                                                                                                                             |
+| `liquidDecimalStringMultiply`   | `dotliquid`  | `convert`: string inputs, including string site settings, are converted before multiplying by a decimal                                                                                                                                                                        |
+| `liquidTimesDispatch`           | `dotliquid`  | `observed`: captured `times` errors for an integer input with a string operand and for string-array inputs; a decimal input converts a numeric string operand                                                                                                                  |
+| `liquidFilterErrors`            | `dotliquid`  | `observed`: captured overload, array batch/order and arithmetic error messages; floating-point division by zero keeps its numeric type                                                                                                                                         |
+| `liquidFilterRegistration`      | `dotliquid`  | `observed`: captured filter registration and currency signature; unknown filters still pass through                                                                                                                                                                            |
+| `liquidHtmlVoidSerialization`   | `dotliquid`  | `html`: parser-based void-element serialization for sanitized HTML and generated line breaks                                                                                                                                                                                   |
+| `liquidHtmlSafeInput`           | `excluded`   | `observed`: sanitized `input` elements keep `type`, `value` and `disabled`; executable attributes and unsafe schemes stay excluded                                                                                                                                             |
+| `liquidPathAndQueryFragment`    | `uri`        | `query`: captured fragment handling by `path_and_query`                                                                                                                                                                                                                        |
+| `liquidRelativeQueryResolution` | `preserve`   | `root`: relative `add_query`/`remove_query` paths resolve from the site root and drop their fragment                                                                                                                                                                           |
+| `liquidRuntimeCompatibility`    | `dotliquid`  | `observed`: string-array bounds errors, blank comparison and assignment, nil string-filter input, unsupported increment/decrement and for/else, parenthesized conditions, multiline parse errors, request-entry lookup restrictions                                            |
+| `liquidObjectCompatibility`     | `dotliquid`  | `observed`: captured object member visibility and drop types; identity data and dynamic backend metadata errors are not synthesized                                                                                                                                            |
+| `liquidServiceTags`             | `dotliquid`  | `observed`: captured errors or empty output for absent form, list, view and server-logic records and unavailable search, and the chart tag's markup (its data service: [charts](#charts)); no successful service execution                                                     |
+| `liquidMissingData`             | `diagnostic` | `empty`: captured empty FetchXML and nil entity for an unmapped root table; known-table query, permission, linked-table and infrastructure failures stay intact                                                                                                                |
+| `liquidEditableMetadata`        | `minimal`    | `observed`: source-derived CMS metadata URLs for the current page with the captured working flag; no authoring endpoints. Without the setting the metadata still renders for a signed-in user whose web role is on an exported website access permission (`adx_websiteaccess`) |
+| `redirect301`                   | `configured` | `temporary`: redirect records configured as 301 answer 302; canonical slash redirects and other codes are unchanged                                                                                                                                                            |
+| `webTemplateResponseNewline`    | `none`       | `crlf`: no-header web template responses (including text and JSON) end with an appended CRLF                                                                                                                                                                                   |
+| `webFileMimeCharset`            | `utf8`       | `source`: web files keep the attachment MIME type without an added UTF-8 charset                                                                                                                                                                                               |
+| `siteMarkerRedirect`            | `resolve`    | `null-reference`: marker-only redirect records answer 500 with the captured exception message (a URL or page target still wins); the body is a local diagnostic                                                                                                                |
+| `pageErrorPresentation`         | `diagnostic` | `generic-error`: see [error pages](#error-pages)                                                                                                                                                                                                                               |
+| `customErrors`                  | `enabled`    | `disabled`: the error page's `RTGE01` server log entry names the exception (admin center **Disable custom errors**); see [error pages](#error-pages)                                                                                                                           |
 
 ## Configuration records
 
@@ -489,7 +509,7 @@ answer:
 
 `pageErrorPresentation: generic-error` replaces the simulator diagnostic for every HTTP 500 server exception of a GET
 page request with the page a hosted site returned for each one: a rewrite layout or route handler
-failure, a page-query rejection (with `observed.requestValidation: aspnet-query`), a site-marker redirect's null
+failure, a refused page address, a site-marker redirect's null
 reference, the legacy CMS file browser and a failed page render. The page has the generic title and a dialog with the
 heading, `Error ID # [<id>]` (a fresh local UUID) and the UTC time; no exception text is shown. Before the dialog a
 script hands the server log to the Power Pages DevTools extension (`updateDevToolRuntime`), also for anonymous

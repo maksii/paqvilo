@@ -2650,9 +2650,9 @@ function fetchLookupNavigation(mapping, attribute) {
   return names.length === 1 ? names[0] : attribute;
 }
 
-function fetchContext(t, mapping, info, { empty = false } = {}) {
+function fetchContext(t, mapping, info, rows) {
   if (
-    (info.aggregate || empty) &&
+    (info.aggregate || !rows.length) &&
     (t.store.observed?.tablePermissionQueryPipeline === 'native-classic' ||
       t.deps.portal?.observed?.webApiReadResponse === 'jsonnet-indented')
   )
@@ -2663,6 +2663,8 @@ function fetchContext(t, mapping, info, { empty = false } = {}) {
       column.alias == null &&
       !column.aliased &&
       !column.aggregate &&
+      // As a direct Dataverse read lists it; not recorded for the portal.
+      !(column.orderAdded && rows[0]?.[column.key] == null) &&
       !(ignoredNames && t.policy?.virtualName(column.attribute)),
   );
   const parts = [],
@@ -2770,7 +2772,7 @@ async function getFetch(t) {
 export function fetchBody(t, fetched, { xml, authoredXml = xml, nativePolicy, counted, project }) {
   const { store, mapping } = t;
   const info = fetched.columns;
-  const body = { '@odata.context': fetchContext(t, mapping, info, { empty: fetched.entities.length === 0 }) };
+  const body = { '@odata.context': fetchContext(t, mapping, info, fetched.entities) };
   if (
     counted ||
     (fetchTotalRequested(authoredXml) && fetched.total_record_count >= 0) ||
@@ -3207,6 +3209,8 @@ function invalidJsonPayload(error) {
 }
 
 /** @odata.bind and @odata.id references must stay on this portal (or its live origin). */
+const missingReference = () =>
+  new DataError('The referenced record does not exist.', 404, 'InvalidLookup', { hideInner: true });
 const PORTAL_RELATIVE_REFERENCE = /^\/(?!_api\/)[A-Za-z_]\w*\((?![{'])[^()]+\)$/;
 function checkReferenceOrigin(t, value, name, lookupTable = null) {
   const observed = t.deps.portal?.observed?.webApiReferenceErrors === 'unexpected';
@@ -3247,8 +3251,7 @@ function checkReferenceOrigin(t, value, name, lookupTable = null) {
   }
   if (observed) {
     const target = t.store.resolveMapping(lookupTable ?? reference.set);
-    if (!t.store.findByKey(target, reference.id))
-      throw new DataError(`The referenced record does not exist.`, 404, 'InvalidLookup', { hideInner: true });
+    if (!t.store.findByKey(target, reference.id)) throw missingReference();
   }
   return reference;
 }
@@ -4125,15 +4128,23 @@ async function addReference(t, id, referenced) {
   return sendNoContent(t);
 }
 // A PUT (or a POST) to a single-valued navigation's $ref sets the lookup to the row its @odata.id names.
-async function setSingleReference(t, id, single, referenced) {
+async function setSingleReference(t, id, single, referenced, targetMapping) {
   const { mapping, policy, target, method } = t;
   const navigation = target.segment;
   if (!single || target.targetKey != null)
     throw methodNotAllowed(method, 'a collection-valued navigation property; use POST');
   const body = await readBody(t);
-  const ref = referenced(body['@odata.id'], '@odata.id');
+  // The lookup decides the table the ID is read in, as for a bind; the link only has to name an existing set (recorded live
+  // 2026-12-22, two runs: another set with an ID of the lookup's table 204, with an ID of its own 404, an unknown set 400).
+  const ref = referenced(body['@odata.id'], '@odata.id', true);
   const prepared = policy.prepareWrite({ [`${navigation}@odata.bind`]: `/${ref.set}(${ref.id})` }, 'update');
-  await portalWrite(t, () => portalUpdate(t, mapping, id, prepared, { coerce: false }));
+  try {
+    await portalWrite(t, () => portalUpdate(t, mapping, id, prepared, { coerce: false }));
+  } catch (error) {
+    // The write looks the row up before it checks the association grants, as for a bind; only the status differs here.
+    if (error?.code === 'InvalidLookup' && !t.store.findByKey(targetMapping, ref.id)) throw missingReference();
+    throw error;
+  }
   return sendNoContent(t);
 }
 // A DELETE of a single-valued navigation's $ref clears the lookup.
@@ -4169,16 +4180,16 @@ async function reference(t) {
   const { id } = locate(t, mapping, target.key);
   if (id == null) throw recordNotFound(mapping, target.key);
   const single = rel.many === false;
-  const referenced = (value, name) => {
+  const referenced = (value, name, anySet = false) => {
     if (typeof value !== 'string') throw badRequest(`A target ${name} is required.`, 'InvalidLookup');
-    const ref = checkReferenceOrigin(t, value, name);
+    const ref = checkReferenceOrigin(t, value, name, anySet ? targetMapping.logicalName : null);
     let referencedMapping;
     try {
       referencedMapping = resolveSet(store, ref.set);
     } catch {
       throw badRequest(`Relationship target ${ref.set} is not a mapped entity set.`, 'InvalidLookup');
     }
-    if (referencedMapping.logicalName !== targetMapping.logicalName) {
+    if (!anySet && referencedMapping.logicalName !== targetMapping.logicalName) {
       // The navigation's field check comes before the target's table (dec17-portal spare-more2 a and b
       // ref-post-wrong-target-table: 403 90040101 naming the unlisted navigation).
       policy.assertWrite({ [`${navigation}@odata.bind`]: null }, 'update');
@@ -4190,7 +4201,7 @@ async function reference(t) {
   // listed and noappend, runs a and b: POST <set>(<id>)/<lookup>/$ref answered 204).
   const setsSingle = method === 'PUT' || (method === 'POST' && single && target.targetKey == null);
   if (method === 'POST' && !setsSingle) return addReference(t, id, referenced);
-  if (setsSingle) return setSingleReference(t, id, single, referenced);
+  if (setsSingle) return setSingleReference(t, id, single, referenced, targetMapping);
   if (single) return removeSingleReference(t, id, rel);
   const targetId =
     target.targetKey != null

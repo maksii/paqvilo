@@ -480,10 +480,10 @@ supplies one: synchronous `UninstallSolution` and `ImportSolutions`, `_Downloade
 
 A standard operation Mirage has no handler for, such as `CloseIncident`, answers 501 "The standard operation
 'CloseIncident' is not simulated by Mirage.", at the service root or bound to a row or a table. These are the actions
-and functions in Microsoft's Web API reference for Dataverse and in the table reference of Dynamics 365. `ExecuteFetch`
-answers 501 with a text that says Mirage runs it over SOAP. A custom API or a registered operation of such a name
-answers as usual. Any other name keeps the 404, also a message that only the SDK or the platform itself uses, such as
-`RetrieveMembersTeam` or `Send`. How a hosted Web API answers those names is not recorded.
+and functions in Microsoft's Web API reference for Dataverse and in the table reference of Dynamics 365. A custom API or a
+registered operation of such a name answers as usual. Any other name keeps the 404, also a message that only the SDK or the
+platform itself uses. This was recorded for `Send`, `Import`, `UtcTimeFromLocalTime`, `ExecuteFetch` and
+`RetrieveMembersTeam`. Mirage runs `ExecuteFetch` over SOAP.
 
 ### Records and bulk
 
@@ -524,8 +524,9 @@ answers a SOAP fault (HTTP 500):
   `SetState`, `WhoAmI`, `RetrieveVersion`, `RetrieveCurrentOrganization`, `RetrieveTotalRecordCount`,
   `RetrieveUserPrivileges`, `RetrievePrincipalAccess`, `ExecuteFetch`, `ExecuteMultiple`, `ExecuteTransaction`. The
   `*Multiple` messages run the Web API actions of the same names: `DeleteMultiple` works on elastic tables only, and
-  `UpsertMultiple` answers one `UpsertResponse` (`RecordCreated`, `Target`) for each target. The hosted SOAP answers of
-  these messages are not recorded, nor is the fault of `DeleteMultiple` on a standard table.
+  `UpsertMultiple` answers one `UpsertResponse` (`RecordCreated`, `Target`) for each target. On a standard
+  table `DeleteMultiple` faults with -2147220933 (`0x8004023b`) and deletes nothing, as recorded. `CreateMultiple` and
+  `UpsertMultiple` were recorded on standard and elastic tables; the XML of the answers is not compared yet.
 - Queries: `QueryExpression`, `QueryByAttribute` and `FetchExpression`, run as FetchXML.
 - Metadata: `RetrieveEntity`, `RetrieveAttribute`, `RetrieveAllEntities`, `RetrieveOptionSet`,
   `RetrieveAllOptionSets`, `RetrieveRelationship` and `RetrieveMetadataChanges` (typed nested metadata queries and

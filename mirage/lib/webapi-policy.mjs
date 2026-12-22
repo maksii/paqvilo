@@ -1094,8 +1094,9 @@ export const fetchNameAttributesIgnored = (store) => store.observed?.webApiFetch
 // Only a table whose columns a query uses must be enabled for the Web API: links into tables that are not enabled answered
 // 200 at any depth, and a selected column or a condition on one 403 90040101 naming the column and its table (recorded live
 // 2026-12-22, two runs; dec17-portal scope-item-contact-parent-ab-1797636566155 contact-link-fetch for an outer link). The
-// read grant on each table still applies. An order, an aggregate, all-attributes and a join on a column no relationship uses
-// (which compares its value as a condition does) were not recorded and are refused as a selected column is.
+// read grant on each table still applies. An order, an aggregate, a grouping and all-attributes are refused as a selected
+// column is, while an outer link from an enabled table may join on any two columns (same day, two runs). An inner link on a
+// column no relationship uses compares its value as a condition does; it was not recorded and stays refused.
 function joinsByRelationship(store, mapping, column) {
   const table = mapping.logicalName;
   if (column === mapping.idColumn) return true;
@@ -1256,8 +1257,8 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
   }
   // The native lane permits relationship keys to join tables without enabling those keys for projected/filter/order API access.
   // Dataverse column/type validation remains in the query executor.
-  function assertJoinKey(policy, name) {
-    if (name && policy && (!structuralJoinFields || policy.disabled)) policy.assert(name);
+  function assertJoinKey(policy, name, recordedOuter = false) {
+    if (name && policy && (!structuralJoinFields || (policy.disabled && !recordedOuter))) policy.assert(name);
   }
   function walkEntityNode(node, parent) {
     const policy = nodePolicies.get(node);
@@ -1270,7 +1271,7 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
         // dec17-portal spare-more fetchxml-entity-mismatch, runs a and b: 400 9004010D, cdscode 0x80060888.
         { innerCode: '0x80060888' },
       );
-    assertJoinKey(policy, node.attrs.from);
+    assertJoinKey(policy, node.attrs.from, node.attrs['link-type'] === 'outer' && !parent?.disabled);
     assertJoinKey(parent, node.attrs.to);
     walkEntityChildren(node, policy);
   }

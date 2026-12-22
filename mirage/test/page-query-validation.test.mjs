@@ -1,3 +1,4 @@
+// @test-kind observation: hosted Power Pages captures of 2026-12-22 (two equal runs, signed in and signed out): which query values and paths of a page request answer 500 with the site's own error page, and that a parameter name and a form post are not checked; restated on an invented site.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -5,38 +6,40 @@ import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../server.mjs';
 import { observedConfig } from '../lib/project-config.mjs';
-import { observedPageQueryValidation } from '../lib/page-query-validation.mjs';
+import { pagePathRefusal, pageQueryRefusal } from '../lib/page-request-validation.mjs';
 import { ownedFixture, makeTemporaryDirectory, assertTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 const observed = { requestValidation: 'aspnet-query', evidence: 'invented-loopback/query-rejection.json' };
+const address = (path) => new URL('http://127.0.0.1' + path);
 
-test('the explicit query scanner follows reference character boundaries and decodes once', () => {
-  for (const value of ['left<right', '<B>', '<!comment', '</x>', '<?xml', '&#60;']) {
-    const failure = observedPageQueryValidation(
-      new URL('http://127.0.0.1/?probe=' + encodeURIComponent(value)),
-      observed,
-    );
-    assert.equal(failure.status, 500);
+test('a query value with the start of a tag or of a character reference is refused', () => {
+  for (const value of ['<a', '<B>', 'a<b', '<!', '</', '<?', '&#', '&#x', '<b>&probe=safe']) {
+    const failure = pageQueryRefusal(address('/?probe=' + encodeURIComponent(value)), {});
+    assert.equal(failure.status, 500, value);
     assert.equal(failure.code, 'PAGE_QUERY_REQUEST_VALIDATION');
     assert.equal(failure.message.includes(value), false);
   }
-  for (const value of ['terminal<', '1<2', 'left< right', '&lt;b&gt;', '%3Cb%3E', 'quote"&plain', '{"key":1}']) {
-    assert.equal(
-      observedPageQueryValidation(new URL('http://127.0.0.1/?probe=' + encodeURIComponent(value)), observed),
-      null,
-    );
-  }
-  assert.equal(observedPageQueryValidation(new URL('http://127.0.0.1/?probe=%3Cb%3E')), null);
-  assert.equal(
-    observedPageQueryValidation(new URL('http://127.0.0.1/?probe=%3Cb%3E'), { requestValidation: 'diagnostic' }),
-    null,
-  );
-  assert.equal(
-    observedPageQueryValidation(new URL('http://127.0.0.1/?probe=%3Cb%3E&probe=safe'), observed).status,
-    500,
-  );
+  for (const value of ['< a', '<', '<1', '&', '&a', '>', '&lt;b&gt;', '%3Cb%3E', '{"key":1}'])
+    assert.equal(pageQueryRefusal(address('/?probe=' + encodeURIComponent(value)), {}), null, value);
+  assert.equal(pageQueryRefusal(address('/?%3Cb%3E=x'), {}), null, 'a parameter name is not checked');
+  assert.equal(pageQueryRefusal(address('/?probe=%3Cb%3E&probe=safe'), {}).status, 500, 'an earlier duplicate');
 });
 
+test('a path with a less-than, greater-than or ampersand character is refused', () => {
+  for (const path of ['/a%3Cb/', '/a%3E/', '/a%26b/', '/a&b/', '/%3C%201/'])
+    assert.equal(pagePathRefusal(address(path), {}).code, 'PAGE_PATH_REQUEST_VALIDATION', path);
+  for (const path of ['/', '/a%22b/', '/a%2526b/', '/a%zz/'])
+    assert.equal(pagePathRefusal(address(path), {}), null, path);
+});
+
+// @test-kind contract: a project can keep rendering such pages with observed.requestValidation: diagnostic.
+test('requestValidation diagnostic turns the refusal off', () => {
+  const off = { requestValidation: 'diagnostic' };
+  assert.equal(pageQueryRefusal(address('/?probe=%3Cb%3E'), off), null);
+  assert.equal(pagePathRefusal(address('/a%26b/'), off), null);
+});
+
+// @test-kind contract: an observed setting names its evidence and one of its known values.
 test('query validation configuration requires site evidence and a known mode', () => {
   assert.equal(observedConfig(observed).requestValidation, 'aspnet-query');
   assert.throws(() => observedConfig({ requestValidation: 'aspnet-query' }), /evidence/);
@@ -97,27 +100,35 @@ async function start(t, options) {
   return simulator;
 }
 
-test('observed page rejection precedes Liquid rendering, retains safe queries and checks duplicate values', async (t) => {
-  const app = await start(t, { observed });
-  for (const query of ['?probe=%3Cb%3Eowned%3C%2Fb%3E', '?probe=left%3Cright', '?probe=%3Cb%3Efirst&probe=safe']) {
-    const response = await fetch(app.url + '/' + query);
-    assert.equal(response.status, 500);
+test('a refused address answers the error page of the site before Liquid runs', async (t) => {
+  const app = await start(t);
+  for (const path of [
+    '/?probe=%3Cb%3Eowned%3C%2Fb%3E',
+    '/?probe=left%3Cright',
+    '/?probe=%3Cb%3Efirst&probe=safe',
+    '/own%26ed/',
+    '/own%3Ced',
+  ]) {
+    const response = await fetch(app.url + path);
+    assert.equal(response.status, 500, path);
     const body = await response.text();
-    assert.match(body, /A potentially dangerous Request\.QueryString value was detected from the client/);
-    assert.doesNotMatch(body, /PAGE-LIQUID-RENDERED|owned|left&lt;right/);
+    assert.match(body, /<title>We're sorry, but something went wrong \(500\)<\/title>/);
+    assert.match(body, /Error ID # \[[0-9a-f-]{36}\]/);
+    assert.doesNotMatch(body, /PAGE-LIQUID-RENDERED|owned|own&|left</);
   }
-  const safe = await fetch(app.url + '/?probe=a%26b%22c');
+  const safe = await fetch(app.url + '/?probe=a%26b%22c&%3Cb%3E=name');
   assert.equal(safe.status, 200);
   assert.match(await safe.text(), /PAGE-LIQUID-RENDERED:\[a&amp;b&quot;c\]/);
-  assert.deepEqual(app.store.snapshot().tables.validationwidget, []);
+  const { diagnostics } = await (
+    await fetch(app.url + '/_sim/api/diagnostics', { headers: { 'x-sim-csrf': app.csrf } })
+  ).json();
+  const codes = new Set(diagnostics.map((item) => item.code));
+  assert.ok(codes.has('PAGE_QUERY_REQUEST_VALIDATION') && codes.has('PAGE_PATH_REQUEST_VALIDATION'));
 });
 
-test('the default retains page rendering and observed validation does not scan Web API JSON or filters', async (t) => {
-  const normal = await start(t);
-  const response = await fetch(normal.url + '/?probe=%3Cb%3Eowned%3C%2Fb%3E');
-  assert.equal(response.status, 200);
-  assert.match(await response.text(), /PAGE-LIQUID-RENDERED:\[&lt;b&gt;owned&lt;\/b&gt;\]/);
-  const app = await start(t, { observed });
+// @test-kind contract: the recording covers page requests only, so the portal Web API keeps accepting markup in JSON and filters.
+test('the refusal does not scan Web API JSON or filters', async (t) => {
+  const app = await start(t);
   const title = '<b>API-only string</b><script>invented()</script>';
   const created = await fetch(app.url + '/_api/validationwidgets', {
     method: 'POST',
@@ -133,8 +144,8 @@ test('the default retains page rendering and observed validation does not scan W
   assert.equal((await filtered.json()).value[0].title, title);
 });
 
-test('GET-only query validation preserves page POST rendering and native form submission', async (t) => {
-  const app = await start(t, { observed });
+test('query validation leaves page POST rendering and native form submission unchecked', async (t) => {
+  const app = await start(t);
   const query = '?probe=%3Cb%3Eowned%3C%2Fb%3E';
   const postedPage = await fetch(app.url + '/' + query, {
     method: 'POST',

@@ -204,8 +204,26 @@ test('a condition on a column hidden by column security matches no row, and anot
   assert.equal(org.queryExpression(CUST, conditions, 'Or'), NAMED);
 });
 
-// @test-kind unproven: portal reads of a hidden column were not recorded; they keep reading it as empty, where only null and not-in match
-test('a portal visitor reads a hidden column as empty, and a direct caller who may read it gets the stored values', async (t) => {
+test('a portal visitor without a profile reads a secured column under the default authorization model', async (t) => {
+  const conditions = [
+    ...NEGATED.map(([filter]) => filter.replace('x_name', 'x_secret')),
+    '<condition attribute="x_secret" operator="null"/>',
+    '<condition attribute="x_secret" operator="not-null"/>',
+  ];
+  const expected = [...NEGATED.map((item) => item[3]), 'unnamed', NAMED];
+  const { app, page, api } = await portal(t, { conditions, fields: SECURED, data: secretRows });
+  assert.deepEqual(await page(), expected);
+  for (const [index, filter] of conditions.entries()) assert.equal(await api(filter), expected[index], filter);
+  const headers = signInHeaders(app, id(8), { roles: ['Reader'] });
+  const read = await fetch(`${app.url}/_api/x_orders?$select=x_code,x_secret&$orderby=x_code`, { headers });
+  assert.deepEqual(
+    (await read.json()).value.map((row) => row.x_secret),
+    ['Alpha', null],
+  );
+});
+
+// @test-kind unproven: under enhanced authorization no portal read of a hidden column was recorded; it keeps reading it as empty, where only null and not-in match
+test('a visitor under enhanced authorization reads a hidden column as empty, and a direct caller who may read it gets the stored values', async (t) => {
   const APP = id(90);
   const variable = `PAQ_NULL_OPERATORS_${process.pid}`;
   inventedSecret(t, variable);
@@ -266,16 +284,31 @@ test('a portal visitor reads a hidden column as empty, and a direct caller who m
   }
 });
 
-// @test-kind unproven: a comparison of two columns with a hidden one was not recorded; it follows the recorded rule for every other condition
 test('a comparison with a hidden column matches no row from either side', async (t) => {
   const org = await organization(t, { fields: SECURED, data: secretRows });
+  const unfiltered = query('').replace(
+    '<attribute name="x_code"/>',
+    '<attribute name="x_code"/><attribute name="x_secret"/>',
+  );
+  const rowsOf = async (caller) => {
+    const path = `/x_orders?fetchXml=${encodeURIComponent(unfiltered)}`;
+    return (await org.json(await org.request('GET', path, undefined, {}, caller), 200)).value;
+  };
+  assert.deepEqual(
+    (await rowsOf(CUST)).map((row) => row.x_secret ?? null),
+    [null, null],
+  );
   for (const [column, other] of [
     ['x_secret', 'x_name'],
     ['x_name', 'x_secret'],
   ]) {
-    const filter = `<condition attribute="${column}" operator="ne" valueof="${other}"/>`;
-    assert.equal(await org.webApi(CUST, query(filter)), '', filter);
-    assert.equal(org.fetchExpression(CUST, query(filter)), '', filter);
+    for (const operator of ['eq', 'ne']) {
+      const filter = `<condition attribute="${column}" operator="${operator}" valueof="${other}"/>`;
+      assert.equal(await org.webApi(CUST, query(filter)), '', filter);
+      assert.equal(org.fetchExpression(CUST, query(filter)), '', filter);
+    }
+    const equal = `<condition attribute="${column}" operator="eq" valueof="${other}"/>`;
+    assert.equal(await org.webApi(ADMIN, query(equal)), NAMED, 'an administrator gets the row');
   }
 });
 
