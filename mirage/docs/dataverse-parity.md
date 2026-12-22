@@ -500,7 +500,9 @@ mappings (16, every row) and, at Global (8), the table metadata and SharePoint p
 portal read still reaches the records its scope selects. Dataverse itself evaluates the record filters for the mapped
 user (a Canvas app or a workflow run as that user, `RetrieveUserPrivileges` reports `RecordFilter`): a record-filter
 grant reaches the rows its filter selects on every table, organization-owned ones included, and a grant whose filter is
-missing or cannot be evaluated reaches none. Mirage names a generated role after its web role; a hosted site names it
+missing reaches none. A part of a filter that Mirage cannot evaluate (an unknown operator or link type) never admits a
+row, also inside `not any`; another branch of an `or` still can. A role of team privileges only reaches the rows of the
+team that its filter admits. Mirage names a generated role after its web role; a hosted site names it
 `PowerPages_<hash>`.
 
 A Custom Access permission whose FetchXML joins other tables (`link-entity`) is disabled

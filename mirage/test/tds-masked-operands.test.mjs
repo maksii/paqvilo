@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { executeBatch } from '../lib/dataverse-tds-sql-eval.mjs';
 import { createSelfSignedCertificate } from '../lib/dataverse-tls.mjs';
-import { tdsLogin, tdsQuery, utf16 } from './support/tds-client.mjs';
+import { readTdsReply, tdsLogin, tdsQuery, utf16 } from './support/tds-client.mjs';
 import { APPS, startSecuredOrganization } from './support/secured-reads.mjs';
 
 const MESSAGE = 'Filtering on masked attributes without the read unmasked column permission is not allowed.';
@@ -163,6 +163,69 @@ test('a masked column is refused as an operand alike on the Web API and TDS; a r
       login.client.close();
     }
   } finally {
+    await harness.close();
+  }
+});
+
+// A masking rule applies to text and numbers (Microsoft Learn, "Create and manage masking rules").
+test('a masked number is masked text on the Web API and TDS, also beside a value of another type', async () => {
+  const certificate = createSelfSignedCertificate();
+  const id = (n) => `77777777-7777-4777-8777-00000000000${n}`;
+  const secured = (dataverseType, more) => ({ dataverseType, ...more, columnMetadata: { isSecured: true } });
+  const fields = {
+    x_qty: secured('int'),
+    x_rate: secured('decimal', { precision: 2 }),
+    x_total: secured('money'),
+    x_big: secured('bigint'),
+  };
+  const MASKED = { x_qty: '***45', x_rate: '***.45', x_total: '***.65', x_big: '****56' };
+  const harness = await startSecuredOrganization({
+    envPrefix: 'PAQ_TDS_MASKED_NUMBERS',
+    apps: { admin: APPS.admin },
+    tls: certificate,
+    mappings: {
+      x_bill: {
+        logicalName: 'x_bill',
+        entitySet: 'x_bills',
+        idColumn: 'x_billid',
+        nameColumn: 'x_name',
+        fields: { x_name: { dataverseType: 'nvarchar' }, ...fields },
+      },
+    },
+  });
+  let client;
+  try {
+    await harness.store.transact(() => {
+      const { tables } = harness.store.state;
+      tables.x_bill = [{ x_billid: id(1), x_name: 'A', x_qty: 12345, x_rate: 123.45, x_total: 987.65, x_big: 123456 }];
+      tables.maskingrule = [
+        {
+          maskingruleid: id(2),
+          name: 'x_InventedDigits',
+          regularexpression: String.raw`\d(?=.{2})`,
+          maskedcharacter: '*',
+        },
+      ];
+      tables.attributemaskingrule = Object.keys(fields).map((attributelogicalname, n) => ({
+        attributemaskingruleid: id(n + 3),
+        entityname: 'x_bill',
+        attributelogicalname,
+        maskingruleid: { id: id(2), logical_name: 'maskingrule' },
+      }));
+    });
+    const read = async (query) => (await harness.call('admin', 'GET', `x_bills?${query}`)).body.value[0];
+    const shown = await read(`$select=${Object.keys(fields)}`);
+    for (const [name, masked] of Object.entries(MASKED)) assert.equal(shown[name], masked, name);
+    assert.equal((await read('$select=x_total&UnMaskedData=true')).x_total, 987.65);
+
+    ({ client } = await tdsLogin(harness.transport.tdsPort, harness.tokens.admin, certificate.cert));
+    for (const [name, masked] of Object.entries(MASKED))
+      for (const expression of [name, `ISNULL(${name}, 0)`, `COALESCE(${name}, 0)`, `IIF(1 = 1, ${name}, 0)`]) {
+        const reply = await tdsQuery(client, `SELECT ${expression} AS v FROM x_bill UNION ALL SELECT 5`);
+        assert.deepEqual(readTdsReply(reply)[0].rows, [[masked], ['5']], expression);
+      }
+  } finally {
+    client?.close();
     await harness.close();
   }
 });

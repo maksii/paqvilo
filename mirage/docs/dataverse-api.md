@@ -343,7 +343,9 @@ target answers 401 `0x80040225`; an unknown `MSCRMCallerID` answers 404 `0x80040
 (`Code`, `Description`, `ErrorCode`, ...), not the envelope. Metadata writes and metadata messages (table, column,
 relationship, option set and key definitions, publish, solution import, export and component messages) check the
 privilege against the intersection of the caller's and the impersonated user's privileges: an administrator
-impersonating a user without it gets 403 `0x80040220` naming the impersonated principal.
+impersonating a user without it gets 403 `0x80040220` naming the impersonated principal. A row needs both users as
+well, each by a privilege or by a share with that user or one of its teams: a row shared with only one of them is not
+reachable unless the other reaches it by a privilege.
 
 ### Creating related rows
 
@@ -920,8 +922,8 @@ local token matcher: no distributed index, Lucene, fuzzy matching, boosting or p
     column permission is not allowed." TDS applies the same rule and answers error 50000 with that message for a masked
     column in `WHERE`, `JOIN ... ON`, `GROUP BY`, `HAVING`, `ORDER BY` (expression, name or ordinal), `DISTINCT`,
     `UNION` without `ALL`, or as an aggregate argument (`COUNT(column)` is allowed, `COUNT(DISTINCT column)` is not).
-    The select list and `UNION ALL` show the masked value. A scalar subquery that returns a masked column compares the
-    masked text, so a guess of the clear value matches no row.
+    The select list and `UNION ALL` show the masked value; a masked number is text (`nvarchar`) in TDS. A scalar
+    subquery that returns a masked column compares the masked text, so a guess of the clear value matches no row.
   - `ExecuteCosmosSqlQuery` documents, `InitializeFrom` answers and the `ExportRetainedData` workbook carry hidden
     columns as null and masked columns masked.
 
@@ -1005,13 +1007,23 @@ numbers and texts of TDS refusals are local choices, not captured answers.
 - Statements: `SELECT` with `DISTINCT`, `TOP n [PERCENT]`, aliases, `*` and `alias.*`, `SELECT @v = expr`, `DECLARE`
   and `SET`, separated by `;` or a line break; `GO` ends a batch. Output column names must be unique and every
   expression column needs an alias (`SELECT COUNT(*) AS n`). Parameterized client queries arrive as `sp_executesql` RPC
-  calls, the only procedure accepted; `EXEC` in batch text is refused.
+  calls, the only procedure accepted; `EXEC` in batch text is refused. A parameter keeps the type it was sent as, so a
+  decimal compares as a number and a date as a point in time.
+- `SELECT @v = expr` follows `ORDER BY` and `TOP`: the last of the ordered and limited rows decides the value, and each
+  row reads what the row before it assigned.
+- Types: column values, literals and parameters convert by T-SQL data type precedence, so text beside a number, date or
+  bit converts to that type (error 241 or 245 when it cannot) and `CASE`, `COALESCE`, `ISNULL` and `UNION` give one type
+  for all their branches. Date text without a style is ISO (a trailing `Z` is accepted), `yyyymmdd` or `mm/dd/yyyy`.
+  `char`, `varchar` and `nchar` columns reach the client as `nvarchar`.
 - Sources: `dbo` tables and derived tables (alias required). Joins: `INNER`, `LEFT`, `RIGHT`, `FULL` (optional
-  `OUTER`), `CROSS JOIN`, `CROSS APPLY` and `OUTER APPLY` over a derived table.
+  `OUTER`), `CROSS JOIN`, `CROSS APPLY` and `OUTER APPLY` over a derived table. One statement may build 1,000,000
+  intermediate rows (error 40000 past that, a local limit): a join whose `ON` clause compares columns for equality counts
+  only the pairs that are equal, any other join every pair. A subquery that reads nothing of the outer row runs once.
 - Clauses: `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY` (expressions or ordinals), `UNION`, `UNION ALL`. Predicates:
   comparisons, `LIKE` (see [Dataverse queries](dataverse-parity.md)), `BETWEEN`, `IN`, `IS NULL`, `EXISTS`, `CASE`,
   scalar and derived subqueries, `ANY`, `SOME`, `ALL`.
 - Aggregates: `AVG`, `COUNT`, `COUNT_BIG`, `MAX`, `MIN`, `STRING_AGG`, `SUM`, `STDEV`, `STDEVP`, `VAR`, `VARP`.
+  `DATEADD`, `DATEDIFF`, `DATEPART` and `DATENAME` take the datepart as a bare name or an abbreviation (`day`, `dd`).
   Scalar functions model T-SQL semantics (string, date, math, null handling, `CAST`, `CONVERT`, `TRY_CONVERT`); the
   `tds-sql` parity cases compare their results with Microsoft SQL Server.
 - Refused: `CHECKSUM_AGG`, `GROUPING`, window functions (`OVER`), CTEs (`WITH`), `OFFSET`/`FETCH`, `EXCEPT`,

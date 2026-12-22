@@ -6,13 +6,14 @@
 //   row(columns, values)               -> Buffer, ROW token
 //   nbcRow(columns, values)            -> Buffer, NBCROW token (null bitmap; NULL columns carry no data)
 //   encodeTypedValue(column, value)    -> Buffer, TYPE_INFO + value (sp_executesql parameter form)
-//   decodeTypedValue(buffer, offset)   -> { value, type, next }
+//   decodeTypedValue(buffer, offset)   -> { value, type, next, length?, precision?, scale? }
 //   decodeRow(columns, buffer, offset) -> { values, next } for ROW or NBCROW
 //   row and nbcRow convert each value to the column's wire input with a module-local helper.
 //
 // column: { name, type, length?, precision?, scale?, nullable? (default true) }
 //   type: int bigint smallint tinyint bit float real money decimal numeric
 //         datetime smalldatetime date datetime2 uniqueidentifier nvarchar
+//   char, varchar and nchar columns are written as nvarchar, which holds every character of the text model
 //   nvarchar: length 1-4000 characters; undefined or 'max' is NVARCHAR(MAX) (PLP, chunked)
 //   decimal/numeric: precision 1-38 (default 18), scale 0-precision (default 0)
 //   datetime2: scale 0-7 (default 7)
@@ -25,7 +26,7 @@
 //   smalldatetime: 'YYYY-MM-DD hh:mm:00' (minutes; seconds round to the nearest minute in).
 //   uniqueidentifier: 'XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX' (decoded upper case).
 //   nvarchar: string.
-// ponytail: time, datetimeoffset, varchar, smallmoney and sql_variant are not implemented;
+// ponytail: time, datetimeoffset, varchar parameters, smallmoney and sql_variant are not implemented;
 //   add each when a catalog column needs it.
 
 import { decimalParts, decimalText } from './exact-numeric.mjs';
@@ -136,12 +137,18 @@ export function encodeTypedValue(column, value) {
   return Buffer.concat([typeInfo(d), encodeValue(d, value)]);
 }
 
+// The declared size of a decoded value's type: characters of nvarchar ('MAX' for nvarchar(max)), digits of a decimal.
+function sizeOf(d) {
+  if (d.id === TYPE_ID.nvarchar) return { length: d.plp ? 'MAX' : d.maxBytes / 2 };
+  return d.precision === undefined ? {} : { precision: d.precision, scale: d.scale };
+}
+
 // Any decode failure, including a Buffer read past the payload, is reported as a protocol error.
 export function decodeTypedValue(buffer, offset = 0) {
   try {
     const { d, next } = parseTypeInfo(buffer, offset);
     const { value, next: end } = decodeValue(d, buffer, next);
-    return { value, type: d.type, next: end };
+    return { value, type: d.type, next: end, ...sizeOf(d) };
   } catch (error) {
     if (error instanceof TdsProtocolError) throw error;
     throw new TdsProtocolError(`malformed typed value at byte ${offset}: ${error.message}`);
@@ -210,6 +217,10 @@ function normalize(column) {
     case 'nvarchar':
       normalizeNvarchar(column, d);
       break;
+    case 'char':
+    case 'nchar':
+    case 'varchar':
+      return normalize({ ...column, type: 'nvarchar', length: nvarcharLength(column.length) });
     default:
       throw new TypeError(`unsupported TDS column type: ${t}`);
   }
@@ -233,6 +244,11 @@ function normalizeDatetime2(column, d) {
   const scale = column.scale ?? 7;
   if (!Number.isInteger(scale) || scale < 0 || scale > 7) throw new RangeError(`datetime2 scale ${scale} out of range`);
   Object.assign(d, { id: TYPE_ID.datetime2, scale });
+}
+
+// The nvarchar length that holds a character column; past 4000 characters, or without a length, it is nvarchar(max).
+function nvarcharLength(length) {
+  return Number.isInteger(length) && length >= 0 && length <= 4000 ? Math.max(length, 1) : 'max';
 }
 
 function normalizeNvarchar(column, d) {

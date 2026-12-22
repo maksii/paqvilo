@@ -3,6 +3,7 @@
 import { FORMATTED, LOOKUP_LOGICAL } from './webapi-format.mjs';
 import { DataError } from './data-error.mjs';
 import { relationshipsOf } from './dataverse-standard.mjs';
+import { decimalParts, decimalText, isExactNumeric, roundNumeric } from './exact-numeric.mjs';
 
 // ponytail: fixed lengths for text and the synthesized name columns; the endpoint's real lengths are not documented.
 // Text without a maxLength and the name columns are nvarchar(4000); a longer result value widens its column.
@@ -118,6 +119,61 @@ export function projectRow(table, storeRow, formatted) {
     else if (kind === 'lookupType') row[name] = formatted[`${attribute}${LOOKUP_LOGICAL}`] ?? null;
     else if (Object.hasOwn(formatted, attribute)) row[name] = formatted[attribute] ?? null;
     else row[name] = storeRow?.[attribute.replace(/^_(.+)_value$/, '$1')] ?? null;
+  }
+  return row;
+}
+
+const DATETIME_TEXT = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}\S*))?$/;
+const TIME_ZONE = /(?:Z|[+-]\d{2}:\d{2})$/;
+const MONEY_SCALE = 4;
+const CONVERTED_TYPES = new Set(['datetime', 'money', 'decimal', 'bigint']);
+
+// Date text of a row as a UTC Date. Text without a zone is UTC and text without a time is midnight.
+function sqlDate(value) {
+  const m = DATETIME_TEXT.exec(value);
+  if (!m) return value;
+  const time = m[2] ?? '00:00';
+  const date = new Date(`${m[1]}T${time}${TIME_ZONE.test(time) ? '' : 'Z'}`);
+  return Number.isNaN(date.getTime()) ? value : date;
+}
+
+// The exact decimal parts of a number or numeric text; null for anything else, such as the text of a masked column.
+function numericParts(value) {
+  if (!isExactNumeric(value) && !['number', 'bigint', 'string'].includes(typeof value)) return null;
+  try {
+    return decimalParts(value);
+  } catch {
+    return null;
+  }
+}
+
+function sqlDecimal(value, scale) {
+  const parts = numericParts(value);
+  if (!parts) return value;
+  const rounded = parts.scale > scale ? decimalParts(roundNumeric(decimalText(parts), scale)) : parts;
+  const coefficient = rounded.coefficient * 10n ** BigInt(scale - rounded.scale);
+  return { decimal: decimalText({ coefficient, scale }) };
+}
+
+function sqlBigint(value) {
+  const parts = numericParts(value);
+  return parts?.scale === 0 ? parts.coefficient : value;
+}
+
+/**
+ * A projected row in the evaluator's value model (dataverse-tds-sql-functions.mjs): money and decimal as exact text of the
+ * column scale, bigint as a BigInt, datetime as a UTC Date. An empty text in such a column is NULL; any other value the
+ * column type cannot read, such as the text of a masked column, stays as it is.
+ */
+export function sqlRow(table, row) {
+  for (const { name, sqlType, scale } of table.columns) {
+    const value = row[name];
+    if (value === null || value === undefined || !CONVERTED_TYPES.has(sqlType)) continue;
+    if (value === '') row[name] = null;
+    else if (sqlType === 'datetime') row[name] = sqlDate(value);
+    else if (sqlType === 'money') row[name] = sqlDecimal(value, MONEY_SCALE);
+    else if (sqlType === 'decimal') row[name] = sqlDecimal(value, scale ?? 0);
+    else row[name] = sqlBigint(value);
   }
   return row;
 }
