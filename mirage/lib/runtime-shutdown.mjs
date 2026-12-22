@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import { endLeftoverGroups, leftoverGroupCount } from '../../lense/child-groups.mjs';
 import { launcherLost } from '../../lense/launcher-link.mjs';
 import { onShutdownSignals, shutdownSignalCounter } from '../../lense/signal-forwarding.mjs';
@@ -77,6 +78,26 @@ export function shutdownRequest() {
 }
 
 /**
+ * Marks the discovery record of a runtime that begins to stop, before a listener closes: from then on status says so and
+ * a further stop waits for the runtime although it refuses requests. The file is replaced whole. A record that cannot be
+ * marked only loses this hint; the shutdown goes on.
+ */
+function markStopping(discovery) {
+  const temporary = `${discovery}.${process.pid}.tmp`;
+  try {
+    const record = JSON.parse(fsSync.readFileSync(discovery, 'utf8'));
+    fsSync.writeFileSync(temporary, JSON.stringify({ ...record, stopping: true }, null, 2));
+    fsSync.renameSync(temporary, discovery);
+  } catch {
+    try {
+      fsSync.rmSync(temporary, { force: true });
+    } catch {
+      /* the folder refuses changes */
+    }
+  }
+}
+
+/**
  * Register shutdown only for the runtime and discovery path created by this command. When the launcher of the runtime
  * is gone, the dev servers it recorded in `stateDir` are ended as well: nobody else is left to do it. A stop that takes
  * longer says on stderr what it waits for; `pending()` gives the counts of each host (stop-progress.mjs). `request` is the
@@ -114,6 +135,7 @@ export function registerRuntimeShutdown({
       input?.removeListener('data', data);
       const closing = Promise.resolve().then(async () => {
         let closeError;
+        markStopping(discovery);
         try {
           await close();
         } catch (error) {

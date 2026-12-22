@@ -25,6 +25,7 @@ import {
   readEnvSettings,
   sourceRootVariable,
 } from '../config.mjs';
+import { fileProblem } from '../file-failure.mjs';
 import { portalSourceDir } from '../portal-model.mjs';
 import { sourceSelectionText } from '../source-reports.mjs';
 import { catalogueStateFile, sourceBinding } from '../../mirage/lib/source-state.mjs';
@@ -279,6 +280,15 @@ const isFile = (file) => {
     return fsSync.statSync(file).isFile();
   } catch {
     return false;
+  }
+};
+/** Whether nothing is at the path. A folder, or a file that cannot be read, is there: its own refusal says what is wrong. */
+const isMissing = (file) => {
+  try {
+    fsSync.statSync(file);
+    return false;
+  } catch (error) {
+    return ['ENOENT', 'ENOTDIR'].includes(error.code);
   }
 };
 const realpath = (target) => {
@@ -958,6 +968,18 @@ function probeSignal(signal, timeout) {
   return limits.length ? AbortSignal.any(limits) : undefined;
 }
 
+/** The error codes a portal runtime answers every request with while it closes. */
+const CLOSING_CODES = new Set(['SimulatorClosing', 'SIMULATOR_CLOSING']);
+/** Whether an answer of a runtime says that it is shutting down. */
+async function saysClosing(response) {
+  if (response.status !== 503) return false;
+  try {
+    return CLOSING_CODES.has((await response.json())?.error?.code);
+  } catch {
+    return false;
+  }
+}
+
 async function probeRuntime(url, fallbackSite = null, { signal, timeout = 2500 } = {}) {
   signal?.throwIfAborted();
   const outcome = (probe, runtime = null) => ({ probe, runtime });
@@ -973,7 +995,7 @@ async function probeRuntime(url, fallbackSite = null, { signal, timeout = 2500 }
       return outcome(PROBE_NO_ANSWER);
     }
     if (response.status === 404) continue;
-    if (!response.ok) return outcome(PROBE_REFUSED);
+    if (!response.ok) return { ...outcome(PROBE_REFUSED), stopping: await saysClosing(response) };
     try {
       return outcome(PROBE_ANSWERED, answeredRuntime(await response.json(), fallbackSite));
     } catch (error) {
@@ -1048,13 +1070,84 @@ function recordedPortals(record) {
 }
 
 /**
+ * Whether something listens at the loopback `url`. A busy runtime does: the system accepts its connections. An address
+ * that neither accepts nor refuses in a second counts as in use.
+ */
+function listens(url) {
+  const { hostname, port } = new URL(url);
+  return new Promise((resolve) => {
+    const socket = net.connect({ host: hostname.replace(/^\[|\]$/g, ''), port: Number(port || 80) });
+    const settle = (value) => {
+      socket.destroy();
+      resolve(value);
+    };
+    socket.setTimeout(1000, () => settle(true));
+    socket.once('connect', () => settle(true));
+    socket.once('error', () => settle(false));
+  });
+}
+
+/**
+ * Whether a discovery file was left behind by a runtime that is gone, while another program now has its PID: nothing
+ * listens at its addresses, and the process with that PID started later than the runtime (lockOwnership). Reading the
+ * start of a process can start a helper, so a record whose address accepts a connection is never judged; one whose
+ * start cannot be read is kept.
+ */
+async function leftBehind(record, file, { signal }) {
+  const urls = [record.url, ...(record.portals ?? []).map((portal) => portal?.url)].filter((url) => loopbackUrl(url));
+  for (const url of urls) if (await listens(url)) return false;
+  const running = record.running ?? record.portals?.find((portal) => portal?.running)?.running;
+  try {
+    const written = (await fs.stat(file)).mtimeMs;
+    const started = Date.parse(running?.startedAt);
+    const holder = { pid: record.pid, at: Number.isFinite(started) ? started : written };
+    // A runtime that took over the PID and the file meanwhile wrote it anew.
+    return (await lockOwnership(holder, { signal })) === 'reused' && (await fs.stat(file)).mtimeMs === written;
+  } catch {
+    return false;
+  }
+}
+
+/** The sessions one discovery record lists; `probe` asks the runtime at each of their addresses. */
+async function recordSessions(record, file, { probe, signal, probeTimeout }) {
+  const listed = [];
+  for (const entry of recordedPortals(record)) {
+    signal?.throwIfAborted();
+    const asked = probe
+      ? await probeRuntime(entry.url, entry.id ?? null, { signal, timeout: probeTimeout })
+      : { probe: PROBE_NOT_PROBED, runtime: null };
+    listed.push({
+      ...entry,
+      discovery: file,
+      processAlive: true,
+      ready: Boolean(asked.runtime) && !companionStopped(asked.runtime),
+      probe: asked.probe,
+      // The runtime said so, or marked its record when its shutdown began (mirage/lib/runtime-shutdown.mjs).
+      ...(asked.stopping || entry.stopping ? { ready: false, stopping: true } : {}),
+      runtime: withoutRunning(asked.runtime),
+      running: sessionRunning(asked.runtime?.running, entry.running),
+    });
+  }
+  return listed;
+}
+
+/**
  * Discovered Mirage portals; `probe` asks each live process whether its runtime answers. `ready` is true for a runtime
  * that answered; `probe` says what the question showed (see probeRuntime), so a caller can tell a runtime that gave
- * no answer in time from one that is not ready.
+ * no answer in time from one that is not ready. The file of a runtime that is gone is removed, also when another
+ * program has its PID now (leftBehind); `owned(record, file)` says that the recorded process is known to run.
  */
 export async function discoveries(
   paths = DEFAULT_PATHS,
-  { probe = true, signal, probeTimeout, alive = isAlive, hostName = lockHost(), isForeign } = {},
+  {
+    probe = true,
+    signal,
+    probeTimeout,
+    alive = isAlive,
+    hostName = lockHost(),
+    isForeign,
+    owned = async () => false,
+  } = {},
 ) {
   const sessions = [];
   const foreign = await foreignDiscoveries(paths, hostName, isForeign, alive);
@@ -1062,27 +1155,17 @@ export async function discoveries(
     signal?.throwIfAborted();
     // Another host's runtime: its PID says nothing here, so it is neither listed nor removed.
     if (foreign(record, file)) continue;
-    const processAlive = alive(record.pid);
-    if (!processAlive) {
-      await fs.rm(file, { force: true }).catch(() => {});
+    const forget = () => fs.rm(file, { force: true }).catch(() => {});
+    if (!alive(record.pid)) {
+      await forget();
       continue;
     }
-    for (const entry of recordedPortals(record)) {
-      signal?.throwIfAborted();
-      const asked =
-        processAlive && probe
-          ? await probeRuntime(entry.url, entry.id ?? null, { signal, timeout: probeTimeout })
-          : { probe: PROBE_NOT_PROBED, runtime: null };
-      sessions.push({
-        ...entry,
-        discovery: file,
-        processAlive,
-        ready: Boolean(asked.runtime) && !companionStopped(asked.runtime),
-        probe: asked.probe,
-        runtime: withoutRunning(asked.runtime),
-        running: sessionRunning(asked.runtime?.running, entry.running),
-      });
-    }
+    const listed = await recordSessions(record, file, { probe, signal, probeTimeout });
+    // A caller that supplies its own liveness answers for the process: the system's table is not asked about it.
+    const silent = listed.every((session) => [PROBE_NO_ANSWER, PROBE_NOT_PROBED].includes(session.probe));
+    if (silent && alive === isAlive && !(await owned(record, file)) && (await leftBehind(record, file, { signal })))
+      await forget();
+    else sessions.push(...listed);
   }
   return sessions.sort((a, b) => a.pid - b.pid);
 }
@@ -1093,8 +1176,9 @@ const anySignal = (...signals) => {
 };
 
 /**
- * Asks the runtime at `url` to shut down. There is no elapsed limit: a runtime that answers late under load still
- * stops gracefully instead of being signalled, and the caller's `signal` or interrupt ends the wait.
+ * Asks the runtime at `url` to shut down: true when it accepts, or answers that it is already shutting down. There is no
+ * elapsed limit: a runtime that answers late under load still stops gracefully instead of being signalled, and the
+ * caller's `signal` ends the wait.
  */
 async function requestShutdown(url, { signal } = {}) {
   if (!loopbackUrl(url)) return false;
@@ -1105,7 +1189,7 @@ async function requestShutdown(url, { signal } = {}) {
       prefix = '/__sim/api';
       response = await fetch(new URL(`${prefix}/state?summary=1`, url), { signal });
     }
-    if (!response.ok) return false;
+    if (!response.ok) return await saysClosing(response);
     const state = await response.json();
     if (typeof state.csrf !== 'string' || !state.csrf) return false;
     const stopped = await fetch(new URL(`${prefix}/shutdown`, url), {
@@ -1113,10 +1197,30 @@ async function requestShutdown(url, { signal } = {}) {
       headers: { 'x-sim-csrf': state.csrf },
       signal,
     });
-    return stopped.status === 202;
+    return stopped.status === 202 || (await saysClosing(stopped));
   } catch {
     return false;
   }
+}
+
+/** After Ctrl+C, how long a runtime that was asked to stop may still answer before it is signalled. */
+const ANSWER_AFTER_INTERRUPT_MS = 1000;
+
+/** The signal of the shutdown requests of one stop: the caller's, or `graceMs` after its interrupt; `release()` ends it. */
+function requestSignal(signal, interrupt, graceMs) {
+  if (!interrupt) return { signal, release() {} };
+  const late = new AbortController();
+  let timer;
+  const interrupted = () => (timer = setTimeout(() => late.abort(interrupt.reason), graceMs));
+  if (interrupt.aborted) interrupted();
+  else interrupt.addEventListener('abort', interrupted, { once: true });
+  return {
+    signal: anySignal(signal, late.signal),
+    release() {
+      clearTimeout(timer);
+      interrupt.removeEventListener('abort', interrupted);
+    },
+  };
 }
 
 /**
@@ -1124,8 +1228,9 @@ async function requestShutdown(url, { signal } = {}) {
  * acted on while its PID still has the recorded start identity; entries of exited processes (or of a
  * reused PID) are pruned, and discovery files of exited processes are removed. An acknowledged shutdown is
  * waited for until the runtime exits; `interrupt` (Ctrl+C) or `signal` ends the wait; after an interrupt a runtime
- * still running gets the grace before it is ended. A wait that takes longer is reported on stderr with what the runtime
- * still does (`notice`: stop-progress.mjs).
+ * still running gets the grace before it is ended. A runtime that another stop has already told to shut down is waited
+ * for in the same way. Every runtime is asked and waited for on its own, so one that does not answer holds up no other.
+ * A wait that takes longer is reported on stderr with what the runtime still does (`notice`: stop-progress.mjs).
  */
 /* NOSONAR: single-pass routine, splitting it would change shared state */ export async function stopOwnedSessions({
   paths = DEFAULT_PATHS,
@@ -1192,8 +1297,14 @@ async function requestShutdown(url, { signal } = {}) {
       /* already stopped */
     }
   };
-  const results = [];
-  for (const entry of targets) {
+  // The mark of a runtime that is shutting down, read now: it is written when its shutdown begins.
+  const markedStopping = async (entry) =>
+    (await discoveryRecords(paths)).some(
+      ({ record, file }) => record.pid === entry.pid && record.stopping === true && !elsewhere(record, file),
+    );
+  const asking = requestSignal(signal, interrupt, Math.min(deadline, ANSWER_AFTER_INTERRUPT_MS));
+  const unanswered = new Set(targets);
+  const ask = async (entry) => {
     const record = records.find((item) => item.record.pid === entry.pid && !elsewhere(item.record, item.file))?.record;
     // The recorded URL is ours; a discovery URL is only used while ours is not known yet (starting).
     const urls = [
@@ -1201,41 +1312,55 @@ async function requestShutdown(url, { signal } = {}) {
         entry.url ? [entry.url] : [record?.url, ...(record?.portals ?? []).map((portal) => portal.url)].filter(Boolean),
       ),
     ];
-    let graceful = false,
-      answered = null;
-    for (const url of urls)
-      if (!graceful && (graceful = await requestShutdown(url, { signal: anySignal(signal, interrupt) })))
-        answered = url;
-    if (!graceful) await force(entry, 'SIGTERM');
+    let answered = null;
+    for (const url of urls) if (!answered && (await requestShutdown(url, { signal: asking.signal }))) answered = url;
+    const graceful = Boolean(answered) || (await markedStopping(entry));
+    unanswered.delete(entry);
     // A runtime that answered its shutdown at its published URL was serving, as status reports it, even when its
     // ownership record still holds the start-up placeholder (ready: false, no URL).
-    results.push({ entry, graceful, url: entry.url ?? answered, ready: entry.ready !== false || Boolean(answered) });
-  }
+    return { entry, graceful, url: entry.url ?? answered, ready: entry.ready !== false || Boolean(answered) };
+  };
+  // Ctrl+C ends the wait for an acknowledged shutdown; whatever still runs then gets `deadline` to exit before SIGKILL.
+  let interruptedAt = 0;
+  const noteInterrupt = () => (interruptedAt = Date.now());
+  interrupt?.addEventListener('abort', noteInterrupt, { once: true });
   // A runtime that acknowledged its shutdown is waited for until it exits; one that did not gets `deadline` to exit
   // by itself. After that the runtime is ended, never reported on elapsed time alone.
-  const acked = new Set(results.filter((item) => item.graceful).map((item) => item.entry));
-  let graceEnd = Date.now() + deadline;
-  // Ctrl+C ends the wait for an acknowledged shutdown; whatever still runs then gets `deadline` to exit before SIGKILL.
-  const extend = () => (graceEnd = Math.max(graceEnd, Date.now() + deadline));
-  interrupt?.addEventListener('abort', extend, { once: true });
-  const waiting = () =>
-    targets.some((entry) => alive(entry.pid) && ((acked.has(entry) && !interrupt?.aborted) || Date.now() < graceEnd));
-  const untilExit = async () => {
+  const untilExit = async (entry, graceful) => {
+    const since = Date.now();
+    const waiting = () =>
+      alive(entry.pid) && ((graceful && !interrupt?.aborted) || Date.now() < Math.max(since, interruptedAt) + deadline);
     while (waiting() && !signal?.aborted) await sleep(100);
   };
+  const stopOne = async (entry) => {
+    const result = await ask(entry);
+    if (!result.graceful) await force(entry, 'SIGTERM');
+    await untilExit(entry, result.graceful);
+    // POSIX signals can be handled; force only the process that still has the recorded identity.
+    if (alive(entry.pid)) await force(entry, 'SIGKILL');
+    // A process that was ended exits: the wait for it has no time limit and ends with the caller's signal. One that
+    // could not be ended (its identity unread, or the system refused) is not waited for and is reported as remaining.
+    while (ended.has(entry) && !hasExited(entry.pid, alive) && !signal?.aborted) await sleep(100);
+    return result;
+  };
+  const running = () =>
+    targets
+      .filter((entry) => alive(entry.pid))
+      .map((entry) => ({ pid: entry.pid, log: entry.log, unanswered: unanswered.has(entry) }));
+  let results;
   try {
-    await announceStoppingRuntimes(untilExit(), () => targets.filter((entry) => alive(entry.pid)), {
+    // Every stop settles first: a failure of one must not leave the others running unattended.
+    const settled = await announceStoppingRuntimes(Promise.allSettled(targets.map(stopOne)), running, {
       hint: interrupt && 'Press Ctrl+C to end it without waiting.',
       ...notice,
     });
+    const failed = settled.find((result) => result.status === 'rejected');
+    if (failed) throw failed.reason;
+    results = settled.map((result) => result.value);
   } finally {
-    interrupt?.removeEventListener('abort', extend);
+    asking.release();
+    interrupt?.removeEventListener('abort', noteInterrupt);
   }
-  // POSIX signals can be handled; force only the process that still has the recorded identity.
-  for (const entry of targets) if (alive(entry.pid)) await force(entry, 'SIGKILL');
-  // A process that was ended exits: the wait for it has no time limit and ends with the caller's signal. One that
-  // could not be ended (its identity unread, or the system refused) is not waited for and is reported as remaining.
-  while ([...ended].some((entry) => !hasExited(entry.pid, alive)) && !signal?.aborted) await sleep(100);
   const remaining = [];
   for (const entry of targets) {
     if (hasExited(entry.pid, alive)) continue;
@@ -1387,7 +1512,6 @@ export async function mirageStatus(
   const recorded = await ownedSessions(paths);
   const isForeign = await foreignJudge(recorded, { hostName, alive, identityOf, signal });
   const owned = recorded.filter((entry) => !isForeign(entry));
-  const found = await discoveries(paths, { signal, probeTimeout, alive, hostName, isForeign });
   // Each record's PID is read once, against the identity that record names.
   const reads = new Map();
   const ours = (entry) => {
@@ -1401,6 +1525,18 @@ export async function mirageStatus(
       );
     return reads.get(key);
   };
+  const ownerOf = (pid, file) => owned.find((item) => item.pid === pid && item.discovery === file);
+  const found = await discoveries(paths, {
+    signal,
+    probeTimeout,
+    alive,
+    hostName,
+    isForeign,
+    owned: async (record, file) => {
+      const owner = ownerOf(record.pid, file);
+      return Boolean(owner?.processIdentity && (await ours(owner)));
+    },
+  });
   const sessions = [];
   const outsideCatalogue = (owner) => {
     const file = owner?.identity?.scope?.configFile;
@@ -1409,7 +1545,7 @@ export async function mirageStatus(
     return file && !samePath(file, catalogueFile);
   };
   for (const session of found) {
-    const owner = owned.find((item) => item.pid === session.pid && item.discovery === session.discovery);
+    const owner = ownerOf(session.pid, session.discovery);
     if (outsideCatalogue(owner)) continue;
     const isOwned = Boolean(owner && session.processAlive && owner.processIdentity && (await ours(owner)));
     sessions.push({
@@ -1418,7 +1554,9 @@ export async function mirageStatus(
       // A runtime this toolkit recorded as ready, whose process still has the recorded identity, stays ready when a
       // probe got no answer in time: a busy runtime answers late. Only an answer (or the process ending, which
       // removes the session) changes what is known about it.
-      ready: session.ready || (session.probe === PROBE_NO_ANSWER && isOwned && owner.ready === true),
+      ready:
+        session.ready ||
+        (session.probe === PROBE_NO_ANSWER && isOwned && owner.ready === true && session.stopping !== true),
       adminUrl: session.adminUrl ?? (session.url ? adminUrlOf(session.url) : null),
       owned: isOwned,
       simulation: session.runtime?.simulation ?? owner?.identity?.simulation ?? null,
@@ -1472,6 +1610,12 @@ function recordedSources(identity, catalogueFile) {
 }
 
 // ---- configuration
+
+function assertProjectFile(file) {
+  if (isDirectory(file)) throw new Error(`--project ${file} ${fileProblem('EISDIR')}.`);
+  if (!isFile(file)) throw new Error(`--project file not found: ${path.resolve(file)}. Pass an existing file.`);
+}
+
 /**
  * The configuration `paqvilo mirage <action>` runs with for the options of its command line (lense/cli.mjs): a
  * standalone runtime's own configuration, else the catalogue site's. Status selects as stop does, so it reads the same
@@ -1488,10 +1632,9 @@ export async function mirageCommandConfiguration(
   if (action === 'status') return statusConfiguration(values, env);
   if (action === 'whoami') return whoamiConfiguration(values, env);
   // A removed catalogue still names its ownership folder: stop selects there as status does (stopRemovedCatalogue).
-  if (action === 'stop' && values.config && !isFile(values.config)) return null;
+  if (action === 'stop' && values.config && isMissing(values.config)) return null;
   if (action === 'stop' && (await removedSite(values, env))) return null;
-  if (values.project && action !== 'stop' && !isFile(values.project))
-    throw new Error(`--project file not found: ${path.resolve(values.project)}. Pass an existing file.`);
+  if (values.project && action !== 'stop') assertProjectFile(values.project);
   if (values.pick && !values.project) await pick?.(values);
   const standalone = await standaloneConfiguration(values, action, env);
   if (standalone) return standalone;
@@ -1548,7 +1691,7 @@ async function whoamiSelection(values, env) {
       throw new Error('--url names the address to ask; it cannot be combined with --config, --site or --env');
     return null;
   }
-  if (!values.config && !values.site && !values.env && !isFile(path.resolve('paqvilo.config.yml'))) return null;
+  if (!values.config && !values.site && !values.env && isMissing(path.resolve('paqvilo.config.yml'))) return null;
   const standalone = await standaloneConfiguration(values, 'whoami', env);
   try {
     if (!standalone)
@@ -1563,9 +1706,22 @@ async function whoamiSelection(values, env) {
   return standaloneCatalogueConfiguration(catalogue, values.site ?? catalogue.root.defaultSite, values);
 }
 
+/**
+ * The address of --url, with `http://` before one typed without it (`localhost:8787`). An address that is none is
+ * refused as it was typed.
+ */
+function givenAddress(value) {
+  const address = value.includes('://') ? value : `http://${value}`;
+  if (URL.canParse(address) && /^https?:$/.test(new URL(address).protocol)) return address;
+  throw Object.assign(
+    new Error(`--url ${value} is not an HTTP address. Pass one such as http://127.0.0.1:${DEFAULT_PORT}.`),
+    { code: 'invalid_argument' },
+  );
+}
+
 /** The address whoami asks: --url, the selected environment, else the site's Mirage port (DEFAULT_PORT without one). */
 export function whoamiAddress(cfg, args) {
-  if (args.url) return args.url;
+  if (args.url) return givenAddress(args.url);
   if (args.env && cfg?.origin) return cfg.origin;
   const port = runtimePort(cfg?.mirageConfig?.port, DEFAULT_PORT);
   if (port === 0)
@@ -1700,7 +1856,7 @@ async function removedSite(values, env) {
 /** The configuration status selects with: stop's, without the source check (mirageCommandConfiguration). */
 async function statusConfiguration(values, env) {
   // A removed catalogue still names its ownership folder (miragePaths); every runtime recorded there is listed.
-  if (values.config && !isFile(values.config)) return null;
+  if (values.config && isMissing(values.config)) return null;
   try {
     return await mirageCommandConfiguration(values, 'stop', { env, checkSource: false });
   } catch (error) {
@@ -1716,7 +1872,7 @@ async function statusConfiguration(values, env) {
  */
 async function bareFolderConfiguration(values, action, env) {
   const local = path.resolve('paqvilo.config.yml');
-  if (values.config || values.project || values.source || isFile(local)) return null;
+  if (values.config || values.project || values.source || !isMissing(local)) return null;
   if (action !== 'stop' || values.site)
     throw catalogueNotFound(local, { alternatives: '--config <catalogue>, --project <file> or --runtime <kind>' });
   const { standaloneMirageConfiguration } = await import('../standalone-mirage.mjs');
@@ -2078,16 +2234,30 @@ async function ownedSessionsIn(folders) {
   return entries;
 }
 
-/** Stops the selected PIDs in the ownership folder that records each, as one report. */
+const processKey = (entry) => `${entry.pid} ${entry.processIdentity}`;
+
+/**
+ * Stops the selected PIDs in the ownership folder that records each, as one report. The folders are stopped at the same
+ * time under one guard: a runtime that does not answer holds up no other folder, and one Ctrl+C reaches all of them.
+ */
 async function stopSelected(host, paths, pids, projectFile = null) {
-  const reports = [];
+  const stops = [];
+  const taken = new Set();
   for (const [index, folder] of (await recordFolders(paths, projectFile)).entries()) {
     const recorded = await ownedSessionsIn([folder]).catch(() => []);
-    const here = pids.filter((pid) => recorded.some((entry) => entry.pid === pid));
+    // One runtime is asked once. A PID that another folder records for an earlier process is still visited there.
+    const mine = recorded.filter((entry) => pids.includes(entry.pid) && !taken.has(processKey(entry)));
+    for (const entry of mine) taken.add(processKey(entry));
+    const here = [...new Set(mine.map((entry) => entry.pid))];
     // The selection's own folder is always visited, so its stale records are pruned as before.
-    if (index > 0 && !here.length) continue;
-    reports.push(await guardShutdownSignals((interrupt) => host.stop({ paths: folder, pids: here, interrupt })));
+    if (index === 0 || here.length) stops.push({ paths: folder, pids: here });
   }
+  const settled = await guardShutdownSignals((interrupt) =>
+    Promise.allSettled(stops.map((stop) => host.stop({ ...stop, interrupt }))),
+  );
+  const failed = settled.find((result) => result.status === 'rejected');
+  if (failed) throw failed.reason;
+  const reports = settled.map((result) => result.value);
   const all = (key) => reports.flatMap((report) => report[key] ?? []);
   const some = (key) => (all(key).length ? { [key]: all(key) } : {});
   return {
@@ -2238,7 +2408,23 @@ function siteSelectionLabel(cfg, args) {
  * returned rather than thrown: the report has already been printed, and a thrown error would append a second JSON document.
  */
 export function stopExitStatus(report, pids) {
-  return report.unverified.some((item) => !item.foreignHost && pids.includes(item.pid)) ? 2 : 0;
+  return selectedUnverified(report, pids).length ? 2 : 0;
+}
+const selectedUnverified = (report, pids) =>
+  report.unverified.filter((item) => !item.foreignHost && pids.includes(item.pid));
+
+/**
+ * Prints the report of a stop and returns its exit status. The JSON names each selected runtime that was kept in
+ * `errors`, so its `ok` agrees with that status.
+ */
+function printStop(report, pids, { message, ...details }, json) {
+  const errors = selectedUnverified(report, pids).map((item) => ({
+    code: 'MIRAGE_STOP_UNVERIFIED',
+    message: `Mirage pid ${item.pid} was not stopped and may still be running: ${item.reason}.`,
+    pid: item.pid,
+  }));
+  print({ action: 'stop', message, ...report, ...details, errors }, json);
+  return stopExitStatus(report, pids);
 }
 
 /** Solution roots in load order, as the Mirage CLI will apply them. */
@@ -3366,40 +3552,13 @@ async function matchingPacks(cfg, dataPacks) {
     '# Set preset: <id> to apply a data preset at each start; --preset overrides it.',
   ].join('\n');
   await fs.mkdir(base, { recursive: true });
-  const write = async () => {
-    const text = /\.json$/i.test(file)
-      ? `${JSON.stringify(document, null, 2)}\n`
-      : `${header}\n${YAML.stringify(document)}`;
-    const temporary = `${file}.${process.pid}-${Date.now()}.tmp`;
-    await fs.writeFile(temporary, text);
-    await fs.rename(temporary, file);
-  };
-  await write();
-  let loaded;
-  try {
-    loaded = await loadProject(file);
-  } catch (error) {
-    let loadFailure = error;
-    // A newer loader names the version it requires; the fields written here are shared by all versions.
-    const required = /version/i.test(error.message)
-      ? Math.max(...(error.message.match(/\d+/g) ?? []).map(Number))
-      : Number.NaN;
-    if (Number.isInteger(required) && required > document.version) {
-      document.version = required;
-      await write();
-      try {
-        loaded = await loadProject(file);
-      } catch (error_) {
-        loadFailure = error_;
-      }
-    }
-    if (!loaded) {
-      await fs.rm(file, { force: true });
-      throw new Error(`The generated project file did not load and was removed: ${loadFailure.message}`, {
-        cause: error,
-      });
-    }
-  }
+  const text = () =>
+    /\.json$/i.test(file) ? `${JSON.stringify(document, null, 2)}\n` : `${header}\n${YAML.stringify(document)}`;
+  const loaded = await replaceProjectFile(file, text, (required) => {
+    if (required <= document.version) return false;
+    document.version = required;
+    return true;
+  });
   const packs = await matchingPacks(cfg, configured.dataPacks ?? []);
   const catalogued = Boolean(configured.project && samePath(configured.project, file));
   return {
@@ -3428,6 +3587,56 @@ async function matchingPacks(cfg, dataPacks) {
       hintOptions(cfg),
     ),
   };
+}
+
+/** Replaces a file whole. */
+async function writeWhole(file, content) {
+  const temporary = `${file}.${process.pid}-${Date.now()}.tmp`;
+  try {
+    await fs.writeFile(temporary, content);
+    await fs.rename(temporary, file);
+  } catch (error) {
+    await fs.rm(temporary, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+/** The bytes of a file, or null when it does not exist. */
+async function bytesOf(file) {
+  try {
+    return await fs.readFile(file);
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+/** The project version a load failure requires, or NaN. */
+const requiredVersion = ({ message }) =>
+  /version/i.test(message) ? Math.max(...(message.match(/\d+/g) ?? []).map(Number)) : Number.NaN;
+
+/**
+ * Writes the project file and returns what it loads as. It is loaded under its own name, beside its local file. When it
+ * does not load, the file that was there before is put back, or the new file is removed when there was none. A newer
+ * loader names the version it requires: `upgrade(version)` takes it over, as the fields written here are shared by all
+ * versions, and the file is written once more.
+ */
+async function replaceProjectFile(file, text, upgrade) {
+  const previous = await bytesOf(file);
+  await writeWhole(file, text());
+  try {
+    return await loadProject(file).catch(async (error) => {
+      const required = requiredVersion(error);
+      if (!Number.isInteger(required) || !upgrade(required)) throw error;
+      await writeWhole(file, text());
+      return loadProject(file);
+    });
+  } catch (error) {
+    if (previous) await writeWhole(file, previous);
+    else await fs.rm(file, { force: true });
+    const outcome = previous ? 'did not load, so the earlier file was kept' : 'did not load and was removed';
+    throw new Error(`The generated project file ${outcome}: ${error.message}`, { cause: error });
+  }
 }
 
 /** The runtime options of an init command line (--state, --port, --preset, --preset-mode), for the dev it prints. */
@@ -4136,13 +4345,17 @@ export async function stopStarted(
   stop = stopOwnedSessions,
   { source = process, alive = isAlive, host = SYSTEM_HOST } = {},
 ) {
+  const started = portalProcesses(portals.filter((item) => item.session?.started));
+  if (!started.length) return;
   await guardShutdownSignals(
     async (interrupt) => {
-      for (const portal of portalProcesses(portals.filter((item) => item.session?.started))) {
-        const report = await stop({ paths, pids: [portal.session.pid], interrupt }).catch((error) => ({
-          stopped: [],
-          error,
-        }));
+      // One stop for all of them: a runtime that does not answer holds up no other.
+      const outcome = await stop({ paths, pids: started.map((portal) => portal.session.pid), interrupt }).catch(
+        (error) => ({ stopped: [], error }),
+      );
+      for (const portal of started) {
+        const own = (list) => list?.filter((item) => item.pid === portal.session.pid);
+        const report = { ...outcome, stopped: own(outcome.stopped), remaining: own(outcome.remaining) };
         if (await stoppedOrGone(report, portal.session, alive)) {
           if (report.stopped?.length)
             console.log(`mirage   stopped ${portal.site} ${portal.session.url} (pid ${portal.session.pid})`);
@@ -4308,9 +4521,9 @@ async function projectPortalPids(paths, cfg, project, args) {
  */
 async function selectedProjectOf(file, paths) {
   const configFile = path.resolve(file);
-  const missing = !isFile(configFile);
-  let unreadable = null;
-  if (!missing)
+  const missing = isMissing(configFile);
+  let unreadable = isDirectory(configFile) ? 'it is a directory' : null;
+  if (!missing && !unreadable)
     try {
       return await loadProject(configFile);
     } catch (error) {
@@ -4495,13 +4708,15 @@ const othersNote = (others) =>
 
 /**
  * The runtimes status lists for the selection that no toolkit start owns, such as a foreground `mirage serve`: they
- * have no recorded start identity, so stop never signals them (stopOwnedSessions) and names them instead.
+ * have no recorded start identity, so stop never signals them (stopOwnedSessions) and names them instead. A runtime
+ * the stop's `report` lists as unverified was started in the background: no terminal can end it.
  */
-async function foregroundSessions(cfg, args, paths, host) {
+async function foregroundSessions(cfg, args, paths, host, report) {
+  const background = new Set(report.unverified.filter((item) => !item.foreignHost).map((item) => item.pid));
   try {
     const { sessions } = await selectedStatus(cfg, args, paths, host);
     return sessions
-      .filter((session) => !session.owned && session.processAlive)
+      .filter((session) => !session.owned && session.processAlive && !background.has(session.pid))
       .map(({ pid, url }) => ({ pid, url: url ?? null }));
   } catch {
     return [];
@@ -4544,15 +4759,8 @@ const foregroundNote = (foreground) => {
     const { pids } = await stopSelection(cfg, args, paths);
     const report = await stopSelected(host, paths, pids);
     if (report.remaining.length) throw new Error(stillRunning(report));
-    print(
-      {
-        action: 'stop',
-        message: stopSummary(report, `${entries.length} catalogue portals`, 'the catalogue portals'),
-        ...report,
-      },
-      args.json,
-    );
-    return 0;
+    const message = stopSummary(report, `${entries.length} catalogue portals`, 'the catalogue portals');
+    return printStop(report, pids, { message }, args.json);
   }
   return runPortals({
     cfg,
@@ -4576,19 +4784,12 @@ async function mirageProjectPortals(cfg, args, effective, action, project, paths
     const { pids } = await stopSelection(cfg, args, paths);
     const report = await stopSelected(host, paths, pids, project.configFile);
     if (report.remaining.length) throw new Error(stillRunning(report));
-    print(
-      {
-        action: 'stop',
-        message: stopSummary(
-          report,
-          `the recorded portals of ${project.configFile}`,
-          `the portals of ${project.configFile}`,
-        ),
-        ...report,
-      },
-      args.json,
+    const message = stopSummary(
+      report,
+      `the recorded portals of ${project.configFile}`,
+      `the portals of ${project.configFile}`,
     );
-    return 0;
+    return printStop(report, pids, { message }, args.json);
   }
   return runPortals({
     cfg,
@@ -4964,9 +5165,12 @@ export function print(value, json) {
 
 function printJson(value) {
   const entries = value.projects ?? value.portals ?? [];
-  const errors = entries
-    .filter((item) => item.error)
-    .map((item) => ({ code: 'MIRAGE_PORTAL_FAILED', message: String(item.error), site: item.site }));
+  // A stop names the runtimes it kept (printStop); the other reports have the failures of their portals.
+  const errors =
+    value.errors ??
+    entries
+      .filter((item) => item.error)
+      .map((item) => ({ code: 'MIRAGE_PORTAL_FAILED', message: String(item.error), site: item.site }));
   const writesFiles = [...new Set(value.writesFiles ?? entries.flatMap((item) => item.writesFiles ?? []))];
   console.log(
     JSON.stringify(
@@ -5006,6 +5210,7 @@ function printSessions(sessions) {
 /* NOSONAR: single-pass routine, splitting it would change shared state */ function printSession(session) {
   let state;
   if (session.ready) state = 'ready';
+  else if (session.stopping) state = 'stopping';
   else if (companionStopped(session.runtime)) state = 'companion stopped';
   // A runtime that was not known to be ready and gave no answer in time may be busy: that is not "starting".
   else if (session.processAlive) state = session.probe === PROBE_NO_ANSWER ? 'no answer yet' : 'starting';
@@ -5302,18 +5507,17 @@ function validateAllowedOptions(args, action, allowedOptions) {
     const label = kind === 'power-pages' && !project ? siteSelectionLabel(cfg, args) : (project?.configFile ?? kind);
     const state = recordedProjectState(project ?? undefined);
     const recordedOnly = state && ` ${state}; the runtimes recorded for it were selected.`;
-    const foreground = await foregroundSessions(cfg, args, paths, host);
-    print(
+    const foreground = await foregroundSessions(cfg, args, paths, host, report);
+    return printStop(
+      report,
+      pids,
       {
-        action: 'stop',
         message: stopSummary(report, label, label) + recordedOnly + othersNote(others) + foregroundNote(foreground),
-        ...report,
         ...(others.length ? { others } : {}),
         ...(foreground.length ? { foreground } : {}),
       },
       args.json,
     );
-    return stopExitStatus(report, pids);
   }
   if (action === 'inspect') {
     let project = null;
@@ -5570,17 +5774,16 @@ async function stopRemovedCatalogue(given, paths, host) {
   const label = isFile(args.config)
     ? `the removed site ${args.site} of ${args.config}`
     : `the removed catalogue ${args.config}`;
-  const foreground = await foregroundSessions(null, args, paths, host);
-  print(
+  const foreground = await foregroundSessions(null, args, paths, host, report);
+  return printStop(
+    report,
+    pids,
     {
-      action: 'stop',
       message: stopSummary(report, label, label) + foregroundNote(foreground),
-      ...report,
       ...(foreground.length ? { foreground } : {}),
     },
     args.json,
   );
-  return stopExitStatus(report, pids);
 }
 
 async function selectedStatus(cfg, args, paths, host) {

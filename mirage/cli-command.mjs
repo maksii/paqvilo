@@ -868,7 +868,9 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
       // an explicit --source (solution roots discovered unless --solution-root),
       // or the toolkit catalogue site/environment (--site/--env/--repo).
       // The catalogue site's data packs (its mirage.dataPacks), as serve registers them, beside --pack-module.
-      const siteMirage = args.project ? undefined : await catalogueSiteMirage(args, cwd, null);
+      // A project names its own packs: there --site is only checked, as serve checks it.
+      const site = await catalogueSiteMirage(args, cwd, args.project);
+      const siteMirage = args.project ? undefined : site;
       const resolved =
         positionals[1] === 'scaffold' || args['materialize-persona-memberships']
           ? await resolveDataSource(args, cwd)
@@ -1091,7 +1093,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
             reportStartup({ phase: 'ready', elapsedMs: Math.round(performance.now()) });
           } catch (error) {
             // An unpublished standalone runtime can already own live companion processes.
-            await (stop ? stop() : simulator.close());
+            await (stop ? stop().catch(() => {}) : discardUnpublished(discovery, () => simulator.close()));
             throw error;
           }
         }
@@ -1184,6 +1186,12 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
         const configurationCheck = await configurationCheckFor(command, args, cwd, args.site);
         // The portals share their Solution roots: each file is parsed once during startup.
         const sharedParses = shareSolutionParses();
+        const closeSessions = async () => {
+          const results = await Promise.allSettled(sessions.map(({ simulator }) => simulator.close()));
+          const errors = results.filter((result) => result.status === 'rejected').map((result) => result.reason);
+          if (errors.length) throw new AggregateError(errors, 'Runtime shutdown failed');
+        };
+        const discovery = path.join(stateDir, 'simulator', `session-${process.pid}.json`);
         try {
           for (let index = 0; index < project.portals.length; index++) {
             shutdown.throwIfAsked();
@@ -1231,52 +1239,50 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
             // Keep the runtime in the cleanup set even when browser attachment fails.
             if (args.cdp) await simulator.live.connect(args.cdp);
           }
+          await fs.mkdir(path.dirname(discovery), { recursive: true });
+          await fs.writeFile(
+            discovery,
+            JSON.stringify(
+              {
+                pid: process.pid,
+                // The machine this number belongs to: on a shared folder another host must not read it as its own.
+                host: lockHost(),
+                project: project.configFile,
+                portals: sessions.map(({ portal, simulator, stateFile }) => ({
+                  id: portal.id,
+                  sourceDir: portal.sourceDir,
+                  stateFile,
+                  url: simulator.url,
+                  adminUrl: adminEntryOf(simulator),
+                  appsUrl: simulator.appsUrl,
+                  identityProvider: {
+                    origin: simulator.identityProvider.origin,
+                    port: simulator.identityProvider.port,
+                  },
+                  running: simulator[RUNNING]?.(),
+                })),
+                discovery,
+              },
+              null,
+              2,
+            ),
+          );
         } catch (error) {
-          await Promise.all(sessions.map(({ simulator }) => simulator.close()));
+          await discardUnpublished(discovery, closeSessions);
           throw error;
         } finally {
           sharedParses.close();
         }
-        const discovery = path.join(stateDir, 'simulator', `session-${process.pid}.json`);
-        await fs.mkdir(path.dirname(discovery), { recursive: true });
-        await fs.writeFile(
-          discovery,
-          JSON.stringify(
-            {
-              pid: process.pid,
-              // The machine this number belongs to: on a shared folder another host must not read it as its own.
-              host: lockHost(),
-              project: project.configFile,
-              portals: sessions.map(({ portal, simulator, stateFile }) => ({
-                id: portal.id,
-                sourceDir: portal.sourceDir,
-                stateFile,
-                url: simulator.url,
-                adminUrl: adminEntryOf(simulator),
-                appsUrl: simulator.appsUrl,
-                identityProvider: { origin: simulator.identityProvider.origin, port: simulator.identityProvider.port },
-                running: simulator[RUNNING]?.(),
-              })),
-              discovery,
-            },
-            null,
-            2,
-          ),
-        );
         // Before the report: a caller may stop the runtime as soon as it reads the address.
-        registerRuntimeShutdown({
-          close: async () => {
-            const results = await Promise.allSettled(sessions.map(({ simulator }) => simulator.close()));
-            const errors = results.filter((result) => result.status === 'rejected').map((result) => result.reason);
-            if (errors.length) throw new AggregateError(errors, 'Runtime shutdown failed');
-          },
+        const { stop } = registerRuntimeShutdown({
+          close: closeSessions,
           pending: () => sessions.map(({ simulator }) => simulator.pendingWork()),
           discovery,
           stateDir,
           held: heldSignals,
           request: shutdown,
         });
-        printReport({
+        const report = () => ({
           project: project.configFile,
           portals: sessions.map(({ portal, simulator, stateFile }) => {
             const {
@@ -1309,6 +1315,12 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
           }),
           discovery,
         });
+        try {
+          printReport(report());
+        } catch (error) {
+          await stop().catch(() => {});
+          throw error;
+        }
         reportStartup({ phase: 'ready', elapsedMs: Math.round(performance.now()) });
       } else {
         let sourceDir = args.source,
@@ -1513,6 +1525,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
             requirePortalSource: true,
             allowLiveWrites: args['allow-live-writes'] === true,
           });
+          let closeFailed = () => simulator.close();
           try {
             // A state file keeps the reference origin chosen earlier; a capture must read the portal it was given.
             const savedOrigin = simulator.live.status().origin;
@@ -1591,6 +1604,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
             } else {
               const organizationReport = groupReport(simulator, selectedConfig, members, { stateFile });
               const discovery = path.join(stateDir, 'simulator', `session-${process.pid}.json`);
+              closeFailed = () => discardUnpublished(discovery, () => simulator.close());
               await fs.mkdir(path.dirname(discovery), { recursive: true });
               await fs.writeFile(
                 discovery,
@@ -1617,14 +1631,14 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
                 ),
               );
               // Before the report: a caller may stop the runtime as soon as it reads the address.
-              registerRuntimeShutdown({
+              ({ stop: closeFailed } = registerRuntimeShutdown({
                 close: () => simulator.close(),
                 pending: () => [simulator.pendingWork()],
                 discovery,
                 stateDir,
                 held: heldSignals,
                 request: shutdown,
-              });
+              }));
               const {
                 config: startedConfig,
                 status: startedStatus,
@@ -1657,7 +1671,8 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
               reportStartup({ phase: 'ready', elapsedMs: Math.round(performance.now()) });
             }
           } catch (error) {
-            await simulator.close();
+            // The failure of the command is the one to report.
+            await closeFailed().catch(() => {});
             throw error;
           }
         } else throw new Error(`Unknown command: ${command}`);
@@ -1669,6 +1684,15 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
     exitCode = command === 'preflight' ? 2 : 1;
   }
   return command === 'serve' && exitCode === 0 ? null : exitCode;
+}
+
+/**
+ * Closes the runtimes of a start that failed before its discovery record was registered, and removes what was written
+ * of that record. The failure of the start is the one to report, so a failing close is not.
+ */
+async function discardUnpublished(discovery, close) {
+  await close().catch(() => {});
+  await fs.rm(discovery, { force: true }).catch(() => {});
 }
 
 /** Portal source and solution roots for data commands, resolved like serve. */
@@ -1699,7 +1723,8 @@ async function resolveGenerationSource(options, cwd, siteMirage) {
  * The Mirage settings of the catalogue site a command names (--site), or of the catalogue's default site when --config
  * names a catalogue without --site, --project or --source: the site Power Pages commands select (PAQVILO_SITE, then
  * defaultSite, then the first site). A standalone site (no portal) is read from the catalogue as it is, so its packs,
- * Solution roots and personas apply to standalone runtimes too. Undefined without a catalogue or for an unknown site.
+ * Solution roots and personas apply to standalone runtimes too. Undefined when no option selects a catalogue site, or
+ * the catalogue has none. A name the catalogue does not have is refused, wherever it was given.
  */
 async function catalogueSiteMirage(args, cwd, project) {
   if (!args.site && !((args.config || args['source-profile']) && !project && !args.source)) return undefined;
@@ -1711,8 +1736,8 @@ async function catalogueSiteMirage(args, cwd, project) {
     catalogue.root.defaultSite ??
     Object.keys(catalogue.sites)[0];
   const selected = catalogue.sites[name];
-  if (!selected && args['source-profile']) throw unknownSite(name, catalogue.sites);
-  if (!selected) return undefined;
+  if (!selected && !args.site && !args['source-profile'] && !Object.keys(catalogue.sites).length) return undefined;
+  if (!selected) throw unknownSite(name, catalogue.sites);
   const kind = args.runtime ?? selected.mirage?.runtime?.kind;
   if (!project && kind && kind !== 'power-pages') {
     const { standaloneCatalogueConfiguration } = await import('../lense/standalone-mirage.mjs');

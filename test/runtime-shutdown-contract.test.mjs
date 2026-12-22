@@ -43,6 +43,22 @@ test('detached runtime survives stdin EOF and explicit stop closes once and remo
   assert.equal(input.listenerCount('data'), 0);
 });
 
+test('a stop marks the record of the runtime before it closes and never writes one that is gone', async (t) => {
+  const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-shutdown-mark-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const discovery = path.join(directory, 'owned.json');
+  const stopped = async (close) => {
+    const shutdown = registerRuntimeShutdown({ owner: new EventEmitter(), input: null, discovery, close });
+    await shutdown.stop();
+    assert.deepEqual(await fs.readdir(directory), []);
+  };
+  await fs.writeFile(discovery, JSON.stringify({ pid: 4711, url: 'http://127.0.0.1:9' }));
+  let whileClosing;
+  await stopped(async () => (whileClosing = JSON.parse(await fs.readFile(discovery, 'utf8'))));
+  assert.deepEqual(whileClosing, { pid: 4711, url: 'http://127.0.0.1:9', stopping: true });
+  await stopped(async () => assert.deepEqual(await fs.readdir(directory), []));
+});
+
 const interruptedWhileExiting = `
 import { registerRuntimeShutdown } from ${JSON.stringify(new URL('../mirage/lib/runtime-shutdown.mjs', import.meta.url).href)};
 registerRuntimeShutdown({ close: async () => {}, discovery: process.argv[1], input: null });

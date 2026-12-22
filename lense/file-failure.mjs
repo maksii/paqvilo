@@ -11,6 +11,12 @@ const FILE_PROBLEMS = {
   EEXIST: ['already exists', 'choose another path or remove it'],
 };
 
+/** What is wrong with a path and what to do, as one text; a code without a text of its own is named. */
+export function fileProblem(code) {
+  const [problem, remedy] = FILE_PROBLEMS[code] ?? [`cannot be read (${code})`, 'check the file'];
+  return `${problem}; ${remedy}`;
+}
+
 /** The `[option, value]` pairs of command-line arguments, as they were typed. */
 function givenOptions(args) {
   const items = optionArguments(args);

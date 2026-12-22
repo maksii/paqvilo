@@ -10,7 +10,9 @@ import { chromium } from 'playwright-core';
 import verify, { abortOnInterrupt } from '../lense/commands/verify.mjs';
 import { createFixture, SITE } from './fixture.mjs';
 
-const SIGNALS = ['SIGINT', 'SIGTERM'];
+// Windows has no signal for a closed terminal.
+const POSIX = process.platform !== 'win32';
+const SIGNALS = ['SIGINT', 'SIGTERM', ...(POSIX ? ['SIGHUP'] : [])];
 const LOGIN_URL = 'http://127.0.0.1:1/sign-in';
 const TARGET_URL = 'http://127.0.0.1:1/';
 const SNIPPET_LINE = '<p>All rights reserved by the agency.</p>';
@@ -355,6 +357,7 @@ test('an interrupted sign-in wait removes the temporary sources and reports the 
   const tempSource = /^copying sources to (.+) \.\.\.$/.exec(copied)[1];
   assert.equal(launchOptions.handleSIGINT, false);
   assert.equal(launchOptions.handleSIGTERM, false);
+  assert.equal(launchOptions.handleSIGHUP, false);
   const report = JSON.parse(output[0]);
   assert.equal(report.passed, false);
   assert.equal(report.errorCode, 'VERIFY_INTERRUPTED');
@@ -385,6 +388,28 @@ test('an interrupt during an ordinary wait stops the run instead of polling to i
 
 test('a SIGTERM during an ordinary wait stops the run the same way', async (t) => {
   assertInterrupted(await interruptedRun(t, { at: 'until', signal: 'SIGTERM' }), { launched: true });
+});
+
+test('a closed terminal stops the run, closes the browser and removes the copies', { skip: !POSIX }, async (t) => {
+  for (const at of ['copy', 'launch', 'goto', 'until'])
+    assertInterrupted(await interruptedRun(t, { at, signal: 'SIGHUP' }), { launched: at !== 'copy' });
+});
+
+test('several hang-ups of one closing terminal count as one interrupt', { skip: !POSIX }, () => {
+  const source = new EventEmitter();
+  source.stdout = new EventEmitter();
+  source.stderr = new EventEmitter();
+  const controller = new AbortController();
+  const exits = [];
+  const remove = abortOnInterrupt(controller, { source, write: () => {}, exit: (code) => exits.push(code) });
+  for (let count = 0; count < 4; count += 1) source.emit('SIGHUP');
+  assert.equal(controller.signal.reason.message, 'Verification was interrupted by SIGHUP');
+  assert.deepEqual(exits, []);
+  // The report still goes to a terminal that is gone.
+  for (const stream of [source.stdout, source.stderr])
+    assert.doesNotThrow(() => stream.emit('error', Object.assign(new Error('write EIO'), { code: 'EIO' })));
+  remove();
+  assert.equal(source.listenerCount('SIGHUP'), 0);
 });
 
 test('an interrupt while the page load is awaited stops the run before the document is used', async (t) => {

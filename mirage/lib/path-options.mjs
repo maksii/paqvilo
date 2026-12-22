@@ -48,7 +48,8 @@ export async function readJsonOption(option, file) {
   const resolved = path.resolve(file);
   let text;
   try {
-    text = await fsp.readFile(resolved, 'utf8');
+    // Windows PowerShell 5.1 and some editors write a byte order mark.
+    text = (await fsp.readFile(resolved, 'utf8')).replace(/^\uFEFF/, '');
   } catch (error) {
     if (error.code === 'ENOENT')
       throw new Error(`--${option} file not found: ${resolved}. Pass an existing file.`, { cause: error });

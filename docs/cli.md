@@ -127,7 +127,7 @@ Ctrl+C, the next time they print something.
 | Lense `use`                                                                                         | Human report; writes the chosen site/environment to the catalogue folder's `.env`; without a catalogue it writes nothing; failure 1.                                                           |
 | Lense `dev`, `model-driven dev`; Mirage `demo`, `dev`                                               | Interactive sessions. For structured output use `lense agent` with a running session or `mirage start --json` for a local runtime.                                                             |
 | Mirage `init`, `start`, `status`, `whoami`, `stop`                                                  | `--json` supported. Failure 1. `start` returns once the runtime is ready and prints its stop command.                                                                                          |
-| Mirage `stop`                                                                                       | Also 2 when a selected runtime could not be verified and may still be running (`unverified` in the report).                                                                                    |
+| Mirage `stop`                                                                                       | Also 2 when a selected runtime could not be verified and may still be running, also in a stop of all portals (`unverified` and `errors` in the report, `ok: false`).                           |
 | Mirage `inspect`                                                                                    | JSON report, with or without `--json`, the same as `lense mirage inspect`; failure 1.                                                                                                          |
 | Mirage `preflight`                                                                                  | `--json` supported; 0 nothing blocking in scope, 1 blocking requirements, 2 invalid invocation or configuration.                                                                               |
 | Mirage `data`                                                                                       | JSON report; failure 1.                                                                                                                                                                        |
@@ -217,8 +217,10 @@ A rejected duplicate option is `invalid_argument`.
 - A refused catalogue setting starts with the file that holds it, `paqvilo.config.local.yml` when the personal file is
   the cause: `paqvilo.config.yml: sites.contoso.mirage.port must be ...`. A refused project setting starts with
   `Project file <path>:`. A file that is not valid YAML or JSON is named with the position, never with its content; this
-  includes the `--manifest`, `--catalogue`, `--connection` and `--registration` files of `paqvilo dataverse` and the
-  `--state` file of `mirage data` and `mirage serve`.
+  includes the `--manifest`, `--catalogue`, `--connection` and `--registration` files of `paqvilo dataverse`, which must
+  hold a JSON object and may start with a byte order mark, and the `--state` file of `mirage data` and `mirage serve`.
+- A configuration file that is a folder or cannot be read is named with that problem:
+  `paqvilo.config.yml is a directory; give a file path.`
 - A path that cannot be read names its option: `--source portal cannot be accessed (permission denied); check its
 permissions.`
 - A port in use names the port, `--port 0` and the `paqvilo mirage whoami --url` command that shows whether a Mirage
@@ -269,7 +271,8 @@ On a Node.js version older than 26.13.1, every command prints the found and the 
   the files it wrote in JSON `writesFiles`.
 - Which runtimes `mirage status` and `mirage stop` select:
   [Mirage in the Lense browser](../mirage/docs/toolkit-integration.md#which-runtimes-status-and-stop-select).
-- `mirage whoami` asks only loopback addresses; `--url` cannot be combined with `--config`, `--site` or `--env`.
+- `mirage whoami` asks only loopback addresses. `--url` also takes one without its scheme (`localhost:8787`) and cannot
+  be combined with `--config`, `--site` or `--env`.
 - Output files must not overwrite inputs: Dataverse `--out` reports, journals and archives must differ from the
   manifest, catalogue and connection files (including links to them); `liquid-conformance --out` from its suite and
   rules; and Dataverse `connect` needs separate registration and secret files, also with `--consume-secret-file`.

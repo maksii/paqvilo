@@ -20,7 +20,7 @@ import { GIT_HANG_GUARD_MS, GitBaseline } from '../git.mjs';
 import { editSource } from '../source-edit.mjs';
 import { portalResourceUrl } from '../online.mjs';
 import { replaceDelimitedAlternatives } from '../../mirage/lib/text-scanning.mjs';
-import { shutdownSignalCounter } from '../signal-forwarding.mjs';
+import { onShutdownSignals, shutdownSignalCounter } from '../signal-forwarding.mjs';
 import { startPath as validateStartPath } from '../config-schema.mjs';
 import { inspectionSources } from '../source-inspection.mjs';
 import { deploymentDiagnosticCode } from '../resource-audit.mjs';
@@ -255,22 +255,17 @@ function git(cwd, ...args) {
   );
 }
 
-const INTERRUPT_SIGNALS = ['SIGINT', 'SIGTERM'];
-
 /**
  * Aborts the run's wait loops on the first interrupt; the second is absorbed and the third forces the exit.
- * The signals are read from `source`, which defaults to the process. The returned function removes the listeners again.
+ * A closed terminal counts as an interrupt. The signals are read from `source`, which defaults to the process. The
+ * returned function removes the listeners again.
  */
 export function abortOnInterrupt(controller, { source = process, ...options } = {}) {
   const onSignal = shutdownSignalCounter({
     onFirst: (signal) => controller.abort(new Error(`Verification was interrupted by ${signal}`)),
     ...options,
   });
-  const listeners = INTERRUPT_SIGNALS.map((signal) => [signal, () => onSignal(signal)]);
-  for (const [signal, listener] of listeners) source.on(signal, listener);
-  return () => {
-    for (const [signal, listener] of listeners) source.off(signal, listener);
-  };
+  return onShutdownSignals(onSignal, { source });
 }
 
 /**

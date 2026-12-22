@@ -265,7 +265,7 @@ async function registrationRecords(directory) {
   for (const name of names.filter((entry) => entry.endsWith('.json'))) {
     const file = path.join(directory, name);
     try {
-      const record = JSON.parse(await fs.readFile(file, 'utf8'));
+      const record = JSON.parse(await readInputFile(file));
       if (typeof record?.environmentUrl === 'string')
         records.push({ file, environmentUrl: record.environmentUrl, applicationName: record.applicationName });
     } catch {

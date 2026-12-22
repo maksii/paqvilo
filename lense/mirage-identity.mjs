@@ -63,6 +63,7 @@ export async function identifyMirage(
     return { state: 'not-mirage', origin, detail };
   };
   if (response.status === 403) return notMirage('HTTP 403: a Mirage refuses an address other than its own');
+  if (response.status === 503) return notMirage('HTTP 503: a Mirage answers this while it shuts down');
   if (response.status !== 200) return notMirage(`HTTP ${response.status}`);
   if (!/^application\/json\b/i.test(response.headers.get('content-type') ?? '')) return notMirage('not JSON');
   let body;

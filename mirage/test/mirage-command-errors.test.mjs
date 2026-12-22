@@ -144,6 +144,15 @@ test('a malformed JSON or YAML input file is refused without quoting its content
   }
 });
 
+test('the JSON file of an option may start with a byte order mark', async (t) => {
+  const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mirage-json-mark-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const { readJsonOption } = await import('../lib/path-options.mjs');
+  const file = path.join(dir, 'scenario.json');
+  await fs.writeFile(file, '\uFEFF{"steps":[]}');
+  assert.deepEqual(await readJsonOption('scenario', file), { steps: [] });
+});
+
 test('a negative number after a numeric option gets the option validation, not the parser text', async () => {
   for (const args of [
     ['data', 'scaffold', '--rows', '-1', '--source', 'x', '--state', 'y'],
