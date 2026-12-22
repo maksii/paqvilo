@@ -8,6 +8,8 @@ import { asyncOriginParent } from './plugin-sdk-parent.mjs';
 // returned. A finished invocation must never re-enter the organization store.
 const executions = new AsyncLocalStorage();
 const storeViews = new WeakMap();
+/** What the running operation on a record object keeps between its plug-in stages (exported-plugins.mjs). */
+export const executionFrames = new WeakMap();
 const guardedValues = new WeakMap();
 
 // Internal SDK adapters unwrap only after checking the exposed invocation scope.

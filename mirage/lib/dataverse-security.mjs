@@ -962,8 +962,8 @@ function importSecurityProfile(store, org, solutionId, profileRows, profile) {
     profile.id && GUID_RE.test(profile.id) ? key(profile.id) : uuidV5(org, `fieldsecurityprofile:${key(profile.name)}`);
   let row = profileRows.find((p) => sameId(p.fieldsecurityprofileid, profileId));
   if (!row) {
-    row = { fieldsecurityprofileid: profileId };
-    profileRows.push(row);
+    profileRows.push({ fieldsecurityprofileid: profileId });
+    row = profileRows.at(-1); // the stored row: a paged table keeps a copy of what it takes
   }
   Object.assign(row, {
     name: profile.name,

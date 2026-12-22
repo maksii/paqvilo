@@ -142,6 +142,7 @@ import { sdkValueToRecord } from './local-organization-service.mjs';
 import { handoffPluginResponse } from './plugin-response.mjs';
 import {
   assertPluginExecutionActive,
+  executionFrames,
   pluginInvocationDepth,
   pluginInvocationSdkParent,
 } from './plugin-execution-lifetime.mjs';
@@ -3866,6 +3867,17 @@ export class DataStore {
     if (indexes?.size) for (const [name, entry] of indexes) if (!entry.appended(rows, row)) indexes.delete(name);
     complete?.();
   }
+  /**
+   * The object that `rows` holds for `row`, which was just written at `index`. A paged table holds a copy: only a change of
+   * that one is stored, so it takes over what the running operation noted about `row`.
+   */
+  storedRow(rows, row, index = -1) {
+    if (!pagedRecordsOf(rows)) return row;
+    const stored = rows.at(index);
+    for (const noted of [executionFrames, this.pluginFrames, this.pluginMainTargets])
+      if (noted?.has(row)) noted.set(stored, noted.get(row));
+    return stored;
+  }
   /** System-owned plug-in trace facts survive a business rollback. Never retain another table this way. */
   appendPluginTraceLog(row) {
     this.state.tables.plugintracelog ??= [];
@@ -4918,7 +4930,10 @@ export class DataStore {
     const derived = this.virtualTable(logical);
     if (!derived?.mapping?.siteMembership || own(this.state.tables, logical) || this.liveData()) return;
     this.state.mappings[logical] ??= clone(derived.mapping);
-    this.state.tables[logical] = derived.rows.map((row) => clone(row));
+    // Row by row: a journaled state file takes the rows of a new table from the row operations only.
+    const rows = [];
+    this.state.tables[logical] = rows;
+    for (const row of derived.rows) this.insertRow(logical, rows, clone(row));
   }
   liveData() {
     return this.state.simulator?.mode === 'live';
@@ -8099,7 +8114,7 @@ export class DataStore {
     this.assertWritable(m.logicalName);
     const rows = (this.state.tables[m.logicalName] ??= []);
     const { input, nested, collectionBinds } = this.splitDeepInsert(m, data, identity);
-    const row = { ...this.normalizeRecord(m, input, identity, dataverseFields(options), options.pendingParent) };
+    let row = { ...this.normalizeRecord(m, input, identity, dataverseFields(options), options.pendingParent) };
     const blanks = blankTextColumns(this, m, row, options, 'create');
     if (options.coerce) this.coerceRecord(m, row, options);
     const pluginTarget = clone(row);
@@ -8302,6 +8317,7 @@ export class DataStore {
     options.authorizeEffectiveWrite?.(m.logicalName, 'create', row, null);
     for (const verify of parentBindChecks) verify();
     this.insertRow(m.logicalName, rows, row);
+    row = this.storedRow(rows, row);
     // The activity's parties belong to its create, as the platform writes them: no message of their own (hosted F2: the
     // create is the only Create the pipeline sees).
     if (nativeContactAssociation?.party) {
@@ -8728,6 +8744,7 @@ export class DataStore {
     this.assertAlternateKeys(mapping, row, rows, index);
     options.authorizeEffectiveWrite?.(mapping.logicalName, 'update', row, latest);
     this.writeRow(mapping.logicalName, rows, index, row);
+    row = this.storedRow(rows, row, index);
     this.applySecondary(effects);
     if (
       options.dataverseHttpReader &&

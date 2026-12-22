@@ -8,6 +8,7 @@ import path from 'node:path';
 import { createSimulator } from '../server.mjs';
 import { DataStore } from '../lib/data.mjs';
 import { applyStartupDatasets } from '../lib/data-generation.mjs';
+import { importSolutionSecurity } from '../lib/dataverse-security.mjs';
 import { batchRecordEdits, pagedRecordsOf, readRecordValues } from '../lib/record-tables.mjs';
 import { cloneStateData } from '../lib/state-clone.mjs';
 import { signInHeaders } from '../testing/session.mjs';
@@ -308,4 +309,41 @@ namespace Invented.WidgetRules { public sealed class Validate : IPlugin { public
   assert.equal(created.status, 204, await created.text());
   const row = store.tableRows('fx_widget').at(-1);
   assert.deepEqual([row.fx_title, row.fx_note], ['Created', 'Step saw Stored']);
+});
+
+test('an update of a paged row answers and stores what its follow-up rule changed in the same row', async (t) => {
+  const { stateFile } = await folder(t);
+  const store = await new DataStore({ file: stateFile }).init();
+  t.after(() => store.close());
+  store.state.mappings = structuredClone(mappings);
+  store.state.tables.x_item = store.ensureRecordSession().from(items(2), { primaryKey: 'x_itemid' });
+  store.state.plugins = [
+    {
+      id: 'follow-up',
+      entity: 'x_item',
+      operation: 'update',
+      enabled: true,
+      secondary: [
+        {
+          entity: 'x_item',
+          operation: 'update',
+          match: { x_itemid: { literal: guid(0) } },
+          set: { x_name: { literal: 'Changed by the rule' } },
+        },
+      ],
+    },
+  ];
+  const result = await store.update('x_items', guid(0), { x_name: 'Sent' }, { admin: true });
+  assert.equal(result.x_name, 'Changed by the rule');
+  assert.equal(store.get('x_item', guid(0), { admin: true }).x_name, 'Changed by the rule');
+});
+
+test('an imported column security profile keeps its name in a paged table', async (t) => {
+  const store = await new DataStore().init();
+  t.after(() => store.close());
+  const primaryKey = 'fieldsecurityprofileid';
+  store.state.tables.fieldsecurityprofile = store.ensureRecordSession().from([], { primaryKey });
+  importSolutionSecurity(store, guid(1), { fieldSecurityProfiles: [{ id: guid(2), name: 'Contoso profile' }] });
+  const [profile] = readRecordValues(store.state.tables.fieldsecurityprofile);
+  assert.deepEqual({ ...profile }, { fieldsecurityprofileid: guid(2), name: 'Contoso profile', ismanaged: false });
 });

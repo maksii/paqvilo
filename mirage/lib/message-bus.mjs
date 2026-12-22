@@ -15,6 +15,7 @@ import { DEFAULT_RETRY, MESSAGING_ENTITY as ENTITY, messagingSettings } from './
 import { matchingSubscriptions, messagingTopology } from './messaging-topology.mjs';
 import { packCheck, registerPackExport } from './pack-exports.mjs';
 import { parseExactJson, stringifyExactJson } from './exact-numeric.mjs';
+import { cloneStateData } from './state-clone.mjs';
 
 export const QUEUE_MESSAGE_TABLE = 'paqvilo_queuemessage';
 export const DEAD_LETTER_SUFFIX = '/$deadletterqueue';
@@ -601,7 +602,7 @@ export function createLocalMessageBus({
     peek(entity, { max = 10, fromSequenceNumber = 0, amqp = false } = {}) {
       entityName(entity, { deadLetter: true });
       const at = now();
-      return structuredClone(
+      return cloneStateData(
         ordered(rowsOf(), entity)
           .filter((row) => row.sequencenumber >= fromSequenceNumber && !expired(row, at))
           .slice(0, Math.max(0, max))
