@@ -14,6 +14,7 @@ import { INTERNAL_TABLES } from './dataverse-organization.mjs';
 import { WEBAPI_UNSUPPORTED_TABLES, POWER_PAGES_TABLES } from './webapi-policy.mjs';
 import { packJournalOf, publishTransactionalFiles, recoverTransactionalFiles } from './transactional-files.mjs';
 import { cloneStateData } from './state-clone.mjs';
+import { keepFolder, keepOriginal } from './start-writes.mjs';
 
 // Platform infrastructure belongs to the private runtime, independently of the
 // business dataset. These are platform contracts, never project table prefixes.
@@ -381,6 +382,12 @@ function changedRows(active, sourcePublication, baselineRows, rows) {
   const presetApplications = new AsyncLocalStorage();
   const initialRecords = new Map();
   const authoritativeSchemaRecords = new Set();
+  /** Whether `file` still has the content this runtime last read or wrote. */
+  const holds = async (file, digest) =>
+    io.readFile(file).then(
+      (bytes) => bytesHash(bytes) === digest(),
+      () => false,
+    );
   const verifyFiles = async () => {
     for (const entry of descriptors) {
       if ((await io.realpath(entry.candidate)) !== entry.file || !inside(entry.root, await io.realpath(entry.file)))
@@ -475,6 +482,7 @@ function changedRows(active, sourcePublication, baselineRows, rows) {
     async load(initial) {
       let state = initial;
       if (!memory) {
+        keepFolder(path.dirname(runtimeFile));
         await io.mkdir(path.dirname(runtimeFile), { recursive: true });
         // Recovery rewrites the files its journal names: the state of a newer release is refused before it.
         const pending = await fs.access(journalFile).then(
@@ -581,6 +589,9 @@ function changedRows(active, sourcePublication, baselineRows, rows) {
         expectedDigest: entry.digest,
         existingOnly: true,
       }));
+      for (const entry of documents.keys())
+        await keepOriginal(entry.file, { inMemory: true, ours: () => holds(entry.file, () => entry.digest) });
+      await keepOriginal(runtimeFile, { ours: () => holds(runtimeFile, () => runtimeDigest) });
       entries.push({ file: runtimeFile, value: state, expectedDigest: runtimeDigest });
       try {
         publishing = publishTransactionalFiles({

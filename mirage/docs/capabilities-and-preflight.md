@@ -93,8 +93,10 @@ settings of that startup profile, `nodeHeapMb` included. It runs no
 [`preStart` command](../../docs/configuration.md#start-commands-and-limits): create generated sources first. `composeHostDescription()`
 composes the host over an in-memory store exactly as a running host of that configuration does, so its records match
 `GET /_sim/api/preflight` of that host. Differences: operation modes are the source defaults (no `/_sim/` overrides).
-The startup preset (`--preset`, else the site's `mirage.preset`) is applied first, so rows it seeds resolve as on a
-fresh host. Declared `localServices` are probed on loopback; each instantiated storage and messaging provider is probed
+The startup preset (`--preset`, else the site's `mirage.preset`) must exist. Preflight reads the registrations that a
+complete preset holds: plug-in assemblies, types and steps, service endpoints, custom APIs and workflows. It runs `load`
+or `createOwned` only when an exported step names a handler that no Solution holds. Otherwise the finding
+`PRESET_REGISTRATIONS_NOT_READ` (information) says that what the preset registers is not in the report. Declared `localServices` are probed on loopback; each instantiated storage and messaging provider is probed
 through its `preflight()` (see [storage providers](storage-providers.md#contract)); the portal is imported and the source
 graph is bound with the active deployment profile (the one pinned in the saved state, else the default), so a `pages`
 file or module that stops a start stops preflight as well (exit 2).

@@ -5,6 +5,7 @@ import { isIP } from 'node:net';
 import { userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { restrictToCurrentUser } from './flow-vault.mjs';
+import { keepOriginal } from './start-writes.mjs';
 
 // Self-signed loopback certificate for the Dataverse simulator. Node has no X.509 creation API,
 // so the DER structure is encoded here. Trust it with NODE_EXTRA_CA_CERTS, the `ca` option or REQUESTS_CA_BUNDLE.
@@ -209,21 +210,24 @@ async function readUsable(file, clock, hosts) {
 const trustCertificateFileOf = (file) => `${String(file).replace(/\.pem$/i, '')}.crt`;
 
 // The certificate alone, without the key: a client trusts this file and never holds the CA's private key.
-async function writeTrustCertificate(file, cert) {
+async function writeTrustCertificate(file, cert, beside) {
   const trust = trustCertificateFileOf(file);
   const current = await readFile(trust, 'utf8').catch((error) => {
     if (error.code === 'ENOENT') return null;
     throw error;
   });
-  if (current !== cert) await writeFile(trust, cert, { mode: 0o644 });
+  if (current !== cert) {
+    if (beside) await keepOriginal(trust, { inMemory: true });
+    await writeFile(trust, cert, { mode: 0o644 });
+  }
   return trust;
 }
 
 // A reused CA may sit in a folder Mirage cannot write (a read-only mount): the listener still starts, with no trust
 // file reported, rather than naming a stale one.
-async function writeTrustCertificateIfAllowed(file, cert) {
+async function writeTrustCertificateIfAllowed(file, cert, beside) {
   try {
-    return await writeTrustCertificate(file, cert);
+    return await writeTrustCertificate(file, cert, beside);
   } catch (error) {
     if (['EACCES', 'EPERM', 'EROFS'].includes(error.code)) return null;
     throw error;
@@ -263,13 +267,16 @@ function isRestricted(file) {
 
 // A null file keeps the CA in memory only: nothing is written where another local user could plant a key or a
 // certificate to trust. A file also gets its public trust file (trustCertificateFileOf), rewritten when the CA changes.
+// A `shared` file is one several runtimes use: a start that fails afterwards leaves it, as another may have read it.
 export async function ensureCertificate(file, options = {}) {
-  const clock = options.clock ?? (() => Date.now());
+  const clock = options.clock ?? (() => Date.now()),
+    beside = !options.shared;
   if (!file) return { ...createSelfSignedCertificate(options), file: null, trustFile: null };
   const reused = await readUsable(file, clock, options.hosts ?? DEFAULT_HOSTS);
   if (reused) await restrictKeyFile(file);
-  if (reused) return { ...reused, file, trustFile: await writeTrustCertificateIfAllowed(file, reused.cert) };
+  if (reused) return { ...reused, file, trustFile: await writeTrustCertificateIfAllowed(file, reused.cert, beside) };
   const generated = createSelfSignedCertificate(options);
+  if (beside) await keepOriginal(file);
   await mkdir(dirname(file), { recursive: true });
   // Written under a temporary name: the key exists only in a file that is already private, and a reader never sees a part.
   const temporary = `${file}.${process.pid}.tmp`;
@@ -282,5 +289,5 @@ export async function ensureCertificate(file, options = {}) {
     await rm(temporary, { force: true });
     throw error;
   }
-  return { ...generated, file, trustFile: await writeTrustCertificate(file, generated.cert) };
+  return { ...generated, file, trustFile: await writeTrustCertificate(file, generated.cert, beside) };
 }

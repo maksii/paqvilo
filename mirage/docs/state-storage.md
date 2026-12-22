@@ -245,6 +245,9 @@ in another runtime.
 - A body that is already missing stays missing: the export reports `STORAGE_OBJECT_MISSING` and goes on. An import whose
   file names bodies without their bytes, such as an export of an earlier release, answers their number as
   `missingObjects`.
+- An import without `tables`, such as `{}`, or with a section of another shape is refused with 400 `InvalidRequest`, and
+  the state stays as it was. Every other section may be missing, as in an export of an earlier release: it starts empty,
+  and the organization registers its applications, users and roles again. A state file without them starts the same way.
 - An import takes at most 256 MiB, and base64 adds a third to the bytes. A larger export reports `STATE_EXPORT_TOO_LARGE`;
   copy that state with `copyState` instead. A single file above 192 MiB is never in the export: it stays a key, with the
   same diagnostic for that file.

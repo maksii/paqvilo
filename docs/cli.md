@@ -115,7 +115,8 @@ the exported traces, all without these fields. A failed
 `node scripts/ensure-dependencies.mjs --check --json` has its message as text in `error`.
 
 `mirage bootstrap-report` and `lense doctor` print the same report for the same sources. With `--timings` they also
-report when they ran and how long they took: `generatedAt` and `summary.timings`, or `elapsedMs` per site.
+report when they ran and how long they took: `generatedAt` and `summary.timings`
+([its phases](../mirage/docs/bootstrap-and-sources.md#bootstrap-report)), or `elapsedMs` per site.
 
 A reader may close the output early (`paqvilo mirage preflight --json | head`). The command then ends without an error
 message and keeps its own exit status. `mirage serve` and other commands that run until you stop them shut down, as after

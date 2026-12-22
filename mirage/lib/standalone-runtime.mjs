@@ -1489,7 +1489,9 @@ function profileDefaultLocation({ setup, project }) {
         let certificateFile = options.dataverseCertificateFile;
         if (certificateFile == null)
           certificateFile = durable ? path.join(path.dirname(stateFile), 'dataverse-ca.pem') : null;
-        dataverseCertificate = await ensureCertificate(certificateFile);
+        dataverseCertificate = await ensureCertificate(certificateFile, {
+          shared: options.dataverseCertificateFile != null,
+        });
       }
       dataverse = await organizationHost.startApi({
         host,
@@ -1713,7 +1715,8 @@ function profileDefaultLocation({ setup, project }) {
     bootstrapTimings.startupMs = bootstrapTimings.listenerMs;
     bootstrapTimings.memory = { rss: process.memoryUsage().rss, heapUsed: process.memoryUsage().heapUsed };
     startupPhase('listener-ready');
-    organizationHost.resume();
+    // As on a portal host: a start aborted this late is closed again, so its saved work stays as it was.
+    if (!options.signal?.aborted) organizationHost.resume();
     return {
       url: localOrigin,
       origin: localOrigin,
@@ -1759,6 +1762,7 @@ function profileDefaultLocation({ setup, project }) {
       await close();
     } catch (cleanupError) {
       diagnostic({ code: 'CLEANUP_FAILED', message: cleanupError.message });
+      if (Object.isExtensible(error)) error.cleanupErrors = cleanupError.errors ?? [cleanupError];
     }
     throw error;
   }

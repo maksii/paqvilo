@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { usedOnOtherHost } from './offline-state.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { privateSocketFolder, unixSocketFits } from './socket-path.mjs';
+import { startsBeside, undoOfStart } from './start-writes.mjs';
 
 /*
  * One runtime writes a state file. The writer lock beside the file is held only while a save runs, and the ownership
@@ -278,9 +279,11 @@ export async function claimStateFile(stateFile, { ownFolder = false } = {}) {
 /**
  * A claim on `stateFile` that is taken when the runtime first needs the file (`take()`), so a start refused for another
  * reason (an invalid option) says that reason; `describe` and `release` do nothing before it is taken. `prepare` runs
- * under the new claim, before the runtime reads the file; when it fails, the claim is given back.
+ * under the new claim, before the runtime reads the file; when it fails, the claim is given back. The release of a start
+ * that has not succeeded first puts back what that start wrote (start-writes.mjs).
  */
 export function deferredStateClaim(stateFile, { prepare, ownFolder } = {}) {
+  const undo = undoOfStart();
   let taking = null;
   let info = null;
   return {
@@ -288,9 +291,10 @@ export function deferredStateClaim(stateFile, { prepare, ownFolder } = {}) {
       (taking ??= claimStateFile(stateFile, { ownFolder }).then(async (claim) => {
         if (info) claim.describe(info);
         try {
+          await startsBeside(stateFile);
           await prepare?.();
         } catch (error) {
-          await claim.release();
+          await undo().finally(claim.release);
           throw error;
         }
         return claim;
@@ -305,7 +309,8 @@ export function deferredStateClaim(stateFile, { prepare, ownFolder } = {}) {
     release: async () => {
       const claim = await taking?.catch(() => null);
       taking = null;
-      await claim?.release();
+      // What a start without success wrote goes while nobody else can open the file.
+      if (claim) await undo().finally(claim.release);
     },
   };
 }

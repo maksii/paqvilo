@@ -9,6 +9,7 @@ import { performance } from 'node:perf_hooks';
 import { auditQuery, auditText, idMatches } from './audit-log.mjs';
 import { currentRequest } from './request-context.mjs';
 import { requiredArgument } from './required-argument.mjs';
+import { keepLength } from './start-writes.mjs';
 import { mergeTraceSettings, traceSettings } from './trace-settings.mjs';
 
 const REDACTED = '[redacted]';
@@ -966,6 +967,7 @@ export function createTraceStore({
         })}\n`;
         return (async () => {
           const file = path.join(folder, `${at.slice(0, 10)}.ndjson`);
+          await keepLength(file, undefined, { ending: () => queue });
           if (!directories.has(folder)) {
             await fs.mkdir(folder, { recursive: true, mode: 0o700 });
             await keepPrivate(folder, 0o700);

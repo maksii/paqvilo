@@ -17,6 +17,7 @@ import { DataError } from './data-error.mjs';
 import { assertAttachmentSize } from './platform-settings.mjs';
 import { guidKey } from './dataverse-values.mjs';
 import { binRows } from './dataverse-data-messages.mjs';
+import { afterStart } from './start-writes.mjs';
 import { STATE_COPY_ADVICE, STATE_IMPORT_LIMIT } from './state-import.mjs';
 import {
   ATTACHMENT_COLUMNS,
@@ -671,7 +672,8 @@ async function install(api, { storage, diagnostic } = {}) {
     await migrate(api, state);
   }
   await sweep(api, state);
-  await compact(state);
+  // A start that fails keeps the files its state still names, so it removes none before it has succeeded.
+  await afterStart(() => compact(state));
   await verifyReferenced(api, state);
 }
 

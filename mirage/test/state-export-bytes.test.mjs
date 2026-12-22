@@ -233,6 +233,44 @@ test('an export without the bytes, as earlier releases made it, imports and says
   assert.match(JSON.parse(again.text).tables.annotation[0].__blobkey, new RegExp(`^annotations/${NOTE}/`));
 });
 
+test('a state put back while the files of the state before it are being deleted keeps its file bytes', async (t) => {
+  const h = await routingApi(t);
+  const upload = { 'content-type': 'application/octet-stream', 'x-ms-file-name': 'w.bin' };
+  assert.equal((await h.call('PATCH', `fx_widgets(${WIDGET})/fx_doc`, FILE, upload)).status, 204);
+  await h.settle();
+  const exported = JSON.parse(await exportOf(h));
+  const replace = (rows, files) =>
+    h.store.transact(
+      async () => {
+        h.store.state.tables.fx_widget = rows;
+        h.store.state.dataverse.files = files;
+        await h.server.organization.seedAgain();
+      },
+      { isolated: true, cloneResult: false },
+    );
+  let open;
+  const gate = new Promise((resolve) => {
+    open = resolve;
+  });
+  let deletions = 0;
+  for (const name of ['delete', 'deleteMany']) {
+    const remove = h.provider[name].bind(h.provider);
+    t.mock.method(h.provider, name, async (...args) => {
+      deletions += 1;
+      await gate;
+      return remove(...args);
+    });
+  }
+  await replace([], {});
+  await replace(exported.tables.fx_widget, exported.dataverse.files);
+  assert.ok(deletions > 0, 'the deletion of the first replacement is still waiting');
+  open();
+  await h.settle();
+  const read = await h.call('GET', `fx_widgets(${WIDGET})/fx_doc/$value`);
+  assert.equal(read.status, 200);
+  assert.ok(read.buffer.equals(FILE));
+});
+
 const exportOf = (h, consume) =>
   h.store.exportState(
     consume ??

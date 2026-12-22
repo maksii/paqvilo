@@ -8,6 +8,7 @@ import { assertOfflineState, SESSION_FILE } from './offline-state.mjs';
 import { copyRecordDirectory, NO_LINKS, renameThroughSharingHoldsAsync } from './record-file-lease.mjs';
 import { syncDirectory } from './record-page-file.mjs';
 import { requiredArgument } from './required-argument.mjs';
+import { keepFolder, keepOriginal } from './start-writes.mjs';
 import { claimStateFile, stateFileHolder } from './state-file-claim.mjs';
 import { stateFileSignature } from './state-storage.mjs';
 import { packJournalOf } from './transactional-files.mjs';
@@ -233,6 +234,7 @@ async function placeFile(staged, target) {
 
 /** Puts a staged file or folder in place; a folder that has files already refuses the rename. */
 async function placePart(staged, target) {
+  await keepOriginal(target);
   await fs.mkdir(path.dirname(target), { recursive: true });
   if ((await info(staged)).isFile()) return placeFile(staged, target);
   if (await info(target)) throw taken(target);
@@ -245,15 +247,18 @@ async function placePart(staged, target) {
 
 /** Puts every staged cache file in place that the folder does not have. */
 async function placeCaches(staged, folder) {
+  keepFolder(folder);
   await fs.mkdir(folder, { recursive: true });
   for (const entry of await fs.readdir(staged, { withFileTypes: true })) {
     const from = path.join(staged, entry.name),
       to = path.join(folder, entry.name);
     if (entry.isDirectory()) await placeCaches(from, to);
-    else
+    else {
+      await keepOriginal(to);
       await placeFile(from, to).catch((error) => {
         if (error.code !== 'StateFileExists') throw error;
       });
+    }
   }
 }
 
@@ -274,6 +279,7 @@ async function place(to, parts, durable) {
   for (const [from, target] of staged) await placePart(from, target);
   await placeCaches(path.join(staging, 'caches'), folder);
   if (durable) for (const [, target] of staged) syncDirectory(path.dirname(target));
+  await keepOriginal(to);
   await placeFile(path.join(staging, 'state'), to);
   if (durable) syncDirectory(folder);
 }

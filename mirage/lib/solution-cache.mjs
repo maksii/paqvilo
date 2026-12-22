@@ -9,6 +9,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { runInSteps } from './cooperative.mjs';
 import { everyFile } from './source-changes.mjs';
 import { assertProjectOutput } from './project-output.mjs';
+import { keepOriginal } from './start-writes.mjs';
 import { types } from 'node:util';
 
 // One header line, then one line per entry: `[file, entry]` JSON, or `D<key>\t<json>` for one
@@ -553,6 +554,7 @@ export class SolutionFileCache {
     const temp = `${this.file}.${randomUUID()}.tmp`;
     let handle;
     try {
+      await keepOriginal(this.file);
       await fs.mkdir(path.dirname(this.file), { recursive: true });
       handle = await fs.open(temp, 'wx', 0o600);
       let batch = HEADER + '\n';

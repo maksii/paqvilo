@@ -9,8 +9,10 @@ import { nameChoices } from './close-matches.mjs';
 import { pagedRecordsOf } from './record-tables.mjs';
 import { sourceRecordId } from './source-record-id.mjs';
 import {
+  GENERATED_PRESET,
   LAZY_PRESET,
   OWNED_PRESET,
+  PRESET_BODY,
   defineLazyPreset,
   discoverPacks,
   genericPresets,
@@ -153,6 +155,34 @@ export function identifyPresetRows(name, preset, mappings) {
       if (row && !String(row[idColumn] ?? '').trim())
         rows[index] = { ...row, [idColumn]: sourceRecordId(entity, `preset:${name}:${index}`) };
   }
+}
+
+// The tables whose rows register code or change what a registered operation runs (dataverse-plugin-registration.mjs,
+// dataverse-workflows.mjs workflowsWithActivation).
+const REGISTRATION_TABLES = [
+  'pluginassembly',
+  'plugintype',
+  'sdkmessageprocessingstep',
+  'sdkmessageprocessingstepimage',
+  'serviceendpoint',
+  'customapi',
+  'workflow',
+];
+
+/**
+ * The registrations that applying a preset adds, for a report that applies nothing. `generated` says that only the
+ * factory of the preset knows its rows: that factory, which may build a whole data set, runs with `run` alone.
+ */
+export function presetRegistrations(library, id, { run = false } = {}) {
+  const { get, value } = Object.getOwnPropertyDescriptor(library, id) ?? {};
+  const generated = get?.[GENERATED_PRESET] === true;
+  if (generated && !run) return { tables: {}, generated };
+  const body = generated ? library[id] : (get?.[PRESET_BODY]?.() ?? value);
+  const tables = {};
+  for (const table of REGISTRATION_TABLES)
+    if (body?.tables?.[table]) tables[table] = structuredClone([...body.tables[table]]);
+  identifyPresetRows(id, { tables });
+  return { tables, generated };
 }
 
 /** Apply a resolved preset's state sections in place (DataStore transaction body). */

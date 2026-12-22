@@ -523,9 +523,8 @@ the report names it under `keptRows`. A slice applied by an earlier toolkit has 
 replaces the rows that the new version names, and reports `incomplete: true`. A refresh that fails changes nothing.
 
 A start that is refused, for example because of an unknown operation in the startup profile, leaves the state file as it
-was: your edits of rules and datasets are still there. Two cases save earlier. With pack DATA files (`simulation`) the
-rules are written when the state is read, and the sites of a shared organization save one after the other, so a second
-site that is refused does not take back what the first one saved.
+was: your edits of rules and datasets are still there. That includes pack DATA files (`simulation`) and the sites of a
+shared organization: when a second site is refused, what the first one saved is taken back.
 
 Restart after editing a pack file: a running Mirage keeps the pack it loaded, so `start` refuses these options while one
 runs.
@@ -543,7 +542,8 @@ the rules without generating the preset. They then supply the rules of the prese
 state that holds rules runs `load` or `createOwned` once more to compare them; rows given to `records.table()` as an
 iterable are not generated for that. Put a `version` on the dataset
 function (`Object.assign(generate, { version: 2 })`) or on `profiles[name]`, and Mirage does not run the generator to
-learn its version.
+learn its version. `mirage preflight` compares a kept state in the same way. Otherwise the offline reports generate no
+preset or dataset ([what preflight reads of a preset](capabilities-and-preflight.md)).
 
 ### Dataset errors
 
