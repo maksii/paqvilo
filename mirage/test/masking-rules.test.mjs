@@ -95,9 +95,9 @@ test('a reader with CanRead and a masking rule gets the masked value on every re
   assert.equal(await (await f.request('GET', `/x_items(${ITEM})/x_secret/$value`, undefined, {}, CUST)).text(), MASKED);
 });
 
-// 0x80041155 CannotFilterOnMaskedAttribute: a masked column is never a filter (or order) operand,
-// so prefix probes cannot recover the stored value.
-test('a filter, $apply filter, $orderby or FetchXML condition/order on a masked column answers 400 0x80041155', async () => {
+// 0x80041155 CannotFilterOnMaskedAttribute: a masked column is never a filter operand (nor a FetchXML order),
+// so prefix probes cannot recover the stored value. $orderby is answered: masking-recorded.test.mjs.
+test('a filter, $apply filter or FetchXML condition/order on a masked column answers 400 0x80041155', async () => {
   const f = shared[0];
   const refused = async (path) => {
     const response = await f.request('GET', path, undefined, {}, CUST);
@@ -111,7 +111,6 @@ test('a filter, $apply filter, $orderby or FetchXML condition/order on a masked 
   };
   await refused(`/x_items?$select=x_name&$filter=startswith(x_secret,'TOP')`);
   await refused(`/x_items?$apply=filter(startswith(x_secret,'TOP'))/aggregate($count as n)`);
-  await refused(`/x_items?$select=x_name&$orderby=x_secret`);
   for (const inner of [
     `<filter><condition attribute="x_secret" operator="like" value="TOP%"/></filter>`,
     `<order attribute="x_secret"/>`,
@@ -236,6 +235,50 @@ test('the exported read projection applies masking to an SDK-shaped row', async 
   assert.equal(project({ unmask: true }).x_secret, SECRET);
   assert.equal(project({ unmask: true, single: false }).x_secret, MASKED);
   assert.deepEqual(Object.keys(project({ select: ['x_name'] })).sort(), ['x_itemid', 'x_name']);
+});
+
+test('a knowledge article search neither answers nor searches the stored value of a masked column', async (t) => {
+  const ARTICLE = '77777777-7777-4777-8777-0000000000c1';
+  const text = { dataverseType: 'nvarchar' };
+  const f = await readFixture(t, {
+    mappings: {
+      knowledgearticle: {
+        logicalName: 'knowledgearticle',
+        entitySet: 'knowledgearticles',
+        idColumn: 'knowledgearticleid',
+        nameColumn: 'title',
+        fields: { title: text, keywords: { ...text, columnMetadata: { isSecured: true } } },
+      },
+    },
+    tables: { knowledgearticle: [{ knowledgearticleid: ARTICLE, title: 'Invented', keywords: SECRET, statecode: 3 }] },
+  });
+  await f.store.transact(() => {
+    const { tables } = f.store.state;
+    const RULE = '77777777-7777-4777-8777-0000000000c2';
+    tables.maskingrule = [{ maskingruleid: RULE, regularexpression: '.', maskedcharacter: '*' }];
+    tables.attributemaskingrule = [
+      {
+        attributemaskingruleid: '77777777-7777-4777-8777-0000000000c3',
+        entityname: 'knowledgearticle',
+        attributelogicalname: 'keywords',
+        maskingruleid: { id: RULE },
+      },
+    ];
+  });
+  const search = async (SearchText) => {
+    const QueryExpression = {
+      '@odata.type': 'Microsoft.Dynamics.CRM.QueryExpression',
+      EntityName: 'knowledgearticle',
+      ColumnSet: { AllColumns: true },
+    };
+    const body = { SearchText, UseInflection: false, RemoveDuplicates: false, StateCode: 3, QueryExpression };
+    return (await f.json(await f.request('POST', '/FullTextSearchKnowledgeArticle', body), 200)).value;
+  };
+  assert.deepEqual(
+    (await search('Invented')).map((row) => row.keywords),
+    [MASKED],
+  );
+  assert.deepEqual(await search('SECRET'), []);
 });
 
 // The audit log shows masked values in the before-and-after update events.

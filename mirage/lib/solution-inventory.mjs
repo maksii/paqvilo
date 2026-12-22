@@ -215,6 +215,19 @@ export const INVENTORY_FOLDERS = Object.freeze(
       code: 'SOLUTION_COMPONENT_INVENTORY',
       reason: 'PLUGIN_PACKAGE_NOT_LOADED',
     },
+    // Masking rules and their links to columns. Assumed: they are exported as other solution-aware tables are, one folder per
+    // row under the table's collection name. Not imported: the diagnostic says that a column reads unmasked here.
+    ...['maskingrule', 'attributemaskingrule'].map((component) => ({
+      component,
+      componentType: null,
+      folders: [`${component}s`],
+      files: DATA,
+      name: 'folder',
+      level: 'inventory',
+      code: 'SOLUTION_MASKING_RULE_INVENTORY',
+      reason: 'MASKING_RULE_NOT_IMPORTED',
+      note: 'A column with such a masking rule reads its stored value here until the rows are added as data',
+    })),
     // The SolutionPackager folder name of mobile offline profiles (component type 161) is a guess.
     // Mobile offline profiles drive the model-driven host's offline sessions (model-driven/offline.mjs).
     {
@@ -1059,6 +1072,11 @@ export function mergeCanvasLayers(records) {
 
 /** Diagnostic code of an inventory-level component kind (once per kind per layer). */
 export const inventoryCode = (component) => BY_COMPONENT.get(component)?.code ?? 'SOLUTION_COMPONENT_INVENTORY';
+/** What the missing import of a component kind changes for the reader of its diagnostic, or an empty text. */
+export const inventoryNote = (component) => {
+  const note = BY_COMPONENT.get(component)?.note;
+  return note ? ` ${note}.` : '';
+};
 
 /**
  * The canvas record of an `.msapp` payload: canvas-source.mjs parses its Src/*.pa.yaml (screens, components, data

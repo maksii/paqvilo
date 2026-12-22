@@ -8,6 +8,7 @@ import { fieldKind } from './dataverse-values.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
 import { immutableColumnRights } from './field-rights.mjs';
 import { plainDataObject } from './state-clone.mjs';
+import { FORMATTED } from './webapi-format.mjs';
 
 export const SYSTEM_ADMINISTRATOR_PROFILE_ID = '572329c1-a042-4e22-be47-367c6374ea45';
 // field_security_permission_type: 0 Not Allowed, 4 Allowed.
@@ -26,6 +27,9 @@ const FLAGS = ['cancreate', 'canread', 'canupdate', 'canreadunmasked'];
 const UNMASK_ONE = 1,
   UNMASK_ALL = 3;
 const defaultMaskView = () => ({ unmask: false, single: false });
+// The columns a masking rule can be linked to: text, multi-line text and whole numbers (recorded 2026-12-22; Learn, "Create and
+// manage masking rules": text and number). Money, decimal and float are refused.
+const MASKABLE_KINDS = new Set(['string', 'integer', 'number']);
 // The read inner code 0x8004f508 is a guess.
 const INNER_CODE = { create: '0x8004f502', update: '0x8004f507', read: '0x8004f508' };
 
@@ -143,6 +147,16 @@ export function denied(operation, user, name, entity) {
     { innerCode: INNER_CODE[operation] },
   );
 }
+
+// The type of a column as the platform names it in the refusal of a masking rule.
+function platformType(field) {
+  const kind = fieldKind(field);
+  if (kind === 'double') return 'float';
+  if (kind === 'choice' && Array.isArray(field.options)) return 'picklist';
+  return key(field.dataverseType ?? field.type);
+}
+const cannotMask = (entity, name, field) =>
+  `Attribute '${name}' of entity '${entity}' has type '${platformType(field)}' and cannot be associated with masking rule`;
 
 /** A masked column used as a filter, order or aggregate operand: 0x80041155 CannotFilterOnMaskedAttribute. */
 export function maskedOperand() {
@@ -374,11 +388,21 @@ function createFieldSecurity({
     if (!rules.byColumn.has(id)) rules.byColumn.set(id, ruleOf(entity, column));
     return rules.byColumn.get(id);
   }
+  const linkOf = (entity, column) =>
+    rows('attributemaskingrule').find((r) => same(r.entityname, entity) && same(r.attributelogicalname, column));
+  const maskable = (field) => MASKABLE_KINDS.has(fieldKind(field) ?? 'string');
   function ruleOf(entity, column) {
-    const link = rows('attributemaskingrule').find(
-      (r) => same(r.entityname, entity) && same(r.attributelogicalname, column),
-    );
+    const link = linkOf(entity, column);
     if (!link) return null;
+    // Data that no write checked (a seed, a data pack) can hold a link the platform refuses. The column stays masked.
+    const field = fieldOf(entity, column);
+    if (!maskable(field))
+      report({
+        code: 'MASKING_RULE_COLUMN_TYPE',
+        table: entity,
+        column,
+        message: `${cannotMask(entity, column, field)}. Dataverse refuses this link; the column reads masked here.`,
+      });
     const rule = rows('maskingrule').find((r) => same(r.maskingruleid, refId(link.maskingruleid)));
     if (!rule?.regularexpression) return { error: 'The masking rule has no regular expression.' };
     const pattern = String(rule.regularexpression);
@@ -460,9 +484,10 @@ function createFieldSecurity({
   }
 
   // Masks a secured column the user can read and answers whether they can; maskRow nulls one they cannot.
-  // view ({ unmask, single }) is a read the caller receives: a readable column with a masking rule answers its masked value
+  // view ({ unmask, single, formatted }) is a read the caller receives: a readable column with a masking rule answers its masked value
   // unless the read asked UnMaskedData and CanReadUnmasked allows it (All Records, or One Record on a single-record read).
-  // Without view (filter evaluation) a readable column keeps its stored value.
+  // Without view (filter evaluation) a readable column keeps its stored value. formatted: the mask is the formatted value too,
+  // as a direct Web API read answers it (recorded 2026-12-22); the other reads leave the formatted value out.
   // The aliased lookup form `prefix_name_value` is assumed.
   function maskReadable(user, mapping, row, prefix, view, recordId, name) {
     const access = accessOf(user, mapping.logicalName, name, recordId);
@@ -471,8 +496,10 @@ function createFieldSecurity({
     if (view && Object.hasOwn(row, plain)) {
       const masked = maskedValue(mapping.logicalName, name, row[plain], access, view);
       if (masked !== row[plain]) {
+        const shown = view.formatted === true && Object.hasOwn(row, plain + FORMATTED);
         row[plain] = masked;
-        dropAnnotations(row, plain);
+        if (shown && masked !== null) row[plain + FORMATTED] = masked;
+        else dropAnnotations(row, plain);
       }
     }
     return true;
@@ -489,6 +516,7 @@ function createFieldSecurity({
     }
     return row;
   }
+  const readsMask = (logical, column, access, view) => maskOf(logical, column) !== null && !unmaskable(access, view);
   // A column the caller may not use as an operand: a hidden one (hiddenKind), or a readable secured column with a masking rule
   // that the view does not unmask.
   const maskedFor = (user, logical, column, view = defaultMaskView(), recordId) => {
@@ -496,12 +524,15 @@ function createFieldSecurity({
     column = governingColumn(mappingOf(logical), column);
     if (!isSecuredField(fieldOf(logical, column))) return false;
     const access = accessOf(user, logical, column, recordId);
-    return access.read && maskOf(logical, column) !== null && !unmaskable(access, view);
+    return access.read && readsMask(logical, column, access, view);
   };
   return {
     capabilities,
     assertSecurable,
     maskedFor,
+    /** Whether no read of this caller returns the column at all (hiddenKind), masked or not. */
+    hiddenFrom: (user, logical, column) => hiddenKind(user, logical, column) !== null,
+    isAdministrator: isAdmin,
     /**
      * Projection hook: a secured column the caller may not read becomes null and loses its annotations; a readable one with a
      * masking rule answers its masked value unless c.unmasked (UnMaskedData=true) and CanReadUnmasked allow the clear value.
@@ -511,7 +542,11 @@ function createFieldSecurity({
       if (!resolved.has(mapping.logicalName)) resolved.set(mapping.logicalName, fieldNames(c.user, mapping));
       const names = resolved.get(mapping.logicalName);
       if (!names.secured.length && !names.hidden.length) return;
-      const view = { unmask: c.unmasked === true, single: single === true };
+      const view = {
+        unmask: c.unmasked === true,
+        single: single === true,
+        formatted: Boolean(c.dataverseHttpReader) && !c.portal,
+      };
       for (const row of [].concat(formatted) /* NOSONAR: preserve concat spreadability semantics */)
         maskRow(c.user, mapping, row, prefix, view, names);
     },
@@ -567,9 +602,9 @@ function createFieldSecurity({
     /**
      * Aggregates and groupings read the raw column. columns: names on mapping, or { logical, column, method } resolved through
      * navigation paths. A secured column the caller cannot read is refused (403); a masked one is refused as an operand (400
-     * 0x80041155) for every method but a presence count.
-     * The docs name filtering only; min/max/groupby/countdistinct are refused too, since over the clear value they leak the
-     * same order and equality a filter would.
+     * 0x80041155) for every method but a presence count, unless the reader masks the result itself (masksResult: the sum,
+     * maximum and groups of a direct $apply). The others are not recorded and stay refused, since over the clear value they
+     * leak the same order and equality a filter would.
      */
     assertAggregate(c, mapping, columns = []) {
       const view = { unmask: c.unmasked === true, single: false };
@@ -578,6 +613,7 @@ function createFieldSecurity({
           logical = mapping.logicalName,
           column: named,
           method,
+          masksResult = false,
         } = typeof item === 'string' ? { column: item } : item;
         const hidden = hiddenError(c.user, logical, named);
         if (hidden) throw hidden;
@@ -588,8 +624,8 @@ function createFieldSecurity({
         const access = accessOf(c.user, logical, column);
         if (!access.read) throw denied('read', c.user, column, logical);
         // The maskedFor rule over the access just read.
-        if (!PRESENCE_AGGREGATES.has(method) && maskOf(logical, column) !== null && !unmaskable(access, view))
-          throw maskedOperand();
+        const answered = PRESENCE_AGGREGATES.has(method) || masksResult;
+        if (!answered && readsMask(logical, column, access, view)) throw maskedOperand();
       }
     },
 
@@ -642,6 +678,39 @@ function createFieldSecurity({
       }
     },
 
+    /**
+     * Write hook of the masking tables (recorded 2026-12-22): a masking rule is linked to text and whole numbers only, and a
+     * field permission sets canreadunmasked together with canread 4, on a column that has a masking rule.
+     */
+    assertMaskingWrite(mapping, { operation, data = {}, existing } = {}) {
+      if (operation !== 'create' && operation !== 'update') return;
+      const table = mapping.logicalName;
+      if (table !== 'attributemaskingrule' && table !== 'fieldpermission') return;
+      const row = { ...existing, ...data };
+      const entity = key(row.entityname),
+        column = key(row.attributelogicalname);
+      if (table === 'attributemaskingrule') {
+        const field = fieldOf(entity, column);
+        if (!maskable(field))
+          throw new DataError(cannotMask(entity, column, field), 400, 'InvalidRequest', { innerCode: '0x80040203' });
+        return;
+      }
+      if (!Number(data.canreadunmasked)) return;
+      // The rule is recorded, the code and text of this refusal are not: Learn's AttributePermissionIsInvalid.
+      if (Number(data.canread) !== ALLOWED)
+        throw new DataError(
+          `Permission 'CanReadUnMasked' for field '${column}' with id=${attributeIdOf(entity, column)} is invalid because 'CanRead' is false.`,
+          400,
+          'InvalidRequest',
+          { innerCode: '0x8004f50e' },
+        );
+      // The status and code are recorded, the text is not.
+      if (!linkOf(entity, column))
+        throw new DataError(`Column '${column}' of table '${entity}' has no masking rule.`, 404, 'NotFound', {
+          innerCode: '0x80040217',
+        });
+    },
+
     /** RetrievePrincipalAttributePrivileges: the field permissions a systemuser or team holds through its profiles. */
     retrievePrivileges(kind, id) {
       const { profiles } = scopeOf(kind, id);
@@ -691,6 +760,8 @@ export const fieldSecurity = {
       maskAll: fls.maskAll,
       maskValue: fls.maskValue,
       maskedFor: fls.maskedFor,
+      hiddenFrom: fls.hiddenFrom,
+      isAdministrator: fls.isAdministrator,
       canRead: fls.canRead,
       canWrite: fls.canWrite,
       capabilities: fls.capabilities,
@@ -717,7 +788,10 @@ export const fieldSecurity = {
     api.recordHooks.add('project', (c, mapping, formatted, info = {}) =>
       fls.project(c, mapping, formatted, { single: info.single === true, resolved: info.maskNames }),
     );
-    api.recordHooks.add('beforeWrite', (c, mapping, change) => fls.beforeWrite(c, mapping, change));
+    api.recordHooks.add('beforeWrite', (c, mapping, change) => {
+      fls.beforeWrite(c, mapping, change);
+      fls.assertMaskingWrite(mapping, change);
+    });
     // The API awaits install, so the seed is committed before the first request.
     return api.change(() => ensureFieldSecurity(store));
   },

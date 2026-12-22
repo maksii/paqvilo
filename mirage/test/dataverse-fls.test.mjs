@@ -288,6 +288,8 @@ test('install seeds the field security tables itself and exposes api.fieldSecuri
     'canWrite',
     'capabilities',
     'diagnostics',
+    'hiddenFrom',
+    'isAdministrator',
     'mask',
     'maskAll',
     'maskValue',

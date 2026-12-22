@@ -39,6 +39,7 @@ import {
   mergeInventory,
   mergeCanvasLayers,
   inventoryCode,
+  inventoryNote,
   canvasMsappRecord,
   inventoryRecord,
   COMPONENT_BY_TYPE,
@@ -55,7 +56,7 @@ import {
 } from './solution-standard.mjs';
 
 /** Bump when parsed facts change shape so cached results are never reused. */
-export const SCHEMA_PARSER_ID = 'schema@30';
+export const SCHEMA_PARSER_ID = 'schema@31';
 // Cache JSON and shared structuredClone results deliberately contain no
 // constructor text. Rehydrate just that execution input from the local source;
 // public facts and their cached metadata remain unchanged.
@@ -1770,7 +1771,7 @@ function reportInventoryKinds(layer, records, diagnostics) {
       layer: layer.name,
       count: names.length,
       names: names.slice(0, 20),
-      message: `${names.length} ${component} component(s) are listed as inventory; Paqvilo does not host or execute them.`,
+      message: `${names.length} ${component} component(s) are listed as inventory; Paqvilo does not host or execute them.${inventoryNote(component)}`,
     });
 }
 

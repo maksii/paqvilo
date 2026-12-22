@@ -4302,38 +4302,64 @@ export function createRecordHandlers({
     const view = { unmask: c.unmasked === true, single: false };
     return security()?.maskedFor?.(c.user, target.logical, target.column, view) ? maskedOperand() : null;
   };
-  // Only filtering is documented; an order on a masked column is refused the same way (it is the same oracle).
+  // An order on a masked column is refused as a filter is (it is the same oracle), except where a recording shows the order.
   const assertUnmasked = (c, logical, paths) => {
     const refusal = paths.map((path) => operandRefusalOf(c, logical, path)).find(Boolean);
     if (refusal) throw refusal;
   };
+  // A direct Web API read (recorded 2026-12-22, two runs): $filter on the table's own column asks for the permission to read
+  // every record unmasked, not for UnMaskedData, and $orderby on it takes the stored order for every caller. Neither is
+  // recorded through a navigation, which keeps the rule of the other reads. The paging cookie names no secured column
+  // (collectionNextLink).
+  const filterContext = (c) => (readsNatively(c) ? { ...c, unmasked: true } : c);
+  function assertFilterUnmasked(c, logical, paths) {
+    assertUnmasked(
+      filterContext(c),
+      logical,
+      paths.filter((path) => path.length === 1),
+    );
+    assertUnmasked(
+      c,
+      logical,
+      paths.filter((path) => path.length > 1),
+    );
+  }
+  const refusedOrders = (c, logical, paths) =>
+    readsNatively(c)
+      ? paths.filter((path) => path.length > 1 || security()?.hiddenFrom?.(c.user, logical, path[0]) !== false)
+      : paths;
   const orderPaths = (orderby) =>
     orderby ? splitTopLevel(orderby).map((item) => item.trim().split(/\s+/)[0].split('/')) : [];
   const aliasesOf = (params) => Object.fromEntries([...params].filter(([name]) => name.startsWith('@')));
   // A query's $filter and $orderby on mapping, then each $expand option on its target table, at every depth.
-  function assertUnmaskedQuery(c, mapping, { filter, orderby, expand = [] }, aliases) {
-    if (filter)
-      assertUnmasked(
-        c,
-        mapping.logicalName,
-        nativeExpressionPaths(
-          parseODataExpression(filter, {
-            dialect: 'dataverse',
-            aliases,
-            rejectNotOnQueryFunctions: true,
-            nativeSyntax: Boolean(c.dataverseHttpReader) && !c.portal,
-            boundTree: true,
-          }),
-        ),
+  function assertUnmaskedQuery(c, mapping, { filter, orderby, expand = [] }, aliases, { root = true } = {}) {
+    if (filter) {
+      const paths = nativeExpressionPaths(
+        parseODataExpression(filter, {
+          dialect: 'dataverse',
+          aliases,
+          rejectNotOnQueryFunctions: true,
+          nativeSyntax: Boolean(c.dataverseHttpReader) && !c.portal,
+          boundTree: true,
+        }),
       );
-    assertUnmasked(c, mapping.logicalName, orderPaths(orderby));
+      (root ? assertFilterUnmasked : assertUnmasked)(c, mapping.logicalName, paths);
+    }
+    const orders = orderPaths(orderby);
+    assertUnmasked(c, mapping.logicalName, root ? refusedOrders(c, mapping.logicalName, orders) : orders);
     for (const item of expand) {
       const rel = readNavigation(c, mapping, item.navigation);
-      if (rel) assertUnmaskedQuery(c, store.resolveMapping(rel.entity), item, aliases);
+      if (rel) assertUnmaskedQuery(c, store.resolveMapping(rel.entity), item, aliases, { root: false });
     }
   }
+  // A direct $apply over a masked column that is answered: a group, and the sum or maximum of a whole number.
+  const answersMasked = (mapping, target, method) =>
+    method === 'groupby' ||
+    (['sum', 'max'].includes(method) &&
+      ['integer', 'number'].includes(fieldKind(readDefinition(mapping, target?.column))));
   // $apply: a filter step on a masked path is refused; every groupby and aggregate path is resolved to its table and column
-  // and checked by assertAggregate (hidden 403, masked 400).
+  // and checked by assertAggregate (hidden 403, masked 400). A direct read computes the sum, the maximum and the groups of the
+  // table's own masked column on its stored values and masks the result (recorded 2026-12-22, two runs; nativeApplyPage).
   function assertApply(c, mapping, params, parsed) {
     if (!security()) return;
     const logical = mapping.logicalName;
@@ -4347,10 +4373,12 @@ export function createRecordHandlers({
       mapping,
       reads.flatMap(({ path, method }) => {
         const target = columnOf(logical, path);
-        return target ? [{ ...target, method }] : [];
+        const masksResult = readsNatively(c) && path.length === 1 && answersMasked(mapping, target, method);
+        return target ? [{ ...target, method, masksResult }] : [];
       }),
     );
-    for (const step of steps) if (step.kind === 'filter') assertUnmasked(c, logical, nativeExpressionPaths(step.ast));
+    for (const step of steps)
+      if (step.kind === 'filter') assertFilterUnmasked(c, logical, nativeExpressionPaths(step.ast));
   }
   // The entity and link-entity elements of a FetchXML document, each with the attributes it reads ({ column, method }: the
   // aggregate, "groupby" or none) and the attribute names its conditions (attribute and valueof) and orders compare
@@ -4433,6 +4461,25 @@ export function createRecordHandlers({
         frame.operands.map((name) => [name]),
       );
     }
+  }
+  // The $filter beside a direct read's FetchXML, and the $filter of an $expand beside it, narrow the rows as a $filter alone
+  // does, so they ask for the same permission.
+  function assertFiltersBesideFetch(c, mapping, { filter, links }) {
+    if (!security()) return;
+    const context = filterContext(c);
+    if (filter?.trim())
+      assertUnmasked(
+        context,
+        mapping.logicalName,
+        nativeExpressionPaths(parseODataExpression(filter, { dialect: 'dataverse', nativeSyntax: true })),
+      );
+    for (const link of links)
+      for (const { entity, operands } of fetchFrames(`<fetch>${link}</fetch>`).frames)
+        assertUnmasked(
+          context,
+          entity,
+          operands.map((name) => [name]),
+        );
   }
   /**
    * SDK reads (local organization service): the Web API column-security rules for a FetchXML text or OData params read
@@ -4632,6 +4679,16 @@ export function createRecordHandlers({
     const picked = new Set(rows.slice(0, pageSize).map((row) => row[mapping.idColumn]));
     return new Map(collections.map(({ navigation }) => [navigation, picked]));
   }
+  // The order values of a cookie without those of secured columns. No link carries them (collectionNextLink), and a cookie
+  // that a caller wrote with a guess of one would answer whether the stored value lies before or after it.
+  function withoutSecuredValues(mapping, cookie) {
+    if (!cookie?.orderValues) return cookie;
+    const secured = (name) => isSecuredField(readDefinition(mapping, name.toLowerCase()));
+    const orderValues = Object.fromEntries(
+      Object.entries(cookie.orderValues).filter(([name]) => !secured(name) && !secured(name.replace(/name$/i, ''))),
+    );
+    return { ...cookie, orderValues };
+  }
   const joinsCollection = (c, mapping, items) =>
     items.some((item) => item.expand?.length && readNavigation(c, mapping, item.navigation)?.many !== false);
   function collectionNextLink(c, mapping, result, { rows, offset, pageSize, tracked, delta, nextBase }) {
@@ -4724,7 +4781,7 @@ export function createRecordHandlers({
     }
     // A tracked cookie resumes after the last row's version, or after the row itself where the version does not single it
     // out (trackedMark), so a write between two pages moves no other row out of the read.
-    const after = resumeAfter(mark, cookie, joined);
+    const after = resumeAfter(mark, withoutSecuredValues(mapping, cookie), joined);
     const relatedTop = pageAloneTop(c, cookie, { after, authoredTop, pageSize, direct });
     const paging = {
       params,
@@ -4870,7 +4927,11 @@ export function createRecordHandlers({
     for (const path of grouped?.properties ?? []) {
       const target = applyColumn(c, mapping, path);
       const name = path.length > 1 ? `${target.logicalName}_${path.at(-1)}` : path[0];
-      outputs.set(name, { name: path.at(-1), definition: readDefinition(target, path.at(-1)) });
+      outputs.set(name, {
+        name: path.at(-1),
+        definition: readDefinition(target, path.at(-1)),
+        mask: resultMask(c, target.logicalName, path.at(-1)),
+      });
     }
     for (const { alias, path, method } of grouped?.aggregates ?? []) {
       const name = path?.at(-1) ?? mapping.idColumn;
@@ -4878,9 +4939,17 @@ export function createRecordHandlers({
       outputs.set(alias, {
         name,
         definition: counted ? { dataverseType: 'int' } : readDefinition(applyColumn(c, mapping, path), name),
+        mask: counted ? null : resultMask(c, applyColumn(c, mapping, path).logicalName, name),
       });
     }
     return outputs;
+  }
+  // The mask of a group or aggregate over a column the caller reads masked, or null.
+  function resultMask(c, logical, column) {
+    const fs = security();
+    const view = { unmask: c.unmasked === true, single: false };
+    if (!fs?.maskedFor?.(c.user, logical, column, view)) return null;
+    return (value) => fs.maskValue(c.user, logical, column, value, view);
   }
 
   // Whether a read below a row groups or aggregates what it leads to: a $select makes it a plain read (live open22 row.017).
@@ -4958,9 +5027,13 @@ export function createRecordHandlers({
     const writeOutput = (out, key, item) => {
       const output = outputs.get(key);
       if (!output || item == null) return;
-      const text = formattedValue(item, output.definition, settings);
+      const text = output.mask ? null : formattedValue(item, output.definition, settings);
       out[`${key}@OData.Community.Display.V1.AttributeName`] = output.name;
       if (text != null) out[`${key}${FORMATTED}`] = text;
+      if (output.mask) {
+        out[key] = output.mask(item);
+        return;
+      }
       out[key] =
         fieldKind(output.definition) === 'double' && !isExactNumeric(item) ? jsonNumber(item, output.definition) : item;
     };
@@ -5272,12 +5345,14 @@ export function createRecordHandlers({
       if (/<fetch\b[^>]*?\stop\s*=/i.test(xml)) throw countBesideTop();
       xml = xml.replace(FETCH_OPEN, (whole, open, attributes) => `${open} returntotalrecordcount="true"${attributes}`);
     }
-    const links = fetchExpansions(c, mapping)
-      .filter(({ relationship }) => relationship.many === false && relationship.from)
-      .map(({ item, relationship }) => expandedLink(item, relationship));
+    const links = expandedLinks(c, mapping);
     const at = xml.lastIndexOf('</entity>');
     return links.length && at >= 0 ? xml.slice(0, at) + links.join('') + xml.slice(at) : xml;
   }
+  const expandedLinks = (c, mapping) =>
+    fetchExpansions(c, mapping)
+      .filter(({ relationship }) => relationship.many === false && relationship.from)
+      .map(({ item, relationship }) => expandedLink(item, relationship));
   // Without $select the link reads no column; its $filter filters the link (live cov3-fetchxml combo.expand-without-select,
   // combo.expand-nested-options). A filter that is no plain comparison joins nothing.
   function expandedLink(item, relationship) {
@@ -5325,14 +5400,25 @@ export function createRecordHandlers({
     // The page $skiptoken names is the query's own, its cookie checked with it (live cov3-fetchxml combo.skiptoken-real-cookie).
     if (besideFetch) xml = withSkipToken(xml, c.url.searchParams.get('$skiptoken'));
     validateFetchXmlRequest(c, mapping, xml);
+    if (webApi)
+      assertFiltersBesideFetch(c, mapping, {
+        filter: c.url.searchParams.get('$filter'),
+        links: besideFetch ? expandedLinks(c, mapping).filter(Boolean) : [],
+      });
     // A SQL query carries its page in the FetchXML written for it.
     const paged = webApi && preferPaged(c) && !c.url.searchParams.has('sql');
     const authored = xml;
     if (besideFetch) xml = withFetchOptions(c, mapping, xml);
     if (webApi) xml = withODataOptions(c, xml);
     const fetched = store.fetchXml(xml, c.identity, fetchXmlOptions(c, mapping, webApi));
-    const format = (page) =>
-      projectPage(() => formatFetchPage(c, mapping, page, { xml, authored, order, paged, besideFetch, webApi }));
+    // The cookie of a page ordered by a masked column would hold its stored values: the page has the empty cookie of a query
+    // that resumes by its page number.
+    const orders = besideFetch ? orderPaths(c.url.searchParams.get('$orderby')) : [];
+    const withheld = orders.some((path) => operandRefusalOf(c, mapping.logicalName, path));
+    const format = (page) => {
+      if (withheld) page.paging_cookie = null;
+      return projectPage(() => formatFetchPage(c, mapping, page, { xml, authored, order, paged, besideFetch, webApi }));
+    };
     return typeof fetched?.then === 'function' ? fetched.then(format) : format(fetched);
   }
   function formatFetchPage(c, mapping, fetched, { xml, authored, order, paged, besideFetch, webApi }) {
