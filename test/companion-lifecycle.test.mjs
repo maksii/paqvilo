@@ -63,8 +63,18 @@ async function site(t) {
     readinessPath: '/',
     env: { NOTES: file },
   };
+  // Holds a stop for the whole grace a service gets before it is ended.
+  const stubborn = {
+    ...worker,
+    command: [
+      process.execPath,
+      '-e',
+      "process.on('SIGTERM', () => {}); require('node:http').createServer((q, s) => s.end()).listen(process.env.PORT, '127.0.0.1', () => require('node:fs').appendFileSync(process.env.NOTES, `pids ${process.pid}\\n`))",
+    ],
+  };
   const profiles = {
     team: { companionServices: [worker] },
+    stubborn: { companionServices: [stubborn] },
     cooperative: { companionServices: [{ ...worker, stdin: 'pipe', env: { ...worker.env, COOPERATIVE: 'yes' } }] },
   };
   await fs.writeFile(
@@ -135,10 +145,10 @@ test('a companion with a stdin pipe sees its end when the runtime is killed', { 
   assert.deepEqual((await notes(file)).slice(1), ['input ended']);
 });
 
-async function serve(t) {
+async function serve(t, profile = 'team') {
   const { target, directory, services, file } = await site(t);
   // The launcher leads its own process group, as a job of a shell does.
-  const child = spawn(process.execPath, [cli, 'mirage', 'serve', ...target, '--profile', 'team', '--port', '0'], {
+  const child = spawn(process.execPath, [cli, 'mirage', 'serve', ...target, '--profile', profile, '--port', '0'], {
     cwd: directory,
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -164,6 +174,32 @@ test('SIGINT sent only to the launcher of mirage serve stops the runtime', { ski
   await assert.rejects(fetch(url), /fetch failed/);
   assert.deepEqual(pids.map(isAlive), [false, false]);
   assert.deepEqual((await notes(file)).slice(1), ['SIGTERM']);
+});
+
+test('mirage stop says what the runtime waits for, and keeps its JSON clean', { skip: POSIX_ONLY }, async (t) => {
+  const { target, start, run, services } = await site(t);
+  const { pid } = await start([...target, '--profile', 'stubborn']);
+  const pids = await services();
+  const stop = await run(['mirage', 'stop', ...target, '--json']);
+  assert.equal(JSON.parse(stop.stdout).stopped[0].pid, pid);
+  assert.match(
+    stop.stderr,
+    new RegExp(`^mirage +pid ${pid} is still stopping: waiting for 1 companion service\\.$`, 'm'),
+  );
+  assert.match(stop.stderr, /Press Ctrl\+C to end it without waiting\./);
+  assert.deepEqual(pids.map(isAlive), [false]);
+});
+
+test('a terminal sees what serve waits for, and the next Ctrl+C ends it', { skip: POSIX_ONLY }, async (t) => {
+  const { child, closed, output } = await serve(t, 'stubborn');
+  // The launcher repeats the first Ctrl+C for a runtime that did not get it, so the runtime has counted two.
+  process.kill(-child.pid, 'SIGINT');
+  while (!output.stderr.includes('stopping: ')) await once(child.stderr, 'data');
+  assert.match(output.stderr, /waiting for 1 companion service\. Press Ctrl\+C again to end it now\./);
+  process.kill(-child.pid, 'SIGINT');
+  assert.deepEqual(await closed, [130, null], output.stderr);
+  assert.match(output.stderr, /Forced exit: cleanup did not finish\./);
+  assert.doesNotMatch(output.stdout, /stopping|Forced/);
 });
 
 test('a killed launcher of mirage serve ends the runtime and its services', { skip: POSIX_ONLY }, async (t) => {

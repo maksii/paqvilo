@@ -210,6 +210,12 @@ function records(stateDir) {
     .filter(Boolean);
 }
 
+/** The number of process trees recorded in `stateDir` whose owner's PID is not in use. */
+export const leftoverGroupCount = (stateDir) =>
+  records(stateDir)
+    .filter(({ owner }) => !isAlive(owner.pid))
+    .reduce((count, { groups }) => count + groups.length, 0);
+
 /** Whether the owner still runs. An identity that cannot be read is not evidence that it ended. */
 async function ownerRuns(owner, processes) {
   if (!processes.alive(owner.pid)) return false;

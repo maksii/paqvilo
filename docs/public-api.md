@@ -137,6 +137,8 @@ and `GET /_sim/api/preflight`, including operation modes saved in `/_sim/`. `sim
 `status()`) carries the registry as `capabilities` and `capabilityReport`. `simulator.settle()` resolves once
 every committed-event job (asynchronous plug-in steps, web hooks, row-triggered flows, due scheduled jobs)
 has run and the pack providers have settled; await it rather than the store queue.
+`simulator.pendingWork()` counts what `close()` still waits for: `requests`, `jobs`, `saves`, `companions` and
+`pluginHosts`.
 
 `GET /_sim/api/dashboard` is a read-only, redacted topology and activity document
 ([health feed](../mirage/docs/sim-administration.md#health-feed)). Its counts come from the runtime's

@@ -146,6 +146,17 @@ A foreground `mirage serve` process has no ownership record. `status` labels it 
 and PID under `foreground` in `--json` and leaves it running. End it with **Ctrl+C** in its terminal, or send `SIGINT`,
 `SIGTERM` or `SIGHUP` to the `paqvilo` process you started (macOS and Linux).
 
+A graceful stop finishes the background jobs and saves that are pending. When it takes longer than a few seconds,
+`mirage serve`, `mirage dev` and `mirage stop` say on stderr what they wait for, with a count: requests, background
+jobs, saves, companion services, dev servers and plug-in hosts. The line is repeated every 30 seconds. `--json` output on
+stdout does not change. To end a stop without waiting:
+
+- `mirage serve`: press **Ctrl+C** again. The line says how often: the runtime absorbs the second signal and exits at the
+  third, and on macOS and Linux the command itself repeats the first one after a second.
+- `mirage dev` and `mirage stop`: press **Ctrl+C** while they wait. The runtime then has 5 seconds before it is ended.
+
+Jobs that did not run stay saved and run after the next start.
+
 If the `--config` file has since been removed, `status` and `stop` still select the runtimes recorded for it. `stop` prints
 `Stopped 1 toolkit-owned Mirage session(s) for the removed catalogue <path>.` and one `stopped <url>` line per runtime.
 

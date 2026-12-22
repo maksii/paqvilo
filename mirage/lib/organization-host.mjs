@@ -8,6 +8,7 @@ import { pluginHandlers, pluginCatalogue } from './exported-plugins.mjs';
 import {
   pluginRuntimeDescriptors,
   sharedClrRuntimePreparer,
+  clrHostCount,
   releaseClrRuntime,
   settleClrReleases,
 } from './plugin-clr.mjs';
@@ -1951,6 +1952,12 @@ function hostLifecycle(c) {
       await settleProviders(providers);
     },
     resume: () => c.backend?.resume(),
+    /** What a close still waits for, by kind (lense/stop-progress.mjs). The scheduler counts the job it runs as well. */
+    pendingWork: () => ({
+      jobs: Math.max(store.committedJobs?.pending() ?? 0, store.scheduler?.status().pending ?? 0),
+      saves: store.transactionsQueued ?? 0,
+      pluginHosts: clrHostCount(c.runtimes.values()),
+    }),
     /**
      * One close order: backend (drains committed work, closes CLR hosts), the host's own CLR runtimes, flow run wait timers,
      * organization, API, managed identity, open trace captures (the trace store's close, only when the host created the

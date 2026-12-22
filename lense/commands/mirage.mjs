@@ -27,6 +27,7 @@ import { RUNTIME_KINDS } from '../../mirage/lib/runtime-config.mjs';
 import { RUNTIME_ALIVE, RUNTIME_READY, runtimeStartupEvent } from '../startup-progress.mjs';
 import { START_CHANNEL_ENV, openStartChannel } from '../start-channel.mjs';
 import { ownedRuntimeEnvironment } from '../launcher-link.mjs';
+import { announceStoppingRuntimes, announceWaiting, stopNotice } from '../stop-progress.mjs';
 import { CODE_APP_STARTUP_CANCELLED } from '../code-app-dev-servers.mjs';
 import { readLocalFile } from '../local-file.mjs';
 import { mirageStopCommand, mirageCommandHint, listenerPort } from '../stop-command.mjs';
@@ -1067,7 +1068,8 @@ async function requestShutdown(url, { signal } = {}) {
  * acted on while its PID still has the recorded start identity; entries of exited processes (or of a
  * reused PID) are pruned, and discovery files of exited processes are removed. An acknowledged shutdown is
  * waited for until the runtime exits; `interrupt` (Ctrl+C) or `signal` ends the wait; after an interrupt a runtime
- * still running gets the grace before it is ended.
+ * still running gets the grace before it is ended. A wait that takes longer is reported on stderr with what the runtime
+ * still does (`notice`: stop-progress.mjs).
  */
 /* NOSONAR: single-pass routine, splitting it would change shared state */ export async function stopOwnedSessions({
   paths = DEFAULT_PATHS,
@@ -1081,6 +1083,7 @@ async function requestShutdown(url, { signal } = {}) {
   signal,
   interrupt,
   hostName = lockHost(),
+  notice = {},
 } = {}) {
   const folders = sourceDirs ?? (sourceDir ? [sourceDir] : []);
   const owned = await ownedSessions(paths);
@@ -1161,8 +1164,14 @@ async function requestShutdown(url, { signal } = {}) {
   interrupt?.addEventListener('abort', extend, { once: true });
   const waiting = () =>
     targets.some((entry) => alive(entry.pid) && ((acked.has(entry) && !interrupt?.aborted) || Date.now() < graceEnd));
-  try {
+  const untilExit = async () => {
     while (waiting() && !signal?.aborted) await sleep(100);
+  };
+  try {
+    await announceStoppingRuntimes(untilExit(), () => targets.filter((entry) => alive(entry.pid)), {
+      hint: interrupt && 'Press Ctrl+C to end it without waiting.',
+      ...notice,
+    });
   } finally {
     interrupt?.removeEventListener('abort', extend);
   }
@@ -5134,7 +5143,8 @@ export async function stopDevelopmentSession(
   if (runtime) runtime.ending = true;
   runtime?.stopWatching?.();
   try {
-    await codeAppServers?.close();
+    if (codeAppServers)
+      await announceWaiting(codeAppServers.close(), () => stopNotice([{ devServers: codeAppServers.owned }]));
   } finally {
     if (session.started) {
       const outcome = await stopSessions({ paths, pids: [session.pid], interrupt }).catch((error) => ({

@@ -903,6 +903,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
             );
             ({ stop } = registerRuntimeShutdown({
               close: () => simulator.close(),
+              pending: () => [simulator.pendingWork()],
               discovery,
               stateDir,
               held: heldSignals,
@@ -1101,6 +1102,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
             const errors = results.filter((result) => result.status === 'rejected').map((result) => result.reason);
             if (errors.length) throw new AggregateError(errors, 'Runtime shutdown failed');
           },
+          pending: () => sessions.map(({ simulator }) => simulator.pendingWork()),
           discovery,
           stateDir,
           held: heldSignals,
@@ -1452,6 +1454,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
               // Before the report: a caller may stop the runtime as soon as it reads the address.
               ({ stop } = registerRuntimeShutdown({
                 close: () => simulator.close(),
+                pending: () => [simulator.pendingWork()],
                 discovery,
                 stateDir,
                 held: heldSignals,

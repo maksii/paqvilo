@@ -1589,6 +1589,12 @@ function profileDefaultLocation({ setup, project }) {
       close,
       preflight,
       settle: () => organizationHost.settle(),
+      // What close() still waits for, by kind.
+      pendingWork: () => ({
+        requests: requests.size,
+        companions: companions?.running() ?? 0,
+        ...organizationHost.pendingWork(),
+      }),
       // The trace store's read and settings methods (docs/design/tracing.md).
       trace: traceMethods(traces),
       live: { status: () => ({ enabled: false, connected: false, liveWrites: 'disabled' }) },
