@@ -2612,8 +2612,8 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
             timeZoneOffsetMinutes: column.usertimezone ? Number(settings.timeZoneOffsetMinutes ?? 0) : 0,
             fiscal: fiscalGrouping ? fiscal : undefined,
           });
-        // The Web API groups a fiscal period within its year: "2026-04" (live q17 r.1.292).
-        if (plan.dataverseWebApi && column.dategrouping === 'fiscal-period')
+        // Dataverse groups a fiscal period within its year: "2026-04" (live q17 r.1.292), for an SDK caller too.
+        if ((plan.dataverseWebApi || plan.dataverseIdentity) && column.dategrouping === 'fiscal-period')
           return `${groupIn('fiscal-year')}-${String(groupIn('fiscal-period')).padStart(2, '0')}`;
         return groupIn(column.dategrouping);
       }

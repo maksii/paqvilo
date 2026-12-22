@@ -116,7 +116,7 @@ import {
 } from './dataverse-option-checks.mjs';
 import { sqlToFetchXml } from './dataverse-sql-query.mjs';
 import { assertNativeFilter, nativeEdmOfColumn } from './dataverse-filter-checks.mjs';
-import { FORMATTED, LOOKUP_LOGICAL, NAVIGATION, createWebApiFormatter } from './webapi-format.mjs';
+import { FORMATTED, LOOKUP_LOGICAL, NAVIGATION, createWebApiFormatter, statedMoneyText } from './webapi-format.mjs';
 import { orderODataProperties } from './odata-property-order.mjs';
 import {
   baseCurrencyRow,
@@ -2273,7 +2273,10 @@ export function createRecordHandlers({
   function currencyOnWrite(mapping, row) {
     // An explicit currency lookup (a body bind resolved to the column) is kept, not replaced by the base currency.
     if (row?.transactioncurrencyid != null) return {};
-    const given = Object.keys(row ?? {}).some((key) => !key.includes('@') && row[key] != null && isMoney(mapping, key));
+    // The table's definitions are read once for the row, not once per column.
+    const given = projectPage(() =>
+      Object.keys(row ?? {}).some((key) => !key.includes('@') && row[key] != null && isMoney(mapping, key)),
+    );
     const base = given ? baseCurrency() : null;
     return base ? { transactioncurrencyid: base.transactioncurrencyid } : {};
   }
@@ -2314,26 +2317,18 @@ export function createRecordHandlers({
       for (const key of Object.keys(out)) {
         if (!key.endsWith('_base') || !isMoney(mapping, key) || out[key] == null) continue;
         if (Number(readDefinition(mapping, key)?.precisionSource) === 2)
-          out[`${key}${FORMATTED}`] = statedMoneyText(mapping, key, out[key], base);
+          out[`${key}${FORMATTED}`] = statedMoneyText(
+            out[key],
+            readDefinition(mapping, key),
+            base,
+            store.state.settings,
+          );
       }
     if (!own || sameId(own.transactioncurrencyid, base?.transactioncurrencyid)) return;
     for (const key of Object.keys(out)) {
       if (key.includes('@') || key.endsWith('_base') || !isMoney(mapping, key) || out[key] == null) continue;
-      out[`${key}${FORMATTED}`] = statedMoneyText(mapping, key, out[key], own);
+      out[`${key}${FORMATTED}`] = statedMoneyText(out[key], readDefinition(mapping, key), own, store.state.settings);
     }
-  }
-  function statedMoneyText(mapping, key, value, currency) {
-    const definition = readDefinition(mapping, key);
-    const precision =
-      definition?.precisionSource === 0
-        ? definition
-        : { ...definition, precision: currency.currencyprecision ?? definition?.precision };
-    const settings = {
-      ...store.state.settings,
-      currencySymbol: currency.currencysymbol ?? store.state.settings.currencySymbol,
-    };
-    const text = formattedValue(value, precision, settings);
-    return value.value?.startsWith?.('-') ? text.replace(/^([^\d-]*)-(.*)$/, '($1$2)') : text;
   }
 
   // Entity set names are case-sensitive; logical names do not route (Dataverse 404 0x8006088a).

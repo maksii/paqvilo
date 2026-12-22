@@ -2109,17 +2109,9 @@ function closePreparedOverrides(prepared, runtimes, diagnostic) {
       if (runtime.uploaded) releaseUploadedRuntime(runtimes, item.id, diagnostic);
       else {
         runtimes.delete(item.id);
-        // Steps of one assembly share a runtime and its hosts: they stop only when no remaining step uses it. The mode
-        // change is already committed; a host still running a queued job stops when the runtime closes.
-        try {
-          releaseClrRuntime(runtime, { liveRuntimes: [...runtimes.values()], diagnostic, owner: runtimes });
-        } catch (error) {
-          if (error.code !== 'LocalPluginHostBusy') throw error;
-          diagnostic({
-            code: 'PLUGIN_CLR_HOST_BUSY',
-            message: 'A CLR host still runs a job; it stops when the runtime closes.',
-          });
-        }
+        // Steps of one assembly share a runtime and its hosts: they stop only when no remaining step uses it, and a host
+        // still running a queued job stops after it.
+        releaseClrRuntime(runtime, { liveRuntimes: [...runtimes.values()], diagnostic, owner: runtimes });
       }
     }
   }

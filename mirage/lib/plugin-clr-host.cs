@@ -41,7 +41,7 @@ public static class PaqviloPluginHost {
 
  // Callbacks are accepted from any thread the plug-in starts (native sandbox pq.p.5 Thread.Join and pq.p.6 Task.Run complete
  // nested SDK calls); a handle used after its invocation returned has expired.
- sealed class InvocationLease {public readonly Dictionary<string,object> Context;public readonly string Id;readonly Dictionary<Exception,int> CallbackErrors=new Dictionary<Exception,int>();volatile bool Closed;public InvocationLease(Dictionary<string,object> context,string id){Context=context;Id=id;}public void Check(){if(Closed)throw Unsupported("The CLR invocation has completed; its retained service or context handle has expired.");}public bool IsClosed{get{return Closed;}}public void NoteError(Exception error,int code){lock(CallbackErrors)CallbackErrors[error]=code;}public bool TryError(Exception error,out int code){lock(CallbackErrors)return CallbackErrors.TryGetValue(error,out code);}public void Close(){Closed=true;ReleaseCalls(this);}}
+ sealed class InvocationLease {public Assembly Plugin;public readonly Dictionary<string,object> Context;public readonly string Id;readonly Dictionary<Exception,int> CallbackErrors=new Dictionary<Exception,int>();volatile bool Closed;public InvocationLease(Dictionary<string,object> context,string id){Context=context;Id=id;}public void Check(){if(Closed)throw Unsupported("The CLR invocation has completed; its retained service or context handle has expired.");}public bool IsClosed{get{return Closed;}}public void NoteError(Exception error,int code){lock(CallbackErrors)CallbackErrors[error]=code;}public bool TryError(Exception error,out int code){lock(CallbackErrors)return CallbackErrors.TryGetValue(error,out code);}public void Close(){Closed=true;ReleaseCalls(this);}}
  // An SDK callback waits for the answer the protocol reader routes to it by call number, so concurrent callers queue.
  sealed class PendingCall {public readonly InvocationLease Lease;public readonly ManualResetEventSlim Done=new ManualResetEventSlim(false);public Dictionary<string,object> Answer;public PendingCall(InvocationLease lease){Lease=lease;}}
  static readonly Dictionary<long,PendingCall> Calls=new Dictionary<long,PendingCall>();static long NextCall;
@@ -399,10 +399,12 @@ public static class PaqviloPluginHost {
 #endif
  {
   readonly InvocationLease Lease;public LocalServiceFactory(InvocationLease lease){Lease=lease;}
+  // The assembly of the early-bound classes a service created afterwards answers with; unset, the plug-in assembly when it
+  // carries ProxyTypesAssemblyAttribute.
   public Assembly ProxyTypesAssembly{get;set;}
-  public IOrganizationService CreateOrganizationService(Guid? userId){Lease.Check();return new LocalOrganizationService(Lease,userId);}
+  public IOrganizationService CreateOrganizationService(Guid? userId){Lease.Check();return new LocalOrganizationService(Lease,userId,ProxyTypes.Of(ProxyTypesAssembly,Lease.Plugin));}
 #if PAQVILO_CONTEXT7
-  public IClusterService CreateClusterService(Guid? userId){Lease.Check();return new LocalOrganizationService(Lease,userId);}
+  public IClusterService CreateClusterService(Guid? userId){Lease.Check();return new LocalOrganizationService(Lease,userId,ProxyTypes.Of(ProxyTypesAssembly,Lease.Plugin));}
 #endif
   // Posts the execution context to the registered service endpoint (Azure-aware plug-in) and returns its answer.
   public string Execute(EntityReference serviceEndpoint,IExecutionContext context){Lease.Check();if(serviceEndpoint==null||context==null)throw new ArgumentNullException(serviceEndpoint==null?"serviceEndpoint":"context");return (string)Rpc(Lease,"IServiceEndpointNotificationService.Execute",new object[]{serviceEndpoint,RemoteContextJson(context)},null);}
@@ -418,14 +420,50 @@ public static class PaqviloPluginHost {
   }
   public void Dispose(){}
  }
+ // The early-bound table classes of one assembly (pac modelbuilder, CrmSvcUtil). The rows an organization service answers
+ // become instances of them, as Entity.ToEntity<T> builds one, so that LINQ over a generated class and a cast work. The
+ // execution context stays late-bound (Learn, Write a plug-in). A table without a class stays Entity.
+ sealed class ProxyTypes {
+  static readonly Dictionary<Assembly,ProxyTypes> Known=new Dictionary<Assembly,ProxyTypes>();
+  readonly Dictionary<string,Func<Entity,Entity>> Classes=new Dictionary<string,Func<Entity,Entity>>(StringComparer.Ordinal);
+  public static ProxyTypes Of(Assembly configured,Assembly plugin){
+   var assembly=configured??(plugin!=null&&plugin.IsDefined(typeof(Microsoft.Xrm.Sdk.Client.ProxyTypesAssemblyAttribute),false)?plugin:null);if(assembly==null)return null;
+   lock(Known){ProxyTypes known;if(!Known.TryGetValue(assembly,out known))Known[assembly]=known=new ProxyTypes(assembly);return known;}
+  }
+  ProxyTypes(Assembly assembly){
+   Type[] types;try{types=assembly.GetTypes();}catch(ReflectionTypeLoadException error){types=error.Types.Where(t=>t!=null).ToArray();}
+   var convert=typeof(Entity).GetMethod("ToEntity");
+   foreach(var type in types){
+    if(type.IsAbstract||type.ContainsGenericParameters||!type.IsSubclassOf(typeof(Entity))||type.GetConstructor(Type.EmptyTypes)==null)continue;
+    var name=type.GetCustomAttributes(typeof(Microsoft.Xrm.Sdk.Client.EntityLogicalNameAttribute),false).Cast<Microsoft.Xrm.Sdk.Client.EntityLogicalNameAttribute>().Select(a=>a.LogicalName).FirstOrDefault();
+    if(String.IsNullOrEmpty(name)||Classes.ContainsKey(name))continue;
+    Classes[name]=(Func<Entity,Entity>)Delegate.CreateDelegate(typeof(Func<Entity,Entity>),convert.MakeGenericMethod(type));
+   }
+  }
+  public object Typed(object value){
+   var row=value as Entity;if(row!=null)return Row(row);
+   var rows=value as EntityCollection;if(rows!=null){for(var i=0;i<rows.Entities.Count;i++)rows.Entities[i]=Row(rows.Entities[i]);return rows;}
+   var response=value as OrganizationResponse;if(response!=null){foreach(var key in response.Results.Keys.ToArray())response.Results[key]=Typed(response.Results[key]);return response;}
+   var items=value as ExecuteMultipleResponseItemCollection;if(items!=null){foreach(var item in items)Typed(item.Response);return items;}
+   var responses=value as OrganizationResponseCollection;if(responses!=null){foreach(var item in responses)Typed(item);return responses;}
+   return value;
+  }
+  // The rows inside a row too: generated properties cast its related rows and its row lists.
+  Entity Row(Entity row){
+   if(row==null)return null;
+   foreach(var related in row.RelatedEntities)Typed(related.Value);
+   foreach(var attribute in row.Attributes)if(attribute.Value is EntityCollection)Typed(attribute.Value);
+   Func<Entity,Entity> convert;return Classes.TryGetValue(row.LogicalName??"",out convert)?convert(row):row;
+  }
+ }
  sealed class LocalOrganizationService:IOrganizationService
 #if PAQVILO_CONTEXT7
   ,IClusterService
 #endif
  {
-  readonly InvocationLease Lease;readonly Guid? User;
-  public LocalOrganizationService(InvocationLease lease,Guid? user){Lease=lease;User=user;}
-  object Call(string method,object[] args){return Rpc(Lease,method,args,User);}
+  readonly InvocationLease Lease;readonly Guid? User;readonly ProxyTypes Proxies;
+  public LocalOrganizationService(InvocationLease lease,Guid? user,ProxyTypes proxies){Lease=lease;User=user;Proxies=proxies;}
+  object Call(string method,object[] args){var answer=Rpc(Lease,method,args,User);return Proxies==null?answer:Proxies.Typed(answer);}
   public Guid Create(Entity entity){return (Guid)Call("Create",new object[]{entity});}
   public Entity Retrieve(string entityName,Guid id,ColumnSet columnSet){return (Entity)Call("Retrieve",new object[]{entityName,id,columnSet});}
   public void Update(Entity entity){Call("Update",new object[]{entity});}
@@ -492,11 +530,20 @@ public static class PaqviloPluginHost {
   System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
 #endif
   Input=new StreamReader(Console.OpenStandardInput(),new System.Text.UTF8Encoding(false));Output=new StreamWriter(Console.OpenStandardOutput(),new System.Text.UTF8Encoding(false));Console.SetOut(TextWriter.Null);Console.SetError(TextWriter.Null);
-  SandboxCulture();InstallOutboundPolicy();Send(new {kind="ready"});
+  SandboxCulture();InstallOutboundPolicy();SequentialGuids();Send(new {kind="ready"});
   // The reader routes SDK answers to their waiting callers and runs every invocation on its own thread, so a nested Execute
   // enters this process while its caller waits in an SDK call (native depth: nested steps run on the same worker process).
   // Exit, not return: a foreground thread the plug-in started would keep the process alive after Main returns.
   while(true){var line=Input.ReadLine();if(line==null)Environment.Exit(0);var message=Map(Json.DeserializeObject(line));if(Str(message,"kind")=="rpc-answer"){Answer(message);continue;}new Thread(()=>ExecuteLine(message)){IsBackground=true}.Start();}
+ }
+ // OrganizationServiceContext.SaveChanges gives a new row without an id one from rpcrt4.dll, which only Windows has. The
+ // SDK asks its own delegate first when one is set. An SDK without that field keeps the native call.
+ static void SequentialGuids(){
+#if PAQVILO_CORECLR
+  if(OperatingSystem.IsWindows())return;
+  var source=typeof(Microsoft.Xrm.Sdk.Client.OrganizationServiceContext).GetField("SequentialGuidOverride",BindingFlags.NonPublic|BindingFlags.Static);
+  if(source!=null&&typeof(Delegate).IsAssignableFrom(source.FieldType)&&source.GetValue(null)==null)source.SetValue(null,Delegate.CreateDelegate(source.FieldType,typeof(Guid).GetMethod("NewGuid"),false));
+#endif
  }
  // The online sandbox runs plug-ins in en-US and UTC (native sandbox body.sandbox, both captures: culture and uiCulture en-US,
  // timeZone UTC, utcOffsetMinutes 0). Threads the plug-in starts inherit the default cultures.
@@ -771,7 +818,7 @@ public static class PaqviloPluginHost {
   InvocationLease lease=null;bool pluginExecuting=false;var invocationId=Get(input,"invocationId") as string;try{
    PinUtc();InstallSandboxCultures();var context=Map(Get(input,"context")).ToDictionary(p=>p.Key,p=>Decode(p.Value));context["InputParameters"]=Decode(Get(input,"inputParameters"));context["OutputParameters"]=Decode(Get(input,"outputParameters"));context["SharedVariables"]=Decode(Get(input,"sharedVariables"));context["PreEntityImages"]=Images(Get(input,"preImages"));context["PostEntityImages"]=Images(Get(input,"postImages"));
    Outbound.Value=new OutboundPolicy(invocationId,Get(input,"outboundRewrites"));
-   lease=new InvocationLease(context,invocationId);var assembly=LoadPlugin(Str(input,"assembly"));var expected=Str(input,"expectedAssemblyName");if(expected.Length>0&&assembly.GetName().Name!=expected)throw Unsupported("CLR assembly identity differs from the exported registration.");var type=assembly.GetType(Str(input,"typeName"),true);
+   lease=new InvocationLease(context,invocationId);var assembly=LoadPlugin(Str(input,"assembly"));lease.Plugin=assembly;var expected=Str(input,"expectedAssemblyName");if(expected.Length>0&&assembly.GetName().Name!=expected)throw Unsupported("CLR assembly identity differs from the exported registration.");var type=assembly.GetType(Str(input,"typeName"),true);
    // Debug is a trusted local descriptor opt-in. Gate before construction so constructor and Execute breakpoints bind.
    if(Object.Equals(Get(input,"debug"),true)&&!Debugger.IsAttached){Send(new {kind="debug-wait",invocationId=invocationId,pid=Process.GetCurrentProcess().Id});while(!Debugger.IsAttached)Thread.Sleep(50);}
 #if PAQVILO_WORKFLOW

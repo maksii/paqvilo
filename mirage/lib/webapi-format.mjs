@@ -51,6 +51,19 @@ const rowKey = (value) => {
   return raw == null ? null : String(guidKey(raw) ?? raw).toLowerCase();
 };
 
+/** The text of an amount in `currency`: its symbol and precision (the column keeps its own with PrecisionSource 0). */
+export function statedMoneyText(value, definition, currency, settings = {}) {
+  const precision =
+    definition?.precisionSource === 0
+      ? definition
+      : { ...definition, precision: currency.currencyprecision ?? definition?.precision };
+  const text = formattedValue(value, precision, {
+    ...settings,
+    currencySymbol: currency.currencysymbol ?? settings.currencySymbol,
+  });
+  return value.value?.startsWith?.('-') ? text.replace(/^([^\d-]*)-(.*)$/, '($1$2)') : text;
+}
+
 /** The wire text of a multi-select value stored as an array: the comma text the string-stored row keeps. */
 export const multiChoiceText = (value) => value.join(',');
 
@@ -472,5 +485,11 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     return out;
   }
 
-  return { formatEntity, formatFetchRow, storedRow, mappingFor, orderEntity, writeLookup };
+  /** One column's definition and the text of its values, for a caller that formats many rows of it. */
+  const columnText = (logical, attribute) => {
+    const columnDefinition = definition(logical, attribute);
+    return { definition: columnDefinition, text: (value) => formatted(value, columnDefinition, attribute) };
+  };
+
+  return { formatEntity, formatFetchRow, storedRow, mappingFor, orderEntity, writeLookup, columnText };
 }

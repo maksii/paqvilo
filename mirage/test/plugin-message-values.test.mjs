@@ -33,6 +33,34 @@ test('custom API Entity transport uses OData annotations to bind types without t
   assert.ok(Object.keys(parameters.values.Item.attributes).every((name) => !name.includes('@')));
 });
 
+test('a row argument is found by its id, its key column, an alternate key or its address', () => {
+  const store = fixture();
+  store.state.mappings.widget.alternateKeys = [{ attributes: ['code', 'year'] }];
+  store.state.tables.widget = [{ widgetid: id, code: "A'1", year: 2026 }];
+  const referenceOf = (value) =>
+    pluginMessageParameters(store, [{ uniquename: 'Row', type: 5 }], { Row: value }).values.Row;
+  const type = { '@odata.type': '#Microsoft.Dynamics.CRM.widget' };
+  for (const value of [
+    { ...type, id },
+    { ...type, widgetid: id },
+    { ...type, code: "A'1", year: 2026 },
+    { '@odata.id': `widgets(${id})` },
+    { '@odata.id': `https://contoso.example/api/data/v9.2/widgets(${id})` },
+    { '@odata.id': "widgets(code='A''1',year=2026)" },
+    { logical_name: 'widget', id },
+  ]) {
+    const { $type, logicalName, id: found } = referenceOf(value);
+    assert.deepEqual({ $type, logicalName, found }, { $type: 'EntityReference', logicalName: 'widget', found: id });
+  }
+  const refused = (value, status, innerCode) =>
+    assert.throws(
+      () => referenceOf(value),
+      (error) => error.status === status && error.details?.innerCode === innerCode,
+    );
+  refused({ ...type, title: 'No key' }, 400, '0x80060888');
+  refused({ ...type, code: 'none', year: 2026 }, 404, '0x80060891');
+});
+
 test('changed and reordered JavaScript Entity collections retain projected attributes and SDK paging metadata', () => {
   const store = fixture(),
     other = '10000000-0000-0000-0000-000000000002';

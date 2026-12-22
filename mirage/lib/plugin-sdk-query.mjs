@@ -2,6 +2,7 @@ import { DataError } from './data-error.mjs';
 import { parseXmlDocument } from './fetchxml-engine.mjs';
 import { sdkValueToRecord as sdkRecordValue } from './local-organization-service.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
+import { fiscalPeriodName } from './fiscal-calendar.mjs';
 import { CRM_FUNCTIONS, nullMessage } from './dataverse-conditions.mjs';
 const sdkValueToRecord = (value) => {
   const decoded = sdkRecordValue(value);
@@ -303,27 +304,35 @@ export function prepareFetchForSdk(xml, store) {
   return { xml: hiddenId ? serialize(root) : xml, hiddenId, idColumn: mapping.idColumn };
 }
 
+const COUNTS = new Set(['count', 'countcolumn']);
+// The value of an aliased column and its text, where the query itself decides them.
+function sdkAliasedValue(store, logical, attribute, { value, spec, convert }) {
+  if (COUNTS.has(spec?.aggregate)) {
+    const typed = Number(isExactNumeric(value) ? value.value : value);
+    if (!Number.isInteger(typed) || typed < 0 || typed > 2147483647)
+      fail('SDK Fetch aggregate count exceeds Int32 bounds.');
+    return { typed, text: String(typed) };
+  }
+  // The part of the date a query grouped by: an Int32 (Learn, "Aggregate data using FetchXML"), a fiscal period the text
+  // of its year and number, named as on the Web API.
+  if (spec?.dategrouping)
+    return {
+      typed: value,
+      text: typeof value === 'string' ? fiscalPeriodName(store.querySettings(), value) : undefined,
+    };
+  const converted = convert(store, logical, { [attribute]: value }, { allColumns: true });
+  return { typed: converted.attributes[attribute], text: converted.formattedValues?.[attribute] };
+}
+
 function applySdkAliasedValue(result, store, logical, attribute, { key, value, spec, convert }) {
   if (value == null) {
     delete result.attributes[key];
     return;
   }
-  let typed;
-  if (['count', 'countcolumn'].includes(spec?.aggregate)) {
-    typed = Number(isExactNumeric(value) ? value.value : value);
-    if (!Number.isInteger(typed) || typed < 0 || typed > 2147483647)
-      fail('SDK Fetch aggregate count exceeds Int32 bounds.');
-  } else {
-    const converted = convert(store, logical, { [attribute]: value }, { allColumns: true });
-    typed = converted.attributes[attribute];
-    if (converted.formattedValues?.[attribute] !== undefined) {
-      result.formattedValues ??= {};
-      result.formattedValues[key] = converted.formattedValues[attribute];
-    }
-  }
-  if (['count', 'countcolumn'].includes(spec?.aggregate)) {
+  const { typed, text } = sdkAliasedValue(store, logical, attribute, { value, spec, convert });
+  if (text !== undefined) {
     result.formattedValues ??= {};
-    result.formattedValues[key] = String(typed);
+    result.formattedValues[key] = text;
   }
   result.attributes[key] = {
     $type: 'AliasedValue',

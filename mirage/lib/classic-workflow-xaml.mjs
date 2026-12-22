@@ -1565,12 +1565,19 @@ function* runStep(state, step) {
 /** The steps of one kind anywhere in a program. */
 export const stepsOfKind = (program, kind) => collect(program.steps, (step) => (step.kind === kind ? [step] : []));
 
+// The members of a compiled step that name a variable; every other text is a table, a column, a label or a type. A step
+// kind that names one under another member adds it here.
+const VARIABLE_MEMBERS = new Set(['variable', 'result', 'idVariable', 'sources', 'date', 'span', 'due']);
 /** Whether a program reads or sets the variable `name`. */
 export function usesVariable(program, name) {
-  const names = (value) =>
-    value === name ||
-    (value !== null && typeof value === 'object' && !('literal' in value) && Object.values(value).some(names));
-  return names(program.steps);
+  const uses = (value) =>
+    value !== null &&
+    typeof value === 'object' &&
+    Object.entries(value).some(
+      ([member, item]) =>
+        member !== 'literal' && ((VARIABLE_MEMBERS.has(member) && [item].flat().includes(name)) || uses(item)),
+    );
+  return uses(program.steps);
 }
 
 /**

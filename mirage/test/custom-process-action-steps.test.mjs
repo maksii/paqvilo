@@ -15,7 +15,7 @@ const action = (n) => `c0c00000-0000-4000-8000-0000000000a${n}`;
 const argument = (name, type, direction) =>
   `<x:Property Name="${name}" Type="${direction === 'Input' ? 'In' : 'Out'}Argument(${type})"><x:Property.Attributes><mxsw:ArgumentRequiredAttribute Value="False" /><mxsw:ArgumentDirectionAttribute Value="${direction}" /></x:Property.Attributes></x:Property>`;
 const xaml = (steps) =>
-  `<Activity x:Class="XrmWorkflowInvented" xmlns="http://schemas.microsoft.com/netfx/2009/xaml/activities" xmlns:mxs="clr-namespace:Microsoft.Xrm.Sdk;assembly=Microsoft.Xrm.Sdk" xmlns:mxsw="clr-namespace:Microsoft.Xrm.Sdk.Workflow;assembly=Microsoft.Xrm.Sdk.Workflow" xmlns:mxswa="clr-namespace:Microsoft.Xrm.Sdk.Workflow.Activities;assembly=Microsoft.Xrm.Sdk.Workflow" xmlns:s="clr-namespace:System;assembly=mscorlib" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"><x:Members>${argument('Subject', 'x:String', 'Input')}${argument('Rows', 'mxs:EntityCollection', 'Input')}${argument('Reply', 'x:String', 'Output')}</x:Members><mxswa:Workflow>${steps}</mxswa:Workflow></Activity>`;
+  `<Activity x:Class="XrmWorkflowInvented" xmlns="http://schemas.microsoft.com/netfx/2009/xaml/activities" xmlns:mxs="clr-namespace:Microsoft.Xrm.Sdk;assembly=Microsoft.Xrm.Sdk" xmlns:mxsw="clr-namespace:Microsoft.Xrm.Sdk.Workflow;assembly=Microsoft.Xrm.Sdk.Workflow" xmlns:mxswa="clr-namespace:Microsoft.Xrm.Sdk.Workflow.Activities;assembly=Microsoft.Xrm.Sdk.Workflow" xmlns:s="clr-namespace:System;assembly=mscorlib" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"><x:Members>${argument('Subject', 'x:String', 'Input')}${argument('Rows', 'mxs:EntityCollection', 'Input')}${['contact', 'lastname', 'create', 'CreateStep1'].map((name) => argument(name, 'mxs:Entity', 'Input')).join('')}${argument('Who', 'mxs:EntityReference', 'Input')}${argument('OWho', 'mxs:EntityReference', 'Output')}${argument('Reply', 'x:String', 'Output')}</x:Members><mxswa:Workflow>${steps}</mxswa:Workflow></Activity>`;
 
 const nameTo = (variable) =>
   `<mxswa:GetEntityProperty Attribute="name" Entity="${entity('Input', 'primaryEntity')}" EntityName="account" Value="[${variable}]"><mxswa:GetEntityProperty.TargetType><InArgument x:TypeArguments="s:Type"><mxswa:ReferenceLiteral x:TypeArguments="s:Type" Value="x:String" /></InArgument></mxswa:GetEntityProperty.TargetType></mxswa:GetEntityProperty>`;
@@ -139,6 +139,73 @@ test('a step that uses an argument holding rows is not run', async (t) => {
   assert.equal((await doWork({})).status, 200);
   assert.deepEqual(await contacts(), []);
   assert.match((await skipped())[0].message, /argument Rows/);
+});
+
+test('an unused argument that is named like a table, a column or a step does not stop the steps', async (t) => {
+  const { request, contacts, skipped } = await host(t, { unbound: write('Create', 'contact', 'lastname', 'Subject') });
+  assert.equal((await request('POST', 'x_Tally', { Subject: 'zz' })).status, 200);
+  assert.deepEqual(await contacts(), ['zz']);
+  assert.deepEqual(await skipped(), []);
+});
+
+const WHO = 'c0c00000-0000-4000-8000-000000000077';
+const CONTACT = 'Microsoft.Dynamics.CRM.contact';
+const referenceTo = (variable) =>
+  nameTo(variable)
+    .replace('Attribute="name"', 'Attribute="primarycontactid"')
+    .replace('Value="x:String"', 'Value="mxs:EntityReference"');
+
+test('a step reads a row argument in every form of the Web API and answers one as a row of its table', async (t) => {
+  const { request, doWork } = await host(t, {
+    bound: write('Update', 'account', 'primarycontactid', 'Who') + referenceTo('OWho'),
+  });
+  assert.equal((await request('POST', 'contacts', { contactid: WHO, lastname: 'who' })).status, 204);
+  for (const Who of [
+    { '@odata.type': CONTACT, contactid: WHO },
+    { '@odata.type': `#${CONTACT}`, contactid: WHO },
+    { '@odata.type': CONTACT, id: WHO },
+    { '@odata.id': `contacts(${WHO})` },
+  ]) {
+    const { status, body } = await doWork({ Who });
+    assert.equal(status, 200, JSON.stringify([Who, body]));
+    assert.equal(body.OWho['@odata.type'], `#${CONTACT}`);
+    assert.equal(body.OWho.contactid, WHO);
+    const read = await request('GET', `accounts(${ACCOUNT})?$select=_primarycontactid_value`);
+    assert.equal(read.body._primarycontactid_value, WHO);
+    assert.equal((await doWork({ Who: null })).body.OWho, null, 'no value clears the column and answers none');
+  }
+  const keyless = await doWork({ Who: { '@odata.type': CONTACT, lastname: 'who' } });
+  assert.deepEqual([keyless.status, keyless.body.error.code], [400, '0x80060888']);
+  const unknown = await doWork({ Who: { '@odata.type': 'Microsoft.Dynamics.CRM.x_unknown', x_unknownid: WHO } });
+  assert.ok(unknown.status >= 400 && unknown.status < 500, JSON.stringify(unknown.body));
+  const missing = await doWork({ Who: { '@odata.type': CONTACT, contactid: ACCOUNT } });
+  assert.equal(missing.status, 400, 'a row that does not exist is still refused');
+});
+
+test('a synchronous SDK call passes and answers a row argument as an EntityReference', async (t) => {
+  const { request } = await host(t, {
+    bound: write('Update', 'account', 'primarycontactid', 'Who') + referenceTo('OWho'),
+    extra: synchronousExecute
+      .replace(
+        'Subject: inputs.Subject',
+        `Who: { $type: 'EntityReference', logicalName: 'contact', id: '${WHO}', name: null }`,
+      )
+      .replace('answer.outputs.values.Reply', 'JSON.stringify(answer.outputs.values.OWho)'),
+  });
+  assert.equal((await request('POST', 'contacts', { contactid: WHO, lastname: 'who' })).status, 204);
+  const { status, body } = await request('POST', 'x_Tally', {});
+  assert.equal(status, 200, JSON.stringify(body));
+  const { $type, logicalName, id } = JSON.parse(body.Reply);
+  assert.deepEqual({ $type, logicalName, id }, { $type: 'EntityReference', logicalName: 'contact', id: WHO });
+});
+
+test('a pack handler reads and answers a row argument in the form of the Web API', async (t) => {
+  const { request } = await host(t, {
+    extra: `, customApis: { x_Tally: ({ inputs }) => ({ outputs: { Reply: inputs.Who.logical_name + ' ' + inputs.Who.id, OWho: { '@odata.type': '${CONTACT}', contactid: '${WHO}' } } }) }`,
+  });
+  const { body } = await request('POST', 'x_Tally', { Who: { '@odata.type': CONTACT, contactid: ACCOUNT } });
+  assert.equal(body.Reply, `contact ${ACCOUNT}`);
+  assert.equal(body.OWho.contactid, WHO);
 });
 
 test('a pack handler of the message replaces the steps', async (t) => {

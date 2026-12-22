@@ -16,7 +16,7 @@ import {
   workflowHandlers,
 } from '../lib/dataverse-workflows.mjs';
 import { buildPreflightReport } from '../lib/capability-report.mjs';
-import { parseClassicWorkflow, runClassicWorkflow } from '../lib/classic-workflow-xaml.mjs';
+import { parseClassicWorkflow, runClassicWorkflow, usesVariable } from '../lib/classic-workflow-xaml.mjs';
 // The documented local bounds of lib/classic-workflow-xaml.mjs: text length, element count, activity nesting.
 const XAML_LIMITS = { length: 1024 * 1024, elements: 20_000, depth: 64 };
 import { committedJobs, settleCommittedWork } from '../lib/committed-work.mjs';
@@ -1879,4 +1879,32 @@ test('AssignEntity runs Assign with the workflow owner and assigns the primary r
   assert.equal(refused.status, 400, JSON.stringify(refused.json));
   assert.match(refused.json.error.message, /privilege|access|denied/i);
   assert.ok(!store.tableRows('account').some((row) => row.name === 'Refused'));
+});
+
+test('a program uses the variables its steps name, not every text that has the name', () => {
+  const codeActivity = `<mxswa:ActivityReference AssemblyQualifiedName="Contoso.Steps.Check, Contoso.Steps" DisplayName="CustomActivityStep9"><mxswa:ActivityReference.Arguments>
+    <InArgument x:TypeArguments="x:String" x:Key="ArgumentIn">[ActivityInput]</InArgument>
+    <OutArgument x:TypeArguments="x:String" x:Key="ArgumentOut">[ActivityOutput]</OutArgument>
+  </mxswa:ActivityReference.Arguments></mxswa:ActivityReference>`;
+  const { program, unsupported } = parseClassicWorkflow(
+    workflowXaml(
+      noteStep(3, [
+        literal('String', ['x_text', 'String'], 'Literal'),
+        expression('Add', 'JoinedFirst, JoinedSecond', 'Joined'),
+        firstNonNull('Chosen', 'Selected'),
+        parentReference('ParentId', 'Parent'),
+        condition('Equal', 'Operand', ['Compared'], 'Holds'),
+        newNote,
+        setNote('x_name', 'Written'),
+      ]),
+      codeActivity,
+    ),
+  );
+  assert.equal(unsupported, undefined);
+  const used =
+    'Literal JoinedFirst JoinedSecond Joined Chosen Selected ParentId Parent Operand Compared Holds Written ActivityInput ActivityOutput';
+  for (const name of used.split(' ')) assert.equal(usesVariable(program, name), true, name);
+  // A table, a column, a step kind, a label, an operator, an activity type, an activity argument and a literal value.
+  const unused = 'x_note x_name create CreateStep3 Equal Contoso.Steps.Check ArgumentIn ArgumentOut x_text';
+  for (const name of unused.split(' ')) assert.equal(usesVariable(program, name), false, name);
 });

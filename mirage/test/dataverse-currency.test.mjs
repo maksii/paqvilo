@@ -60,7 +60,9 @@ const mappings = {
     entitySet: 'x_notes',
     idColumn: 'x_noteid',
     nameColumn: 'x_name',
-    fields: { x_name: { dataverseType: 'nvarchar' } },
+    fields: Object.fromEntries(
+      ['x_name', 'x_code', 'x_place', 'x_remark'].map((name) => [name, { dataverseType: 'nvarchar' }]),
+    ),
   },
 };
 
@@ -364,4 +366,28 @@ test('a later change of a currency rate leaves a stored row unchanged until its 
   await json(await request('PATCH', `/x_ledgers(${id})`, { x_price: 130 }), 200);
   assert.equal(ledger('Renamed').exchangerate, 2);
   assert.equal(ledger('Renamed').x_price_base, 65);
+});
+
+test('a write derives the table definitions once for its row, not once per column', async (t) => {
+  const { api, request, ledger } = await setup(t);
+  const { recordFields } = api.metadata;
+  let reads = 0;
+  api.metadata.recordFields = function (logical, options) {
+    reads++;
+    return recordFields.call(this, logical, options);
+  };
+  const readsOf = async (method, path, body) => {
+    reads = 0;
+    const response = await request(method, path, body, { prefer: 'return=minimal' });
+    assert.equal(response.status, 204, await response.text());
+    return reads;
+  };
+  const one = await readsOf('POST', '/x_notes', { x_name: 'One' });
+  assert.ok(one > 0, 'the count sees the reads of a write');
+  const wide = { x_name: 'Wide', x_code: 'c', x_place: 'p', x_remark: 'r' };
+  assert.equal(await readsOf('POST', '/x_notes', wide), one);
+  await readsOf('POST', '/x_ledgers', { x_name: 'Unpriced', x_price: null });
+  assert.equal(ledger('Unpriced').transactioncurrencyid ?? null, null, 'no money value brings no currency');
+  await readsOf('PATCH', `/x_ledgers(${ledger('Unpriced').x_ledgerid})`, { x_name: 'Priced', x_price: 5 });
+  assert.ok(ledger('Priced').transactioncurrencyid, 'a money value after another column brings the base currency');
 });
