@@ -252,6 +252,61 @@ test('an UpdateMultiple with one entry deactivates its row', async (t) => {
   assert.deepEqual(stored(client.rows('x_item')), ['only', 1, 2]);
 });
 
+// @test-kind unproven: only entries with both state columns were recorded; with one of the two the state of the first entry counts, as without the recorded rule, and the diagnostics list names what is dropped
+test('entries with one state column take the state of the first entry', async (t) => {
+  for (const [entries, expected, ignored] of [
+    [[{ statecode: 1, statuscode: 2 }, { statuscode: 1 }], [1, 2], ['statuscode']],
+    [[{ x_name: 'before' }, { statuscode: 1 }], [0, 1], ['statuscode']],
+    [[{ x_name: 'before' }, { statecode: 1 }], [0, 1], ['statecode']],
+    [
+      [{ statecode: 1 }, { statecode: 0, statuscode: 1 }],
+      [1, 2],
+      ['statecode', 'statuscode'],
+    ],
+  ]) {
+    const client = await start(t);
+    const answer = await updateMultiple(client.organization, entries);
+    assert.equal(answer.status, 204, answer.text);
+    assert.deepEqual(stored(client.rows('x_item')), ['before', ...expected], JSON.stringify(entries));
+    const [finding] = await client.findings('UPDATE_MULTIPLE_TARGET_REPEATED');
+    assert.deepEqual(finding.ignoredColumns, ignored, JSON.stringify(entries));
+  }
+});
+
+// @test-kind contract: a state that a later entry replaces is a dropped value too
+test('the diagnostics list names a state that the last entry replaces', async (t) => {
+  const client = await start(t);
+  await updateMultiple(client.organization, [inactive('same'), active('same')]);
+  const [{ ignoredColumns }] = await client.findings('UPDATE_MULTIPLE_TARGET_REPEATED');
+  assert.deepEqual(ignoredColumns, ['statecode', 'statuscode']);
+});
+
+// @test-kind unproven: a repeated row was recorded for UpdateMultiple, not for UpsertMultiple, which writes the first entry only
+test('UpsertMultiple writes the first entry of a repeated row', async (t) => {
+  for (const entries of [
+    [{ x_name: 'first' }, { x_name: 'second', x_note: 'second' }],
+    [{ x_name: 'first' }, inactive('second')],
+  ]) {
+    const client = await start(t);
+    const answer = await client.organization('POST', 'x_items/Microsoft.Dynamics.CRM.UpsertMultiple', {
+      Targets: entries.map((entry) => ({
+        '@odata.type': 'Microsoft.Dynamics.CRM.x_item',
+        x_itemid: ITEM,
+        ...entry,
+      })),
+    });
+    assert.equal(answer.status, 204, answer.text);
+    const rows = client.rows('x_item');
+    assert.deepEqual([...stored(rows), noteOf(rows)], ['first', 0, 1, 'before']);
+    const [{ message, ignoredColumns }] = await client.findings('UPDATE_MULTIPLE_TARGET_REPEATED');
+    assert.match(message, /^UpsertMultiple/);
+    assert.deepEqual(
+      ignoredColumns,
+      Object.keys(entries[1]).sort((left, right) => left.localeCompare(right)),
+    );
+  }
+});
+
 // @test-kind contract: the runtime reports the values such a request drops, by column name and without the values
 test('the diagnostics list names the table and the ignored columns once per request', async (t) => {
   const client = await start(t);

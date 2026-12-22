@@ -1095,8 +1095,9 @@ export const fetchNameAttributesIgnored = (store) => store.observed?.webApiFetch
 // 200 at any depth, and a selected column or a condition on one 403 90040101 naming the column and its table (recorded live
 // 2026-12-22, two runs; dec17-portal scope-item-contact-parent-ab-1797636566155 contact-link-fetch for an outer link). The
 // read grant on each table still applies. An order, an aggregate, a grouping and all-attributes are refused as a selected
-// column is, while an outer link from an enabled table may join on any two columns (same day, two runs). An inner link on a
-// column no relationship uses compares its value as a condition does; it was not recorded and stays refused.
+// column is, while an outer link from an enabled table was accepted on two text columns (same day, two runs;
+// isRecordedTextJoin). Any other join on a column no relationship uses can compare its value as a condition does; it was
+// not recorded and stays refused.
 function joinsByRelationship(store, mapping, column) {
   const table = mapping.logicalName;
   if (column === mapping.idColumn) return true;
@@ -1257,8 +1258,24 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
   }
   // The native lane permits relationship keys to join tables without enabling those keys for projected/filter/order API access.
   // Dataverse column/type validation remains in the query executor.
-  function assertJoinKey(policy, name, recordedOuter = false) {
-    if (name && policy && (!structuralJoinFields || (policy.disabled && !recordedOuter))) policy.assert(name);
+  function assertJoinKey(policy, name) {
+    if (name && policy && (!structuralJoinFields || policy.disabled)) policy.assert(name);
+  }
+  // The one join on columns without a relationship that was recorded: an outer link directly under the enabled root, on two
+  // text columns, with nothing in it. A link or a filter inside would drop or null the rows that do not match, which tells
+  // whether a value equals one of the closed table. An unlisted root column and an aggregate were not recorded either.
+  function isRecordedTextJoin(node, policy, parent) {
+    const text = (mapping, name) => fieldKind(store.fieldDefinition(mapping.logicalName, name)) === 'string';
+    return (
+      policy.disabled &&
+      node.attrs['link-type'] === 'outer' &&
+      plan.root.children.includes(node) &&
+      node.children.every((child) => child.name === 'attribute') &&
+      !plan.aggregate &&
+      parent.allowedFetch(node.attrs.to) &&
+      text(policy.mapping, node.attrs.from) &&
+      text(parent.mapping, node.attrs.to)
+    );
   }
   function walkEntityNode(node, parent) {
     const policy = nodePolicies.get(node);
@@ -1271,7 +1288,8 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
         // dec17-portal spare-more fetchxml-entity-mismatch, runs a and b: 400 9004010D, cdscode 0x80060888.
         { innerCode: '0x80060888' },
       );
-    assertJoinKey(policy, node.attrs.from, node.attrs['link-type'] === 'outer' && !parent?.disabled);
+    if (!structuralJoinFields || !parent || !isRecordedTextJoin(node, policy, parent))
+      assertJoinKey(policy, node.attrs.from);
     assertJoinKey(parent, node.attrs.to);
     walkEntityChildren(node, policy);
   }

@@ -211,9 +211,9 @@ test('every mirage action accepts exactly the options its help lists', () => {
 test('every mirage action refuses an invalid option value in one line before it reads or writes anything', async (t) => {
   const invalid = {
     port: /^--port must be an integer from 0 to 65535$/,
-    runtime: /^--runtime must be power-pages, model-driven or dataverse-api$/,
-    simulation: /^--simulation must be dry-run, simulation or deep$/,
-    'preset-mode': /^--preset-mode must be bootstrap or always$/,
+    runtime: /^--runtime must be one of power-pages, model-driven or dataverse-api; got "x"\.$/,
+    simulation: /^--simulation must be one of dry-run, simulation or deep; got "x"\.$/,
+    'preset-mode': /^--preset-mode must be one of bootstrap or always; got "x"\.$/,
   };
   for (const [action, accepted] of Object.entries(MIRAGE_ACTION_OPTIONS))
     for (const [option, message] of Object.entries(invalid))

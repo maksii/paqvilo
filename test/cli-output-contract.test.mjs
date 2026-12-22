@@ -226,3 +226,74 @@ test('both inspect commands print one report and apply the options of the invoca
     assert.deepEqual(actual.errors, expected.errors);
   }
 });
+
+test('both inspect commands refuse the same wrong input with the same exit code, error code and message', async (t) => {
+  const { run, write } = smallPortal(t);
+  const site = ['--site', 'contoso'];
+  const project = ['--project', 'project.yml'];
+  write('project.yml', { version: 2, portals: [{ id: 'main', path: './portal' }] });
+  write('lost.yml', { version: 2, portals: [{ id: 'main', path: './absent' }] });
+  write('broken.yml', 'sites: [\n');
+  write('mode.yml', contosoCatalogue({ presetMode: 'sometimes' }));
+  write('sourceless.yml', { sites: { contoso: { ...contosoCatalogue().sites.contoso, source: 'absent' } } });
+  const table = [
+    ['invalid_argument', ...site, '--preset-mode', 'sometimes'],
+    ['invalid_argument', ...project, '--preset-mode', 'sometimes'],
+    ['invalid_argument', ...site, '--runtime', 'odd'],
+    ['invalid_argument', ...site, '--simulation', 'odd'],
+    ['invalid_argument', ...site, '--data-model', 'odd'],
+    ['invalid_argument', ...site, '--solution-order', 'odd'],
+    ['invalid_argument', ...site, '--preset', ''],
+    ['invalid_argument', ...site, '--preset'],
+    ['invalid_argument', ...site, '--site', 'other'],
+    ['invalid_argument', ...site, 'extra'],
+    ['invalid_argument', '--site', 'other'],
+    ['invalid_argument', ...site, '--env', 'other'],
+    ['invalid_argument', ...site, '--portal', 'main'],
+    ['invalid_argument', ...site, '--source', 'absent'],
+    ['invalid_argument', ...site, '--source', 'project.yml'],
+    ['invalid_argument', ...site, '--solution-root', 'absent'],
+    ['invalid_argument', ...site, '--repo', 'absent'],
+    ['invalid_argument', '--project', 'absent.yml'],
+    ['invalid_argument', ...project, '--source', 'portal'],
+    ['invalid_argument', ...project, '--source-profile', 'other'],
+    ['invalid_argument', '--source', 'portal', '--source-profile', 'other'],
+    ['unsupported_option', ...site, '--bogus'],
+    ['unsupported_option', ...site, '--port', '1'],
+    ['CONFIG_NOT_FOUND', ...site, '--config', 'absent.yml'],
+    ['configuration_error', ...site, '--config', 'mode.yml'],
+    ['configuration_error', ...site, '--config', 'broken.yml'],
+    ['configuration_error', ...site, '--source-profile', 'other'],
+    ['configuration_error', '--project', 'lost.yml'],
+    ['configuration_error', ...project, '--portal', 'other'],
+    ['configuration_error', ...project, '--runtime', 'dataverse-api', '--portal', 'other'],
+    ['configuration_error', ...project, '--solution-root', 'portal'],
+    ['configuration_error', ...project, '--data-model', 'standard'],
+    ['source_not_portal_extract', ...site, '--config', 'sourceless.yml'],
+    ['command_failed', ...site, '--preset', 'other'],
+    ['command_failed', ...project, '--preset', 'other'],
+    ['command_failed', ...site, '--deployment-profile', 'other'],
+    ['command_failed', '--runtime', 'dataverse-api', '--source', 'portal'],
+  ];
+  await Promise.all(
+    table.map(async ([code, ...args]) => {
+      const label = args.join(' ');
+      const results = await Promise.all(INSPECT_FORMS.map((form) => run(...form, ...args, '--json')));
+      const [direct, lense] = results.map((result) => documentOf(result, label, 1).error);
+      assert.deepEqual(lense, direct, label);
+      assert.equal(direct.code, code, `${label}: ${direct.message}`);
+    }),
+  );
+});
+
+// @test-kind contract: the Solution folders of a catalogue reach both forms the same way, also one that is missing
+test('both inspect commands report a missing Solution folder of the catalogue as a finding', async (t) => {
+  const { run } = smallPortal(t, { catalogue: contosoCatalogue({ solutionRoots: ['absent'] }) });
+  const results = await Promise.all(INSPECT_FORMS.map((form) => run(...form, ...TARGET, '--json')));
+  const [direct, lense] = results.map((result) => documentOf(result, 'missing Solution folder').diagnostics);
+  assert.deepEqual(
+    direct.map((item) => item.code),
+    ['SOLUTION_ROOT_READ_FAILED'],
+  );
+  assert.deepEqual(lense, direct);
+});

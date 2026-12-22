@@ -16,7 +16,12 @@ import { PortalSourceCache } from './portal-source-cache.mjs';
 import { assertKnownOptions } from './known-options.mjs';
 import { SELECTION_OPTIONS } from './runtime-option-names.mjs';
 import { abortable, assertSignal, throwIfAborted } from './start-signal.mjs';
-import { configuredRuntimeOptions, resolveRuntimeSelection } from './configured-runtime.mjs';
+import {
+  assertSelectors,
+  configuredRuntimeOptions,
+  resolveRuntimeSelection,
+  withoutUndefined,
+} from './configured-runtime.mjs';
 
 const immutable = (value) => {
   if (value && typeof value === 'object' && !Object.isFrozen(value)) {
@@ -101,6 +106,7 @@ async function cataloguePacks(config, repo) {
 export async function createMirageContext(options = {}) {
   assertKnownOptions('createMirageContext(options)', options, CONTEXT_OPTIONS);
   assertSignal('createMirageContext(options)', options.signal);
+  assertSelectors('createMirageContext(options)', options, { catalogueAlone: true });
   return abortable(options.signal, () => bindContext(options));
 }
 
@@ -177,7 +183,7 @@ export async function createMirageContext(options = {}) {
     constructor(settings = {}) {
       super({
         platform: cfg?.mirageConfig.platform ?? selected?.platform,
-        ...settings,
+        ...withoutUndefined(settings),
         presetLibrary: settings.presetLibrary ?? library,
       });
     }
@@ -212,7 +218,7 @@ export async function createMirageContext(options = {}) {
         metadata,
         origin,
         platform: cfg?.mirageConfig.platform ?? selected?.platform,
-        ...settings,
+        ...withoutUndefined(settings),
         packs: loaded,
       }),
     applySolutionData: (state, sourceMetadata = metadata, settings = {}) =>

@@ -231,11 +231,13 @@ columns. Such a link only connects two tables. A selected column of that table, 
 `90040101` "Attribute `<column>` in table `<table>` is not enabled for Web Api."; a column missing from the fields setting
 of an enabled table answers the same text. Table permissions still apply to the table in the middle. An order, an
 aggregate, a grouping and `<all-attributes/>` ("Attribute All Columns in table …") are refused the same way. An `exists` link
-and a count over the enabled table are accepted. An outer link from an enabled table may join on any two columns (recorded
-for two text columns). The key and the join column of a table that is not enabled serve only the join: as a selected, ordered,
+and a count over the enabled table are accepted. An outer link directly under the enabled root table may join on two text
+columns when it holds nothing and the root column is in the fields setting. The key and the join column of a table that is not enabled serve only the join: as a selected, ordered,
 aggregated or filtered column they answer the same 403. So does a condition that names the link with `entityname`, also a
-`null` test on an outer link (all recorded). Mirage refuses an inner link on a column no relationship uses; that was not
-recorded.
+`null` test on an outer link (all recorded). Mirage refuses
+every other join on a column no relationship uses: an inner or `exists` link, a link in a filter or below another link, one
+with a link, filter or order in it, and one in an aggregate query. These were not recorded, and they would show whether a
+value is stored in the closed table.
 
 A column that the query uses only in an `<order>` of its root table is part of the answer, in every row that has a value
 (recorded 2026-12-22, two runs). Mirage leaves it out with `top`, `distinct` and `aggregate`, and lists it in `@odata.context`

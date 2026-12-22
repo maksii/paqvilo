@@ -167,6 +167,14 @@ async function read(file, contents) {
     return '';
   }
 }
+async function unlistedText(file, absent) {
+  try {
+    return await fs.readFile(file, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') absent.add(file);
+    return '';
+  }
+}
 const TEXT_SOURCE =
   /(?:\.ya?ml|\.(?:copy|summary|source|value)\.html|\.custom_(?:css\.css|javascript\.js)|powerpagecomponent\.xml|powerpagesites\.xml)$/i;
 // The text files that can lie beside a record's YAML file, by record kind.
@@ -179,11 +187,10 @@ const SIDECARS = {
   list: ['custom_javascript.js'],
   advancedformstep: ['custom_javascript.js'],
 };
-const prefetch = (files, sources) =>
-  (sources ?? new PortalSourceCache()).texts(files.filter((file) => TEXT_SOURCE.test(file)));
-async function containedFile(root, file) {
+const isText = (file) => TEXT_SOURCE.test(file);
+async function containedFile(root, file, resolvedRoot = fs.realpath(root)) {
   try {
-    const [realRoot, realFile] = await Promise.all([fs.realpath(root), fs.realpath(file)]);
+    const [realRoot, realFile] = await Promise.all([resolvedRoot, fs.realpath(file)]);
     const rel = path.relative(realRoot, realFile);
     return !rel.startsWith('..') && !path.isAbsolute(rel) && (await fs.stat(realFile)).isFile() ? realFile : null;
   } catch {
@@ -739,8 +746,14 @@ function effectiveProfileChanges(changes, profile) {
     if (!head) return null;
     return cache ? cache.remember(file, 'git-commit@1', head, () => git.commitTime(file)) : git.commitTime(file);
   };
-  const files = compiledOnly ? [] : await walk(sourceDir);
-  const contents = await prefetch(files, sources);
+  const { files, contents, absent } = await (sources ?? new PortalSourceCache()).folder(
+    sourceDir,
+    compiledOnly ? () => [] : walk,
+    isText,
+  );
+  // Resolved once for all files. Without a real folder no file is inside it (path.relative refuses null).
+  const realSourceDir = fs.realpath(sourceDir).catch(() => null);
+  const containedSource = (file) => containedFile(sourceDir, file, realSourceDir);
   const derive = (file, text, key, compute) => (sources ? sources.derive(file, text, key, compute) : compute());
   const enhanced = files.some((f) => path.basename(f) === 'powerpagecomponent.xml');
   const records = [];
@@ -978,16 +991,16 @@ function effectiveProfileChanges(changes, profile) {
   }
   // A sidecar the listing lacks (most records have none) is looked up on disk. All those lookups start together: one after
   // the other, each would take a turn of a process that also answers requests.
-  const absent = enhanced
+  const unlisted = enhanced
     ? []
     : records.flatMap((record) =>
         (SIDECARS[record.kind] ?? [])
           .map((suffix) => `${String(record._file ?? '').replace(/\.ya?ml$/i, '')}.${suffix}`)
           .filter((sidecar) => !contents.has(sidecar)),
       );
-  await mapLimit([...new Set(absent)], LOOKUP_CONCURRENCY, async (sidecar) =>
-    sidecars.set(sidecar, await read(sidecar, contents)),
-  );
+  await mapLimit([...new Set(unlisted)], LOOKUP_CONCURRENCY, async (sidecar) => {
+    sidecars.set(sidecar, absent.has(sidecar) ? '' : await unlistedText(sidecar, absent));
+  });
   const pageBindings = (record) => ({
     pageTemplateId: id(field(record, 'pagetemplateid')),
     formId: id(field(record, 'entityformid', field(record, 'entityform'))),
@@ -1129,11 +1142,11 @@ function effectiveProfileChanges(changes, profile) {
     if (r._suppliedFile) return r._suppliedFile.file;
     if (enhanced)
       return r._attachment?.name
-        ? containedFile(sourceDir, path.join(path.dirname(r._file), 'filecontent', r._attachment.name))
+        ? containedSource(path.join(path.dirname(r._file), 'filecontent', r._attachment.name))
         : null;
     const candidates = [path.basename(r._file).replace(/\.webfile\.ya?ml$/i, ''), r.filename, r.name].filter(Boolean);
     for (const candidate of candidates) {
-      const found = await containedFile(sourceDir, path.join(path.dirname(r._file), String(candidate)));
+      const found = await containedSource(path.join(path.dirname(r._file), String(candidate)));
       if (found) return found;
     }
     return null;
@@ -1460,7 +1473,7 @@ function effectiveProfileChanges(changes, profile) {
         ];
     let file = null;
     for (const candidate of candidates.filter(Boolean)) {
-      const contained = await containedFile(sourceDir, candidate);
+      const contained = await containedSource(candidate);
       if (contained) {
         file = contained;
         break;

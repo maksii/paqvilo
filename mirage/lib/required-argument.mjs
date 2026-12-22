@@ -29,9 +29,18 @@ export function requireRuntimeSources(call, options, { solutionRoots = false } =
   return options;
 }
 
-const CONFIGURATION_SELECTORS = ['config', 'site', 'sourceProfile', 'projectFile', 'portalId', 'profile'];
+const CONFIGURATION_SELECTORS = [
+  'config',
+  'site',
+  'env',
+  'repo',
+  'sourceProfile',
+  'projectFile',
+  'portalId',
+  'profile',
+];
 
-/** Whether options select a catalogue site or a project file instead of naming their sources. */
+/** Whether options name a catalogue site or a project file, also incompletely, instead of naming their sources. */
 export function selectsConfiguration(options) {
   return (
     options !== null &&

@@ -3,8 +3,32 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { MIRAGE_SETTINGS } from '../mirage/lib/config-keys.mjs';
-import { PREFLIGHT_OPTIONS, SIMULATOR_OPTIONS } from '../mirage/lib/runtime-option-names.mjs';
-import { acceptedNames, CALLS, emptyFolder, failureOf } from './public-calls.mjs';
+import { PORTAL_ENTRY_OPTIONS, PREFLIGHT_OPTIONS, SIMULATOR_OPTIONS } from '../mirage/lib/runtime-option-names.mjs';
+import { optionLists } from './option-lists.mjs';
+import { CALLS, emptyFolder, failureOf } from './public-calls.mjs';
+
+const LISTS = await optionLists();
+// Options that a function takes from other toolkit modules only. It does not list them, so a caller gets no hint of them.
+const INTERNAL = {
+  'importPortal(sourceDir, options)': ['sources', 'modulePatches'],
+  'loadConfig(options, env, resolution)': ['mirageLaunch', 'browser'],
+};
+
+test('every check belongs to a public call, and every option that a function reads is one that it accepts', () => {
+  // `settle` belongs to what observePageLifecycle and observeContextLifecycle return.
+  const calls = new Set([...Object.values(CALLS).flatMap((entry) => Object.keys(entry)), 'settle(options)']);
+  assert.deepEqual([...LISTS.keys()].sort(), [...calls].sort());
+  const problems = [];
+  for (const [call, { accepted, read, complete }] of LISTS) {
+    const internal = INTERNAL[call] ?? [];
+    for (const name of read)
+      if (!accepted.includes(name) && !internal.includes(name)) problems.push(`${call} reads ${name}, but refuses it`);
+    for (const name of accepted)
+      if (complete && !read.includes(name)) problems.push(`${call} accepts ${name}, but never reads it`);
+  }
+  assert.deepEqual(problems, []);
+  assert.ok(LISTS.get('createSimulator(options)').read.length > 60, 'the options of both hosts were read');
+});
 
 for (const [entry, calls] of Object.entries(CALLS))
   test(`every options object of ${entry} is checked, and each accepted name passes the check`, async (t) => {
@@ -18,9 +42,10 @@ for (const [entry, calls] of Object.entries(CALLS))
         continue;
       }
       assert.doesNotMatch(refused.message, /a value that no message shows/);
-      const names = acceptedNames(refused.message);
-      if (!names) problems.push(`${call}: names no accepted option: ${refused.message}`);
-      const all = Object.fromEntries((names ?? []).map((name) => [name, undefined]));
+      const names = LISTS.get(call).accepted;
+      const unnamed = names.filter((name) => !refused.message.includes(name));
+      if (unnamed.length) problems.push(`${call}: the refusal does not name ${unnamed.join(', ')}`);
+      const all = Object.fromEntries(names.map((name) => [name, undefined]));
       const accepted = await failureOf(() => run(api, all, dir));
       if (/does not know the option/.test(accepted?.message)) problems.push(`${call}: ${accepted.message}`);
     }
@@ -91,9 +116,7 @@ test('createSimulator and preflight accept the option of every registered settin
 });
 
 // @test-kind tooling: the accepted launch options follow the pinned Playwright, whose type declarations list them
-test('the launch options are those of the pinned Playwright', async () => {
-  const { browserLaunchOptions } = await import('paqvilo/mirage/acceptance');
-  const refused = await failureOf(() => browserLaunchOptions({ __typo: true }));
+test('the launch options are those of the pinned Playwright', () => {
   const types = fs.readFileSync(new URL('../node_modules/playwright-core/types/types.d.ts', import.meta.url), 'utf8');
   // The option names stand at one indentation inside the block that `start` opens.
   const namesOf = (start, indent) => {
@@ -109,7 +132,41 @@ test('the launch options are those of the pinned Playwright', async () => {
   const expected = new Set([
     ...namesOf('export interface LaunchOptions {', '  '),
     ...namesOf('launchPersistentContext(userDataDir: string, options?: {', '    '),
+    ...namesOf('type DeviceDescriptor = {', '  '),
   ]);
   assert.ok(expected.has('headless') && expected.has('viewport'));
-  assert.deepEqual(acceptedNames(refused.message).sort(), [...expected].sort());
+  for (const call of ['browserLaunchOptions(options, config)', 'windowsLaunchOptions(options)'])
+    assert.deepEqual([...LISTS.get(call).accepted].sort(), [...expected].sort());
+});
+
+test('a device descriptor of Playwright can be spread into the launch options', async () => {
+  const { devices } = await import('playwright-core');
+  const { browserLaunchOptions, windowsLaunchOptions } = await import('paqvilo/mirage/acceptance');
+  const device = devices['Desktop Edge'];
+  assert.ok(device.defaultBrowserType);
+  for (const launch of [browserLaunchOptions, windowsLaunchOptions])
+    assert.deepEqual(launch({ ...device, channel: 'msedge' }), { ...device, channel: 'msedge' });
+});
+
+test('an entry of additionalPortals refuses a name that has no effect there, with its index', async () => {
+  const { createSimulator, preflight } = await import('paqvilo/mirage');
+  const entries = (entry) => ({ sourceDir: 'portal', additionalPortals: [{ sourceDir: 'second' }, entry] });
+  for (const start of [createSimulator, preflight])
+    for (const [entry, expected] of [
+      [{ observd: {} }, "does not know the option 'observd' (did you mean 'observed'?)."],
+      [{ profile: 'x', preset: 'nope' }, "does not know the option 'profile'"],
+      [{ dataverse: {} }, "does not know the option 'dataverse'"],
+      [null, 'takes an options object.'],
+    ]) {
+      const error = await failureOf(() => start(entries(entry)));
+      assert.ok(error instanceof TypeError, String(error));
+      assert.ok(
+        error.message.startsWith(`${start.name}(options), additionalPortals[1] ${expected}`),
+        `${start.name}: ${error.message}`,
+      );
+    }
+  assert.deepEqual(
+    PORTAL_ENTRY_OPTIONS.filter((name) => !SIMULATOR_OPTIONS.includes(name)),
+    [],
+  );
 });

@@ -414,6 +414,9 @@ test('a single-value option given twice is refused with invalid_argument in ever
   const cases = [
     [['lense', 'list', '--env', 'a', '--env', 'b', '--json'], '--env'],
     [['lense', 'list', '--env', 'a', '--env', 'b'], '--env'],
+    [['mirage', 'start', '--preset', 'a', '--preset', 'b', '--json'], '--preset'],
+    [['mirage', 'dev', '--port', '0', '--port', '1'], '--port'],
+    [['mirage', 'serve', '--state', 'a.json', '--state=b.json', '--json'], '--state'],
     [['dataverse', 'plan', '--manifest', 'a.json', '--manifest', 'b.json'], '--manifest'],
     [['setup', '--config', 'a.yml', '--config', 'b.yml'], '--config'],
     [['doctor', '--setup', '--config', 'a.yml', '--config', 'b.yml', '--json'], '--config'],

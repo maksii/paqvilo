@@ -60,6 +60,12 @@ async function start(t, options) {
       'adx_pagetemplateid: template\nadx_name: Template\nadx_webtemplateid: source\nadx_usewebsiteheaderandfooter: false',
     'web-templates/source/Source.webtemplate.yml': 'adx_webtemplateid: source\nadx_name: Source',
     'web-templates/source/Source.webtemplate.source.html': 'PAGE-LIQUID-RENDERED:[{{ request.params.probe | escape }}]',
+    'web-files/a&b.txt.webfile.yml':
+      'adx_webfileid: ampersand\nadx_name: a&b.txt\nadx_partialurl: a&b.txt\nadx_parentpageid: home',
+    'web-files/a&b.txt': 'WEB-FILE',
+    'web-files/plain.txt.webfile.yml':
+      'adx_webfileid: plain\nadx_name: plain.txt\nadx_partialurl: plain.txt\nadx_parentpageid: home',
+    'web-files/plain.txt': 'WEB-FILE',
     'sitesetting.yml':
       "- adx_name: Webapi/validationwidget/enabled\n  adx_value: 'true'\n- adx_name: Webapi/validationwidget/fields\n  adx_value: 'title'",
     'Entry.basicform.yml':
@@ -124,6 +130,31 @@ test('a refused address answers the error page of the site before Liquid runs', 
   ).json();
   const codes = new Set(diagnostics.map((item) => item.code));
   assert.ok(codes.has('PAGE_QUERY_REQUEST_VALIDATION') && codes.has('PAGE_PATH_REQUEST_VALIDATION'));
+});
+
+test('a refused path answers 500 also where a web file has it', async (t) => {
+  const app = await start(t);
+  for (const path of ['/a%26b.txt', '/a&b.txt']) {
+    const response = await fetch(app.url + path);
+    assert.equal(response.status, 500, path);
+    assert.doesNotMatch(await response.text(), /WEB-FILE/);
+  }
+  const plain = await fetch(app.url + '/plain.txt?probe=%3Cb%3E');
+  assert.deepEqual([plain.status, await plain.text()], [200, 'WEB-FILE'], 'the query of a web file is not checked');
+});
+
+// @test-kind unproven: HEAD was not recorded; it takes the status of GET, without a body
+test('HEAD answers a refused address like GET', async (t) => {
+  const app = await start(t);
+  for (const [path, status] of [
+    ['/?probe=%3Cb%3E', 500],
+    ['/own%26ed/', 500],
+    ['/a%26b.txt', 500],
+    ['/?probe=safe', 200],
+  ]) {
+    const response = await fetch(app.url + path, { method: 'HEAD' });
+    assert.deepEqual([response.status, await response.text()], [status, ''], path);
+  }
 });
 
 // @test-kind contract: the recording covers page requests only, so the portal Web API keeps accepting markup in JSON and filters.

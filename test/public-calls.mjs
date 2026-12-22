@@ -159,9 +159,3 @@ export const failureOf = async (run) => {
     return error;
   }
 };
-/** The option names that a refusal lists, or undefined when it lists none. */
-export const acceptedNames = (message) =>
-  / It accepts: (.*)\.$/
-    .exec(message)?.[1]
-    .split(', ')
-    .filter((name) => name);

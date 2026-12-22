@@ -1092,7 +1092,7 @@ async function renderNested(engine, source, context, sourceRef = null, label = '
     throw error;
   }
   context.resolvedFragment = renderFragment(buffer);
-  return buffer.join('');
+  return context.renderedText(buffer);
 }
 
 // ---- Portal tags
@@ -1853,6 +1853,12 @@ function siteMapPathTag(portal) {
   };
 }
 
+/** The cookies in request.params: a page can read one by its name, and nothing lists them. */
+const cookieParams = (params) =>
+  Object.entries(Object.getOwnPropertyDescriptors(params))
+    .filter(([, { enumerable }]) => !enumerable)
+    .map(([name, { value }]) => [name, value]);
+
 function createLiquidRequest(requestInput, requestUrl) {
   const effectiveUrl = (() => {
     try {
@@ -1861,8 +1867,12 @@ function createLiquidRequest(requestInput, requestUrl) {
       return requestUrl;
     }
   })();
-  // Host code reads request.params as a plain object; Liquid sees it as a Hash.
-  const params = { ...(requestInput.params ?? Object.fromEntries(effectiveUrl.searchParams)) };
+  // Host code reads request.params as a plain object; Liquid sees it as a Hash. A cookie is not enumerable there
+  // (requestParams in server.mjs).
+  const params = Object.defineProperties(
+    {},
+    Object.getOwnPropertyDescriptors(requestInput.params ?? Object.fromEntries(effectiveUrl.searchParams)),
+  );
   const rawUrl = effectiveUrl.pathname + effectiveUrl.search;
   return {
     ...requestInput,
@@ -2164,7 +2174,7 @@ export function createPortalRenderer(
         throw error;
       }
       context.filterOutput = renderFragment(buffer);
-      return buffer.join('');
+      return context.renderedText(buffer);
     },
     renderWebTemplate: async (id, context) => {
       const record = Object.values(portal.templates ?? {}).find(
@@ -3014,7 +3024,7 @@ export function createPortalRenderer(
           new LiquidHash(value instanceof LiquidHash ? new Map(value.entries()) : value, {
             numericPairLookup: false,
             namedPairLookup: false,
-          }),
+          }).addNamed(value instanceof LiquidHash ? value.named?.map.values() : cookieParams(value)),
         );
       return hashes.get(value);
     };

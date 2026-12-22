@@ -838,11 +838,14 @@ sites:
   `,
   );
   await fs.writeFile(path.join(root, 'standalone.yml'), 'version: 2\nextends: ./paqvilo.config.yml');
+  // As npm runs it: the script gives the first preset and state, and what follows `--` is appended.
+  const script = 'paqvilo mirage start --project standalone.yml --preset a --state first.json';
+  const npm = { npm_lifecycle_event: 'start', npm_lifecycle_script: script };
   const run = async (action, ...flags) => {
     const { stdout } = await execFileAsync(
       process.execPath,
       [bin, 'mirage', action, '--project', 'standalone.yml', ...flags, '--json'],
-      { cwd: root },
+      { cwd: root, env: { ...process.env, ...npm } },
     );
     return JSON.parse(stdout);
   };

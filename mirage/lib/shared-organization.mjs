@@ -3,6 +3,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { combinedLaunchSettings } from './launch-settings.mjs';
+import { PORTAL_ENTRY_OPTIONS } from './runtime-option-names.mjs';
 import { OWN_ORIGIN } from './runtime-origin.mjs';
 
 export function sharedOrganizationHost() {
@@ -78,6 +79,11 @@ export function sharedManagementTables(providers) {
   return tables;
 }
 
+/** The part of a sibling's settings that createSimulator takes: the first site supplies those of the organization. */
+export const portalEntryOptions = (settings) =>
+  Object.fromEntries(Object.entries(settings).filter(([name]) => PORTAL_ENTRY_OPTIONS.includes(name)));
+
+/** Every setting of the sibling sites. A start compares all of them with those of the running group. */
 export async function additionalPortalOptions(cfg, args, cwd) {
   const members = cfg?.site?.organization?.portals;
   if (!members) return [];
@@ -181,33 +187,7 @@ export function sharedStartupPreset(primary, siblings) {
 // In particular an omitted setting must not inherit another listener's identity provider or observed behavior.
 export function sharedPortalOptions(primary, portal) {
   const options = { ...primary };
-  for (const key of [
-    'sourceDir',
-    'origin',
-    'setup',
-    'configuredSettings',
-    'startupProfile',
-    'personaContexts',
-    'identityProvider',
-    'liveBridge',
-    'localOverrides',
-    'localResources',
-    'compat',
-    'head',
-    'deploymentProfile',
-    'deploymentProfiles',
-    'dataModel',
-    'observed',
-    'operations',
-    'render',
-    'pcf',
-    'implicitGrant',
-    'logs',
-    'contentPolicyDefaults',
-    'richTextCompatibility',
-    'importedSources',
-  ])
-    options[key] = portal[key];
+  for (const key of PORTAL_ENTRY_OPTIONS) options[key] = portal[key];
   // The socket belongs to the first portal, whose origin the shared settings name.
   if (options[OWN_ORIGIN]) {
     const { written, profile } = options[OWN_ORIGIN];

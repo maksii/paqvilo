@@ -52,8 +52,8 @@ export function captureLaunchOptions(channel, port, platform = process.platform)
   return options;
 }
 
-// Everything chromium.launch() and chromium.launchPersistentContext() of the pinned Playwright accept
-// (test/public-options.test.mjs compares the names with its type declarations).
+// Everything chromium.launch() and chromium.launchPersistentContext() of the pinned Playwright accept, and the fields of
+// its device descriptors, which callers spread into both (test/public-options.test.mjs compares the names with its types).
 const PLAYWRIGHT_LAUNCH_OPTIONS = Object.freeze([
   'acceptDownloads',
   'args',
@@ -65,6 +65,7 @@ const PLAYWRIGHT_LAUNCH_OPTIONS = Object.freeze([
   'clientCertificates',
   'colorScheme',
   'contrast',
+  'defaultBrowserType',
   'deviceScaleFactor',
   'downloadsPath',
   'env',

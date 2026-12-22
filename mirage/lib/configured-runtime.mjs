@@ -2,7 +2,7 @@
 // public factories and preflight share it, so an embedded runtime reads a configuration as `mirage serve` does.
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadConfig } from '../../lense/config.mjs';
+import { loadCatalogue, loadConfig } from '../../lense/config.mjs';
 import { configuredSettingKeys, runtimeOptions, startupPresetChoice } from './config-keys.mjs';
 import { resolveDeploymentProfiles } from './deployment-profiles.mjs';
 import { loadProjectConfig, projectOrigin, projectSummary } from './project-config.mjs';
@@ -12,53 +12,91 @@ import { selectedPluginSettings } from './source-state.mjs';
 const POWER_PAGES = 'power-pages';
 const filePath = (value) => (value instanceof URL ? fileURLToPath(value) : value);
 
-function assertSelection({ config, site, sourceProfile, projectFile, portalId }) {
-  if (sourceProfile && (!config || site === undefined))
-    throw new Error('Selecting a source profile requires config and site.');
+const given = (value) => value !== undefined && value !== null;
+/** An option that is undefined is one the caller left out: it must not hide what the configuration sets. */
+export function withoutUndefined(options) {
+  const kept = { ...options };
+  for (const name of Object.keys(kept)) if (kept[name] === undefined) delete kept[name];
+  return kept;
+}
+
+// The selectors that have an effect only beside others.
+const COMPANIONS = {
+  config: ['site'],
+  site: ['config'],
+  env: ['config', 'site'],
+  repo: ['config'],
+  sourceProfile: ['config', 'site'],
+  profile: ['config', 'site'],
+  portalId: ['projectFile'],
+};
+
+/**
+ * Refuses selectors that would be ignored, naming the one without effect and what is missing. A context also takes a
+ * catalogue without a site (`catalogueAlone`): it then binds the packs of every site.
+ */
+export function assertSelectors(call, selectors, { catalogueAlone = false } = {}) {
+  for (const [name, needed] of Object.entries(COMPANIONS)) {
+    if (!given(selectors[name]) || (catalogueAlone && name === 'config')) continue;
+    const missing = needed.filter((other) => !given(selectors[other]));
+    if (missing.length)
+      throw new TypeError(
+        `${call} takes ${name} only with ${needed.join(' and ')}. Missing: ${missing.join(' and ')}.`,
+      );
+  }
+  const { projectFile, sourceProfile } = selectors;
   // The project file owns its source folders (docs/configuration.md, source profiles).
-  if (projectFile !== undefined && sourceProfile && sourceProfile !== 'default')
-    throw new Error('Use either projectFile or sourceProfile, not both.');
-  if (portalId !== undefined && projectFile === undefined)
-    throw new Error('portalId selects a portal of a projectFile.');
+  if (given(projectFile) && sourceProfile && sourceProfile !== 'default')
+    throw new TypeError(`${call} takes either projectFile or sourceProfile, not both.`);
 }
 
 async function selectedSite({ config, site, env, repo, sourceProfile }) {
-  if (!config || site === undefined) return null;
-  return loadConfig(
-    {
-      config: filePath(config),
-      site,
-      'source-profile': sourceProfile,
-      ...(env !== undefined ? { env } : {}),
-      ...(repo ? { repo } : {}),
-    },
-    process.env,
-  );
+  if (!given(config) || !given(site)) return null;
+  const options = {
+    config: filePath(config),
+    site,
+    'source-profile': sourceProfile,
+    ...(given(env) ? { env } : {}),
+    ...(repo ? { repo } : {}),
+  };
+  const catalogue = loadCatalogue(options, process.env);
+  const entry = Object.hasOwn(catalogue.sites, site) ? catalogue.sites[site] : null;
+  // The commands select by the runtime kind too: loadConfig refuses a site without a portal.
+  if ((entry?.mirage?.runtime?.kind ?? POWER_PAGES) === POWER_PAGES) return loadConfig(options, process.env);
+  if (given(env) && !Object.keys(entry.environments ?? {}).length)
+    throw new TypeError(`env selects an environment of a portal. Site '${site}' has none: leave env out.`);
+  const { standaloneCatalogueConfiguration } = await import('../../lense/standalone-mirage.mjs');
+  return standaloneCatalogueConfiguration(catalogue, site, options);
 }
 
 function selectedPortal(project, { cfg, projectFile, portalId }) {
   if (!project) return undefined;
-  if (portalId !== undefined) {
+  if (given(portalId)) {
     const portal = project.portals.find((item) => item.id === portalId);
     if (!portal) throw new Error(`Portal '${portalId}' is not configured in ${project.configFile}`);
     return portal;
   }
   // A project linked from a catalogue site is entered at that site's portal.
-  const linked = projectFile === undefined && project.portals.find((item) => item.sourceDir === cfg?.sourceDir);
+  const linked = !given(projectFile) && project.portals.find((item) => item.sourceDir === cfg?.sourceDir);
   return linked || project.portals.find((item) => item.id === project.defaultPortal);
 }
 
 /** A local-only catalogue target is not a live reference (same rule as mirage/cli-command.mjs). */
 function referenceOrigin({ cfg, project, selected, env, projectFile }) {
-  const fromProject = selected && (env === undefined || projectFile !== undefined);
+  const fromProject = selected && (!given(env) || given(projectFile));
   const origin = (fromProject ? projectOrigin(project, selected) : null) ?? cfg?.origin;
   return /^https:\/\//i.test(origin ?? '') ? origin : null;
 }
 
-async function selectedSolutionRoots({ cfg, selected, sourceDir }) {
-  if (selected) return selected.solutionRoots;
-  if (!cfg) return [];
-  return (await resolveSolutionRoots({ sourceDir, catalogue: cfg.mirageConfig })).roots;
+/** The Solution folders and their layer order, as the commands resolve them. */
+async function selectedSolutions({ cfg, project, selected, sourceDir }, kind) {
+  if (kind !== POWER_PAGES) {
+    const { solutionRoots, solutionOrder } = project ?? cfg.mirageConfig;
+    return { roots: solutionRoots ?? [], order: solutionOrder ?? 'derived' };
+  }
+  if (selected) return { roots: selected.solutionRoots, order: project.solutionOrder };
+  if (!cfg) return { roots: [], order: 'derived' };
+  return resolveSolutionRoots({ sourceDir, catalogue: cfg.mirageConfig });
 }
 
 /**
@@ -67,24 +105,23 @@ async function selectedSolutionRoots({ cfg, selected, sourceDir }) {
  * the selectors name none.
  */
 export async function resolveRuntimeSelection(selectors, { allowMissingSolutions = false } = {}) {
-  assertSelection(selectors);
   const { env, projectFile } = selectors;
   const cfg = await selectedSite(selectors);
   const linkedProject = cfg?.mirageConfig.project;
   const projectPath = filePath(projectFile) ?? linkedProject;
   const project = projectPath ? await loadProjectConfig(projectPath, { allowMissingSolutions }) : null;
+  const kind = (project?.runtime ?? cfg?.mirageConfig.runtime)?.kind ?? POWER_PAGES;
   const selected = selectedPortal(project, { cfg, ...selectors });
   // A standalone project keeps its portals for later use; their exports need not exist.
-  const standalone = projectFile !== undefined && project.runtime.kind !== POWER_PAGES;
-  const sourceDir = standalone ? undefined : (selected?.sourceDir ?? cfg?.sourceDir);
+  const sourceDir = kind === POWER_PAGES ? (selected?.sourceDir ?? cfg?.sourceDir) : undefined;
+  const { roots, order } = await selectedSolutions({ cfg, project, selected, sourceDir }, kind);
   return {
     cfg,
     project,
     selected,
-    explicitProject: projectFile !== undefined,
     sourceDir,
-    solutionRoots: standalone ? project.solutionRoots : await selectedSolutionRoots({ cfg, selected, sourceDir }),
-    solutionOrder: project?.solutionOrder ?? cfg?.mirageConfig.solutionOrder ?? 'derived',
+    solutionRoots: roots,
+    solutionOrder: order,
     origin: referenceOrigin({ cfg, project, selected, env, projectFile }),
     profileConfig: resolveDeploymentProfiles(cfg?.mirageConfig.deploymentProfiles ?? selected?.deploymentProfiles),
   };
@@ -93,7 +130,7 @@ export async function resolveRuntimeSelection(selectors, { allowMissingSolutions
 /** The startup profile a caller named, or null. The error lists the IDs, which no caller can otherwise ask for. */
 function startupProfileOf(profile, { cfg }, kind) {
   if (profile == null) return null;
-  if (!cfg) throw new Error('A startup profile belongs to a catalogue site: pass config and site with profile.');
+  if (!cfg) throw new TypeError('A startup profile belongs to a catalogue site: pass config and site with profile.');
   if (kind !== POWER_PAGES) throw new Error('Startup profiles require a Power Pages site.');
   const profiles = cfg.mirageConfig.profiles ?? {};
   if (typeof profile === 'string' && Object.hasOwn(profiles, profile)) return profiles[profile];
@@ -155,24 +192,25 @@ function presetOptions(selection, { profile, preset }) {
  * createSimulator options of a selection with the caller's `settings` over them. `profile` applies a startup profile of
  * the site. `configuredPreset` also applies the configured startup preset without a profile, as a started runtime does.
  */
-export function configuredRuntimeOptions(selection, { profile, ...settings } = {}, { configuredPreset = false } = {}) {
+export function configuredRuntimeOptions(selection, options = {}, { configuredPreset = false } = {}) {
+  const { profile, ...settings } = withoutUndefined(options);
   const { cfg, project, selected } = selection;
   const catalogue = cfg?.mirageConfig;
   const kind = (settings.runtime ?? project?.runtime ?? catalogue?.runtime)?.kind ?? POWER_PAGES;
   const portal = kind === POWER_PAGES ? selected : null;
   const startupProfile = startupProfileOf(profile, selection, kind);
   // Settings of every registered key (config-keys.mjs: project portal, project, catalogue site).
-  const options = runtimeOptions({ project, portal, catalogue, args: startupProfile ? { profile } : {} });
+  const configured = runtimeOptions({ project, portal, catalogue, args: startupProfile ? { profile } : {} });
   return {
-    ...options,
+    ...configured,
     configuredSettings: configuredSettingKeys({ project, portal, catalogue }),
     ...projectRootOption(selection, kind),
     ...sourceOptions(selection, startupProfile, kind),
     ...(project ? { project: projectSummary(project, portal?.id ?? null) } : {}),
-    ...(selection.explicitProject && project.watch === false ? { watch: false } : {}),
+    ...(project?.watch === false ? { watch: false } : {}),
     ...(startupProfile || configuredPreset ? presetOptions(selection, { profile, preset: settings.preset }) : {}),
     ...settings,
-    ...(startupProfile ? overProfile(options, settings) : {}),
+    ...(startupProfile ? overProfile(configured, settings) : {}),
     ...selectedPluginSettings(catalogue),
   };
 }
@@ -183,10 +221,7 @@ export function configuredRuntimeOptions(selection, { profile, ...settings } = {
  */
 export async function expandConfiguredOptions(call, options, { allowMissingSolutions = false } = {}) {
   const { config, site, env, repo, sourceProfile, projectFile, portalId, ...settings } = options;
-  if (config === undefined && projectFile === undefined)
-    throw new TypeError(`${call} requires config and site, or projectFile, to select a configuration.`);
-  if ((config === undefined) !== (site === undefined))
-    throw new TypeError(`${call} requires config and site together.`);
+  assertSelectors(call, options);
   const selection = await resolveRuntimeSelection(
     { config, site, env, repo, sourceProfile, projectFile, portalId },
     { allowMissingSolutions },

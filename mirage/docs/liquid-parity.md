@@ -92,8 +92,8 @@ Text read from `request`, `params` or `user` is HTML-encoded on output unless `S
 
 **The rule.** An output `{{ … }}` encodes such a value once, before its first filter. `escape` anywhere in the chain
 replaces that step. Everything else takes the text as sent: a filter argument, an `include` parameter, `cycle`, a loop over
-a list of `user`, and the filters of an `assign`. What a filter, an argument or a parameter makes of the text is ordinary
-text, and it prints as it is.
+a list of `user`, and the filters of an `assign`. What a filter, an argument or a parameter makes of the text prints on a
+page as it is. Inside `fetchxml` Mirage prints it encoded, because that was not recorded.
 
 For `?q=a%26b%22|tail`, whose text is `a&b"|tail`:
 
@@ -123,7 +123,9 @@ Some forms differ from the rule:
 - **Pieces of an assigned value.** After `{% assign p = a | split: '|' %}`, `{{ p[0] }}` and a loop print the text encoded
   twice. A list with one piece prints it encoded once.
 - **`url_decode` in an output.** It decodes `%xx` after the encoding. A visitor who sends `%253Cb%253E` gets a real `<b>`
-  from `{{ params.q | url_decode }}`, also with `json` after it. Quotes and `&` stay encoded.
+  from `{{ params.q | url_decode }}`, also with `json` after it. Quotes and `&` stay encoded. Inside `fetchxml` that `<`
+  breaks the query, which answers the inline XML error. `{{ request.url | url_decode }}` prints `%26` and `%27` as `&` and
+  `'`; `"` and `<` stay encoded.
 - **Comparisons.** A direct value compares as sent: `request.params.w == 'a&b'` is true. So does a piece of
   `url_decode | split`. After `{% assign w = request.params.w %}` only `w == 'a&amp;b'` is true.
 - **Filter errors.** The error text of a filter shows the value encoded.
@@ -134,10 +136,21 @@ Items of `request.params` have no key and no value: `{{ p[0] }}`, `{{ p.key }}` 
 `tablerow` answers "The given key was not present in the dictionary.". Read a parameter by its name.
 
 `{{ request.params | json }}` differs on purpose. A hosted site prints its server variables too, the visitor's cookies among
-them. Mirage prints the query values only. Do not use this output on a page.
+them. Mirage prints the query and form values only. No output of the whole collection, no loop and no count shows a cookie.
+A page can read a cookie by its name, `{{ request.params.theme }}`, but never one of Mirage's own. Do not print the whole
+collection on a page.
 
 These forms are not recorded. Mirage prints them encoded:
 
+- inside `fetchxml`, every text made from request or `user` text: with such a text as a filter argument
+  (`{{ '%' | append: params.q }}`), after an `assign` with a filter, from an `include` parameter, `cycle` or a loop, and a
+  `capture` of one of these. Recorded there are a direct value, `escape`, `url_decode` in the output, a plain `assign` and
+  a piece of a list split from one;
+- `{{ p | json }}` for an item `p` of a loop over `request.params`;
+- `url_decode` in an output over a `user` text, `request.query`, `request.path_and_query` or `request.raw_url` that holds
+  percent-encoded markup;
+- a quote, `<` or `>` in `request.url` as an argument, a parameter or in an `assign` with a filter: it stays
+  percent-encoded, as in the address;
 - a loop over the characters of a direct value;
 - an assigned `user` text inside `fetchxml`, as a filter argument or in a loop, and any assigned value in
   `include … with`;
@@ -160,6 +173,10 @@ the same: status 500 with the site's own error page, titled "We're sorry, but so
 | Form post              | nothing by this rule; see [request validation](forms-lists-parity.md) | everything                         |
 
 A FetchXML paging cookie starts with `<cookie`, so a page address cannot carry it as it is. Send it in a form post.
+
+The path rule holds for a web file too: a file `a&b.txt` cannot be opened. The query of a web file is not checked, nor is the
+query of a missing page on a site without a Page Not Found page (404); neither was recorded. `HEAD` answers the status of
+`GET`; it was not recorded either.
 
 A private site sends a visitor without its cookie to the sign-in first, but answers a refused path with 500. The Web API,
 `/_sim/` and other local routes were not recorded and do not apply the rule. The diagnostics list shows

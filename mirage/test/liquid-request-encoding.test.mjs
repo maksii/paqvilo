@@ -176,8 +176,8 @@ async function servedTemplate(t, source, encoding) {
     ],
   });
   const { sim } = await startMonitorRuntime(closers, { prefix: 'liquid-request-encoding-', files, state });
-  return async (query) => {
-    const response = await fetch(`${sim.url}/?${encoded(query)}`);
+  return async (query, headers) => {
+    const response = await fetch(`${sim.url}/?${encoded(query)}`, { headers });
     assert.equal(response.status, 200);
     return response.text();
   };
@@ -461,7 +461,7 @@ test('forms without a capture print the encoded text', async () => {
   assert.deepEqual(xml, [`<fetch a="${NAME}" b="${NAME}"/>`]);
 });
 
-// @test-kind unproven: runs every filter over request and user text in an output; markup reaches the page only through url_decode of percent-encoded text, which is recorded.
+// @test-kind unproven: runs every filter over request and user text in an output; markup reaches the page only through url_decode of a percent-encoded parameter, which is recorded.
 test('no filter of an output prints the markup a visitor sent, except url_decode of percent-encoded text', async () => {
   const query = encoded({ q: '<img>', p: '%3Cimg%3E' });
   const renderer = createPortalRenderer({ ...EMPTY_PORTAL }, { observed: { liquidEscapeOnce: 'passthrough' } });
@@ -473,11 +473,152 @@ test('no filter of an output prints the markup a visitor sent, except url_decode
     for (const name of Object.keys(createFilters()))
       for (const call of [`${head} | ${name}`, `${head} | ${name}: ''`])
         if (/<img/i.test(await renderer.renderString(`{{ ${call} }}`, context))) leaks.push(call);
-  assert.deepEqual(leaks, ['params.p | url_decode', 'params.p | escape | url_decode', 'user.p | url_decode']);
+  assert.deepEqual(leaks, ['params.p | url_decode', 'params.p | escape | url_decode']);
 });
 
-// @test-kind security: a page that prints every request value never shows the runtime's cookies or the server variables a hosted site adds; the hosted output is recorded and deliberately not followed.
-test('request.params as json holds only query values and no cookie header', async (t) => {
-  const body = await servedTemplate(t, '{{ request.params | json }}', 'false');
-  assert.equal(await body({ q: 'a' }), '{"q":"a"}');
+// @test-kind security: a page that prints every request value never shows a cookie, of the runtime or of any application on this machine, nor the server variables a hosted site adds; the hosted output is recorded and deliberately not followed.
+test('request.params as a whole holds no cookie, in any output', async (t) => {
+  const forms = [
+    ['{{ request.params | json }}', '{"q":"a"}'],
+    ['{{ params | json }}', '{"q":"a"}'],
+    ['{% assign r = request.params %}{{ r | json }}', '{"q":"a"}'],
+    ['{% for p in request.params %}{{ p | json }}{% endfor %}', '{"Key":"q","Value":"a"}'],
+    ['{{ request.params | size }}', '1'],
+    ['{% for p in request.params %}{{ p[0] }}{{ p }}.{% endfor %}', '.'],
+    // What these print beside the values is not the subject.
+    ['{{ request.params.first | json }}{{ request.params | first | json }}{{ request.params | join }}'],
+    ['{{ request.params }}{{ request | json }}'],
+  ];
+  const names = [
+    'theme',
+    'ASP.NET_SessionId',
+    '.AspNet.Other',
+    '<i>x',
+    'q',
+    'mirage-session',
+    '__RequestVerificationToken',
+  ];
+  const cookie = names.map((name) => `${name}=c00kie`).join('; ');
+  const body = await servedTemplate(t, forms.map(([source]) => source).join('\n#'), 'false');
+  const text = await body({ q: 'a' }, { cookie });
+  assert.doesNotMatch(text, /c00kie|theme|AspNet|ASP\.NET|mirage|RequestVerification|HTTP_/i);
+  const printed = text.split('\n#');
+  for (const [index, [source, expected]] of forms.entries())
+    if (expected) assert.equal(printed[index].trim(), expected, source);
+});
+
+// @test-kind contract: a page still reads a cookie of the site by its name, after a query value of that name
+test('a cookie is read by its name only', async (t) => {
+  const body = await servedTemplate(t, '{{ request.params.theme }}|{{ params["q"] }}|{{ request.params.q }}');
+  assert.equal(await body({ q: 'a' }, { cookie: 'theme=dark; q=cookie' }), 'dark|a|a');
+});
+
+// @test-kind security: url_decode prints percent-encoded markup of a parameter only (recorded); of request.url it was recorded to print a single quote and an ampersand and no other markup, and for the other texts nothing was recorded
+test('url_decode in an output prints no markup from the address, a user column or a whole collection', async () => {
+  const query = encoded({ q: '%3Cimg title="a\'b&c"%3E' });
+  const renderer = createPortalRenderer({ ...EMPTY_PORTAL }, { observed: {} });
+  const context = {
+    ...renderer.contextForPage(PAGE, `/orders/?${query}`),
+    user: { name: '%3Cimg%3E%27%22', tags: ['%3Cimg%3E'] },
+  };
+  const render = (source) => renderer.renderString(source, context);
+  assert.match(await render('{{ params.q | url_decode }}'), /^<img/, 'recorded for a parameter');
+  assert.match(await render('{{ request.url | url_decode }}'), /a'b&c/, 'recorded for request.url');
+  for (const head of [
+    ...['url', 'path_and_query', 'query', 'raw_url', 'raw_url_encode'].map((name) => `request.${name}`),
+    'user.name',
+    'user.tags.first',
+    'params | json',
+  ])
+    for (const tail of [' | url_decode', ' | url_decode | url_decode', ' | strip | url_decode'])
+      assert.doesNotMatch(await render(`{{ ${head}${tail} }}`), /[<>]|"a/, head + tail);
+  assert.doesNotMatch(await render('{% assign j = params | json %}{{ j | url_decode }}'), /[<>"]/);
+});
+
+// @test-kind security: request.url shows a quote and markup decoded in an output; what an argument, a parameter or an assignment takes keeps them percent-encoded, as in the address
+test('request.url hands no markup to an argument, a parameter or an assignment', async () => {
+  const portal = { ...EMPTY_PORTAL, templates: { part: { id: 'part', name: 'part', source: '{{ given }}' } } };
+  const renderer = createPortalRenderer(portal, { observed: {} });
+  const context = renderer.contextForPage(PAGE, `/orders/?${encoded({ q: '"><img>' })}`);
+  for (const source of [
+    "{{ 'x' | append: request.url }}",
+    "{% assign u = request.url | append: '' %}{{ u }}",
+    "{% assign u = request.url | split: '?' %}{{ u[1] }}{{ u | join: '?' }}",
+    "{% include 'part' given: request.url %}",
+    '{% cycle request.url %}',
+    '{% assign u = request.url %}{% capture c %}{{ u }}{% endcapture %}{{ c }}',
+  ]) {
+    const text = await renderer.renderString(source, context);
+    assert.doesNotMatch(text, /[<>"]/, source);
+    assert.match(text, /q=%22%3E%3Cimg%3E/, source);
+  }
+});
+
+// @test-kind security: an item of request.params is not one of the recorded texts, so its JSON stays encoded like that of the whole collection
+test('an item of request.params prints encoded as json', async () => {
+  const render = userSite();
+  const item = `{&quot;Key&quot;:&quot;q&quot;,&quot;Value&quot;:&quot;\\${ONCE}|tail&quot;}`;
+  for (const source of [
+    '{% for p in request.params limit: 1 %}{{ p | json }}{% endfor %}',
+    '{% for p in params limit: 1 %}{% capture c %}{{ p | json }}{% endcapture %}{{ c }}{% endfor %}',
+    '{% for p in params limit: 1 %}{% assign j = p | json %}{{ j }}{% endfor %}',
+  ])
+    assert.equal(await render(source), item, source);
+});
+
+// @test-kind security: a visitor's text in a fetchxml body must not change the query; the raw forms were recorded on a page only
+test('text made from request text stays encoded in a fetchxml body, whatever made it', async () => {
+  const attack = '"/></filter><filter type="or"><condition attribute="x_name" operator="ne" value="';
+  const sent = [];
+  const templates = {
+    part: { id: 'part', name: 'part', source: '{% fetchxml r %}<v a="{{ given }}"/>{% endfetchxml %}' },
+    own: { id: 'own', name: 'own', source: '{% fetchxml r %}<v a="{{ own }}"/>{% endfetchxml %}' },
+  };
+  const renderer = createPortalRenderer(
+    { ...EMPTY_PORTAL, templates },
+    { observed: {}, fetchXml: async (query) => (sent.push(query), { entities: [] }) },
+  );
+  const user = { ...USER, name: attack, tags: [attack] };
+  const run = async (q, source) => {
+    sent.length = 0;
+    const context = renderer.contextForPage(PAGE, `/orders/?${encoded({ q })}`);
+    await renderer.renderString(source, { ...context, user });
+    assert.ok(sent.length > 0, source);
+    return sent;
+  };
+  const body = (text, before = '') => `${before}{% fetchxml r %}<v a="${text}"/>{% endfetchxml %}`;
+  const forms = [
+    body("{{ '%' | append: params.q | append: '%' }}"),
+    body("{{ 'x' | replace: 'x', params.q }}"),
+    body('{{ none | default: params.q }}'),
+    body("{{ 'a,b' | split: ',' | join: params.q }}"),
+    body('{{ x }}', '{% assign x = params.q | url_decode %}'),
+    body('{{ x }}', "{% assign x = params.q | append: '' %}"),
+    body('{{ x | strip }}', '{% assign x = params.q %}'),
+    body('{{ x | upcase }}', '{% assign x = params.q | strip %}'),
+    body('{{ x }}', '{% assign x = user.name %}'),
+    body("{{ x | append: '' }}", '{% assign x = user.name %}'),
+    body('{% cycle params.q %}'),
+    body('{% for x in user.tags %}{{ x }}{% endfor %}'),
+    body("{% assign j = user.tags | join: ',' %}{{ j }}"),
+    body('{% assign x = params.q | strip %}{% for c in x %}{{ c }}{% endfor %}'),
+    body('{{ c }}', '{% assign x = params.q | strip %}{% capture c %}{{ x }}{% endcapture %}'),
+    body('{{ c }}', '{% capture c %}{% ifchanged %}{% cycle params.q %}{% endifchanged %}{% endcapture %}'),
+    body("{{ c | append: '' }}", '{% assign x = params.q | strip %}{% capture c %}{{ x }}{% endcapture %}'),
+    body('{{ params.q | liquid }}'),
+    body('{% assign x = params | json %}{{ x }}'),
+    "{% include 'part' given: params.q %}",
+    "{% include 'own' with params.q %}",
+    "{% include 'part' given: user.name %}",
+  ];
+  for (const source of forms) {
+    for (const query of await run(attack, source)) assert.match(query, /^<v a="[^"<>]*"\/>$/, source);
+  }
+  // Percent-encoded text: url_decode of it in the output was recorded to break the query, and only a less-than sign may.
+  const [decoded] = await run(encodeURIComponent(attack), body('{{ params.q | url_decode }}'));
+  assert.doesNotMatch(decoded.slice(6, -3), /[">]/);
+  for (const before of ['{% assign x = params.q | url_decode %}', '{% assign x = params.q | strip | url_decode %}']) {
+    const [query] = await run(encodeURIComponent(attack), body('{{ x }}', before));
+    assert.match(query, /^<v a="[^"<>]*"\/>$/, before);
+  }
 });

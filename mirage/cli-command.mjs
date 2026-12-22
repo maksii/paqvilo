@@ -9,10 +9,10 @@ import { pipeline } from 'node:stream/promises';
 import { assertPortalSource } from './lib/source-dialect.mjs';
 import { shareSolutionParses } from './lib/solution-cache.mjs';
 import { catalogueStateFile, sourceBinding, selectedPluginSettings } from './lib/source-state.mjs';
-import { additionalPortalOptions } from './lib/shared-organization.mjs';
+import { additionalPortalOptions, portalEntryOptions } from './lib/shared-organization.mjs';
 import { runtimePort } from './lib/runtime-port.mjs';
-import { RUNTIME_KINDS, choiceMessage, runtimeSettings } from './lib/runtime-config.mjs';
-import { SIMULATION_LEVELS, simulationSettings } from './lib/simulation-settings.mjs';
+import { runtimeSettings } from './lib/runtime-config.mjs';
+import { simulationSettings } from './lib/simulation-settings.mjs';
 import {
   MIRAGE_COMMANDS,
   MIRAGE_CORE_COMMANDS,
@@ -22,14 +22,28 @@ import {
   unknownMirageCommand,
 } from './tool-registry.mjs';
 import { HELP_JSON_LINE } from './tool-help.mjs';
-import { assertPathOptions, assertSourceProfileFlags, DATA_ACTION_REFUSED } from './tool-options.mjs';
-import { MIRAGE_COMMAND_OPTIONS, checkMirageSyntax, parseMirageOptions } from './cli-options.mjs';
+import { DATA_ACTION_REFUSED } from './tool-options.mjs';
+import {
+  MIRAGE_COMMAND_OPTIONS,
+  assertInputPaths,
+  assertSourceSelection,
+  assertValueChoices,
+  checkMirageSyntax,
+  parseMirageOptions,
+} from './cli-options.mjs';
 export { MIRAGE_COMMAND_OPTIONS };
 import { readJsonOption } from './lib/path-options.mjs';
 import { RUNNING } from './lib/running-summary.mjs';
 import { nodeHeapOption } from './lib/launch-settings.mjs';
 import { OWN_STATE_FOLDER } from './lib/state-file-claim.mjs';
-import { helpText, inspectionErrors, jsonRequested, reportResult, stateReport } from '../lense/cli-contract.mjs';
+import {
+  failureCode,
+  helpText,
+  inspectionErrors,
+  jsonRequested,
+  reportResult,
+  stateReport,
+} from '../lense/cli-contract.mjs';
 import { findingSummary, plural, sortFindings, summaryLines } from '../lense/findings.mjs';
 import { printableText } from '../lense/printable.mjs';
 import { failedMirageCommand } from './cli-output.mjs';
@@ -78,16 +92,6 @@ const loadCommandModules = async () => {
   ({ resolveDeploymentProfiles, deploymentProfilesSummary } = await import('./lib/deployment-profiles.mjs'));
   ({ runtimeOptions, configuredSettingKeys, startupPresetChoice, commandLinePreset } =
     await import('./lib/config-keys.mjs'));
-};
-// The input files and directories a command names must exist; checked after the option and value checks, before reading.
-const INPUT_PATHS = {
-  config: 'file',
-  project: 'file',
-  source: 'dir',
-  repo: 'dir',
-  'solution-root': 'dir',
-  scenario: 'file',
-  'pack-module': 'module',
 };
 const valueOptions = new Set([
   'source',
@@ -693,6 +697,7 @@ export async function runMirageCommand( // NOSONAR: the command dispatch of the 
     );
   };
   let exitCode = 0;
+  let phase = 'arguments';
   // Start-up progress goes to the start-up log (stderr) and, when a toolkit command started this runtime and waits for
   // it, to that command (lense/start-channel.mjs).
   const announceStartup = processEntry ? startChannelReporter() : () => {};
@@ -714,7 +719,9 @@ export async function runMirageCommand( // NOSONAR: the command dispatch of the 
     }
   };
   const invocationError = (error) => {
-    const failure = failedMirageCommand(error, argv);
+    // inspect has two forms; this one gives a failure the code the lense form gives it (lense/cli-envelope.mjs).
+    const code = invocationCommand() === 'inspect' ? failureCode(error, phase) : undefined;
+    const failure = failedMirageCommand(error, argv, code);
     if (jsonRequested(argv)) out(JSON.stringify(failure));
     else err(printableText(failure.error.message));
   };
@@ -840,20 +847,12 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
       if (token.kind === 'option' && token.name === 'port') runtimePort(token.value);
     }
 
-    assertSourceProfileFlags(args);
-    if (args['source-profile'] && args['source-profile'] !== 'default' && args.source && !args.site)
-      throw new Error('--source-profile with --source requires --site to select the remaining components.');
-    if (args.portal && !args.project) throw new Error('--portal selects a portal from --project.');
-    if (args.project && args.source) throw new Error('Use either --project or --source, not both.');
+    assertSourceSelection(args);
     // preflight's usage presents --project, --config --site and --source as alternatives (serve and data deliberately
     // take a --site's settings under --project).
     if (command === 'preflight' && args.project && (args.config || args.site))
       throw new Error('Use either --project or --config/--site, not both.');
-    // The command-line value is named as typed; a project or catalogue value keeps naming its key.
-    if (args.runtime !== undefined && !RUNTIME_KINDS.includes(args.runtime))
-      throw new Error(choiceMessage('--runtime', RUNTIME_KINDS, args.runtime));
-    if (args.simulation !== undefined && !SIMULATION_LEVELS.includes(args.simulation))
-      throw new Error(choiceMessage('--simulation', SIMULATION_LEVELS, args.simulation));
+    assertValueChoices(args);
     if (isCapture && !args.cdp) throw new Error(`${command} requires --cdp for the intended connected browser.`);
     nodeHeapOption(args['node-heap']);
     if (command === 'serve' && !processEntry) throw new Error('mirage serve runs as its own process.');
@@ -863,7 +862,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
     if (command === 'data') {
       const { runDataCommand, validateDataCommand } = await import('./lib/data-generation.mjs');
       validateDataCommand(positionals.slice(1), args);
-      assertPathOptions(args, INPUT_PATHS);
+      assertInputPaths(args);
       // data scaffold resolves its portal like serve: a project file and portal,
       // an explicit --source (solution roots discovered unless --solution-root),
       // or the toolkit catalogue site/environment (--site/--env/--repo).
@@ -882,7 +881,8 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
       );
     } else {
       assertSolutionOrder(args['solution-order'], args.project);
-      assertPathOptions(args, INPUT_PATHS);
+      assertInputPaths(args);
+      phase = 'configuration';
       // Preflight reports a missing Solution folder as a blocking requirement.
       const project = args.project
         ? await loadProjectConfig(args.project, { allowMissingSolutions: command === 'preflight' })
@@ -900,8 +900,6 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
         throw new Error('--solution-root is supplied by the project configuration.');
       if (project && args['data-model'])
         throw new Error("--data-model is supplied by the project configuration (the portal's dataModel).");
-      if (args['data-model'] != null && !['standard', 'enhanced'].includes(args['data-model']))
-        throw new Error('--data-model must be standard or enhanced.');
       if (project && args.portal && !project.portals.some((p) => p.id === args.portal))
         throw unknownPortal(project, args.portal);
       if (args.profile && runtime.kind !== 'power-pages')
@@ -917,6 +915,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
         simulation,
         out,
       };
+      phase = 'execution';
       if (command === 'preflight') exitCode = await runPreflight(args, context);
       else if (runtime.kind !== 'power-pages') {
         if (!['serve', 'inspect'].includes(command)) throw new Error(`${command} requires a Power Pages runtime.`);
@@ -1480,7 +1479,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
           const members = command === 'serve' ? await additionalPortalOptions(selectedConfig, args, cwd) : [];
           const configurationCheck = await configurationCheckFor(command, args, cwd, args.site);
           const simulator = await createSimulator({
-            additionalPortals: members,
+            additionalPortals: members.map(portalEntryOptions),
             configurationCheck,
             // Settings of every registered key (config-keys.mjs: project portal, project, catalogue site).
             ...runtimeOptions({ project, portal: configuredPortal, catalogue: siteMirage, args }),

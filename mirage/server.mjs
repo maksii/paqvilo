@@ -1,7 +1,7 @@
 import { requireRuntimeSources, selectsConfiguration } from './lib/required-argument.mjs';
 import { assertKnownOptions } from './lib/known-options.mjs';
-import { SIMULATOR_OPTIONS } from './lib/runtime-option-names.mjs';
-import { abortable, assertSignal, firstSignal, throwIfAborted } from './lib/start-signal.mjs';
+import { assertPortalEntries, SIMULATOR_OPTIONS } from './lib/runtime-option-names.mjs';
+import { abortable, assertSignal, firstSignal, startSignal, throwIfAborted } from './lib/start-signal.mjs';
 import { trailingParenthesized } from './lib/trailing-parenthesized.mjs';
 import {
   dataverseEnvironmentValue,
@@ -99,6 +99,7 @@ import { packHandlerAnswer } from './lib/pack-handler-answer.mjs';
 import { collectPackExport } from './lib/pack-exports.mjs';
 import { portalSourceLoss } from './lib/portal-source-loss.mjs';
 import { PortalSourceCache } from './lib/portal-source-cache.mjs';
+import { SourceChanges } from './lib/source-changes.mjs';
 import { SourceIndexCache } from './lib/source-index-cache.mjs';
 import {
   changedProjections,
@@ -1191,14 +1192,24 @@ async function createPortalGroup(options, runtime) {
 export async function createSimulator(options) {
   const call = 'createSimulator(options)';
   assertKnownOptions(call, options, SIMULATOR_OPTIONS);
-  const signal = options?.signal;
-  assertSignal(call, signal);
-  return abortable(
+  assertPortalEntries(call, options);
+  assertSignal(call, options?.signal);
+  // The portals of a group start one after another, then their services: the call for the group ends that start.
+  if (options?.[PORTAL_GROUP]) return startWith(options.signal, call, options);
+  const start = startSignal(options?.signal);
+  try {
+    return await startWith(start.signal, call, start.signal ? { ...options, signal: start.signal } : options);
+  } finally {
+    start.release();
+  }
+}
+
+const startWith = (signal, call, options) =>
+  abortable(
     signal,
     () => startConfigured(call, options),
     (simulator) => simulator.close(),
   );
-}
 
 async function startConfigured(call, options) {
   // config and site, or projectFile: the options a started runtime of that configuration gets (configured-runtime.mjs).
@@ -1475,7 +1486,9 @@ async function startSimulator(options) {
     runtime: { product: 'Mirage', sourceDir },
   });
   bootstrapTimings.configurationMs = Math.round(performance.now() - startedAt);
-  const sourceBytes = new SourceBytes();
+  // The caches of the sources look at the files the watcher reports, instead of at every file (restartWatcher).
+  const sourceChanges = new SourceChanges(sourceDir);
+  const sourceBytes = new SourceBytes({ changes: sourceChanges.reader() });
   const sourceDigest = sourceDirectoryDigest(sourceDir, { bytes: sourceBytes });
   // Awaited below; a bootstrap failure before then must not leave an unhandled rejection.
   sourceDigest.catch(() => {});
@@ -1485,9 +1498,12 @@ async function startSimulator(options) {
     ? path.join(path.dirname(path.resolve(stateFile)), 'cache', 'portal-sources.json')
     : null;
   // What earlier imports of this runtime read and parsed: an import reads only the files that changed since.
-  const portalSourceCache = importedSources?.portalSources ?? new PortalSourceCache();
-  const scriptSourceCache = new PortalSourceCache();
-  const sourceIndexCache = new SourceIndexCache();
+  const portalSourceCache = new PortalSourceCache({
+    changes: sourceChanges.reader(),
+    from: importedSources?.portalSources,
+  });
+  const scriptSourceCache = new PortalSourceCache({ changes: sourceChanges.reader() });
+  const sourceIndexCache = new SourceIndexCache({ changes: sourceChanges.reader() });
   let sourcePortal;
   const importSource = async (recordOverrides = {}, profiles = activeProfiles) => {
     startupPhase('portal-import');
@@ -2970,7 +2986,7 @@ async function startSimulator(options) {
     };
   };
   /** Answers a page request whose address a hosted site refuses (lib/page-request-validation.mjs): its own error page. */
-  const refusePageAddress = (res, url, refusal, observed) => {
+  const refusePageAddress = (req, res, url, refusal, observed) => {
     // The site's recorded error page, with its snippet and server log.
     if (observed?.pageErrorPresentation === 'generic-error') throw error(refusal.message, refusal.status, refusal.code);
     recordDiagnostic({ code: refusal.code, path: url.pathname, message: refusal.message });
@@ -2982,7 +2998,7 @@ async function startSimulator(options) {
       'content-type': 'text/html; charset=utf-8',
       'x-sim-route': 'request-validation',
     });
-    res.end(platformErrorDocument());
+    res.end(req.method === 'HEAD' ? undefined : platformErrorDocument());
   };
   const recordDiagnostic = (d) => {
     if (d.preset && d.code?.startsWith('PACK_CONFIGURATION_PRESET_LINK')) {
@@ -8354,8 +8370,10 @@ async function startSimulator(options) {
     if (!onAdmin(req) && !onApps(req) && privateSiteAdmission() && !hasPrivateSiteSession(req)) {
       // A private site refuses such a path before it asks for the sign-in, and a query only after it.
       const pathRefusal =
-        req.method === 'GET' && !url.pathname.startsWith('/_') ? pagePathRefusal(url, portal.observed) : null;
-      if (pathRefusal) return refusePageAddress(res, url, pathRefusal, portal.observed);
+        ['GET', 'HEAD'].includes(req.method) && !url.pathname.startsWith('/_')
+          ? pagePathRefusal(url, portal.observed)
+          : null;
+      if (pathRefusal) return refusePageAddress(req, res, url, pathRefusal, portal.observed);
       if (await externalSignIn.route(req, res, url, { privateSiteOnly: true })) return;
       const wantsDocument =
         documentNavigation(req) ||
@@ -9776,7 +9794,7 @@ async function startSimulator(options) {
         if (!access.allowed)
           throw error(access.diagnostics?.[0]?.message || 'Page access denied.', access.status ?? 403, access.code);
       }
-      if (emptyModal && req.method === 'GET') {
+      if (emptyModal && ['GET', 'HEAD'].includes(req.method)) {
         const queryValidation = pageQueryRefusal(url, modalConfig.observed);
         if (queryValidation) throw error(queryValidation.message, queryValidation.status, queryValidation.code);
       }
@@ -10197,6 +10215,11 @@ async function startSimulator(options) {
     const hostDirectoryDenied = hostDirectory
       ? deniedPageRoute(portal, url, hostDirectoryIdentity, { code: 'HOST_DIRECTORY' }, routeOptions)
       : null;
+    // Before any web file: the rule is about the path, whatever answers there. HEAD takes the answer of GET.
+    const pageObserved = config().observed ?? portal.observed;
+    const readsAddress = ['GET', 'HEAD'].includes(req.method);
+    const pathRefusal = readsAddress ? pagePathRefusal(url, pageObserved) : null;
+    if (pathRefusal) return refusePageAddress(req, res, url, pathRefusal, pageObserved);
     const key = normalizePortalPath(url.pathname);
     // A page bound to an inactive page template is not found (importer.mjs pageTemplateInactive).
     const knownPage = portal.pages.find(
@@ -10478,9 +10501,6 @@ async function startSimulator(options) {
     // settings.urlHistoryRedirects = true) before the Page Not Found page (404);
     // denied pages redirect anonymous visitors to sign-in with the Access Denied page
     // as the body and render the Access Denied page (403) for signed-in visitors.
-    const pageObserved = config().observed ?? portal.observed;
-    const pathRefusal = req.method === 'GET' ? pagePathRefusal(url, pageObserved) : null;
-    if (pathRefusal) return refusePageAddress(res, url, pathRefusal, pageObserved);
     // An application-relative path a script wrote unresolved (".../~/xrm-adx/...") redirects to the
     // application root, as ASP.NET does (live map list loader image), with its query and without repeated slashes: a
     // location that starts with "//" would name another site.
@@ -10597,9 +10617,9 @@ async function startSimulator(options) {
       const routed = trace.getStore();
       if (routed) routed.httpError = { code: route.code ?? 'PAGE_NOT_FOUND', message };
     }
-    // Recorded for GET. A form post is not checked.
-    const queryRefusal = req.method === 'GET' ? pageQueryRefusal(url, pageObserved) : null;
-    if (queryRefusal) return refusePageAddress(res, url, queryRefusal, pageObserved);
+    // A form post is not checked.
+    const queryRefusal = readsAddress ? pageQueryRefusal(url, pageObserved) : null;
+    if (queryRefusal) return refusePageAddress(req, res, url, queryRefusal, pageObserved);
     const nativeContext = trace.getStore();
     if (nativeEntries && (route || !routedPage || !access?.allowed))
       throw error('Native form page is not accessible.', 403);
@@ -11035,7 +11055,8 @@ async function startSimulator(options) {
     return { endpoint, kind, tracked, staticPath };
   };
   // request.params in ASP.NET order: the request's cookies, then form values, then query values, so the later source wins.
-  // The runtime's own session, visitor and anti-forgery cookies are never a parameter.
+  // The runtime's own session, visitor and anti-forgery cookies are never a parameter. The others are not enumerable: a
+  // page reads one by its name, and no output of the whole collection prints them.
   const requestParams = (req, url, form) => {
     const own = new Set([
       authSessions.name,
@@ -11048,7 +11069,11 @@ async function startSimulator(options) {
     const cookies = Object.entries(parseCookies(req.headers.cookie)).filter(
       ([name]) => !own.has(name) && !isPortalBindingCookie(name) && !isCookieChunk(name, authSessions.name),
     );
-    return { ...Object.fromEntries(cookies), ...form, ...Object.fromEntries(url.searchParams) };
+    const params = { ...form, ...Object.fromEntries(url.searchParams) };
+    for (const [name, value] of cookies)
+      if (!Object.hasOwn(params, name))
+        Object.defineProperty(params, name, { value, configurable: true, writable: true });
+    return params;
   };
   // The identity document of the listener that received the request (lib/runtime-identity.mjs).
   const identityDocument = (listener) =>
@@ -11761,8 +11786,7 @@ async function startSimulator(options) {
   const contentMetadata = createCommittedMetadata({ store, read: modelMetadata });
   /**
    * The short reload: only what pages read changed (portal-content-reload.mjs), so the Solutions, the permissions and
-   * the rest of the state are kept, and nothing is saved unless the export gained or lost a record. False when the
-   * change needs the full reload.
+   * the rest of the state are kept, and nothing is saved. False when the change needs the full reload.
    */
   async function reloadPortalContent(loaded) {
     const previousFindings = new Set(diagnostics.list());
@@ -11810,15 +11834,23 @@ async function startSimulator(options) {
     return storageAdapter.bootstrap(publish, () => store.state, { tables: new Set(Object.keys(tables)) });
   }
   // The projected portal tables with `site` as this portal. A shared organization holds the rows of all its portals.
+  let lastProjection = null;
   const projectedTables = (site, metadata) => {
-    const own = () => powerPagesTables(site, metadata);
-    if (!portalGroup) return own();
-    return sharedManagementTables(
-      portalGroup.projections.map((projection) => (projection === siteProjection ? own : projection)),
-    );
+    if (portalGroup)
+      return sharedManagementTables(
+        portalGroup.projections.map((projection) =>
+          projection === siteProjection ? () => powerPagesTables(site, metadata) : projection,
+        ),
+      );
+    // A reload compares the tables it prepares with those of the portal in force: the ones the last reload prepared.
+    // The merge above changes what it gets, so it always takes new ones.
+    if (lastProjection?.site !== site || lastProjection.metadata !== metadata)
+      lastProjection = { site, metadata, tables: powerPagesTables(site, metadata) };
+    return lastProjection.tables;
   };
-  // The rows of the projected portal tables follow the export in memory: a start derives them from the export again.
-  // Only added, removed or moved rows are saved, because the row journal addresses rows by position.
+  // The rows of the projected portal tables follow the export in memory: a start derives them from the export again, and
+  // what a visitor changed in them is kept as an overlay (model-driven-storage.mjs), which its own write has saved. Added,
+  // removed or moved rows take a row transaction, which can be undone, and are written with the next save.
   async function publishProjectedRows(tables, adopt) {
     const sameRows = () =>
       Object.entries(tables).every(([entity, { idColumn, rows }]) =>
@@ -11842,7 +11874,9 @@ async function startSimulator(options) {
         });
         return true;
       },
-      inMemory ? { lazyReadSnapshot: true, skipSaveIfUnchanged: true } : { incremental: true },
+      inMemory
+        ? { lazyReadSnapshot: true, skipSaveIfUnchanged: true }
+        : { incremental: true, derivedTables: new Set(Object.keys(tables)) },
     );
     if (!published) await publishProjectedRows(tables, adopt);
   }
@@ -11916,7 +11950,10 @@ async function startSimulator(options) {
   let fullReloadRequested = false;
   async function reload({ settle = true, watched = false } = {}) {
     if (closing) return;
-    if (!watched) fullReloadRequested = true;
+    if (!watched) {
+      fullReloadRequested = true;
+      sourceChanges.unknown();
+    }
     // Settled outside the host change queue (as standalone-runtime.mjs does): a job's api.change would wait on a held queue.
     // A job that reloads (an uninstall) is itself part of what settles: it reloads without that wait.
     try {
@@ -12043,6 +12080,7 @@ async function startSimulator(options) {
   async function restartWatcher() {
     if (closing) return;
     const previousWatcher = watcher;
+    sourceChanges.listen(null);
     const layers = solutionData.layers ?? [];
     watchedLayers = layerSignature();
     clearTimeout(watcherTimer);
@@ -12084,6 +12122,12 @@ async function startSimulator(options) {
       ],
       exclude: [isOutput],
     });
+    const ignored = (file, stats) =>
+      pluginSourceKeys.has(path.resolve(file).toLowerCase()) ||
+      file === codeSite?.configFile ||
+      (isWholeSource(file) && !isOutput(file))
+        ? false
+        : ignoreSource(file, stats);
     watcher = sourceWatcher(
       [
         sourceDir,
@@ -12096,12 +12140,7 @@ async function startSimulator(options) {
       ],
       {
         ignoreInitial: true,
-        ignored: (file, stats) =>
-          pluginSourceKeys.has(path.resolve(file).toLowerCase()) ||
-          file === codeSite?.configFile ||
-          (isWholeSource(file) && !isOutput(file))
-            ? false
-            : ignoreSource(file, stats),
+        ignored,
         awaitWriteFinish: { stabilityThreshold: 200, pollInterval: 100 },
       },
       { server, since: sourcesReadAt, previous: previousWatcher },
@@ -12122,6 +12161,7 @@ async function startSimulator(options) {
       if (closing) return;
       watchNotified++;
       if (file) changedPaths.set(file, event);
+      sourceChanges.note(event, file ?? '');
       clearTimeout(watcherTimer);
       watcherTimer = setTimeout(() => {
         if (closing) return;
@@ -12129,8 +12169,12 @@ async function startSimulator(options) {
         reload({ watched: true }).catch(() => {});
       }, 250);
     });
-    watcher.on('error', (err) => recordDiagnostic({ code: 'WATCH_ERROR', message: err.message }));
+    watcher.on('error', (err) => {
+      sourceChanges.unknown();
+      recordDiagnostic({ code: 'WATCH_ERROR', message: err.message });
+    });
     await watchReady;
+    sourceChanges.listen(ignored);
     bootstrapTimings.watcher =
       watched.nativeWatchCount?.() > 0
         ? { backend: 'windows-recursive', handles: watched.nativeWatchCount() }
