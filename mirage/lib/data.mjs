@@ -24,6 +24,8 @@ import {
   nativeFormPartyTarget,
   takeNativeFormContactAssociation,
 } from './native-form-association.mjs';
+import { recordPresetRules } from './pack-rules.mjs';
+import { ruleApplies } from './rule-switches.mjs';
 import { builtinPresets, resolvePreset, compactBuiltinPresets, applyPresetSections } from './presets.mjs';
 // Preset functions live in presets.mjs; these re-exports keep existing imports working.
 export { resolvePreset, compactBuiltinPresets };
@@ -1522,6 +1524,17 @@ function validateStateShape(result) {
     throw new DataError('Unknown associationPermissions mode');
 }
 
+/** One check for each part of a stored state that a preset can replace: the entry of a list, or [name, value] of a map. */
+export const STATE_ENTRY_CHECKS = Object.freeze({
+  plugins: (rule, ids) => validatePlugin(rule, ids),
+  permissions: (rule) => validatePermissionRule(rule),
+  datasetPermissions: (entry) => validateStatePermissions({ permissions: [], datasetPermissions: single(entry) }),
+  tables: (entry) => validateStateTables({ tables: single(entry) }),
+  mappings: (entry) => validateStateMappings({ mappings: single(entry) }),
+  personaCatalog: (catalog) => validatePersonaCatalog(catalog, 'State'),
+});
+const single = (entry) => Object.fromEntries([entry]);
+
 function validateStateTables(result) {
   for (const [name, rows] of Object.entries(result.tables)) {
     safeName(name);
@@ -2120,43 +2133,45 @@ export class DataStore {
     this.tableRevisions ??= new Map();
     for (const table of tables) this.tableRevisions.set(table, (this.tableRevisions.get(table) ?? 0) + 1);
   }
-  async init({ restoredState, restoredStorage } = {}) {
+  /**
+   * `prepare(state)` sees the loaded state before it is validated and answers `{ state, save }`: the state to use, and
+   * whether to write it back at once (pack-rules.mjs brings stored pack rules in line with the loaded packs there).
+   */
+  async init({ restoredState, restoredStorage, prepare = (state) => ({ state, save: false }) } = {}) {
+    const restore = (loaded) => {
+      const prepared = prepare(loaded);
+      this.state = normalizeState(prepared.state, this.presetLibrary, this.platformConfig, true);
+      return prepared.save;
+    };
     if (this.storageAdapter) {
-      this.state = normalizeState(
-        await this.storageAdapter.load(this.state),
-        this.presetLibrary,
-        this.platformConfig,
-        true,
-      );
+      if (restore(await this.storageAdapter.load(this.state))) await this.save();
       return this;
     }
-    if (this.file) {
-      this.ensureStorage();
-      // A lock left by a writer that has ended is reclaimed (and reported) at start; any other lock stays.
-      await recoverWriterLock(this.file, { onReclaim: (entry) => this.reportLockRecovery(entry) });
-      try {
-        if (restoredState !== undefined) {
-          if (!(restoredStorage instanceof StateStorage) || restoredStorage.file !== this.file)
-            throw new TypeError('Restored state must use this file storage.');
-          await restoredStorage.assertUnchanged();
-          this.storage = restoredStorage;
-        }
-        this.state = normalizeState(
-          restoredState ?? (await this.storage.load()),
-          this.presetLibrary,
-          this.platformConfig,
-          true,
-        );
-        this.persistedDigest = this.storage.digest;
-        if (this.storage.recordSession) this.recordSession = this.storage.recordSession;
-      } catch (error) {
-        // A missing state file is the only "no saved state yet" case; missing record pages are not.
-        if (error.code !== 'ENOENT' || fsSync.existsSync(this.file)) throw error;
-        this.persistedDigest = null;
-        await this.save();
-      }
-    }
+    if (this.file) await this.restoreFile(restore, { restoredState, restoredStorage });
     return this;
+  }
+  /** Load the state file through `restore`, or write the initial state when there is none. */
+  async restoreFile(restore, { restoredState, restoredStorage }) {
+    this.ensureStorage();
+    // A lock left by a writer that has ended is reclaimed (and reported) at start; any other lock stays.
+    await recoverWriterLock(this.file, { onReclaim: (entry) => this.reportLockRecovery(entry) });
+    try {
+      if (restoredState !== undefined) {
+        if (!(restoredStorage instanceof StateStorage) || restoredStorage.file !== this.file)
+          throw new TypeError('Restored state must use this file storage.');
+        await restoredStorage.assertUnchanged();
+        this.storage = restoredStorage;
+      }
+      const changed = restore(restoredState ?? (await this.storage.load()));
+      this.persistedDigest = this.storage.digest;
+      if (this.storage.recordSession) this.recordSession = this.storage.recordSession;
+      if (changed) await this.save();
+    } catch (error) {
+      // A missing state file is the only "no saved state yet" case; missing record pages are not.
+      if (error.code !== 'ENOENT' || fsSync.existsSync(this.file)) throw error;
+      this.persistedDigest = null;
+      await this.save();
+    }
   }
   recordContext() {
     return { records: recordSources(() => this.ensureRecordSession()) };
@@ -7051,7 +7066,7 @@ export class DataStore {
     const secondary = [];
     for (const p of this.state.plugins.filter(
       (p) =>
-        p.enabled !== false &&
+        ruleApplies(this, p) &&
         // A delayed rule applies from its own job once the write committed (rule-followups.mjs).
         !p.after &&
         (p.entity === entity || p.entity === '*') &&
@@ -8885,6 +8900,7 @@ export class DataStore {
         () => {
           const fileRows = owned ? Object.entries(this.state.tables ?? {}).filter(([table]) => owned(table)) : [];
           applyPresetSections(this.state, preset, { owned: true });
+          recordPresetRules(this.state, name, preset, [generatedPresets, builtinPresets]);
           if (fileRows.length) this.state.tables ??= {};
           for (const [table, rows] of fileRows) this.state.tables[table] = rows;
           this.state = normalizeState(this.state, this.presetLibrary, this.platformConfig, true);

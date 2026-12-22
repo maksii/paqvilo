@@ -1776,6 +1776,8 @@ function serveArguments(cfg, args) {
     ...(args.preset ? ['--preset', args.preset] : []),
     ...(args['apply-configuration'] === true ? ['--apply-configuration'] : []),
     ...(args['preset-mode'] ? ['--preset-mode', args['preset-mode']] : []),
+    ...(args['refresh-dataset'] ?? []).flatMap((id) => ['--refresh-dataset', id]),
+    ...(args['refresh-rules'] ? ['--refresh-rules'] : []),
     ...(args['allow-live-writes'] === true ? ['--allow-live-writes'] : []),
   ];
 }
@@ -2490,6 +2492,11 @@ export async function start(
     }
   }
   if (existing) {
+    // The running process read its packs when it started, so it cannot answer a refresh with their current content.
+    if (args['refresh-dataset']?.length || args['refresh-rules'])
+      throw new Error(
+        `Mirage already runs at ${existing.url}. Stop it with paqvilo mirage stop, then start it again with --refresh-dataset or --refresh-rules.`,
+      );
     // A live owner cannot make a missing or incompatible explicit replacement valid.
     if (cfg.mirageConfig?.selectedPluginRoot) {
       const { validateSelectedPluginBuilds } = await import('../../mirage/lib/solution-metadata.mjs');
@@ -3641,6 +3648,8 @@ const PER_PORTAL_OPTIONS = [
   'state',
   'preset',
   'preset-mode',
+  'refresh-dataset',
+  'refresh-rules',
   'profile',
   'dataverse-enabled',
   'dataverse-port',
@@ -3659,6 +3668,8 @@ const SELECTED_SITE_OPTIONS = [
   'state',
   'preset',
   'preset-mode',
+  'refresh-dataset',
+  'refresh-rules',
   'solution-root',
   'source-profile',
 ];
@@ -4668,8 +4679,14 @@ function printSessions(sessions) {
     console.log(
       `    preset ${session.runtime.startupPreset.name}: ${session.runtime.startupPreset.applied ? 'applied at startup' : 'kept existing state'} (${session.runtime.startupPreset.mode})`,
     );
+  printDrift(session.runtime, '    ');
   for (const line of companionLogLines(session.runtime?.startupPreset)) console.log(`    ${line}`);
   if (session.runtime?.platformStyles) printPlatformStyles(session.runtime.platformStyles);
+}
+
+/** What the kept state has not taken over from changed packs (mirage/lib/pack-state.mjs). */
+function printDrift(runtime, indent = '') {
+  for (const { message } of runtime?.startupPreset?.drift ?? []) console.log(`${indent}Warning: ${message}`);
 }
 
 function printPlatformStyles(styles) {
@@ -4788,6 +4805,7 @@ function printStartedSession(value) {
     console.log(
       `Preset:    ${value.runtime.startupPreset.name} (${value.runtime.startupPreset.mode}; ${value.runtime.startupPreset.applied ? 'applied at startup' : 'kept existing state'})`,
     );
+  printDrift(value.runtime);
   for (const line of companionLogLines(value.runtime?.startupPreset)) console.log(`Service:   ${line}`);
   if (value.launch?.project) {
     const portal = value.launch.portal ? ' (portal ' + value.launch.portal + ')' : '';
@@ -5028,6 +5046,7 @@ function validateAllowedOptions(args, action, allowedOptions) {
       console.log(
         `preset      ${session.runtime.startupPreset.name} (${session.runtime.startupPreset.mode}; ${session.runtime.startupPreset.applied ? 'applied at startup' : 'kept existing state'})`,
       );
+    printDrift(session.runtime);
     for (const line of companionLogLines(session.runtime?.startupPreset)) console.log(`service     ${line}`);
     if (launch.project) {
       const portal = launch.portal ? ' (portal ' + launch.portal + ')' : '';

@@ -21,6 +21,8 @@ import {
 import { hostnameOf } from './lib/dataverse-webhooks.mjs';
 import { createDashboardRoutes, routes as DASHBOARD_ROUTES } from './lib/sim-dashboard-routes.mjs';
 import { createPackRoutes, routes as PACK_ROUTES } from './lib/sim-pack-routes.mjs';
+import { createPackState, createPackStateRoutes, routes as PACK_STATE_ROUTES } from './lib/pack-state.mjs';
+import { recordPresetRules } from './lib/pack-rules.mjs';
 import {
   createEnvironmentRoutes,
   environmentVariableTable as sharedEnvironmentVariableTable,
@@ -34,7 +36,10 @@ import { dataverseOrganizationId } from './lib/dataverse-organization.mjs';
 import { isDatasetPermission } from './lib/dataset-permissions.mjs';
 import { forgetDatasetPlugin, resetDatasetSlices } from './lib/dataset-slices.mjs';
 import { datasetApplied } from './lib/startup-dataset.mjs';
-import { focusPersonas, profileDatasets, profileOperations } from './lib/startup-profiles.mjs';
+import { personaViews, profileDatasets } from './lib/startup-profiles.mjs';
+import { operationLayers } from './lib/operation-defaults.mjs';
+import { activeRuleSwitches, chooseRules, installRuleSwitches } from './lib/rule-switches.mjs';
+import { assertKnownNames } from './lib/known-names.mjs';
 import { launchRuntimeCompanions } from './lib/runtime-companions.mjs';
 import { assertConfigurationIdentifier, editRuleBatch } from './lib/plugin-rule-batch.mjs';
 import { preserveDataOwnedTables, preserveOrganizationPresetSections } from './lib/organization-presets.mjs';
@@ -59,7 +64,7 @@ import {
 import { identityProviderSettings, identityProviderAssets } from './lib/identity-provider-settings.mjs';
 import { createLocalAccounts, rememberedBrowserCookieName } from './lib/local-accounts.mjs';
 import { createLocalCaptcha } from './lib/local-captcha.mjs';
-import { closestPersonaKeys } from './lib/persona-search.mjs';
+import { closestPersonaKeys, personaGroupSwitchUrl, showsAllPersonaGroups } from './lib/persona-search.mjs';
 import { createPersonaContexts } from './lib/persona-contexts.mjs';
 import { personaContextSettings } from './lib/persona-context-settings.mjs';
 import { StateStorage } from './lib/state-storage.mjs';
@@ -140,7 +145,7 @@ import {
   withPlatformTags,
 } from './lib/render-provenance.mjs';
 import { assetKind } from './lib/asset-type.mjs';
-import { listPresets, listRuntimePresets } from './lib/presets.mjs';
+import { builtinPresets, listPresets, listRuntimePresets } from './lib/presets.mjs';
 import {
   applyPortalOverrides,
   bindPortalEnvironment,
@@ -839,6 +844,7 @@ function editListedConfiguration(target, { kind, key, method, body }, portal) {
   if (kind === 'endpoints') validateEndpoint(value);
   if (index < 0) owner[kind].push(value);
   else owner[kind][index] = value;
+  if (kind === 'plugins' && Object.hasOwn(body, 'enabled')) chooseRules(target, [key]);
 }
 function validateEndpoint(value) {
   if (
@@ -1080,8 +1086,11 @@ async function createPortalGroup(options, runtime) {
   primary.preset = sharedStartupPreset(primary, additionalPortals);
   if (primary.startupProfile) primary.presetMode ??= 'bootstrap';
   const group = sharedOrganizationHost();
-  const { operations, ...settings } = sharedStartupSettings(primary, additionalPortals);
-  group.startupOperations = operations;
+  const { operations, pluginRules, operationSetting, ...settings } = sharedStartupSettings(primary, additionalPortals);
+  group.operationSettings = { profile: operations, pluginRules, setting: operationSetting };
+  group.datasetIds = [primary, ...additionalPortals].flatMap(({ startupProfile }) =>
+    profileDatasets(startupProfile?.datasets).map(({ id }) => id),
+  );
   Object.assign(primary, settings);
   const members = [];
   const owner = await createSimulator({ ...primary, [PORTAL_GROUP]: group });
@@ -1183,6 +1192,9 @@ async function startSimulator(options) {
   preset,
   presetMode = 'always',
   presetConfiguration = 'data-only',
+  // Replace these applied startup datasets, or the rules of the state's preset, by what the loaded packs now provide.
+  refreshDatasets = [],
+  refreshRules = false,
   port = 0,
   host = '127.0.0.1',
   origin,
@@ -1753,6 +1765,31 @@ async function startSimulator(options) {
     mode: presetMode,
     applied: Boolean(preset && (presetMode === 'always' || !stateExisted)),
   };
+  const packState = createPackState({
+    state: () => store.state,
+    library: () => generatedPresets,
+    preset,
+    applying: startupPreset.applied,
+    stateFile,
+    datasets,
+    groupDatasets: portalGroup?.datasetIds,
+    owner: !sharedOrganization,
+    sources: () => ({
+      packs: projectPacks ?? [],
+      library: generatedPresets,
+      records: store.recordContext(),
+      portal,
+      metadata: solutionData,
+    }),
+    refreshDatasets,
+    refreshRules,
+    diagnostic: (entry) => sourceDiagnostic(entry),
+  });
+  // What status reports about the startup preset, with the pack changes the kept state does not have yet.
+  const startupPresetStatus = () => {
+    const drift = packState.drift();
+    return { ...startupPreset, ...(drift.length ? { drift } : {}) };
+  };
   // This is a receipt for the last completed switch in this process, not a claim about
   // the current contents of the tables or the preset that will run at the next start.
   let lastAppliedPreset = null;
@@ -1822,7 +1859,17 @@ async function startSimulator(options) {
   // The shared organization composition (lib/organization-host.mjs): handler maps, memoised catalogues, providers,
   // backend, Dataverse API, operation-mode selection and the one close order.
   const NO_OVERRIDES = Object.freeze({});
-  const effectiveOperations = profileOperations(portalGroup?.startupOperations ?? startupProfile?.operations);
+  const operationSetting = settingOptionsRest.operations;
+  const operationSettings = portalGroup?.operationSettings ?? {
+    profile: startupProfile?.operations,
+    pluginRules: startupProfile?.pluginRules,
+    setting: operationSetting,
+  };
+  const operationModes =
+    sharedOrganization?.operationModes ?? operationLayers({ packs: projectPacks ?? [], ...operationSettings });
+  if (portalGroup) portalGroup.operationModes = operationModes;
+  const effectiveOperations = operationModes.effective;
+  if (!sharedOrganization) installRuleSwitches(store, operationSettings.pluginRules);
   const organizationHost =
     sharedOrganization?.organizationHost ??
     (await composeOrganizationHost({
@@ -1867,6 +1914,7 @@ async function startSimulator(options) {
         solutionOperations,
       ],
       overrides: () => effectiveOperations(store.state.simulator?.operations ?? NO_OVERRIDES),
+      overrideSource: (key) => operationModes.source(key, store.state.simulator?.operations),
       portalOperations: () => portalGroup?.current().operations() ?? operationPortal(),
       workflowOverrides: () => store.state.dataverse?.workflowOverrides ?? {},
       // Provider composition reports before recordDiagnostic exists; sourceDiagnostic buffers those and then forwards.
@@ -1893,7 +1941,7 @@ async function startSimulator(options) {
     );
   startupPhase('state-restore');
   bootstrapStageAt = performance.now();
-  if (!sharedOrganization) await store.init({ restoredState, restoredStorage });
+  if (!sharedOrganization) await store.init({ restoredState, restoredStorage, prepare: packState.prepare });
   // eslint-disable-next-line no-useless-assignment -- Release bootstrap snapshots before long-lived route closures.
   restoredState = restoredStorage = undefined; // NOSONAR: reviewed, a rewrite would not preserve behaviour
   bootstrapTimings.stateRestoreMs =
@@ -3941,6 +3989,7 @@ async function startSimulator(options) {
           ...m,
         })),
         plugins: state.plugins ?? [],
+        ruleSwitches: activeRuleSwitches(store, state.plugins ?? []),
         permissions: sharedOrganization ? permissionModel.permissions : (state.permissions ?? []),
         presets: availablePresets,
         endpoints: cfg.endpoints ?? [],
@@ -3984,7 +4033,7 @@ async function startSimulator(options) {
         confinement: confinementStatus(),
         platformStyles: platformStylesStatus(config().shellProfile),
         localOverrides,
-        startupPreset,
+        startupPreset: startupPresetStatus(),
         ...presetStatus(),
         activeConfigurationPreset: config().activeExperiment ?? null,
         profileSelection: deploymentProfilesSummary(profileConfig, activeProfiles),
@@ -4270,6 +4319,7 @@ async function startSimulator(options) {
       preserveDataOwnedTables(organizationSections, state, storageAdapter.dataOwned);
     resetDatasetSlices(state, preset);
     applyPresetSections(state, preset, name);
+    recordPresetRules(state, name, preset, [generatedPresets, builtinPresets]);
     // Scenarios adjust persona/permissions in the same state replacement as their preset.
     if (adjust) await adjust(state);
     const linked = applyConfiguration && preset.configurationPreset;
@@ -4346,7 +4396,7 @@ async function startSimulator(options) {
     roleSource: identity.roleSource ?? 'override',
   });
   let personaCache;
-  const personaReport = () => {
+  const personaReports = () => {
     const key = revision + ':' + store.dataRevision();
     if (personaCache?.key === key && personaCache.portal === portal) return personaCache.value;
     const state = store.snapshot({
@@ -4375,7 +4425,7 @@ async function startSimulator(options) {
       .filter((pack) => pack.personaCatalog)
       .map((pack) => ({ source: 'pack:' + pack.id, catalog: pack.personaCatalog }));
     if (state.personaCatalog) catalogs.push({ source: 'state', state: true, catalog: state.personaCatalog });
-    const catalog = focusPersonas(
+    const { focused, full } = personaViews(
       resolvePersonaCatalog({
         contacts,
         defaultKey: startupProfile?.defaultPersona,
@@ -4386,7 +4436,7 @@ async function startSimulator(options) {
     );
     let effective;
     for (const entry of [...catalogs].reverse()) effective = mergePersonaCatalogs(effective, entry.catalog);
-    const value = {
+    const report = (catalog) => ({
       ...catalog,
       scope: createHash('sha256').update(sourceDir).digest('hex').slice(0, 20),
       roleSource: state.simulator?.identity?.roleSource ?? 'override',
@@ -4418,24 +4468,32 @@ async function startSimulator(options) {
             isolated: true,
           }
         : null,
-    };
+    });
+    const value = { focused: report(focused) };
+    value.full = full === focused ? value.focused : report(full);
     personaCache = { key, portal, value };
     return value;
   };
+  // A startup profile's personaGroups shorten the picker lists only: keys and scenarios resolve in the full report.
+  const personaReport = () => personaReports().focused;
+  const fullPersonaReport = () => personaReports().full;
+  const personaReportFor = (params) => (showsAllPersonaGroups(params) ? fullPersonaReport() : personaReport());
   // The administration's persona view; a context persona is opened there with its contact preselected.
   const personaAdministrationUrl = () => `${adminOrigin}/_sim/#access`;
-  const personasPayload = () => ({
-    ...personaReport(),
+  const personasPayload = (report = personaReport()) => ({
+    ...report,
     identity: identitySummary(),
     session: describeSession(trace.getStore()?.auth?.session),
     runtimes: personaRuntimes.list(),
   });
   // A browser-shaped request on the portal listener gets the context names without their values; the administration
   // and header-less clients get the full catalogue.
-  const personasFor = (req) =>
-    browserRequest(req) && !onAdmin(req) ? publicPersonaReport(personasPayload()) : personasPayload();
+  const personasFor = (req, params) => {
+    const payload = personasPayload(personaReportFor(params));
+    return browserRequest(req) && !onAdmin(req) ? publicPersonaReport(payload) : payload;
+  };
   const findPersona = (key) => {
-    const report = personaReport(),
+    const report = fullPersonaReport(),
       persona = report.personas.find((entry) => entry.key === key);
     if (!report.enabled || !persona) {
       const closest = closestPersonaKeys(key, report.personas);
@@ -4533,7 +4591,7 @@ async function startSimulator(options) {
         400,
         'PersonaLaunchInvalid',
       );
-    const report = personaReport();
+    const report = fullPersonaReport();
     const scenario = body.scenario ? report.scenarios.find((entry) => entry.id === body.scenario) : null;
     if (body.scenario && !scenario) throw error('Unknown persona scenario', 404, 'PersonaScenarioNotFound');
     const persona = findPersona(scenario?.persona ?? body.personaKey);
@@ -5011,6 +5069,7 @@ async function startSimulator(options) {
     ...(solutionMetadata.diagnostics ?? []),
     // Source loader failures (unreadable roots, invalid XML/YAML) stay visible in status; serve continues, preflight blocks.
     ...(solutionScan?.diagnostics ?? []).filter((item) => item.severity === 'error' && !item.inventory),
+    ...packState.drift(),
     ...diagnostics,
   ];
   /** Cheap runtime status for the toolkit panel and tools; no fingerprints are recomputed. */
@@ -5029,7 +5088,7 @@ async function startSimulator(options) {
       stateFile,
       platformStyles: platformStylesStatus(cfg.shellProfile),
       localOverrides,
-      startupPreset,
+      startupPreset: startupPresetStatus(),
       ...presetStatus(),
       activeConfigurationPreset: cfg.activeExperiment ?? null,
       deploymentProfile: portal.deploymentProfile ?? null,
@@ -5084,6 +5143,7 @@ async function startSimulator(options) {
       routes: simApiRoutes(
         DASHBOARD_ROUTES,
         PACK_ROUTES,
+        PACK_STATE_ROUTES,
         MESSAGING_ROUTES,
         FLOW_ROUTES,
         TRACE_ROUTES,
@@ -5587,6 +5647,23 @@ async function startSimulator(options) {
     return flowRoutes(req, res, url);
   };
   const dashboardChoice = (condition, whenTrue, whenFalse) => (condition ? whenTrue : whenFalse);
+  // Pack rules and startup datasets of the state (lib/pack-state.mjs).
+  const commitPackData = (state) => {
+    const commit = () => saveState(state);
+    return storageAdapter ? storageAdapter.presetApplication(commit) : commit();
+  };
+  const packStateRoutes = createPackStateRoutes({
+    csrf: () => adminToken,
+    json,
+    packState,
+    edit: (run) =>
+      change(async () => {
+        const state = store.snapshot(undefined, { forkTables: true });
+        const result = await run(state);
+        await commitPackData(state);
+        return result;
+      }),
+  });
   // /_sim/api/environment (sim-environment-routes.mjs): variables, local overrides and the deployment profile pin.
   const environmentRoutes = createEnvironmentRoutes({
     csrf: () => adminToken,
@@ -5643,7 +5720,7 @@ async function startSimulator(options) {
       scenario,
       strict,
       portal,
-      diagnostics: activeProfiles.diagnostics ?? [],
+      diagnostics: [...(activeProfiles.diagnostics ?? []), ...packState.drift()],
       graph: buildSourceGraph({
         scan: solutionScan,
         metadata: solutionMetadata,
@@ -5729,6 +5806,7 @@ async function startSimulator(options) {
       '/persona-catalog',
       '/reference',
       '/environment',
+      ...PACK_STATE_ROUTES,
       '/experiments',
       '/portal-settings',
       '/portal-snippets',
@@ -5874,13 +5952,14 @@ async function startSimulator(options) {
     }
     if (method === 'GET' && relative === '/operations') return json(res, 200, { items: operations() });
     if (method === 'GET' && relative === '/persona-runtimes') return json(res, 200, personaRuntimes.list());
-    if (method === 'GET' && relative === '/personas') return json(res, 200, personasFor(req));
+    if (method === 'GET' && relative === '/personas') return json(res, 200, personasFor(req, url.searchParams));
     if (method === 'GET' && relative === '/scenarios')
       return json(res, 200, {
         scenarios: Array.isArray(config().scenarios) ? config().scenarios : [],
         activeScenario: config().activeScenario ?? null,
       });
     if (await environmentRoutes(req, res, url)) return;
+    if (await packStateRoutes(req, res, url)) return;
     if (method === 'GET' && relative === '/state/export') {
       // Credential material never leaves the runtime: password hashes are dropped and secrets keep only hint and expiry.
       // Plain table rows stream in place under a read lease rather than from a second full copy.
@@ -6678,7 +6757,7 @@ async function startSimulator(options) {
               (Object.hasOwn(pluginPatch, 'undo') ? store.state.pluginBatchUndo?.rules : pluginPatch.rules) ?? {},
             ),
           );
-          const result = await store.transact(() => editRuleBatch(store.state, pluginPatch, error), {
+          const result = await store.transact(() => editRuleBatch(store.state, pluginPatch, error, { choose: true }), {
             incremental: true,
             isolated: true,
           });
@@ -6950,7 +7029,7 @@ async function startSimulator(options) {
   const describeSession = (session, extra = {}) => {
     const identity = identityFor(session);
     const configured = startupProfile?.defaultPersona
-      ? (personaReport().personas.find((entry) => entry.default) ?? {})
+      ? (fullPersonaReport().personas.find((entry) => entry.default) ?? {})
       : (config().identity ?? {});
     return {
       signedIn: Boolean(identity.contactId),
@@ -7304,7 +7383,13 @@ async function startSimulator(options) {
         registerTab: flags.registration && (flags.openRegistration || localAccounts.registrationAvailable()),
         redeemTab: flags.registration && flags.invitation && !invitationCode,
         personas: showPersonas ? signInPersonas() : [],
-        personaCatalog: showPersonas ? { ...personaReport(), administrationUrl: personaAdministrationUrl() } : null,
+        personaCatalog: showPersonas
+          ? {
+              ...personaReportFor(url.searchParams),
+              administrationUrl: personaAdministrationUrl(),
+              groupSwitchUrl: personaGroupSwitchUrl(url),
+            }
+          : null,
         personaReturnUrl: returnUrlParameter(url.searchParams) || status >= 400 ? returnUrl : null,
         providers,
         showPersonas,
@@ -7429,7 +7514,7 @@ async function startSimulator(options) {
           }
         : null,
     personas: signInPersonas,
-    personaCatalog: personaReport,
+    personaCatalog: personaReportFor,
     identityProvider: { settings: providerSettings, assets: providerAssets },
     privateSiteSession: (contactId) =>
       allowedPrivateSiteIdentity(contactId) ? privateSiteSessions.cookie({ contactId }) : null,
@@ -8082,7 +8167,7 @@ async function startSimulator(options) {
       const personaKey = url.searchParams.get('persona')?.trim();
       if (!personaKey) throw error('The persona parameter is required.', 400, 'PersonaParameterRequired', 'persona');
       const persona = findPersona(personaKey);
-      const report = personaReport();
+      const report = fullPersonaReport();
       const returnUrl = personaStartPath(
         url.searchParams.get('returnUrl') ??
           persona.startPath ??
@@ -10904,9 +10989,10 @@ async function startSimulator(options) {
       library: generatedPresets,
       records: store.recordContext(),
       portal,
+      metadata: solutionData,
     });
   };
-  if (startupProfile?.operations) validateOperationOverrides(startupProfile.operations);
+  const refreshing = await packState.requestedItems(store.state);
   if (startupPreset.applied)
     await store.initialize(
       () =>
@@ -10917,12 +11003,15 @@ async function startSimulator(options) {
         }),
       { publishFirstCheckpoint: true },
     );
-  else if (datasets.some(({ id }) => !priorSlices.has(id))) {
+  else if (refreshing.length || datasets.some(({ id }) => !priorSlices.has(id))) {
     const state = store.snapshot(undefined, { forkTables: true });
+    await packState.refreshOn(state, refreshing);
     await addDatasets(state);
-    const commit = () => saveState(state);
-    await (storageAdapter ? storageAdapter.presetApplication(commit) : commit());
+    await commitPackData(state);
   }
+  if (refreshing.length) startupPreset.refreshedDatasets = refreshing.map(({ id }) => id);
+  if (!startupPreset.applied)
+    await packState.compare(new Set([...priorSlices].filter((id) => !refreshing.some((item) => item.id === id))));
   if (startupProfile) {
     const installed = new Set(store.state.provenance?.datasetSlices);
     for (const { id } of datasets)
@@ -10974,7 +11063,28 @@ async function startSimulator(options) {
         reloadSources: (options) => reload(options),
       }));
     // Uploaded CLR registrations become visible only once the organization has imported its assemblies.
+    const inProfile = (setting) => `Startup profile ${startupProfile?.name}: ${setting}`;
+    assertKnownNames(startupProfile?.operations, {
+      at: inProfile('operations'),
+      kind: 'operation',
+      known: () => operations().map((item) => item.key),
+      error,
+    });
     if (startupProfile?.operations) checkOperationOverrides(startupProfile.operations, operations, error);
+    operationModes.check({
+      setting: operationSetting,
+      packs: !sharedOrganization,
+      otherSites: Boolean(portalGroup),
+      operations,
+      error,
+      diagnostic: recordDiagnostic,
+    });
+    assertKnownNames(startupProfile?.pluginRules, {
+      at: inProfile('pluginRules'),
+      kind: 'rule',
+      known: () => (store.state.plugins ?? []).map((rule) => rule.id),
+      error,
+    });
     organizationRecords = createModelDrivenRecordService({ organization, origin: () => localOrigin });
     // The site's authorization model (portal-authorization.mjs), reported once per start.
     store.setPortalAuthorization(

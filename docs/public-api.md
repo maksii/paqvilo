@@ -127,8 +127,9 @@ report.summary.blocking; // 0 when nothing in the scenario's scope blocks
 
 `preflight(options)` returns the report of `paqvilo mirage preflight --json` without exiting. It takes
 the `createSimulator` options `runtime`, `simulation`, `solutionRoots`, `solutionOrder`, `sourceDir`,
-`dataPacks`, `environmentVariables`, `deploymentProfiles`, `localServices` and `providers`, plus
-`scenario`, `strict` and `env` (where `env:NAME` references resolve; default `process.env`). See
+`dataPacks`, `operations`, `environmentVariables`, `deploymentProfiles`, `localServices` and `providers`, plus
+`scenario`, `strict` and `env` (where `env:NAME` references resolve; default `process.env`). With `stateFile`,
+`preset`, `presetMode` and `startupProfile` it also compares the saved state with the loaded packs. See
 [capabilities and preflight](../mirage/docs/capabilities-and-preflight.md).
 
 A running simulator answers the same report for its live state through `simulator.preflight({ scenario, strict })`
@@ -201,7 +202,9 @@ module is discovered implicitly.
 
 `createSimulator({ preset, presetMode: 'bootstrap', stateFile })` applies the preset only when the state
 file does not exist (default `always`); status and startup JSON report `startupPreset: { name, mode,
-applied }`. `presetConfiguration: 'apply'` also applies the preset's linked configuration (default
+applied }`, plus `drift` when the kept state differs from the loaded packs. `refreshDatasets: ['slice-id']` and
+`refreshRules: true` replace what differs
+([changed packs and kept state](../mirage/docs/data-packs.md#changed-packs-and-kept-state)). `presetConfiguration: 'apply'` also applies the preset's linked configuration (default
 `data-only`; CLI `--apply-configuration`). `configurationPresetDiagnostics(pack, { portal, metadata, options })`
 returns value-free errors for invalid configuration bodies and links without generating lazy data; put
 `configurationPreset` on the descriptor beside `name` and `load`. `platform` works for `initialState`,

@@ -16,6 +16,8 @@ import { overlayRegisteredSteps } from './dataverse-plugin-registration.mjs';
 import { bulkMessageAvailabilityRecord } from './bulk-message-availability.mjs';
 import { pluginBypassOwnership } from './plugin-bypass.mjs';
 import { operationHandlers, describe as serverLogicDescribe } from './exported-operations.mjs';
+import { FlowIdentities } from './flow-identities.mjs';
+import { operationLayers } from './operation-defaults.mjs';
 import { operationCatalogue } from './operation-catalogue.mjs';
 import { classicWorkflowReadiness, workflowHandlers, workflowsWithActivation } from './dataverse-workflows.mjs';
 import { customApiHandlers, powerFxRequirements } from './dataverse-customapi.mjs';
@@ -1346,6 +1348,11 @@ function assembleOrganizationHost(c, options) {
   return host;
 }
 
+const flowUsers = (operations, store) => ({
+  ...operations,
+  flowIdentities: new FlowIdentities(operations.flowIdentities, store),
+});
+
 /** Step 1: the shared context: inputs, handler maps, providers (pack factories called once), canvas, flow runs and state. */
 async function hostContext({
   store,
@@ -1357,6 +1364,7 @@ async function hostContext({
   sources,
   sourcesKey = () => null,
   overrides = () => ({}),
+  overrideSource = () => null,
   portalOperations = () => null,
   workflowOverrides = () => ({}),
   timeoutMs = () => 120000,
@@ -1384,6 +1392,7 @@ async function hostContext({
     sources,
     sourcesKey,
     overrides,
+    overrideSource,
     portalOperations,
     workflowOverrides,
     timeoutMs,
@@ -1398,7 +1407,7 @@ async function hostContext({
     codeApps,
     projectRoot,
     handlers: {
-      operations: operationHandlers(packs),
+      operations: flowUsers(operationHandlers(packs), store),
       plugins: pluginHandlers(packs),
       workflows: workflowHandlers(packs),
       customApis: customApiHandlers(packs),
@@ -1506,6 +1515,14 @@ function hostContextRest(c, { store, clock, ids, scheduler, diagnostic, inventor
  */
 function hostCatalogues(c) {
   const { store, sources, handlers, overrides } = c;
+  // Names the startup profile, setting or pack that chose the mode of an item; an administration choice has no mark.
+  const withSource = (items) => {
+    for (const item of items) {
+      const source = item.configuration && c.overrideSource(item.key);
+      if (source) item.configurationSource = source;
+    }
+    return items;
+  };
   c.memo = (build) => {
     let key = null,
       value;
@@ -1529,18 +1546,20 @@ function hostCatalogues(c) {
     });
     // A deleted step or assembly, or changed uploaded content, closes the uploaded runtime it prepared.
     if (!store.isolatedCount) releaseStaleUploadedRuntimes(store, c.runtimes, steps, c.diagnostic);
-    return steps;
+    return withSource(steps);
   });
   c.workflows = () => workflowsWithActivation(sources.workflows(), c.organization ? store : null);
   c.operations = c.memo(() => [
-    ...operationCatalogue({
-      portal: c.portalOperations() ?? undefined,
-      workflows: c.workflows(),
-      handlers: handlers.operations,
-      overrides: overrides() ?? {},
-      connectors: c.connectors,
-      diagnostic: c.diagnostic,
-    }),
+    ...withSource(
+      operationCatalogue({
+        portal: c.portalOperations() ?? undefined,
+        workflows: c.workflows(),
+        handlers: handlers.operations,
+        overrides: overrides() ?? {},
+        connectors: c.connectors,
+        diagnostic: c.diagnostic,
+      }),
+    ),
     ...c.pluginSteps(),
   ]);
   // The exported cloud flow an ExecuteWorkflow call or a trigger runs; one canonical process id rule for both hosts.
@@ -1860,6 +1879,8 @@ function hostLifecycle(c) {
         ...(c.scheduler ? { scheduler: c.scheduler } : {}),
       });
       c.flowRuns.attach(c.organization.api);
+      for (const { flow, message } of c.handlers.operations.flowIdentities.unresolved())
+        diagnostic({ code: 'FLOW_IDENTITY_USER_MISSING', severity: 'warning', processId: flow, message });
       // Jobs saved before a restart run once the organization exists (the backend created first waits on systemJobs).
       c.backend?.resume();
       return c.organization;
@@ -2299,9 +2320,13 @@ export async function composeHostDescription({
     boot ? { state: boot.state, presetLibrary: boot.presetLibrary } : { state: emptyState() },
   ).init();
   if (preset) await store.applyPreset(preset, { returnSnapshot: false });
+  const operationModes = operationLayers({ packs, setting: config.operations, profile: config.profileOperations });
+  const modes = operationModes.effective({});
   const composed = await composeOrganizationHost({
     store,
     packs,
+    overrides: () => modes,
+    overrideSource: operationModes.source,
     runtime: settings,
     config,
     stateDirectory: null,
@@ -2331,6 +2356,12 @@ export async function composeHostDescription({
       change: (fn) => fn(),
       schema: () => sources.schema,
       metadataFields: (logical) => sources.metadata?.entities?.[logical]?.fields,
+    });
+    operationModes.check({
+      setting: config.operations,
+      operations: composed.operations,
+      error: (message, status) => new DataError(message, status, 'InvalidOperationConfiguration'),
+      diagnostic,
     });
   } catch (error) {
     await composed.close().catch(() => {});

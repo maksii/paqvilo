@@ -5,7 +5,14 @@
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { companionEnvironment } from './companion-environment.mjs';
-import { companions, startupProfiles, launchEnvironment } from './startup-profiles.mjs';
+import {
+  companions,
+  startupProfiles,
+  launchEnvironment,
+  operationMap,
+  operationGroups,
+  expandOperationGroups,
+} from './startup-profiles.mjs';
 import { runtimeSettings } from './runtime-config.mjs';
 import { simulationSettings } from './simulation-settings.mjs';
 import { dataverseSettings } from './dataverse-settings.mjs';
@@ -394,6 +401,21 @@ export const MIRAGE_SETTINGS = Object.freeze({
     doc: 'Named startup profiles for a portal and its companion services.',
     parse: (value, label, base) => startupProfiles(value, label, base, pluginOutboundSettings),
   },
+  operations: {
+    scopes: ['catalogue', 'project'],
+    option: 'operations',
+    identity: true,
+    contract: 'mirage/docs/operations.md',
+    doc: 'Default local modes and flow activation by operation key; a startup profile or an administration choice wins.',
+    parse: operationMap,
+  },
+  operationGroups: {
+    scopes: ['catalogue', 'project'],
+    option: null,
+    contract: 'mirage/docs/operations.md',
+    doc: 'Named sets of operations and pluginRules that startup profiles and companion services list in operationGroups.',
+    parse: operationGroups,
+  },
   preset: {
     scopes: ['catalogue', 'project'],
     option: null,
@@ -751,7 +773,7 @@ export function resolveCatalogueSettings(value, where) {
     else resolved = row.parse(value[key], `mirage.${key}`, where.configDir);
     if (resolved !== undefined) result[key] = resolved;
   }
-  return result;
+  return expandOperationGroups(result, 'mirage');
 }
 
 const lookup = (source, row, key) => source?.[row.resolved ?? key];

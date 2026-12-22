@@ -11,6 +11,7 @@ import { flowRunsOf } from './flow-runs.mjs';
 import { validateServiceProfile } from './local-organization-service.mjs';
 import { parseExactJson, stringifyExactJson } from './exact-numeric.mjs';
 import { collectPackExport } from './pack-exports.mjs';
+import { assertUserIdentity, namesUser } from './flow-identities.mjs';
 import { solutionLayerFiles } from './solution-content-fingerprint.mjs';
 import { environmentVariablePayload } from './secret-resolver.mjs';
 import { isLoopbackUrl, loopbackFetch } from './dataverse-webhooks.mjs';
@@ -45,7 +46,9 @@ export function operationHandlers(packs = []) {
     cloudFlows: handlers('cloudFlows'),
     flowIdentities: handlers('flowIdentities'),
   };
-  for (const profile of result.flowIdentities.values()) validateServiceProfile(profile);
+  for (const [flow, profile] of result.flowIdentities)
+    if (namesUser(profile)) assertUserIdentity(profile, flow);
+    else validateServiceProfile(profile);
   return result;
 }
 

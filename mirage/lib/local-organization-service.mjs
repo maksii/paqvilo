@@ -325,6 +325,7 @@ function assertBulkAvailable(store, profile, entity, operation) {
 
 /** Explicit local backend grants are independent of portal roles. No default system user. */
 export function validateServiceProfile(profile) {
+  if (profile?.unresolved) fail(profile.unresolved, 'LocalBackendIdentityRequired', 409);
   if (!profile || !uuid.test(profile.userId ?? '') || !evidenced(profile.evidence) || !Array.isArray(profile.grants))
     fail(
       'A project-supplied backend user ID, evidence and explicit grants are required.',

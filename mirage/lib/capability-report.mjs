@@ -63,6 +63,12 @@ function addGraphRequirements(graph, push) {
     });
 }
 
+const modeSource = (item) => {
+  const source = item.configurationSource;
+  if (!source) return 'runtime state';
+  return { profile: 'startup profile', site: 'operations setting', pack: 'data pack' }[source];
+};
+
 function placeholderMessage(item, status) {
   if (status !== 'placeholder') return null;
   const reason = item.reason ? ` ${item.reason}` : '';
@@ -87,7 +93,7 @@ function addOperationRequirements(operations, push) {
         mode: item.mode,
         // What set the mode when a project setting chose the default (uploadedAssemblies), or a /_sim/ choice over it.
         ...(item.defaultModeSource
-          ? { modeSource: item.configuration ? 'runtime state' : item.defaultModeSource }
+          ? { modeSource: item.configuration ? modeSource(item) : item.defaultModeSource }
           : {}),
       },
       message: chooseLazily(
@@ -118,6 +124,20 @@ function addProbeRequirements(localServices, providers, push) {
       resolution: provider.resolution ?? (provider.reachable ? { by: 'probe' } : null),
       message: provider.message ?? null,
       reason: provider.reason ?? null,
+    });
+}
+
+// A saved state that the loaded packs refuse stops the start, whatever the scope.
+function addStateRequirement(diagnostics, push) {
+  const refused = diagnostics.find((entry) => entry.code === 'STATE_RULE_UNLOADABLE');
+  if (refused)
+    push({
+      id: 'state:pack-rules',
+      kind: 'state',
+      source: refused.stateFile,
+      status: 'unsupported',
+      reason: refused.code,
+      message: refused.message,
     });
 }
 
@@ -250,6 +270,7 @@ export function buildPreflightReport({
   addGraphRequirements(graph, push);
   addOperationRequirements(operations, push);
   addProbeRequirements(localServices, providers, push);
+  addStateRequirement(diagnostics, push);
   // Scenario patterns that match no source requirement are answered by the source graph's components, then by the
   // capability registry, else reported missing.
   // An inventory record takes the level and reason its source-graph node carries: the graph raises what a host serves
@@ -275,8 +296,8 @@ export function buildPreflightReport({
   );
   const requirements = rows.map((row) => {
     const inScope = matchers ? matchers.some(({ match }) => match(row.id)) || scoped.has(row.surface) : true;
-    // An unreachable required local service blocks in every mode; a scenario or strict widens blocking to the rest.
-    const required = row.kind === 'local-service' && requiredServices.has(row.id);
+    // An unreachable required local service and a refused state file block in every mode; a scenario or strict widens blocking to the rest.
+    const required = (row.kind === 'local-service' && requiredServices.has(row.id)) || row.kind === 'state';
     return {
       ...row,
       inScope,
@@ -359,11 +380,29 @@ export function preflightExitCode(report) {
  * the createSimulator names (spread `runtimeOptions()` output): runtime, simulation, solutionRoots, solutionOrder, sourceDir,
  * dataModel, lcid, project, dataPacks, packs (module paths, loaded as createSimulator loads them), environmentVariables, deploymentProfiles, modelDriven, localServices,
  * providers, connections, secrets, canvas, dataverse, uploadedAssemblies, pluginAssemblyBuilds, pluginAssemblySources, pluginSandboxAssemblies, projectRoot, initial (its `mappings` join the boot mappings, as on the running host), preset (the startup
- * preset a fresh host applies); plus scenario, strict and env (where env:NAME references
+ * preset a fresh host applies), stateFile with presetMode and startupProfile (the saved state is compared with the loaded packs, never written); plus scenario, strict and env (where env:NAME references
  * resolve, default process.env); observed (validated as serve validates it; a refusal throws); loadedPacks takes already discovered packs instead. The one difference from GET /_sim/api/preflight: operation modes are the source defaults.
  */
 export async function preflight(options) {
   return composePreflight(requireRuntimeSources('preflight(options)', options, { solutionRoots: true }));
+}
+
+// How the saved state differs from the loaded packs (pack-state.mjs), with the presets and datasets a start would use.
+async function savedFindings({ stateFile, preset, presetMode, startupProfile, packs, portal, sources }) {
+  const [{ savedStateFindings }, { presetLibrary }, { profileDatasets }] = await Promise.all([
+    import('./pack-state.mjs'),
+    import('./preset-registry.mjs'),
+    import('./startup-profiles.mjs'),
+  ]);
+  const metadata = sources.solutionData;
+  return savedStateFindings({
+    stateFile,
+    preset,
+    presetMode,
+    library: presetLibrary({ portal, metadata, packs }),
+    datasets: profileDatasets(startupProfile?.datasets),
+    sources: { packs, portal, metadata },
+  });
 }
 
 async function composePreflight({
@@ -390,6 +429,7 @@ async function composePreflight({
   dataverse,
   connectorScripts,
   uploadedAssemblies,
+  operations,
   pluginAssemblyBuilds = null,
   pluginAssemblySources = null,
   selectedPluginRoot = null,
@@ -401,6 +441,9 @@ async function composePreflight({
   initial = null,
   preset = null,
   observed = null,
+  stateFile = null,
+  presetMode,
+  startupProfile = null,
 }) {
   // The observed settings are validated as the running host validates them (server.mjs), before any source read:
   // a combination serve refuses is a configuration error here too.
@@ -469,6 +512,8 @@ async function composePreflight({
       connectorScripts,
       modelDriven,
       uploadedAssemblies,
+      operations,
+      profileOperations: startupProfile?.operations,
     },
   });
   try {
@@ -476,7 +521,16 @@ async function composePreflight({
     const sandbox = pluginSandboxAssemblies
       ? readSandboxAssemblies(path.resolve(projectRoot, pluginSandboxAssemblies))
       : null;
-    return await description.preflight({ scenario, strict, env, diagnostics: sandbox?.diagnostics ?? [] });
+    const saved =
+      stateFile && simulationSettings(simulation)?.level !== 'dry-run'
+        ? await savedFindings({ stateFile, preset, presetMode, startupProfile, packs, portal, sources })
+        : [];
+    return await description.preflight({
+      scenario,
+      strict,
+      env,
+      diagnostics: [...(sandbox?.diagnostics ?? []), ...saved],
+    });
   } finally {
     await description.close();
   }

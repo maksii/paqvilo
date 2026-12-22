@@ -13,7 +13,7 @@ async function launch(options, call) {
     fetchImpl,
     ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
   });
-  const report = await parent.personas();
+  const report = await parent.personas({ allGroups: true });
   const definition = report.personas.find(
     (p) => p.key === (scenario ? report.scenarios.find((s) => s.id === scenario)?.persona : personaKey),
   );

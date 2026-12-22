@@ -92,6 +92,7 @@ import { buildSourceGraph } from './source-graph.mjs';
 import { scenarioSettings } from './capability-report.mjs';
 import { createDashboardRoutes, routes as DASHBOARD_ROUTES } from './sim-dashboard-routes.mjs';
 import { createPackRoutes, routes as PACK_ROUTES } from './sim-pack-routes.mjs';
+import { createPackState, createPackStateRoutes, routes as PACK_STATE_ROUTES } from './pack-state.mjs';
 import {
   createEnvironmentRoutes,
   environmentVariableTable,
@@ -101,6 +102,7 @@ import {
 import { docsLinks } from './docs-links.mjs';
 import { writeJsonChunks } from './json-response.mjs';
 import { keepIdleConnections } from './idle-connections.mjs';
+import { operationLayers } from './operation-defaults.mjs';
 import { answerIdentity, createRuntimeIdentity, identityRequest } from './runtime-identity.mjs';
 import {
   STANDALONE_ROUTES,
@@ -353,6 +355,22 @@ function profileDefaultLocation({ setup, project }) {
     ...(options.ids ? { ids: options.ids } : {}),
   });
   bootstrapTimings.stateSeedMs = Math.round(performance.now() - seedStarted);
+  if (options.refreshDatasets?.length)
+    throw new Error('refreshDatasets needs a Power Pages runtime: a standalone runtime has no startup datasets.');
+  const packState = createPackState({
+    state: () => store.state,
+    library: () => boot.presetLibrary,
+    preset: options.preset,
+    applying: startupPreset.applied,
+    stateFile,
+    refreshRules: options.refreshRules,
+    diagnostic: (entry) => sourceDiagnostic(entry),
+  });
+  const allDiagnostics = () => [...packState.drift(), ...diagnostics];
+  const startupPresetStatus = () => {
+    const drift = packState.drift();
+    return { ...startupPreset, ...(drift.length ? { drift } : {}) };
+  };
   let organization,
     companions,
     dataverse,
@@ -413,6 +431,7 @@ function profileDefaultLocation({ setup, project }) {
   // Host surfaces registered in the capability registry under their legacy status keys (summary() reads them back).
   const surfaces = () =>
     hostSurfaces({ host: 'standalone', dataverseApi: caps.dataverseApi, modelDriven: modelDriven.enabled !== false });
+  const operationModes = operationLayers({ packs, setting: options.operations });
   const organizationHost = await composeOrganizationHost({
     store,
     packs,
@@ -442,7 +461,8 @@ function profileDefaultLocation({ setup, project }) {
       layers: () => sources.solutionData.layers,
     },
     sourcesKey: () => sources,
-    overrides: () => store.state.simulator?.operations ?? EMPTY,
+    overrides: () => operationModes.effective(store.state.simulator?.operations ?? EMPTY),
+    overrideSource: (key) => operationModes.source(key, store.state.simulator?.operations),
     workflowOverrides: () => store.state.dataverse?.workflowOverrides ?? {},
     diagnostic,
     timeoutMs: () => (store.state.dataverse?.environment?.pluginTimeoutSeconds ?? settings.pluginTimeoutSeconds) * 1000,
@@ -535,7 +555,7 @@ function profileDefaultLocation({ setup, project }) {
     inventory: inventorySummary(sources.inventory),
     providers: providerDescriptors(organizationHost.providers),
     services: organizationHost.providers.serviceFixtures?.describe() ?? [],
-    startupPreset: { ...startupPreset },
+    startupPreset: startupPresetStatus(),
     lastAppliedPreset: startupPreset.applied ? { id: startupPreset.name, via: 'startup' } : null,
     presets: listRuntimePresets({ state: store.state, library: boot.presetLibrary }),
     manualPresetApplication: false,
@@ -549,7 +569,7 @@ function profileDefaultLocation({ setup, project }) {
     reloading: false,
     dataverse: dvSummary(),
     platformSettings: platformSettingEntries(store.state),
-    diagnostics: { total: diagnostics.length, byCode: byCode(diagnostics) },
+    diagnostics: { total: allDiagnostics().length, byCode: byCode(allDiagnostics()) },
     project: options.project ?? null,
     docs: DOCS,
     // Imported model-driven apps and the /_sim/api route prefixes this host mounts (the admin app reads them instead of probing).
@@ -560,6 +580,7 @@ function profileDefaultLocation({ setup, project }) {
       TRACE_ROUTES,
       DASHBOARD_ROUTES,
       PACK_ROUTES,
+      PACK_STATE_ROUTES,
       ENVIRONMENT_ROUTES,
       HOST_API_ROUTES,
       adminRoutes,
@@ -596,7 +617,7 @@ function profileDefaultLocation({ setup, project }) {
       diagnostics: [
         ...sources.metadata.diagnostics,
         ...sources.scan.diagnostics.filter((item) => item.severity === 'error' && !item.inventory),
-        ...diagnostics,
+        ...allDiagnostics(),
       ],
       presets,
     };
@@ -606,7 +627,7 @@ function profileDefaultLocation({ setup, project }) {
       simulation,
       scenario,
       strict,
-      diagnostics: profile?.diagnostics ?? [],
+      diagnostics: [...(profile?.diagnostics ?? []), ...packState.drift()],
       graph: buildSourceGraph({
         scan: sources.scan,
         metadata: sources.metadata,
@@ -680,7 +701,7 @@ function profileDefaultLocation({ setup, project }) {
   const restoreAndCompose = async () => {
     let stageAt = performance.now();
     startupPhase('state-restore');
-    await store.init();
+    await store.init({ prepare: packState.prepare });
     bootstrapTimings.stateRestoreMs = Math.round(performance.now() - stageAt);
     stageAt = performance.now();
     bootstrapTimings.stateRestore = {
@@ -731,6 +752,7 @@ function profileDefaultLocation({ setup, project }) {
       reloadSources: (options) => reload(options),
       log: options.log,
     });
+    operationModes.check({ setting: options.operations, operations, error: fail, diagnostic });
     bootstrapTimings.organizationMs = Math.round(performance.now() - stageAt);
     sourceComponents = createSourceSolutionComponentStorage({
       store,
@@ -901,7 +923,7 @@ function profileDefaultLocation({ setup, project }) {
           store,
           initial: config,
           fail,
-          apply: (next, commit) => organizationHost.applyOperationOverrides(next, commit),
+          apply: (next, commit) => organizationHost.applyOperationOverrides(operationModes.effective(next), commit),
         });
       });
       void json(res, 200, items);
@@ -918,13 +940,13 @@ function profileDefaultLocation({ setup, project }) {
       state: exposed,
       configuration: config,
       simulation: policy,
-      diagnostics: () => ({ diagnostics, byCode: byCode(diagnostics) }),
+      diagnostics: () => ({ diagnostics: allDiagnostics(), byCode: byCode(allDiagnostics()) }),
       activityExport: (query, res) =>
         writeActivityBundle(res, query, {
           traces,
           audit: null,
           logs: () => [],
-          diagnostics: () => diagnostics,
+          diagnostics: allDiagnostics,
           evidence: async () => null,
           runtime: () => ({
             origin: localOrigin,
@@ -949,7 +971,7 @@ function profileDefaultLocation({ setup, project }) {
         checkOperationOverrides(patch.operations, operations, fail);
         const overrides = patch.operations ?? {};
         // A step switched to clr gets its CLR runtime prepared before the choice is stored.
-        await organizationHost.applyOperationOverrides(overrides, () =>
+        await organizationHost.applyOperationOverrides(operationModes.effective(overrides), () =>
           store.transact(() => {
             store.state.simulator.operations = overrides;
           }),
@@ -1039,7 +1061,7 @@ function profileDefaultLocation({ setup, project }) {
         // No source reload revision here (reloads: null); inFlight leaves out this dashboard request itself.
         activity: {
           inFlight: Math.max(0, requests.size - 1),
-          diagnostics: { total: diagnostics.length, byCode: byCode(diagnostics) },
+          diagnostics: { total: allDiagnostics().length, byCode: byCode(allDiagnostics()) },
           reloads: null,
         },
       }),
@@ -1052,6 +1074,12 @@ function profileDefaultLocation({ setup, project }) {
       state: () => store.state,
       library: () => boot.presetLibrary,
       simulation: policy,
+    });
+    const packStateRoutes = createPackStateRoutes({
+      csrf: () => adminToken,
+      json,
+      packState,
+      edit: (run) => change(() => store.transact(() => run(store.state))),
     });
     // Standalone publishes directly from the store without recompiling the portal. Restore the original Solution,
     // deployment profile or launch value on clear inside that same transaction.
@@ -1176,7 +1204,8 @@ function profileDefaultLocation({ setup, project }) {
           (await flowRoutes(req, res, url)) ||
           (await traceRoutes(req, res, url)) ||
           (await dashboardRoutes(req, res, url)) ||
-          (await packRoutes(req, res, url))
+          (await packRoutes(req, res, url)) ||
+          (await packStateRoutes(req, res, url))
         )
           return;
         if (await environmentRoutes(req, res, url)) return;
@@ -1445,7 +1474,7 @@ function profileDefaultLocation({ setup, project }) {
         const next = state.simulator?.operations ?? {};
         return isDeepStrictEqual(next, store.state.simulator?.operations ?? {})
           ? commit()
-          : organizationHost.applyOperationOverrides(next, commit);
+          : organizationHost.applyOperationOverrides(operationModes.effective(next), commit);
       };
       companions = await launchRuntimeCompanions(
         [

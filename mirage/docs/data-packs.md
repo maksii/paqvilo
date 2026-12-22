@@ -35,21 +35,21 @@ export default {
 
 `validatePack` (from `paqvilo/mirage/packs`) enforces the core shape when a pack loads:
 
-| Key                                               | Rule                                                                                                                                                                              |
-| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`                                              | Required; matches `/^[a-z0-9][a-z0-9._-]*$/`. Pack and preset IDs must be unique.                                                                                                 |
-| `name`, `description`                             | Required non-empty strings.                                                                                                                                                       |
-| `matches({ portal })`                             | Required. The pack is active for a portal only when it returns exactly `true`. Without a portal (standalone runtime) every registered pack is active and `matches` is not called. |
-| `presets({ portal, metadata, options })`          | Required, unless the pack declares `configurationPresets` and contributes no data presets.                                                                                        |
-| `generators`                                      | Optional object of functions. Mirage validates the shape but never calls them; `data generate` uses `dataset`.                                                                    |
-| `personas`, `plugins`                             | Optional arrays: legacy persona list and declarative plug-in rules.                                                                                                               |
-| `personaCatalog`                                  | Optional data property; see [persona catalogues](persona-catalog.md).                                                                                                             |
-| `dataFiles`                                       | Optional data property: writable DATA files; see [simulation levels](simulation-levels.md).                                                                                       |
-| `configurationPresets`                            | Optional; see [pack configuration presets](#pack-configuration-presets).                                                                                                          |
-| `webApiErrorTemplates`, `dataverseErrorTemplates` | Optional data properties; see [captured error templates](#captured-error-templates).                                                                                              |
-| `dataverseMetadataDocument`                       | Optional data property: a captured `$metadata` document; see [captured organization metadata](#captured-organization-metadata).                                                   |
-| `dataset`, `profiles`, `parity`                   | Optional: `dataset({ profile, seed, counts })` returns the fragment `data generate` merges; `profiles` (an object) limits accepted `--profile` names; project parity fixtures.    |
-| `datasets`                                        | Optional map of [startup slices](#startup-profiles) to fragments or functions that return fragments.                                                                              |
+| Key                                               | Rule                                                                                                                                                                                             |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `id`                                              | Required; matches `/^[a-z0-9][a-z0-9._-]*$/`. Pack and preset IDs must be unique.                                                                                                                |
+| `name`, `description`                             | Required non-empty strings.                                                                                                                                                                      |
+| `matches({ portal })`                             | Required. The pack is active for a portal only when it returns exactly `true`. Without a portal (standalone runtime) every registered pack is active and `matches` is not called.                |
+| `presets({ portal, metadata, options })`          | Required, unless the pack declares `configurationPresets` and contributes no data presets.                                                                                                       |
+| `generators`                                      | Optional object of functions. Mirage validates the shape but never calls them; `data generate` uses `dataset`.                                                                                   |
+| `personas`, `plugins`                             | Optional arrays: legacy persona list and declarative plug-in rules.                                                                                                                              |
+| `personaCatalog`                                  | Optional data property; see [persona catalogues](persona-catalog.md).                                                                                                                            |
+| `dataFiles`                                       | Optional data property: writable DATA files; see [simulation levels](simulation-levels.md).                                                                                                      |
+| `configurationPresets`                            | Optional; see [pack configuration presets](#pack-configuration-presets).                                                                                                                         |
+| `webApiErrorTemplates`, `dataverseErrorTemplates` | Optional data properties; see [captured error templates](#captured-error-templates).                                                                                                             |
+| `dataverseMetadataDocument`                       | Optional data property: a captured `$metadata` document; see [captured organization metadata](#captured-organization-metadata).                                                                  |
+| `dataset`, `profiles`, `parity`                   | Optional: `dataset({ profile, seed, counts, portal, metadata })` returns the fragment `data generate` merges; `profiles` (an object) limits accepted `--profile` names; project parity fixtures. |
+| `datasets`                                        | Optional map of [startup slices](#startup-profiles) to fragments or functions that return fragments.                                                                                             |
 
 Every other key is a [recognized export](#recognized-exports) or produces a `PACK_EXPORT_UNKNOWN` diagnostic. A preset
 owns no file: where writes persist depends on the [simulation level](simulation-levels.md) and the pack's `dataFiles`.
@@ -167,6 +167,25 @@ paqvilo mirage start --site portal --profile team-b --dataverse-enabled --datave
 paqvilo mirage stop --site portal
 ```
 
+A profile can build on another one with `extends`:
+
+```yaml
+profiles:
+  base: { preset: core, startPath: /review/, environmentVariables: { sample_Region: north } }
+  api:
+    extends: base
+    environmentVariables: { sample_ServiceUrl: 'http://127.0.0.1:41234/' }
+```
+
+`api` starts with every setting of `base`. Its own settings replace the inherited ones, lists included.
+`environmentVariables`, `operations`, `pluginRules` and `dataverse` merge by name. A profile extends one profile, which can extend
+another; an unknown ID or a cycle fails when the configuration is read. YAML merge keys (`<<: *base`) also work
+in catalogue and project files. They copy the anchor's settings and merge nothing by name.
+
+Profiles and companion services can share operation modes and rule switches through
+[operation groups](operations.md#operation-groups). Modes that every start needs belong in
+[default modes](operations.md#default-modes).
+
 - `start`, `dev` and `serve` accept `--profile`, `--dataverse-enabled` and `--dataverse-port N`. Either Dataverse flag
   enables the API, preserving other settings such as applications. Port 0 chooses a free port. Explicit CLI values
   win. For `dev` on sites without startup profiles, `--profile` keeps selecting a browser profile. With startup
@@ -174,16 +193,19 @@ paqvilo mirage stop --site portal
 - Startup profiles default to `presetMode: bootstrap`. The preset seeds a new state once. Mirage applies datasets
   in order, with the slice ID as the default generator profile. A pack's `datasets[profile]` supplies a fragment or
   a function that returns one. When absent, Mirage uses the pack's `dataset` function. Both functions receive
-  `{ profile, seed, counts }`.
+  `{ profile, seed, counts, portal, metadata }`. `portal` and `metadata` are the imported portal and Solution
+  metadata that `presets()` gets, so a slice can read table columns from the import instead of a committed copy.
   Rows merge by primary key, existing edits survive by default, and explicit dataset `personaRoles` add memberships.
   See [additive dataset fragments](#additive-dataset-fragments) for opt-in patches and group label changes.
   `provenance.datasetSlices` tracks successful IDs across team switches, so give each slice a stable, state-wide
   unique ID. A saved slice from a different explicit pack requires a fresh ID. A failed generator publishes
   none of that [portal's batch](toolkit-integration.md#shared-organizations). An explicit
-  `--preset-mode always` reapplies the base and can replace data, including earlier slices.
+  `--preset-mode always` reapplies the base and can replace data, including earlier slices. For a pack that changed
+  after a slice was applied, see [changed packs and kept state](#changed-packs-and-kept-state).
 - `dev` opens `startPath` unless `--path` overrides it. `defaultPersona` highlights a catalogue key in the picker.
   `personaGroups` lists groups in display order and hides other groups and uncatalogued contacts. These are display
-  choices only. Each browser still signs in locally and retains its own cookies. `runtime.startupPreset` in
+  choices only: `/_sim/sign-in?persona=KEY`, launches and test sessions accept every persona and scenario of the
+  state. **Show all groups** in the sign-in, identity-provider and administration pickers lists the hidden ones too. Each browser still signs in locally and retains its own cookies. `runtime.startupPreset` in
   `mirage start --json` reports the selected profile, path, persona and installed slice IDs for that profile.
   `appliedDatasets` identifies the ones this listener added during startup.
 - `startupTimeout`, `preStart` and `nodeHeapMb` in a profile replace the site's
@@ -417,11 +439,81 @@ const { state: next, report } = mergeDataset(state, fragment, {
   first declaration wins in slice order. `report.addedPlugins` counts rules added. Reapplying a base data preset
   discards the rules installed by the removed slices. Local rules survive unless the preset replaces `plugins`.
 - `provenance.datasetSlices` records successful slice IDs in order. `provenance.datasetSliceDetails[sliceId]`
-  stores `{ packId, provenance }` and any `pluginIds` contributed by the slice. The first slice also fills
+  stores `{ packId, provenance }`, any `pluginIds` contributed by the slice, its `version` and `options`, and in `added`
+  the IDs of what it brought. The first slice also fills
   `provenance.dataPacks[packId]` if absent. Later slices
   retain that entry. A repeated ID skips the merge, preserving later local edits. Without a slice ID,
   `mergeDataset` updates the pack entry directly.
 - To grant selected slice permissions alongside exported rules, see [dataset permissions](#dataset-permissions).
+
+### Changed packs and kept state
+
+With `presetMode: bootstrap` the state outlives the pack version that seeded it. Rules and data are treated differently:
+
+- **Rules of the startup preset follow the loaded pack.** On each start Mirage takes over changed, added and removed
+  pack rules before it checks the state. Rules you added stay. A pack rule you switched off stays off, and one you
+  deleted stays deleted. A pack rule you edited keeps your edit; Mirage warns when the pack also changed that rule.
+- **Data and slice rules stay as they were applied.** Mirage compares each applied dataset with the loaded pack and the
+  startup profile, and warns when the version or an option (`profile`, `seed`, `counts`, `patchRows`,
+  `groupMetadata`) differs. Without a version, only the options are compared.
+
+The warnings appear in the startup output, `paqvilo mirage status`, `paqvilo mirage preflight` (with the same
+`--profile` and `--state` as the start) and on the **Data packs** page of `/_sim/`. `startupPreset.drift` lists them in
+JSON output.
+
+| Code                          | Meaning                                                                                  |
+| ----------------------------- | ---------------------------------------------------------------------------------------- |
+| `DATASET_DRIFT`               | The pack or the profile defines an applied dataset differently.                          |
+| `DATASET_VERSION_UNAVAILABLE` | The current version could not be read, for example because a generator failed.           |
+| `PACK_RULES_DRIFT`            | Local edits, or a state of an earlier toolkit, keep rules that the pack changed.         |
+| `PACK_RULES_FOLLOWED`         | Information: this start took over changed pack rules.                                    |
+| `PACK_RULES_UNAVAILABLE`      | The preset that installed the rules is not registered, so they stay as they are.         |
+| `PACK_RULES_UNCHECKED`        | The preset uses `createOwned` and declares no `plugins`, so its rules were not compared. |
+
+Data is not replaced until you ask for it:
+
+```sh
+paqvilo mirage start --site my-site --refresh-dataset review-v1   # one dataset; repeat the option for more
+paqvilo mirage start --site my-site --refresh-rules               # the rules of the startup preset
+```
+
+A dataset refresh takes back the rows, rules, permissions, memberships and personas that the slice added, including your
+edits of them, and applies the slice again. Other data stays. A row that other data still refers to also stays, and
+the report names it under `keptRows`. A slice applied by an earlier toolkit has no list of its rows; its refresh
+replaces the rows that the new version names, and reports `incomplete: true`. A refresh that fails changes nothing.
+Restart after editing a pack file: a running Mirage keeps the pack it loaded, so `start` refuses these options while one
+runs.
+
+The running site offers the same: `GET /_sim/api/datasets`, `POST /_sim/api/datasets/<id>/refresh`,
+`GET /_sim/api/pack-rules` and `POST /_sim/api/pack-rules/refresh`. Writes need the `x-sim-csrf` header.
+`createSimulator` takes `refreshDatasets: ['review-v1']` and `refreshRules: true`.
+
+A saved rule that the loaded pack can no longer run, for example because its expression operator is gone, stops the
+start with `STATE_RULE_UNLOADABLE`. The error names the state file, the rule, its pack and the option that replaces it.
+`--preset-mode always` does not check rules that it replaces.
+
+Two declarations keep these checks fast. Put `plugins` beside `load` or `createOwned` in a lazy preset, and Mirage reads
+the rules without generating the preset. They then supply the rules of the preset. Without it,
+Mirage runs `load` again only when the state holds rules, and never runs a `createOwned` factory only to compare rules. Put a `version` on the dataset
+function (`Object.assign(generate, { version: 2 })`) or on `profiles[name]`, and Mirage does not run the generator to
+learn its version.
+
+### Dataset errors
+
+Selecting or merging a dataset fails before any data changes. `error.code` identifies the cause:
+
+| Code                         | Meaning                                                                                                           |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `DATASET_PACK_UNKNOWN`       | The named pack is not registered. The message lists the registered packs.                                         |
+| `DATASET_SLICE_UNKNOWN`      | No pack, or not the named pack, provides the slice. The message lists the slices and profiles on offer.           |
+| `DATASET_PROFILE_UNKNOWN`    | The pack's `profiles` do not include the requested profile. The message lists them.                               |
+| `DATASET_PACK_AMBIGUOUS`     | Several packs provide the slice. Name one in the startup profile.                                                 |
+| `DATASET_KEY_MISSING`        | A row has no primary key. The message gives its position in the supplied rows, counted from 0.                    |
+| `DATASET_LOOKUP_UNRESOLVED`  | A lookup has no target row. The message prints `table(id).field -> target(value)` and the row position.           |
+| `DATASET_SCHEMA_VIOLATION`   | A value does not match the imported columns or choices. The message gives the first row of each problem.          |
+| `DATASET_SLICE_CONFLICT`     | The slice ID was already used by another pack or website, or two of its permissions share an ID.                  |
+| `DATASET_MEMBERSHIP_INVALID` | `personaRoles` is malformed, or names a contact that is missing or inactive.                                      |
+| `DATASET_INVALID`            | Any other malformed fragment, such as an invalid rule or mapping. Checks with a code of their own keep that code. |
 
 ## Dataset permissions
 
@@ -465,12 +557,16 @@ or the catalogue site (`--site`, else the catalogue's default site); roots come 
 
 `data generate` loads packs from `--pack-module`, the `--project` file's `dataPacks` and, with `--config` or `--site`,
 the catalogue site's `dataPacks` (`--config` alone selects the default site). It calls the pack's
-`dataset({ profile, seed, counts })` (`--profile` is optional and defaults to `deep`; a name outside the pack's
-`profiles` fails) and merges the returned fragment into a copy of `--state`, written to `--out` (default: `--state`);
+`dataset({ profile, seed, counts, portal, metadata })` (`--profile` is optional and defaults to `deep`; a name outside
+the pack's `profiles` fails) and merges the returned fragment into a copy of `--state`, written to `--out` (default: `--state`);
 `scaffold` writes its state the same way. Repeatable `--count NAME=N` passes validated non-negative integers as
 `counts`, whose names and meaning belong to your pack. `--rows` belongs to `scaffold`; `--pack`, `--pack-module`,
 `--count` and `--materialize-persona-memberships` belong to `generate`; a misplaced option fails. A single-value option
 given twice fails (`--state may be given only once`).
+
+`portal` and `metadata` come from the selected source: a `--project` portal, a catalogue site or `--source` with
+`--solution-root`. A standalone site or project supplies `metadata` only. Both are undefined when the command names no
+source, so a generator that needs them should say so.
 
 Additive generation leaves memberships and the configured identity unchanged. A dataset fragment may declare
 `personaRoles: [{ contactId, roles }]`; apply them with `data generate --materialize-persona-memberships` (the portal
@@ -589,7 +685,8 @@ httpFixtures: [
 ```
 
 A backend descriptor needs a GUID `userId`, non-empty `evidence` and explicit `grants` of
-`{ entity, operations, predicate? }`, with optional `bulkTables`. A connector function receives
+`{ entity, operations, predicate? }`, with optional `bulkTables`. A `flowIdentities` entry can instead name a local user with
+`{ objectId }`; the flow then has [the roles of that user](operations.md#connections-and-connectors). A connector function receives
 `{ connectorId, operationId, parameters, nextLink? }` and a context with `caller`, `principal`, `correlationId`,
 `actionPath`, `settings`, `timeoutMs` and `outbox`. When the runtime has an outbox, `context.outbox.capture(entry)`
 records what a messaging stand-in would send (for example `{ channel: 'outlook', to, subject, body }`) as a capture-only
@@ -800,6 +897,7 @@ to `{ value, pack }`; `packProvides(packs)` lists `{ pack, export, key }`.
 | ---------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- | ----------------------- |
 | `serverLogics`, `cloudFlows`                                                                                           | lower-case name                                                 | error                   |
 | `flowIdentities`                                                                                                       | flow id or name, braces stripped, lower-case                    | error                   |
+| `operationDefaults` ([default modes](operations.md#default-modes))                                                     | operation key, braces stripped, lower-case                      | error                   |
 | `pluginSteps`, `pluginRuntimes`                                                                                        | canonical GUID                                                  | error                   |
 | `pluginTypes`, `dataverseMessages`, `expressionOperators`                                                              | exact name                                                      | error                   |
 | `customApis` (a function or `{ handler, pluginType? }`)                                                                | lower-case unique name                                          | error                   |

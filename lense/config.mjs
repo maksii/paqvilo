@@ -33,6 +33,7 @@ import {
   browserUserDataDir,
 } from './config-schema.mjs';
 import { resolveCatalogueSettings } from '../mirage/lib/config-keys.mjs';
+import { inheritProfile } from '../mirage/lib/startup-profiles.mjs';
 // The contract setting parsers alone: reading a catalogue loads no provider runtime (mirage/lib/settings-contracts.mjs).
 import '../mirage/lib/settings-contracts.mjs';
 
@@ -165,7 +166,7 @@ function readYamlFile(file, readText) {
   // A project may supply a bounded reader. Its size/identity refusals are not YAML syntax errors.
   const text = readText?.(file);
   try {
-    return YAML.parse(text ?? fs.readFileSync(file, 'utf8')) ?? {};
+    return YAML.parse(text ?? fs.readFileSync(file, 'utf8'), { merge: true }) ?? {};
   } catch (err) {
     // YAML errors quote file contents (a value may be a token), so only the reason code and position are exposed, as
     // for a Mirage project file (mirage/lib/project-config.mjs), and the cause is not chained.
@@ -706,8 +707,10 @@ export function resolveConfig(
     settings: s,
     configDir,
   });
-  if (team && !opts.path && site.mirage.profiles[opts.profile].startPath)
-    resolvedSite.startPath = site.mirage.profiles[opts.profile].startPath;
+  if (team && !opts.path)
+    resolvedSite.startPath =
+      inheritProfile(site.mirage.profiles, opts.profile, `sites.${siteName}.mirage.profiles`).startPath ||
+      resolvedSite.startPath;
 
   return {
     configFile,

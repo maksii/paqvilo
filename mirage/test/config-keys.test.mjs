@@ -60,6 +60,8 @@ const NEW_KEYS = [
   'pluginOutbound',
   'pluginSandboxAssemblies',
   'implicitGrant',
+  'operations',
+  'operationGroups',
 ];
 const PRE_MIGRATION_CATALOGUE = [
   'project',

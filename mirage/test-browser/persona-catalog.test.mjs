@@ -422,3 +422,37 @@ test('catalogue import, export, override removal and isolated runtime teardown a
   await panel.getByText('No isolated runtimes running.').waitFor();
   assert.deepEqual((await call('/personas')).value.runtimes.items, []);
 });
+
+test('pickers of a focused profile show all groups on request and open a link to a hidden persona', async (t) => {
+  const { app } = await personaFixture(t, {
+    startupProfile: { name: 'team', datasets: [], personaGroups: ['group-0'] },
+  });
+  const context = await browser.newContext();
+  ownedFixture(t).add(() => context.close());
+  const page = await context.newPage();
+  const count = (text) => page.locator('[data-persona-result-count]').filter({ hasText: text }).waitFor();
+  const groupSwitch = page.locator('[data-persona-groups-switch]');
+
+  // The sign-in page keeps the filter that was typed before the switch.
+  await page.goto(app.url + '/SignIn');
+  await count('11 of 11');
+  await page.locator('[data-persona-query]').fill('persona 3');
+  await page.waitForURL(/q=persona/);
+  await groupSwitch.click();
+  await count(/ of 60/);
+  assert.equal(await page.locator('[data-persona-query]').inputValue(), 'persona 3');
+  await page.locator('.persona-groups [data-persona-row="person-3"]').waitFor();
+  await groupSwitch.click();
+  await count(/ of 11/);
+
+  // The administration loads all groups for a linked persona that the profile hides.
+  await page.goto(app.adminUrl + '#identity?persona=person-3');
+  await workspaceSettled(page);
+  await page.locator('[data-persona-launch="person-3"]:not([disabled])').waitFor();
+  await count('60 of 60');
+  await groupSwitch.click();
+  await count('11 of 11');
+  await workspaceSettled(page);
+  await groupSwitch.click();
+  await count('60 of 60');
+});

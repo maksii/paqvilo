@@ -1,4 +1,9 @@
-import { personaSessionPanel, personaManagementPanel, mountPersonaAdministration } from './persona-manager.mjs';
+import {
+  loadPersonaReport,
+  personaSessionPanel,
+  personaManagementPanel,
+  mountPersonaAdministration,
+} from './persona-manager.mjs';
 import * as kit from './ui-kit.mjs';
 import { recordBaseline, recordChanges, conflictingFields, linkedRecord } from './record-edit.mjs';
 import {
@@ -1071,7 +1076,7 @@ function loadView() {
   }
   if (view === 'records') await loadRecords();
   if (['access', 'scenarios'].includes(view)) {
-    const catalogue = await request('/personas');
+    const catalogue = await loadPersonaReport(request);
     if (left()) return;
     personaCatalogue = catalogue.version === 1 ? catalogue : undefined;
     await loadContacts(left);
@@ -2440,7 +2445,15 @@ const definitions = {
       ['Rule', 'name'],
       ['Table', 'entity'],
       ['Runs on', 'operations', null, 'The record operations that trigger the rule: create, update or delete.'],
-      ['Switched on', 'enabled', (item) => (item.enabled === false ? 'No' : 'Yes')],
+      // A startup profile switches a rule without changing it.
+      [
+        'Switched on',
+        'enabled',
+        (item) => {
+          const byProfile = config().ruleSwitches?.[item.id];
+          return ((byProfile ?? item.enabled !== false) ? 'Yes' : 'No') + (byProfile === undefined ? '' : ' (profile)');
+        },
+      ],
     ],
   },
   permissions: {

@@ -1,6 +1,7 @@
 // `#packs` view module: the registered data packs of this runtime from GET /__sim/api/packs, with matched
 // status, exports, presets, persona catalogue counts, DATA ownership and PACK_EXPORT_* diagnostics, plus the data preset
-// library with its Pack and Source columns. DOM-free at module scope; read-only (packs change in /_setup/).
+// library with its Pack and Source columns, and the pack data of the kept state with its refresh. DOM-free at module
+// scope; packs change in /_setup/.
 import * as kit from './ui-kit.mjs';
 import { HELP } from './help-content.mjs';
 import { viewCommon } from './view-common.mjs';
@@ -117,6 +118,75 @@ function detail(ctx, pack) {
   });
 }
 
+const RULES = 'rules';
+const refreshButton = (target, label) =>
+  `<button type="button" class="ui-button ui-small" data-pack-refresh="${e(target)}">${e(label)}</button>`;
+
+function ruleSource(rules) {
+  if (!rules) return '';
+  const from = rules.pack ? ` of <code>${e(rules.pack)}</code>` : '';
+  return `${e(rules.count)} rules of preset <code>${e(rules.preset)}</code>${from}. `;
+}
+
+// Startup datasets and preset rules in the state, and where the loaded packs differ from them (GET /datasets).
+function keptState(ctx, kept) {
+  if (!kept) return '';
+  const { datasets = [], rules = null, drift = [] } = kept;
+  const notices = drift.map((item) => `<div class="notice warning" role="status">${e(item.message)}</div>`).join('');
+  const table = list(
+    ctx,
+    'packs-datasets',
+    datasets,
+    [
+      { label: 'Dataset', render: (item) => `<code>${e(item.id)}</code>` },
+      { label: 'Pack', render: (item) => (item.pack ? `<code>${e(item.pack)}</code>` : '—') },
+      { label: 'Version', render: (item) => e(item.version ?? '—') },
+      {
+        label: 'State',
+        info: 'changed: the loaded pack or the startup profile now defines this dataset differently.',
+        render: (item) => (item.drift ? kit.badge('changed', 'warn') : kit.badge('current', 'ok')),
+      },
+      { label: 'Refresh', render: (item) => refreshButton('dataset:' + item.id, `Refresh ${item.id}`) },
+    ],
+    'No startup dataset is applied to this state.',
+    'Applied datasets',
+  );
+  // A state of an earlier toolkit has no receipt; its open difference still offers the refresh.
+  const differing = drift.some((item) => item.code === 'PACK_RULES_DRIFT');
+  const ruleLine =
+    rules || differing ? `<p>${ruleSource(rules)}${refreshButton(RULES, 'Refresh preset rules')}</p>` : '';
+  const changed = drift.length ? ` · ${drift.length} to review` : '';
+  return panel(
+    ctx,
+    'state',
+    'Pack data in this state',
+    `${datasets.length} datasets${changed}`,
+    notices + table + ruleLine,
+    drift.length > 0,
+  );
+}
+
+function confirmRefresh(ctx, target) {
+  const dataset = target === RULES ? null : target.slice('dataset:'.length);
+  const name = dataset === null ? 'the preset rules' : `dataset ${dataset}`;
+  ctx.askConfirmation(
+    `Refresh ${name}?`,
+    dataset === null
+      ? 'The rules of the applied preset are replaced by those of the loaded pack. Your edits of these rules are lost; rules you added stay.'
+      : 'The rows, rules, permissions and personas of this dataset are replaced by what the loaded pack provides. Your edits of them are lost; other data stays.',
+    async () => {
+      const path = dataset === null ? '/pack-rules/refresh' : `/datasets/${encodeURIComponent(dataset)}/refresh`;
+      const { refreshed } = await ctx.request(path, { method: 'POST', body: '{}' });
+      const kept = refreshed.keptRows?.length ?? 0;
+      await ctx.reloadView();
+      ctx.notify(
+        `Refreshed ${name}.` + (kept ? ` ${kept} earlier row(s) stay because other data refers to them.` : ''),
+      );
+    },
+    'Refresh',
+  );
+}
+
 export const view = {
   id: ID,
   label: 'Data packs',
@@ -126,7 +196,8 @@ export const view = {
 
   async load(ctx) {
     const d = (ctx.data[ID] ??= {});
-    d.payload = await ctx.request('/packs');
+    // The kept state is extra information: the packs still show when it cannot be read.
+    [d.payload, d.kept] = await Promise.all([ctx.request('/packs'), ctx.request('/datasets').catch(() => null)]);
   },
 
   render(ctx) {
@@ -220,6 +291,7 @@ export const view = {
         registered + failed + (selected ? detail(ctx, selected) : ''),
         true,
       ) +
+      keptState(ctx, d.kept) +
       panel(
         ctx,
         'presets',
@@ -247,6 +319,11 @@ export const view = {
       d.selected = details.dataset.packDetails;
       reveal(ctx, `[data-ui-section="${ID}:detail:${d.selected.replace(/["\\]/g, (match) => '\\' + match)}"]`);
       renderCurrent(ctx);
+      return true;
+    }
+    const refresh = event.target?.closest?.('[data-pack-refresh]');
+    if (refresh) {
+      confirmRefresh(ctx, refresh.dataset.packRefresh);
       return true;
     }
     if (event.target?.closest?.('[data-pack-details-close]')) {

@@ -49,6 +49,15 @@ export function personaCard(
   return `<li class="persona-card${shortcut ? ' persona-shortcut' : ''} paqvilo-mirage-persona" data-persona-row="${html(key)}" data-contact-id="${html(persona.contactId)}" data-selected="${selected}"><div class="persona-card-main"><div class="persona-title"><strong>${label}</strong>${persona.default ? '<span class="persona-badge">Default</span>' : ''}${keyCode}</div><p class="persona-account">${html(persona.account?.name || persona.account?.id || 'No account')}<span aria-hidden="true"> · </span>${html((persona.roles ?? []).join(', ') || 'No web roles')}</p>${summary}${tags}${contextLabel}</div><div class="persona-card-actions">${action}<button type="button" class="persona-button persona-pin" data-persona-pin="${html(key)}" aria-pressed="false" aria-label="Pin ${label}" hidden>☆</button><button type="button" class="persona-button persona-details" data-persona-details="${html(key)}" aria-label="Details for ${label}" hidden>Details</button></div></li>`;
 }
 
+/** The link that shows the groups a startup profile hides, or hides them again; nothing without such a profile. */
+export function personaGroupSwitch({ groupFilter }, href, className = 'persona-button') {
+  if (!groupFilter?.hidden || !href) return '';
+  const label = groupFilter.showingAll
+    ? 'Show only the profile’s groups'
+    : `Show all groups (${groupFilter.hidden} more)`;
+  return `<a class="${className}" href="${html(href)}" data-persona-groups-switch>${label}</a>`;
+}
+
 /** Pure, escaped HTML shared by native sign-in and the admin picker. Search is
  * optional enhancement; the complete grouped sign-in list is usable without JS. */
 export function renderPersonaPicker(
@@ -63,6 +72,7 @@ export function renderPersonaPicker(
     q = '',
     adminUrl,
     returnUrl,
+    groupSwitchUrl,
     autofocus = false,
   } = {},
 ) {
@@ -109,7 +119,7 @@ export function renderPersonaPicker(
     : '';
   const adminAttribute = adminUrl ? ` data-persona-admin-url="${html(adminUrl)}"` : '';
   const returnAttribute = returnUrl ? ` data-persona-return-url="${html(returnUrl)}"` : '';
-  return `<div class="persona-picker" id="${html(id)}" data-persona-picker data-persona-mode="${html(mode)}"${adminAttribute}${returnAttribute}><div class="persona-tools" data-persona-tools${enhanced ? '' : ' hidden'}><label class="persona-search-label" for="${html(id)}-search">Find a persona</label><div class="persona-search-row"><input type="search" id="${html(id)}-search" data-persona-query value="${html(q)}" placeholder="Name, role, account, tag or description" autocomplete="off"${autofocus ? ' autofocus' : ''}><button type="button" class="persona-button" data-persona-clear>Clear filters</button></div><div class="persona-filters">${facets}<label class="persona-role-toggle"><input type="checkbox" data-persona-roles-only> Has web roles</label></div></div><div class="persona-results-bar"><p role="status" data-persona-result-count>${report.total} of ${report.total} personas</p><span data-persona-selection></span></div><section class="persona-spotlight" data-persona-shortcuts="pinned" hidden><h3>Pinned</h3><div data-persona-shortcut-list></div></section><section class="persona-spotlight" data-persona-shortcuts="recent" hidden><h3>Recent</h3><div data-persona-shortcut-list></div></section>${defaultSection}<div class="persona-groups">${groups}${otherSection}</div><p class="persona-empty" data-persona-empty${report.total ? ' hidden' : ''}>${report.total ? 'No personas match these filters. Clear a filter or try fewer search terms.' : 'No active contacts are available for this catalogue. Review the dataset or manage the catalogue.'}</p></div>`;
+  return `<div class="persona-picker" id="${html(id)}" data-persona-picker data-persona-mode="${html(mode)}"${adminAttribute}${returnAttribute}><div class="persona-tools" data-persona-tools${enhanced ? '' : ' hidden'}><label class="persona-search-label" for="${html(id)}-search">Find a persona</label><div class="persona-search-row"><input type="search" id="${html(id)}-search" data-persona-query value="${html(q)}" placeholder="Name, role, account, tag or description" autocomplete="off"${autofocus ? ' autofocus' : ''}><button type="button" class="persona-button" data-persona-clear>Clear filters</button></div><div class="persona-filters">${facets}<label class="persona-role-toggle"><input type="checkbox" data-persona-roles-only> Has web roles</label></div></div><div class="persona-results-bar"><p role="status" data-persona-result-count>${report.total} of ${report.total} personas</p><span data-persona-selection></span>${personaGroupSwitch(report, groupSwitchUrl)}</div><section class="persona-spotlight" data-persona-shortcuts="pinned" hidden><h3>Pinned</h3><div data-persona-shortcut-list></div></section><section class="persona-spotlight" data-persona-shortcuts="recent" hidden><h3>Recent</h3><div data-persona-shortcut-list></div></section>${defaultSection}<div class="persona-groups">${groups}${otherSection}</div><p class="persona-empty" data-persona-empty${report.total ? ' hidden' : ''}>${report.total ? 'No personas match these filters. Clear a filter or try fewer search terms.' : 'No active contacts are available for this catalogue. Review the dataset or manage the catalogue.'}</p></div>`;
 }
 
 function personaContextDetailsHtml(context) {

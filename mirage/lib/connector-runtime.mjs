@@ -2182,6 +2182,7 @@ export function createConnectorRuntime({
     principal = null,
   } = {}) {
     syncCustom();
+    if (principal?.unresolved) fail('ConnectionUnauthorized', principal.unresolved);
     const referenceLogicalName = referenceOf(connectionReferences, connectionName);
     // A row trigger passes its profile through the run. Only a pack override may replace an action’s own binding.
     if (connectionName != null && roleProfiles.has(principal)) principal = null;

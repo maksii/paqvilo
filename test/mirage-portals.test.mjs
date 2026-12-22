@@ -168,7 +168,7 @@ test('mirage with portals=all refuses misplaced options and shared ports without
   assert.equal(conflict.status, 1);
   assert.match(
     json(conflict).error.message,
-    /--portal applies to a single runtime\. \(--profile, --dataverse-enabled, --dataverse-port, --port, --state, --preset, --preset-mode, --solution-root apply to the selected site\.\)/,
+    /--portal applies to a single runtime\. \(--profile, --dataverse-enabled, --dataverse-port, --port, --state, --preset, --preset-mode, --refresh-dataset, --refresh-rules, --solution-root apply to the selected site\.\)/,
   );
   assert.equal(misplaced.status, 1);
   assert.match(json(misplaced).error.message, /--allow-live-writes applies only to mirage dev and start/);
