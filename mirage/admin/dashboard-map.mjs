@@ -1929,11 +1929,16 @@ function heroChips(runtime, planned, health) {
     ? `${chip('Site', health.site, 'The portal site this runtime serves.')}${chip('Uptime', health.uptime, 'How long this runtime has been running since it started.')}`
     : '';
   if (health) return healthChips ? `<ul class="dm-chips">${healthChips}</ul>` : '';
+  const failed = runtime.failedReload;
+  const failedState = failed?.retrying ? 'failed, trying again' : 'failed';
+  const failedChip = failed
+    ? chip('Last reload', failedState, `The previous sources stay in force. ${failed.message}`)
+    : '';
   return (
     `<ul class="dm-chips">${chip('Record changes', recordChanges, 'What happens to records you add or change in the preview. Set in setup (Data step, or Simulation & state).')}` +
     `${planned ? '' : chip('Clock', clockValue, 'The time the preview uses for dates and scheduled work: real time follows this computer, fixed time stays at a set moment for repeatable tests.')}` +
     `${planned || runtime.revision == null ? '' : chip('Source version', runtime.revision, 'Starts at 1 and goes up each time the preview picks up changed export files without a restart.')}` +
-    `${chip('Deployment profile', runtime.deploymentProfile, 'The deployment settings applied, such as a test or production stage of your site.')}${runtime.reloading ? chip('Reload', 'in progress', 'The preview is reading changed export files.') : ''}</ul>`
+    `${chip('Deployment profile', runtime.deploymentProfile, 'The deployment settings applied, such as a test or production stage of your site.')}${runtime.reloading ? chip('Reload', 'in progress', 'The preview is reading changed export files.') : ''}${failedChip}</ul>`
   );
 }
 

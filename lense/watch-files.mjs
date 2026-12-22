@@ -105,7 +105,8 @@ function watchesChanged(except, sharedStream) {
  * watcher was ready is announced. Without it that starts when the watcher is ready.
  * `previous`: the watcher this one replaces. What it did not announce any more, this one does.
  * `lost` is emitted at once when the watcher underneath reports that it lost changes: a reader that relies on the
- * reported files alone has to read all of them again. The comparison still names the files.
+ * reported files alone has to read all of them again, until `compared`: the comparison has named every changed file. It
+ * can also find none, so `lost` is no reason to read anything by itself.
  * `create` is the watcher underneath, `sharedStream` whether other watches can lose its events.
  */
 export function watchFiles(
@@ -133,6 +134,7 @@ export function watchFiles(
     failed = false,
     timer = null,
     running = null,
+    losses = 0,
     burst = { events: 0, last: 0 };
   // The comparison after `ready` covers what happens before it.
   const later = () => {
@@ -144,6 +146,7 @@ export function watchFiles(
   };
   const lost = () => {
     if (closed || !ready) return;
+    losses++;
     events.emit('lost');
     later();
   };
@@ -179,6 +182,7 @@ export function watchFiles(
     return true;
   };
   const run = async () => {
+    const lossesBefore = losses;
     const found = await watchedFiles(watched, { ...options, stopped: () => closed });
     if (closed) return;
     let settled = true;
@@ -190,6 +194,7 @@ export function watchFiles(
     for (const file of known.keys()) if (!found.has(file)) compare(file, false);
     state.checked = true;
     if (!settled) later();
+    else if (losses === lossesBefore) events.emit('compared');
   };
   events.check = () => {
     if (running) return running;

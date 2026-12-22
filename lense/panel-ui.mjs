@@ -336,6 +336,11 @@ function panelBrowserImpl(data) {
         /[&<>"']/g,
         (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
       );
+    const failedReloadChip = (failed) => {
+      if (!failed) return '';
+      const text = 'reload failed, previous sources shown' + (failed.retrying ? '; trying again' : '');
+      return `<span class="c warn" title="${esc(failed.message)}">${text}</span>`;
+    };
     /** A local runtime that serves the local sources itself: there is no other version to switch to. */
     const sourcesOnly = (d) => Boolean(d.mirageMode || d.localSimulation);
     const updateQuery = (value) => {
@@ -3269,7 +3274,8 @@ function panelBrowserImpl(data) {
       const diagnostics = Number(s.diagnostics?.total ?? s.diagnostics ?? 0);
       const reload =
         (s.reloading ? '<span class="c warn">reloading sources</span>' : '') +
-        (s.pendingReload ? '<span class="c warn">' + pendingReloadText(s) + '</span>' : '');
+        (s.pendingReload ? '<span class="c warn">' + pendingReloadText(s) + '</span>' : '') +
+        failedReloadChip(s.failedReload);
       const policy = contentPolicyText(s);
       const id = pageRecordId();
       const rows = [

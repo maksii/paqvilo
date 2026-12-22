@@ -123,6 +123,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { appInsightsAttributes } from './lib/app-insights.mjs';
 import { AuditLog, auditQuery, auditText } from './lib/audit-log.mjs';
 import { watchSources } from './lib/source-watcher.mjs';
+import { createSourceRetry, heldFileError, heldFiles } from '../lense/source-retry.mjs';
 import {
   resolveDeploymentProfiles,
   loadDeploymentProfiles,
@@ -2588,6 +2589,12 @@ async function startSimulator(options) {
   const activeRequests = new Map();
   let companions,
     ready = false;
+  // Paths the watcher reported and no reload has read yet, with the last event of each.
+  const changedPaths = new Map();
+  const sourceRetry = createSourceRetry({
+    run: () => reload({ watched: true }).catch(() => {}),
+    files: () => [...changedPaths.keys()],
+  });
   const startup = startupStop();
   const close = () => {
     if (closePromise) return closePromise;
@@ -2605,6 +2612,7 @@ async function startSimulator(options) {
       }
     clearTimeout(watcherTimer);
     watcherTimer = null;
+    sourceRetry.close();
     watcherReadyRelease?.();
     watcherReadyRelease = null;
     frameReadiness.close();
@@ -5510,6 +5518,7 @@ async function startSimulator(options) {
       revision,
       reloading: Boolean(reloadPromise),
       pendingReload: watchNotified > watchCovered || (Boolean(reloadPromise) && reloadRequested),
+      failedReload: failedReloadStatus(),
       pageCount: portal.pages.length,
       diagnostics: { total: all.length, byCode: diagnosticsByCode(all) },
       audit: { retained: audit.entries.length, latestSequence: audit.sequence },
@@ -5753,6 +5762,7 @@ async function startSimulator(options) {
         simulationLevel: simulationReport(simulation).level,
         revision,
         reloading: Boolean(reloadPromise),
+        failedReload: failedReloadStatus(),
         localOrigin,
         stateFile:
           simulation?.level === 'dry-run' || !stateFile
@@ -11693,8 +11703,6 @@ async function startSimulator(options) {
   // reads a reload as pending from the first notification on, through the debounce and the host settle before reload().
   let watchNotified = 0,
     watchCovered = 0;
-  // Changed paths and the last event reported for each.
-  const changedPaths = new Map();
   let watchedLayers = '';
   const layerSignature = () =>
     JSON.stringify([
@@ -11946,8 +11954,37 @@ async function startSimulator(options) {
     // report it again: one more pass reads those paths.
     if (watchNotified > notified) reloadRequested = true;
   }
+  // The last failed reload with its finding, null once a reload succeeds. Letting go of a locked file raises no file event,
+  // so a pass that failed is asked for again while a notification of the watcher is still unread.
+  let failedReload = null,
+    readNotifications = 0;
+  const failedReloadStatus = () =>
+    failedReload && {
+      message: failedReload.finding.message,
+      at: failedReload.at,
+      files: [...changedPaths.keys()].sort(compareText).slice(0, 50),
+      retrying: sourceRetry.pending,
+    };
+  function reloadRecovered() {
+    if (failedReload) diagnostics.remove([failedReload.finding]);
+    failedReload = null;
+  }
+  function reloadFailed(error) {
+    // The same failure of a further attempt is one finding.
+    if (failedReload?.finding.message === error.message) return;
+    reloadRecovered();
+    recordDiagnostic({ code: 'RELOAD_FAILED', message: error.message });
+    failedReload = {
+      finding: diagnostics.list().findLast((entry) => entry.code === 'RELOAD_FAILED'),
+      at: new Date().toISOString(),
+    };
+  }
+  const retryUnread = (held) => {
+    if (watch && !closing && watchNotified > readNotifications) void sourceRetry.failed(held);
+  };
   // A call always reads everything again. The watcher knows which files changed: it asks for the short reload when it can.
-  let fullReloadRequested = false;
+  let fullReloadRequested = false,
+    changesLost = false;
   async function reload({ settle = true, watched = false } = {}) {
     if (closing) return;
     if (!watched) {
@@ -11961,7 +11998,8 @@ async function startSimulator(options) {
     } catch (error) {
       // No pass runs for the notifications seen so far: they fail as a failed pass does, and status returns to idle.
       watchCovered = watchNotified;
-      recordDiagnostic({ code: 'RELOAD_FAILED', message: error.message });
+      reloadFailed(error);
+      retryUnread();
       throw error;
     }
     if (closing) return;
@@ -11972,22 +12010,43 @@ async function startSimulator(options) {
         reloadRequested = false;
         // The notifications this pass reads; a later one is covered by the next pass.
         const notified = watchNotified;
-        const changed = [...changedPaths.keys()].sort(compareText);
+        const taken = new Map(changedPaths);
+        const changed = [...taken.keys()].sort(compareText);
         changedPaths.clear();
-        const portalOnly = !fullReloadRequested && portalPathsOnly(changed);
-        const controlsOnly = !fullReloadRequested && controlSourcesOnly(changed);
+        sourceRetry.started();
+        // What was reported since then is newer.
+        const putBack = (files) => {
+          for (const file of files) if (!changedPaths.has(file)) changedPaths.set(file, taken.get(file));
+        };
+        const readAll = fullReloadRequested || changesLost;
+        const portalOnly = !readAll && portalPathsOnly(changed);
+        const controlsOnly = !readAll && controlSourcesOnly(changed);
         fullReloadRequested = false;
+        let held = [];
         try {
+          held = await heldFiles(changed);
+          if (held.length && sourceRetry.waits) throw heldFileError(held);
           await reloadPass({ changed, portalOnly, controlsOnly, notified });
+          reloadRecovered();
+          putBack(held.map(({ file }) => file));
+          if (held.length) void sourceRetry.failed(held);
+          else {
+            readNotifications = notified;
+            sourceRetry.succeeded();
+          }
         } catch (err) {
           watchCovered = Math.max(watchCovered, notified);
-          recordDiagnostic({ code: 'RELOAD_FAILED', message: err.message });
+          putBack(changed);
+          reloadFailed(err);
           // What this pass was to read outside the portal export is still unread, whatever changes next.
           fullReloadRequested ||= !portalOnly;
           // A change reported while this pass read the sources (a checkout still writing, a folder put back) was not
           // read by it: it gets its own pass, as after a pass that published. Only the last pass's failure is thrown.
           reloadRequested ||= watchNotified > notified;
-          if (!reloadRequested || closing) throw err;
+          if (!reloadRequested || closing) {
+            retryUnread(held);
+            throw err;
+          }
         }
       }
     })().finally(() => {
@@ -12060,7 +12119,8 @@ async function startSimulator(options) {
   async function announceWebFiles(changed) {
     if (observedCdn(portal)) return;
     const served = new Set(portal.webFiles.map((entry) => entry.file && path.resolve(entry.file)));
-    const edited = changed.filter(([file, event]) => event === 'change' && served.has(path.resolve(file)));
+    // `add` too: the comparison after the start does not know that the file was there before.
+    const edited = changed.filter(([file, event]) => event !== 'unlink' && served.has(path.resolve(file)));
     if (!edited.length) return;
     // With another change in the same save, the fingerprint and that change's own event follow with the pass.
     if (edited.length === changed.length) {
@@ -12172,12 +12232,17 @@ async function startSimulator(options) {
       sourceChanges.note(event, file ?? '');
       scheduleReload();
     });
-    // Changes were lost, in the export or outside it: the next pass reads everything, also when one is running now.
+    // Changes were lost, in the export or outside it. The watcher now compares the files and reports those that changed,
+    // which can be none (a late notice of what the start has read). Until then a pass reads everything.
     watcher.on('lost', () => {
       if (closing) return;
       sourceChanges.unknown();
-      fullReloadRequested = true;
-      scheduleReload();
+      changesLost = true;
+      // A pass that runs now has relied on the reported files.
+      if (reloadPromise) scheduleReload();
+    });
+    watcher.on('compared', () => {
+      changesLost = false;
     });
     watcher.on('error', (err) => {
       sourceChanges.unknown();

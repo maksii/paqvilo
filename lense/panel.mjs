@@ -1383,6 +1383,8 @@ export function enablePanel(context, session, opts = {}) {
       scenarioCount: Array.isArray(scenarios) ? scenarios.length : 0,
     };
   };
+  const failedReloadSummary = (failed) =>
+    failed ? { message: String(failed.message ?? ''), retrying: Boolean(failed.retrying) } : null;
   /** What every redraw carries: status and counts. The report itself is fetched by the Inspect tab. */
   const mirageSummary = (page) => {
     const runtime = runtimeByPage.get(page);
@@ -1437,6 +1439,7 @@ export function enablePanel(context, session, opts = {}) {
         sourceFingerprint: s.sourceFingerprint ?? null,
         reloading: Boolean(s.reloading),
         pendingReload: Boolean(s.pendingReload),
+        failedReload: failedReloadSummary(s.failedReload),
         diagnostics: s.diagnostics?.total ?? 0,
         identity: s.identity
           ? { name: s.identity.name ?? null, contactId: s.identity.contactId ?? null, roles: s.identity.roles ?? [] }
@@ -1976,6 +1979,11 @@ export function enablePanel(context, session, opts = {}) {
   });
   on(session, 'fault', (err, url) => {
     log({ type: 'fault', text: `overlay could not apply: ${err.message.split('\n')[0]}`, files: [url] });
+    scheduleAll();
+  });
+  // Saved files that cannot be read yet: the pages keep the previous version.
+  on(session, 'unread', (err, files) => {
+    log({ type: 'fault', text: err.message.split('\n')[0], files: files.map((file) => session.rel(file)) });
     scheduleAll();
   });
   on(session, 'online-state', scheduleAll);

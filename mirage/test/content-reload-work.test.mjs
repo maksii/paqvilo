@@ -5,6 +5,7 @@ import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
+import { once } from 'node:events';
 import { createMirageContext } from '../api.mjs';
 import { workOf } from '../lib/work-counter.mjs';
 import { watchSources } from '../lib/source-watcher.mjs';
@@ -12,6 +13,7 @@ import { settleFileTimes } from './support/file-times.mjs';
 import { actionDuringPublication } from './support/source-refresh-gate.mjs';
 import { editAndSettle, reloadStatus, writeSite } from './support/content-reload-site.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
+import { silentWatchers } from '../../test/helpers/silent-sources.mjs';
 
 const TEMPLATE = 'portal/web-templates/main/Main.webtemplate.source.html';
 const SNIPPET = 'portal/content-snippets/greeting/Greeting.en-US.contentsnippet.value.html';
@@ -212,6 +214,50 @@ test(
     assert.equal(await revision(), before + 1);
   },
 );
+
+test('a web file edit that only the comparison after the start finds has its early event too', guarded, async (t) => {
+  const site = await writeSite(t);
+  silentWatchers(t);
+  let watcher;
+  const sourceWatcher = (...watched) => (watcher = watchSources(...watched));
+  const app = await site.start('state', { watch: true, sourceWatcher });
+  const gate = holdReload(t, site);
+  const next = await reloadEvents(t, app);
+  const before = (await (await fetch(app.url + '/_sim/api/status')).json()).revision;
+  const found = once(watcher, 'all');
+  const settled = editAndSettle(app, () => site.write('portal/web-files/app.js', 'window.app = 3;\n'));
+  // The comparison does not know that the file was there before.
+  assert.deepEqual(await found.then(([event, file]) => [event, path.basename(file)]), ['add', 'app.js']);
+  await gate.entered;
+  assert.equal(await next(), before + 1);
+  gate.release();
+  assert.equal((await settled).scope, 'portal-content');
+});
+
+test('a late notice of a folder that did not change since the start causes no reload', guarded, async (t) => {
+  const site = await writeSite(t);
+  const watchers = silentWatchers(t);
+  let watcher;
+  const sourceWatcher = (...watched) => (watcher = watchSources(...watched));
+  const app = await site.start('state', { watch: true, sourceWatcher });
+  await watcher.check();
+  const inner = watchers.findLast((item) => item.roots.includes(path.join(site.dir, 'portal')));
+  const status = async () => (await fetch(app.url + '/_sim/api/status')).json();
+  const { revision } = await status();
+  const lost = once(watcher, 'lost');
+  inner.emit('raw', 'change', path.join(site.dir, 'portal/web-files'), {});
+  await lost;
+  assert.equal((await status()).pendingReload, false);
+  await watcher.check();
+  const { pendingReload, revision: after } = await status();
+  assert.deepEqual([pendingReload, after], [false, revision]);
+  // The comparison has answered the notice: the next edit is read as any other.
+  const last = await editAndSettle(app, async () => {
+    await site.write(SNIPPET, 'Changed');
+    inner.emit('all', 'change', path.join(site.dir, SNIPPET));
+  });
+  assert.equal(last.scope, 'portal-content');
+});
 
 // The events of the page's event stream; `next()` answers the revision of the next reload event.
 async function reloadEvents(t, app) {
