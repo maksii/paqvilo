@@ -1057,7 +1057,7 @@ const SCRIPT_RESTORE =
       await tokens.set(key, {
         access_token: body.access_token,
         refresh_token: body.refresh_token ?? current.refresh_token,
-        expiresAt: body.expires_in ? time + Number(body.expires_in) * 1000 : null,
+        expiresAt: tokenExpiry(body, time),
       });
       return { ...credentials, token: body.access_token };
     }
@@ -1316,12 +1316,13 @@ async function beginAuthorization(
       page(res, 200, 'The connection is signed in. You can close this window.');
       finish(null, {
         connectionId,
-        expiresAt: stored.expiresAt == null ? null : new Date(stored.expiresAt).toISOString(),
+        expiresAt: expiryText(stored.expiresAt),
       });
     };
     const answer = async (req, res) => {
-      const query = new URL(req.url, redirectUri).searchParams;
-      if (new URL(req.url, redirectUri).pathname !== '/callback') return page(res, 404, 'Not found.');
+      const query = callbackQuery(req.url, redirectUri);
+      if (query === undefined) return page(res, 400, 'The request target is not valid.');
+      if (query === null) return page(res, 404, 'Not found.');
       if (query.get('state') !== state) return page(res, 400, 'The sign-in answer does not belong to this request.');
       if (query.get('error')) {
         page(res, 400, 'The sign-in was refused.');
@@ -1330,7 +1331,7 @@ async function beginAuthorization(
       try {
         await exchange(res, query.get('code') ?? '');
       } catch (error) {
-        page(res, 401, 'The sign-in could not be completed.');
+        if (!res.headersSent) page(res, 401, 'The sign-in could not be completed.');
         finish(exchangeFailure(error));
       }
     };
@@ -1353,7 +1354,13 @@ async function beginAuthorization(
     );
     timer.unref?.();
     server.on('request', (req, res) => {
-      const run = answer(req, res).finally(() => inFlight.delete(run));
+      // A failed answer ends its own request only: an unhandled rejection would end the whole runtime.
+      const run = answer(req, res)
+        .catch(() => {
+          if (res.headersSent) res.destroy();
+          else page(res, 500, 'The request could not be answered.');
+        })
+        .finally(() => inFlight.delete(run));
       inFlight.add(run);
     });
   });
@@ -1380,8 +1387,28 @@ function storedToken(body, at) {
   return {
     access_token: body.access_token,
     refresh_token: body.refresh_token ?? null,
-    expiresAt: body.expires_in ? at + Number(body.expires_in) * 1000 : null,
+    expiresAt: tokenExpiry(body, at),
   };
+}
+
+// The time a token answer expires, or null when it names none or one that is no date (expires_in "soon").
+function tokenExpiry(body, at) {
+  const expiresAt = body.expires_in ? at + Number(body.expires_in) * 1000 : null;
+  return isDateTime(expiresAt) ? expiresAt : null;
+}
+const isDateTime = (ms) => ms != null && !Number.isNaN(new Date(ms).getTime());
+// A token stored by an earlier version can hold a time that is no date.
+const expiryText = (expiresAt) => (isDateTime(expiresAt) ? new Date(expiresAt).toISOString() : null);
+
+// The query of a request to the sign-in's redirect address: null for another path, undefined for a target that is no URL.
+function callbackQuery(target, redirectUri) {
+  let url;
+  try {
+    url = new URL(target, redirectUri);
+  } catch {
+    return undefined;
+  }
+  return url.pathname === '/callback' ? url.searchParams : null;
 }
 
 // A pack connector's outbox: it records what a stand-in for a messaging connector (Teams, Outlook, e-mail) would send
@@ -2582,7 +2609,7 @@ export function createConnectorRuntime({
         return {
           connectionId,
           signedIn: Boolean(token),
-          expiresAt: token?.expiresAt == null ? null : new Date(token.expiresAt).toISOString(),
+          expiresAt: expiryText(token?.expiresAt),
           refreshable: Boolean(token?.refresh_token),
         };
       },
