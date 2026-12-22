@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { detectSourceDialect } from '../../mirage/lib/source-dialect.mjs';
 import { solutionTreeAt } from '../../mirage/lib/solution-schema.mjs';
 import { portalSourceDir } from '../portal-model.mjs';
+import { copiedPath } from './quick.mjs';
 
 const SKIP = new Set(['node_modules', 'dist', 'coverage', 'bin', 'obj']);
 const posix = (file) => file.split(path.sep).join('/');
@@ -227,8 +228,14 @@ const holds = async (file, pattern) => {
  * One folder of the setup folder picker: its subfolders (dot folders and build output hidden, at most 500), each with what
  * it holds, and the folder written as the configuration writes it (`value`, from the source root). Read-only.
  */
-export async function listFolders({ directory, sourceRoot = directory, folder, files = null }) {
-  const current = path.resolve(directory, folder || '.');
+export async function listFolders({
+  directory,
+  sourceRoot = directory,
+  folder,
+  files = null,
+  platform = process.platform,
+}) {
+  const current = path.resolve(directory, (platform === 'win32' ? copiedPath(folder) : folder) || '.');
   let entries;
   try {
     entries = await fs.readdir(current, { withFileTypes: true });
@@ -397,20 +404,26 @@ export async function previewSessions({ kind, file, sites = [], live }) {
 
 const ACTIONS = new Set(['start', 'stop', 'restart']);
 const operationFile = (file) => path.join(path.dirname(file), '.paqvilo', 'setup', 'preview-operation.json');
-const alive = (pid) => {
+/** Whether the runner of a `running` record still runs. Windows can give the PID of an ended one to another program. */
+async function runnerAlive({ pid, at }, { platform = process.platform, startTimeOf } = {}) {
   try {
     process.kill(pid, 0);
-    return true;
   } catch (error) {
-    return error.code === 'EPERM';
+    // The runner belongs to this user: a process that Windows does not let this user signal is another program's.
+    return error.code === 'EPERM' && platform !== 'win32';
   }
-};
-/** The last start, stop or restart: { action, site, state: running | done | failed, step, message, at }. */
-export async function previewOperation(file) {
+  const { recordedPidReused } = await import('../commands/mirage.mjs');
+  return !(await recordedPidReused(pid, Date.parse(at), { platform, startTimeOf }));
+}
+/**
+ * The last start, stop or restart: { action, site, state: running | done | failed, step, message, at }. `system` replaces
+ * how the runner's process is read (platform, startTimeOf).
+ */
+export async function previewOperation(file, system = {}) {
   try {
     const value = JSON.parse(await fs.readFile(operationFile(file), 'utf8'));
     // A runner that died without a final record failed; a failure older than the configuration file no longer describes it.
-    if (value.state === 'running' && !alive(value.pid))
+    if (value.state === 'running' && !(await runnerAlive(value, system)))
       return { ...value, state: 'failed', message: value.message ?? 'The preview operation stopped unexpectedly.' };
     const saved = await fs.stat(file).then(
       (stat) => stat.mtimeMs,

@@ -148,6 +148,15 @@ test('quick setup finds portal exports, Solutions and pack modules, written as t
   await assert.rejects(listFolders({ directory: root, folder: 'missing' }), /cannot be opened/);
 });
 
+test('the folder picker opens a path that Windows copied in double quotes', async (t) => {
+  const dir = await folder(t, { 'exports/site/website.yml': 'adx_websiteid: site' });
+  const listed = (platform, text) => listFolders({ directory: dir, folder: text, platform });
+  assert.equal((await listed('win32', `"${dir}"`)).path, dir);
+  assert.equal((await listed('win32', dir)).path, dir);
+  await assert.rejects(listed('win32', `""${dir}""`), /cannot be opened/, 'one pair only');
+  await assert.rejects(listed('linux', `"${dir}"`), /cannot be opened/, 'a quote can belong to a name there');
+});
+
 test('a created project and quick edits use the found exports, a local address and dry run', async () => {
   const candidates = {
     portals: [{ value: 'exports/site' }],

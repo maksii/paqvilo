@@ -241,6 +241,7 @@ export const REQUIRED_RELEASE_FILES = [
   'lense/setup/quick.mjs',
   'lense/setup/preview.mjs',
   'lense/setup/preview-runner.mjs',
+  'lense/setup/preview-step.mjs',
   'docs/setup.md',
   'lense/commands/init.mjs',
   'lense/project-scaffold.mjs',

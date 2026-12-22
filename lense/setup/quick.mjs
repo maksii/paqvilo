@@ -55,6 +55,8 @@ export const sourcePath = (value) =>
   ) || '.';
 export const normalPath = (value) => sourcePath(value).toLowerCase();
 const samePath = (a, b) => sourcePath(a) === sourcePath(b);
+/** A path without the double quotes that "Copy as path" of the Windows Explorer adds; a Windows path never has any. */
+export const copiedPath = (text) => /^\s*"([^"]+)"\s*$/.exec(text)?.[1] ?? text;
 // A path inside the project folder, shown from that folder.
 const shortPath = (directory, file) => {
   const base = stripTrailingCharacter(String(directory ?? '').replaceAll('\\', '/'), '/'),

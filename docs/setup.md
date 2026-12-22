@@ -72,6 +72,10 @@ Preview controls use the saved settings. You can check a preview while editing, 
 Setup starts and stops only local Mirage previews the toolkit owns, through `paqvilo mirage start|stop` in a detached
 runner (`.paqvilo/setup/preview-operation.json` records the last operation). A preview started from a terminal is shown
 with the command to restart it there. A Lense preview is never started, stopped or contacted from setup.
+A start has the [limits of `mirage start`](lense.md). A stop that takes longer than three minutes is shown as failed, while
+the preview still finishes its work and ends.
+
+On Windows, you can paste a folder from **Copy as path** into the folder fields; its quotes are removed.
 
 ## Journey
 

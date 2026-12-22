@@ -3403,8 +3403,18 @@ function handleRuntimePartChange(target) {
 }
 // Address and variable are distinct drafts despite sharing the same input on screen.
 const otherServiceAddress = new WeakMap();
+// A folder pasted from "Copy as path" is saved without its quotes. On Windows only: elsewhere they can belong to a name.
+function handleCopiedPath(target) {
+  if (!target.matches('.pick-field input, .pick-field textarea, [name=sourceRoot]')) return;
+  if (!/^(?:[a-z]:|\\\\)/i.test(state.directory)) return;
+  const text = target.value.split('\n').map(quickUi.copiedPath).join('\n');
+  if (text === target.value) return;
+  target.value = text;
+  target.dispatchEvent(new Event('input', { bubbles: true }));
+}
 function handleContentChange(event) {
   const target = event.target;
+  handleCopiedPath(target);
   if (target.matches('[name=svc-kind]')) {
     const row = target.closest('[data-service]');
     const bus = target.value === 'service-bus';
