@@ -8,6 +8,7 @@ import { simulationSettings } from './simulation-settings.mjs';
 import { globMatcher } from './capability-registry.mjs';
 import { pluginBuildFindings, pluginReadinessRequirements } from './plugin-readiness.mjs';
 import { requireRuntimeSources } from './required-argument.mjs';
+import { isUnreadableRootCode } from './solution-schema.mjs';
 
 const PREFLIGHT_STATUSES = Object.freeze(['satisfied', 'missing', 'placeholder', 'unsupported', 'disabled', 'secret']);
 const LEVELS = ['inventory', 'contract', 'behaviour', 'native-qualified'];
@@ -209,7 +210,8 @@ function addScenarioItem(item, push) {
  * catalogue items, local-service probes and provider probes; scenario patterns that match none of those are checked
  * against the capability registry. The registered plug-ins add what they need from this machine (plugin-readiness.mjs):
  * the CLR toolchain and usable, current local builds. A requirement blocks when it is not satisfied and either it is a
- * required local service, or it is in scope and a scenario or `strict` asks for blocking.
+ * required local service or a Solution root that cannot be read (a host refuses to start with it), or it is in scope and
+ * a scenario or `strict` asks for blocking.
  */
 export function buildPreflightReport({
   runtime,
@@ -288,8 +290,11 @@ export function buildPreflightReport({
   const requirements = rows.map((row) => {
     const ids = [row.id, ...(dependents.get(row.id) ?? [])];
     const inScope = matchers ? matchers.some(({ match }) => ids.some(match)) || scoped.has(row.surface) : true;
-    // An unreachable required local service blocks in every mode; a scenario or strict widens blocking to the rest.
-    const required = row.kind === 'local-service' && requiredServices.has(row.id);
+    // An unreachable required local service and an unreadable Solution root block in every mode; a scenario or strict
+    // widens blocking to the rest.
+    const required =
+      (row.kind === 'local-service' && requiredServices.has(row.id)) ||
+      (row.kind === 'solution-source' && isUnreadableRootCode(row.reason));
     return {
       ...row,
       inScope,

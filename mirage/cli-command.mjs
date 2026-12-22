@@ -701,7 +701,10 @@ Live access uses the selected connected browser identity. Exact parity requires 
     } else {
       assertSolutionOrder(args['solution-order'], args.project);
       assertPathOptions(args, INPUT_PATHS);
-      const project = args.project ? await loadProjectConfig(args.project) : null;
+      // Preflight reports a missing Solution folder as a blocking requirement.
+      const project = args.project
+        ? await loadProjectConfig(args.project, { allowMissingSolutions: command === 'preflight' })
+        : null;
       const siteSettings = effectiveSelection(await catalogueSiteMirage(args, cwd, project), args);
       const profileMirage = siteSettings?.mirageConfig;
       const runtime = runtimeSettings(

@@ -20,7 +20,7 @@ import { discoverPacks } from './preset-registry.mjs';
 import { listRuntimePresets } from './presets.mjs';
 import { initialOrganizationState } from './organization-bootstrap.mjs';
 import { loadOrganizationSources } from './solution-runtime-source.mjs';
-import { assertReloadableScan, uninstalledSources } from './solution-schema.mjs';
+import { assertReadableRoots, assertReloadableScan, uninstalledSources } from './solution-schema.mjs';
 import { solutionWatchFilter } from './solution-roots.mjs';
 import {
   dataverseHostStatus,
@@ -311,6 +311,7 @@ function profileDefaultLocation({ setup, project }) {
       selectedPluginRoot: options.selectedPluginRoot,
     });
   let sources = await readSources();
+  assertReadableRoots(sources.scan);
   bootstrapTimings.sourcesMs = Math.round(performance.now() - seedStarted);
   bootstrapTimings.solutionCache = { ...sources.scan.cache?.stats, processHits: sources.scan.cache?.processHits };
   seedStarted = performance.now();

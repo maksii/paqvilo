@@ -1219,7 +1219,15 @@ async function inheritedProjectSettings(raw, base) {
   });
 }
 
-export async function resolveProjectConfig(raw, configFile, { checkSources = true } = {}) {
+/**
+ * `checkSources: false` resolves paths without reading them. `allowMissingSolutions` keeps that for the Solution folders
+ * alone: a report lists a missing one as a finding instead of failing on the project file.
+ */
+export async function resolveProjectConfig(
+  raw,
+  configFile,
+  { checkSources = true, allowMissingSolutions = false } = {},
+) {
   const absoluteConfig = path.resolve(configFile);
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Project configuration must be an object');
   if (!VERSIONS.includes(raw.version))
@@ -1237,7 +1245,8 @@ export async function resolveProjectConfig(raw, configFile, { checkSources = tru
   );
   assertUniqueEntries(portalEntries, 'portal');
   assertUniqueEntries(solutionEntries, 'solution');
-  const resolveSource = (sourcePath, kind, id) => resolveProjectSource(base, checkSources, sourcePath, kind, id);
+  const resolveSource = (sourcePath, kind, id) =>
+    resolveProjectSource(base, checkSources && !(allowMissingSolutions && kind === 'Solution'), sourcePath, kind, id);
   const solutions = await Promise.all(solutionEntries.map((solution) => resolveSolutionEntry(solution, resolveSource)));
   const byId = new Map(solutions.map((solution) => [solution.id, solution]));
   const references = list(raw.references ?? raw.referenceEnvironments, 'references').map((ref, index) =>
@@ -1432,11 +1441,17 @@ export async function bootstrapProject(project, { lcid = project.lcid ?? 1033, c
       pluginAssemblyBuilds: project.pluginAssemblyBuilds ?? null,
       pluginAssemblySources: project.pluginAssemblySources ?? null,
     });
-    const solutionData = await importSolutionData(roots, { scan, schema, sideHashes, lcid });
+    const solutionData = await importSolutionData(roots, {
+      scan,
+      schema,
+      sideHashes,
+      lcid,
+      allowUnreadableRoots: true,
+    });
     portals.push({ ...source, portal, metadata, solutionData, activeProfiles });
   }
   const shared = await loadLayers(project.solutionRoots);
-  const solutionData = await importSolutionData(project.solutionRoots, { ...shared, lcid });
+  const solutionData = await importSolutionData(project.solutionRoots, { ...shared, lcid, allowUnreadableRoots: true });
   await cache.save();
   await portalCache.save();
   cache.release();

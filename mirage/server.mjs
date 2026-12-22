@@ -270,6 +270,7 @@ import {
   scanSolutionSources,
   buildSolutionSchema,
   assertReloadableScan,
+  assertReadableRoots,
   uninstalledSources,
   withoutSolutions,
 } from './lib/solution-schema.mjs';
@@ -1523,6 +1524,7 @@ export async function createSimulator(options) {
     // Every re-scan (reload, deployment profile pin) is checked against the last accepted scan before anything is assigned;
     // a rejected scan never becomes the baseline.
     if (solutionScan) assertReloadableScan(solutionScan, scan);
+    else assertReadableRoots(scan);
     const lcid = project?.lcid ?? dataverseOption?.localeId ?? 1033;
     const sideHashes = solutionSideFileHashes(scan.layers, scan.cache);
     // An unchanged scan reuses the parsed schema and data. Side files sit outside the scan, so each reused object is copied
@@ -5007,7 +5009,7 @@ export async function createSimulator(options) {
     ...(cfg.importDiagnostics ?? []),
     ...(appliedPermissionModel?.diagnostics ?? []),
     ...withStepVerdicts(solutionMetadata.diagnostics ?? [], organizationHost.operations()),
-    // Source loader failures (unreadable roots, invalid XML/YAML) stay visible in status; serve continues, preflight blocks.
+    // Source loader failures (invalid XML/YAML) stay visible in status; serve continues, preflight blocks.
     ...(solutionScan?.diagnostics ?? []).filter((item) => item.severity === 'error' && !item.inventory),
     ...diagnostics,
   ];

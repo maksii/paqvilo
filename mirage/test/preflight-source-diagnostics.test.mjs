@@ -68,7 +68,8 @@ test('an empty directory and a directory holding only a ZIP that is not a Soluti
 
 test('without strict or a scenario a loader failure is reported but does not block', async (t) => {
   const root = await tempDir(t);
-  const report = await preflight({ solutionRoots: [path.join(root, 'absent')], packs: [], env: {} });
+  await fs.writeFile(path.join(root, 'fx_broken.zip'), 'PK invented');
+  const report = await preflight({ solutionRoots: [path.join(root, 'fx_broken.zip')], packs: [], env: {} });
   assert.equal(report.requirements.find((row) => row.kind === 'solution-source').blocking, false);
   assert.equal(preflightExitCode(report), 0);
 });

@@ -1,7 +1,13 @@
 import { requiredArgument } from './required-argument.mjs';
 import { applyCustomColumns } from './dataverse-custom-columns.mjs';
 import { reconcilePermissionDiagnostics, compactBuiltinPresets } from './data.mjs';
-import { scanSolutionSources, buildSolutionSchema, tableFields, tableColumnDefaults } from './solution-schema.mjs';
+import {
+  scanSolutionSources,
+  buildSolutionSchema,
+  tableFields,
+  tableColumnDefaults,
+  assertReadableRoots,
+} from './solution-schema.mjs';
 import { pluralizeEntitySetName, standardTable } from './solution-standard.mjs';
 import { resolveScopedRelationship } from './permissions.mjs';
 import { sourceRecordId } from './source-record-id.mjs';
@@ -94,13 +100,25 @@ function addStateDefaults(mapping, table) {
  * Later layers replace the columns and table properties they export; omitted
  * properties keep earlier values. Unpacked directories, XML files and solution
  * ZIPs are supported; nothing is written outside an optional parse cache.
+ * A root that cannot be read rejects; `allowUnreadableRoots: true` reports it in `diagnostics` instead.
  */
 export async function importSolutionData(
   roots = [],
-  { entities, cacheFile, cache, order = 'explicit', lcid = 1033, scan, schema, sideHashes } = {},
+  {
+    entities,
+    cacheFile,
+    cache,
+    order = 'explicit',
+    lcid = 1033,
+    scan,
+    schema,
+    sideHashes,
+    allowUnreadableRoots = false,
+  } = {},
 ) {
   if (typeof roots === 'string') roots = [roots];
   scan ??= await scanSolutionSources(roots, { cacheFile, cache, order });
+  if (!allowUnreadableRoots) assertReadableRoots(scan);
   schema ??= buildSolutionSchema(scan, { lcid, sideHashes });
 
   const mappings = {};
