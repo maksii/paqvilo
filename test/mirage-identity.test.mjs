@@ -186,6 +186,31 @@ test('whoami prints the identity and exits 0 for a Mirage, and names what answer
   assert.match(remote.lines[0], /not a loopback address\. Mirage answers only on 127\.0\.0\.1: reach .* port forward/);
 });
 
+test('whoami gives a busy Mirage more time than the quick check of a start', async () => {
+  const waits = [];
+  await captured(() =>
+    whoami(
+      null,
+      { url: 'http://127.0.0.1:1' },
+      {
+        identify: async (origin, { timeout }) => {
+          waits.push(timeout);
+          return { state: 'mirage', origin, identity: IDENTITY };
+        },
+        probe: async (url, token, { timeout }) => {
+          waits.push(timeout);
+          return { runtime: null };
+        },
+      },
+    ),
+  );
+  assert.ok(waits.length > 1);
+  assert.ok(
+    waits.every((wait) => wait >= 15_000),
+    String(waits),
+  );
+});
+
 // @test-kind security: any loopback listener can answer the probe; its text must not reach the terminal as escape sequences or extra lines.
 test('control characters in an answer are not printed', () => {
   const hostile = {

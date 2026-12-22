@@ -1613,6 +1613,8 @@ export function whoamiSiteWarning(cfg, args, identity) {
   return `The Mirage at this address runs site ${printable(served)}, not the selected site ${cfg.siteName}: another runtime holds the port.`;
 }
 
+// whoami asks one named address: a closed port refuses at once, so only a busy or silent server uses this time.
+const WHOAMI_TIMEOUT_MS = 15_000;
 const WHOAMI_ERRORS = {
   'not-mirage': 'NOT_MIRAGE',
   'no-answer': 'NO_ANSWER',
@@ -1676,7 +1678,7 @@ function printWhoami(identity, origin, running) {
  */
 async function whoamiRunning({ origin, identity }, probe) {
   for (const url of new Set([origin, identity.runtime?.origins?.administration].filter(Boolean))) {
-    const { runtime } = await probe(url);
+    const { runtime } = await probe(url, null, { timeout: WHOAMI_TIMEOUT_MS });
     if (runtime?.running && runtime.instance?.id === identity.instance?.id) return runtime.running;
   }
   return null;
@@ -1685,7 +1687,7 @@ async function whoamiRunning({ origin, identity }, probe) {
 /** `mirage whoami`: which Mirage serves an address. Exit status 0 when a Mirage answered, else 1. */
 export async function whoami(cfg, args, { identify = identifyMirage, probe = probeRuntime } = {}) {
   const address = whoamiAddress(cfg, args);
-  const answer = await identify(address);
+  const answer = await identify(address, { timeout: WHOAMI_TIMEOUT_MS });
   const ok = answer.state === 'mirage';
   const running = ok ? await whoamiRunning(answer, probe) : null;
   const warning = ok ? whoamiSiteWarning(cfg, args, answer.identity) : null;
