@@ -412,6 +412,30 @@ test('a signed upload PUT reads its bounded anonymous request stream and commits
   assert.equal(await stored.text(), 'stream body');
 });
 
+test('AutoMapEntity maps the columns a Solution source defines', async (t) => {
+  const h = await startServer({
+    extendState: (state) => {
+      state.mappings.contoso_other = {
+        logicalName: 'contoso_other',
+        entitySet: 'contoso_others',
+        idColumn: 'contoso_otherid',
+        fieldMetadata: { name: { dataverseType: 'nvarchar' }, status: { dataverseType: 'int' } },
+      };
+      state.tables.entitymap = [
+        { entitymapid: IMPORT, sourceentityname: 'contoso_widget', targetentityname: 'contoso_other' },
+      ];
+    },
+  });
+  ownedFixture(t).add(() => h.close());
+  assert.equal((await h.send('POST', '/AutoMapEntity', { EntityMapId: IMPORT })).status, 204);
+  assert.deepEqual(
+    h.store.state.tables.attributemap
+      .map((row) => row.targetattributename)
+      .filter((name) => /^(?:name|status)$/.test(name)),
+    ['name', 'status'],
+  );
+});
+
 test('a cascade creates one bin snapshot, restores through the root Target, and preserves rows on a key conflict', async (t) => {
   const child = 'eeeeeeee-0000-0000-0000-000000000001';
   const h = await startServer({

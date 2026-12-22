@@ -72,6 +72,7 @@ import { OPTION_LIST, addStateColumns, editedChoices, isStateColumn, withEditedO
 import { readSolutionSource } from './solution-source-archive.mjs';
 import { zipOf } from './zip-writer.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
+import { isSecuredField } from './dataverse-fls.mjs';
 import { organizationRecord } from './organization-context.mjs';
 import {
   createOneToMany,
@@ -255,36 +256,103 @@ const SYSTEM_COLUMNS = new Set([
   'utcconversiontimezonecode',
 ]);
 
-function attributeXml(name, field, primary) {
+const MEDIA = new Set(['file', 'image']);
+const LOOKUPS = new Set(['lookup', 'customer']);
+// The lookups a solution carries as columns: the ones a relationship of the table made, not the platform's own.
+const isExportedLookup = (name, field) =>
+  LOOKUPS.has(field?.dataverseType) && !SYSTEM_COLUMNS.has(name) && field.columnMetadata?.isCustomField !== false;
+
+// DisplayMask: where the column shows, and whether it is the primary image or name. A column keeps the mask it was imported
+// with; the settings changed since win.
+function displayMaskOf(name, field, primary, shown) {
   const f = field.columnMetadata ?? {};
+  const tokens = new Set(
+    String(f.displayMask ?? '')
+      .split('|')
+      .filter(Boolean),
+  );
+  const set = (token, value) => {
+    if (value === true) tokens.add(token);
+    else if (value === false) tokens.delete(token);
+  };
+  if (field.dataverseType === 'image') set('PrimaryImage', f.isPrimaryImage);
+  set('ValidForAdvancedFind', f.isValidForAdvancedFind);
+  set('ValidForForm', shown?.IsValidForForm ?? (primary ? true : undefined));
+  set('ValidForGrid', shown?.IsValidForGrid);
+  if (primary) for (const token of ['ValidForRead', 'PrimaryName']) tokens.add(token);
+  return [...tokens].join('|');
+}
+
+/** The file of a calculated, rollup or formula column's definition in the archive: { name, data }, or null. */
+function formulaFile(logical, name, { formulaDefinition: text }) {
+  if (!text) return null;
+  const xaml = /^\s*(?:<\?xml|<)/.test(text);
+  return xaml
+    ? { name: `Formulas/${logical}-${name}.xaml`, data: Buffer.from(text, 'utf8') }
+    : { name: `Formulas/${logical}-${name}.yaml`, data: Buffer.from(`${name}: ${JSON.stringify(text)}\n`, 'utf8') };
+}
+
+// The choice of a column: the name of its global set, or the options of its own.
+function columnOptionsXml(field, type, schemaName) {
+  const set = field.columnMetadata?.optionSet;
+  const setName = field.globalOptionSet ?? (set?.isGlobal ? set.name : null);
+  if (setName) return el('OptionSetName', setName);
+  if (!set?.options?.length) return '';
+  return `<optionset Name="${esc(set.name ?? schemaName)}">${[
+    el('OptionSetType', set.type ?? (type === 'bit' ? 'bit' : 'picklist')),
+    labelRows('displaynames', set.displayLabels, 'displayname'),
+    labelRows('Descriptions', set.descriptionLabels, 'Description'),
+    `<options>${set.options.map(optionXmlOf).join('')}</options>`,
+  ].join('')}</optionset>`;
+}
+
+// The facts an export writes for a column: its column metadata, or what a created lookup keeps on the field itself.
+const exportedFacts = (field, name) => ({
+  schemaName: field.schemaName ?? name,
+  requiredLevel: field.requiredLevel,
+  labels: field.labels ?? (field.label ? { [DEFAULT_LCID]: field.label } : {}),
+  descriptionLabels: field.descriptionLabels,
+  autoNumberFormat: field.autoNumberFormat,
+  ...Object.fromEntries(Object.entries(field.columnMetadata ?? {}).filter(([, value]) => value != null)),
+});
+const limitsXml = (f, type) =>
+  MEDIA.has(type)
+    ? el('MaxValue', f.maxSizeInKB ?? f.maxValue) // the size limit of a file or image, in KB
+    : el('MinValue', f.minValue) + el('MaxValue', f.maxValue);
+
+function attributeXml(mapping, logical, name, { primary = false, formulas }) {
+  const field = mapping.fields[name];
+  const f = exportedFacts(field, name);
   const type = field.dataverseType;
-  const setName = field.globalOptionSet ?? (f.optionSet?.isGlobal ? f.optionSet.name : null);
-  const options = f.optionSet?.options ?? [];
-  const optionXml =
-    !setName && options.length
-      ? `<optionset Name="${esc(f.schemaName ?? name)}"><options>${options
-          .map((o) => '<option value="' + Number(o.value) + '">' + labelRows('labels', o.labels, 'label') + '</option>')
-          .join('')}</options></optionset>`
-      : '';
-  // Member order as a Dataverse export writes it: Type, Name, LogicalName, RequiredLevel, DisplayMask, IsCustomField, the labels,
-  // then Format, Behavior, MaxLength, MinValue, MaxValue and the option set. Accuracy stays (the reader takes it for precision).
-  return `<attribute PhysicalName="${esc(f.schemaName ?? name)}">${[
+  const formula = formulaFile(logical, name, f);
+  if (formula) formulas?.set(formula.name, formula);
+  // Member order as a Dataverse export writes it: Type, Name, LogicalName, RequiredLevel, DisplayMask, IsCustomField, the audit,
+  // security, filter and number settings, the labels, then Format, Behavior, MaxLength, MinValue, MaxValue, the default and the
+  // option set. Accuracy stays (the reader takes it for precision).
+  return `<attribute PhysicalName="${esc(f.schemaName)}">${[
     el('Type', type),
-    el('Name', f.schemaName ?? name),
+    el('Name', f.schemaName),
     el('LogicalName', name),
     el('RequiredLevel', f.requiredLevel),
-    primary ? el('DisplayMask', 'ValidForForm|ValidForRead|PrimaryName') : '',
+    el('DisplayMask', displayMaskOf(name, field, primary, mapping.dataverseMetadata?.attributes?.[name])),
     el('IsCustomField', 1),
+    optionalBooleanXml(f.isAuditEnabled, 'IsAuditEnabled'),
+    optionalBooleanXml(isSecuredField(field) || f.isSecured, 'IsSecured'),
+    formula ? el('SourceType', f.sourceType) : '',
+    optionalBooleanXml(f.isGlobalFilterEnabled, 'IsGlobalFilterEnabled'),
+    optionalBooleanXml(f.isSortableEnabled, 'IsSortableEnabled'),
+    el('AutoNumberFormat', f.autoNumberFormat),
+    formula ? el('FormulaDefinitionFileName', `/${formula.name}`) : '',
     labelRows('displaynames', f.labels, 'displayname'),
     labelRows('Descriptions', f.descriptionLabels, 'Description'),
     el('Format', f.format),
     field.dateTimeBehavior ? el('Behavior', BEHAVIOR_NUMBER[field.dateTimeBehavior] ?? 1) : '',
-    f.maxLength != null ? el('MaxLength', f.maxLength) : '',
-    f.precision != null ? el('Accuracy', f.precision) : '',
-    f.minValue != null ? el('MinValue', f.minValue) : '',
-    (f.maxValue ?? f.maxSizeInKB) != null ? el('MaxValue', f.maxValue ?? f.maxSizeInKB) : '', // file and image: MaxSizeInKB
-    setName ? el('OptionSetName', setName) : '',
-    optionXml,
+    el('MaxLength', f.maxLength),
+    el('Accuracy', f.precision),
+    el('AccuracySource', f.precisionSource),
+    limitsXml(f, type),
+    el('AppDefaultValue', f.defaultFormValue ?? f.appDefaultValue),
+    columnOptionsXml(field, type, f.schemaName),
   ].join('')}</attribute>`;
 }
 
@@ -310,7 +378,7 @@ function stateColumnXml(name, field) {
   ].join('')}</attribute>`;
 }
 
-function entityXml(mapping, logical, names) {
+function entityXml(mapping, logical, names, formulas) {
   const dm = mapping.dataverseMetadata ?? {};
   const labels = dm.labels ?? {};
   const attributes = [];
@@ -318,8 +386,9 @@ function entityXml(mapping, logical, names) {
     const field = mapping.fields?.[name];
     if (!field || name === mapping.idColumn) continue;
     const primary = name === mapping.nameColumn;
-    if (!primary && ATTRIBUTE_ODATA[field.dataverseType] === undefined) continue; // lookups travel as relationships
-    attributes.push(attributeXml(name, field, primary));
+    // A lookup is made by its relationship; its attribute brings the name, labels and settings.
+    if (!primary && ATTRIBUTE_ODATA[field.dataverseType] === undefined && !isExportedLookup(name, field)) continue;
+    attributes.push(attributeXml(mapping, logical, name, { primary, formulas }));
   }
   for (const name of ['statecode', 'statuscode'])
     if (mapping.fields?.[name] && isStateColumn(mapping, name))
@@ -330,7 +399,7 @@ function entityXml(mapping, logical, names) {
   return `<Entity><Name LocalizedName="${esc(displayName)}" OriginalName="${esc(logical)}" /><EntityInfo><entity Name="${esc(logical)}">${[
     labelRows('LocalizedNames', labels.DisplayName, 'LocalizedName'),
     labelRows('LocalizedCollectionNames', labels.DisplayCollectionName, 'LocalizedName'),
-    labelRows('Descriptions', {}, 'Description'),
+    labelRows('Descriptions', labels.Description, 'Description'),
     `<attributes>${attributes.join('')}</attributes>`,
     `<EntityKeys>${(mapping.alternateKeys ?? [])
       .filter((key) => !key.builtIn)
@@ -397,7 +466,8 @@ function relationshipXml(state, schemaName, sides) {
   }
   const referencing = sides.find((side) => side.rel.many === false);
   const { logical, nav, rel } = referencing;
-  const lookupSchema = state.mappings[logical]?.fields?.[rel.from]?.columnMetadata?.schemaName ?? rel.from;
+  const lookup = state.mappings[logical]?.fields?.[rel.from];
+  const lookupSchema = lookup?.columnMetadata?.schemaName ?? lookup?.schemaName ?? rel.from;
   // Member order as a Dataverse export writes it. ReferencedAttributeName is kept although a Dataverse export omits it: the
   // reader and createOneToMany take the referenced column from it.
   return `<EntityRelationship Name="${esc(schemaName)}">${[
@@ -445,26 +515,28 @@ function menuXml(menu) {
   ].join('');
 }
 
+// One option of a choice, with its colour, description and the facts an import kept.
+function optionXmlOf(option) {
+  let external = '';
+  if (option.externalValue !== undefined) external = ' ExternalValue="' + esc(option.externalValue) + '"';
+  let hidden = '';
+  if (option.isHidden !== undefined) hidden = ' IsHidden="' + (option.isHidden ? 1 : 0) + '"';
+  if (option.color) hidden += ' Color="' + esc(option.color) + '"';
+  const described = Object.keys(option.descriptionLabels ?? {}).length > 0;
+  return (
+    '<option value="' +
+    Number(option.value) +
+    '"' +
+    external +
+    hidden +
+    '>' +
+    labelRows('labels', option.labels, 'label') +
+    (described ? labelRows('Descriptions', option.descriptionLabels, 'Description') : '') +
+    '</option>'
+  );
+}
+
 function optionSetXml(set) {
-  const renderOption = (option) => {
-    let external = '';
-    if (option.externalValue !== undefined) external = ' ExternalValue="' + esc(option.externalValue) + '"';
-    let hidden = '';
-    if (option.isHidden !== undefined) hidden = ' IsHidden="' + (option.isHidden ? 1 : 0) + '"';
-    if (option.color) hidden += ' Color="' + esc(option.color) + '"';
-    const described = Object.keys(option.descriptionLabels ?? {}).length > 0;
-    return (
-      '<option value="' +
-      Number(option.value) +
-      '"' +
-      external +
-      hidden +
-      '>' +
-      labelRows('labels', option.labels, 'label') +
-      (described ? labelRows('Descriptions', option.descriptionLabels, 'Description') : '') +
-      '</option>'
-    );
-  };
   return `<optionset Name="${esc(set.name)}">${[
     el('OptionSetType', 'picklist'),
     el('IsGlobal', 1),
@@ -472,7 +544,7 @@ function optionSetXml(set) {
     el('IntroducedVersion', set.introducedVersion),
     labelRows('displaynames', set.displayLabels, 'displayname'),
     labelRows('Descriptions', set.descriptionLabels, 'Description'),
-    `<options>${(set.options ?? []).map(renderOption).join('')}</options>`,
+    `<options>${(set.options ?? []).map(optionXmlOf).join('')}</options>`,
   ].join('')}</optionset>`;
 }
 
@@ -673,19 +745,21 @@ function applyEditedOptions(entity, edits) {
 }
 
 // The columns the metadata API added to a table that a source defines.
-function sourceTableChangesXml(state, mapping, logical, entity) {
+function sourceTableChangesXml(state, mapping, logical, entity, members, formulas) {
   const stated = new Set(
     (child(headerOf(entity), 'attributes')?.children ?? []).map((attribute) =>
       lower(childText(attribute, 'LogicalName') ?? attribute.attrs.PhysicalName),
     ),
   );
   const isFileName = (name) => mapping.fields[/^(.+)_name$/.exec(name)?.[1]]?.dataverseType === 'file'; // comes with its file
-  const added = Object.keys(state.dataverse?.customColumns?.[logical] ?? {}).filter(
-    (name) =>
-      !stated.has(name) && !isFileName(name) && ATTRIBUTE_ODATA[mapping.fields?.[name]?.dataverseType] !== undefined,
-  );
+  const added = [
+    ...Object.keys(state.dataverse?.customColumns?.[logical] ?? {}).filter(
+      (name) => !isFileName(name) && ATTRIBUTE_ODATA[mapping.fields?.[name]?.dataverseType] !== undefined,
+    ),
+    ...members.filter((name) => isExportedLookup(name, mapping.fields?.[name])),
+  ].filter((name) => !stated.has(name));
   return `<Entity><EntityInfo><entity Name="${esc(headerOf(entity)?.attrs.Name ?? logical)}"><attributes>${added
-    .map((name) => attributeXml(name, mapping.fields[name], false))
+    .map((name) => attributeXml(mapping, logical, name, { formulas }))
     .join('')}</attributes></entity></EntityInfo></Entity>`;
 }
 
@@ -728,7 +802,7 @@ function importedRoots(entries, roots) {
 
 const XML_HEAD = '<?xml version="1.0" encoding="utf-8"?>';
 
-function addArchiveTable(state, logical, intersect, attributes, { roots, entities, source }) {
+function addArchiveTable(state, logical, intersect, attributes, { roots, entities, source, formulas, imageConfigs }) {
   const mapping = state.mappings?.[logical];
   if (!mapping || intersect.tables.has(logical)) return;
   const members = attributes.get(lower(logical)) ?? [];
@@ -736,8 +810,15 @@ function addArchiveTable(state, logical, intersect, attributes, { roots, entitie
   const primary = lower(mapping.nameColumn ?? '');
   const columns = primary && !members.includes(primary) ? [primary, ...members] : members;
   entities.push(
-    sourced ? sourceTableChangesXml(state, mapping, logical, sourced) : entityXml(mapping, logical, columns),
+    sourced
+      ? sourceTableChangesXml(state, mapping, logical, sourced, members, formulas)
+      : entityXml(mapping, logical, columns, formulas),
   );
+  for (const name of columns)
+    if (mapping.fields?.[name]?.dataverseType === 'image' && mapping.fields[name].canStoreFullImage === true)
+      imageConfigs.push(
+        `<AttributeImageConfig>${el('attributelogicalname', name)}${el('parententitylogicalname', logical)}${el('canstorefullimage', 1)}</AttributeImageConfig>`,
+      );
   roots.push(`<RootComponent type="1" schemaName="${esc(logical)}" behavior="0" />`);
 }
 
@@ -798,7 +879,9 @@ async function buildSolutionArchive(api, row, { managed = false } = {}) {
   const roots = [],
     entities = [],
     relationships = [],
-    optionSets = [];
+    optionSets = [],
+    imageConfigs = [],
+    formulas = new Map();
   const declared = declaredSets(api);
   const seen = new Set();
   const uniqueEntries = { seen, tables: intersect };
@@ -810,6 +893,8 @@ async function buildSolutionArchive(api, row, { managed = false } = {}) {
       optionSets,
       source,
       declared,
+      imageConfigs,
+      formulas,
     });
   addSolutionMemberRoots(state, row.solutionid, roots);
   latestSolutionAssetEntries(state, row.solutionid); // verify every persisted entry before exporting
@@ -859,6 +944,7 @@ async function buildSolutionArchive(api, row, { managed = false } = {}) {
     `<optionsets>${optionSets.join('')}</optionsets>`,
     empty('CustomControls'),
     empty('EntityDataProviders'),
+    imageConfigs.length ? `<AttributeImageConfigs>${imageConfigs.join('')}</AttributeImageConfigs>` : '',
     `<Languages><Language>${DEFAULT_LCID}</Language></Languages>`,
   ].join('')}</ImportExportXml>`;
   const types = `${XML_HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml" /></Types>`;
@@ -866,6 +952,8 @@ async function buildSolutionArchive(api, row, { managed = false } = {}) {
     ...(source?.files ?? []).filter(({ name }) => !payload.some((entry) => lower(entry.name) === lower(name))),
     ...mergeSolutionCustomizationEntries(payload, customizations, state, source?.root),
   ];
+  for (const formula of formulas.values())
+    if (!files.some(({ name }) => lower(name) === lower(formula.name))) files.push(formula);
   return zipOf([
     { name: '[Content_Types].xml', data: Buffer.from(types, 'utf8') },
     { name: 'solution.xml', data: Buffer.from(manifest, 'utf8') },
@@ -888,6 +976,23 @@ function readArchive(base64) {
     // The XML reader refuses a damaged or DOCTYPE-carrying component file with a plain error.
     throw error instanceof DataError ? error : invalid(`The solution file is invalid: ${error.message}`);
   }
+}
+
+// Adds what other parts of the archive state about a column: the definition of a formula, calculated or rollup column, in a
+// file of its own, and whether an image column stores the full image (AttributeImageConfigs).
+function completeAttributes(documents) {
+  const withFormula = solutionFormulaResolver(documents, []);
+  const images = new Map(
+    documents
+      .flatMap((doc) => doc.facts.imageConfigs ?? [])
+      .map((config) => [`${config.entity}.${config.attribute}`, config.canStoreFullImage]),
+  );
+  for (const entity of documents.flatMap((doc) => doc.facts.entities ?? []))
+    entity.attributes = entity.attributes.map((attribute) => {
+      const complete = withFormula(entity.logicalName, attribute),
+        full = images.get(`${entity.logicalName}.${attribute.name}`);
+      return attribute.type === 'image' && full !== undefined ? { ...complete, canStoreFullImage: full } : complete;
+    });
 }
 
 function readArchiveParts(base64) {
@@ -926,10 +1031,7 @@ function readArchiveParts(base64) {
       archive.payloadComponents.push(...solutionDocumentComponents(entry.data.toString('utf8'), entry));
   }
   const documents = docs.map((doc) => ({ ...doc, file: doc.name, facts: parseSchemaDocument(doc.xml, doc) }));
-  // A formula, calculated or rollup column names the file that holds its definition.
-  const withFormula = solutionFormulaResolver(documents, []);
-  for (const entity of documents.flatMap((doc) => doc.facts.entities ?? []))
-    entity.attributes = entity.attributes.map((attribute) => withFormula(entity.logicalName, attribute));
+  completeAttributes(documents);
   for (const doc of documents) {
     const { facts } = doc;
     if (facts.solution) archive.manifest = { solution: facts.solution, xml: doc.xml };
@@ -973,6 +1075,81 @@ function importableAttributes(entity) {
   );
 }
 
+// A file or image column: its size limit (0 on a file column is the default, as when the column is created), and what an
+// image column stores.
+const DEFAULT_FILE_KB = 32768;
+function mediaBody(a, body) {
+  if (a.maxSizeInKB) body.MaxSizeInKB = a.maxSizeInKB;
+  else if (a.maxSizeInKB === 0 && a.type === 'file') body.MaxSizeInKB = DEFAULT_FILE_KB;
+  if (a.type !== 'image') return;
+  if (a.canStoreFullImage !== undefined) body.CanStoreFullImage = a.canStoreFullImage;
+  if (/(?:^|\|)PrimaryImage(?:\||$)/i.test(a.displayMask ?? '')) body.IsPrimaryImage = true;
+}
+
+// The options a column's definition writes, with their colour and description.
+const optionBody = (option) => ({
+  Label: blockOf(option?.labels),
+  ...(option?.color ? { Color: option.color } : {}),
+  ...(option?.descriptionLabels ? { Description: blockOf(option.descriptionLabels) } : {}),
+});
+
+function choiceBody(a, body) {
+  if (a.optionSetName && !a.optionSet) body[IMPORTED_GLOBAL_SET] = a.optionSetName;
+  else
+    body.OptionSet = {
+      Options: (a.optionSet?.options ?? []).map((option) => ({ Value: option.value, ...optionBody(option) })),
+    };
+  const value = Number(a.appDefaultValue);
+  if (a.type === 'picklist' && a.appDefaultValue && Number.isInteger(value)) body.DefaultFormValue = value;
+}
+function booleanBody(a, body) {
+  const option = (value) => optionBody(a.optionSet?.options?.find((o) => o.value === value));
+  body.OptionSet = { TrueOption: option(1), FalseOption: option(0) };
+  if (['0', '1'].includes(a.appDefaultValue)) body.DefaultValue = a.appDefaultValue === '1';
+}
+function lengthBody(a, body) {
+  if (a.maxLength != null) body.MaxLength = a.maxLength;
+}
+function textBody(a, body) {
+  lengthBody(a, body);
+  body.FormatName = { Value: a.format ?? 'Text' };
+  if (a.autoNumberFormat) body.AutoNumberFormat = a.autoNumberFormat;
+}
+function rangeBody(a, body) {
+  if (a.minValue != null) body.MinValue = a.minValue;
+  if (a.maxValue != null) body.MaxValue = a.maxValue;
+}
+function precisionBody(a, body) {
+  rangeBody(a, body);
+  if (a.precision != null) body.Precision = a.precision;
+}
+function moneyBody(a, body) {
+  precisionBody(a, body);
+  if (a.precisionSource != null) body.PrecisionSource = a.precisionSource;
+}
+function dateBody(a, body) {
+  body.Format = a.format ?? 'DateAndTime';
+  body.DateTimeBehavior = { Value: a.dateTimeBehavior ?? BEHAVIOR_NAME[1] };
+}
+// An export states the storage size of an image as its MaxLength and the limit of a file or image as MaxValue, so each type
+// takes only the properties it defines.
+const TYPE_BODY = {
+  nvarchar: textBody,
+  memo: lengthBody,
+  ntext: lengthBody,
+  int: rangeBody,
+  bigint: rangeBody,
+  decimal: precisionBody,
+  float: precisionBody,
+  money: moneyBody,
+  datetime: dateBody,
+  picklist: choiceBody,
+  multiselectpicklist: choiceBody,
+  bit: booleanBody,
+  file: mediaBody,
+  image: mediaBody,
+};
+
 function attributeBody(a, primary) {
   const body = {
     '@odata.type': `#Microsoft.Dynamics.CRM.${ATTRIBUTE_ODATA[a.type]}AttributeMetadata`,
@@ -982,28 +1159,9 @@ function attributeBody(a, primary) {
     RequiredLevel: a.requiredLevel ?? 'none',
   };
   if (primary) body.IsPrimaryName = true;
-  if (a.maxLength != null) body.MaxLength = a.maxLength;
-  if (a.precision != null) body.Precision = a.precision;
-  if (a.minValue != null) body.MinValue = a.minValue;
-  if (a.maxValue != null) body.MaxValue = a.maxValue;
-  if (a.type === 'nvarchar') body.FormatName = { Value: a.format ?? 'Text' };
-  if (a.type === 'datetime') {
-    body.Format = a.format ?? 'DateAndTime';
-    body.DateTimeBehavior = { Value: a.dateTimeBehavior ?? BEHAVIOR_NAME[1] };
-  }
-  if (a.type === 'picklist' || a.type === 'multiselectpicklist') {
-    if (a.optionSetName && !a.optionSet) body[IMPORTED_GLOBAL_SET] = a.optionSetName;
-    else
-      body.OptionSet = {
-        Options: (a.optionSet?.options ?? []).map((o) => ({ Value: o.value, Label: blockOf(o.labels) })),
-      };
-  }
-  if (a.type === 'bit') {
-    const option = (value) => ({
-      Label: blockOf((a.optionSet?.options ?? []).find((o) => o.value === value)?.labels ?? {}),
-    });
-    body.OptionSet = { TrueOption: option(1), FalseOption: option(0) };
-  }
+  if (a.isSecured !== undefined) body.IsSecured = a.isSecured;
+  if (a.isAuditEnabled !== undefined) body.IsAuditEnabled = { Value: a.isAuditEnabled };
+  TYPE_BODY[a.type]?.(a, body);
   return body;
 }
 
@@ -1020,7 +1178,7 @@ function entityBody(entity, attributes) {
     SchemaName: entity.schemaName ?? entity.logicalName,
     DisplayName: blockOf(NS_NAME(entity.labels, entity.logicalName)),
     DisplayCollectionName: blockOf(NS_NAME(entity.collectionLabels ?? entity.labels, entity.logicalName)),
-    Description: blockOf({}),
+    Description: blockOf(entity.descriptionLabels ?? {}),
     OwnershipType: /user/i.test(entity.ownership ?? '') ? 'UserOwned' : 'OrganizationOwned',
     IsActivity: entity.isActivity === true,
     HasActivities: false,
@@ -1039,7 +1197,15 @@ function globalSetBody(set) {
   };
 }
 
-function relationshipBodies(rel) {
+// What a lookup's own attribute states about it: the lookup is created with them.
+const lookupBody = (attribute) => ({
+  ...(attribute?.schemaName ? { SchemaName: attribute.schemaName } : {}),
+  ...(attribute?.labels ? { DisplayName: blockOf(attribute.labels) } : {}),
+  ...(attribute?.descriptionLabels ? { Description: blockOf(attribute.descriptionLabels) } : {}),
+  ...(attribute?.requiredLevel ? { RequiredLevel: attribute.requiredLevel } : {}),
+});
+
+function relationshipBodies(rel, attribute) {
   if (rel.type === 'one-to-many') {
     return {
       kind: 'one-to-many',
@@ -1055,6 +1221,7 @@ function relationshipBodies(rel) {
         Lookup: {
           SchemaName: rel.referencingAttributeSchemaName ?? rel.referencingAttribute,
           LogicalName: rel.referencingAttribute,
+          ...lookupBody(attribute),
         },
       },
       entity: rel.referencingEntity,
@@ -1080,7 +1247,7 @@ function relationshipBodies(rel) {
 const entityLayerBody = (entity) => ({
   DisplayName: blockOf(NS_NAME(entity.labels, entity.logicalName)),
   DisplayCollectionName: blockOf(NS_NAME(entity.collectionLabels ?? entity.labels, entity.logicalName)),
-  Description: blockOf({}),
+  Description: blockOf(entity.descriptionLabels ?? {}),
   IsActivity: entity.isActivity === true,
   HasNotes: entity.relatedNotes === true,
 });
@@ -1244,7 +1411,9 @@ function copyEntityAttributeMetadata(state, mapping, logical, attributes, outcom
   for (const source of attributes) {
     if (outcome.get(source.name) === 'kept') continue;
     const field = mapping.fields[source.name];
-    field.columnMetadata = { ...field.columnMetadata, ...structuredClone(source) };
+    // A size of 0 stands for the default, which the created column has.
+    const { maxSizeInKB, ...facts } = structuredClone(source);
+    field.columnMetadata = { ...field.columnMetadata, ...facts, ...(maxSizeInKB ? { maxSizeInKB } : {}) };
     state.dataverse ??= {};
     state.dataverse.customColumns ??= {};
     state.dataverse.customColumns[logical] ??= {};
@@ -1379,7 +1548,7 @@ function applyRelationships(api, state, archive, managed, log, members, layers) 
   for (const rel of archive.relationships) {
     const attribute = attributes.get(`${rel.referencingEntity}.${rel.referencingAttribute}`);
     if (isPlatformRelationship(rel, attribute)) continue;
-    const bodies = relationshipBodies(rel);
+    const bodies = relationshipBodies(rel, attribute);
     const { entity } = bodies;
     const existed = relationshipSides(state, rel.schemaName).length > 0;
     if (!existed) createRelationship(api, state, rel, bodies, attribute, created);
@@ -1397,11 +1566,22 @@ function applyRelationships(api, state, archive, managed, log, members, layers) 
   }
 }
 
+// The facts a created lookup has by itself; a Dataverse export states more of it.
+const CREATED_LOOKUP_FACTS = new Set([
+  'name',
+  'schemaName',
+  'type',
+  'isCustomField',
+  'labels',
+  'descriptionLabels',
+  'requiredLevel',
+]);
 function applyLookupFacts(field, attribute) {
   field.dataverseType = attribute.type; // a customer column is one by its definition, not by its number of targets
   const label = pickLabel(attribute.labels, DEFAULT_LCID);
   if (label) field.label = label;
-  field.columnMetadata = structuredClone(attribute);
+  if (Object.keys(attribute).some((fact) => !CREATED_LOOKUP_FACTS.has(fact)))
+    field.columnMetadata = structuredClone(attribute);
 }
 
 function copyRelationshipFacts(sides, rel) {

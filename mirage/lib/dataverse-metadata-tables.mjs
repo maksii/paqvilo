@@ -13,6 +13,7 @@ import { randomUUID } from 'node:crypto';
 import { calculatedDefinitionError, isCalculatedXaml } from './calculated-xaml.mjs';
 import { applyCustomColumns } from './dataverse-custom-columns.mjs';
 import { addStateColumns } from './column-options.mjs';
+import { isSecuredField } from './dataverse-fls.mjs';
 import { createMetadataService } from './dataverse-metadata.mjs';
 import {
   addActivityRelationships,
@@ -358,6 +359,11 @@ function applyFormulaDefinition(attr, facts) {
     facts.formulaDefinition = attr.FormulaDefinition;
   }
 }
+// The default a choice column is created with; a multiselect column has none.
+const defaultChoiceOf = (attr, dataverseType) =>
+  dataverseType === 'picklist' && Number.isInteger(attr.DefaultFormValue)
+    ? { defaultFormValue: attr.DefaultFormValue }
+    : {};
 function columnField(api, attr, dataverseType, schemaName, primary) {
   const facts = {
     type: dataverseType,
@@ -417,6 +423,7 @@ function columnField(api, attr, dataverseType, schemaName, primary) {
     case 'multiselectpicklist':
       facts.optionSet = optionSetOf(api, attr);
       if (facts.optionSet.isGlobal) field.globalOptionSet = facts.optionSet.name;
+      Object.assign(facts, defaultChoiceOf(attr, dataverseType));
       break;
     case 'file':
       facts.maxSizeInKB = attr.MaxSizeInKB ?? null;
@@ -481,6 +488,13 @@ function assertCalculatedFormula(attr, name) {
   if (calculated && calculatedDefinitionError(attr.FormulaDefinition))
     throw fail(`The ${name} field has an invalid XAML formula definition.`, 400, 'InvalidRequest', '0x80060424');
 }
+// The default of a new column's rows and the stamps of a created one. An imported Yes/No column has the default its
+// solution states; without one, a new row keeps it empty.
+function finishColumn(api, mapping, name, field, { attr, imported }) {
+  if (!imported || attr.DefaultValue !== undefined) syncBooleanDefault(mapping, name, field);
+  if (!imported) stampCreatedColumn(api, mapping, name, field.dataverseType);
+}
+
 // Adds one column to a mapping and returns its logical name. A File column also gets <col>_name.
 // system: an elastic table's own column (partitionid, ttlinseconds): managed, not customizable, and no SchemaName prefix.
 function addColumn(api, mapping, table, attr, { primary = false, system = false, imported = false } = {}) {
@@ -518,10 +532,7 @@ function addColumn(api, mapping, table, attr, { primary = false, system = false,
   delete api.store.state.dataverse?.editedOptions?.[table]?.[name];
   if (mapping.editedOptions?.[name]) mapping.editedOptions = { ...mapping.editedOptions, [name]: undefined };
   remember(api.store.state, table, mapping, name, field);
-  if (!system && !imported) {
-    syncBooleanDefault(mapping, name, field);
-    stampCreatedColumn(api, mapping, name, dataverseType);
-  }
+  if (!system) finishColumn(api, mapping, name, field, { attr, imported });
   if (field.columnMetadata?.isPrimaryImage === true) claimPrimaryImage(api.store.state, table, mapping, name);
   if (dataverseType === 'file') {
     remember(api.store.state, table, mapping, `${name}_name`, {
@@ -869,6 +880,8 @@ export function replaceColumn(c, key, name, body) {
   const field = mapping.fields?.[name];
   delete mapping.fields?.[name];
   if (field?.dataverseType === 'file') delete mapping.fields[`${name}_name`]; // created with the file column
+  // A definition that does not state IsSecured never opens a secured column.
+  if (body.IsSecured === undefined && isSecuredField(field)) body = { ...body, IsSecured: true };
   return createColumn(c, key, body, { primary: field?.columnMetadata?.isPrimaryName === true });
 }
 

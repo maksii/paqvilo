@@ -55,7 +55,7 @@ import {
 } from './solution-standard.mjs';
 
 /** Bump when parsed facts change shape so cached results are never reused. */
-export const SCHEMA_PARSER_ID = 'schema@29';
+export const SCHEMA_PARSER_ID = 'schema@30';
 // Cache JSON and shared structuredClone results deliberately contain no
 // constructor text. Rehydrate just that execution input from the local source;
 // public facts and their cached metadata remain unchanged.
@@ -765,6 +765,7 @@ function entityFacts(node, info) {
     isIntersect: bit(h('IsIntersect')),
     labels: labelsOf(child(header, 'LocalizedNames')),
     collectionLabels: labelsOf(child(header, 'LocalizedCollectionNames')),
+    descriptionLabels: descriptionsOf(header),
     // Virtual tables (a data source, e.g. SharePoint through the virtual connector) have
     // no standard system columns: their definition is complete with the primary key.
     isVirtual: isVirtual(),

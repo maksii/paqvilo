@@ -332,6 +332,56 @@ test('creating a calculated column refuses a bare literal operand and accepts th
   assert.equal(calculatedDefinitionError(EXPORTED), null);
 });
 
+test('an export carries the definition of a calculated column, and its import computes the column', async (t) => {
+  const source = await session(t),
+    target = await session(t);
+  const post = (organization, route, body, headers) => organization.call(route, { method: 'POST', body, headers });
+  const publisher = await post(source, 'publishers', {
+    uniquename: 'contoso',
+    friendlyname: 'Contoso',
+    customizationprefix: 'xy',
+    customizationoptionvalueprefix: 12345,
+  });
+  assert.equal(publisher.status, 204);
+  const { publisherid } = (await source.call("publishers?$filter=uniquename eq 'contoso'")).body.value[0];
+  const solution = { uniquename: 'contoso', friendlyname: 'Contoso', version: '1.0.0.0' };
+  const owner = { 'publisherid@odata.bind': `/publishers(${publisherid})` };
+  assert.equal((await post(source, 'solutions', { ...solution, ...owner })).status, 204);
+  const column = {
+    '@odata.type': 'Microsoft.Dynamics.CRM.DecimalAttributeMetadata',
+    SchemaName: 'xy_Double',
+    DisplayName: { LocalizedLabels: [{ Label: 'Double', LanguageCode: 1033 }] },
+    RequiredLevel: { Value: 'None' },
+    Precision: 2,
+    SourceType: 1,
+    FormulaDefinition: EXPORTED.replaceAll('xy_value', 'xy_double'),
+  };
+  const { MetadataId } = (await source.call("EntityDefinitions(LogicalName='xy_item')?$select=MetadataId")).body;
+  const component = {
+    ComponentId: MetadataId,
+    ComponentType: 1,
+    SolutionUniqueName: 'contoso',
+    AddRequiredComponents: false,
+  };
+  assert.equal((await post(source, 'AddSolutionComponent', component)).status, 200);
+  const attributes = "EntityDefinitions(LogicalName='xy_item')/Attributes";
+  const named = { 'MSCRM.SolutionUniqueName': 'contoso' };
+  assert.equal((await post(source, attributes, column, named)).status, 204);
+  const formula = { ...column, SchemaName: 'xy_Triple', SourceType: 3, FormulaDefinition: 'xy_amount * 3' };
+  assert.equal((await post(source, attributes, formula, named)).status, 204);
+  const exported = await post(source, 'ExportSolution', { SolutionName: 'contoso', Managed: false });
+  const imported = await post(target, 'ImportSolution', {
+    CustomizationFile: exported.body.ExportSolutionFile,
+    OverwriteUnmanagedCustomizations: false,
+    PublishWorkflows: true,
+    ImportJobId: '70000000-0000-4000-8000-000000000001',
+  });
+  assert.equal(imported.status, 204);
+  const row = await post(target, 'xy_items', { xy_name: 'one', xy_amount: 2.34 }, { prefer: 'return=representation' });
+  assert.equal(row.body.xy_double, 4.68);
+  assert.equal(row.body.xy_triple, 7.02);
+});
+
 const RELATIONSHIP = (schemaName, referenced, lookup, cascade) => ({
   schemaName,
   type: 'OneToMany',

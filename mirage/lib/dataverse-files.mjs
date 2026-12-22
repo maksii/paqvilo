@@ -363,6 +363,11 @@ const fileColumn = (mapping, column) => {
     kind = kindOf(def);
   return kind ? { column, kind, def } : null;
 };
+const mediaColumns = (mapping) =>
+  Object.entries(columnsOf(mapping)).flatMap(([column, def]) => {
+    const kind = kindOf(def);
+    return kind ? [{ column, kind, def }] : [];
+  });
 const imageColumns = (mapping) => Object.entries(columnsOf(mapping)).filter(([, def]) => kindOf(def) === 'image');
 // The columns a read derives from a file or an image column: a write may send them, and the service drops them (live
 // cov-writes writes.post-readonly-file-image-parts).
@@ -450,6 +455,17 @@ const filesOf = (store) => {
   return store.state.dataverse.files;
 };
 const filesRead = (store) => store.state.dataverse?.files ?? {};
+// Whether a stored file is the one of this row and column. A file without a row yet (a temporary upload, an image of a row
+// that is being created) belongs to the row that names it.
+const ownedBy = (entry, mapping, column, id) =>
+  (entry.entity == null || entry.entity === mapping.logicalName) &&
+  (entry.column == null || entry.column === column) &&
+  (entry.entity == null || entry.recordId == null || sameGuid(entry.recordId, id));
+/** The stored file or image of a row's column, or null: a row never answers the file of another row. */
+const heldFile = (store, mapping, row, column) => {
+  const entry = row?.[column] ? filesRead(store)[row[column]] : null;
+  return entry && ownedBy(entry, mapping, column, row[mapping.idColumn]) ? entry : null;
+};
 
 // ---- Storage routes
 // api -> { files, annotations, released(keys) }: guarded providers for the dataverseFiles and annotations routes, and the
@@ -747,11 +763,10 @@ function mappingOfSet(store, set) {
 }
 
 // Releases the file currently on a column, adding its key to `released`. Caller holds the store transaction.
-function release(store, row, column, kind, released = []) {
-  const files = filesOf(store);
-  if (row[column] && files[row[column]]) {
+function release(store, mapping, row, { column, kind }, released = []) {
+  if (heldFile(store, mapping, row, column)) {
     released.push(fileKey(row[column]));
-    delete files[row[column]];
+    delete filesOf(store)[row[column]];
   }
   row[column] = null;
   if (kind === 'file') row[`${column}_name`] = null;
@@ -763,9 +778,9 @@ function keepImageId(store, entry, replaced) {
 }
 
 // Puts a new file on a row, releasing the one it replaces. Returns the new file id.
-function place(store, row, column, kind, entry, fileId, released) {
+function place(store, mapping, row, { column, kind, entry, fileId }, released) {
   if (kind === 'image') keepImageId(store, entry, row[column]);
-  release(store, row, column, kind, released);
+  release(store, mapping, row, { column, kind }, released);
   filesOf(store)[fileId] = entry;
   row[column] = fileId;
   if (kind === 'file') row[`${column}_name`] = entry.name;
@@ -1015,7 +1030,7 @@ export function install(api) {
   const placeOn = (c, mapping, { id, column, kind, entry, fileId }) =>
     writeFiles((released) => {
       const row = recordOf(store, mapping, id);
-      place(store, row, column, kind, entry, fileId, released);
+      place(store, mapping, row, { column, kind, entry, fileId }, released);
       api.records.touchInternal(c, mapping.logicalName, row);
     });
   // Stores a prepared entry's bytes: provider put under files/<fileId>, or base64 on the entry.
@@ -1153,7 +1168,7 @@ export function install(api) {
   // *.file.property); the records layer answers for an empty one.
   async function fileProperty(c, target) {
     const { mapping, id, column } = target;
-    if (!filesRead(store)[recordOf(store, mapping, id)[column]]) return undefined;
+    if (!heldFile(store, mapping, recordOf(store, mapping, id), column)) return undefined;
     const { headers: given, body } = await download(c, target, { whole: true });
     const headers = { ...given };
     delete headers['OData-Version'];
@@ -1365,7 +1380,7 @@ export function install(api) {
     }
     authorize(c, mapping, 'read', row);
     authorizeColumn(c, mapping, column, 'read', id);
-    const entry = row[column] ? filesRead(store)[row[column]] : null;
+    const entry = heldFile(store, mapping, row, column);
     // A file column answers an empty value with 404 (native); an image column answers 204.
     if (!entry) {
       if (kind === 'file') throw plain(missing(`No file attachment found for attribute: ${column} EntityId: ${id}.`));
@@ -1456,7 +1471,7 @@ export function install(api) {
       const row = recordOf(store, mapping, id);
       // Native advances the row for every image DELETE, an empty column's too, and leaves it alone for an empty file column.
       const touches = kind === 'image' || row[column] != null;
-      release(store, row, column, kind, released);
+      release(store, mapping, row, { column, kind }, released);
       if (touches) api.records.touchInternal(c, mapping.logicalName, row);
     });
     return { status: 204 };
@@ -1567,15 +1582,15 @@ export function install(api) {
     if (!found) throw invalid(`'${column}' is not a file or image column of ${mapping.logicalName}.`);
     const row = recordOf(store, mapping, id);
     authorizeColumn(c, mapping, column, operation === 'download' ? 'read' : 'update', id);
-    if (operation === 'download') return heldContent(filesRead(store)[row[column]]);
+    if (operation === 'download') return heldContent(heldFile(store, mapping, row, column));
     const entry = operation === 'upload' ? uploadedEntry(mapping, id, found, { fileName, bytes, contentType }) : null;
     if (!entry && row[column] == null) return null;
     store.promoteRowTransaction();
     const current = recordOf(store, mapping, id),
       fileId = fileUuid(),
       released = [];
-    if (entry) place(store, current, column, found.kind, entry, fileId, released);
-    else release(store, current, column, found.kind, released);
+    if (entry) place(store, mapping, current, { column, kind: found.kind, entry, fileId }, released);
+    else release(store, mapping, current, { column, kind: found.kind }, released);
     api.records.touchInternal(c, mapping.logicalName, current);
     store.onCommit(() => {
       if (released.length) storage()?.released(released);
@@ -1678,42 +1693,120 @@ export function install(api) {
     data[column] = fileId;
   }
 
+  // A file column takes null, which removes its file, and the id of the file it already holds. Any other id is refused: it
+  // would share one file between rows, and the row that loses it would take it from the other. That the file is uploaded to
+  // the row instead is a local choice; no answer is recorded for an id of another row.
+  function beforeWriteFile(c, { mapping, data, existing, column, def }) {
+    if (!data || !Object.hasOwn(data, column)) return;
+    if (data[column] == null) {
+      data[column] = null;
+      return;
+    }
+    const fileId = guidKey(data[column]),
+      held = existing?.[column];
+    if (fileId && fileId === guidKey(held)) {
+      data[column] = held;
+      return;
+    }
+    const entry = fileId && Object.hasOwn(filesRead(store), fileId) ? filesRead(store)[fileId] : null,
+      rowId = existing?.[mapping.idColumn] ?? data[mapping.idColumn];
+    // The caller's own temporary upload has no row yet: this write gives it one.
+    const temporary = entry?.entity === null && entry.creator === c?.user?.systemuserid;
+    if (!temporary && !(entry?.entity != null && entry.recordId != null && ownedBy(entry, mapping, column, rowId)))
+      throw invalid(
+        `The file id sent for '${column}' is not the file of this ${mapping.logicalName} row. Upload the file to the row instead.`,
+      );
+    if (temporary) assertSize('file', maxBytes('file', def), storedSize(entry));
+    data[column] = fileId;
+  }
+
+  // The files the rows of a transaction held before it wrote them: Map(table/row -> Set of file ids) by outermost
+  // transaction. A write can run inside another one of the same row (a plug-in step), so the ids stay until it ends.
+  const heldBefore = new WeakMap();
+  function heldIn(mapping, id) {
+    let boundary = store.pluginRollbackBoundary;
+    while (boundary?.parent) boundary = boundary.parent;
+    const owner = boundary ?? store,
+      rows = heldBefore.get(owner) ?? heldBefore.set(owner, new Map()).get(owner),
+      key = `${mapping.logicalName}/${guidKey(id)}`;
+    return rows.get(key) ?? rows.set(key, new Set()).get(key);
+  }
+  const noteHeld = (mapping, row, columns) => {
+    for (const { column } of columns) if (row[column]) heldIn(mapping, row[mapping.idColumn]).add(row[column]);
+  };
+
   function beforeWrite(c, mapping, { operation, data, existing }) {
     if (operation !== 'create' && operation !== 'update') return;
+    const columns = mediaColumns(mapping);
+    if (!columns.length) return;
     const files = filesOf(store),
       puts = [];
-    for (const [column, def] of imageColumns(mapping)) {
-      beforeWriteImage(c, { mapping, operation, data, existing, files, puts, column, def });
-    }
+    if (existing) noteHeld(mapping, existing, columns);
+    for (const { column, kind, def } of columns)
+      if (kind === 'file') beforeWriteFile(c, { mapping, data, existing, column, def });
+      else beforeWriteImage(c, { mapping, operation, data, existing, files, puts, column, def });
     return puts.length ? Promise.all(puts).then(() => undefined) : undefined;
   }
 
-  // Runs after a create or update has committed. A create stored its images before the record had an id, so the
-  // id is filled in here; then every image this write replaced or cleared is released.
-  // ponytail: the release scans all stored files per image-bearing write; index by record if that gets slow.
+  // Runs in the transaction of a create or update, once the row is written. A create stored its images before the record
+  // had an id, so the id is filled in here; then every file or image this transaction replaced or cleared is released.
   function afterWrite(_c, mapping, { operation, id }) {
     if (operation !== 'create' && operation !== 'update') return;
-    const columns = imageColumns(mapping).map(([column]) => column);
+    const columns = mediaColumns(mapping);
     if (!columns.length) return;
-    const row = store.tableRows(mapping.logicalName).find((r) => sameGuid(r[mapping.idColumn], id));
+    const { row, rows, index } = rowFinder(mapping)(id);
     if (!row) return;
     const files = filesOf(store);
-    for (const column of columns) {
-      if (row[column] && files[row[column]]) files[row[column]].recordId = id;
+    for (const { column, kind } of columns) {
+      const entry = row[column] ? files[row[column]] : null;
+      if (entry && entry.entity == null) Object.assign(entry, { entity: mapping.logicalName, recordId: id, column });
+      else if (entry && kind === 'image') entry.recordId = id;
+      // A file column without a file has no file name.
+      if (kind === 'file' && row[column] == null && row[`${column}_name`] != null)
+        store.mutateRow(mapping.logicalName, rows, index, { [`${column}_name`]: null });
     }
-    const released = [];
-    for (const [fileId, entry] of Object.entries(files)) {
-      const replaced =
-        entry.entity === mapping.logicalName &&
-        columns.includes(entry.column) &&
-        sameGuid(entry.recordId, id) &&
-        row[entry.column] !== fileId;
-      if (replaced) {
-        released.push(fileKey(fileId));
-        delete files[fileId];
-      }
+    noteHeld(mapping, row, columns);
+    releaseLeft(mapping, row, id, columns);
+  }
+
+  // Deletes the files of a row that this transaction found in it and that its columns no longer name.
+  function releaseLeft(mapping, row, id, columns) {
+    const files = filesOf(store),
+      held = heldIn(mapping, id),
+      released = [];
+    const own = (entry) => columns.some(({ column }) => entry.column === column && ownedBy(entry, mapping, column, id));
+    for (const { column } of columns) held.delete(row[column]);
+    for (const fileId of held) {
+      if (!files[fileId] || !own(files[fileId])) continue;
+      held.delete(fileId);
+      released.push(fileKey(fileId));
+      delete files[fileId];
     }
     if (released.length) storage()?.released(released);
+  }
+
+  // Finds the stored rows of a table by id: id -> { row, rows, index }. An elastic id can stand in several partitions, and
+  // a stored id can carry braces: both take the first row whose id is this one, from a map built once.
+  function rowFinder(mapping) {
+    const rows = store.tableRows(mapping.logicalName),
+      elastic = /^elastic$/i.test(mapping.tableType ?? '');
+    let places = null;
+    const scanned = (key) => {
+      if (!places) {
+        places = new Map();
+        for (const [index, row] of rows.entries()) {
+          const id = guidKey(row[mapping.idColumn]);
+          if (id && !places.has(id)) places.set(id, index);
+        }
+      }
+      return places.get(key) ?? -1;
+    };
+    return (id) => {
+      const key = guidKey(id);
+      let index = key && !elastic ? store.rowIndex(mapping, rows, key) : -1;
+      if (key && index < 0) index = scanned(key);
+      return { row: index < 0 ? undefined : rows[index], rows, index };
+    };
   }
 
   // Read returns image columns as base64 with the companion columns Dataverse adds.
@@ -1803,21 +1896,20 @@ export function install(api) {
     const images = imagesOf(c, mapping);
     if (!images.length) return;
     const files = filesRead(store);
-    const stored = new Map();
-    for (const r of store.tableRows(mapping.logicalName)) {
-      const key = guidKey(r[mapping.idColumn]);
-      if (key && !stored.has(key)) stored.set(key, r);
-    }
+    const names = images.flatMap(([column]) => [column, `${column}id`, `${column}_timestamp`, `${column}_url`]);
+    let first, find;
     for (const row of [].concat(formatted ?? []) /* NOSONAR: preserve concat spreadability semantics */) {
-      if (!row || typeof row !== 'object') continue;
+      // Only a row that names an image, or a part of one, needs its stored row.
+      if (!row || typeof row !== 'object' || !names.some((name) => Object.hasOwn(row, name))) continue;
       const key = guidKey(row[mapping.idColumn]);
-      const raw = key ? stored.get(key) : undefined;
-      const first = lead == null ? raw : stored.get(guidKey(lead));
+      find ??= rowFinder(mapping);
+      const raw = key ? find(key).row : undefined;
+      if (lead != null) first ??= find(lead).row ?? {};
       for (const [column] of images)
         projectImage(c, mapping, row, column, raw, files, {
           key,
           whole,
-          leads: files[first?.[column]] != null,
+          leads: files[(lead == null ? raw : first)?.[column]] != null,
           ordered,
         });
     }
@@ -2179,7 +2271,7 @@ export function install(api) {
       const row = recordOf(store, mapping, id);
       authorize(c, mapping, 'read', row);
       authorizeColumn(c, mapping, found.column, 'read', id);
-      const entry = row[found.column] ? filesRead(store)[row[found.column]] : null;
+      const entry = heldFile(store, mapping, row, found.column);
       // A thumbnail-only image column stores no file to download.
       if (entry && found.kind === 'image' && found.def?.canStoreFullImage !== true)
         throw missing(
@@ -2263,7 +2355,7 @@ export function install(api) {
       await writeFiles((released) => {
         const row = recordOf(store, mapping, entry.recordId);
         if (guidKey(row[entry.column]) === key) {
-          release(store, row, entry.column, found?.kind, released);
+          release(store, mapping, row, { column: entry.column, kind: found?.kind }, released);
           api.records.touchInternal(c, mapping.logicalName, row);
         }
         delete filesOf(store)[key];
@@ -2374,7 +2466,7 @@ export function install(api) {
     if (found.kind === 'image' && found.def?.canStoreFullImage !== true)
       throw invalid('GetFileSasUrl only works for image columns that store full images.');
     const key = row[found.column];
-    const entry = filesRead(store)[key];
+    const entry = heldFile(store, mapping, row, found.column);
     if (!entry) throw missing('No file attachment found.');
     if (entry.data == null && entry.key)
       return providerSasFor(c, entry.key).then((SasUrl) =>

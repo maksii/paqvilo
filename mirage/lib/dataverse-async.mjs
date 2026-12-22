@@ -23,6 +23,7 @@ import { committedJobs, detached, jobOrigin } from './committed-work.mjs';
 import { tracedFetch } from './trace-hosts.mjs';
 import { queryExpressionToFetch } from './plugin-sdk-query.mjs';
 import { responsePropertyTypes } from './dataverse-customapi.mjs';
+import { isElastic, recordKey } from './dataverse-elastic.mjs';
 
 const BULK_DELETE_TYPE = 13; // asyncoperation.operationtype: Bulk Delete
 // asyncoperation.operationtype: Bulk Duplicate Detection. Used by dataverse-duplicates.mjs.
@@ -415,13 +416,37 @@ function parseRecurrence(text) {
   return { freq: parts.FREQ, interval };
 }
 
-// The occurrence after `from` (epoch ms), as an ISO string.
-function nextOccurrence(from, { freq, interval }) {
-  const at = new Date(from);
-  if (freq === 'HOURLY') at.setUTCHours(at.getUTCHours() + interval);
-  else if (freq === 'MONTHLY') at.setUTCMonth(at.getUTCMonth() + interval);
-  else at.setUTCDate(at.getUTCDate() + (freq === 'WEEKLY' ? 7 : 1) * interval);
-  return at.toISOString();
+const STEP_MS = { HOURLY: 3_600_000, DAILY: 86_400_000, WEEKLY: 7 * 86_400_000 };
+const LAST_TIME = Date.UTC(9999, 11, 31, 23, 59, 59); // the last time a Dataverse date holds
+// `months` after `start` (epoch ms). A month without the start's day takes its last day (a local choice: what Dataverse
+// does with such a month is not recorded).
+function monthsAfter(start, months) {
+  const at = new Date(start),
+    day = at.getUTCDate();
+  at.setUTCDate(1);
+  at.setUTCMonth(at.getUTCMonth() + months);
+  const days = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth() + 1, 0)).getUTCDate();
+  return at.setUTCDate(Math.min(day, days));
+}
+/**
+ * The first occurrence after `after` (epoch ms) of the pattern that starts at `start`, or null when it lies beyond the last
+ * date Dataverse holds. Every occurrence is counted from the start, so a short month does not move the ones after it.
+ */
+function nextOccurrence(start, after, { freq, interval }) {
+  const occurrence =
+    freq === 'MONTHLY'
+      ? (count) => monthsAfter(start, count * interval)
+      : (count) => start + count * interval * STEP_MS[freq];
+  const from = new Date(start),
+    to = new Date(after);
+  const passed =
+    freq === 'MONTHLY'
+      ? (to.getUTCFullYear() - from.getUTCFullYear()) * 12 + to.getUTCMonth() - from.getUTCMonth()
+      : (after - start) / STEP_MS[freq];
+  let count = Math.max(1, Math.floor(passed / interval));
+  while (occurrence(count) <= after) count += 1;
+  const next = occurrence(count);
+  return next <= LAST_TIME ? new Date(next).toISOString() : null;
 }
 
 // The QueryExpression model of a QuerySet item. DataSource is not part of the query model: the job reads it (see collectIds).
@@ -433,8 +458,10 @@ const queryOf = (item) => {
 // DataSource "retained" is the long-term store. Only "default" and "retained" are documented.
 const RETAINED_SOURCE = /^retained$/i;
 const SOURCES = /^(?:default|retained)$/i;
+// The columns that name a row: an id of an elastic table names one together with its partition.
+const keyColumns = (mapping) => [mapping.idColumn, ...(isElastic(mapping) ? ['partitionid'] : [])];
 // A QuerySet item of a plug-in's SDK BulkDeleteRequest (QueryExpression[], Learn BulkDeleteRequest.QuerySet), stored as the
-// FetchXML of the query with only the table's primary key selected and no paging (the job pages it). Its conditions and
+// FetchXML of the query with only the table's key columns selected and no paging (the job pages it). Its conditions and
 // links are checked now, as the plug-in SDK's own QueryExpression execution checks them.
 function sdkQuerySetItem(store, query) {
   if (query?.$type !== 'QueryExpression' || typeof query.entityName !== 'string')
@@ -443,7 +470,7 @@ function sdkQuerySetItem(store, query) {
     throw invalid(`The QuerySet DataSource '${query.dataSource}' is not supported.`);
   const mapping = store.resolveMapping(query.entityName);
   const FetchXml = queryExpressionToFetch(
-    { ...query, columnSet: { allColumns: false, columns: [mapping.idColumn] }, orders: [], pageInfo: undefined },
+    { ...query, columnSet: { allColumns: false, columns: keyColumns(mapping) }, orders: [], pageInfo: undefined },
     store,
   );
   return { EntityName: mapping.logicalName, DataSource: query.dataSource ?? null, FetchXml };
@@ -755,11 +782,16 @@ export async function install(
       if (row) Object.assign(row, patch);
       if (row && logical === 'asyncoperation' && 'statecode' in patch) mirrorState(row);
     });
-  const bumpCount = (jobId, field) =>
-    write(() => {
-      const op = jobOperation(store, jobId);
-      if (op) op[field] = (op[field] ?? 0) + 1;
-    });
+  // Raises a count of the job's operation row, through the store's row operations: inside an open transaction it commits or
+  // rolls back with it.
+  const countRow = (jobId, field) => {
+    const rows = store.state.tables.bulkdeleteoperation ?? [],
+      index = rows.indexOf(jobOperation(store, jobId));
+    if (index >= 0) store.mutateRow('bulkdeleteoperation', rows, index, { [field]: (rows[index][field] ?? 0) + 1 });
+    return rows[index];
+  };
+  // A journaled write of single rows: it does not copy the tables it leaves alone.
+  const writeRows = (fn) => api.change(() => store.transact(fn, { incremental: true }));
   // A task on a later tick; a failure is logged rather than thrown into the scheduler.
   const defer = (task, delayMs = 0) =>
     schedule(
@@ -770,7 +802,9 @@ export async function install(
   const active = new Map(); // jobId -> the token of the run allowed to continue; a newer run supersedes older ones
   activeRuns.set(api, active);
   const systemStarts = new Map(); // jobId -> the task that starts a system job; kept until the job completes, for a resume
-  const liveRuns = new Map(); // requestId of a run's deletes -> its live check, read by the delete hook (see beforeWrite)
+  // requestId of a run's deletes -> { jobId, live, target }, read by the delete hooks: its live check, and the row it deletes
+  // now until that row is counted.
+  const liveRuns = new Map();
 
   // One bulk delete job and its operation row, Ready or waiting for a later StartDateTime (`waits`). The submission (QuerySet and submitter ids, no tokens) is kept on the
   // job row, so the job runs again after a restart. The submitting span stages the job; a recurring job's next occurrence
@@ -964,12 +998,17 @@ export async function install(
     return retained ? xml.replace(/<fetch\b/i, '<fetch datasource="retained"') : xml;
   }
 
-  // Collects every id a QuerySet item selects, page by page, before any delete (rows created later are not deleted).
+  // Collects every row a QuerySet item selects, page by page, before any delete (rows created later are not deleted).
   async function collectIds(job, item, queryIndex) {
     const retained = RETAINED_SOURCE.test(item.DataSource ?? '');
     const mapping = store.resolveMapping(item.EntityName);
     // A plug-in's SDK QuerySet item is kept as the FetchXML of its QueryExpression (sdkQuerySetItem), without paging.
     const model = item.FetchXml == null ? queryOf(item) : null;
+    if (model && isElastic(mapping))
+      model.columnSet = {
+        ...model.columnSet,
+        columns: [...new Set([...(model.columnSet?.columns ?? []), ...keyColumns(mapping)])],
+      };
     const paged = model ? model.topCount == null : !/^<fetch\b[^>]*\btop=/i.test(item.FetchXml);
     const ids = [];
     for (let page = 1; ; page += 1) {
@@ -991,14 +1030,31 @@ export async function install(
         requestId: job.requestId,
       });
       const rows = res.body?.value ?? [];
-      ids.push(...rows.map((row) => ({ mapping, id: row[mapping.idColumn], queryIndex, retained })));
+      for (const row of rows)
+        ids.push({ mapping, id: row[mapping.idColumn], key: recordKey(mapping, row), queryIndex, retained });
       if (!paged || rows.length < pageSize) return ids;
     }
   }
 
+  // Every row the job's queries select, once: a link to several rows and a second query both select a row again. The first
+  // query that selects it is the one its failure names. A retained snapshot and an active row of one id are two targets, and
+  // so are the partitions of an elastic id, whose names are case-sensitive.
+  async function collectTargets(job, querySet) {
+    const targets = new Map();
+    for (const [queryIndex, item] of querySet.entries())
+      for (const target of await collectIds(job, item, queryIndex)) {
+        const key = String(target.key).replace(target.id, String(target.id).toLowerCase());
+        const named = `${target.mapping.logicalName} ${target.retained} ${key}`;
+        if (!targets.has(named)) targets.set(named, target);
+      }
+    return [...targets.values()];
+  }
+  /** The ids one QueryExpression selects as the caller `c`, each once, in the query's order (dataverse-duplicates.mjs). */
+  api.queryRowIds = async (c, query) => (await collectTargets(c, [query])).map((target) => target.id);
+
   // One delete through the record handlers under the submitter's identity: the same privilege and row checks as a DELETE.
-  async function deleteRow(job, mapping, id) {
-    const path = `/api/data/${job.version}/${mapping.entitySet}(${id})`;
+  async function deleteRow(job, mapping, key) {
+    const path = `/api/data/${job.version}/${mapping.entitySet}(${key})`;
     await api.records.handle({
       method: 'DELETE',
       route: parseDataverseRoute(path),
@@ -1018,28 +1074,30 @@ export async function install(
   // cascade, recycle-bin or plug-in hooks. Recheck authorization and cancellation inside the serialized write.
   async function deleteRetainedRow(job, mapping, id) {
     await write(() => {
-      if (!liveRuns.get(job.requestId)?.())
-        throw new DataError('The bulk delete run has stopped.', 400, 'InvalidRequest');
+      const run = liveRuns.get(job.requestId);
+      if (!run?.live()) throw new DataError('The bulk delete run has stopped.', 400, 'InvalidRequest');
       const rows = store.state.dataverse?.retained?.[mapping.logicalName] ?? [];
       const index = rows.findIndex((row) => String(row[mapping.idColumn]).toLowerCase() === String(id).toLowerCase());
       if (index < 0) throw new DataError(`The retained ${mapping.logicalName} record does not exist.`, 404, 'NotFound');
       for (const operation of ['read', 'delete'])
         api.principals.authorize({ user: job.user, entity: mapping.logicalName, operation, mapping, row: rows[index] });
       rows.splice(index, 1);
+      countRow(run.jobId, 'successcount');
+      run.target = null;
     });
   }
 
-  // A row the run could not delete is kept as two failure rows, each with the operation, the QuerySet index and the row:
+  // A row the run could not delete is counted and kept as two failure rows, each with the operation, the QuerySet index and the row:
   // the row's own Dataverse error number and message, and the notice that the row kept failing.
   async function recordFailure(jobId, mapping, id, error, queryIndex) {
-    await write(() => {
-      const op = jobOperation(store, jobId);
+    await writeRows(() => {
+      const op = countRow(jobId, 'failurecount');
       const own = {
         errornumber: errorNumber(error),
         errordescription: `1 record(s) failed to be deleted. Error: ${error.message}`,
       };
       for (const reported of [own, BULK_DELETE_KEPT_FAILING])
-        store.state.tables.bulkdeletefailure.push({
+        store.insertRow('bulkdeletefailure', store.state.tables.bulkdeletefailure, {
           bulkdeletefailureid: uuid(),
           name: `${mapping.logicalName} ${id}`,
           ...reported,
@@ -1084,15 +1142,18 @@ export async function install(
   }
 
   async function deleteBulkTargets(targets, live, counts, job, jobId) {
-    for (const { mapping, id, queryIndex, retained } of targets) {
+    const run = liveRuns.get(job.requestId);
+    for (const { mapping, id, key, queryIndex, retained } of targets) {
       if (!live()) {
         counts.stopped = true;
         break;
       }
+      run.target = { logical: mapping.logicalName, id };
       try {
         if (retained) await deleteRetainedRow(job, mapping, id);
-        else await deleteRow(job, mapping, id);
-        await bumpCount(jobId, 'successcount');
+        else await deleteRow(job, mapping, key);
+        // The delete counts its row in its own transaction; this covers one whose table answers without the write hooks.
+        if (run.target) await writeRows(() => void countRow(jobId, 'successcount'));
         counts.deleted += 1;
       } catch (error) {
         // A row refused because the run stopped (reset, cancel or a newer run) is not a failure of the job.
@@ -1100,7 +1161,6 @@ export async function install(
           counts.stopped = true;
           break;
         }
-        await bumpCount(jobId, 'failurecount');
         await recordFailure(jobId, mapping, id, error, queryIndex);
         counts.failed += 1;
         counts.firstError ??= `${error?.code ?? 'Error'}: ${error?.message ?? error}`;
@@ -1119,7 +1179,7 @@ export async function install(
         active.get(jobId) === token && current?.statecode === STATE.Locked && current.statuscode === STATUS.InProgress
       );
     };
-    liveRuns.set(requestId, live);
+    liveRuns.set(requestId, { jobId, live, target: null });
     let owned;
     try {
       const user = api.principals.byId(submission.callerId);
@@ -1138,9 +1198,7 @@ export async function install(
         identity: identityFor(store, user),
         requestId,
       };
-      const targets = [];
-      for (const [queryIndex, item] of submission.querySet.entries())
-        targets.push(...(await collectIds(job, item, queryIndex)));
+      const targets = await collectTargets(job, submission.querySet);
       const counts = { deleted: 0, failed: 0, stopped: false, firstError: null };
       const rowsEvent = (target) =>
         target?.event('rows', {
@@ -1214,18 +1272,23 @@ export async function install(
     // A recurring job queues its next occurrence once this one has completed (a cancelled or paused one does not recur).
     if (owned && done?.statecode === STATE.Completed && done.statuscode !== STATUS.Canceled && done.recurrencepattern) {
       const rule = parseRecurrence(done.recurrencepattern);
-      // Stepped from this occurrence's own start, so the cadence does not drift. Occurrences a late or resumed job has
-      // already passed are skipped; native handling of them is not known.
-      let next = Date.parse(nextOccurrence(Date.parse(done.recurrencestarttime ?? stamp()), rule));
-      while (next <= api.clock()) next = Date.parse(nextOccurrence(next, rule));
-      const at = new Date(next).toISOString();
-      await enqueue(submission, {
-        name: done.name,
-        postponeuntil: at,
-        recurrencepattern: done.recurrencepattern,
-        recurrencestarttime: at,
-        staged: false,
-      });
+      // Counted from the start of the pattern, which each occurrence hands on, so the cadence does not drift. Occurrences a
+      // late or resumed job has already passed are skipped; native handling of them is not known.
+      const own = done.recurrencestarttime ?? stamp();
+      const patternStart = submission.patternStart ?? own;
+      const after = Math.max(Date.parse(own), api.clock());
+      const at = nextOccurrence(Date.parse(patternStart), after, rule);
+      if (at)
+        await enqueue(
+          { ...submission, patternStart },
+          {
+            name: done.name,
+            postponeuntil: at,
+            recurrencepattern: done.recurrencepattern,
+            recurrencestarttime: at,
+            staged: false,
+          },
+        );
     }
   }
 
@@ -1601,8 +1664,8 @@ export async function install(
     // A row of a bulk delete run is refused once that run is no longer live (a reset, a cancel or a newer run), even if it
     // was queued before the change: the reseeded row with the same id is not deleted by the stale run.
     if (operation === 'delete') {
-      const live = liveRuns.get(c.requestId);
-      if (live && !live()) throw invalid('The bulk delete run stopped before this row was deleted.');
+      const run = liveRuns.get(c.requestId);
+      if (run && !run.live()) throw invalid('The bulk delete run stopped before this row was deleted.');
       return;
     }
     const logical = mapping.logicalName;
@@ -1625,7 +1688,13 @@ export async function install(
   );
   // A Web API write of an asyncoperation row (a cancel that completes a job before its tick) settles its waiters and drops the
   // start task of a job it completed. Inside a transaction both wait for the commit of its outermost transaction.
-  api.recordHooks.add('afterWrite', (c, mapping, { id }) => {
+  // The row a bulk delete run deletes is counted in the transaction of its delete: the count and the row agree after a crash.
+  api.recordHooks.add('afterWrite', (c, mapping, { operation, id }) => {
+    const run = operation === 'delete' ? liveRuns.get(c.requestId) : null;
+    if (run?.target?.logical === mapping.logicalName && sameGuid(run.target.id, id)) {
+      countRow(run.jobId, 'successcount');
+      run.target = null;
+    }
     if (mapping.logicalName !== 'asyncoperation') return;
     // A cancel, pause or resume of a bulk delete job shows on its operation row too.
     const row = rowOf(store, 'asyncoperation', id);

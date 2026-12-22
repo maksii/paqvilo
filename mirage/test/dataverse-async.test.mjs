@@ -872,6 +872,134 @@ test('RecurrenceStartTime is the StartDateTime when given, and a late run skips 
   assert.equal(next.recurrencestarttime, next.postponeuntil);
 });
 
+// Runs a monthly job from its submission: each run at its own time; returns the days of the next occurrences.
+async function monthlyRuns(start, { pattern = 'FREQ=MONTHLY', runs = 4, startTime = null, before = () => {} } = {}) {
+  const t = await setup();
+  t.time.now = Date.parse(start);
+  await t.submit({
+    QuerySet: [retire(1)],
+    RecurrencePattern: pattern,
+    ...(startTime ? { StartDateTime: startTime } : {}),
+  });
+  await t.flush();
+  const days = [];
+  for (let run = 0; run < runs; run++) {
+    const next = t.store.state.tables.asyncoperation.at(-1);
+    days.push(next.postponeuntil);
+    await before(t, next, run);
+    t.time.now = Math.max(t.time.now, Date.parse(next.postponeuntil));
+    await t.flush();
+  }
+  return days.map((at) => at.slice(0, 10));
+}
+// @test-kind unproven: what Dataverse does with a month that lacks the day is not recorded; the last day is a local choice
+test('a monthly recurrence keeps its day, and takes the last day of a month without it', async () => {
+  assert.deepEqual(await monthlyRuns('2027-01-31T10:00:00Z'), ['2027-02-28', '2027-03-31', '2027-04-30', '2027-05-31']);
+  assert.deepEqual(await monthlyRuns('2028-01-30T10:00:00Z', { runs: 2 }), ['2028-02-29', '2028-03-30']);
+  assert.deepEqual(await monthlyRuns('2027-01-15T10:00:00Z', { runs: 2 }), ['2027-02-15', '2027-03-15']);
+  assert.deepEqual(await monthlyRuns('2027-12-31T10:00:00Z', { pattern: 'FREQ=MONTHLY;INTERVAL=2', runs: 3 }), [
+    '2028-02-29',
+    '2028-04-30',
+    '2028-06-30',
+  ]);
+  assert.deepEqual(await monthlyRuns('2028-02-29T10:00:00Z', { pattern: 'FREQ=MONTHLY;INTERVAL=12', runs: 4 }), [
+    '2029-02-28',
+    '2030-02-28',
+    '2031-02-28',
+    '2032-02-29',
+  ]);
+});
+
+test('a late monthly run skips the occurrences already past and still keeps the day of the pattern', async () => {
+  const late = await monthlyRuns('2027-01-31T10:00:00Z', {
+    runs: 3,
+    before: (t, _next, run) => {
+      if (run === 0) t.time.now = Date.parse('2027-04-15T00:00:00Z');
+    },
+  });
+  assert.deepEqual(late, ['2027-02-28', '2027-04-30', '2027-05-31']);
+  // A job saved without the start of its pattern goes on from its own start time.
+  const saved = await monthlyRuns('2027-01-31T10:00:00Z', {
+    runs: 2,
+    before: (_t, next, run) => {
+      if (run > 0) return;
+      const { patternStart, ...submission } = JSON.parse(next.submission);
+      assert.equal(patternStart, '2027-01-31T10:00:00.000Z');
+      next.submission = JSON.stringify(submission);
+    },
+  });
+  assert.deepEqual(saved, ['2027-02-28', '2027-03-28']);
+});
+
+test('a recurrence whose next occurrence lies beyond the last date runs once', async () => {
+  const t = await setup();
+  const logged = [];
+  t.api.log = (...entry) => logged.push(entry);
+  for (const pattern of ['FREQ=MONTHLY;INTERVAL=99999999999', 'FREQ=DAILY;INTERVAL=99999999999']) {
+    const jobs = t.store.state.tables.asyncoperation.length;
+    const { JobId } = (await t.submit({ QuerySet: [retire(1)], RecurrencePattern: pattern })).body;
+    await t.flush();
+    assert.equal(job(t, JobId).statuscode, 30);
+    assert.equal(t.store.state.tables.asyncoperation.length, jobs + 1);
+  }
+  assert.deepEqual(logged, [], 'the run ends without an error');
+});
+
+test('a row that several queries of a job select is deleted and counted once, for the first query', async () => {
+  const t = await setup({ pageSize: 2 });
+  for (const name of ['a', 'b', 'c']) await t.widget(name, 2);
+  await t.widget('kept', 1);
+  const { JobId } = (await t.submit({ QuerySet: [retire(2), retire(2)] })).body;
+  await t.flush();
+  assert.deepEqual(widgetNames(t), ['kept']);
+  assert.deepEqual([operation(t, JobId).successcount, operation(t, JobId).failurecount], [3, 0]);
+
+  // A row that must stay fails once, for the first query.
+  const kept = await t.widget('locked', 3);
+  t.api.recordHooks.add('beforeWrite', (_c, _mapping, { operation: kind, existing }) => {
+    if (kind === 'delete' && existing.widgetid === kept) throw new Error('This row must stay.');
+  });
+  const second = (await t.submit({ QuerySet: [retire(1), retire(3), retire(3)] })).body.JobId;
+  await t.flush();
+  assert.deepEqual([operation(t, second).successcount, operation(t, second).failurecount], [1, 1]);
+  const failures = t.store.state.tables.bulkdeletefailure.filter((row) => row.asyncoperationid === second);
+  assert.deepEqual(
+    failures.map((row) => row.orderedqueryindex),
+    [1, 1],
+  );
+});
+
+test('the count of a deleted row commits and rolls back with its delete', async () => {
+  const t = await setup();
+  const { transact } = t.store;
+  // A transaction that is not incremental copies what it may roll back: one for each row makes a job quadratic.
+  const copying = async (rows) => {
+    for (let index = 0; index < rows; index++) await t.widget(`w${index}`, 2);
+    let count = 0;
+    t.store.transact = function (fn, options) {
+      if (!options?.incremental) count++;
+      return transact.call(this, fn, options);
+    };
+    const { JobId } = (await t.submit({ QuerySet: [retire(2)] })).body;
+    await t.flush();
+    delete t.store.transact;
+    assert.equal(operation(t, JobId).successcount, rows);
+    return count;
+  };
+  assert.equal(await copying(2), await copying(9));
+
+  const undone = await t.widget('undone', 2);
+  await t.widget('deleted', 2);
+  t.api.recordHooks.add('afterWrite', (_c, mapping, { operation: kind, id }) => {
+    if (kind === 'delete' && mapping.logicalName === 'widget' && id === undone)
+      throw new Error('Refused after the write.');
+  });
+  const { JobId } = (await t.submit({ QuerySet: [retire(2)] })).body;
+  await t.flush();
+  assert.deepEqual(widgetNames(t), ['undone']);
+  assert.deepEqual([operation(t, JobId).successcount, operation(t, JobId).failurecount], [1, 1]);
+});
+
 test('BulkDelete retained filters and pages only retained snapshots; default targets only active records', async () => {
   const t = await setup({ retained: true, pageSize: 2 });
   const activeId = await t.widget('Active', 2);

@@ -21,7 +21,7 @@ import { DataError } from '../lib/data-error.mjs';
 import { recordToSdkEntity } from '../lib/plugin-clr.mjs';
 import { QUEUE_MESSAGE_MAPPING, QUEUE_MESSAGE_TABLE } from '../lib/message-bus.mjs';
 import { parseDataverseRoute, parsePrefer } from '../lib/dataverse-odata.mjs';
-import { isExactNumeric, parseExactJson } from '../lib/exact-numeric.mjs';
+import { isExactNumeric, parseExactJson, stringifyExactJson } from '../lib/exact-numeric.mjs';
 import { install as installCustomApi } from '../lib/dataverse-customapi.mjs';
 import { install as installRegistration, resyncMessageFilters } from '../lib/dataverse-plugin-registration.mjs';
 
@@ -1056,7 +1056,7 @@ test('a malformed envelope and an invalid date are faults, not exceptions', asyn
 
 test('an operation the service does not simulate is a fault, and a GET is not allowed', async () => {
   const t = await setup();
-  const res = await t.send(execOne('GrantAccessRequest', 'GrantAccess', []));
+  const res = await t.send(execOne('CloneContractRequest', 'CloneContract', []));
   assert.equal(res.status, 500);
   assert.equal(errorCode(res.body), -2147220970);
   const get = await handleSoap(
@@ -1171,6 +1171,48 @@ test('a generic OrganizationRequest runs the registered operation its RequestNam
   assert.match(res.body, /<a:ResponseName>Echo<\/a:ResponseName>/);
   assert.equal(refIdOf(res.body, 'Target'), id, 'the entity reference round-trips through the operation');
   assert.match(res.body, /<b:key>Count<\/b:key><b:value i:type="c:int">2<\/b:value>/);
+});
+
+test('a registered operation gets each typed SOAP parameter as the value its declaration names', async () => {
+  const t = await setup();
+  const seen = [];
+  const parameters = {
+    Price: 'Edm.Decimal',
+    Cost: 'Edm.Decimal',
+    Size: 'Edm.Int32',
+    None: 'Edm.Decimal',
+    Any: 'Edm.String',
+  };
+  t.api.registry.register({
+    name: 'TypedEcho',
+    kind: 'action',
+    binding: 'unbound',
+    csdl: `<Action Name="TypedEcho">${Object.entries(parameters)
+      .map(([name, type]) => `<Parameter Name="${name}" Type="${type}"/>`)
+      .join('')}</Action>`,
+    handle: (c) => {
+      seen.push({ body: c.body, scales: c.decimalScales });
+      return { status: 204 };
+    },
+  });
+  const answer = await t.send(
+    execute('OrganizationRequest', 'TypedEcho', [
+      pair('Price', valueEl('c:decimal', '1.50')),
+      pair('Cost', valueEl('a:Money', '<a:Value>9007199254740993.25</a:Value>')),
+      pair('Size', valueEl('a:OptionSetValue', '<a:Value>3</a:Value>')),
+      pair('None', '<b:value i:nil="true"/>'),
+      pair('Any', str('3')),
+    ]),
+  );
+  assert.equal(answer.status, 200, answer.body);
+  const [{ body, scales }] = seen;
+  assert.deepEqual([Number(body.Price), body.Size, body.None, body.Any], [1.5, 3, null, '3']);
+  assert.equal(
+    stringifyExactJson(body.Cost),
+    '9007199254740993.25',
+    'a number past the exact range of a double keeps its digits',
+  );
+  assert.equal(scales.get(1.5), '1.50', 'the scale the decimal was written with');
 });
 
 test('BypassCustomPluginExecution needs the bypass privilege and reaches the record writes', async () => {

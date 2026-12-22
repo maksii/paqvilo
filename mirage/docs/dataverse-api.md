@@ -522,7 +522,8 @@ answers a SOAP fault (HTTP 500):
 - Body operations: `Create`, `Retrieve`, `RetrieveMultiple`, `Update`, `Delete`, `Associate`, `Disassociate`.
 - Execute messages: `Upsert`, `CreateMultiple`, `UpdateMultiple`, `UpsertMultiple`, `DeleteMultiple`, `Assign`,
   `SetState`, `WhoAmI`, `RetrieveVersion`, `RetrieveCurrentOrganization`, `RetrieveTotalRecordCount`,
-  `RetrieveUserPrivileges`, `RetrievePrincipalAccess`, `ExecuteFetch`, `ExecuteMultiple`, `ExecuteTransaction`. The
+  `RetrieveUserPrivileges`, `RetrievePrincipalAccess`, `GrantAccess`, `ModifyAccess`, `RevokeAccess`, `ExecuteFetch`,
+  `ExecuteMultiple`, `ExecuteTransaction`. The
   `*Multiple` messages run the Web API actions of the same names: `DeleteMultiple` works on elastic tables only, and
   `UpsertMultiple` answers one `UpsertResponse` (`RecordCreated`, `Target`) for each target. On a standard
   table `DeleteMultiple` faults with -2147220933 (`0x8004023b`) and deletes nothing, as recorded. `CreateMultiple` and
@@ -533,6 +534,16 @@ answers a SOAP fault (HTTP 500):
   deletion stamps).
 - Any registered Web API action or function, named by `RequestName` on a generic `OrganizationRequest`
   (`ExecuteWorkflowRequest` among them). A generic request without `i:type`, as WCF sends it, is read the same way.
+  Parameters are read as the type the operation declares, so a custom API takes `decimal`, `Money` and `OptionSetValue`
+  values. SDK requests that name the bound row in a parameter of their own (`AddMembersTeam`, `RemoveMembersTeam`,
+  `AddPrivilegesRole` and the other team, role and record team requests) run the bound action.
+- Values carry the SDK type of their column, also a whole number: a decimal column answers `decimal`, a float column
+  `double`, a `bigint` column `long`. A column without a value is not part of `Entity.Attributes`. A retrieved `Entity`
+  can be sent back whole: the columns the platform derives (`exchangerate`, `<money>_base`, the parts of a file or image
+  column) are left out of the write.
+- `KeyAttributes` take text, number, choice, date and lookup (`EntityReference`) columns.
+- `Upsert` finds the row by `KeyAttributes` when the target has them, whatever its `Id`. A row created that way takes a
+  non-empty `Id` of the target; which of the two Dataverse prefers when both name a row is not recorded.
 
 ### Metadata writes
 
@@ -578,6 +589,10 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   to update the note. A successful commit returns the original `AnnotationId` and the new `FileSizeInBytes`.
 - Download: `$value` (ranged reads included), `InitializeFileBlocksDownload` and `DownloadBlock`. `DeleteFile` clears
   the column.
+- A record write accepts `null` in a file or image column, which removes the content and its name, the file id the row
+  already has, and the id of a temporary upload made by the same caller. The file id of another row answers 400
+  `0x80040203` ("The file id sent for '…' is not the file of this … row. …"): two rows never share a file. These
+  rules and the message are local choices.
 - Downloads answer `Content-Disposition` with `filename=<name>` when the name is an HTTP token, else a quoted ASCII
   fallback and `filename*=UTF-8''<name>`. `x-ms-file-name` on
   a download is the name when printable ASCII, else its UTF-8 percent-encoding; an upload header in raw UTF-8 bytes is
@@ -620,6 +635,12 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   and opaque asset bytes. A failed import rolls everything back and keeps the failure in its `importjob` row; a file
   that is not a solution archive answers 400 `0x80060888` before any `importjob` row exists.
   `ImportSolutionAsync` answers `AsyncOperationId` and `ImportJobKey` and imports on a later tick.
+- An export states, and an import applies, the settings of a table and its columns: descriptions, `AutoNumberFormat`, the
+  default of a choice and a Yes/No column, column security, auditing and search settings, option colours and
+  descriptions, the precision source of a money column, the size limit of a file or image column, whether an image column stores the full image, the labels and
+  requirement level of a lookup, and the definition of a calculated, rollup or formula column. A setting that an
+  archive leaves out keeps its default; a secured column that an import replaces stays secured unless the archive says
+  `<IsSecured>0</IsSecured>`.
 - Layers: each managed import adds a layer to the component's stack. The incoming definition becomes active when its
   layer is the top managed layer and no unmanaged customization is on top; `OverwriteUnmanagedCustomizations` only
   decides whether such a customization is replaced. An unmanaged import always overwrites the definitions it brings.
@@ -701,7 +722,8 @@ Rules come from `duplicaterule` rows and their `duplicaterulecondition` rows (a 
 and time, picklist label and value); matching ignores case unless the rule sets `iscasesensitive`.
 `PublishDuplicateRule` (bound to the rule) and `UnpublishDuplicateRule` (unbound, `{ "DuplicateRuleId": "<id>" }`)
 switch a rule on and off, `RetrieveDuplicates` returns the rows the published rules match for a `BusinessEntity`, and
-`BulkDetectDuplicates` runs the rules over a table as a system job.
+`BulkDetectDuplicates` runs the rules as a system job over the rows its `Query` selects, a `QueryExpression` or a
+`FetchExpression` read as the caller, and compares each with every row of the matching table.
 
 ### Auditing
 
@@ -741,6 +763,13 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
   `bulkdeleteoperation` row and two `bulkdeletefailure` rows per row it could not delete: one with the row's own error
   number and `1 record(s) failed to be deleted. Error: <message>`, one with `-2147187659` and the platform's "One or
   more records consistently failed to be deleted" text; `failurecount` counts the row once. Jobs resume after a restart.
+  A row that several queries or a link select more than once is one target, counted once, for the first query. A monthly
+  recurrence keeps the day it started on and takes the last day of a month without that day (31 January, 28 February,
+  31 March): what Dataverse does there is not recorded. A next occurrence after the year 9999 is not queued.
+- `ParseImport`, `TransformImport` and `ImportRecordsImport` create rows from the CSV text of an `importfile`. Without an
+  import map a header names its column by logical name, in any case. A lookup or owner column takes the id of a row; any
+  other text needs a lookup or owner mapping. A header without a column is written to `importlog`; when no header has a
+  column, every line counts as failed and no row is created (a local choice).
 - A custom API call with `Prefer: respond-async` answers 202 and runs as a background operation; its status monitor is
   `GET` or `DELETE` on `/api/backgroundoperation/<id>`, outside `/api/data`.
 

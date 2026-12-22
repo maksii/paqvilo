@@ -777,6 +777,7 @@ async function soapCall(d, c) {
           origin: c.origin,
           version: 'v9.2',
           requestId: c.requestId,
+          share: (name, body, context) => shareAction(d, c, { name }, { ...context, body }),
         },
         d.api,
       ),

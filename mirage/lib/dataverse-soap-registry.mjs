@@ -112,6 +112,18 @@ function membersOf(types, name) {
   return [...membersOf(types, def.base), ...own];
 }
 
+/** The declared Edm type of each parameter in an operation's own CSDL, by name. */
+export function parameterTypesOf(op) {
+  const declaration = parseXml(`<Schema>${op.csdl ?? ''}</Schema>`).children.find(
+    (c) => c.name === 'Function' || c.name === 'Action',
+  );
+  return new Map(
+    (declaration?.children ?? [])
+      .filter((c) => c.name === 'Parameter')
+      .map((c) => [attrOf(c, 'Name'), attrOf(c, 'Type')]),
+  );
+}
+
 // The declared return type of an operation's own CSDL (for example "mscrm.RetrieveAuditPartitionListResponse").
 function returnTypeOf(op) {
   const schema = parseXml(`<Schema>${op.csdl ?? ''}</Schema>`);

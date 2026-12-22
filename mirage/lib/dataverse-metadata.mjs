@@ -1977,7 +1977,7 @@ export function createMetadataService({
       AttributeType: attrType,
       AttributeTypeName: { Value: typeName },
       ColumnNumber: null,
-      Description: labelBlock(null, null, lcid),
+      Description: labelBlock(def.descriptionLabels ?? null, null, lcid),
       DisplayName: labelBlock(def.labels, def.label ?? name, lcid),
       EntityLogicalName: src.logical,
       HasChanged: null,

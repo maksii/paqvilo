@@ -493,11 +493,17 @@ function lookupNameOf(lookup) {
 }
 
 function lookupField(lookup, targets, dataverseType) {
-  const label = textOf(lookup.DisplayName);
+  const label = textOf(lookup.DisplayName),
+    labels = labelsOf(lookup.DisplayName),
+    descriptionLabels = labelsOf(lookup.Description);
+  const required = lower(typeof lookup.RequiredLevel === 'string' ? lookup.RequiredLevel : lookup.RequiredLevel?.Value);
   return {
     dataverseType,
     targets,
     ...(label ? { label } : {}),
+    ...(Object.keys(labels ?? {}).length > 1 ? { labels } : {}),
+    ...(Object.keys(descriptionLabels ?? {}).length ? { descriptionLabels } : {}),
+    ...(required && required !== 'none' ? { requiredLevel: required } : {}),
     ...(lookup.SchemaName ? { schemaName: lookup.SchemaName } : {}),
   };
 }
