@@ -506,7 +506,8 @@ action unsupported.
 
 Each request uses the registered `flowIdentities` backend profile, else the principal of its bound connection.
 Local users selected by `objectId` use the organization's roles and row access checks for trigger reads and
-record actions. Pack principals use their explicit backend grants.
+record actions. Pack principals use their explicit backend grants;
+[preflight](capabilities-and-preflight.md#flow-grants) lists the grants a flow needs.
 
 - `CreateRecord` (Add a new row), `UpdateRecord` (Upsert: updates the row with that id or creates it with that id),
   `UpdateOnlyRecord` (a missing row fails `NotFound`) and `DeleteRecord` run the organization record pipeline (state
@@ -533,8 +534,9 @@ record actions. Pack principals use their explicit backend grants.
 - `GetEntityFileImageFieldContent` and `UpdateEntityFileImageFieldContent` use the profile's read and update grants.
 - `PerformBoundAction` and `PerformUnboundAction` run the registered message (custom API, Function, built-in or pack
   message) as the profile's systemuser, never SYSTEM: the profile needs an `execute` grant naming the message
-  (`grants: [{ message: 'x_Echo', operations: ['execute'] }]`, else 403 `LocalBackendPermissionDenied`), a bound action
-  also `read` on its row, and a `userId` that is no systemuser answers 403 `LocalBackendIdentityRequired`. A custom API
+  (`grants: [{ message: 'x_Echo', operations: ['execute'] }]`, else 403 `LocalBackendPermissionDenied`; grant and
+  `actionName` compare without the `Microsoft.Dynamics.CRM.` prefix and without case), a bound action also `read` on its
+  row, and a `userId` that is no systemuser answers 403 `LocalBackendIdentityRequired`. A custom API
   handler joins the run's transaction. Without an organization these four answer 501 `OperationUnsupported`.
 - Not run: `GetRelevantRows` (no relevance index; 501), background operations, the `…WithOrganization` operations and
   the MCP operations. Connector headers and generated service identifiers can differ.
