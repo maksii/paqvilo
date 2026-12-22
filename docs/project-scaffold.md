@@ -106,6 +106,17 @@ npx --no-install paqvilo init --refresh-editor
 npx --no-install paqvilo init --refresh-editor --workspace-only
 ```
 
+A project written by hand (a `package.json` without `paqvilo.scaffold`, beside `paqvilo.config.yml`) can use
+`--workspace-only`. It writes only the `.code-workspace` file, named after the package or the folder. Script proposals
+then cover only older generated commands. The workspace file holds local paths, so add `*.code-workspace` to
+`.gitignore`. To get the tracked tasks and launches too, opt in with `"paqvilo": { "scaffold": 1 }` in `package.json`;
+the package `name` must then be lowercase letters, digits and hyphens. Edited files are kept in both cases.
+
+Refresh also adds a task `mirage:dev (<file>)` for each standalone [Mirage project
+file](../mirage/docs/standalone-organization.md) in the project folder: a `*.project.yml`, `.yaml` or `.json` file whose
+runtime is `model-driven` or `dataverse-api`. A file whose name starts with `mirage` and cannot be read is reported as
+`EDITOR_PROJECT_UNREADABLE`.
+
 Refresh uses effective configuration, including personal overrides and `PAQVILO_REPO`, to discover
 project/export/Solution and mapped deployment-file repositories. Real/nested paths are deduplicated without reading
 deployment values. Resolved folders stay in the ignored workspace; tracked tasks and launches use workspace-relative

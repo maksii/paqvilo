@@ -1,4 +1,4 @@
-// @test-kind contract: every generated Mirage development command of a project with startup profiles starts
+// @test-kind contract: generated Mirage development commands and editor tasks start and report readiness
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -49,7 +49,7 @@ async function project(t) {
 }
 
 /** Runs one editor command headless until it reports ready, then stops it as an editor task is stopped. */
-async function starts(t, directory, label, args) {
+async function starts(t, directory, label, args, ready = READY) {
   const child = spawn(process.execPath, [cli, ...args.map((arg) => (arg === '--headed' ? '--headless' : arg))], {
     cwd: directory,
     env,
@@ -62,9 +62,10 @@ async function starts(t, directory, label, args) {
     await exited;
   });
   const output = childOutput(child);
-  await output.waitFor(READY, { label });
+  await output.waitFor(ready, { label });
   child.kill('SIGINT');
   await exited;
+  return output.text;
 }
 
 test(
@@ -97,5 +98,31 @@ test(
     // The task names the installed CLI first and the workspace folder in its catalogue path.
     const args = profileTask.args.slice(1).map((arg) => arg.replace('${workspaceFolder}', directory));
     await t.test('mirage:dev:portal:team-a task', () => starts(t, directory, 'team-a task', args));
+  },
+);
+
+test(
+  'the generated task of a standalone project file starts and matches its readiness patterns',
+  { timeout: SCENARIO_HANG_GUARD_MS },
+  async (t) => {
+    const directory = await project(t);
+    await fs.writeFile(
+      path.join(directory, 'mirage.api.project.yml'),
+      'version: 2\nruntime: { kind: dataverse-api }\n',
+    );
+    await refreshEditor(directory, { processEnv: {} });
+    const { tasks } = JSON.parse(await fs.readFile(path.join(directory, '.vscode/tasks.json'), 'utf8'));
+    const task = tasks.find((entry) => entry.label === 'Contoso: mirage:dev (mirage.api.project.yml)');
+    const args = task.args.slice(1).map((arg) => arg.replace('${workspaceFolder}', directory));
+    const { beginsPattern, endsPattern } = task.problemMatcher.background;
+    // A free port, so a developer's running preview is left alone.
+    const output = await starts(
+      t,
+      directory,
+      'standalone task',
+      [...args, '--port', '0'],
+      new RegExp(endsPattern, 'm'),
+    );
+    assert.match(output, new RegExp(beginsPattern, 'm'));
   },
 );

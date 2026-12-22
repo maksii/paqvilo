@@ -95,6 +95,21 @@ export function startupProfileWorkflows({ sites, browser, config = './paqvilo.co
   );
 }
 
+/** The editor task of a standalone Mirage project file in the project folder. */
+export const standaloneWorkflow = ({ file, browser }) => ({
+  args: [
+    'mirage',
+    'dev',
+    '--project',
+    '${workspaceFolder}/' + file,
+    '--headed',
+    ...(browser === undefined ? [] : ['--browser', browser]),
+    '--browser-profile',
+    PRODUCTS[1].profile,
+  ],
+  background: true,
+});
+
 /** Recognize only exact scaffold commands; project-authored commands remain owned by the project. */
 export function generatedDevelopmentScripts(scripts = {}, sites = [], configs = ['./paqvilo.config.yml']) {
   const previousSites = Object.values(scripts).flatMap((command) =>
