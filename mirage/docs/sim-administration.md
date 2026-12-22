@@ -415,8 +415,9 @@ more specific code has the code of its status: `InvalidRequest` (400), `Forbidde
 `ServiceUnavailable` (503) or `InternalError` (500). An administration 400 for a refused query parameter or
 body field names it in `parameter` (for example `/logs`, `/audit`, `/render-sources`, `/activity/export`,
 `/verification-witness` without `tables`, and a non-boolean `applyConfiguration` of a preset apply). The boolean query
-parameters `?strict` (`/preflight`) and `?summary` (`/state`) take `true` or `1` and `false` or `0` (empty or absent is
-false); any other value answers 400 `InvalidQueryParameter`.
+parameters `?strict` (`/preflight`), `?summary` (`/state`), and `?full` and `?summary` of a write take `true` or `1` and
+`false` or `0` (empty or absent is false); any other value answers 400 `InvalidQueryParameter`, a write before it
+changes anything.
 
 The record, permission, audit and trace routes refuse input they do not know with 400 and its `parameter`:
 
@@ -489,6 +490,7 @@ Paths are below `/_sim/api`. The last column names the query parameters a route 
 | `DELETE /platform-settings/<key>`                                  | both        | Reset one platform rule                                                           |                                                                                                                                                                                                                                                                                                                                          |
 | `GET /preflight`                                                   | both        | Capabilities and preflight report                                                 | `strict`, `scenario`, `requires`                                                                                                                                                                                                                                                                                                         |
 | `GET /operations`                                                  | both        | Backend operation inventory                                                       |                                                                                                                                                                                                                                                                                                                                          |
+| `PATCH /operations`                                                | both        | Override several operations                                                       |                                                                                                                                                                                                                                                                                                                                          |
 | `PATCH /operations/<key>`                                          | both        | Override one operation                                                            |                                                                                                                                                                                                                                                                                                                                          |
 | `DELETE /operations/<key>`                                         | both        | Reset the override of one operation                                               |                                                                                                                                                                                                                                                                                                                                          |
 | `GET /model-driven/offline`                                        | both        | Mobile offline summary of every staff session                                     |                                                                                                                                                                                                                                                                                                                                          |
@@ -613,7 +615,7 @@ Paths are below `/_sim/api`. The last column names the query parameters a route 
 | `POST /portal-access-rules/<name>`                                 | Power Pages | Add a local value with this name                                                  |                                                                                                                                                                                                                                                                                                                                          |
 | `PATCH /portal-access-rules/<name>`                                | Power Pages | Override the value                                                                |                                                                                                                                                                                                                                                                                                                                          |
 | `DELETE /portal-access-rules/<name>`                               | Power Pages | Reset the local override                                                          |                                                                                                                                                                                                                                                                                                                                          |
-| `GET /mappings`                                                    | Power Pages | Table mappings                                                                    |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /mappings`                                                    | both        | Table mappings                                                                    |                                                                                                                                                                                                                                                                                                                                          |
 | `POST /mappings`                                                   | Power Pages | Add an entry                                                                      |                                                                                                                                                                                                                                                                                                                                          |
 | `PATCH /mappings`                                                  | Power Pages | Change the entry `id` names                                                       |                                                                                                                                                                                                                                                                                                                                          |
 | `GET /mappings/<id>`                                               | Power Pages | One entry                                                                         |                                                                                                                                                                                                                                                                                                                                          |
@@ -648,7 +650,7 @@ Paths are below `/_sim/api`. The last column names the query parameters a route 
 | `POST /presets/<id>`                                               | Power Pages | Add an entry with this id                                                         |                                                                                                                                                                                                                                                                                                                                          |
 | `PATCH /presets/<id>`                                              | Power Pages | Change the entry                                                                  |                                                                                                                                                                                                                                                                                                                                          |
 | `DELETE /presets/<id>`                                             | Power Pages | Remove the entry                                                                  |                                                                                                                                                                                                                                                                                                                                          |
-| `POST /presets/<id>/apply`                                         | Power Pages | Apply a data preset                                                               | `full`, `summary`, `applyConfiguration`                                                                                                                                                                                                                                                                                                  |
+| `POST /presets/<id>/apply`                                         | Power Pages | Apply a data preset                                                               | `full`, `summary`, `receipt`                                                                                                                                                                                                                                                                                                             |
 | `GET /page-resources`                                              | Power Pages | Sources of a portal page                                                          | `path`, `view`                                                                                                                                                                                                                                                                                                                           |
 | `GET /page-provenance`                                             | Power Pages | Provenance of a rendered document                                                 | `proof`                                                                                                                                                                                                                                                                                                                                  |
 | `GET /verification-witness`                                        | Power Pages | Verification witness of the named tables                                          | `tables`                                                                                                                                                                                                                                                                                                                                 |
@@ -671,7 +673,7 @@ Both hosts accept [live CLR HTTP policy updates](dataverse-plugins.md#clr-plug-i
 `PATCH /config`. Only the running organization retains the policy. Standalone returns `RuntimeRestartRequired`
 for settings that require restarting the runtime.
 
-Configuration changes and background writes: `PATCH /config` and `PATCH`/`DELETE /operations/<key>` apply their
+Configuration changes and background writes: `PATCH /config`, `PATCH /operations` and `PATCH`/`DELETE /operations/<key>` apply their
 change to the state as it is when they commit, in the queue that asynchronous plug-in jobs and SDK writes commit
 through. A job that commits while the change prepares keeps its rows, and the change answers 200. A replacement of the
 whole state from a snapshot answers 409 `StateConflict` (`Local state changed before replacement; no imported state
@@ -680,6 +682,27 @@ was applied`) when another write committed after that snapshot, and applies noth
 
 Outside `/_sim/api`: `/_sim/events` (server-sent `logs` and `trace` channels), `/__sim/sign-in`,
 `/__sim/session-token/<ticket>` and the other portal paths in the [allow-list](#portal-address-allow-list).
+
+### State and receipts
+
+`PATCH /config`, `POST /reset`, `POST /reload` and `POST /presets/<id>/apply` answer a receipt, not the state. On Power
+Pages it is `{ ok, revision, mode, pageMode, permissionMode, sourceFingerprint }`; `PATCH /config` adds the changed keys
+in `applied`, a preset apply adds its new `presetRevision` and `lastAppliedPreset`. The standalone `PATCH /config` answers
+`{ ok, revision, applied }`. Add `?full=1` for the whole state after the change or `?summary=1` for its summary.
+
+`GET /state` answers the whole state, on Power Pages with every stored row. `GET /state?summary=1` answers the
+configuration, status and row counts. It leaves out the lists whose size follows the project and names them in `listed`:
+
+```json
+{ "listed": { "mappings": { "count": 512, "route": "/_sim/api/mappings" } } }
+```
+
+`listed` has `mappings` and `operations`, and `portalSnippets` on Power Pages. Read a list from its `route`. The summary
+carries `capabilityReport` once, beside `status`.
+
+To sign a browser in from a script, read the token from `GET /status` once and keep it. Read it again after a 403: a
+restarted runtime has another token. `GET /session` answers `configuredIdentity` (`contactId`, `roles`, `roleSource`), the
+persona the runtime is configured with.
 
 ### Switch declarative rules together
 
@@ -727,8 +750,8 @@ the local records if a response is lost. Older runtimes may only offer the full 
 
 `GET /_sim/api/presets` lists the runtime's data presets (built-in, pack and saved); `GET /presets/<id>` answers one,
 `POST`, `PATCH` and `DELETE` manage saved ones. `POST /presets/<id>/apply` takes `{ "applyConfiguration": true }`
-(optional boolean; also apply the preset's linked [configuration preset](configuration-experiments.md)) and answers the
-runtime state. An apply of an unknown id answers 404
+(optional boolean; also apply the preset's linked [configuration preset](configuration-experiments.md)) and answers a
+[receipt](#state-and-receipts). An apply of an unknown id answers 404
 `Preset '<id>' not found; GET /_sim/api/presets lists this runtime's presets and paqvilo mirage --help the registry presets.`;
 `GET`, `PATCH` and `DELETE` of an unknown id answer 404 `Configuration item not found.`.
 

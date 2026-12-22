@@ -99,10 +99,16 @@ const collection = (path, what, { query, patch = 'Change the entry `id` names' }
   ],
 ];
 
+const portalWrite = ([method, operation]) => [method, method === 'GET' ? operation : { ...operation, hosts: PORTAL }];
+
 const ROUTES = [
   ['/openapi.json', BOTH, { GET: op('This API as an OpenAPI document') }],
   ['/status', BOTH, { GET: op('Runtime status, with the administration token (`csrf`)') }],
-  ['/state', BOTH, { GET: op('Runtime state', { query: [flag('summary', 'Counts instead of rows and lists.')] }) }],
+  [
+    '/state',
+    BOTH,
+    { GET: op('Runtime state', { query: [flag('summary', 'Counts instead of rows and long lists.')] }) },
+  ],
   ['/state/export', PORTAL, { GET: op('The complete state as a JSON file, for `/state/import`') }],
   ['/state/import', PORTAL, { POST: body('Replace the state with an exported one (at most 256 MiB)') }],
   [
@@ -123,7 +129,7 @@ const ROUTES = [
   ['/platform-settings', BOTH, { GET: op('Platform rules'), PATCH: body('Override platform rules') }],
   ['/platform-settings/{key+}', BOTH, { DELETE: op('Reset one platform rule') }],
   ['/preflight', BOTH, { GET: op('Capabilities and preflight report', { query: PREFLIGHT }) }],
-  ['/operations', BOTH, { GET: op('Backend operation inventory') }],
+  ['/operations', BOTH, { GET: op('Backend operation inventory'), PATCH: body('Override several operations') }],
   [
     '/operations/{key}',
     BOTH,
@@ -288,7 +294,12 @@ const ROUTES = [
   ...portalValue('/portal-snippets', 'content snippets'),
   ...portalValue('/portal-roles', 'web roles'),
   ...portalValue('/portal-access-rules', 'page access rules'),
-  ...collection('/mappings', 'Table mappings'),
+  // The standalone host lists its mappings; only the Power Pages host edits them.
+  ...collection('/mappings', 'Table mappings').map(([path, , methods]) =>
+    path.includes('{')
+      ? [path, PORTAL, methods]
+      : [path, BOTH, Object.fromEntries(Object.entries(methods).map(portalWrite))],
+  ),
   ...collection('/plugins', 'Declarative plug-in rules', {
     patch: 'Switch several rules (`rules`), undo that (`undo`), or change the rule `id` names',
   }),
@@ -299,8 +310,8 @@ const ROUTES = [
     '/presets/{id}/apply',
     PORTAL,
     {
-      POST: op('Apply a data preset', {
-        query: [...FULL, flag('applyConfiguration', 'Also apply its configuration.')],
+      POST: body('Apply a data preset', {
+        query: [...FULL, flag('receipt', 'With `summary`: answer the preset revision only.')],
       }),
     },
   ],

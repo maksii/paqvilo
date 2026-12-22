@@ -197,7 +197,11 @@ import {
   workflowAnswers,
 } from './lib/exported-operations.mjs';
 import { createPortalAuthorization, portalAuthorizationModel } from './lib/portal-authorization.mjs';
-import { changeOperationOverride, checkOperationOverrides } from './lib/operation-override-route.mjs';
+import {
+  changeOperationOverride,
+  changeOperationOverrides,
+  checkOperationOverrides,
+} from './lib/operation-override-route.mjs';
 import { createPortalDocumentService } from './lib/sharepoint-documents.mjs';
 import { renderPortalSearchPage } from './lib/portal-search.mjs';
 import { knowledgeArticleAccess } from './lib/content-access-levels.mjs';
@@ -3858,11 +3862,18 @@ export async function createSimulator(options) {
     recordCapabilities: recordCapabilitiesSummary({ reuse: reuseCapabilities }),
   });
   const exactJsonItem = (item) => (isExactNumeric(item) ? JSON.rawJSON(stringifyExactJson(item)) : item);
-  // Admin responses that return the whole state stream it: stored tables are read page by page instead of becoming one
-  // response string, and ?summary=1 answers with configuration, counts and no table rows.
-  const stateResponse = (req, res) => {
-    if (queryFlag(new URL(req.url, 'http://localhost').searchParams, 'summary'))
-      return json(res, 200, exposedState({ summary: true }));
+  // What an administration write that changes the runtime state answers unless it asks for the state.
+  const stateReceipt = (details) => {
+    const { mode, pageMode } = config();
+    const { permissionMode } = store.state.settings;
+    return { ok: true, revision, mode, pageMode, permissionMode, sourceFingerprint: fingerprint, ...details };
+  };
+  // The answer of a write is `receipt`; ?full=1 answers the whole state and ?summary=1 its configuration and counts. The
+  // whole state is streamed: stored tables are read page by page instead of becoming one response string.
+  const stateResponse = (req, res, receipt) => {
+    const { searchParams } = new URL(req.url, 'http://localhost');
+    if (queryFlag(searchParams, 'summary')) return json(res, 200, exposedState({ summary: true }));
+    if (receipt && !queryFlag(searchParams, 'full')) return json(res, 200, receipt);
     // The forks were taken under the caller's lock; streaming them need not hold it.
     json(
       res,
@@ -3888,6 +3899,24 @@ export async function createSimulator(options) {
         summary: false,
       },
     ).config;
+  // The lists whose size follows the project; the summary answers their counts and routes (listedCounts).
+  const listedConfiguration = (state) => ({
+    mappings: Object.entries(state.mappings ?? {}).map(([logicalName, m]) => ({
+      id: logicalName,
+      logicalName,
+      ...m,
+    })),
+    operations: operations(),
+    portalSnippets: portalOverrideEntries(sourcePortal, config().portalOverrides, 'snippets'),
+  });
+  const listedCounts = (state) => ({
+    mappings: { count: Object.keys(state.mappings ?? {}).length, route: '/_sim/api/mappings' },
+    operations: { count: operations().length, route: '/_sim/api/operations' },
+    portalSnippets: {
+      count: portalOverrideEntries(sourcePortal, config().portalOverrides, 'snippets').length,
+      route: '/_sim/api/portal-snippets',
+    },
+  });
   const describeState = (state, { summary }) => {
     const cfg = config();
     const identityModel = buildPermissionModel(portal, state, {
@@ -3925,25 +3954,21 @@ export async function createSimulator(options) {
         confinePortalPages: cfg.confinePortalPages === true,
         contentPolicySource: cfg.contentPolicySource ?? 'runtime state',
         permissionMode: state.settings.permissionMode,
-        mappings: Object.entries(state.mappings ?? {}).map(([logicalName, m]) => ({
-          id: logicalName,
-          logicalName,
-          ...m,
-        })),
+        ...(summary ? { operations: undefined } : listedConfiguration(state)),
         plugins: state.plugins ?? [],
         permissions: sharedOrganization ? permissionModel.permissions : (state.permissions ?? []),
         presets: availablePresets,
         endpoints: cfg.endpoints ?? [],
-        operations: operations(),
         portalSettings: portalOverrideEntries(sourcePortal, cfg.portalOverrides, 'settings'),
-        portalSnippets: portalOverrideEntries(sourcePortal, cfg.portalOverrides, 'snippets'),
         portalRoles: portalOverrideEntries(sourcePortal, cfg.portalOverrides, 'roles'),
         platformSettings: platformSettingEntries(state),
         experimentPresets: configurations,
       },
-      ...(!summary ? { data: state.tables } : {}),
+      ...(summary ? { listed: listedCounts(state) } : { data: state.tables }),
       status: {
         ...runtimeState(),
+        // Once in the summary, beside the status.
+        ...(summary ? { capabilityReport: undefined } : {}),
         richTextConfigurations: richTextConfigurationStatus(
           portal,
           cfg.shellProfile?.richTextConfigurations,
@@ -4284,7 +4309,7 @@ export async function createSimulator(options) {
       throw error('The local runtime or its data changed. Refresh and review the preset again.', 409, 'PresetChanged');
     await applySelectedPreset(id, undefined, { applyConfiguration, returnState: false });
     if (receipt && summary) return json(res, 200, presetReceipt());
-    return stateResponse(req, res);
+    return stateResponse(req, res, stateReceipt(presetReceipt()));
   };
   const validateContactRoles = (roles) => {
     if (
@@ -5942,14 +5967,10 @@ export async function createSimulator(options) {
       });
     if (isWrite(method) && !sameToken(req.headers['x-sim-csrf'], adminToken))
       throw error('Missing simulator CSRF token.', 403);
-    const operationRoute = /^\/operations\/([^/]+)$/.exec(relative);
+    const operationRoute = /^\/operations(?:\/([^/]+))?$/.exec(relative);
     if (operationRoute && ['PATCH', 'DELETE'].includes(method))
       return change(async () => {
-        const key = decodeAdminIdentifier(operationRoute[1]);
-        store.companionScope?.assertWritable('operations', [key]);
-        const items = await changeOperationOverride({
-          key,
-          method,
+        const host = {
           readBody: () => jsonObjectBody(req),
           operations,
           store,
@@ -5964,8 +5985,11 @@ export async function createSimulator(options) {
               await commit();
               notifyConfigurationReload();
             }),
-        });
-        return json(res, 200, items);
+        };
+        if (!operationRoute[1]) return json(res, 200, await changeOperationOverrides(host));
+        const key = decodeAdminIdentifier(operationRoute[1]);
+        store.companionScope?.assertWritable('operations', [key]);
+        return json(res, 200, await changeOperationOverride({ key, method, ...host }));
       });
     if (method === 'POST' && relative === '/shutdown') {
       void json(res, 202, { accepted: true, message: 'Mirage shutdown accepted.' });
@@ -6388,13 +6412,14 @@ export async function createSimulator(options) {
     if (relative === '/config' && method === 'PATCH')
       return change(async () => {
         const patch = await jsonObjectBody(req);
-        store.companionScope?.assertWritable('config', Object.keys(patch));
+        const applied = Object.keys(patch);
+        store.companionScope?.assertWritable('config', applied);
         const applyOutbound = organizationHost.stagePluginOutbound(patch, error);
         if (applyOutbound) {
           delete patch.pluginOutbound;
           if (!Object.keys(patch).length) {
             applyOutbound();
-            return stateResponse(req, res);
+            return stateResponse(req, res, stateReceipt({ applied }));
           }
         }
         const roleEdit = contactRoleChange(patch);
@@ -6465,7 +6490,7 @@ export async function createSimulator(options) {
         if (Object.hasOwn(patch, 'operations')) checkOperationOverrides(patch.operations, operations, error);
         await saveState(state, { rebase: configure });
         applyOutbound?.();
-        void stateResponse(req, res);
+        void stateResponse(req, res, stateReceipt({ applied }));
       });
     if (relative === '/assets/capture' && method === 'POST') {
       if (!cache) throw error('Asset capture requires a persisted simulator state directory.', 409);
@@ -6640,11 +6665,11 @@ export async function createSimulator(options) {
         localCaptcha?.clear();
         localAccounts.clear();
         await organization?.reseed();
-        void stateResponse(req, res);
+        void stateResponse(req, res, stateReceipt());
       });
     if (relative === '/reload' && method === 'POST') {
       await reload();
-      return stateResponse(req, res);
+      return stateResponse(req, res, stateReceipt());
     }
     const collection = /^\/(mappings|plugins|permissions|endpoints|presets)(?:\/([^/]+))?(?:\/(apply))?$/.exec(
       relative,
@@ -6955,6 +6980,11 @@ export async function createSimulator(options) {
     root.setActor({ kind: 'contact', id, name: contactDisplayName(who) ?? who?.name ?? null, roles: who?.roles });
     root.event('signIn', { message: `Signed in as ${id} (${provider})`, attributes: { provider, contactId: id } });
   };
+  // The persona the runtime is configured with (runtime.signIn configuredPersona).
+  const configuredIdentity = () => {
+    const { contactId, id, roles, roleSource } = config().identity ?? {};
+    return { contactId: contactId ?? id ?? null, roles, roleSource };
+  };
   const describeSession = (session, extra = {}) => {
     const identity = identityFor(session);
     const configured = startupProfile?.defaultPersona
@@ -6969,6 +6999,7 @@ export async function createSimulator(options) {
       roleSource: identity.roleSource ?? 'memberships',
       accountId: identity.accountId ?? null,
       defaultPersona: { contactId: configured.contactId ?? configured.id ?? null },
+      configuredIdentity: configuredIdentity(),
       // The external provider that established this session (null for local sign-in).
       provider: identity.contactId ? (externalSignIn?.sessionProvider(session?.provider) ?? null) : null,
       identityProvider: externalSignIn?.status() ?? {

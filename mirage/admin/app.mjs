@@ -1692,9 +1692,21 @@ function sessionPanel() {
       : `<div class="notice section-gap">No local contacts to sign in as yet: create a persona below.</div>${signOutToolbar}`
   }</section>`;
 }
+/** The lists the state summary only counts (`listed`), read from their own routes into the place the views read them. */
+async function readListed(next) {
+  const target = next.config ?? next;
+  await Promise.all(
+    Object.entries(next.listed ?? {}).map(async ([name, { count, route }]) => {
+      const answer = count ? await request(route.slice('/_sim/api'.length)) : [];
+      target[name] = answer.items ?? answer;
+    }),
+  );
+}
 async function refreshOnce() {
   try {
-    state = await request('/state?summary=1');
+    const next = await request('/state?summary=1');
+    await readListed(next);
+    state = next;
     state.summaryMode = state.summaryMode === true || !state.data;
     if (powerPages()) await loadSession();
     else browserSession = undefined;

@@ -246,7 +246,7 @@ test(
 );
 
 async function configureOutbound(app, pluginOutbound, status = 200) {
-  const response = await fetch(app.url + '/_sim/api/config', {
+  const response = await fetch(app.url + '/_sim/api/config?summary=1', {
     method: 'PATCH',
     headers: { 'content-type': 'application/json', 'x-sim-csrf': app.csrf },
     body: JSON.stringify({ pluginOutbound }),

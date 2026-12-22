@@ -48,7 +48,11 @@ import {
 } from './runtime-admin.mjs';
 import { adminRefusal, adminVerdict, answerCode, createAdminApi, readAdminBody } from './admin-api.mjs';
 import { createDiagnosticLog, withSeverity } from './runtime-diagnostics.mjs';
-import { changeOperationOverride, checkOperationOverrides } from './operation-override-route.mjs';
+import {
+  changeOperationOverride,
+  changeOperationOverrides,
+  checkOperationOverrides,
+} from './operation-override-route.mjs';
 import { createDataverseAdmin } from './dataverse-admin.mjs';
 import { stringifyExactJson } from './exact-numeric.mjs';
 import { uuidV5 } from './dataverse-security.mjs';
@@ -575,7 +579,13 @@ function profileDefaultLocation({ setup, project }) {
     // The origin hosts the trace `host` filter accepts (trace-store.mjs TRACE_HOSTS); the Activity filter lists them.
     traceHosts: TRACE_HOSTS,
   });
-  const exposed = () => {
+  const listedMappings = () =>
+    Object.entries(store.snapshot({ sections: ['mappings'] }).mappings).map(([logicalName, mapping]) => ({
+      logicalName,
+      ...mapping,
+    }));
+  // The state without its rows; `summary` leaves out the lists whose size follows the project, as on the Power Pages host.
+  const exposed = ({ summary: brief = false } = {}) => {
     const { presets, ...summary } = status();
     return {
       csrf: adminToken,
@@ -592,10 +602,14 @@ function profileDefaultLocation({ setup, project }) {
       dataverse: dvSummary(),
       recordCapabilities: recordCapabilities(),
       summaryMode: true,
-      mappings: Object.entries(store.snapshot({ sections: ['mappings'] }).mappings).map(([logicalName, mapping]) => ({
-        logicalName,
-        ...mapping,
-      })),
+      ...(brief
+        ? {
+            listed: {
+              mappings: { count: Object.keys(store.state.mappings).length, route: '/_sim/api/mappings' },
+              operations: { count: operations().length, route: '/_sim/api/operations' },
+            },
+          }
+        : { mappings: listedMappings() }),
       diagnostics: [
         ...sources.metadata.diagnostics,
         ...sources.scan.diagnostics.filter((item) => item.severity === 'error' && !item.inventory),
@@ -627,6 +641,7 @@ function profileDefaultLocation({ setup, project }) {
     });
   /** @type {Array<[string, (url: URL) => any]>} */
   const HOST_API = [
+    ['/mappings', () => listedMappings()],
     [
       '/preflight',
       (url) =>
@@ -887,30 +902,33 @@ function profileDefaultLocation({ setup, project }) {
       void json(res, 200, await handle(url));
       return true;
     };
-    // PATCH and DELETE /_sim/api/operations/<key>: the Power Pages host's handler (operation-override-route.mjs). The
+    // PATCH /_sim/api/operations, PATCH and DELETE /_sim/api/operations/<key>: the Power Pages host's handler (operation-override-route.mjs). The
     // admin router before it has refused a write without the CSRF token.
     operationRoute = async (req, res, url) => {
-      const key = /^\/(?:_sim|__sim)\/api\/operations\/([^/]+)$/.exec(url.pathname)?.[1];
-      if (!key || !['PATCH', 'DELETE'].includes(req.method)) return false;
+      const route = /^\/(?:_sim|__sim)\/api\/operations(?:\/([^/]+))?$/.exec(url.pathname);
+      if (!route || !['PATCH', 'DELETE'].includes(req.method)) return false;
       if (!adminToken || !sameToken(req.headers['x-sim-csrf'], adminToken)) throw missingCsrfToken();
-      let decoded;
+      const host = {
+        readBody: () => readAdminBody(req),
+        operations,
+        store,
+        initial: config,
+        fail,
+        apply: (next, commit) => organizationHost.applyOperationOverrides(next, commit),
+      };
+      if (!route[1]) {
+        void json(res, 200, await change(() => changeOperationOverrides(host)));
+        return true;
+      }
+      let key;
       try {
-        decoded = decodeURIComponent(key);
+        key = decodeURIComponent(route[1]);
       } catch {
         throw fail('Administration identifier has invalid URL encoding.');
       }
       const items = await change(() => {
-        store.companionScope?.assertWritable('operations', [decoded]);
-        return changeOperationOverride({
-          key: decoded,
-          method: req.method,
-          readBody: () => readAdminBody(req),
-          operations,
-          store,
-          initial: config,
-          fail,
-          apply: (next, commit) => organizationHost.applyOperationOverrides(next, commit),
-        });
+        store.companionScope?.assertWritable('operations', [key]);
+        return changeOperationOverride({ key, method: req.method, ...host });
       });
       void json(res, 200, items);
       return true;
@@ -944,14 +962,19 @@ function profileDefaultLocation({ setup, project }) {
         }),
       staffSession: sessionHandler,
       dataverseAdmin,
-      configure: async (patch) => {
+      configure: async (patch, params) => {
+        const answer = () => {
+          const summary = queryFlag(params, 'summary');
+          if (summary || queryFlag(params, 'full')) return exposed({ summary });
+          return { ok: true, revision: store.revision, applied: Object.keys(patch) };
+        };
         if (Object.keys(patch).some((key) => key !== 'operations' && key !== 'pluginOutbound'))
           throw fail('Change runtime configuration in Setup and restart this instance.', 409, 'RuntimeRestartRequired');
         store.companionScope?.assertWritable('config', Object.keys(patch));
         const applyOutbound = organizationHost.stagePluginOutbound(patch, fail);
         if (applyOutbound && !Object.hasOwn(patch, 'operations')) {
           applyOutbound();
-          return exposed();
+          return answer();
         }
         // Each entry is refused as PATCH /_sim/api/operations/<key> refuses it; the checked map is the patch itself.
         checkOperationOverrides(patch.operations, operations, fail);
@@ -963,7 +986,7 @@ function profileDefaultLocation({ setup, project }) {
           }),
         );
         applyOutbound?.();
-        return exposed();
+        return answer();
       },
       shutdown: () => {
         options.onShutdown?.();

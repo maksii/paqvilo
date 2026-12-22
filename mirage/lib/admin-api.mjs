@@ -3,7 +3,7 @@ import { openApiDocument } from './admin-openapi.mjs';
 import { sameToken } from './admin-origin.mjs';
 import { allowedMethods, hostRoutes, matchRoute, needsToken, queryParameters } from './admin-routes.mjs';
 import { parseExactJson } from './exact-numeric.mjs';
-import { adminEndpointNotFound, mirrorHead } from './runtime-admin.mjs';
+import { adminEndpointNotFound, mirrorHead, queryFlag } from './runtime-admin.mjs';
 
 const API = /^\/(?:_sim|__sim)\/api(?=\/|$)/;
 const OPENAPI = /^\/(?:_sim|__sim)\/(?:api\/)?openapi\.json$/;
@@ -62,7 +62,10 @@ export const adminVerdict = (verdict, req) =>
 const refuse = (status, message, details = {}) =>
   Object.assign(new Error(message), { status, code: genericCode(status), ...details });
 
-function checkQuery(operation, params) {
+function checkQuery(method, operation, params) {
+  // The flags of a write only shape its answer, so a wrong one is refused before anything changes.
+  if (method !== 'GET')
+    for (const { name, type } of queryParameters(operation)) if (type === 'boolean') queryFlag(params, name);
   if (!operation.strict) return;
   const known = new Set(queryParameters(operation).map(({ name }) => name));
   for (const name of params.keys())
@@ -128,7 +131,7 @@ export function createAdminApi({ host, version, json, tokens, localAccounts = fa
     if (needsToken(req.method, operation) && !tokens().some((token) => sameToken(presented, token))) return false;
     if (hasBody(req) && !JSON_CONTENT.test(req.headers['content-type'] ?? ''))
       throw refuse(415, 'Send the request body as application/json.');
-    checkQuery(operation, url.searchParams);
+    checkQuery(req.method, operation, url.searchParams);
     return false;
   };
   return { admit, routes };

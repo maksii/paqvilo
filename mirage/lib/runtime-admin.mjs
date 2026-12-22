@@ -243,12 +243,10 @@ export function createRuntimeAdminRouter({
     ],
     [
       '/state',
-      // ?summary is validated as on the Power Pages host; a host whose state is always a summary answers it either way.
       state &&
         ((c) => {
           if (c.method !== 'GET' || c.relative !== '/state') return false;
-          queryFlag(c.url.searchParams, 'summary');
-          return c.answer(state(c.url));
+          return c.answer(state({ summary: queryFlag(c.url.searchParams, 'summary') }));
         }),
     ],
     [
@@ -258,7 +256,7 @@ export function createRuntimeAdminRouter({
           if (c.relative !== '/config') return false;
           if (c.method === 'GET' && configuration) return c.answer(configuration());
           if (c.method === 'PATCH' && configure)
-            return c.answer(change(async () => configure(await jsonObjectBody(c.req))));
+            return c.answer(change(async () => configure(await jsonObjectBody(c.req), c.url.searchParams)));
           return false;
         }),
     ],

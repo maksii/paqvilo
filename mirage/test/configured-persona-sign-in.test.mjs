@@ -15,9 +15,9 @@ test('configured sign-in validates contacts before POST and preserves membership
       return new Response(
         JSON.stringify(
           url.endsWith('/status')
-            ? {}
-            : url.endsWith('/state?summary=1')
-              ? { csrf: 'synthetic', config: { identity } }
+            ? { csrf: 'synthetic' }
+            : url.endsWith('/session')
+              ? { configuredIdentity: { ...identity, contactId: identity?.contactId ?? identity?.id ?? null } }
               : { signedIn: true },
         ),
         { headers: { 'content-type': 'application/json' } },
