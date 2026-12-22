@@ -1,6 +1,6 @@
 // Type declarations of `paqvilo/mirage/fixtures`. test/public-types.test.mjs compares them with the exports and the
 // accepted option names.
-import type { Diagnostic, JsonObject, Portal, RecordIdentity } from './api.mjs';
+import type { Clock, Diagnostic, JsonObject, Portal, RecordIdentity } from './api.mjs';
 
 export { readStateFile } from './api.mjs';
 
@@ -56,7 +56,7 @@ export function summarizeDataset(options: { schema: JsonObject; tables: Rows; ex
 /** Replaces row IDs and the references to them in a copy of the fragment. */
 export function remapDatasetIdentities(
   fragment: DatasetFragment,
-  options?: { schema?: JsonObject; identities?: JsonObject; existing?: Rows },
+  options: { schema: JsonObject; identities: JsonObject; existing?: Rows },
 ): { fragment: DatasetFragment; report: JsonObject };
 /** TypeScript declarations of the tables, for fixtures. */
 export function generateSchemaDeclarations(
@@ -116,7 +116,8 @@ export interface SchemaViolation {
   label?: string;
   expected?: unknown;
   rows: number;
-  sample: string;
+  /** ID of the first of these rows, or null when it has none. */
+  sample: string | null;
 }
 /** Columns and option values of the rows that the index does not know. */
 export function schemaViolations(
@@ -169,7 +170,7 @@ type Callback = (...values: any[]) => unknown;
 export function createPortalRenderer(
   portal: Portal,
   options?: {
-    clock?: () => number;
+    clock?: Clock | (() => number);
     codeCatalogue?: unknown;
     entity?: Callback;
     entityMembers?: Callback;

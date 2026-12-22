@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import { createMirageContext, createSimulator, loadProjectConfig, preflight, readStateFile } from '../api.mjs';
 import { runtimeOptions } from '../lib/config-keys.mjs';
 import { configuredRuntimeOptions, resolveRuntimeSelection } from '../lib/configured-runtime.mjs';
+import { resolveSolutionRoots } from '../lib/solution-roots.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { withoutToolkitEnvironment } from '../../test/fixture.mjs';
 import { ITEM_ENTITY } from './support/simulation-pack-fixture.mjs';
@@ -16,6 +17,7 @@ import { sourceFixture } from './fixtures/source-site.mjs';
 
 const execFileAsync = promisify(execFile);
 const CONTACT = '55555555-5555-4555-8555-555555555555';
+const OTHER_CONTACT = '77777777-7777-4777-8777-777777777777';
 const HOSTED = 'https://worker.example.test/';
 const APPLICATION = '66666666-6666-4666-8666-666666666666';
 
@@ -25,6 +27,7 @@ const pack = `export default {
     mappings: { contact: { entitySet: 'contacts', idColumn: 'contactid', nameColumn: 'fullname' } },
     tables: { contact: [{ contactid: '${CONTACT}', fullname: 'Ada Example' }] },
     plugins: [{ id: 'greeting', entity: 'contact', operations: ['create'], set: { nickname: 'Ada' } }] } }),
+  datasets: { extra: { tables: { contact: [{ contactid: '${OTHER_CONTACT}', fullname: 'Grace Example' }] } } },
 };`;
 const worker = `import http from 'node:http';
 http.createServer((request, response) => response.end('ready')).listen(Number(process.env.PORT), '127.0.0.1');`;
@@ -69,6 +72,7 @@ const catalogue = {
             ],
           },
           plain: { preset: 'core' },
+          'with-data': { preset: 'core', datasets: ['extra'] },
         },
       },
     },
@@ -132,10 +136,10 @@ for (const [name, start] of [
 test('an unknown startup profile fails with the IDs of the site, before anything starts', async (t) => {
   const { root, ...site } = await profileSite(t);
   const stateFile = path.join(root, 'state', 'state.json');
-  const unknown = /Unknown startup profile "dev" of site 'contoso'\. Its profiles: dev-companion, plain\./;
+  const unknown = /Unknown startup profile "dev" of site 'contoso'\. Its profiles: dev-companion, plain, with-data\./;
   const context = await createMirageContext(site);
   for (const profile of ['dev', 'constructor']) {
-    const expected = profile === 'dev' ? unknown : /Its profiles: dev-companion, plain\./;
+    const expected = profile === 'dev' ? unknown : /Its profiles: dev-companion, plain, with-data\./;
     await assert.rejects(createSimulator({ ...site, profile, stateFile }), expected);
     await assert.rejects(context.createSimulator({ profile, stateFile }), expected);
   }
@@ -169,17 +173,77 @@ test('options beside a profile win, and dataverse and environment variables chan
 
 test('selectors that do not belong together are refused by name', async (t) => {
   const { root, config, site } = await profileSite(t);
+  const sourceDir = path.join(root, 'portal');
   const projectFile = path.join(root, 'portals.yml');
   await fs.writeFile(projectFile, 'version: 2\nportals: [{ id: main, path: portal }]\n');
   for (const [options, message] of [
-    [{ config }, /requires config and site together/],
-    [{ site }, /requires config and site, or projectFile/],
-    [{ profile: 'plain' }, /requires config and site, or projectFile/],
-    [{ config, site, portalId: 'main' }, /portalId selects a portal of a projectFile/],
-    [{ projectFile, portalId: 'other' }, /Portal 'other' is not configured in/],
-    [{ projectFile, profile: 'plain' }, /pass config and site with profile/],
+    [{ config }, /takes config only with site\. Missing: site\./],
+    [{ site }, /takes site only with config\. Missing: config\./],
+    [{ profile: 'plain' }, /takes profile only with config and site\. Missing: config and site\./],
+    [{ sourceDir, repo: root }, /takes repo only with config\. Missing: config\./],
+    [{ sourceDir, sourceProfile: 'stage' }, /takes sourceProfile only with config and site\./],
+    [{ config, site, portalId: 'main' }, /takes portalId only with projectFile\. Missing: projectFile\./],
+    [{ projectFile, profile: 'plain' }, /takes profile only with config and site\./],
+    [{ config, site, projectFile, sourceProfile: 'stage' }, /takes either projectFile or sourceProfile, not both/],
   ])
-    for (const start of [createSimulator, preflight]) await assert.rejects(start(options), message);
+    for (const start of [createSimulator, preflight])
+      await assert.rejects(start(options), (error) => {
+        assert.equal(error.name, 'TypeError', error.message);
+        assert.match(error.message, new RegExp(`^${start.name}\\(options\\) `));
+        assert.match(error.message, message);
+        return true;
+      });
+  for (const start of [createSimulator, preflight])
+    await assert.rejects(start({ projectFile, portalId: 'other' }), /Portal 'other' is not configured in/);
+  await assert.rejects(createSimulator({ sourceDir, env: 'nope' }), {
+    name: 'TypeError',
+    message: 'createSimulator(options) takes env only with config and site. Missing: config and site.',
+  });
+  // preflight's own `env` is the environment that references resolve in.
+  assert.equal((await preflight({ sourceDir, env: {} })).runtime.kind, 'power-pages');
+});
+
+test('a context refuses selectors that would leave it unbound or have no effect', async (t) => {
+  const { root, config, site } = await profileSite(t);
+  for (const [options, message] of [
+    [{ site }, /takes site only with config\. Missing: config\./],
+    [{ config, env: 'local' }, /takes env only with config and site\. Missing: site\./],
+    [{ config, sourceProfile: 'stage' }, /takes sourceProfile only with config and site\. Missing: site\./],
+    [{ repo: root }, /takes repo only with config\. Missing: config\./],
+    [{ portalId: 'main' }, /takes portalId only with projectFile\. Missing: projectFile\./],
+  ])
+    await assert.rejects(createMirageContext(options), (error) => {
+      assert.equal(error.name, 'TypeError', error.message);
+      assert.match(error.message, message);
+      return true;
+    });
+  assert.equal(
+    (await createMirageContext({ config, repo: root })).packs.length,
+    1,
+    'a catalogue alone binds its packs',
+  );
+});
+
+test('an option that is undefined leaves the configured value in place', async (t) => {
+  const { root: _root, ...site } = await profileSite(t);
+  const undefinedOptions = { preset: undefined, dataverse: undefined, startupProfile: undefined, port: undefined };
+  for (const start of [
+    (options) => createSimulator({ ...site, ...options }),
+    async (options) => (await createMirageContext(site)).createSimulator(options),
+  ]) {
+    const sim = await owned(t, start({ profile: 'dev-companion', ...undefinedOptions, watch: false }));
+    assert.equal(sim.store.state.tables.contact.length, 1);
+    assert.ok(sim.dataverse.origin);
+    assert.equal(sim.state().status.startupPreset.companionServices, 'ready');
+    await sim.close();
+  }
+});
+
+test('a profile seeds its datasets through the API', async (t) => {
+  const { root, ...site } = await profileSite(t);
+  const stateFile = path.join(root, 'state', 'state.json');
+  const sim = await owned(t, createSimulator({ ...site, profile: 'with-data', stateFile, watch: false }));
+  assert.deepEqual(sim.store.state.tables.contact.map((row) => row.fullname).sort(), ['Ada Example', 'Grace Example']);
 });
 
 async function projectFiles(t) {
@@ -209,6 +273,34 @@ async function projectFiles(t) {
                 profiles: { development: { environmentVariables: './development.json' } },
               },
             },
+          },
+        },
+      }),
+      'model-driven.yml': 'version: 2\nextends: ./paqvilo.config.yml\nsite: main\nruntime: { kind: model-driven }\n',
+      'organization.yml': JSON.stringify({
+        sites: {
+          org: {
+            mirage: {
+              runtime: { kind: 'dataverse-api' },
+              solutionRoots: ['./solution'],
+              uploadedAssemblies: 'placeholder',
+              dataverse: { enabled: true, tls: false },
+              dataPacks: ['./pack.mjs'],
+              preset: 'core',
+              deploymentProfiles: {
+                default: 'development',
+                profiles: { development: { environmentVariables: './development.json' } },
+              },
+            },
+          },
+        },
+      }),
+      'linked.yml': JSON.stringify({
+        sites: {
+          main: {
+            source: 'main',
+            environments: { local: 'http://127.0.0.1:8787' },
+            mirage: { project: './portals.yml' },
           },
         },
       }),
@@ -267,39 +359,116 @@ test('a project file resolves to the settings that the command line starts it wi
   }
 });
 
-test('createSimulator({ projectFile }) starts the standalone runtime that mirage start --project starts', async (t) => {
-  const root = await projectFiles(t);
-  const projectFile = path.join(root, 'standalone.yml');
-  const bin = fileURLToPath(new URL('../../bin/paqvilo.mjs', import.meta.url));
-  const command = async (action, ...flags) => {
-    const args = [bin, 'mirage', action, '--project', projectFile, ...flags, '--json'];
-    return JSON.parse((await execFileAsync(process.execPath, args, { cwd: root })).stdout);
+/** What the two ways to start a runtime must have in common. */
+async function runtimeFacts(runtime) {
+  const [status, environment] = [await admin(runtime, 'status'), await admin(runtime, 'environment')];
+  const { solutionRoots, project, inventory, startupPreset, dataverse } = status;
+  const { name, mode, applied } = startupPreset;
+  return {
+    kind: status.runtime.kind,
+    solutionRoots,
+    project,
+    inventory,
+    startupPreset: { name, mode, applied },
+    dataverse: dataverse.enabled,
+    profile: environment.profileSelection.profile,
   };
-  const facts = async (runtime) => {
-    const [status, environment] = [await admin(runtime, 'status'), await admin(runtime, 'environment')];
-    const { solutionRoots, project, inventory, startupPreset, dataverse } = status;
-    const { name, mode, applied } = startupPreset;
-    return {
-      solutionRoots,
-      project,
-      inventory,
-      startupPreset: { name, mode, applied },
-      dataverse: dataverse.enabled,
-      profile: environment.profileSelection.profile,
+}
+for (const [name, flags, select] of [
+  [
+    'createSimulator({ projectFile }) starts the standalone runtime that mirage start --project starts',
+    ['--project', 'standalone.yml'],
+    (root) => ({ projectFile: path.join(root, 'standalone.yml') }),
+  ],
+  [
+    'a model-driven project that extends a catalogue site starts as mirage start --project starts it',
+    ['--project', 'model-driven.yml'],
+    (root) => ({ projectFile: path.join(root, 'model-driven.yml') }),
+  ],
+  [
+    'a site without a portal starts as mirage start --config --site starts it',
+    ['--config', 'organization.yml', '--site', 'org'],
+    (root) => ({ config: path.join(root, 'organization.yml'), site: 'org' }),
+  ],
+])
+  test(name, async (t) => {
+    const root = await projectFiles(t);
+    const bin = fileURLToPath(new URL('../../bin/paqvilo.mjs', import.meta.url));
+    const command = async (action, ...more) => {
+      const args = [bin, 'mirage', action, ...flags, ...more, '--json'];
+      return JSON.parse((await execFileAsync(process.execPath, args, { cwd: root })).stdout);
     };
+    const started = await command('start', '--port', '0', '--state', path.join(root, 'command', 'state.json'));
+    let expected;
+    try {
+      expected = await runtimeFacts(started);
+    } finally {
+      await command('stop');
+    }
+    const selection = select(root);
+    const sim = await owned(t, createSimulator({ ...selection, watch: false }));
+    assert.deepEqual(await runtimeFacts(sim), expected);
+    assert.equal(expected.profile, 'development');
+    assert.equal(sim.store.state.tables.contact[0].fullname, 'Ada Example');
+    await sim.close();
+    assert.equal((await preflight(selection)).runtime.kind, expected.kind);
+    const context = await createMirageContext(selection);
+    assert.ok(context.presetLibrary.core, 'the packs are bound');
+    const bound = await owned(t, context.createSimulator({ watch: false }));
+    assert.equal((await runtimeFacts(bound)).kind, expected.kind);
+  });
+
+test('a site without a portal refuses env, which would have no effect', async (t) => {
+  const root = await projectFiles(t);
+  const selection = { config: path.join(root, 'organization.yml'), site: 'org', env: 'nope' };
+  for (const start of [createSimulator, createMirageContext])
+    await assert.rejects(start(selection), { name: 'TypeError', message: /env selects an environment of a portal/ });
+});
+
+test('watch: false of a project applies when a site links it', async (t) => {
+  const root = await projectFiles(t);
+  let watchers = 0;
+  const sourceWatcher = () => {
+    watchers++;
+    return { on() {}, off() {}, once: (event, listener) => event === 'ready' && listener(), close: async () => {} };
   };
-  const stateFile = path.join(root, 'command', 'state.json');
-  const started = await command('start', '--port', '0', '--state', stateFile);
-  let expected;
-  try {
-    expected = await facts(started);
-  } finally {
-    await command('stop');
-  }
-  const sim = await owned(t, createSimulator({ projectFile, watch: false }));
-  assert.deepEqual(await facts(sim), expected);
-  assert.equal(expected.profile, 'development');
-  assert.equal(sim.store.state.tables.contact[0].fullname, 'Ada Example');
+  const site = { config: path.join(root, 'linked.yml'), site: 'main' };
+  const sim = await owned(t, createSimulator({ ...site, sourceWatcher }));
+  assert.equal(sim.state().status.project.portal, 'main', 'the project is linked');
+  const bound = await owned(t, (await createMirageContext(site)).createSimulator({ sourceWatcher }));
+  assert.equal(watchers, 0);
+  await Promise.all([sim.close(), bound.close()]);
+});
+
+test('discovered Solutions keep their derived order when the site says explicit', async (t) => {
+  withoutToolkitEnvironment(t);
+  const solution = (name) =>
+    `<ImportExportXml><SolutionManifest><UniqueName>${name}</UniqueName></SolutionManifest></ImportExportXml>`;
+  const { root } = await sourceFixture(t, {
+    prefix: 'paqvilo-discovered-',
+    files: {
+      'site/.git/HEAD': 'ref: refs/heads/main',
+      ...portalFiles('site/portal', '11111111-1111-4111-8111-111111111111'),
+      'core/Other/Solution.xml': solution('Core'),
+      'site/paqvilo.config.yml': JSON.stringify({
+        sites: {
+          main: {
+            source: 'portal',
+            environments: { local: 'http://127.0.0.1:8787' },
+            mirage: { solutionOrder: 'explicit' },
+          },
+        },
+      }),
+    },
+  });
+  const selection = await resolveRuntimeSelection({ config: path.join(root, 'site/paqvilo.config.yml'), site: 'main' });
+  const { roots, order } = await resolveSolutionRoots({
+    sourceDir: selection.sourceDir,
+    catalogue: selection.cfg.mirageConfig,
+  });
+  assert.equal(roots.length, 1);
+  assert.deepEqual([selection.solutionRoots, selection.solutionOrder], [roots, order]);
+  assert.deepEqual(configuredRuntimeOptions(selection).solutionOrder, 'derived');
 });
 
 test('createSimulator({ projectFile, portalId }) starts one portal, by default the default portal', async (t) => {
