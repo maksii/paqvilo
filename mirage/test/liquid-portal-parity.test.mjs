@@ -1797,7 +1797,7 @@ test('request.params carries cookies below form and query values and never the r
   }
 });
 
-// @test-kind unproven: the culture currency patterns come from Intl and the culture table, not from a recorded portal case.
+// @test-kind unproven: the culture data is the .NET Framework recording of the plug-in sandbox (mirage/lib/clr-sandbox-cultures.json), not a recorded portal case.
 test('currency formats in the culture of its language argument and refuses a culture with no resources', () => {
   const { currency } = createFilters({});
   assert.equal(currency(10), '$10.00');
@@ -1818,16 +1818,16 @@ test('currency with en-US matches the tag-less path for a negative amount', () =
   assert.equal(currency(-12.5, 'en-US'), currency(-12.5, ''));
 });
 
-// @test-kind unproven: the .NET negative currency pattern 8 (-n $) is confirmed on Microsoft Learn for de-DE; the no-break space before the symbol is ICU output, not confirmed from Learn.
-test('de-DE negative currency puts the symbol after the number, with a no-break space', () => {
+// @test-kind unproven: the recorded .NET Framework data of the plug-in sandbox (mirage/lib/clr-sandbox-cultures.json) has pattern 8 (-n $) with an ordinary space for de-DE; no portal recording covers it.
+test('de-DE negative currency puts the symbol after the number, with a space', () => {
   const { currency } = createFilters({});
-  assert.equal(currency(-12.5, 'de-DE'), `-12,50${String.fromCharCode(0xa0)}€`);
+  assert.equal(currency(-12.5, 'de-DE'), '-12,50 €');
 });
 
-// @test-kind unproven: fr-FR negative currency is ICU output; its .NET NLS group separator and symbol spacing are not confirmed from Microsoft Learn.
-test('fr-FR negative currency puts the symbol after the number, with a no-break space', () => {
+// @test-kind unproven: the recorded .NET Framework data of the plug-in sandbox (mirage/lib/clr-sandbox-cultures.json) has a no-break space as the fr-FR group separator and an ordinary space before the symbol; no portal recording covers it.
+test('fr-FR negative currency puts the symbol after the number, with a space', () => {
   const { currency } = createFilters({});
-  assert.equal(currency(-12.5, 'fr-FR'), `-12,50${String.fromCharCode(0xa0)}€`);
+  assert.equal(currency(-1234.5, 'fr-FR'), `-1${String.fromCharCode(0xa0)}234,50 €`);
 });
 
 // ---- Multi-select columns on the Liquid paths, and attribute_type names

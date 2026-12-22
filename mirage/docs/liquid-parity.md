@@ -84,6 +84,18 @@ or `html_safe_escape` to keep safe formatting in untrusted HTML: it parses again
 and URI-scheme allowlist, removes executable markup and unsafe styles, and may normalize malformed markup and void-tag
 spacing.
 
+**Numbers in a culture.** `format`, `decimals`, `max_decimals` and the culture form of `currency` (not registered with
+`liquidFilterRegistration: observed`) take a culture name, such as `{{ 1234.5 | format: 'N2', 'de-DE' }}` (`1.234,50`).
+Separators, group sizes, patterns, symbols and default decimals are those of the .NET Framework, recorded in the
+Dataverse plug-in sandbox. No portal recording covers a culture argument. Without one, numbers use en-US. An unknown
+name gives `Culture is not supported.` `format` follows `decimal.ToString`: the standard formats `C`, `E`, `F`, `G`, `N`
+and `P`, and custom formats with zero padding (`00000`), sections, `%`, scaling commas and literal text. `D`, `X` and `R`
+are not formats of a decimal and give `Format specifier was invalid.`; write `000` instead of `D3`. `max_decimals`
+follows the published portal source, which removes zeros only when the text holds a `.`, the en-US separator: in de-DE
+`1234.5` gives `1.234,5`, and `1.5` keeps `1,50`.
+
+`group_by` and `uniq` compare as .NET `object.Equals` does: `5` and `5.0` are different values, `5.0` and `5.00` are not.
+
 ### Text from the request and the user
 
 Text read from `request`, `params` or `user` is HTML-encoded on output unless `Site/EnableDefaultHtmlEncoding` is
@@ -256,9 +268,12 @@ from its render. A changed template source or source revision replaces the copy 
 contact's web roles (the hosted timing after a role removal differed between observations, so it is not modelled). A
 cached copy is rendered again from the inputs of the request that filled it (page, URL, visitor, language and time):
 request values outside `{% substitution %}` stay those of that request and every substitution block reads the current
-request; data the template reads is read again. A cached copy whose template reads a request-dependent value outside
-`{% substitution %}` (the reads `paqvilo analyze` reports as `PP-CACHE-001`, `website.sign_in_url` and its returnUrl
-included) reports `OUTPUT_CACHE_REQUEST_VALUE` (warning) each time it is served, naming the reads.
+request; data the template reads is read again. A form tag in the copy follows the page that filled it (a Rewrite page
+renders none from its copy), and one inside `{% substitution %}` follows the page that is shown. A cached copy whose
+template reads a request-dependent value outside `{% substitution %}` (the reads `paqvilo analyze` reports as
+`PP-CACHE-001`, `website.sign_in_url` and its returnUrl included) reports `OUTPUT_CACHE_REQUEST_VALUE` (warning) each
+time it is served, naming the reads. Templates that include each other through a `{% substitution %}` block count for the
+same nesting limit as other includes (`Nesting too deep`).
 [Output caching](https://learn.microsoft.com/power-pages/configure/enable-header-footer-output-caching).
 
 A shortcut takes the first set target in the documented order: external URL, web page, survey, web file, event, forum.

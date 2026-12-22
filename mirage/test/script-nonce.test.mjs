@@ -1282,3 +1282,52 @@ test('a custom error page carries the nonce policy and withholds the nonce from 
     await portalError.close();
   }
 });
+
+const nonceDiagnostics = async ({ sim }) => {
+  const response = await fetch(sim.url + '/_sim/api/diagnostics', { headers: { 'x-sim-csrf': sim.csrf } });
+  return (await response.json()).diagnostics.filter((entry) => entry.code === 'PORTAL_CSP_NONCE_WITHHELD');
+};
+// A table of `columns` outputs for 5000 rows (a FetchXML page), then the page's own script and handler.
+const largeTable = (columns) => ({
+  'Main.webtemplate.source.html':
+    `<table>{% for row in (1..5000) %}<tr>${'<td>{{ row }}</td>'.repeat(columns)}</tr>{% endfor %}</table>` +
+    '<button id="late" onclick="window.late = 1">Late</button><script>window.authored = \'ran\';</script>',
+});
+
+// @test-kind contract: render provenance follows a page of 5000 rows, so the scripts after it are proved as on a small page
+test('the scripts and handlers after a table of 5000 rows keep the nonce', async (t) => {
+  const portal = await startNoncePortal({ files: largeTable(6) });
+  t.after(() => portal.close());
+  const response = await fetch(portal.sim.url + '/', { headers: { 'sec-fetch-dest': 'document' } });
+  const html = await response.text(),
+    nonce = pageNonce(response.headers);
+  for (const needle of ["window.authored = 'ran'", "window.pageScript = 'ran'"])
+    assert.deepEqual(
+      scripts(html)
+        .filter((script) => script.text.includes(needle))
+        .map((script) => script.nonce),
+      [nonce],
+      needle,
+    );
+  assert.ok(response.headers.get('content-security-policy').includes(`'sha256-${hash('window.late = 1')}'`));
+  assert.deepEqual(await nonceDiagnostics(portal), []);
+});
+
+// @test-kind contract: a page past the interval limit fails closed and the diagnostic names the limit, not data output
+test('a page past the interval limit blocks its later scripts and names the limit', async (t) => {
+  const portal = await startNoncePortal({ files: largeTable(52) });
+  t.after(() => portal.close());
+  const response = await fetch(portal.sim.url + '/', { headers: { 'sec-fetch-dest': 'document' } });
+  const found = scripts(await response.text());
+  const nonceOf = (needle) => found.find((script) => script.text.includes(needle)).nonce;
+  assert.equal(nonceOf("window.authored = 'ran'"), null);
+  assert.equal(
+    nonceOf("window.pageScript = 'ran'"),
+    pageNonce(response.headers),
+    'custom JavaScript is a part of its own',
+  );
+  const [entry, ...others] = await nonceDiagnostics(portal);
+  assert.deepEqual([entry.scripts, entry.handlers, entry.limited, others.length], [1, 1, true, 0]);
+  assert.match(entry.message, /more than 500,000 pieces of text/);
+  assert.doesNotMatch(entry.message, /data output/);
+});

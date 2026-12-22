@@ -170,6 +170,7 @@ import {
   scriptNonceInjectedAttribute,
   applyScriptNonces,
   withPlatformTags,
+  RENDER_INTERVAL_LIMIT,
 } from './lib/render-provenance.mjs';
 import { assetKind } from './lib/asset-type.mjs';
 import {
@@ -5109,7 +5110,10 @@ async function startSimulator(options) {
   const recordWithheldScriptNonces = (scriptPolicy, pathname) => {
     const withheld = scriptPolicy?.withheld ?? [];
     if (!withheld.length) return;
-    if (diagnostics.some((entry) => entry.code === 'PORTAL_CSP_NONCE_WITHHELD' && entry.path === pathname)) return;
+    const limited = scriptPolicy.limited === true;
+    const reported = (entry) =>
+      entry.code === 'PORTAL_CSP_NONCE_WITHHELD' && entry.path === pathname && entry.limited === limited;
+    if (diagnostics.some(reported)) return;
     const scripts = withheld.filter((entry) => entry.kind === 'script').length;
     recordDiagnostic({
       code: 'PORTAL_CSP_NONCE_WITHHELD',
@@ -5117,12 +5121,18 @@ async function startSimulator(options) {
       path: pathname,
       scripts,
       handlers: withheld.length - scripts,
+      limited,
       message:
-        'The page has script elements or inline event handlers that the exported source and the platform did not write ' +
-        '(data output, a script tag with Liquid inside it, or a part of a runtime-built document it cannot attribute): ' +
-        'the local nonce policy blocks them. Hosted sites give every script element the nonce and hash every inline ' +
-        'handler, also those that data writes (hosted session F3); a site observed doing so records ' +
-        'observed.scriptNonceScope: every-script.',
+        (limited
+          ? `Liquid wrote more than ${RENDER_INTERVAL_LIMIT.toLocaleString('en-US')} pieces of text into one part of the ` +
+            'page. Mirage does not follow who wrote the text after that, so the local nonce policy blocks the script ' +
+            'elements and inline event handlers there, also those of the exported source. Render fewer rows or outputs ' +
+            'on the page. '
+          : 'The page has script elements or inline event handlers that the exported source and the platform did not ' +
+            'write (data output, a script tag with Liquid inside it, or a part of a runtime-built document it cannot ' +
+            'attribute): the local nonce policy blocks them. ') +
+        'Hosted sites give every script element the nonce and hash every inline handler, also those that data writes ' +
+        '(hosted session F3); a site observed doing so records observed.scriptNonceScope: every-script.',
     });
   };
   // The script nonces of a document the runtime builds outside the page layout (modal form, quick view, search page,
