@@ -554,6 +554,15 @@ test('a UTF-16 component file in a Solution ZIP costs only its own record, and n
     assert.ok(records['botcomponent:x_bot.file.data'], label);
     assert.ok(records['role:Invented Role'], label);
   }
+  // A ZIP that holds nothing else is a root that cannot be read, as a folder is.
+  const [name] = Object.keys(refused);
+  const alone = path.join(root, 'alone.zip');
+  await fs.writeFile(alone, writeSolutionAssetEntries([{ name, data: files[name] }]));
+  const { diagnostics } = await scanSolutionSources([alone]);
+  assert.deepEqual(
+    diagnostics.map((item) => [item.code, item.source, item.root]),
+    [['SOLUTION_XML_INVALID', `${alone}!/${name}`, alone]],
+  );
 });
 
 test('a compiled connector rises to contract; a blocking compilation diagnostic is an error its preflight row names', () => {

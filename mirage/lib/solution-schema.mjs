@@ -1585,7 +1585,9 @@ export function withoutSolutions(scan, names = []) {
 /** Unique names (lower case) of the managed Solution sources that were uninstalled; their files stay, unread. */
 export const uninstalledSources = (state) => state.dataverse?.uninstalledSources ?? [];
 
-const samePathOrBelow = (file, folder) => file === folder || String(file).startsWith(folder + path.sep);
+/** Whether `file` is `root`, lies in that folder or is an entry of that ZIP (`<zip>!/<entry>`). */
+const samePathOrBelow = (file, root) =>
+  file === root || String(file).startsWith(root + path.sep) || String(file).startsWith(`${root}!/`);
 
 /** Whether a layer brought anything: metadata, a readable manifest, or files the runtime reads outside the scan. */
 function layerSupplies(layer, diagnostics) {
