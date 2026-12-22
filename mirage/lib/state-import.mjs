@@ -1,5 +1,10 @@
 import { DataError } from './data-error.mjs';
 
+/** The largest state file that POST /_sim/api/state/import takes, and what to do with a larger one. */
+export const STATE_IMPORT_LIMIT = 256 * 1024 * 1024;
+export const STATE_COPY_ADVICE =
+  'Copy a larger state with its files instead: stop this Mirage and use copyState (Mirage guide, Local state storage).';
+
 // The sections of a state as POST /_sim/api/state/import takes them. Compiling a state reads them before the store
 // validates it (data.mjs normalizeState), so a section of another shape is refused here. An absent section, or null, is
 // left to the store.

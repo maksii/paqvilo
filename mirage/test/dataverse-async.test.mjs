@@ -3,6 +3,9 @@
 // system-table write rules. Jobs are run by a test scheduler on a test clock, so no timers are needed.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import v8 from 'node:v8';
 import vm from 'node:vm';
 import { DataStore, emptyState } from '../lib/data.mjs';
@@ -22,6 +25,8 @@ import { createChangeLog } from '../lib/dataverse-changes.mjs';
 import { BULK_DUPLICATE_TYPE, install, reset, runInBackground } from '../lib/dataverse-async.mjs';
 import * as asyncModule from '../lib/dataverse-async.mjs';
 import { DataError } from '../lib/data-error.mjs';
+import { readStateFile } from '../lib/state-storage.mjs';
+import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.mjs';
 import { install as installDataMessages } from '../lib/dataverse-data-messages.mjs';
 
 const ORIGIN = 'http://127.0.0.1:5555';
@@ -66,8 +71,10 @@ function fixtureState() {
 
 // The api object the extension sees, built from the real store, record handlers and principals. Scheduled tasks are
 // queued with their due time; flush() runs the ones due on the test clock (time.now), as the next ticks would.
-async function setup({ pageSize, state, retained = false, savedWork } = {}) {
-  const store = new DataStore({ state: state ?? fixtureState() });
+async function setup({ pageSize, state, retained = false, savedWork, file } = {}) {
+  const saved = file && { file, persistence: { journalThresholdBytes: 0 } };
+  const store = new DataStore({ state: state ?? fixtureState(), ...saved });
+  if (file) await store.init();
   const time = { now: START };
   const tasks = [];
   const posts = [];
@@ -306,6 +313,22 @@ test('cancel ends a queued job before it runs, and a completed job cannot change
   await t.flush();
   assert.equal(widgetNames(t).length, 1, 'a cancelled job deletes nothing');
   assert.equal((await failure(t.send('PATCH', PATCH_JOB(JobId), { body: { statecode: 0 } }))).status, 400);
+});
+
+// @test-kind contract: a journaled state file holds what a commit did (mirage/docs/state-storage.md)
+test('a canceled job and its bulk delete operation are saved together in a journal', async (context) => {
+  const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'dataverse-async-'));
+  ownedFixture(context).remove(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, 'state.json');
+  const t = await setup({ file });
+  ownedFixture(context).add(() => t.store.close());
+  await t.widget('Kept', 2);
+  const { JobId } = (await t.submit({ QuerySet: [retire(2)] })).body;
+  assert.equal((await t.send('PATCH', PATCH_JOB(JobId), { body: { statecode: 3 } })).status, 204);
+  const { tables } = await readStateFile(file);
+  const states = (rows) => rows.map(({ statecode, statuscode }) => [statecode, statuscode]);
+  assert.deepEqual(states(tables.asyncoperation), [[3, 32]]);
+  assert.deepEqual(states(tables.bulkdeleteoperation), [[3, 32]]);
 });
 
 test('pause and resume: a suspended job waits, then runs to completion when resumed', async () => {

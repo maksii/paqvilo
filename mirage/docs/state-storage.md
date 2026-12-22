@@ -221,13 +221,31 @@ createOwned({ records }) {
   digest. The journal references immutable page files by digest, and each runtime writes its own page file.
 - The state file and its `.records` folder belong together. The folder's `.record-owner.json` holds an owner key the
   journal also records, so the pair loads together after a move or restore, and another state cannot adopt the folder. A
-  missing referenced page file fails start with `StateIntegrity` and leaves the state file unchanged. Back up both; the
-  administration JSON export is self-contained.
+  missing referenced page file fails start with `StateIntegrity` and leaves the state file unchanged. Back up both, or
+  use the [JSON export](#json-export).
 - `DataStore.compact()` also rewrites live record versions and collects unreferenced files, protected by file leases of
   active readers. A folder with files but no owner marker is used unowned, reported as `unverified-directory`, and
   nothing in it is collected. Close the runtime to release its handles and leases.
 - Offline `data generate` and `data scaffold` keep paged input; a separate `--out` copies referenced pages into its own
   record folder. `mergeDataset()` returns ordinary detached arrays.
+
+## JSON export
+
+`GET /_sim/api/state/export` answers the whole state as one JSON file, and `POST /_sim/api/state/import` puts it back, also
+in another runtime.
+
+- The file carries the bytes of file and image columns, notes and email attachments (deleted ones in the recycle bin
+  included) as base64, wherever they are stored. The import moves them to the storage of its runtime; without the
+  Dataverse API they stay in the state file until the next start.
+- It never holds password hashes or client secrets, and it leaves out what other features keep in storage: SharePoint
+  documents, attachments of captured messages, and blobs of flows and Azure endpoints. [`copyState`](#copy-a-state)
+  copies these too.
+- A body that is already missing stays missing: the export reports `STORAGE_OBJECT_MISSING` and goes on. An import whose
+  file names bodies without their bytes, such as an export of an earlier release, answers their number as
+  `missingObjects`.
+- An import takes at most 256 MiB, and base64 adds a third to the bytes. A larger export reports `STATE_EXPORT_TOO_LARGE`;
+  copy that state with `copyState` instead. A single file above 192 MiB is never in the export: it stays a key, with the
+  same diagnostic for that file.
 
 ## Volume check
 

@@ -5744,9 +5744,14 @@ async function readSelectedFile(input, apply) {
         'Import this state?',
         `Replace the current workspace state with ${file.name}? This keeps saved scenarios and reloads open portal pages.`,
         async () => {
-          await request('/state/import', { method: 'POST', body });
+          const { missingObjects } = await request('/state/import', { method: 'POST', body });
           const updated = await refresh();
-          if (updated) notify('State imported.');
+          if (missingObjects)
+            notify(
+              `State imported, but ${missingObjects} note, attachment or file ${missingObjects === 1 ? 'body is' : 'bodies are'} missing: the file names them without their bytes.`,
+              true,
+            );
+          else if (updated) notify('State imported.');
         },
         'Import state',
       );

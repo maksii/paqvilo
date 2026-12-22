@@ -271,6 +271,29 @@ export function guardProvider(provider, { counters = () => null } = {}) {
     if (result) count('deletes');
     return result;
   };
+  // Optional batches (storage-local-disk.mjs): many objects with one write of the provider's index.
+  function* checkedKeys(items) {
+    for (const item of items) yield { ...item, key: validateKey(item.key, id) };
+  }
+  const batch = async (operation, items) => {
+    try {
+      return await provider[operation](items);
+    } catch (error) {
+      throw mapError(error, id);
+    }
+  };
+  if (typeof provider.putMany === 'function')
+    guarded.putMany = async (objects) => {
+      const stored = await batch('putMany', checkedKeys(objects));
+      for (const { size } of stored) written(size);
+      return stored;
+    };
+  if (typeof provider.deleteMany === 'function')
+    guarded.deleteMany = async (items) => {
+      const deleted = await batch('deleteMany', [...checkedKeys(items)]);
+      count('deletes', deleted.length);
+      return deleted;
+    };
   guarded.list = async (prefix = '', options) =>
     call('list', [prefix === '' ? '' : validateKey(prefix, id, { prefix: true }), options]);
   guarded.verifySas = async (url, options) => {

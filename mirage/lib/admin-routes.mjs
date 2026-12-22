@@ -117,7 +117,11 @@ const ROUTES = [
     BOTH,
     { GET: op('Runtime state', { query: [flag('summary', 'Counts instead of rows and long lists.')] }) },
   ],
-  ['/state/export', PORTAL, { GET: op('The complete state as a JSON file, for `/state/import`') }],
+  [
+    '/state/export',
+    PORTAL,
+    { GET: op('The complete state with its file and note bytes as JSON, for `/state/import`') },
+  ],
   ['/state/import', PORTAL, { POST: body('Replace the state with an exported one (at most 256 MiB)') }],
   [
     '/config',

@@ -4,7 +4,6 @@ import { createJsonTextCoalescer } from './json-text.mjs';
 import { createReadStream } from 'node:fs';
 import { open, stat, rm } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { createInterface } from 'node:readline';
 import { DataError } from './data-error.mjs';
 import {
   createFragmentAssembler,
@@ -19,6 +18,7 @@ import { hasRecordGraph } from './record-clone.mjs';
 import { encodeRecordReferences, decodeRecordReferences, restoreRecordReferences } from './record-state.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { applyMember, FileSections } from './state-members.mjs';
+import { textLines } from './text-lines.mjs';
 
 const magicOf = (format) => `{"$paqvilo":"mirage-state-journal-v${format}"}\n`;
 // v1 holds plain operations and v2 adds record references. v3 has both and the member operations of a large section
@@ -421,8 +421,7 @@ export class StateStorage {
       const replay = { state, pending: null, committed: false };
       const size = Number((await stat(this.file)).size);
       const stream = createReadStream(this.file, { encoding: 'utf8' });
-      const lines = createInterface({ input: stream, crlfDelay: Infinity });
-      const iterator = lines[Symbol.asyncIterator]();
+      const iterator = textLines(stream);
       // Checkpoint rows are applied eagerly to avoid retaining another copy of
       // millions of rows. An incomplete checkpoint is never accepted.
       try {
@@ -555,7 +554,6 @@ export class StateStorage {
           });
         }
       } finally {
-        lines.close();
         stream.destroy();
       }
       state = replay.state;
