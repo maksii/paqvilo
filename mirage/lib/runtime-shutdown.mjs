@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { onShutdownSignals, shutdownSignalCounter } from '../../lense/signal-forwarding.mjs';
 
 /** Register shutdown only for the runtime and discovery path created by this command. */
 export function registerRuntimeShutdown({
@@ -8,15 +9,14 @@ export function registerRuntimeShutdown({
   input = owner.stdin,
   exit = (code) => owner.exit(code),
 }) {
-  let stopping;
+  let stopping, release;
   const dispose = () => {
-    owner.removeListener('SIGINT', requested);
-    owner.removeListener('SIGTERM', requested);
+    release();
     input?.removeListener('data', data);
   };
   const stop = () => {
     if (!stopping) {
-      dispose();
+      input?.removeListener('data', data);
       stopping = Promise.resolve().then(async () => {
         let closeError;
         try {
@@ -35,6 +35,9 @@ export function registerRuntimeShutdown({
         }
         if (closeError) throw closeError;
       });
+      // A repeated signal (Ctrl+C in a terminal, forwarded once more by the launcher) must not end the process while it
+      // still cleans up, so the signals stay handled until the runtime has closed.
+      void stopping.then(release, release);
     }
     return stopping;
   };
@@ -50,8 +53,8 @@ export function registerRuntimeShutdown({
   const data = (chunk) => {
     if (String(chunk).trim() === 'stop') requested();
   };
-  owner.once('SIGINT', requested);
-  owner.once('SIGTERM', requested);
+  const write = (line) => owner.stderr?.write(`${line}\n`);
+  release = onShutdownSignals(shutdownSignalCounter({ onFirst: requested, write, exit }), { source: owner });
   input?.on('data', data);
   // Detached `mirage start` uses ignored stdin, which ends immediately. Only an
   // explicit stop command or process signal owns shutdown; EOF is not a stop.

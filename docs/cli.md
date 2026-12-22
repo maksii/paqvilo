@@ -167,7 +167,10 @@ On a Node.js version older than 26.13.1, every command prints the found and the 
   turns debugging off.
 - Ports: `setup` and `mirage demo` pick a free loopback port. Catalogue Mirage lifecycle commands and
   `mirage serve --config --site` use the site's `mirage.port`, else 8787; `--port 0` picks a free port.
-  `--startup-timeout` defaults to 120000 ms (1000–600000).
+  `--startup-timeout` defaults to `mirage.startupTimeout`, else 120000 ms (1000–600000).
+- `--node-heap` (`mirage start`, `dev`, `serve`) sets the heap limit of the runtime process in MB and wins over
+  `mirage.nodeHeapMb`. `--no-pre-start` (`mirage start`, `dev`) skips the `mirage.preStart` commands. See
+  [start commands and limits](configuration.md#start-commands-and-limits).
 - `mirage serve` runs the server alone. `mirage dev` opens a development browser or attaches to one via
   `--cdp-url`. An attached browser remains yours. Direct Mirage source commands select a portal
   with `--portal` and `--project`; a plain `--source` directory has no portal choice.

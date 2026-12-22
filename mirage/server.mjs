@@ -1222,6 +1222,9 @@ export async function createSimulator(options) {
   // Whether this runtime may send any write to the live environment (CLI --allow-live-writes).
   // Without it every live create, update and delete is refused, whatever the /_sim switch says.
   allowLiveWrites = false,
+  // The toolkit's state directory (.paqvilo): companion services record their processes there, so that a later start or
+  // stop can end the ones a killed runtime left behind. Without it nothing is recorded.
+  stateDir,
   // Idle time without body bytes after which close() ends a request whose body stopped arriving (SHUTDOWN_BODY_IDLE_MS).
   shutdownBodyIdleMs = SHUTDOWN_BODY_IDLE_MS,
   // Local time limit (ms) of one exported server-logic run, default 5 s, at most ServerLogic/TimeoutInSeconds.
@@ -6923,7 +6926,8 @@ export async function createSimulator(options) {
         return json(target, status, value, answered, options);
       },
       jsonBody,
-      change,
+      // A visitor's write commits beside a write whose CLR step waits for a service, as an organization request does.
+      change: (fn) => store.runPluginCallback(fn) ?? change(fn),
       onError: (cause, response) => {
         if (context) context.error = cause;
         recordDiagnostic({
@@ -11117,6 +11121,7 @@ export async function createSimulator(options) {
     await externalSignIn.start({ host });
     const companionPortal = {
       services: startupProfile?.companionServices ?? [],
+      site: setup?.site,
       portal: localOrigin,
       admin: adminOrigin,
       csrf: adminToken,
@@ -11134,6 +11139,7 @@ export async function createSimulator(options) {
         diagnostic: recordDiagnostic,
         onShutdown,
         startupPhase,
+        stateDir,
       });
     };
     if (portalGroup) {

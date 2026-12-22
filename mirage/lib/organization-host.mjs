@@ -75,7 +75,7 @@ import { MODEL_DRIVEN_CAPABILITY_RECORDS } from './model-driven/catalogue.mjs';
 import { customConnectorsOf } from './custom-connector.mjs';
 import { describe as flowTriggersDescribe } from './flow-triggers.mjs';
 import { DataStore, emptyState } from './data.mjs';
-import { pluginOutboundSettings } from './config-keys.mjs';
+import { effectiveRewrites, pluginOutboundSettings } from './config-keys.mjs';
 import { createTraceStore } from './trace-store.mjs';
 import { buildSourceGraph, canvasRequirementRows } from './source-graph.mjs';
 import { describeCanvasRuntime } from './canvas-runtime.mjs';
@@ -1210,11 +1210,7 @@ function traceClockOptions(clock) {
 // The host sends store.pluginOutbound to the CLR process afresh for every invocation, even on a pooled host.
 function applyPluginOutbound(c, policy) {
   c.pluginOutbound = policy;
-  const origin = c.dataverse?.origin;
-  c.store.pluginOutbound =
-    policy.entraAuthority && origin
-      ? { ...policy, rewrites: [...policy.rewrites, { from: 'https://login.microsoftonline.com/', to: origin + '/' }] }
-      : policy;
+  c.store.pluginOutbound = { ...policy, rewrites: effectiveRewrites(policy, c.dataverse?.origin) };
 }
 
 /** The steps after the providers are composed; composeOrganizationHost closes those providers when one of them throws. */
@@ -1843,6 +1839,7 @@ function hostLifecycle(c) {
           get managedIdentities() {
             return managedIdentities();
           },
+          resourceAliases: c.organization.settings.managedIdentity?.resourceAliases,
         },
         origin: c.dataverse.origin,
         mode: managedIdentityMode,

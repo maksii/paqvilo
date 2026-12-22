@@ -9,7 +9,7 @@ import { CHILD_HANG_GUARD_MS } from './smoke-process.mjs';
 import { baseVersion } from './release-version.mjs';
 
 // The C# sources the plug-in hosts compile at run time: the host and the compatible .NET Framework assemblies.
-const CLR_SOURCES = /^mirage\/lib\/(?:plugin-clr-host|clr-compat-[a-z0-9-]+)\.cs$/;
+const CLR_SOURCES = /^mirage\/lib\/(?:plugin-clr-host|outbound-guard-hook|clr-compat-[a-z0-9-]+)\.cs$/;
 
 const DOCUMENTATION_ASSETS = new Set([
   'docs/assets/overview.svg',
@@ -337,6 +337,8 @@ export const REQUIRED_RELEASE_FILES = [
   'mirage/lib/sync-io-worker-entry.mjs',
   'mirage/lib/work-counter.mjs',
   'mirage/lib/plugin-clr-host.cs',
+  'mirage/lib/outbound-guard-hook.cs',
+  'mirage/lib/outbound-guard-node.cjs',
   'mirage/lib/clr-compat.mjs',
   'mirage/lib/clr-compat-system-web-extensions.cs',
   'mirage/lib/clr-compat-system-web.cs',
@@ -551,6 +553,7 @@ export function validateReleaseFiles(files) {
       !COMPANY_QUALIFICATION_SOURCES.has(name) &&
       !designDocuments.has(name) &&
       !CLR_SOURCES.test(name) &&
+      name !== 'mirage/lib/outbound-guard-node.cjs' &&
       name !== 'mirage/lib/code-apps-sdk.d.ts' &&
       name !== 'mirage/lib/code-apps-client.d.ts' &&
       name !== 'mirage/lib/code-apps-vite.d.ts' &&

@@ -451,6 +451,9 @@ function applyLaneChange(store, change, rows) {
 // onto the latest committed state. Two writers touching the same row (or the same non-table section)
 // conflict; a rollback must never undo a successful callback, even when the CLR sandbox timed out.
 const callbackQueue = Symbol('callbackQueue');
+// The external request that runs beside a waiting CLR step (runPluginCallback): every transaction it opens uses that
+// step's callback queue.
+const callbackRequests = new AsyncLocalStorage();
 function callbackConflict() {
   throw new DataError('A concurrent Web API request changed data in use by the plug-in.', 409, 'StateConflict');
 }
@@ -2997,6 +3000,26 @@ export class DataStore {
     const options = read ? { skipSaveIfUnchanged: true, cloneResult: false } : { incremental: true };
     return this.transact(fn, { isolated: true, ...options, pluginVisible: false, [callbackQueue]: writes });
   }
+  /**
+   * Runs an external request that opens its own transactions (a $batch, a message) beside a transaction whose CLR step
+   * waits. Answers undefined when no step waits or the caller is inside a transaction. `fn` writes only through
+   * transact: the waiting transaction does not see any other change.
+   */
+  runPluginCallback(fn) {
+    const writes = this.#callbackWrites;
+    if (!writes || writes.closed || this.inTransaction()) return;
+    const request = { store: this, writes, closed: false };
+    return callbackRequests
+      .run(request, async () => fn())
+      .finally(() => {
+        request.closed = true;
+      });
+  }
+  /** The callback queue of the current external request; null once the step has returned or the request has ended. */
+  #requestCallbackQueue() {
+    const request = callbackRequests.getStore();
+    return request?.store === this && !request.closed && !request.writes.closed ? request.writes : null;
+  }
   async #finishPluginCallbacks(writes, boundary, frame, succeeded) {
     writes.closed = true;
     await writes.queue;
@@ -3069,6 +3092,13 @@ export class DataStore {
       })();
     if (privateInitialization && (!this.unpublished || this.initializationFailed))
       throw new Error('Private initialization requires an unpublished, usable store.');
+    const requestQueue = owner === this ? this.#requestCallbackQueue() : null;
+    if (requestQueue) {
+      owner = requestQueue;
+      // Isolation is the queue's need here, not the request's: a plain transaction stays invisible to IsInTransaction.
+      if (!isolated) pluginVisible = false;
+      isolated = true;
+    }
     this.contendReadLeases();
     const frame = { store: this, working: null, initializing: privateInitialization };
     // Queued and running transactions (transactionPending): an independent read does not queue behind one.

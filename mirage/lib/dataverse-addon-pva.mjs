@@ -173,7 +173,7 @@ function operations(api) {
     });
     const mask = Number(args.SharingRoleType) === 1 ? SHARING_OWNER : ACCESS_RIGHTS.Read;
     const grant = args.ShareOrUnshare !== false;
-    await api.change(() => {
+    await write(() => {
       for (const principal of principals) {
         const share = { target: { logical, id: target[`${logical}id`] }, principal };
         if (grant) grantAccess(store, { ...share, mask });

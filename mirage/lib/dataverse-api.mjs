@@ -1890,6 +1890,7 @@ async function recordCall(d, route, common) {
     dataverseExpandLimit: d.observed?.dataverseExpandLimit,
     dataverseBulkTargetType: d.observed?.dataverseBulkTargetType ?? 'required',
     propertyOrder: d.propertyOrder,
+    metadataOrders: new Map(),
     navigationOrder: d.navigationOrder,
     linkedNavigations: d.linkedNavigations,
     linkedCollections: d.linkedCollections,
@@ -2965,6 +2966,7 @@ async function runOperation(d, op, route, paramsText, common, target) {
     collectionActions: d.operations?.collectionActions,
     collectionFunctions: d.operations?.collectionFunctions,
     propertyOrder: d.propertyOrder,
+    metadataOrders: new Map(),
     navigationOrder: d.navigationOrder,
     linkedNavigations: d.linkedNavigations,
     linkedCollections: d.linkedCollections,
@@ -3204,7 +3206,8 @@ async function answerBatch(d, c, common) {
   const continueOnError = common.prefer.continueOnError;
   const traces = tracesOf(d);
   const root = traces?.enabled ? traces.current() : null;
-  // ponytail: the whole batch takes one slot in the server's change queue, so no other write lands while a changeset runs.
+  // ponytail: the whole batch takes one slot in the server's change queue, so no other write lands while a changeset runs
+  // (one that arrives while a CLR step waits runs beside that step's write instead: besideWaitingStep).
   // Ceiling: a long batch holds writers back; split the batch if that matters.
   const result = await d.change(() =>
     runOwned(() =>
@@ -3659,7 +3662,7 @@ export async function startDataverseApi({
       log: log ?? undefined,
       extensions,
     }));
-  ({ store, settings, change, clock } = organization);
+  ({ store, settings, clock } = organization);
   const {
     api,
     principals,
@@ -3719,7 +3722,7 @@ export async function startDataverseApi({
       observed,
       errorTemplates,
       metadataDocument,
-      change,
+      change: api.change,
       settings,
       operations,
       routes,

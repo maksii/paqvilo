@@ -1,15 +1,19 @@
 // @test-kind security: CLR plug-ins may use ordinary HTTP clients only against loopback, including configured rewrites.
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { Worker } from 'node:worker_threads';
 import { parseSetting, resolveCatalogueSettings, runtimeIdentity, runtimeOptions } from '../lib/config-keys.mjs';
 import { readStateFile } from '../lib/state-storage.mjs';
 import { holdLoopbackPort } from '../lib/loopback-port.mjs';
 import { createSimulator } from '../server.mjs';
+import { isAlive } from '../../lense/process-identity.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { CLR_SKIP, clrSdk, compileClr } from './fixtures/clr-sdk.mjs';
 import { clientCredentialsCall } from './support/web-api.mjs';
@@ -649,5 +653,31 @@ test(
     const traceLines = lines.filter((line) => line.diagnostic?.code === 'PLUGIN_CLR_TRACE');
     assert.equal(traceLines.length, 320);
     assert.deepEqual([...new Set(traceLines.map((line) => line.level))], ['info']);
+  },
+);
+
+// @test-kind contract: a CLR host never outlives its runtime, whether that was asked to stop or killed.
+test(
+  'a CLR host ends with a runtime that is hung up and with one that is killed',
+  { skip: CLR_SKIP || (process.platform === 'win32' && 'Windows has no hang-up signal') },
+  async (t) => {
+    const fixture = await uploadedPlugin(t);
+    const target = await service(t);
+    const options = path.join(path.dirname(fixture.sourceDir), 'runtime-options.json');
+    await fs.writeFile(options, JSON.stringify(fixture));
+    for (const signal of ['SIGHUP', 'SIGKILL']) {
+      const script = fileURLToPath(new URL('./fixtures/clr-runtime-process.mjs', import.meta.url));
+      const child = spawn(process.execPath, [script, options, target.origin + 'token'], {
+        stdio: ['ignore', 'pipe', 'inherit'],
+      });
+      ownedFixture(t).add(() => child.kill('SIGKILL'));
+      const closed = once(child, 'exit');
+      const [note] = await once(child.stdout, 'data');
+      const host = Number(/^Form received (\d+)/.exec(String(note))?.[1]);
+      assert.ok(host > 1 && isAlive(host), String(note));
+      child.kill(signal);
+      assert.deepEqual(await closed, signal === 'SIGHUP' ? [0, null] : [null, 'SIGKILL']);
+      while (isAlive(host)) await delay(50);
+    }
   },
 );

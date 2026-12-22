@@ -84,7 +84,10 @@ companionServices:
 `mirage start --project ./mirage.project.yml --json` waits for every service's readiness probe. Check
 `runtime.startupPreset.companionServices` for `ready`. The worker receives the local workspace origin in
 `MIRAGE_PORTAL_ORIGIN`, the administration origin in `MIRAGE_ORIGIN`, and the Dataverse and authority URLs when the
-HTTP API is enabled. Enable the API to use local Entra application credentials. `inspect` does not start commands.
+HTTP API is enabled. Enable the API to use local Entra application credentials or a
+[managed identity](data-packs.md#companion-services) (`managedIdentity: true`). `inspect` does not start commands.
+With `logFile: true` the worker's output goes to `.paqvilo/mirage/companions/worker.log`.
+With `outbound: loopback-only` its [HTTP calls to other hosts are refused](data-packs.md#outbound-guard).
 
 The runtime owns these children. A failed launch closes started services. An unexpected exit stops the service
 group and marks the runtime unavailable for reuse. Stop the runtime before changing its service definitions.

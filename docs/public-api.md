@@ -38,6 +38,9 @@ The three Code Apps entry points ship TypeScript declarations; `codeApps(options
 development-only Vite plugin for a local Mirage workbench, and the client exports are the typed
 lower-level APIs for application-owned service adapters.
 
+A simulator in your process uses the heap of that process. For large data sets start it with
+`NODE_OPTIONS=--max-old-space-size=8192`, or pass `--max-old-space-size` to its `node` command.
+
 ## Test a local client against a Solution
 
 For a local integration test, start `createSimulator` with `runtime.kind` set to `model-driven`,
