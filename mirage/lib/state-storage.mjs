@@ -256,7 +256,11 @@ export class StateStorage {
     this.signature = null;
     this.journal = false;
   }
-  /* NOSONAR: single-pass routine, splitting it would change shared state */ async load({ sections } = {}) {
+  /* NOSONAR: single-pass routine, splitting it would change shared state */ async load({
+    sections,
+    // Keeps each paged table as its stored descriptor (record-state.mjs recordDescriptorOf): opens and claims no page file.
+    describeRecords = false,
+  } = {}) {
     this.skippedFragmentEntries = 0;
     this.skippedTableEntries = 0;
     this.peakReplayBufferEntries = 0;
@@ -457,7 +461,7 @@ export class StateStorage {
     this.signature = await fileSignature(this.file);
     if (before !== this.signature) throw conflict();
     assertStateVersion(state, this.file);
-    if (this.recordReferences) {
+    if (this.recordReferences && !describeRecords) {
       let restored;
       try {
         restored = await restoreRecordReferences(state, this.file + '.records', { stateOwner: this.file });

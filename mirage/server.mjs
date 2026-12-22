@@ -338,6 +338,8 @@ import { LOG_RETAIN_DEFAULT } from './lib/config-keys.mjs';
 import { recordHttpError, redactPayload, statusFromHttp, TRACE_HOSTS } from './lib/trace-store.mjs';
 import { browserProbe, setTraceHeaders, sseClients, traceSessionKey } from './lib/trace-hosts.mjs';
 import { buildSourceGraph } from './lib/source-graph.mjs';
+import { withStepVerdicts } from './lib/plugin-step-report.mjs';
+import { largestTables } from './lib/table-sizes.mjs';
 import { scenarioSettings } from './lib/capability-report.mjs';
 import { environmentVariablePayload } from './lib/secret-resolver.mjs';
 import {
@@ -2052,6 +2054,8 @@ export async function createSimulator(options) {
     policy: confinementPolicy(),
     source: config().contentPolicySource ?? 'runtime state',
   });
+  // Measured once when the runtime is ready; the sizes of a running store are not re-read for a status request.
+  let startupTableSizes = null;
   const bootstrapStatus = () => ({
     // The source layout (lib/source-dialect.mjs): { dialect, label, imported, evidence }.
     sourceLayout: portal.source ?? null,
@@ -2070,6 +2074,7 @@ export async function createSimulator(options) {
       version,
     })),
     environmentVariables: (solutionData.environmentVariables ?? []).length,
+    tableSizes: startupTableSizes,
     timings: structuredClone(bootstrapTimings),
   });
   const live =
@@ -5001,7 +5006,7 @@ export async function createSimulator(options) {
     ...[privateSiteAdmission() ? admissionLifetimeDiagnostic(portal) : null].filter(Boolean),
     ...(cfg.importDiagnostics ?? []),
     ...(appliedPermissionModel?.diagnostics ?? []),
-    ...(solutionMetadata.diagnostics ?? []),
+    ...withStepVerdicts(solutionMetadata.diagnostics ?? [], organizationHost.operations()),
     // Source loader failures (unreadable roots, invalid XML/YAML) stay visible in status; serve continues, preflight blocks.
     ...(solutionScan?.diagnostics ?? []).filter((item) => item.severity === 'error' && !item.inventory),
     ...diagnostics,
@@ -5903,7 +5908,7 @@ export async function createSimulator(options) {
         data: solutionData.stats,
         roots: solutionRoots,
       };
-      current.diagnostics.push(...solutionMetadata.diagnostics);
+      current.diagnostics.push(...withStepVerdicts(solutionMetadata.diagnostics, organizationHost.operations()));
       const report = observedEvidence(evidence, current);
       return json(res, 200, {
         ...current,
@@ -11354,6 +11359,7 @@ export async function createSimulator(options) {
   }
   // The watcher starts after the listeners and shares the startup cleanup: a failure closes what the startup opened.
   if (watch) await restartWatcher().catch(closeAfterStartupFailure);
+  startupTableSizes = largestTables(store.state.tables);
   bootstrapTimings.startupMs = bootstrapTimings.listenerMs = Math.round(performance.now() - startedAt);
   startupPhase('listener-ready');
   const simulator = {

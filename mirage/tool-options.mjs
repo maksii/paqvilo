@@ -25,6 +25,7 @@ const TOOL_SCHEMAS = {
     'solution-root': { type: 'string', multiple: true },
     'solution-order': { type: 'string' },
     project: { type: 'string' },
+    state: { type: 'string' },
     portal: { type: 'string' },
     'deployment-profile': { type: 'string' },
     'data-model': { type: 'string' },
@@ -305,7 +306,7 @@ function assertPathOption(option, kind, value) {
 // The input path options of each tool that must name an existing file or directory (assertPathOptions).
 const catalogueInputs = { config: 'file', repo: 'dir' };
 const TOOL_PATHS = {
-  'bootstrap-report': { ...catalogueInputs, source: 'dir', 'solution-root': 'dir', project: 'file' },
+  'bootstrap-report': { ...catalogueInputs, source: 'dir', 'solution-root': 'dir', project: 'file', state: 'file' },
   'parity-suite': {
     ...catalogueInputs,
     source: 'dir',

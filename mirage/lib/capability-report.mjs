@@ -34,7 +34,7 @@ export function scenarioSettings(value, label = 'scenario') {
 }
 
 /** The preflight status of one operation catalogue item. */
-function operationStatus(item) {
+export function operationStatus(item) {
   if (item.enabled === false || item.mode === 'disabled') return 'disabled';
   if (item.unsupported) return 'unsupported';
   if (item.mode === 'placeholder' || item.mode === 'mock') return 'placeholder';
@@ -72,7 +72,7 @@ function placeholderMessage(item, status) {
 }
 
 /** Why an operation does not run as exported, or null. */
-const operationMessage = (item, status = operationStatus(item)) =>
+export const operationMessage = (item, status = operationStatus(item)) =>
   item.unsupported ? String(item.unsupported) : placeholderMessage(item, status);
 
 function addOperationRequirements(operations, push) {
@@ -381,7 +381,7 @@ export async function preflight(options) {
 }
 
 /** The finding of a standalone runtime without Solution sources: it starts, with the standard tables only. */
-const NO_SOLUTIONS = Object.freeze({
+export const NO_SOLUTIONS = Object.freeze({
   code: 'SOLUTION_SOURCES_NOT_CONFIGURED',
   severity: 'warning',
   message:

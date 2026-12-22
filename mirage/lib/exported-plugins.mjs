@@ -415,15 +415,14 @@ function importPluginLayer(layer, maps, diagnostics, fingerprint) {
       message.name = `${prefix}_${message.customProcessAction.uniqueName}`;
 }
 
+// The files alone cannot tell whether a step's images reach a handler, assembly or endpoint; the operation catalogue
+// decides that (plugin-step-report.mjs). Only what no configuration can run is a finding here.
 function diagnoseUnsupportedPluginSteps(steps, diagnostics) {
   for (const step of steps) {
-    if (step.unsupported && !step.eventHandlerId)
-      diagnostics.push({
-        code: 'PLUGIN_STEP_UNSUPPORTED',
-        stepId: step.id,
-        sourceFile: step.sourceFile,
-        message: step.unsupported,
-      });
+    if (step.eventHandlerId || step.enabled === false) continue;
+    const message = pluginUnsupported(step, { images: true });
+    if (message)
+      diagnostics.push({ code: 'PLUGIN_STEP_UNSUPPORTED', stepId: step.id, sourceFile: step.sourceFile, message });
   }
 }
 

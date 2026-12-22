@@ -1,0 +1,161 @@
+// @test-kind contract: one verdict per registered plug-in step, taken from the resolved operation catalogue, in every report and runtime surface.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { createSimulator } from '../api.mjs';
+import { bootstrapReport, formatReport, resolveReportInputs } from '../bootstrap-report.mjs';
+import { runMirageCommand } from '../cli-command.mjs';
+import { preflight } from '../lib/capability-report.mjs';
+import { importSolutionMetadata } from '../lib/solution-metadata.mjs';
+import { ownedFixture } from '../testing/owned-fixture.mjs';
+import { buildAssembly } from './clr-assembly-fixture.mjs';
+import { disableSteps, pluginFixture, pluginId, registerAssemblyFile } from './plugin-fixture.mjs';
+
+const NAME = 'Invented.WidgetRules';
+const IMAGE_STEP = pluginId(3);
+const UNKNOWN_STAGE_STEP = pluginId(5);
+const UNSUPPORTED = 'PLUGIN_STEP_UNSUPPORTED';
+const IMAGES =
+  '<SdkMessageProcessingStepImages><SdkMessageProcessingStepImage><Name>Before</Name><EntityAlias>Before</EntityAlias><ImageType>0</ImageType></SdkMessageProcessingStepImage></SdkMessageProcessingStepImages></SdkMessageProcessingStep>';
+
+/** Step 3 registers a pre-image, step 5 a stage no host runs; the other steps are disabled. */
+async function fixture(t, { assembly = true, dataPacks = [], uploadedAssemblies } = {}) {
+  const { dir, portal, solution } = await pluginFixture(t, { simulator: false });
+  await disableSteps(solution, 4, 4);
+  await disableSteps(solution, 6, 11);
+  const step = (id) => path.join(solution, 'SdkMessageProcessingSteps', `${id}.xml`);
+  const rewrite = async (id, from, to) =>
+    fs.writeFile(step(id), (await fs.readFile(step(id), 'utf8')).replace(from, to));
+  await rewrite(IMAGE_STEP, '</SdkMessageProcessingStep>', IMAGES);
+  await rewrite(UNKNOWN_STAGE_STEP, '<Stage>20</Stage>', '<Stage>25</Stage>');
+  if (assembly) {
+    const types = [`${NAME}.Validate`];
+    await registerAssemblyFile(
+      solution,
+      buildAssembly({
+        name: NAME,
+        typeRefs: ['System.Object', 'Microsoft.Xrm.Sdk.IPlugin'],
+        typeDefs: types.map((full) => ({ full, base: 'System.Object', interfaces: ['Microsoft.Xrm.Sdk.IPlugin'] })),
+      }),
+    );
+  }
+  const settings = { dataPacks, ...(uploadedAssemblies ? { uploadedAssemblies } : {}) };
+  const project = path.join(dir, 'portal.project.json');
+  const standalone = path.join(dir, 'api.project.json');
+  const solutions = [{ id: 'core', path: './solution' }];
+  await fs.writeFile(
+    project,
+    JSON.stringify({ version: 2, portals: [{ id: 'main', path: './portal' }], solutions, ...settings }),
+  );
+  await fs.writeFile(
+    standalone,
+    JSON.stringify({ version: 2, runtime: { kind: 'dataverse-api' }, solutions, ...settings }),
+  );
+  return { dir, portal, solution, project, standalone };
+}
+const unsupportedSteps = (diagnostics) =>
+  diagnostics.filter((item) => item.code === UNSUPPORTED).map((item) => item.stepId);
+const report = async (project) => bootstrapReport(await resolveReportInputs({ project }), { noCache: true });
+async function inspect(project) {
+  let stdout = '';
+  const status = await runMirageCommand(['inspect', '--project', project], {
+    stdout: { write: (text) => (stdout += text) },
+    stderr: { write: () => {} },
+    cwd: path.dirname(project),
+  });
+  assert.equal(status, 0);
+  return JSON.parse(stdout);
+}
+
+test('an image step an uploaded assembly runs has no finding; an unknown stage is one finding on every surface', async (t) => {
+  const { portal, solution, project, standalone } = await fixture(t);
+  for (const file of [project, standalone]) {
+    const result = await report(file);
+    assert.deepEqual(unsupportedSteps(result.diagnostics), [UNKNOWN_STAGE_STEP], file);
+    const step = result.pluginSteps.find((item) => item.id === IMAGE_STEP);
+    assert.deepEqual([step.status, step.mode, step.message], ['satisfied', 'clr', null]);
+    const inspected = await inspect(file);
+    const findings = [...inspected.diagnostics, ...inspected.portals.flatMap((item) => item.diagnostics)];
+    assert.deepEqual(unsupportedSteps(findings), [UNKNOWN_STAGE_STEP], `inspect ${file}`);
+  }
+  for (const host of [{ sourceDir: portal }, { runtime: { kind: 'dataverse-api' } }]) {
+    const options = { ...host, solutionRoots: [solution] };
+    const offline = await preflight(options);
+    const sim = await createSimulator({
+      ...options,
+      watch: false,
+      port: 0,
+      dataverse: { enabled: true, port: 0, tls: false, tds: { enabled: false } },
+    });
+    ownedFixture(t).add(() => sim.close());
+    const read = async (route) => (await fetch(`${sim.url}/_sim/api/${route}`)).json();
+    for (const { requirements } of [offline, await read('preflight')]) {
+      const status = (id) => requirements.find((row) => row.id === `plugin-step:${id}`).status;
+      assert.deepEqual([status(IMAGE_STEP), status(UNKNOWN_STAGE_STEP)], ['satisfied', 'unsupported']);
+    }
+    const { items } = await read('operations');
+    assert.deepEqual(
+      items.filter((item) => item.kind === 'plugin-step' && item.unsupported).map((item) => item.id),
+      [UNKNOWN_STAGE_STEP],
+    );
+    for (const route of ['diagnostics', 'state'])
+      assert.deepEqual(unsupportedSteps((await read(route)).diagnostics), [UNKNOWN_STAGE_STEP], route);
+  }
+});
+
+test('with uploadedAssemblies: placeholder the report and preflight both name the image step that does not run', async (t) => {
+  const { project, solution, portal } = await fixture(t, { uploadedAssemblies: 'placeholder' });
+  const result = await report(project);
+  assert.deepEqual(unsupportedSteps(result.diagnostics), [UNKNOWN_STAGE_STEP]);
+  const { requirements } = await preflight({
+    sourceDir: portal,
+    solutionRoots: [solution],
+    uploadedAssemblies: 'placeholder',
+  });
+  for (const id of [IMAGE_STEP, UNKNOWN_STAGE_STEP]) {
+    const step = result.pluginSteps.find((item) => item.id === id);
+    const row = requirements.find((item) => item.id === `plugin-step:${id}`);
+    assert.deepEqual([step.status, step.message], [row.status, row.message]);
+    assert.notEqual(row.status, 'satisfied');
+    assert.ok(formatReport(result).includes(`  ${step.status} ${step.name} - ${step.message}`));
+  }
+});
+
+test('an image step without an assembly or handler stays unsupported; a data-pack handler resolves it', async (t) => {
+  const { dir, standalone } = await fixture(t, {
+    assembly: false,
+    dataPacks: [{ id: 'invented-rules', module: './pack.mjs' }],
+  });
+  const pack = (exports) =>
+    `export default { id: 'invented-rules', name: 'Invented rules', description: 'Invented', matches: () => true, presets: () => ({})${exports} };`;
+  await fs.writeFile(path.join(dir, 'pack.mjs'), pack(`, pluginSteps: { '${IMAGE_STEP}': () => {} }`));
+  const handled = await report(standalone);
+  assert.deepEqual(unsupportedSteps(handled.diagnostics), [UNKNOWN_STAGE_STEP]);
+  assert.equal(handled.pluginSteps.find((item) => item.id === IMAGE_STEP).mode, 'handler');
+
+  const bare = path.join(dir, 'bare.project.json');
+  await fs.writeFile(bare, JSON.stringify({ ...JSON.parse(await fs.readFile(standalone, 'utf8')), dataPacks: [] }));
+  assert.deepEqual(unsupportedSteps((await report(bare)).diagnostics).sort(), [IMAGE_STEP, UNKNOWN_STAGE_STEP]);
+
+  // A pack that fails to load leaves a usable report that says what it could not take into account.
+  const broken = path.join(dir, 'broken.project.json');
+  await fs.writeFile(path.join(dir, 'broken.mjs'), "throw new Error('Invented pack failure');");
+  await fs.writeFile(
+    broken,
+    JSON.stringify({ ...JSON.parse(await fs.readFile(standalone, 'utf8')), dataPacks: [{ module: './broken.mjs' }] }),
+  );
+  const partial = await report(broken);
+  const note = partial.diagnostics.find((item) => item.code === 'PLUGIN_STEP_HANDLERS_UNRESOLVED');
+  assert.match(note.message, /Invented pack failure/);
+  assert.ok(unsupportedSteps(partial.diagnostics).includes(UNKNOWN_STAGE_STEP));
+});
+
+test('the importer alone reports only what no configuration can run, and no disabled step', async (t) => {
+  const { solution } = await fixture(t);
+  await disableSteps(solution, 3, 3);
+  const { diagnostics } = await importSolutionMetadata([solution]);
+  assert.deepEqual(unsupportedSteps(diagnostics), [UNKNOWN_STAGE_STEP]);
+  await disableSteps(solution, 5, 5);
+  assert.deepEqual(unsupportedSteps((await importSolutionMetadata([solution])).diagnostics), []);
+});

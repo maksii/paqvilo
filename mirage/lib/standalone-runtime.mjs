@@ -88,6 +88,8 @@ import { recordHttpError, statusFromHttp, TRACE_HOSTS } from './trace-store.mjs'
 import { ANONYMOUS_ROOT, browserProbe, setTraceHeaders } from './trace-hosts.mjs';
 import { writeActivityBundle } from './sim-activity.mjs';
 import { buildSourceGraph } from './source-graph.mjs';
+import { stepVerdicts, withStepVerdicts } from './plugin-step-report.mjs';
+import { largestTables } from './table-sizes.mjs';
 import { scenarioSettings } from './capability-report.mjs';
 import { createDashboardRoutes, routes as DASHBOARD_ROUTES } from './sim-dashboard-routes.mjs';
 import { createPackRoutes, routes as PACK_ROUTES } from './sim-pack-routes.mjs';
@@ -522,6 +524,14 @@ function profileDefaultLocation({ setup, project }) {
     presetLibrary: boot.presetLibrary,
   });
   const recordCapabilities = createRecordCapabilitiesSummary(store);
+  // Measured once when the runtime is ready (table-sizes.mjs).
+  let startupTableSizes = null;
+  // The steps this runtime cannot run, then what it noted while running.
+  const currentDiagnostics = () => [...stepVerdicts(organizationHost.operations()), ...diagnostics];
+  const diagnosticCounts = () => {
+    const current = currentDiagnostics();
+    return { total: current.length, byCode: byCode(current) };
+  };
   const status = ({ reuseCapabilities = false } = {}) => ({
     csrf: adminToken,
     runtime,
@@ -541,7 +551,7 @@ function profileDefaultLocation({ setup, project }) {
     manualPresetApplication: false,
     linkedPresetConfiguration: false,
     hasStateFile: Boolean(stateFile),
-    bootstrap: { timings: { ...bootstrapTimings } },
+    bootstrap: { tableSizes: startupTableSizes, timings: { ...bootstrapTimings } },
     recordCapabilities: recordCapabilities({ reuse: reuseCapabilities }),
     stateFile: stateFile ?? null,
     revision: store.revision,
@@ -549,7 +559,7 @@ function profileDefaultLocation({ setup, project }) {
     reloading: false,
     dataverse: dvSummary(),
     platformSettings: platformSettingEntries(store.state),
-    diagnostics: { total: diagnostics.length, byCode: byCode(diagnostics) },
+    diagnostics: diagnosticCounts(),
     project: options.project ?? null,
     docs: DOCS,
     // Imported model-driven apps and the /_sim/api route prefixes this host mounts (the admin app reads them instead of probing).
@@ -594,7 +604,7 @@ function profileDefaultLocation({ setup, project }) {
         ...mapping,
       })),
       diagnostics: [
-        ...sources.metadata.diagnostics,
+        ...withStepVerdicts(sources.metadata.diagnostics, organizationHost.operations()),
         ...sources.scan.diagnostics.filter((item) => item.severity === 'error' && !item.inventory),
         ...diagnostics,
       ],
@@ -918,7 +928,10 @@ function profileDefaultLocation({ setup, project }) {
       state: exposed,
       configuration: config,
       simulation: policy,
-      diagnostics: () => ({ diagnostics, byCode: byCode(diagnostics) }),
+      diagnostics: () => {
+        const current = currentDiagnostics();
+        return { diagnostics: current, byCode: byCode(current) };
+      },
       activityExport: (query, res) =>
         writeActivityBundle(res, query, {
           traces,
@@ -1039,7 +1052,7 @@ function profileDefaultLocation({ setup, project }) {
         // No source reload revision here (reloads: null); inFlight leaves out this dashboard request itself.
         activity: {
           inFlight: Math.max(0, requests.size - 1),
-          diagnostics: { total: diagnostics.length, byCode: byCode(diagnostics) },
+          diagnostics: diagnosticCounts(),
           reloads: null,
         },
       }),
@@ -1471,6 +1484,7 @@ function profileDefaultLocation({ setup, project }) {
         },
       );
     }
+    startupTableSizes = largestTables(store.state.tables);
     bootstrapTimings.listenerMs = Math.round(performance.now() - startedAt);
     bootstrapTimings.startupMs = bootstrapTimings.listenerMs;
     bootstrapTimings.memory = { rss: process.memoryUsage().rss, heapUsed: process.memoryUsage().heapUsed };

@@ -746,6 +746,17 @@ Live access uses the selected connected browser identity. Exact parity requires 
             pluginAssemblyBuilds: runtimeOptions({ project, catalogue: profileMirage }).pluginAssemblyBuilds,
             pluginAssemblySources: runtimeOptions({ project, catalogue: profileMirage }).pluginAssemblySources,
           });
+          const { hostInputs, resolvedOperations, withStepVerdicts } = await import('./lib/plugin-step-report.mjs');
+          const projectRoot = project?.configFile ?? siteSettings?.configFile;
+          const steps = await resolvedOperations({
+            ...hostInputs(args, {
+              project,
+              catalogue: profileMirage,
+              projectRoot: projectRoot ? path.dirname(projectRoot) : cwd,
+            }),
+            sources: source,
+            runtime,
+          });
           out(
             JSON.stringify(
               {
@@ -764,7 +775,8 @@ Live access uses the selected connected browser identity. Exact parity requires 
                 entities: Object.keys(source.metadata.entities),
                 diagnostics: [
                   ...(project?.diagnostics ?? []),
-                  ...source.metadata.diagnostics,
+                  ...withStepVerdicts(source.metadata.diagnostics, steps.operations),
+                  ...steps.diagnostics,
                   ...source.solutionData.diagnostics,
                   ...source.clientResources.diagnostics,
                 ],
@@ -885,6 +897,21 @@ Live access uses the selected connected browser identity. Exact parity requires 
         // A source with zero recognised pages is not a portal: fail loudly, naming its layout.
         for (const { portal } of bootstrapped.portals) assertPortalSource(portal);
         const choice = startupPresetChoice(args, { project, catalogue: profileMirage });
+        const { hostInputs, resolvedOperations, withStepVerdicts } = await import('./lib/plugin-step-report.mjs');
+        const stepFindings = new Map();
+        for (const { id, portal, metadata, solutionData } of bootstrapped.portals) {
+          const { operations, diagnostics } = await resolvedOperations({
+            ...hostInputs(args, {
+              project,
+              portal: selected.find((item) => item.id === id),
+              projectRoot: path.dirname(project.configFile),
+            }),
+            sources: { metadata, solutionData },
+            portal,
+            runtime,
+          });
+          stepFindings.set(id, [...withStepVerdicts(metadata.diagnostics, operations), ...diagnostics]);
+        }
         out(
           JSON.stringify(
             {
@@ -932,7 +959,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
                   lists: portal.lists.length,
                   liquidSyntax: createPortalRenderer(portal).inspectCapabilities(),
                   solutionMetadata: metadata.summary,
-                  diagnostics: [...portal.diagnostics, ...metadata.diagnostics],
+                  diagnostics: [...portal.diagnostics, ...stepFindings.get(id)],
                 }),
               ),
               solutions: project.solutions,
