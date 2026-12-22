@@ -37,7 +37,7 @@ without `site` runs without a catalogue.
 A function that takes an options object refuses a name it does not know with a `TypeError`, before it reads or starts
 anything: `createSimulator(options) does not know the option 'prot' (did you mean 'port'?). It accepts: …`. The message
 lists names only, never a value. This covers `/mirage`, `/mirage/packs`, `/mirage/testing`, `/mirage/acceptance`,
-`/mirage/fixtures` and `/lense`, except `validateNativeNetworkBaseline` and the `capture*Contract` exports. An entry of
+`/mirage/fixtures`, `/lense` and `/dataverse`, except `validateNativeNetworkBaseline` and the `capture*Contract` exports. An entry of
 `additionalPortals` is checked too, and the message gives its index: `createSimulator(options), additionalPortals[0]`.
 `resolveMirageConfig(raw, where)` takes only `configDir`, `sourceRoot`, `sourceDir` and
 `analysis` in `where`. `loadConfig` and `loadDevTargets` take `checkSource` and `resolveSources` in their third
@@ -46,7 +46,8 @@ Playwright launches with, including a device descriptor such as `...devices['Des
 
 Every entry point ships TypeScript declarations, so an import needs no `@types` package. A misspelt option is an error
 in the editor too. Documents whose fields depend on your sources, such as the state or a report, have open types. The
-acceptance and testing declarations use the types of `playwright-core`, which Paqvilo installs. The Code Apps entry
+acceptance and testing declarations use the types of `playwright-core`, which Paqvilo installs. Those types need
+`@types/node`: add it to your project if you check these two entry points without `skipLibCheck`. The Code Apps entry
 points need `vite` and `@microsoft/power-apps` in your project for theirs. `codeApps(options?)` is the
 development-only Vite plugin for a local Mirage workbench, and the client exports are the typed
 lower-level APIs for application-owned service adapters.
@@ -200,6 +201,8 @@ const project = await createSimulator({ projectFile: './mirage.project.yml', por
 - A profile applies its preset, datasets, deployment profile, environment variables, operation modes, plug-in rules,
   Dataverse settings and companion services. `close()` stops the companion services and restores what they changed. An
   unknown ID fails with the IDs of the site.
+- Use `profile` to start with a profile. `startupProfile` takes a profile that is already resolved, for a launcher that
+  passes the rest itself: it applies neither the preset nor the Dataverse settings of the profile.
 - An option that would have no effect is refused with a `TypeError` that names what is missing: `env`, `sourceProfile`
   and `profile` need `config` and `site`, `repo` needs `config`, and `portalId` needs `projectFile`. A site without a
   portal takes no `env`.
