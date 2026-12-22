@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import vm from 'node:vm';
 import { createSimulator } from '../server.mjs';
 import { localResourceSettings } from '../lib/local-resources.mjs';
 import { profileFixture } from './fixtures/deployment-profiles.mjs';
@@ -84,6 +85,102 @@ test('mapped scripts, style sheets and frames load from the runtime under the un
     file: 'local/lib.js',
     available: true,
   });
+});
+
+test('a URL with the default port of its scheme is the URL without it, and a configured content type is sent', async (t) => {
+  const { app, sourceDir } = await site(t, [
+    { url: 'http://cdn.contoso.test/lib.js', file: 'local/lib.js', contentType: 'text/plain; charset=utf-8' },
+    { url: 'https://cdn.contoso.test:443/site.css', file: 'local/site.css' },
+  ]);
+  const sources = [
+    'http://cdn.contoso.test:80/lib.js',
+    'https://cdn.contoso.test:443/lib.js',
+    '//cdn.contoso.test/lib.js',
+    'http://cdn.contoso.test:8080/lib.js',
+  ];
+  await fs.writeFile(
+    path.join(sourceDir, 'web-templates/Main.webtemplate.source.html'),
+    `<html><head>${sources.map((source) => `<script src="${source}"></script>`).join('')}<link href="https://cdn.contoso.test/site.css"></head><body></body></html>`,
+  );
+  await app.reload();
+  const html = await (await fetch(app.url + '/')).text();
+  assert.equal(html.match(/src="\/_sim-local\/resources\/0\/script"/g).length, 3);
+  assert.match(html, /src="http:\/\/cdn\.contoso\.test:8080\/lib\.js"/, 'another port is another resource');
+  assert.match(html, /href="\/_sim-local\/resources\/1\/link"/);
+  const answer = await fetch(app.url + '/_sim-local/resources/0/script');
+  assert.equal(answer.headers.get('content-type'), 'text/plain; charset=utf-8');
+  assert.equal(await answer.text(), 'window.lib = "local";');
+});
+
+// The page's side runs here on the few element members it uses; test-browser/local-resources.test.mjs runs it in a browser.
+test('an element a page script creates is mapped by its property, setAttribute and setAttributeNS', async (t) => {
+  const { app } = await site(t, MAP);
+  class Element {
+    attributes = {};
+    constructor(localName) {
+      this.localName = localName;
+    }
+    setAttribute(name, value) {
+      this.attributes[name.toLowerCase()] = value;
+    }
+    setAttributeNS(namespace, name, value) {
+      this.attributes[namespace ? `${namespace} ${name}` : name] = value;
+    }
+    removeAttribute(name) {
+      delete this.attributes[name];
+    }
+  }
+  const elementType = (...names) => {
+    const type = class extends Element {};
+    for (const name of names)
+      Object.defineProperty(type.prototype, name, {
+        configurable: true,
+        set(value) {
+          this.attributes[name] = value;
+        },
+      });
+    return type;
+  };
+  const HTMLScriptElement = elementType('src', 'integrity');
+  const page = {
+    Element,
+    HTMLScriptElement,
+    HTMLLinkElement: elementType('href', 'integrity'),
+    HTMLIFrameElement: elementType('src'),
+    URL,
+  };
+  vm.runInNewContext(await (await fetch(app.url + '/_sim-local/resources/client.js')).text(), page);
+  const url = 'https://cdn.contoso.test/lib.js',
+    local = { src: '/_sim-local/resources/0/script' };
+  const script = (set) => {
+    const element = new HTMLScriptElement('script');
+    set(element);
+    return element.attributes;
+  };
+  assert.deepEqual(
+    script((element) => Object.assign(element, { integrity: 'sha256-AAAA', src: url })),
+    local,
+  );
+  assert.deepEqual(
+    script((element) => {
+      element.setAttribute('SRC', url);
+      element.setAttribute('integrity', 'sha256-AAAA');
+    }),
+    local,
+  );
+  assert.deepEqual(
+    script((element) => {
+      element.setAttributeNS(null, 'integrity', 'sha256-AAAA');
+      element.setAttributeNS(null, 'src', url);
+      element.setAttributeNS('', 'integrity', 'sha256-AAAA');
+    }),
+    local,
+  );
+  // An attribute of another namespace loads nothing.
+  assert.deepEqual(
+    script((element) => element.setAttributeNS('urn:contoso', 'src', url)),
+    { 'urn:contoso src': url },
+  );
 });
 
 test('a missing file is reported at the start, answers 404 and is no longer reported once it exists', async (t) => {

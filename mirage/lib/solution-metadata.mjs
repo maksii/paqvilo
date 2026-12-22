@@ -716,6 +716,9 @@ function selectFormTabs(tree, definition, lcid) {
   );
   fingerprint.update(plugins.fingerprint);
   diagnostics.push(...plugins.diagnostics);
+  // The merged schema also reaches trusted pack code (presets, dataset). The definitions are kept between reloads, so
+  // they share no object with it: a pack that edits what it was given changes no page. Copied once per Solution read.
+  const kept = structuredClone({ layers: schema.layers, tables });
   const metadata = {
     lcid,
     // Hashes belong to the bytes actually parsed, not a later filesystem read.
@@ -727,8 +730,8 @@ function selectFormTabs(tree, definition, lcid) {
       ].filter(([, revision]) => typeof revision === 'string'),
     ),
     roots: scan.inputs.filter((input) => !['missing', 'unsupported'].includes(input.type)).map((input) => input.input),
-    layers: schema.layers,
-    entities: tables,
+    layers: kept.layers,
+    entities: kept.tables,
     tableCatalog,
     // The table names this import was limited to (null: every table).
     requestedTables: names ? [...names] : null,

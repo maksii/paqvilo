@@ -332,7 +332,15 @@ async function yamlSolutionFacts(manifest, diagnostics = []) {
     let text;
     try {
       text = await fs.readFile(path.join(folder, name), 'utf8');
-    } catch {
+    } catch (error) {
+      // The other files are optional; the manifest was listed.
+      if (error.code !== 'ENOENT' || name === path.basename(manifest.file))
+        diagnostics.push({
+          code: 'SOLUTION_YAML_INVALID',
+          severity: 'error',
+          source: path.join(folder, name),
+          message: error.message,
+        });
       return null;
     }
     try {
@@ -1319,7 +1327,7 @@ function xmlZipEntry(bytes, member, classified) {
               await canvasMsappRecord(bytes, { name: file.componentName, size: bytes.length, limit: msappLimit }),
             ],
           }),
-          { stamp: file.stamp },
+          { stamp: file.stamp, size: file.size },
           { binary: true },
         );
         return [{ file: file.path, kind: file.kind, facts: value, hash }];
@@ -1351,7 +1359,7 @@ function xmlZipEntry(bytes, member, classified) {
           file.path,
           SCHEMA_PARSER_ID + ':yaml',
           (text) => yamlNode(text, YAML_ROOTS[file.part]),
-          { stamp: file.stamp },
+          { stamp: file.stamp, size: file.size },
         );
         return [
           {
@@ -1426,7 +1434,7 @@ function xmlZipEntry(bytes, member, classified) {
             }
             return parsed;
           },
-          { stamp: file.stamp },
+          { stamp: file.stamp, size: file.size },
           { binary: true },
         );
         if (value.some((entry) => needsPluginConstructorSettings(entry.facts))) {
@@ -1448,7 +1456,7 @@ function xmlZipEntry(bytes, member, classified) {
         file.path,
         file.kind === 'inventory' ? inventoryParser : SCHEMA_PARSER_ID,
         (text) => parseSchemaDocument(text, { ...file, textLimit }),
-        { stamp: file.stamp },
+        { stamp: file.stamp, size: file.size },
       );
       if (needsPluginConstructorSettings(value))
         restorePluginConstructorSettings(value, (await readPluginConstructorSource(file.path, hash)).toString('utf8'));

@@ -24,7 +24,7 @@ import { settleCommittedWork } from '../lib/committed-work.mjs';
 import { createTraceStore } from '../lib/trace-store.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { signInHeaders } from '../testing/session.mjs';
-import { actionDuringPublication } from './support/source-refresh-gate.mjs';
+import { actionDuringPublication, reloadDuringAction } from './support/source-refresh-gate.mjs';
 import { startListWorkflowSimulator } from './support/list-workflow-fixture.mjs';
 import { bearerCall } from './support/web-api.mjs';
 
@@ -1176,7 +1176,10 @@ it('refuses a classic list workflow without a trace if the list source is publis
   const updatedSource = listSource.replaceAll('alpha', 'beta');
   assert.notEqual(updatedSource, listSource);
   await fs.writeFile(listPath, updatedSource);
+  // The handler starts with this write.
+  const handler = t.mock.method(app.store, 'updateRecordAsync');
   const refused = await actionDuringPublication(t, { app, start: () => post() });
+  assert.equal(handler.mock.callCount(), 0, 'the refused handler never ran');
   const status = (id) => app.store.tableRows('contoso_widget').find((row) => row.contoso_widgetid === id).status;
   assert.deepEqual(
     {
@@ -1190,11 +1193,33 @@ it('refuses a classic list workflow without a trace if the list source is publis
   assert.equal((await refused.json()).InnerError.Code, 'SourceRefreshConflict');
   assert.equal((await post()).status, 403);
   assert.equal((await post({ recordId: filtered })).status, 204);
+  assert.equal(handler.mock.callCount(), 1);
   assert.equal(status(filtered), 11);
   assert.deepEqual(
     app.store.tableRows('workflowlog').map((row) => [row.status, row.message]),
     [[2, 'Portal list handler ran']],
   );
+});
+
+// @test-kind contract: a trusted classic list workflow that already writes when a source refresh starts commits before the refresh publishes.
+it('commits a classic list workflow that already writes when a reload starts, and the reload then publishes', async (t) => {
+  const { app, post, selected, filtered, listPath, listSource } = await portalListWorkflowFixture(t);
+  await fs.writeFile(listPath, listSource.replaceAll('alpha', 'beta'));
+  const committed = await reloadDuringAction(t, {
+    app,
+    sourcePath: listPath,
+    write: [app.store, 'updateRecordAsync'],
+    start: () => post(),
+  });
+  assert.equal(committed.status, 204, await committed.text());
+  assert.equal(app.store.tableRows('contoso_widget').find((row) => row.contoso_widgetid === selected).status, 11);
+  assert.deepEqual(
+    app.store.tableRows('workflowlog').map((row) => [row.status, row.message]),
+    [[2, 'Portal list handler ran']],
+  );
+  // The published list admits the other row only.
+  assert.equal((await post()).status, 403);
+  assert.equal((await post({ recordId: filtered })).status, 204);
 });
 
 // @test-kind observation: paqvilo-developer hosted-f2 summary-F2 LIST-01d (lists.json and lists-bs3.json, runs a and b, 2026-11-26): a workflow action in ItemActions or ExtendedItemActions, with or without its own dialog texts and a grid WorkflowDialog, draws no item action link, and the list always draws the default modal-run-workflow dialog with its body HTML-escaped and the WorkflowDialog ignored (Bootstrap 3 markup: close button before the title)

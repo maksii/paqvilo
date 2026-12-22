@@ -106,10 +106,11 @@ export async function sourceDirectoryDigest(dir, { inSteps = false, bytes = null
   const signature = createHash('sha256').update(stamps.join('\n')).digest('hex');
   const cached = digestCache.get(root);
   if (cached?.signature === signature) return cached.digest;
-  bytes?.begin();
+  const pass = bytes?.begin();
   const digest = inSteps
-    ? await runInSteps(digestSteps(root, files, stamps, bytes))
-    : await digestFiles(root, files, stamps, bytes);
+    ? await runInSteps(digestSteps(root, files, stamps, pass))
+    : await digestFiles(root, files, stamps, pass);
+  pass?.finish();
   digestCache.set(root, { signature, digest });
   return digest;
 }
@@ -118,30 +119,34 @@ const KEPT_FILE_BYTES = 64 * 1024;
 const KEPT_TOTAL_BYTES = 32 * 1024 * 1024;
 /**
  * The bytes of the small files of one source folder, kept between the digests of one runtime. An export has thousands
- * of them, and opening each costs far more than hashing it. A file is reused only while its stamp is the same; the
- * digest after the one that no longer lists a file drops it.
+ * of them, and opening each costs far more than hashing it. A file is reused only while its stamp is the same. Digests
+ * can overlap: each fills its own pass (`begin()`), and a finished one replaces what was kept.
  */
 export class SourceBytes {
-  #previous = new Map();
-  #current = new Map();
-  #total = 0;
+  #kept = new Map();
   begin() {
-    this.#previous = this.#current;
-    this.#current = new Map();
-    this.#total = 0;
-  }
-  /** The bytes kept for `file` with this stamp, or undefined. */
-  recall(file, stamp) {
-    const known = this.#previous.get(file);
-    if (known?.stamp !== stamp) return undefined;
-    this.keep(file, stamp, known.body);
-    return known.body;
-  }
-  /** `stamp` has to be taken before the bytes were read. */
-  keep(file, stamp, body) {
-    if (body.length > KEPT_FILE_BYTES || this.#total + body.length > KEPT_TOTAL_BYTES) return;
-    this.#total += body.length;
-    this.#current.set(file, { stamp, body });
+    const known = this.#kept,
+      current = new Map();
+    let total = 0;
+    /** `stamp` has to be taken before the bytes were read. */
+    const keep = (file, stamp, body) => {
+      if (body.length > KEPT_FILE_BYTES || total + body.length > KEPT_TOTAL_BYTES) return;
+      total += body.length;
+      current.set(file, { stamp, body });
+    };
+    return {
+      keep,
+      /** The bytes kept for `file` with this stamp, or undefined. */
+      recall(file, stamp) {
+        const found = known.get(file);
+        if (found?.stamp !== stamp) return undefined;
+        keep(file, stamp, found.body);
+        return found.body;
+      },
+      finish: () => {
+        this.#kept = current;
+      },
+    };
   }
 }
 
@@ -224,6 +229,12 @@ export async function fileStamp(file) {
   };
 }
 
+async function readHashed(file, size) {
+  const bytes = await fs.readFile(file);
+  if (!bytes.length && size) throw new Error(`The file came back empty, although its size is ${size} bytes.`);
+  return { bytes, hash: createHash('sha256').update(bytes).digest('hex') };
+}
+
 /**
  * Parsed-file cache for solution sources. A matching file identity enables reuse
  * without a read. Otherwise the bytes are hashed and the parse is reused only if
@@ -280,7 +291,7 @@ export class SolutionFileCache {
    * The SHA-256 covers the file bytes.
    */
   async parse(file, parserId, parser, known, { binary = false } = {}) {
-    const { stamp } = known?.stamp ? known : await fileStamp(file);
+    const { stamp, size } = known?.stamp ? known : await fileStamp(file);
     this.used.add(file);
     const entry = this.entries.get(file);
     if (entry?.stamp === stamp && Object.hasOwn(entry.results, parserId)) {
@@ -304,8 +315,7 @@ export class SolutionFileCache {
       this.dirty = true;
       return { value, hash: shared.hash, cached: true };
     }
-    const bytes = await fs.readFile(file);
-    const hash = createHash('sha256').update(bytes).digest('hex');
+    const { bytes, hash } = await readHashed(file, size);
     const matchesContent = entry?.hash === hash;
     if (matchesContent && Object.hasOwn(entry.results, parserId)) {
       const current = { ...entry, stamp };

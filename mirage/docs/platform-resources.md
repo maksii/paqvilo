@@ -31,7 +31,7 @@ mirage:
 ```
 
 - `url` is an absolute external URL. Without a query it matches any query, and `http`, `https` and `//` references are
-  treated alike. `file` is relative to the configuration file and stays inside its folder; use an absolute path for a
+  treated alike, with or without the default port. `file` is relative to the configuration file and stays inside its folder; use an absolute path for a
   file elsewhere. `contentType` is derived from the file extension when absent.
 - Mirage rewrites `<script src>`, `<link href>` and `<iframe src>` in the page to `/_sim-local/resources/…`, keeps the
   query, and removes `integrity`, because the local file has other bytes. Elements that a page script creates and gives

@@ -547,7 +547,7 @@ function* sourceIndexSteps({
   profileId,
   cache = null,
 } = {}) {
-  cache?.begin();
+  const pass = cache?.begin() ?? null;
   const sources = new Map(),
     records = new Map(),
     snippets = new Map(),
@@ -556,7 +556,7 @@ function* sourceIndexSteps({
   const language = sourceIndexLanguage(portal, languageId);
   const lcid = portal.selectedLcid ?? 1033;
   const fieldBodies = new Map();
-  const textHash = cache ? (text) => cache.hash(text) : hash;
+  const textHash = pass ? (text) => pass.hash(text) : hash;
   const addContext = { portal, profileId, lcid, sources, records, identityDiagnostics, fieldBodies, textHash };
   const fieldOrigin = (record, field) => sourceFieldOrigin(record, field, portal, fieldBodies);
   const add = (record, field, text, extra = {}) => addPortalSource(addContext, record, field, text, extra);
@@ -565,10 +565,11 @@ function* sourceIndexSteps({
   indexPageScripts(portal, add);
   const effectiveSnippets = indexSnippets(portal, language, fieldOrigin, add, records, snippets);
   indexComponentSchemas(metadata, add);
-  const resourceDiagnostics = indexWebFiles(portal, add, cache);
+  const resourceDiagnostics = indexWebFiles(portal, add, pass);
   indexDataRecords(portal, add);
   const revision = portalSourceRevision(sourceRevision, portal, profileId, sources);
-  yield* updateSourceEditorRefs(sources, revision, portal, cache);
+  yield* updateSourceEditorRefs(sources, revision, portal, pass);
+  pass?.finish();
   const pcf = codeCatalogue
     ? {
         controls: [...codeCatalogue.controls].map(([name, control]) => ({

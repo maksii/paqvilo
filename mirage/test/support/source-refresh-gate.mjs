@@ -1,6 +1,9 @@
-// A controlled gate for a workflow or record action that overlaps a source publication: the publication is held until the
-// server has admitted the action under the sources in force, so the overlap is deterministic instead of timed.
+// Controlled gates for a workflow or record action that overlaps a source publication, so the overlap is deterministic
+// instead of timed: the publication is held until the server has admitted the action, or the action is held after its
+// first write until a reload has read the sources.
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 
 /**
  * Starts `app.reload()`, holds its publication until the server has read the action request that `start()` sends, and
@@ -36,6 +39,47 @@ export async function actionDuringPublication(t, { app, start }) {
   }
   const response = await pending;
   await reload;
+  held.mock.restore();
+  return response;
+}
+
+/**
+ * `app.reload()` starts while the action that `start()` sends is writing: the action is held after its first `write`
+ * ([object, method name]) until the reload has read the source file `sourcePath`. Answers the action's response once
+ * both have finished.
+ */
+export async function reloadDuringAction(t, { app, sourcePath, start, write: [records, name] }) {
+  const wrote = Promise.withResolvers(),
+    read = Promise.withResolvers(),
+    release = Promise.withResolvers();
+  t.signal.addEventListener('abort', release.resolve, { once: true });
+  const write = records[name].bind(records);
+  const held = t.mock.method(records, name, async (...args) => {
+    const result = await write(...args);
+    wrote.resolve();
+    await release.promise;
+    return result;
+  });
+  const stat = fs.stat;
+  const seen = t.mock.method(fs, 'stat', (file, ...rest) => {
+    if (path.resolve(String(file)).toLowerCase() === sourcePath.toLowerCase()) read.resolve();
+    return stat.call(fs, file, ...rest);
+  });
+  const pending = start();
+  let reload;
+  try {
+    await Promise.race([
+      wrote.promise,
+      pending.then((response) => assert.fail(`The action never entered its write (HTTP ${response.status})`)),
+    ]);
+    reload = app.reload();
+    await Promise.race([read.promise, reload.then(() => assert.fail(`The reload never read ${sourcePath}`))]);
+  } finally {
+    release.resolve();
+  }
+  const response = await pending;
+  await reload;
+  seen.mock.restore();
   held.mock.restore();
   return response;
 }

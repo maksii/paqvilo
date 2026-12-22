@@ -20,6 +20,10 @@ const PAGE = `<html><head><script src="https://cdn.contoso.test/lib.js" integrit
   frame.setAttribute('src', 'https://app.powerbi.com/reportEmbed?reportId=1');
   frame.title = 'Embedded';
   document.body.append(frame);
+  const namespaced = document.createElement('iframe');
+  namespaced.setAttributeNS(null, 'src', 'https://app.powerbi.com/view?r=1');
+  namespaced.title = 'Namespaced';
+  document.body.append(namespaced);
 </script></body></html>`;
 
 test('mapped scripts and frames work in a confined page without an external request', async (t) => {
@@ -65,6 +69,7 @@ test('mapped scripts and frames work in a confined page without an external requ
   assert.equal(await page.evaluate(() => globalThis.lib), 'local');
   await page.frameLocator('iframe[title="Report"]').getByText('Local report ?id=7').waitFor();
   await page.frameLocator('iframe[title="Embedded"]').getByText('not loaded locally').waitFor();
+  await page.frameLocator('iframe[title="Namespaced"]').getByText('not loaded locally').waitFor();
   assert.deepEqual(external, []);
   assert.deepEqual(blocked, []);
 });

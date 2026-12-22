@@ -506,13 +506,15 @@ function changedRows(active, sourcePublication, baselineRows, rows) {
         });
       }
     },
-    async bootstrap(fn, stateOf) {
+    /** Runs fn, a publication of sources, without the pack checks. `tables` names the only tables it can write. */
+    async bootstrap(fn, stateOf, { tables } = {}) {
       if (sourcePublications.getStore()?.active) return fn();
       const publication = { active: true };
       return sourcePublications.run(publication, async () => {
         try {
           const result = await fn();
-          if (stateOf) capture(stateOf());
+          if (stateOf && tables) capture(stateOf(), dirtyRowHashes(stateOf(), baselineRows, tables), schemaHash);
+          else if (stateOf) capture(stateOf());
           return result;
         } finally {
           publication.active = false;

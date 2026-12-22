@@ -201,6 +201,96 @@ test(
   },
 );
 
+// The events of the page's event stream; `next()` answers the revision of the next reload event.
+async function reloadEvents(t, app) {
+  const events = await fetch(app.url + '/__sim/events');
+  const reader = events.body.pipeThrough(new TextDecoderStream()).getReader();
+  t.after(() => reader.cancel().catch(() => {}));
+  await reader.read();
+  return async () => {
+    for (let text = ''; ;) {
+      const { value, done } = await reader.read();
+      assert.ok(!done, 'the event stream stays open');
+      text += value;
+      const found = /event: reload\ndata: (\d+)\n/.exec(text);
+      if (found) return Number(found[1]);
+    }
+  };
+}
+
+for (const contentDeliveryNetwork of ['enabled', 'azure-front-door-static'])
+  test(
+    `a page that reads a web file on its reload event gets the new file with the ${contentDeliveryNetwork} network`,
+    guarded,
+    async (t) => {
+      const site = await writeSite(t);
+      const app = await site.start('state', {
+        watch: true,
+        observed: { contentDeliveryNetwork, siteVisibility: 'public', evidence: 'invented network' },
+      });
+      const file = async () => {
+        const response = await fetch(app.url + '/app.js', { headers: { 'cache-control': 'max-age=60' } });
+        return [(await response.text()).split('\n')[0], response.headers.get('x-cache')];
+      };
+      await file();
+      assert.deepEqual(await file(), ['window.app = 1;', 'TCP_HIT']);
+      const next = await reloadEvents(t, app);
+      const shown = next().then(file);
+      await editAndSettle(app, () => site.write('portal/web-files/app.js', 'window.app = 3;\n'));
+      assert.equal((await shown)[0], 'window.app = 3;');
+    },
+  );
+
+test('a web file edit does not replace the fingerprint of sources published meanwhile', guarded, async (t) => {
+  const site = await writeSite(t, {
+    'local/first.json': '{}',
+    'local/second.json': JSON.stringify({ adx_sitesetting: [{ adx_name: 'Contoso/Banner', adx_value: 'second' }] }),
+  });
+  const pages = (name) => ({ pages: path.join(site.dir, `local/${name}.json`) });
+  const app = await site.start('state', {
+    watch: true,
+    deploymentProfiles: { default: 'first', profiles: { first: pages('first'), second: pages('second') } },
+  });
+  const status = async () => (await fetch(app.url + '/_sim/api/status')).json();
+  const entered = Promise.withResolvers(),
+    release = Promise.withResolvers();
+  t.signal.addEventListener('abort', release.resolve, { once: true });
+  const readdir = fs.readdir;
+  let held = false;
+  // The first folder digest after the edit is the one of the early event.
+  t.mock.method(fs, 'readdir', async (folder, ...rest) => {
+    if (
+      !held &&
+      String(folder) === path.join(site.dir, 'portal') &&
+      /sourceDirectoryDigest/.test(new Error('caller').stack)
+    ) {
+      held = true;
+      entered.resolve();
+      await release.promise;
+    }
+    return readdir.call(fs, folder, ...rest);
+  });
+  try {
+    await editAndSettle(app, async () => {
+      await site.write('portal/web-files/app.js', 'window.app = 3;\n');
+      await entered.promise;
+      const response = await fetch(`${app.adminOrigin}/_sim/api/environment/profiles`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', 'x-sim-csrf': app.csrf },
+        body: JSON.stringify({ profile: 'second' }),
+      });
+      assert.equal(response.status, 200, await response.text());
+    });
+    const { revision } = await status();
+    release.resolve();
+    // A complete reload reads more than the early event's digest, which has ended by then.
+    await app.reload();
+    assert.equal((await status()).revision, revision + 1, 'only the reload raised the revision');
+  } finally {
+    release.resolve();
+  }
+});
+
 test('a Web API write that overlaps a reload is applied once and kept', guarded, async (t) => {
   const webApi = `- adx_name: Webapi/x_task/enabled\n  adx_value: true\n  adx_sitesettingid: 77770003-1111-4111-8111-111111111111\n- adx_name: Webapi/x_task/fields\n  adx_value: '*'\n  adx_sitesettingid: 77770004-1111-4111-8111-111111111111\n`;
   const permission = 'portal/table-permissions/Read.tablepermission.yml';

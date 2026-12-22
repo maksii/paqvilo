@@ -137,13 +137,16 @@ export function evidenceFor(observed, key) {
   return Object.fromEntries(keys.map((key) => [key, evidence[key].trim()]));
 }
 
+// observed.corsPages and the content delivery network model (web-file-cdn.mjs) act only on a site stated as public.
+const readsPublicSite = ({ corsPages, contentDeliveryNetwork = DEFAULTS.contentDeliveryNetwork }) =>
+  Boolean(corsPages) || contentDeliveryNetwork !== DEFAULTS.contentDeliveryNetwork;
+
 /** Why an observed value can be removed; empty when it cannot. */
 function redundancy(key, value, observed) {
   if (Object.hasOwn(WITHOUT_EFFECT, key) && WITHOUT_EFFECT[key] === value)
     return 'changes nothing: Mirage always behaves this way.';
-  // A public site is what observed.corsPages requires, so there the value is not redundant.
-  if (!Object.hasOwn(DEFAULTS, key) || DEFAULTS[key] !== value || (key === 'siteVisibility' && observed.corsPages))
-    return '';
+  if (!Object.hasOwn(DEFAULTS, key) || DEFAULTS[key] !== value) return '';
+  if (key === 'siteVisibility' && readsPublicSite(observed)) return '';
   return 'is the default: Mirage behaves the same without it, unless it overrides defaults.mirage.observed.';
 }
 

@@ -82,12 +82,12 @@ export function localResourceSettings(value, label = 'localResources', base = un
 }
 
 // The local address of an external URL: `{ index, path }`, or null when no entry maps it. `rules` holds one
-// [text, isPrefix] list per entry, without the scheme. A URL configured without a query matches any query; the page's own
-// query and fragment stay, so a framed file can read them. Runs here and, as its own text, in the page (clientScript): it
-// uses nothing but its arguments.
+// [text, isPrefix] list per entry, without the scheme and its default port. A URL configured without a query matches any
+// query; the page's own query and fragment stay, so a framed file can read them. Runs here and, as its own text, in the
+// page (clientScript): it uses nothing but its arguments.
 function localAddress(rules, root, tag, value) {
-  const external = /^\s*(?:https?:)?\/\/(.*)$/is.exec(String(value ?? ''));
-  const url = external && URL.parse('https://' + external[1].trim());
+  const external = /^\s*(https?:)?\/\/(.*)$/is.exec(String(value ?? ''));
+  const url = external && URL.parse((external[1] ?? 'https:') + '//' + external[2].trim());
   if (!url) return null;
   const target = url.host + url.pathname;
   let index = rules.findIndex((list) => list.some(([text, prefix]) => !prefix && text === target + url.search));
@@ -120,6 +120,13 @@ function installInPage(rules, root, address, attributes) {
     const key = String(name).toLowerCase();
     if (key === 'integrity' && localized.has(this)) return;
     setAttribute.call(this, name, local(this, key, value));
+  };
+  const setAttributeNS = Element.prototype.setAttributeNS;
+  Element.prototype.setAttributeNS = function (namespace, name, value) {
+    // These attributes have no namespace, and this method keeps the letter case of a name.
+    const key = namespace ? '' : String(name);
+    if (key === 'integrity' && localized.has(this)) return;
+    setAttributeNS.call(this, namespace, name, local(this, key, value));
   };
   for (const [type, name] of [
     [HTMLScriptElement, 'src'],

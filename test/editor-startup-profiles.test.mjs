@@ -9,6 +9,7 @@ import { refreshEditor } from '../lense/project-editor.mjs';
 import { inspectProjectAdoption } from '../lense/project-check.mjs';
 import { developmentScript, developmentWorkflows, developmentScriptDrift } from '../lense/project-workflows.mjs';
 import { loadConfig } from '../lense/config.mjs';
+import { catalogueArgs } from '../lense/commands/mirage.mjs';
 import { tempDir } from './fixture.mjs';
 
 const readJson = async (file) => JSON.parse(await fs.readFile(file, 'utf8'));
@@ -54,6 +55,23 @@ test('only the commands that reach a profiled site choose the browser profile wi
   // A startup profile with the browser profile's own name keeps the command that already starts it.
   const named = developmentWorkflows({ sites: ['portal'], startupProfiles: { portal: ['mirage', 'team-a'] } });
   assert.deepEqual(named, developmentWorkflows({ sites: ['portal'] }));
+});
+
+test('with --portals all a startup profile named mirage starts on its own site, unless another site refuses the name', () => {
+  const all = (startupProfiles) =>
+    developmentWorkflows({ sites: ['portal', 'plain'], startupProfiles })['mirage:dev'].args;
+  // The site without startup profiles takes the name as the browser profile and passes no startup profile on.
+  const args = all({ portal: ['mirage'], plain: [] });
+  assert.equal(valueOf(args, '--portals'), 'all');
+  assert.equal(valueOf(args, '--profile'), 'mirage');
+  assert.equal(args.includes('--browser-profile'), false);
+  const site = (profiles) => catalogueArgs({ mirageConfig: { profiles } }, { profile: 'mirage' }).profile;
+  assert.equal(site({ mirage: { startPath: '/' } }), 'mirage');
+  assert.equal(site(undefined), undefined);
+  // A site whose startup profiles have other names would refuse --profile mirage when it is the selected one.
+  const mixed = all({ portal: ['mirage'], plain: ['team-a'] });
+  assert.equal(mixed.includes('--profile'), false);
+  assert.equal(valueOf(mixed, '--browser-profile'), 'mirage');
 });
 
 test('--browser-profile names the browser profile beside a startup profile', async (t) => {

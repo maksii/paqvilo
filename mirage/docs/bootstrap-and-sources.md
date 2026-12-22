@@ -45,12 +45,14 @@ metadata and packs supply project behaviour. State writes follow the
   the export gained or lost a record. Its result is the same as that of a full reload.
 - Every other change gets a **full reload**: a Solution, plug-in or control file; a website, language, web role, table or
   column permission, access rule or publishing state; a `Webapi/<table>/enabled` setting; a change of the data presets;
-  and any change that Mirage cannot prove to concern pages only. `POST /_sim/api/reload` and a runtime with several
-  portals or a shared organization always use the full reload.
+  and any change that Mirage cannot prove to concern pages only. `POST /_sim/api/reload` always uses the full reload.
+- With several portals in one organization each portal reloads on its own, and the rows of the others stay.
 - Pages and other reads are answered from the previous sources until the new ones are complete. One response never mixes
   two versions. A page also does not wait while the reload saves. Web API reads can wait for the save, and writes wait
   until the new sources are in force.
 - The reload event of a changed web file is sent as soon as the file is saved, because its bytes are read on each request.
+  With `observed.contentDeliveryNetwork` it is sent once the reload has published, because the network model keeps the
+  old bytes until then.
 - `status.bootstrap.timings.lastReload` of `GET /_sim/api/state?summary=1` and the `SOURCES_RELOADED` diagnostic name
   the `scope`: `portal-content`, `code-components` or `full`.
 
@@ -67,6 +69,10 @@ metadata and packs supply project behaviour. State writes follow the
   becomes the baseline. An error already present at startup (invalid XML, for example) does not block later reloads.
 - A change reported while a reload reads the sources gets a reload of its own, also when the first one failed (a
   checkout that was still writing).
+- A portal source file that is listed but cannot be read, or that reads as empty although its size is not zero, refuses
+  the import with `PORTAL_SOURCE_READ_FAILED`: its record, a page access rule for example, would otherwise be missing.
+  The start fails, and a reload or profile change keeps the previous portal.
+- A reload that overlaps a deployment-profile change reads the sources again for the profile that was selected.
 - The portal source is whatever is on disk, so a reload that loses records is accepted. When a whole kind of portal
   record is gone (every web template, every table permission, the website record), the reload reports one
   `PORTAL_SOURCE_REMOVED` warning that lists the kinds and their previous counts; it goes away with the reload that
