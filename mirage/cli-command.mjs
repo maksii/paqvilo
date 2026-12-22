@@ -446,8 +446,12 @@ async function readScenario(args, givenScenario) {
   return { ...value, file: givenScenario };
 }
 
-/** Prints a preflight report: the document with --json, else one line for each requirement in scope that is not satisfied. */
+/**
+ * Prints a preflight report: the document with --json, else one line for each requirement in scope that is not satisfied
+ * and for each warning or error no requirement line explains.
+ */
 function printPreflight(report, json, out) {
+  const explained = new Set(report.requirements.map((row) => row.message));
   if (json) out(JSON.stringify(report, null, 2));
   else
     out(
@@ -459,6 +463,9 @@ function printPreflight(report, json, out) {
             (row) =>
               `  ${row.blocking ? 'BLOCKING ' : ''}${row.status} ${row.id}${row.message ? ' - ' + row.message : ''}`,
           ),
+        ...report.diagnostics
+          .filter((item) => ['warning', 'error'].includes(item.severity) && !explained.has(item.message))
+          .map((item) => `  ${item.severity} ${item.code}${item.message ? ' - ' + item.message : ''}`),
       ].join('\n'),
     );
 }
@@ -466,11 +473,11 @@ function printPreflight(report, json, out) {
 /** The `preflight` command for these arguments: prints its report and resolves to the exit code. */
 async function runPreflight(args, { cwd, givenScenario, project, profileMirage, runtime, simulation, out }) {
   // Same input resolution as serve; sources are loaded without listeners (lib/capability-report.mjs).
-  const { preflight, preflightExitCode } = await import('./lib/capability-report.mjs');
+  const { preflight, standalonePreflight, preflightExitCode } = await import('./lib/capability-report.mjs');
   const { options, presetCatalogue } = await preflightScope(args, { cwd, project, profileMirage, runtime });
   const scenario = await readScenario(args, givenScenario);
   const startup = startupPresetChoice(args, { project, catalogue: presetCatalogue });
-  const report = await preflight({
+  const report = await (runtime.kind === 'power-pages' ? preflight : standalonePreflight)({
     ...options,
     runtime,
     simulation,

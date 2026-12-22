@@ -1836,6 +1836,7 @@ export async function createSimulator(options) {
       projectRoot,
       config: {
         uploadedAssemblies: settingOptionsRest.uploadedAssemblies ?? 'clr',
+        pluginAssemblyBuilds: settingOptionsRest.pluginAssemblyBuilds,
         pluginOutbound: settingOptionsRest.pluginOutbound,
         pluginSandboxAssemblies: settingOptionsRest.pluginSandboxAssemblies ?? null,
         connections: settingOptionsRest.connections,

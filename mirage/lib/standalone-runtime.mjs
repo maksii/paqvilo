@@ -423,6 +423,7 @@ function profileDefaultLocation({ setup, project }) {
     projectRoot,
     config: {
       uploadedAssemblies: options.uploadedAssemblies,
+      pluginAssemblyBuilds: options.pluginAssemblyBuilds,
       pluginOutbound: options.pluginOutbound,
       pluginSandboxAssemblies: options.pluginSandboxAssemblies ?? null,
       connections: options.connections,

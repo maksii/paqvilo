@@ -2135,6 +2135,8 @@ function hostReports(c) {
             uploadedAssemblies: c.config.uploadedAssemblies ?? 'clr',
           }),
         ],
+        plugins: c.sources.plugins?.(),
+        pluginAssemblyBuilds: c.config.pluginAssemblyBuilds ?? null,
         packs: c.packs,
         localServices,
         portal,

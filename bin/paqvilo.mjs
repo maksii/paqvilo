@@ -274,7 +274,8 @@ if (['lense', 'mirage'].includes(product) && args.length === 1 && ['--version', 
       serves && !hasFlag(forwarded, '--help', '-h')
         ? await (await import('../mirage/lib/serve-heap.mjs')).serveHeap(forwarded)
         : null;
-    const nodeOptions = heap ? [`--max-old-space-size=${heap}`] : [];
+    // Node options given to this process (a preload, a heap limit) apply to the program, as in the commands above.
+    const nodeOptions = [...process.execArgv, ...(heap ? [`--max-old-space-size=${heap}`] : [])];
     const entry = fileURLToPath(new URL(program, import.meta.url));
     const child = spawn(process.execPath, [...nodeOptions, entry, ...forwarded], {
       stdio: 'inherit',
