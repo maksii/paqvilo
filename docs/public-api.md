@@ -37,14 +37,17 @@ without `site` runs without a catalogue.
 A function that takes an options object refuses a name it does not know with a `TypeError`, before it reads or starts
 anything: `createSimulator(options) does not know the option 'prot' (did you mean 'port'?). It accepts: …`. The message
 lists names only, never a value. This covers `/mirage`, `/mirage/packs`, `/mirage/testing`, `/mirage/acceptance`,
-`/mirage/fixtures` and `/lense`, except `validateNativeNetworkBaseline`, the `capture*Contract` exports and the
-entries of `additionalPortals`. `resolveMirageConfig(raw, where)` takes only `configDir`, `sourceRoot`, `sourceDir` and
+`/mirage/fixtures`, `/lense` and `/dataverse`, except `validateNativeNetworkBaseline` and the `capture*Contract` exports. An entry of
+`additionalPortals` is checked too, and the message gives its index: `createSimulator(options), additionalPortals[0]`.
+`resolveMirageConfig(raw, where)` takes only `configDir`, `sourceRoot`, `sourceDir` and
 `analysis` in `where`. `loadConfig` and `loadDevTargets` take `checkSource` and `resolveSources` in their third
-argument, not among the selection options.
+argument, not among the selection options. `browserLaunchOptions` and `windowsLaunchOptions` take everything that
+Playwright launches with, including a device descriptor such as `...devices['Desktop Edge']`.
 
 Every entry point ships TypeScript declarations, so an import needs no `@types` package. A misspelt option is an error
 in the editor too. Documents whose fields depend on your sources, such as the state or a report, have open types. The
-acceptance and testing declarations use the types of `playwright-core`, which Paqvilo installs. The Code Apps entry
+acceptance and testing declarations use the types of `playwright-core`, which Paqvilo installs. Those types need
+`@types/node`: add it to your project if you check these two entry points without `skipLibCheck`. The Code Apps entry
 points need `vite` and `@microsoft/power-apps` in your project for theirs. `codeApps(options?)` is the
 development-only Vite plugin for a local Mirage workbench, and the client exports are the typed
 lower-level APIs for application-owned service adapters.
@@ -189,7 +192,7 @@ const project = await createSimulator({ projectFile: './mirage.project.yml', por
 
 | Option                         | Meaning                                                                                                                  |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
-| `config`, `site`               | Catalogue file and site. Pass both.                                                                                      |
+| `config`, `site`               | Catalogue file and site. Pass both. The site may have no portal (`mirage.runtime.kind`).                                 |
 | `env`, `repo`, `sourceProfile` | As `--env`, `--repo` and `--source-profile`.                                                                             |
 | `profile`                      | ID of a [startup profile](../mirage/docs/data-packs.md#startup-profiles) of the site. Needs a Power Pages site.          |
 | `projectFile`                  | A [Mirage project file](configuration.md#standalone-mirage-projects), as `--project`. `extends` is followed.             |
@@ -198,18 +201,24 @@ const project = await createSimulator({ projectFile: './mirage.project.yml', por
 - A profile applies its preset, datasets, deployment profile, environment variables, operation modes, plug-in rules,
   Dataverse settings and companion services. `close()` stops the companion services and restores what they changed. An
   unknown ID fails with the IDs of the site.
+- Use `profile` to start with a profile. `startupProfile` takes a profile that is already resolved, for a launcher that
+  passes the rest itself: it applies neither the preset nor the Dataverse settings of the profile.
+- An option that would have no effect is refused with a `TypeError` that names what is missing: `env`, `sourceProfile`
+  and `profile` need `config` and `site`, `repo` needs `config`, and `portalId` needs `projectFile`. A site without a
+  portal takes no `env`.
 - `startupTimeout`, `preStart` and `nodeHeapMb` belong to the commands that start a runtime. They have no effect here.
 - Any other `createSimulator` option can be added and wins over the configuration. `dataPacks` are added to the configured
-  packs. Beside `profile`, `dataverse` and `environmentVariables` change only the fields you pass, so
+  packs. An option whose value is `undefined` counts as not passed. Beside `profile`, `dataverse` and `environmentVariables` change only the fields you pass, so
   `dataverse: { port: 0 }` keeps the site's applications.
 - The runtime listens on a free port and keeps its state in memory, also when the configuration sets a port or a state
   file. Pass `port` and `stateFile` to change that. The state
   of a runtime started by a command is never used. Pass `stateDir` to record companion processes and to keep their logs.
+- `watch: false` in a project file also applies when the site links the project with `mirage.project`.
 - A site of a [shared organization](../mirage/docs/toolkit-integration.md#shared-organizations) starts alone. Add its
   siblings with `additionalPortals`.
 
 `preflight` takes the same options, except that its `env` stays the environment that `env:NAME` references resolve in.
-`createMirageContext` takes all of them but `profile`. Pass `profile` to the context's `createSimulator`. Without it, a
+`createMirageContext` takes all of them but `profile`, and `config` alone to bind only the packs of a catalogue. Pass `profile` to the context's `createSimulator`. Without it, a
 context applies no startup preset.
 
 `loadProjectConfig(file, options)` returns the resolved project file: `runtime`, `portals`, `solutions`, `solutionRoots`,
@@ -232,7 +241,8 @@ await starting; // rejects: name 'AbortError', code 'ABORT_ERR', cause: the reas
 - The start ends at its next phase. A wait for a companion service ends at once.
 - Listeners, companion services, file watchers, locks and temporary files of the start are gone when the call rejects.
   What could not be closed is in `error.cleanupErrors`.
-- The signal cancels only the start. It has no effect on a started runtime: call `close()`.
+- The signal cancels only the start. It has no effect on a started runtime, its reloads or its profile switches: call
+  `close()`.
 - A context does not pass its signal on. Give `context.createSimulator` its own.
 
 ## The simulator object
@@ -240,37 +250,37 @@ await starting; // rejects: name 'AbortError', code 'ABORT_ERR', cause: the reas
 `createSimulator` resolves to an object with the members below. "Power Pages" is the runtime of a portal export,
 "standalone" the one of `runtime.kind` `model-driven` or `dataverse-api`.
 
-| Member                                         | Runtime     | Meaning                                                                                                                                                                      |
-| ---------------------------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `url`                                          | both        | Origin of the runtime, such as `http://127.0.0.1:49152`.                                                                                                                     |
-| `origin`, `port`                               | standalone  | The same origin, and its port.                                                                                                                                               |
-| `adminOrigin`, `adminUrl`                      | both        | Origin and start page of the administration.                                                                                                                                 |
-| `setupUrl`                                     | both        | The setup page.                                                                                                                                                              |
-| `appsOrigin`, `appsUrl`                        | Power Pages | Origin and start page of model-driven, canvas and code apps.                                                                                                                 |
-| `appsToken`                                    | both        | Request token of the app pages.                                                                                                                                              |
-| `csrf`                                         | both        | Administration token: send it as `x-sim-csrf` with a change to `/_sim/api`.                                                                                                  |
-| `portalToken`                                  | Power Pages | Request verification token of the portal pages.                                                                                                                              |
-| `server`, `adminServer`, `appsServer`          | Power Pages | The Node.js HTTP servers.                                                                                                                                                    |
-| `instance`, `identity()`                       | both        | ID, name and start time of the runtime, and its document at `/.well-known/paqvilo`.                                                                                          |
-| `store`                                        | both        | The `DataStore` with the rows. `store.update(table, id, data, { admin: true })` changes one without a permission check.                                                      |
-| `state({ summary })`                           | both        | A copy of the state with the runtime's status. `summary: true` leaves the rows out.                                                                                          |
-| `status()`                                     | standalone  | The status without the state.                                                                                                                                                |
-| `portal`                                       | Power Pages | The imported portal. A reload replaces it, so do not keep a reference.                                                                                                       |
-| `runtime`, `organization`                      | standalone  | The resolved runtime settings, and the organization behind the APIs.                                                                                                         |
-| `dataverse`                                    | both        | The local Dataverse API: `origin`, `tlsOrigin`, `authority`, `tenantId`, `organizationId`, `tdsPort` and `requests()`. `null` when it is off.                                |
-| `azureEndpoints`                               | both        | The local Azure endpoints with `connectionStrings()`. `null` when they are off.                                                                                              |
-| `identityProvider`                             | both        | Status of the local identity provider.                                                                                                                                       |
-| `live`                                         | both        | The optional read connection to a portal in your browser. `live.status()` describes it.                                                                                      |
-| `trace`                                        | both        | The recorded [traces](design/tracing.md): `query`, `spans`, `tree`, `span`, `ancestry`, `stats`, `export`, `clear`, `settings`, `configure`, `status`, `subscribe`, `flush`. |
-| `signIn(contactId, { roles, browserSession })` | Power Pages | Signs a contact in. Returns `cookieHeader` for the `Cookie` request header and the `identity`; with `browserSession: true` also `setCookie`.                                 |
-| `applyPreset(name)`                            | Power Pages | Applies a preset and waits for it.                                                                                                                                           |
-| `preflight({ scenario, strict })`              | both        | The [preflight report](#preflight) of the running simulator.                                                                                                                 |
-| `reload({ settle })`                           | both        | Reads the sources again.                                                                                                                                                     |
-| `settle()`                                     | both        | Resolves when the queued work has run: asynchronous plug-in steps, web hooks, flows and due jobs.                                                                            |
-| `pendingWork()`                                | both        | Counts what `close()` still waits for.                                                                                                                                       |
-| `close()`                                      | both        | Stops listeners, companion services and queued work, and releases the state file. Always call it.                                                                            |
-| `selectedPluginBuilds()`                       | both        | The plug-in builds in use. Only with `selectedPluginRoot`.                                                                                                                   |
-| `additionalPortals`                            | Power Pages | The simulators of the other portals. Only with the option of the same name.                                                                                                  |
+| Member                                         | Runtime     | Meaning                                                                                                                                                                                      |
+| ---------------------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `url`                                          | both        | Origin of the runtime, such as `http://127.0.0.1:49152`.                                                                                                                                     |
+| `origin`, `port`                               | standalone  | The same origin, and its port.                                                                                                                                                               |
+| `adminOrigin`, `adminUrl`                      | both        | Origin and start page of the administration.                                                                                                                                                 |
+| `setupUrl`                                     | both        | The setup page.                                                                                                                                                                              |
+| `appsOrigin`, `appsUrl`                        | Power Pages | Origin and start page of model-driven, canvas and code apps.                                                                                                                                 |
+| `appsToken`                                    | both        | Request token of the app pages.                                                                                                                                                              |
+| `csrf`                                         | both        | Administration token: send it as `x-sim-csrf` with a change to `/_sim/api`.                                                                                                                  |
+| `portalToken`                                  | Power Pages | Request verification token of the portal pages.                                                                                                                                              |
+| `server`, `adminServer`, `appsServer`          | Power Pages | The Node.js HTTP servers.                                                                                                                                                                    |
+| `instance`, `identity()`                       | both        | ID, name and start time of the runtime, and its document at `/.well-known/paqvilo`.                                                                                                          |
+| `store`                                        | both        | The `DataStore` with the rows. `store.update(table, id, data, { admin: true })` changes one without a permission check.                                                                      |
+| `state({ summary })`                           | both        | A copy of the state with the runtime's status. `summary: true` leaves the rows out.                                                                                                          |
+| `status()`                                     | standalone  | The status without the state.                                                                                                                                                                |
+| `portal`                                       | Power Pages | The imported portal. A reload replaces it, so do not keep a reference.                                                                                                                       |
+| `runtime`, `organization`                      | standalone  | The resolved runtime settings, and the organization behind the APIs.                                                                                                                         |
+| `dataverse`                                    | both        | The local Dataverse API: `origin`, `tlsOrigin`, `authority`, `tenantId`, `organizationId`, `tdsPort` and `requests()`. `null` when it is off.                                                |
+| `azureEndpoints`                               | both        | The local Azure endpoints with `connectionStrings()`. `null` when they are off.                                                                                                              |
+| `identityProvider`                             | both        | Status of the local identity provider.                                                                                                                                                       |
+| `live`                                         | both        | The optional read connection to a portal in your browser. `live.status()` describes it. Power Pages: `live.connect(cdpUrl)` connects to your browser through its loopback debugging address. |
+| `trace`                                        | both        | The recorded [traces](design/tracing.md): `query`, `spans`, `tree`, `span`, `ancestry`, `stats`, `export`, `clear`, `settings`, `configure`, `status`, `subscribe`, `flush`.                 |
+| `signIn(contactId, { roles, browserSession })` | Power Pages | Signs a contact in. Returns `cookieHeader` for the `Cookie` request header and the `identity`; with `browserSession: true` also `setCookie`.                                                 |
+| `applyPreset(name)`                            | Power Pages | Applies a preset and waits for it.                                                                                                                                                           |
+| `preflight({ scenario, strict })`              | both        | The [preflight report](#preflight) of the running simulator.                                                                                                                                 |
+| `reload({ settle })`                           | both        | Reads the sources again.                                                                                                                                                                     |
+| `settle()`                                     | both        | Resolves when the queued work has run: asynchronous plug-in steps, web hooks, flows and due jobs.                                                                                            |
+| `pendingWork()`                                | both        | Counts what `close()` still waits for.                                                                                                                                                       |
+| `close()`                                      | both        | Stops listeners, companion services and queued work, and releases the state file. Always call it.                                                                                            |
+| `selectedPluginBuilds()`                       | both        | The plug-in builds in use. Only with `selectedPluginRoot`.                                                                                                                                   |
+| `additionalPortals`                            | Power Pages | The simulators of the other portals. Only with the option of the same name.                                                                                                                  |
 
 `csrf`, `appsToken`, `portalToken` and `cookieHeader` give access to the runtime. Do not log them.
 

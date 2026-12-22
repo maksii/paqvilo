@@ -8,6 +8,7 @@ import { isLoopbackOrigin } from './client.mjs';
 import { readInputFile, readInputJson } from './input-file.mjs';
 import { matchNamedLine } from '../../mirage/lib/text-scanning.mjs';
 import { paqviloCommand } from '../command-hint.mjs';
+import { assertKnownOptions } from '../../mirage/lib/known-options.mjs';
 import { requiredArgument } from '../../mirage/lib/required-argument.mjs';
 
 const GUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
@@ -369,11 +370,20 @@ export async function registerApplication(
     role = 'System Customizer',
     allowAdditionalApplication = false,
     protect = protectSecret,
+    ...unknown
   } = requiredArgument(
     'registerApplication({ connectionFile, environment, applicationName })',
     'an options object with connectionFile and applicationName',
   ),
 ) {
+  assertKnownOptions('registerApplication(options)', unknown, [
+    'connectionFile',
+    'environment',
+    'applicationName',
+    'role',
+    'allowAdditionalApplication',
+    'protect',
+  ]);
   if (!connectionFile || !applicationName) throw new Error('Registration requires --connection and --name.');
   privateStatePath(connectionFile, '--connection');
   if (existsSync(connectionFile))
@@ -461,11 +471,18 @@ export async function registerApplication(
 }
 
 export async function connectExistingApplication(
-  { registrationFile, secretFile, connectionFile, role, consumeSecretFile = false } = requiredArgument(
+  { registrationFile, secretFile, connectionFile, role, consumeSecretFile = false, ...unknown } = requiredArgument(
     'connectExistingApplication({ registrationFile, secretFile, connectionFile })',
     'an options object with registrationFile, secretFile and connectionFile',
   ),
 ) {
+  assertKnownOptions('connectExistingApplication(options)', unknown, [
+    'registrationFile',
+    'secretFile',
+    'connectionFile',
+    'role',
+    'consumeSecretFile',
+  ]);
   if (!registrationFile || !secretFile || !connectionFile)
     throw new Error('Connect requires registration, secret-file and connection paths.');
   privateStatePath(registrationFile, '--registration');
@@ -586,8 +603,9 @@ function credentialFieldsFromLines(text, normalize) {
 
 export async function loadConnection(
   file = requiredArgument('loadConnection(file)', 'a connection file path'),
-  { allowLoopback = false } = {},
+  { allowLoopback = false, ...unknown } = {},
 ) {
+  assertKnownOptions('loadConnection(file, options)', unknown, ['allowLoopback']);
   const connection = await readInputJson(file, 'connection');
   if (connection.schemaVersion !== 1) throw new Error('Unsupported connection schema.');
   connection.environmentUrl = environmentOrigin(connection.environmentUrl, { allowLoopback });

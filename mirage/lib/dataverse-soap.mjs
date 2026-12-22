@@ -187,6 +187,7 @@ function requestOf(node) {
   if (requestId !== undefined && !GUID.test(requestId))
     throw invalid('OrganizationRequest.RequestId requires a GUID value.');
   const name = messageOf(node);
+  const untyped = [undefined, 'OrganizationRequest'].includes(typeKey(node)?.name);
   const params = new Map();
   for (const pair of kids(node, NS.a, 'Parameters')) {
     const key = kidText(pair, NS.b, 'key');
@@ -194,7 +195,7 @@ function requestOf(node) {
     const declaredEntity = key === 'Target' && ENTITY_TARGET_MESSAGES.has(name);
     params.set(key, declaredEntity ? decodeDeclaredEntity(value) : valueOf(value));
   }
-  return { name, params, requestId };
+  return { name, params, requestId, untyped };
 }
 
 // Body operations: the SDK element children are named after the parameters, so they are mapped to the Execute names.
@@ -809,6 +810,8 @@ async function deleteRows(s, references) {
 }
 
 async function principalAccessReply(s, target, principal) {
+  // Recorded 2026-12-22.
+  if (!idOf(s.api, target)) throw invalid(`objectId=Guid.Empty for entity=${target.logicalName}`);
   if (!['systemuser', 'team', 'organization'].includes(principal.logicalName))
     throw invalid('RetrievePrincipalAccess requires a Principal that is a user, a team or the organization.');
   const rights = await retrievePrincipalAccess(s.api, {
@@ -1206,7 +1209,9 @@ function setStateRequest(s, p) {
 
 function writeSoapReply(s, name, results = new Map()) {
   if (s.sdkResults !== undefined) results = soapSdkResults(s.sdkResults);
-  if (s.responseSessionToken) results.set('x-ms-session-token', { type: 'string', value: s.responseSessionToken });
+  // The bulk messages of an elastic table answer no session token (recorded 2026-12-22).
+  if (s.responseSessionToken && !name.endsWith('Multiple'))
+    results.set('x-ms-session-token', { type: 'string', value: s.responseSessionToken });
   return reply(name, results);
 }
 
@@ -1657,10 +1662,12 @@ function transactionItem(o) {
   );
 }
 
-// Execute response: the result type in the message's own namespace, with its results as key/value pairs.
-function executeXml(result) {
+// Execute response: the result type in the message's own namespace, with its results as key/value pairs. A request without
+// a class of its own is answered with the declared OrganizationResponse, which names no type (recorded 2026-12-22).
+function executeXml(result, untyped) {
+  const type = untyped ? '' : ` xmlns:r="${result.namespace}" i:type="r:${result.responseType}"`;
   return (
-    `<svc:ExecuteResponse><svc:ExecuteResult xmlns:r="${result.namespace}" i:type="r:${result.responseType}">` +
+    `<svc:ExecuteResponse><svc:ExecuteResult${type}>` +
     `${plain('a:ResponseName', result.name)}<a:Results>${resultsXml(result.results)}</a:Results></svc:ExecuteResult></svc:ExecuteResponse>`
   );
 }
@@ -1730,7 +1737,8 @@ export async function handleSoap(c, api) {
     if (parsed.operation === 'Execute') {
       const request = kid(parsed.request, NS.svc, 'request');
       if (!request) throw invalid('Execute has no request element.');
-      return xml(200, envelope(executeXml(await runRequest(s, named(requestOf(request))))));
+      const message = named(requestOf(request));
+      return xml(200, envelope(executeXml(await runRequest(s, message), message.untyped)));
     }
     if (!BODY_OPERATIONS.has(parsed.operation)) {
       throw new DataError(

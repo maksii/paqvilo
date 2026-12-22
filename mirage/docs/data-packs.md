@@ -372,7 +372,7 @@ profiles:
   the next `mirage start`, `mirage dev` or `mirage stop` in the same state folder ends the services it left behind.
   Paqvilo ends a process group only when its start time or its private marker matches the record. Otherwise it leaves
   the group running and reports it.
-- `outbound: loopback-only` refuses HTTP calls of a service, and of the processes it starts, to other hosts.
+- `outbound: loopback-only` refuses calls of a service, and of the Node.js and .NET processes it starts, to other hosts.
   See [Outbound guard](#outbound-guard).
 - `stdin: pipe` lets a service end by itself when the runtime is killed: its standard input stays open, without data,
   until the runtime has ended. The default is `stdin: ignore`.
@@ -402,23 +402,40 @@ profiles:
   the services in the profile come before the configured ones. With `entraAuthority: local`, calls to
   `https://login.microsoftonline.com/` go to the local authority. The service gets the rewrites at its start. A later
   change through the administration API does not reach it.
-- In .NET the guard covers `HttpClient`, `HttpWebRequest` and `ClientWebSocket`, with one exception: a
-  `SocketsHttpHandler` with both `ActivityHeadersPropagator = null` and `UseProxy = false` is not guarded. With
-  `ActivityHeadersPropagator = null` alone, a call to another host is refused, also when a rewrite matches. Its error is
-  a refused connection to `127.0.0.1:1`; the service's standard error names the host. The guard is a
-  startup hook that Mirage compiles, so it needs a .NET SDK 10 or later. Without one, .NET processes do not start.
-  Commands such as `dotnet run` are guarded too and cannot restore packages. Build the service first.
-- In Node.js the guard covers every TCP and TLS connection, including `fetch`, `http`, `https` and `net`, also in worker
-  threads. Rewrites apply to `fetch`, `http` and `https`. A redirect to a rewritten address is refused.
+- The guard for .NET is a startup hook that Mirage compiles, so it needs a .NET SDK 10 or later. Without one, .NET
+  processes do not start. Commands such as `dotnet run` are guarded too and cannot restore packages. Build the service
+  first.
 - The guard allows no proxy, not even on loopback, because a proxy forwards requests to other hosts. The service does not
   get `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` (upper or lower case) and `NODE_USE_ENV_PROXY`. The diagnostic
   `COMPANION_PROXY_IGNORED` names the ones it had. A Node.js child process that gets them again ignores them with a warning.
 - Mirage sets `DOTNET_STARTUP_HOOKS` and `NODE_OPTIONS` in the service environment. Child processes inherit them. Values
   from the service's own `env` still run, after the guard.
-- The guard protects trusted code from mistakes. It is not a sandbox. It does not cover other runtimes, .NET Framework,
-  native or ahead-of-time compiled .NET programs, raw .NET sockets, UDP, a child process started without the inherited
-  environment, or a client library that opens its own connection to a proxy on loopback that the code
-  names. Use network isolation of the operating system when you need a guarantee.
+
+What happens to each kind of call:
+
+| Call                              | .NET                                                                                                                                                                                                             | Node.js                                                                                                       |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| Rewritten, then refused by name   | `HttpClient`, `HttpWebRequest`, `ClientWebSocket`, also after a redirect                                                                                                                                         | `fetch`, `http`, `https`. A redirect to a rewritten address is refused.                                       |
+| Refused by name, without rewrites | An HTTP handler with `ActivityHeadersPropagator = null`, TCP sockets, connected UDP sockets, `Dns`                                                                                                               | `net`, `tls`, `http2`, `WebSocket`, client packages such as `undici`, `dgram`, `dns`                          |
+| Not blocked, but reported         | UDP to an IP address without a connected socket, pings to an IP address, packages that declare native libraries, the start of other programs                                                                     | Native add-ons, `node:ffi`, `node:quic`, `process.binding`, the start of programs other than Node.js and .NET |
+| Not seen                          | Code that speaks to a proxy on loopback over its own socket, native libraries that are loaded by code instead of declared, functions of the operating system's own libraries, `System.Net.Quic` to an IP address | Code that speaks to a proxy on loopback over its own socket                                                   |
+
+- A lookup of the name of the machine itself stays allowed. So does a Node.js `dns.lookup` of an IP address, which needs
+  no name server.
+- A report is a line on the standard error of the process and the diagnostic `COMPANION_OUTBOUND_NOT_BLOCKED` with the name
+  of the service. It appears once per process or service. It names the code or program, not the address, which the guard
+  cannot see. .NET reports the start of any program once, also of one that is guarded.
+- .NET wraps the refusal of a socket or a lookup in an `EventSourceException`. The inner exception and the standard error
+  name the host. On Windows, .NET can send an asynchronous lookup before it is refused; the connection is not made.
+- A .NET program that switches off `System.Diagnostics.Tracing.EventSource.IsSupported` has only its HTTP clients guarded.
+  Then a handler with `ActivityHeadersPropagator = null` gets a refused connection to `127.0.0.1:1`, or is not guarded with
+  `UseProxy = false`. The guard reports such a program.
+- Node.js children and worker threads are guarded also when the code gives them an environment of their own. A .NET process
+  passes the guard on through the environment, so a child that starts without it is not guarded.
+- Other runtimes, .NET Framework and ahead-of-time compiled .NET programs are not guarded.
+
+The guard protects trusted code from mistakes. It is not a sandbox. Use network isolation of the operating system when you
+need a guarantee.
 
 ## Additive dataset fragments
 
@@ -531,18 +548,18 @@ learn its version.
 
 Selecting or merging a dataset fails before any data changes. `error.code` identifies the cause:
 
-| Code                         | Meaning                                                                                                           |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `DATASET_PACK_UNKNOWN`       | The named pack is not registered. The message lists the registered packs.                                         |
-| `DATASET_SLICE_UNKNOWN`      | No pack, or not the named pack, provides the slice. The message lists the slices and profiles on offer.           |
-| `DATASET_PROFILE_UNKNOWN`    | The pack's `profiles` do not include the requested profile. The message lists them.                               |
-| `DATASET_PACK_AMBIGUOUS`     | Several packs provide the slice. Name one in the startup profile.                                                 |
-| `DATASET_KEY_MISSING`        | A row has no primary key. The message gives its position in the supplied rows, counted from 0.                    |
-| `DATASET_LOOKUP_UNRESOLVED`  | A lookup has no target row. The message prints `table(id).field -> target(value)` and the row position.           |
-| `DATASET_SCHEMA_VIOLATION`   | A value does not match the imported columns or choices. The message gives the first row of each problem.          |
-| `DATASET_SLICE_CONFLICT`     | The slice ID was already used by another pack or website, or two of its permissions share an ID.                  |
-| `DATASET_MEMBERSHIP_INVALID` | `personaRoles` is malformed, or names a contact that is missing or inactive.                                      |
-| `DATASET_INVALID`            | Any other malformed fragment, such as an invalid rule or mapping. Checks with a code of their own keep that code. |
+| Code                         | Meaning                                                                                                                                                                                                              |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DATASET_PACK_UNKNOWN`       | The named pack is not registered. The message lists the registered packs.                                                                                                                                            |
+| `DATASET_SLICE_UNKNOWN`      | No pack, or not the named pack, provides the slice. The message lists the slices and profiles on offer.                                                                                                              |
+| `DATASET_PROFILE_UNKNOWN`    | The pack's `profiles` do not include the requested profile. The message lists them.                                                                                                                                  |
+| `DATASET_PACK_AMBIGUOUS`     | Several packs provide the slice. Name one in the startup profile.                                                                                                                                                    |
+| `DATASET_KEY_MISSING`        | A row has no primary key. The message gives its position in the supplied rows, counted from 0.                                                                                                                       |
+| `DATASET_LOOKUP_UNRESOLVED`  | A lookup has no target row. The message prints `table(id).field -> target(value)` and the row position.                                                                                                              |
+| `DATASET_SCHEMA_VIOLATION`   | A value does not match the imported columns or choices. The message gives the first row of each problem.                                                                                                             |
+| `DATASET_SLICE_CONFLICT`     | The slice ID was already used by another pack or website, or two of its permissions share an ID.                                                                                                                     |
+| `DATASET_MEMBERSHIP_INVALID` | `personaRoles` is malformed, or names a contact that is missing or inactive.                                                                                                                                         |
+| `DATASET_INVALID`            | Any other malformed fragment or `mergeDataset()` argument, such as an invalid rule, an unknown option or a function in a row (`error.details.path` names the value). Checks with a code of their own keep that code. |
 
 ## Dataset permissions
 
@@ -688,7 +705,8 @@ cloudFlows: {
   invocation context, site settings, user information and permission-scoped local Dataverse helpers. Writes need a
   verified HTTP write request; Liquid `serverlogic` calls are read-only and return `success`, `status_code`, `data` and
   `raw_result`. External HTTP, connectors and custom APIs need a project handler. The worker limits resources; it is not
-  a sandbox for untrusted code.
+  a sandbox for untrusted code. It has 32 MB of memory. It does not load the preloads of the process (`--import`,
+  `--require` or `NODE_OPTIONS`), except under the Node.js permission model.
 - `runExportedCloudFlow()` interprets supported request flows and activated Dataverse row triggers. Unsupported
   connectors, expressions and settings need project handlers or per-action mocks; see [operations](operations.md).
 

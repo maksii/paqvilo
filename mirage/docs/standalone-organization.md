@@ -90,7 +90,7 @@ companionServices:
 HTTP API is enabled. Enable the API to use local Entra application credentials or a
 [managed identity](data-packs.md#companion-services) (`managedIdentity: true`). `inspect` does not start commands.
 With `logFile: true` the worker's output goes to `.paqvilo/mirage/companions/worker.log`.
-With `outbound: loopback-only` its [HTTP calls to other hosts are refused](data-packs.md#outbound-guard).
+With `outbound: loopback-only` its [calls to other hosts are refused](data-packs.md#outbound-guard).
 
 The runtime owns these children. A failed launch closes started services. An unexpected exit stops the service
 group and marks the runtime unavailable for reuse. Stop the runtime before changing its service definitions.

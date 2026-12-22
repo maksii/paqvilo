@@ -10,7 +10,7 @@
 //                                     | { fedAuthInfo: { stsUrl, spn } }
 //                                     fedAuthInfo (library 0x02) sends FEDAUTHINFO; onLogin runs again once the client's
 //                                     FEDAUTH token arrives, with fedAuth.token set.
-//   onQuery({ sql, params, principal, signal }) -> { resultSets: [{ columns, rows }], rowCount? }
+//   onQuery({ sql, params, paramTypes, principal, signal }) -> { resultSets: [{ columns, rows }], rowCount? }
 //                                     params: { '@name': value } from sp_executesql. signal aborts on ATTENTION.
 //                                     A thrown { number, message, state, class } (or Error) becomes ERROR + DONE(ERROR).
 //   listen(port, host) resolves with the server address. close() destroys open connections and the listener.
@@ -37,6 +37,7 @@ import {
   doneToken,
   errorToken,
   returnStatus,
+  rpcParameterTypes,
   rpcToQuery,
 } from './dataverse-tds-messages.mjs';
 import { columnMetadata, row } from './dataverse-tds-types.mjs';
@@ -177,8 +178,7 @@ export function createTdsServer({
       if (type === TDS.SQL_BATCH || type === TDS.RPC) {
         let request;
         try {
-          request =
-            type === TDS.SQL_BATCH ? { sql: decodeSqlBatch(payload).sql, params: {} } : rpcToQuery(decodeRpc(payload));
+          request = type === TDS.SQL_BATCH ? { sql: decodeSqlBatch(payload).sql, params: {} } : rpcRequest(payload);
         } catch (err) {
           if (!(err instanceof TdsProtocolError)) throw err;
           return reply(errorToken({ number: INTERNAL_ERROR, message: err.message }), doneToken({ error: true }));
@@ -245,11 +245,17 @@ export function createTdsServer({
       stream.end();
     }
 
-    async function query({ sql, params }, rpc) {
+    async function query({ sql, params, paramTypes = {} }, rpc) {
       const controller = new AbortController();
       conn.running = controller;
       try {
-        const result = await onQuery({ sql, params, principal: conn.principal, signal: controller.signal });
+        const result = await onQuery({
+          sql,
+          params,
+          paramTypes,
+          principal: conn.principal,
+          signal: controller.signal,
+        });
         if (controller.signal.aborted) return undefined;
         return reply(...resultTokens(result, rpc));
       } catch (err) {
@@ -277,6 +283,12 @@ export function createTdsServer({
       return new Promise((resolve) => server.close(() => resolve()));
     },
   };
+}
+
+// An sp_executesql call with the SQL type each parameter was sent as.
+function rpcRequest(payload) {
+  const rpc = decodeRpc(payload);
+  return { ...rpcToQuery(rpc), paramTypes: rpcParameterTypes(rpc) };
 }
 
 // Tokens for one request: each result set is COLMETADATA, ROWs and a DONE (DONEINPROC inside RPC) with MORE on every

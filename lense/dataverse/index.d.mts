@@ -108,8 +108,18 @@ export interface PowerPagesSite {
   dataModel: string | null;
 }
 /** The environment, with the options that start PAC. */
-export interface PowerPagesOptions extends JsonObject {
+export interface PowerPagesOptions {
   environment?: string;
+  /** Path of the PAC executable. Default: the one on the PATH. */
+  executable?: string;
+  /** Milliseconds for one PAC command, 1000 to 120000. Default: 120000. */
+  timeout?: number;
+  /** Runs the command instead of PAC, for a test. */
+  run?: (
+    executable: string,
+    args: string[],
+    options: JsonObject,
+  ) => Promise<{ stdout?: string; stderr?: string; exitCode?: number }>;
 }
 export function readPowerPagesSites(options: PowerPagesOptions): Promise<PowerPagesSite[]>;
 /** `id` is the management ID, not the ID of the Dataverse website. */

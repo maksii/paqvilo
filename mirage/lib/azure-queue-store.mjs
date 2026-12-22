@@ -10,6 +10,9 @@ const digest = (value) => createHash('sha256').update(value).digest('hex');
 
 export const liveMessages = (messages, now) => messages.filter((row) => row.expires > now);
 
+/** Whether a receive would change the list now: a message is visible, or an expired one leaves. Reads only. */
+export const receivable = (messages, now) => messages.some((row) => row.visible <= now || row.expires <= now);
+
 function checkedText(text) {
   if (Buffer.byteLength(text) > MAX_MESSAGE)
     throw new DataError('A queue message cannot exceed 64 KiB.', 400, 'MessageTooLarge');

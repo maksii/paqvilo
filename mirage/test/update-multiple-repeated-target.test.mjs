@@ -1,4 +1,4 @@
-// @test-kind observation: recorded live 2026-12-22, two equal runs each: an UpdateMultiple that names a row twice with the state column, through the Web API and through IOrganizationService in a synchronous PostOperation step on another table, and through the Web API with different columns, with a state in the first, the middle or the last entry only, with one entry and with steps on both messages
+// @test-kind observation: recorded live 2026-12-22, two equal runs each: an UpdateMultiple that names a row twice with the state column, through the Web API and through IOrganizationService in a synchronous PostOperation step on another table, and through the Web API with different columns, with a state in the first, the middle or the last entry only, with one of the two state columns, with one entry and with steps on both messages, and an UpsertMultiple that names an existing and a new row twice
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createOrganizationBackend } from '../lib/organization-backend.mjs';
@@ -236,9 +236,7 @@ test('a state only the last entry sets fails the request and writes nothing', as
     const client = await start(t);
     const other = { x_itemid: OTHER, x_name: 'other' };
     const answer = await updateMultiple(client.organization, [other, ...entries]);
-    assert.equal(answer.status, 400, answer.text);
-    const { code, message } = JSON.parse(answer.text).error;
-    assert.deepEqual([code, message], ['0x80048408', `-1 is not a valid state code on x_item with Id ${ITEM}.`]);
+    assert.deepEqual(failure(answer), NO_STATE);
     const rows = client.rows('x_item');
     assert.deepEqual([...stored(rows), noteOf(rows)], ['before', 0, 1, 'before']);
     assert.equal(rows.find((row) => row.x_itemid === OTHER).x_name, 'before');
@@ -250,6 +248,103 @@ test('an UpdateMultiple with one entry deactivates its row', async (t) => {
   const answer = await updateMultiple(client.organization, [inactive('only')]);
   assert.equal(answer.status, 204, answer.text);
   assert.deepEqual(stored(client.rows('x_item')), ['only', 1, 2]);
+});
+
+const failure = ({ status, text: body }) => {
+  const { code, message } = JSON.parse(body).error;
+  return [status, code, message];
+};
+const NO_STATE = [400, '0x80048408', `-1 is not a valid state code on x_item with Id ${ITEM}.`];
+const WRONG_STATUS = [
+  400,
+  '0x80048408',
+  `2 is not a valid status code for state code x_itemState.Active on x_item with Id ${ITEM}.`,
+];
+
+test('one state column in the last entry is checked against the stored state, and a statecode fails', async (t) => {
+  for (const [entries, expected] of [
+    [[{ x_name: 'first' }, { statuscode: 2 }], WRONG_STATUS],
+    [[{ statecode: 1, statuscode: 2 }, { statuscode: 2 }], WRONG_STATUS],
+    [[{ statuscode: 2 }], WRONG_STATUS],
+    [[{ x_name: 'first' }, { statecode: 1 }], NO_STATE],
+    [
+      [{ x_name: 'first' }, { statuscode: 1 }],
+      ['first', 0, 1],
+    ],
+    [[{ statecode: 1 }], ['before', 1, 2]],
+  ]) {
+    const client = await start(t);
+    const other = { x_itemid: OTHER, x_name: 'other' };
+    const answer = await updateMultiple(client.organization, [other, ...entries]);
+    const refused = expected[0] === 400;
+    if (refused) assert.deepEqual(failure(answer), expected, JSON.stringify(entries));
+    else assert.equal(answer.status, 204, answer.text);
+    const rows = client.rows('x_item');
+    assert.deepEqual(stored(rows), refused ? ['before', 0, 1] : expected, JSON.stringify(entries));
+    assert.equal(rows.find((row) => row.x_itemid === OTHER).x_name, refused ? 'before' : 'other');
+  }
+});
+
+// @test-kind unproven: these mixtures of one and two state columns were not recorded; they follow the rule that explains the recorded ones, by which only the last entry sets the state, and the diagnostics list names what is dropped
+test('the last entry sets the state where an earlier entry has another set of state columns', async (t) => {
+  for (const [entries, expected, ignored] of [
+    [
+      [{ statecode: 1, statuscode: 2 }, { statuscode: 1 }],
+      [0, 1],
+      ['statecode', 'statuscode'],
+    ],
+    [[{ statecode: 1 }, { statecode: 0, statuscode: 1 }], [0, 1], ['statecode']],
+    [
+      [{ statecode: 0, statuscode: 1 }, { statecode: 1 }],
+      [1, 2],
+      ['statecode', 'statuscode'],
+    ],
+  ]) {
+    const client = await start(t);
+    const answer = await updateMultiple(client.organization, entries);
+    assert.equal(answer.status, 204, answer.text);
+    assert.deepEqual(stored(client.rows('x_item')), ['before', ...expected], JSON.stringify(entries));
+    const [finding] = await client.findings('UPDATE_MULTIPLE_TARGET_REPEATED');
+    assert.deepEqual(finding.ignoredColumns, ignored, JSON.stringify(entries));
+  }
+});
+
+// @test-kind contract: a state that a later entry replaces is a dropped value too
+test('the diagnostics list names a state that the last entry replaces', async (t) => {
+  const client = await start(t);
+  await updateMultiple(client.organization, [inactive('same'), active('same')]);
+  const [{ ignoredColumns }] = await client.findings('UPDATE_MULTIPLE_TARGET_REPEATED');
+  assert.deepEqual(ignoredColumns, ['statecode', 'statuscode']);
+});
+
+const upsertMultiple = (send, key, entries) =>
+  send('POST', 'x_items/Microsoft.Dynamics.CRM.UpsertMultiple', {
+    Targets: entries.map((entry) => ({ '@odata.type': 'Microsoft.Dynamics.CRM.x_item', x_itemid: key, ...entry })),
+  });
+
+test('UpsertMultiple writes the columns of both entries of an existing row and refuses a new row named twice', async (t) => {
+  const client = await start(t);
+  const entries = [{ x_name: 'first' }, { x_note: 'second' }];
+  const updated = await upsertMultiple(client.organization, ITEM, entries);
+  assert.equal(updated.status, 204, updated.text);
+  const rows = client.rows('x_item');
+  assert.deepEqual([...stored(rows), noteOf(rows)], ['first', 0, 1, 'second']);
+  const created = await upsertMultiple(client.organization, id(2, 3), entries);
+  assert.deepEqual(failure(created), [412, '0x80040237', 'A record with matching key values already exists.']);
+  assert.equal(client.rows('x_item').length, 2);
+});
+
+// @test-kind unproven: UpsertMultiple was recorded with different columns only; its main operation is an UpdateMultiple, so the same column and a state follow that message
+test('UpsertMultiple keeps the first value of a column and takes a state as UpdateMultiple does', async (t) => {
+  const client = await start(t);
+  const answer = await upsertMultiple(client.organization, ITEM, [active('first'), inactive('second')]);
+  assert.equal(answer.status, 204, answer.text);
+  assert.deepEqual(stored(client.rows('x_item')), ['first', 1, 2]);
+  const [{ message, ignoredColumns }] = await client.findings('UPDATE_MULTIPLE_TARGET_REPEATED');
+  assert.match(message, /^UpsertMultiple/);
+  assert.deepEqual(ignoredColumns, ['statecode', 'statuscode', 'x_name']);
+  const late = await upsertMultiple(client.organization, ITEM, [{ x_note: 'third' }, active('third')]);
+  assert.deepEqual(failure(late), NO_STATE);
 });
 
 // @test-kind contract: the runtime reports the values such a request drops, by column name and without the values

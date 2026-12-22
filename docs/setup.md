@@ -71,6 +71,10 @@ Setup starts and stops only local Mirage previews the toolkit owns, through `paq
 runner (`.paqvilo/setup/preview-operation.json` records the last operation). A preview started from a terminal is shown
 with the command to restart it there. A Lense preview is never started, stopped or contacted from setup.
 
+A start runs for as long as its [`preStart` commands](configuration.md#start-commands-and-limits) and `startupTimeout`
+allow. **Cancel start** ends it, with the commands it runs. When a setting that the preview loaded is changed later, in
+any layer, the page asks for a restart.
+
 ## Journey
 
 **All settings** is one guided page: a status strip, the system map, and nine stages. Each stage is `done`, `next`,
@@ -112,11 +116,15 @@ are redacted in the guided view. The document editor edits every setting and can
   files in **Settings file**.
 - **Live environments.** Enter an HTTP(S) origin without credentials, a path or a query string.
   Renaming an environment keeps its deployment profile. Rename an inherited environment in its source file.
-- **Saves.** Guided edits preserve unrelated fields and comments; replacing a whole document is an explicit action; JSON
-  project files stay JSON; schema errors reject the save. Missing folders and placeholder origins are findings, not
-  errors, so configuration can be completed step by step. When another process edited the file, reload before saving;
-  unsaved form edits stay visible. If a save elsewhere in Setup changes a form you're editing, copy your edits,
-  choose **Load saved values** and reapply them. This reloads only that form and keeps other drafts open.
+- **Saves.** Guided edits preserve unrelated fields, comments, indentation, line endings and the permissions of the
+  file; replacing a whole document is an explicit action; JSON project files stay JSON; schema errors reject the save.
+  Missing folders and placeholder origins are findings, not errors, so configuration can be completed step by step.
+  When another process edited the file, reload before saving; unsaved form edits stay visible. If a save elsewhere in
+  Setup changes a form you're editing, copy your edits, choose **Load saved values** and reapply them. This reloads
+  only that form and keeps other drafts open.
+- **YAML anchors.** A setting that comes from a merge key (`<<: *portal`) or an alias becomes the site's own when you edit
+  it; the anchored part stays as it is. Editing the anchored part changes every site that uses it, and the save notice
+  names those settings. An edit that cannot keep the other settings is refused: change it in **Settings file**.
 - **A valid configuration is not proof** of navigation, browser application or a deployed commit.
 
 ### API
@@ -143,8 +151,10 @@ in-memory edits or changes source watchers. The workspace compares the runtime s
 the saved configuration, not file contents, and when they differ shows the exact restart command for the running product
 and site.
 
-Saves ensure project ignore rules for `.env`, personal configuration, a saved project file's local file and local runtime state, preserving existing
-ignore-file content. A personal file already tracked in Git must be untracked before private overrides can be saved.
+Saves ensure project ignore rules for `.env`, personal configuration, a saved project file's local file and local
+runtime state, preserving existing ignore-file content. While a save runs, `<file>.setup.lock` beside the settings
+file, and beside the saved file when that is another one, keeps other setup sessions from overwriting it. A personal
+file already tracked in Git must be untracked before private overrides can be saved.
 
 Tooling requests have a two-minute deadline and timed-out writes are never retried automatically: the server may have
 completed the write, so check the refreshed configuration before retrying.

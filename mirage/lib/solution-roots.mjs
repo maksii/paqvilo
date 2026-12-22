@@ -177,9 +177,9 @@ function ignoreRootCandidate(full, root, stats, sep) {
 }
 
 function solutionWatchDecision(candidate, stats, context) {
-  const { key, within, excluded, sources, treeKeys, rootKeys, controlKeys, sep, skipped } = context;
+  const { key, within, excluded, written, sources, treeKeys, rootKeys, controlKeys, sep, skipped } = context;
   const full = key(candidate);
-  if (excluded.some((dir) => within(full, dir))) return true;
+  if (excluded.some((dir) => within(full, dir)) || written.some((test) => test(candidate))) return true;
   const controls = controlKeys.find((dir) => within(full, dir));
   if (controls) return skipped(full, controls) || (Boolean(stats?.isFile()) && !CONTROL_FILE.test(full));
   const source = sources.find((dir) => within(full, dir));
@@ -225,12 +225,13 @@ export function solutionWatchFilter({ sourceDir, roots = [], layers = [], exclud
   const rootKeys = roots.flatMap(spellings);
   // pcf.sources: a build output (or its project folder) where only code component files change the sources.
   const controlKeys = controlTrees.flatMap(spellings);
-  // Runtime output (state, caches) never triggers a source reload.
-  const excluded = exclude.filter(Boolean).flatMap(spellings);
+  // Runtime output (state, caches) never triggers a source reload: a path, or a predicate such as stateOutputFilter().
+  const excluded = exclude.filter((item) => typeof item === 'string' && item).flatMap(spellings);
+  const written = exclude.filter((item) => typeof item === 'function');
   const within = (full, dir) => full === dir || full.startsWith(dir + sep);
   const skipped = (full, base) => SKIPPED.test(full.slice(base.length));
   // Tool and build directories are skipped below a watched base, never because an
   // ancestor of the base carries such a name (for example a checkout under .paqvilo).
-  const context = { key, within, excluded, sources, treeKeys, rootKeys, controlKeys, sep, skipped };
+  const context = { key, within, excluded, written, sources, treeKeys, rootKeys, controlKeys, sep, skipped };
   return (candidate, stats) => solutionWatchDecision(candidate, stats, context);
 }

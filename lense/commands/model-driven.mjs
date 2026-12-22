@@ -4,8 +4,8 @@ import { MODEL_DRIVEN_INSPECT_OPTIONS } from '../cli-options.mjs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
-import chokidar from 'chokidar';
-import { watchOptions } from '../watch-options.mjs';
+import { watchFiles } from '../watch-files.mjs';
+import { createSourceRetry, heldFileError, heldFiles } from '../source-retry.mjs';
 import { loadProjectConfig } from '../../mirage/lib/project-config.mjs';
 import { solutionWatchFilter } from '../../mirage/lib/solution-roots.mjs';
 import { standaloneMirageConfiguration } from '../standalone-mirage.mjs';
@@ -125,6 +125,29 @@ export function gatedReload({ saved, gate, reload }) {
     } catch (error) {
       for (const file of files) saved.add(file);
       throw error;
+    }
+  };
+}
+
+/**
+ * `reload()` once the saved files can be read, asked for again by `retry` (createSourceRetry) after a failure: letting go
+ * of a locked file raises no file event. A file that stays locked is left out in the end, and read when it is released.
+ */
+export function retriedReload({ saved, retry, reload, onError, isStopping = () => false }) {
+  return async () => {
+    if (isStopping()) return;
+    retry.started();
+    let held = [];
+    try {
+      held = await heldFiles([...saved]);
+      if (held.length && retry.waits) throw heldFileError(held);
+      await reload();
+      for (const { file } of held) saved.add(file);
+      if (held.length) void retry.failed(held);
+      else retry.succeeded();
+    } catch (error) {
+      if (retry.isNews(error)) onError(error);
+      if (!isStopping()) void retry.failed(held);
     }
   };
 }
@@ -378,6 +401,7 @@ export async function closeModelDrivenResources(steps, onError) {
     selected.envName = 'Local simulation';
   }
   progress?.phase('source discovery and Solution resources');
+  const sourcesReadAt = Date.now();
   let imported = await startupWait(importModelDrivenProject(project));
   progress?.phase('resource mappings');
   const mappings = await startupWait(readTargetMappings(targets, imported));
@@ -439,6 +463,7 @@ export async function closeModelDrivenResources(steps, onError) {
     watcher,
     timer,
     reloadTimer,
+    retry,
     reloads,
     stopping = false,
     stop,
@@ -603,9 +628,9 @@ export async function closeModelDrivenResources(steps, onError) {
       let watchedLayers = new Set(
         imported.layers.filter((layer) => layer.type === 'directory').map((layer) => layer.dir),
       );
-      watcher = chokidar.watch(
+      watcher = watchFiles(
         [...sourceRoots, ...mapFiles],
-        watchOptions([...sourceRoots, ...mapFiles], {
+        {
           ignoreInitial: true,
           ignored: (candidate, stats) => {
             const resolved = path.resolve(candidate);
@@ -613,16 +638,21 @@ export async function closeModelDrivenResources(steps, onError) {
               ? false
               : ignoredSource(candidate, stats);
           },
-        }),
+        },
+        { since: sourcesReadAt },
       );
       watcher.on('error', onError);
       await startupWait(waitForWatcherReady(watcher));
       const saved = new Set(),
         gate = savedContentGate();
-      reloads = modelDrivenReloadQueue(async () => {
-        if (stopping) return;
-        try {
-          await gatedReload({
+      retry = createSourceRetry({ run: () => reloads.request().catch(onError), files: () => [...saved] });
+      reloads = modelDrivenReloadQueue(
+        retriedReload({
+          saved,
+          retry,
+          onError,
+          isStopping: () => stopping,
+          reload: gatedReload({
             saved,
             gate,
             reload: async () => {
@@ -650,11 +680,9 @@ export async function closeModelDrivenResources(steps, onError) {
               if (refreshed) console.log('Reloaded model-driven app with local Solution resources.');
               return refreshed === true;
             },
-          })();
-        } catch (error) {
-          onError(error);
-        }
-      });
+          }),
+        }),
+      );
       watcher.on('all', (_event, f) => {
         const file = path.resolve(f);
         saved.add(file);
@@ -720,6 +748,7 @@ export async function closeModelDrivenResources(steps, onError) {
     reloadStopped.abort();
     clearTimeout(timer);
     clearTimeout(reloadTimer);
+    retry?.close();
     process.off('SIGINT', stop);
     process.off('SIGTERM', stop);
     context.off('close', stop);

@@ -5,8 +5,10 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { createMirageContext, createSimulator, importSolutionData, preflight } from '../api.mjs';
+import { loadConfig } from '../../lense/config.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { withoutToolkitEnvironment } from '../../test/fixture.mjs';
+import { profileFixture } from './fixtures/deployment-profiles.mjs';
 import { ITEM_ENTITY } from './support/simulation-pack-fixture.mjs';
 import { sourceFixture } from './fixtures/source-site.mjs';
 
@@ -14,6 +16,7 @@ const REASON = new Error('Invented reason to stop');
 const aborted = (error) => {
   assert.equal(error.name, 'AbortError');
   assert.equal(error.code, 'ABORT_ERR');
+  assert.equal(error.cause, REASON);
   return true;
 };
 // The first request of the service tells the test that it runs. It never becomes ready when `never` is given.
@@ -77,11 +80,18 @@ async function sources(t, services = [service()]) {
       else process.env[name] = before;
     });
   }
+  const config = path.join(root, 'paqvilo.config.yml');
   return {
     root,
     temporary,
-    site: { config: path.join(root, 'paqvilo.config.yml'), site: 'contoso', profile: 'full' },
+    site: { config, site: 'contoso', profile: 'full' },
     project: { projectFile: path.join(root, 'mirage.project.yml') },
+    'shared organization': {
+      sourceDir: path.join(root, 'portal-1'),
+      projectRoot: root,
+      startupProfile: (await loadConfig({ config, site: 'contoso' }, {})).mirageConfig.profiles.full,
+      additionalPortals: [{ sourceDir: path.join(root, 'portal-2') }],
+    },
   };
 }
 
@@ -134,7 +144,7 @@ for (const kind of ['site', 'project'])
     assert.equal((await fetch(new URL('/_sim/api/status', sim.adminUrl))).status, 200);
   });
 
-for (const kind of ['site', 'project'])
+for (const kind of ['site', 'project', 'shared organization'])
   test(`aborting a start of a ${kind} while its companion service gets ready ends the service`, async (t) => {
     const controller = new AbortController();
     let pid;
@@ -161,6 +171,80 @@ for (const kind of ['site', 'project'])
     assert.deepEqual(await files(fixture.temporary), ['.keep']);
   });
 
+/** Resolves when `done` holds or a reload failed, which the diagnostics record. */
+async function reloaded(app, done) {
+  while (!(await done())) {
+    const failed = app.state().diagnostics.find(({ code }) => code === 'RELOAD_FAILED');
+    assert.equal(failed, undefined, failed?.message);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+for (const kind of ['one portal', 'shared organization'])
+  test(`a signal that aborts after the start of ${kind} stops no reload and no change of the deployment profile`, async (t) => {
+    const { options, root, onCleanup } = await profileFixture(t);
+    const group = kind === 'shared organization';
+    const sibling = Object.entries(portal('2'));
+    for (const [name, text] of group ? sibling : []) {
+      await fs.mkdir(path.dirname(path.join(root, name)), { recursive: true });
+      await fs.writeFile(path.join(root, name), text);
+    }
+    const controller = new AbortController();
+    const owner = await createSimulator({
+      ...options,
+      ...(group && { additionalPortals: [{ sourceDir: path.join(root, 'portal-2') }] }),
+      watch: true,
+      signal: controller.signal,
+    });
+    onCleanup(() => owner.close());
+    controller.abort(REASON);
+    const pages = [[owner, 'portal/web-pages/Home.webpage.yml']];
+    if (group) pages.push([owner.additionalPortals[0], 'portal-2/web-pages/home/Home.webpage.yml']);
+    for (const [app, page] of pages) {
+      await app.reload();
+      const file = path.join(root, page);
+      await fs.writeFile(file, (await fs.readFile(file, 'utf8')).replace('adx_name: Home', 'adx_name: Edited'));
+      await reloaded(app, () => app.portal.pages[0].name === 'Edited');
+    }
+    const response = await fetch(new URL('/_sim/api/environment/profiles', owner.adminUrl), {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', 'x-sim-csrf': owner.csrf },
+      body: JSON.stringify({ profile: 'test' }),
+    });
+    assert.equal(response.status, 200, await response.text());
+    assert.equal(owner.portal.snippets.Greeting, 'Test');
+  });
+
+test('a signal that aborts after the start of a standalone runtime stops no reload', async (t) => {
+  const { root, project } = await sources(t);
+  const controller = new AbortController();
+  const app = await createSimulator({ ...project, signal: controller.signal });
+  ownedFixture(t).add(() => app.close());
+  controller.abort(REASON);
+  await app.reload();
+  const known = () => 'x_added' in app.store.state.mappings.x_item.fieldMetadata;
+  assert.equal(known(), false);
+  const column = '<attribute PhysicalName="x_added"><Name>x_added</Name><Type>nvarchar</Type></attribute>';
+  const added = ITEM_ENTITY.replace('</attributes>', `${column}</attributes>`);
+  assert.notEqual(added, ITEM_ENTITY);
+  await fs.writeFile(path.join(root, 'solution/Entities/x_item/Entity.xml'), added);
+  await reloaded(app, known);
+});
+
+test('starts that share a signal leave no listener on it', async (t) => {
+  const { root } = await sources(t);
+  const { signal } = new AbortController();
+  let listening = 0;
+  const { addEventListener, removeEventListener } = signal;
+  signal.addEventListener = (...args) => (listening++, addEventListener.apply(signal, args));
+  signal.removeEventListener = (...args) => (listening--, removeEventListener.apply(signal, args));
+  const start = (id) => createSimulator({ sourceDir: path.join(root, `portal-${id}`), watch: false, signal });
+  const started = await Promise.all([start(1), start(2)]);
+  for (const app of started) ownedFixture(t).add(() => app.close());
+  await assert.rejects(createSimulator({ sourceDir: path.join(root, 'missing'), signal }));
+  assert.equal(listening, 0);
+});
+
 test('aborting the start of a second portal closes the first one', async (t) => {
   const { root } = await sources(t);
   const before = await handles();
@@ -171,7 +255,7 @@ test('aborting the start of a second portal closes the first one', async (t) => 
     additionalPortals: [{ sourceDir: path.join(root, 'portal-2') }],
     watch: false,
     signal: controller.signal,
-    onStartup: ({ phase }) => phase === 'listener' && ++started === 2 && controller.abort(),
+    onStartup: ({ phase }) => phase === 'listener' && ++started === 2 && controller.abort(REASON),
   });
   await assert.rejects(starting, aborted);
   assert.equal(started, 2, 'the first portal was listening');
@@ -191,7 +275,7 @@ test('createMirageContext rejects at each phase, and does not pass its signal to
   }
   const controller = new AbortController();
   const context = await createMirageContext({ ...selection, signal: controller.signal });
-  controller.abort();
+  controller.abort(REASON);
   const sim = await context.createSimulator({ watch: false });
   ownedFixture(t).add(() => sim.close());
   await assert.rejects(context.createSimulator({ watch: false, signal: controller.signal }), aborted);
@@ -217,7 +301,7 @@ test('preflight and importSolutionData reject when the signal aborts while they 
   assert.equal(reading.signal.reason, REASON, 'the packs were read');
   const importing = new AbortController();
   const imported = importSolutionData(roots, { signal: importing.signal });
-  importing.abort();
+  importing.abort(REASON);
   await assert.rejects(imported, aborted);
   assert.deepEqual(await handles(), before);
 });

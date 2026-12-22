@@ -89,6 +89,26 @@ test('a merge failure names the row and prints a lookup as table(id).field -> ta
   assert.match(schema.message, /x_typed\.x_other: unknown column.*\[first row 1\]/);
 });
 
+test('a value that is no plain data is named by its path', () => {
+  const live = () => {};
+  const row = codeOf({ tables: { x_item: [{ x_itemid: 'a' }, { x_itemid: 'b', x_data: { list: [1, live] } }] } });
+  assert.equal(row.code, 'DATASET_INVALID');
+  assert.match(row.message, /tables\.x_item\[1\]\.x_data\.list\[1\] is not plain data/);
+  assert.deepEqual(row.details, { path: 'tables.x_item[1].x_data.list[1]' });
+  const provenance = codeOf({ tables: {}, provenance: { made: Symbol('live') } });
+  assert.equal(provenance.code, 'DATASET_INVALID');
+  assert.deepEqual(provenance.details, { path: 'provenance.made' });
+});
+
+test('a call without a fragment or with an unknown option has a code', () => {
+  for (const [args, message] of [
+    [[], /requires a Mirage state object/],
+    [[state()], /requires a dataset fragment/],
+    [[state(), { tables: {} }, { sliceID: 's' }], /does not know the option 'sliceID' \(did you mean 'sliceId'\?\)/],
+  ])
+    assert.throws(() => mergeDataset(...args), { name: 'TypeError', code: 'DATASET_INVALID', message });
+});
+
 test('every other merge failure has a code too', () => {
   const applied = mergeDataset(state(), { tables: {} }, { packId: 'other', sliceId: 's' }).state;
   assert.equal(codeOf({ tables: {} }, {}, applied).code, 'DATASET_SLICE_CONFLICT');

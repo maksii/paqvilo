@@ -332,9 +332,14 @@ an alternate key binds its row and keeps the key in the Target.
   | only the first or a middle one        | the state is ignored, the other columns are written                                              |
   | only the last one                     | 400 `0x80048408` "-1 is not a valid state code on `<table>` with Id `<id>`."; nothing is written |
 
-  This was recorded on the Web API, the first row also through `IOrganizationService`; SOAP runs the same message. The
-  diagnostics list shows
-  `UPDATE_MULTIPLE_TARGET_REPEATED` with the ignored columns. CLR bulk handlers may replace
+  This was recorded on the Web API, the first row also through `IOrganizationService`; SOAP runs the same message. A
+  `statecode` without `statuscode` in the last entry answers the same 400. A `statuscode` alone in the last entry is checked
+  against the stored state: 400 `0x80048408` "2 is not a valid status code for state code `<table>`State.Active …", or it is
+  written. Other mixtures of one and two columns were not recorded: Mirage lets the last entry set the state there too.
+  UpsertMultiple merges the columns of an existing row named twice, and a new row named twice answers 412 `0x80040237`
+  "A record with matching key values already exists." with nothing written (both recorded). For the same column twice, and
+  for a state, it follows UpdateMultiple. The diagnostics list shows
+  `UPDATE_MULTIPLE_TARGET_REPEATED` with the ignored columns, a replaced state among them. CLR bulk handlers may replace
   PreOperation Targets attribute collections; PostOperation Target changes reach later steps but not the saved row.
 
 - **Availability.** SDK CreateMultiple and UpdateMultiple work on a table whose catalogue has the message's filter
@@ -617,8 +622,23 @@ re-checks the prepared files' hashes.
 
 A stop removes the directories of its runtime. A killed runtime leaves them, and the next start removes them. An
 `owner-<tag>.json` file beside them records the host, PID and start time of their process, so the directories of a running
-one stay. A directory of an older Mirage has no such record. It is removed once it is a week old and older than the last
-start of the computer.
+one stay.
+
+A directory of an older Mirage has no such record. The next start removes it when no live process can use it:
+
+- It is older than the last start of the computer.
+- It is a `clr-pool-` or `clr-run-` directory older than ten minutes, and no process has its name in its command line.
+- No Node.js process that runs now started before the directory was made.
+
+Otherwise it stays, and `PLUGIN_CLR_FOLDERS_KEPT` in the diagnostics list gives its path and the process numbers. A prepared
+directory (`clr-<hash>-`) often stays while another Node.js program runs that is older. It goes at a start after that program
+ended or the computer restarted. When no older Mirage runs, you can delete it yourself.
+
+A running virtual machine that is older than the directory (Docker Desktop, WSL) counts as a possible user, because its
+processes are not visible. On Windows that holds only for a directory made in WSL or a container.
+
+In a container, in WSL and on a network share, a directory without a record is removed once it is a week old and older than
+the last start of the system.
 
 `Microsoft.Xrm.Sdk.dll` is found through `PAQVILO_XRM_SDK` (a path; a missing file fails rather than falling back), then
 the newest `microsoft.crmsdk.coreassemblies/<version>/lib/net462` in the NuGet packages folder (`NUGET_PACKAGES`, else

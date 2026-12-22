@@ -140,6 +140,30 @@ export const CALLS = {
     'resolveMirageConfig(raw, where)': (api, options) => api.resolveMirageConfig({}, options),
     'analyzeProject(sourceDir, options)': (api, options, dir) => api.analyzeProject(dir, options),
   },
+  'paqvilo/dataverse': {
+    'new DataverseClient(options)': (api, options) => new api.DataverseClient(options),
+    'connectedClient(connection, options)': (api, options) => api.connectedClient(untouched, options),
+    'loadConnection(file, options)': (api, options, dir) => api.loadConnection(path.join(dir, 'absent.json'), options),
+    'registerApplication(options)': (api, options) => api.registerApplication(options),
+    'connectExistingApplication(options)': (api, options) => api.connectExistingApplication(options),
+    'saveProtectedState(file, value, options)': (api, options, dir) =>
+      api.saveProtectedState(path.join(dir, 'state.json'), {}, options),
+    'loadProtectedState(file, options)': (api, options, dir) =>
+      api.loadProtectedState(path.join(dir, 'state.json'), options),
+    'readPowerPagesSites(options)': (api, options) => api.readPowerPagesSites(options),
+    'readPowerPagesSite(options)': (api, options) => api.readPowerPagesSite(options),
+    'readPowerPagesEdge(options)': (api, options) => api.readPowerPagesEdge(options),
+    'setPowerPagesSiteVisibility(options)': (api, options) => api.setPowerPagesSiteVisibility(options),
+    'planManifest(manifest, options)': (api, options) => api.planManifest({}, options),
+    'applyManifest(manifest, options)': (api, options) => api.applyManifest({}, options),
+    'scopeSolutionRoots(manifest, client, options)': (api, options) => api.scopeSolutionRoots({}, untouched, options),
+    'exportSolution(options)': (api, options) => api.exportSolution(options),
+    'planData(catalogue, options)': (api, options) => api.planData({}, options),
+    'applyData(catalogue, options)': (api, options) => api.applyData({}, options),
+    'compareData(catalogue, options)': (api, options) => api.compareData({}, options),
+    'runDataQueries(catalogue, options)': (api, options) => api.runDataQueries({}, options),
+    'retrieveFetchXml(client, options)': (api, options) => api.retrieveFetchXml(untouched, options),
+  },
 };
 /** The catalogue functions read the working folder: an empty one, not the folder the tests run in. */
 const inFolder = (options, dir) => ({ ...options, cwd: dir });
@@ -159,9 +183,3 @@ export const failureOf = async (run) => {
     return error;
   }
 };
-/** The option names that a refusal lists, or undefined when it lists none. */
-export const acceptedNames = (message) =>
-  / It accepts: (.*)\.$/
-    .exec(message)?.[1]
-    .split(', ')
-    .filter((name) => name);

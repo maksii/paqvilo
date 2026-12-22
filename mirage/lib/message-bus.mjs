@@ -15,6 +15,7 @@ import { DEFAULT_RETRY, MESSAGING_ENTITY as ENTITY, messagingSettings } from './
 import { matchingSubscriptions, messagingTopology } from './messaging-topology.mjs';
 import { packCheck, registerPackExport } from './pack-exports.mjs';
 import { parseExactJson, stringifyExactJson } from './exact-numeric.mjs';
+import { cloneStateData } from './state-clone.mjs';
 
 export const QUEUE_MESSAGE_TABLE = 'paqvilo_queuemessage';
 export const DEAD_LETTER_SUFFIX = '/$deadletterqueue';
@@ -302,6 +303,9 @@ export function createLocalMessageBus({
       },
       { incremental: true, nested },
     );
+  // In order with the writes, but no commit.
+  const read = (fn, nested) =>
+    store.transact(fn, { nested, skipSaveIfUnchanged: true, cloneResult: false, lazyReadSnapshot: true });
   const lockMsOf = (entity) => topology.policyOf(entity)?.lockDurationMs ?? lockDurationMs;
   const indexOf = (rows, rowId) => rows.findIndex((row) => row[ID] === rowId);
   // ponytail: every operation scans the table (O(messages)); index by entity if queues grow past a few thousand rows.
@@ -479,6 +483,17 @@ export function createLocalMessageBus({
   }
   // Whether a sweep of the entity would change this row now.
   const sweepable = (row, at) => (row.locktoken == null ? expired(row, at) : row.lockeduntil <= at);
+  // Whether a receive on the entity would change anything now: ready(), or a message that has expired while it was deferred
+  // or delayed. Reads only.
+  function receivable(entity) {
+    const at = now(),
+      main = mainEntity(entity);
+    return bus.ready(entity) || rowsOf().some((row) => belongs(row, main) && sweepable(row, at));
+  }
+  // Only a receive that changes something is a commit: a waiting one looks many times. While a transaction is queued or
+  // running the answer can still change, so the look takes its place behind it.
+  const finds = (entity, nested) =>
+    store.transactionPending() ? read(() => receivable(entity), nested) : receivable(entity);
   // amend(row) returns column values a settlement changes with it (an AMQP client's propertiesToModify).
   function amended(rows, row, amend) {
     if (!amend) return row;
@@ -486,9 +501,6 @@ export function createLocalMessageBus({
     store.mutateRow(QUEUE_MESSAGE_TABLE, rows, index, amend(row));
     return rows[index];
   }
-  // A receive that would find nothing. While a transaction is queued or running the answer can still change, and a
-  // receive takes its place behind it.
-  const quiet = (entity) => !store.transactionPending() && !bus.ready(entity);
   const bus = {
     id,
     descriptor: localMessageBusDescriptor,
@@ -508,6 +520,7 @@ export function createLocalMessageBus({
         topic = topology.policyOf(main)?.topic;
       const due = (row, owner) => {
         if (main !== entity && owner === main) return sweepable(row, at);
+        // Also for a dead-letter queue: a message that comes due and has expired goes from the topic straight into it.
         if (owner !== entity) return owner === topic && row.locktoken == null && row.visibleat <= at;
         return row.locktoken == null ? !row.deferred && row.visibleat <= at : row.lockeduntil <= at;
       };
@@ -563,15 +576,14 @@ export function createLocalMessageBus({
         throw new DataError('waitMs cannot be combined with nested', 400, 'InvalidRequest');
       const deadline = Date.now() + Math.max(0, Number(waitMs) || 0);
       for (;;) {
-        // Every write saves the state, so an empty queue is only read.
-        const received = quiet(entity)
-          ? []
-          : await write((rows) => {
+        const received = (await finds(entity, nested))
+          ? await write((rows) => {
               const at = now();
               return dueRows(rows, entity, at)
                 .slice(0, maxMessages)
                 .map((row) => take(rows, row, at, { mode, amqp }));
-            }, nested);
+            }, nested)
+          : [];
         // ponytail: a waiting receive polls every 20 ms of real time; add send-side wake-ups if receivers wait on hot paths.
         if (received.length || Date.now() >= deadline) return received;
         await new Promise((resolve) => setTimeout(resolve, Math.min(20, deadline - Date.now())));
@@ -664,7 +676,7 @@ export function createLocalMessageBus({
       const entity = nameOf(name);
       entityName(entity, { deadLetter: true });
       const at = now();
-      return structuredClone(
+      return cloneStateData(
         ordered(rowsOf(), entity)
           .filter((row) => row.sequencenumber >= fromSequenceNumber && !expired(row, at))
           .slice(0, Math.max(0, max))

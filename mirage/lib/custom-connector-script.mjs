@@ -27,6 +27,8 @@ import { buildEnvironment } from './clr-dotnet.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { DataError } from './data-error.mjs';
+import { stringifyExactJson } from './exact-numeric.mjs';
+import { headerValue, readContent } from './http-content.mjs';
 import { readLocalFileSync } from '../../lense/local-file.mjs';
 
 // The probe answers of a command, kept per probe function: the default spawnSync has one entry, an injected probe its own.
@@ -290,7 +292,8 @@ let temporaryRoot;
  * createScriptHost({ stateDirectory, command }): { available(), prepare(script), run({ script, operationId, correlationId,
  * request, timeoutMs, signal, send }) } where request is { method, url, headers, body (string | Uint8Array | undefined) } and
  * send(request) answers { statusCode, headers, body } for a Context.SendAsync request (its body a Buffer or undefined).
- * run answers { statusCode, headers, body } with a parsed JSON body when the response is JSON.
+ * run answers { statusCode, headers, body } with the body readContent (http-content.mjs) makes of the response; exact keeps
+ * the digits of its large numbers.
  */
 export function createScriptHost({
   stateDirectory = null,
@@ -353,6 +356,7 @@ export function createScriptHost({
     request,
     timeoutMs = 120000,
     signal = null,
+    exact = false,
     send,
   }) {
     if (!trusts(connector, script)) throw untrusted(connector, script);
@@ -407,7 +411,7 @@ export function createScriptHost({
               let bytes = null;
               if (Buffer.isBuffer(answer.body)) bytes = answer.body;
               else if (answer.body != null)
-                bytes = Buffer.from(typeof answer.body === 'string' ? answer.body : JSON.stringify(answer.body));
+                bytes = Buffer.from(typeof answer.body === 'string' ? answer.body : stringifyExactJson(answer.body));
               write({
                 status: answer.statusCode,
                 headers: answer.headers ?? {},
@@ -447,17 +451,13 @@ export function createScriptHost({
         502,
         'ProviderFailed',
       );
-    const type = Object.entries(result.headers).find(([k]) => k.toLowerCase() === 'content-type')?.[1] ?? '';
-    const text = result.body?.toString('utf8') ?? '';
-    let parsed = text || null;
-    if (/json/i.test(type) && text) {
-      try {
-        parsed = JSON.parse(text);
-      } catch {
-        throw new DataError('The custom connector script answered invalid JSON.', 502, 'ProviderFailed');
-      }
+    let answer;
+    try {
+      answer = readContent(result.body, headerValue(result.headers, 'content-type'), { exact });
+    } catch {
+      throw new DataError('The custom connector script answered invalid JSON.', 502, 'ProviderFailed');
     }
-    return { statusCode: result.statusCode, headers: result.headers, body: parsed };
+    return { statusCode: result.statusCode, headers: result.headers, body: answer };
   }
   return {
     available,

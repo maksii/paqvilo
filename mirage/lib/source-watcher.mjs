@@ -3,13 +3,26 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import chokidar from 'chokidar';
-import { watchOptions } from '../../lense/watch-options.mjs';
+import { watchFiles } from '../../lense/watch-files.mjs';
+
+/** The source watcher of both hosts. `since` and `previous` as for watchFiles(), which finds the changes that were not
+ * reported. `platform` and `watchFolder` (fs.watch) are for tests. */
+export function watchSources(
+  roots,
+  options = {},
+  { since, previous, platform = process.platform, watchFolder = watch } = {},
+) {
+  return watchFiles(roots, options, {
+    since,
+    previous,
+    ...(platform === 'win32' ? { create: (...watched) => watchWindowsSources(...watched, watchFolder) } : {}),
+  });
+}
 
 /** Windows directory notifications are recursive in the OS. Avoid installing
  * one watcher per exported directory; retain chokidar on other platforms and
  * when a native root cannot be watched (including not-yet-created roots). */
-export function watchSources(roots, options = {}) {
-  if (process.platform !== 'win32') return chokidar.watch(roots, watchOptions(roots, options));
+function watchWindowsSources(roots, options, watchFolder) {
   const events = new EventEmitter(),
     monitors = new Map(),
     pending = new Map(),
@@ -110,8 +123,13 @@ export function watchSources(roots, options = {}) {
       monitor.identity = identity;
       monitor.initialized = true;
       if (info) {
-        const handle = watch(monitor.path, { recursive: monitor.recursive }, (event, name) => {
-          if (!name || closed || fallback) return;
+        const handle = watchFolder(monitor.path, { recursive: monitor.recursive }, (event, name) => {
+          if (closed || fallback) return;
+          // Without a name the buffer of the notifications overflowed: which files changed is unknown.
+          if (!name) {
+            events.emit('lost');
+            return;
+          }
           const file = path.resolve(monitor.path, String(name));
           if (monitor.recursive)
             void changed(event, file).catch((error) => {

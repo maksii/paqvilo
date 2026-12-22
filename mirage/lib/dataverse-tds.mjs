@@ -14,7 +14,7 @@ import { createSecureContext } from 'node:tls';
 import { DataError } from './data-error.mjs';
 import { createSelfSignedCertificate } from './dataverse-tls.mjs';
 import { createTdsServer } from './dataverse-tds-protocol.mjs';
-import { buildCatalog, projectRow } from './dataverse-tds-catalog.mjs';
+import { buildCatalog, projectRow, sqlRow } from './dataverse-tds-catalog.mjs';
 import { executeBatch } from './dataverse-tds-sql-eval.mjs';
 import { parseBatch } from './dataverse-tds-sql-parser.mjs';
 import { dataverseIdentity } from './dataverse-security.mjs';
@@ -136,7 +136,7 @@ async function scanTdsTable(catalog, logical, { columns, pushdown } = {}, contex
     rows.push(...(body.value ?? []));
     next = body['@odata.nextLink'] ? new URL(body['@odata.nextLink'], context.origin) : null;
   }
-  return rows.map((formatted) => projectRow(table, null, formatted));
+  return rows.map((formatted) => sqlRow(table, projectRow(table, null, formatted)));
 }
 
 // Column security as the Web API applies it to operands (api.fieldSecurity.maskedFor; TDS has no UnMaskedData): per table,
@@ -270,7 +270,7 @@ export async function startDataverseTds({
     };
   }
 
-  async function onQuery({ sql, params, principal, signal }) {
+  async function onQuery({ sql, params, paramTypes, principal, signal }) {
     const { user, appId } = principal;
     // Service protection admits the query as one request for the caller (the HTTP path admits each request).
     const admission = limits.admit(user.systemuserid);
@@ -319,6 +319,7 @@ export async function startDataverseTds({
         maskedColumns: maskedColumnsOf(catalog, fieldSecurity?.(), user),
         scan: (logical, request) => scanTdsTable(catalog, logical, request, { ...readContext, catalog }),
         params,
+        paramTypes,
         principal,
         signal: controller.signal,
         now: () => new Date(clock()),

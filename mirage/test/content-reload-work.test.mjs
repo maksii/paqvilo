@@ -1,14 +1,19 @@
 // @test-kind contract: Paqvilo's own source reload, documented in mirage/docs/bootstrap-and-sources.md: what a reload reads, writes and lets wait
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
+import { once } from 'node:events';
 import { createMirageContext } from '../api.mjs';
 import { workOf } from '../lib/work-counter.mjs';
+import { watchSources } from '../lib/source-watcher.mjs';
 import { settleFileTimes } from './support/file-times.mjs';
 import { actionDuringPublication } from './support/source-refresh-gate.mjs';
 import { editAndSettle, reloadStatus, writeSite } from './support/content-reload-site.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
+import { silentWatchers } from '../../test/helpers/silent-sources.mjs';
 
 const TEMPLATE = 'portal/web-templates/main/Main.webtemplate.source.html';
 const SNIPPET = 'portal/content-snippets/greeting/Greeting.en-US.contentsnippet.value.html';
@@ -55,10 +60,19 @@ async function savedState(folder) {
   );
 }
 
+/** Starts with a watcher whose first comparison of the watched files is done: it belongs to the start, not to an edit. */
+async function startCompared(site, options) {
+  let watcher;
+  const sourceWatcher = (...watched) => (watcher = watchSources(...watched));
+  const app = await site.start('state', { watch: true, sourceWatcher, ...options });
+  await app.settle();
+  await watcher.check();
+  return app;
+}
+
 async function templateEditCost(t, { rows, solutionFiles }) {
   const site = await writeSite(t, views(solutionFiles));
-  const app = await site.start('state', { watch: true, tasks: tasks(rows) });
-  await app.settle();
+  const app = await startCompared(site, { tasks: tasks(rows) });
   const saved = await savedState(path.join(site.dir, 'state'));
   const work = { ...workOf(app.store) };
   let last;
@@ -200,6 +214,50 @@ test(
     assert.equal(await revision(), before + 1);
   },
 );
+
+test('a web file edit that only the comparison after the start finds has its early event too', guarded, async (t) => {
+  const site = await writeSite(t);
+  silentWatchers(t);
+  let watcher;
+  const sourceWatcher = (...watched) => (watcher = watchSources(...watched));
+  const app = await site.start('state', { watch: true, sourceWatcher });
+  const gate = holdReload(t, site);
+  const next = await reloadEvents(t, app);
+  const before = (await (await fetch(app.url + '/_sim/api/status')).json()).revision;
+  const found = once(watcher, 'all');
+  const settled = editAndSettle(app, () => site.write('portal/web-files/app.js', 'window.app = 3;\n'));
+  // The comparison does not know that the file was there before.
+  assert.deepEqual(await found.then(([event, file]) => [event, path.basename(file)]), ['add', 'app.js']);
+  await gate.entered;
+  assert.equal(await next(), before + 1);
+  gate.release();
+  assert.equal((await settled).scope, 'portal-content');
+});
+
+test('a late notice of a folder that did not change since the start causes no reload', guarded, async (t) => {
+  const site = await writeSite(t);
+  const watchers = silentWatchers(t);
+  let watcher;
+  const sourceWatcher = (...watched) => (watcher = watchSources(...watched));
+  const app = await site.start('state', { watch: true, sourceWatcher });
+  await watcher.check();
+  const inner = watchers.findLast((item) => item.roots.includes(path.join(site.dir, 'portal')));
+  const status = async () => (await fetch(app.url + '/_sim/api/status')).json();
+  const { revision } = await status();
+  const lost = once(watcher, 'lost');
+  inner.emit('raw', 'change', path.join(site.dir, 'portal/web-files'), {});
+  await lost;
+  assert.equal((await status()).pendingReload, false);
+  await watcher.check();
+  const { pendingReload, revision: after } = await status();
+  assert.deepEqual([pendingReload, after], [false, revision]);
+  // The comparison has answered the notice: the next edit is read as any other.
+  const last = await editAndSettle(app, async () => {
+    await site.write(SNIPPET, 'Changed');
+    inner.emit('all', 'change', path.join(site.dir, SNIPPET));
+  });
+  assert.equal(last.scope, 'portal-content');
+});
 
 // The events of the page's event stream; `next()` answers the revision of the next reload event.
 async function reloadEvents(t, app) {
@@ -355,3 +413,85 @@ test(
     assert.equal(store.state.tables.x_task[0].x_note, 'after From the transaction');
   },
 );
+
+/** filesTouched, with the synchronous calls that open, list or stat a file as well. */
+async function allFilesTouched(t, folder, run) {
+  const touched = [];
+  const mocks = ['readFileSync', 'openSync', 'statSync', 'lstatSync', 'existsSync', 'readdirSync'].map((name) => {
+    const original = fsSync[name];
+    return t.mock.method(fsSync, name, (file, ...rest) => {
+      if (String(file).startsWith(folder)) touched.push(`${name} ${path.relative(folder, String(file))}`);
+      return original.call(fsSync, file, ...rest);
+    });
+  });
+  syncBuiltinESMExports();
+  try {
+    touched.push(...(await filesTouched(t, folder, run)));
+  } finally {
+    for (const mock of mocks) mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+  return touched;
+}
+const snippets = (count) =>
+  Object.fromEntries(
+    Array.from({ length: count }, (_, index) => [
+      `portal/content-snippets/s${index}/S${index}.en-US.contentsnippet.yml`,
+      `adx_name: S${index}\nadx_contentsnippetid: ${String(index).padStart(8, '0')}-6666-4666-8666-666666666666\nadx_value: ${index}\n`,
+    ]),
+  );
+
+/** What each kind of reload looks at in the export, apart from the edited template. */
+async function filesLookedAt(t, count) {
+  const site = await writeSite(t, snippets(count));
+  const app = await startCompared(site);
+  const portal = path.join(site.dir, 'portal'),
+    edited = path.relative(portal, path.join(site.dir, TEMPLATE));
+  const edit = (mark) => async () => site.write(TEMPLATE, `${await site.read(TEMPLATE)}<!-- ${mark} -->`);
+  const others = async (run) =>
+    [...new Set(await allFilesTouched(t, portal, run))].filter((entry) => !entry.endsWith(edited)).sort();
+  const looked = {};
+  // Nothing is known about the time before the watcher was ready: the first pass looks at every file.
+  looked.first = await others(() => editAndSettle(app, edit('one')));
+  looked.edit = await others(() => editAndSettle(app, edit('two')));
+  assert.match(await (await fetch(app.url + '/')).text(), /<!-- two -->/);
+  const late = 'adx_name: Late\nadx_contentsnippetid: 99990000-6666-4666-8666-666666666666\nadx_value: late\n';
+  looked.added = await others(() =>
+    editAndSettle(app, () => site.write(`${path.dirname(SNIPPET)}/Late.en-US.contentsnippet.yml`, late)),
+  );
+  assert.ok(app.store.state.tables.adx_contentsnippet.some((row) => row.adx_value === 'late'));
+  await editAndSettle(app, edit('three'));
+  looked.again = await others(() => editAndSettle(app, edit('four')));
+  looked.requested = await others(() => app.reload());
+  return looked;
+}
+
+test('an edit looks at the changed file only, and an added file or a requested reload at all', guarded, async (t) => {
+  settleFileTimes(t);
+  const small = await filesLookedAt(t, 1),
+    large = await filesLookedAt(t, 40);
+  // What is left is the same for every export: its settings files, and where each web file really is.
+  for (const pass of ['edit', 'again']) assert.deepEqual(large[pass], small[pass], pass);
+  assert.ok(!large.edit.some((entry) => /content-snippets|web-pages|web-templates/.test(entry)), large.edit.join());
+  for (const pass of ['first', 'added', 'requested'])
+    assert.ok(large[pass].filter((entry) => entry.includes('content-snippets/s')).length >= 40, pass);
+});
+
+test('a file the watcher does not report is compared by every reload', guarded, async (t) => {
+  // Build folders are not watched, but an export can hold one.
+  const hidden = 'portal/content-snippets/bin/Built.en-US.contentsnippet.yml';
+  const built = (value) =>
+    `adx_name: Built\nadx_contentsnippetid: 99990001-6666-4666-8666-666666666666\nadx_value: ${value}\n`;
+  const site = await writeSite(t, { [hidden]: built('one') });
+  settleFileTimes(t);
+  const app = await site.start('state', { watch: true });
+  const value = () => app.store.state.tables.adx_contentsnippet.find((row) => row.adx_name === 'Built').adx_value;
+  await editAndSettle(app, () => site.write(SNIPPET, 'First'));
+  await editAndSettle(app, () => site.write(SNIPPET, 'Second'));
+  assert.equal(value(), 'one');
+  await editAndSettle(app, async () => {
+    await site.write(hidden, built('another'));
+    await site.write(SNIPPET, 'Third');
+  });
+  assert.equal(value(), 'another');
+});

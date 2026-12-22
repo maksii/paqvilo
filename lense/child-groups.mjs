@@ -96,6 +96,13 @@ export async function groupMembers(group) {
   return table.filter(({ pgid, ended }) => pgid === group && !ended).map(({ pid }) => pid);
 }
 
+/**
+ * Whether a process has ended and only waits for its parent to collect it. Such a process still answers signal 0 and keeps
+ * its start time; in a container whose first process collects nothing it stays for as long as the container runs.
+ */
+const uncollected = async (pid) =>
+  process.platform !== 'win32' && (await processTable()).some((row) => row.pid === pid && row.ended);
+
 /** Whether one of these processes has the marker in its environment. The environment is only searched, never reported. */
 async function carriesMarker(pids, marker) {
   const entry = `${MARKER_ENV}=${marker}`;
@@ -113,6 +120,7 @@ async function carriesMarker(pids, marker) {
 const systemProcesses = {
   platform: process.platform,
   alive: isAlive,
+  uncollected,
   identityOf: processIdentityAsync,
   members: groupMembers,
   carriesMarker,
@@ -203,7 +211,7 @@ export const leftoverGroupCount = (stateDir) =>
 
 /** Whether the owner still runs. An identity that cannot be read is not evidence that it ended. */
 async function ownerRuns(owner, processes) {
-  if (!processes.alive(owner.pid)) return false;
+  if (!processes.alive(owner.pid) || (await processes.uncollected(owner.pid))) return false;
   if (!owner.identity) return true;
   const identity = await processes.identityOf(owner.pid);
   return identity === null || identity === owner.identity;

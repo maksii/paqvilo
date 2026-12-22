@@ -418,6 +418,8 @@ function changedRows(active, sourcePublication, baselineRows, rows) {
   };
   return {
     schemaRecordsAuthoritative: (table) => authoritativeSchemaRecords.has(table),
+    /** The declared pack DATA files, which only this runtime may change while it runs. */
+    dataFiles: descriptors.map((entry) => entry.file),
     /** Whether a declared pack DATA file owns this table: its rows are authoritative at startup, at every level. */
     dataOwned: (table) => owners.has(table),
     /** Runs fn (a preset application) with the preset's table mappings accepted as declared schema. */

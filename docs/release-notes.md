@@ -69,6 +69,14 @@ Then check the lists below for what your project uses.
   by its position. The finding lines of the `bootstrap-report` text now start with the severity and the code.
 - In JSON, `ok` is `true` exactly when the command exits with 0. A strict report with findings has `ok: false` and no
   `error`. Check `error` for a command that could not run.
+- `mirage start`, `dev` and `serve` refuse a repeated single-value option; the last value no longer wins. Remove the
+  extra value from a command or script. Existing npm scripts keep working: `npm run start -- --preset alt` still
+  replaces the preset of the script. Replace `npm run mirage:dev:debug -- --debug-port <n>` by
+  `npm run mirage:dev -- --debug-port <n>`. A script runner other than npm may need the option removed from the script.
+- `mirage inspect` refuses an unknown `--preset-mode`, and so does `mirage serve`. With `--json` its failures now have
+  the codes of `lense mirage inspect`: `invalid_argument`, `configuration_error` or `command_failed` instead of
+  `MIRAGE_FAILED`. A missing `--config` file is `CONFIG_NOT_FOUND` in every Mirage command. `lense mirage inspect` now
+  also refuses `--portal` without `--project`, and `--source` or `--solution-root` beside `--project`.
 - `mirage demo` refuses a repeated option, and the `mirage capture-*` commands refuse `--preset` also with `--help`.
   Give each option once and pass `--preset` to `mirage serve`.
 - A file named `<name>.local.yml`, `.local.yaml` or `.local.json` beside a version 2 project file is now read and checked
@@ -95,20 +103,34 @@ Then check the lists below for what your project uses.
   less for records and audit, and send no unknown query parameters.
 - Administration error codes are PascalCase, such as `NotFound`. Send `content-type: application/json` with every
   body.
+- Public functions refuse an option they do not know, or one that would have no effect, with a `TypeError` that
+  [names it](public-api.md). Before, it was ignored. Correct or remove the option and check the test around it: for
+  example `createPortalSession({ contact })` was an anonymous visitor. An entry of `additionalPortals` is checked too, and
+  so are the functions of `paqvilo/dataverse`.
+- Do not pass the parsed options of your own command line to `loadCatalogue`, `loadConfig`, `loadDevTargets` or
+  `resolveCatalogue`: pass only the selection options they accept, and `checkSource` and `resolveSources` in the third
+  argument of `loadConfig` and `loadDevTargets`. `resolveMirageConfig` takes `{ configDir, sourceRoot, sourceDir }`, not
+  a whole catalogue.
+- A TypeScript project that declared `paqvilo/…` modules itself can remove those declarations. The real types can show
+  errors that `any` hid.
 
 #### Pages and forms
 
 - An output encodes text from `request`, `params` and `user` once. Remove `escape` where a page now shows `&amp;lt;`.
 - Everything else takes this text as sent, as a hosted site does: filter arguments, `include` parameters, `cycle`, loops
   over a list of `user`, `capture` of an assigned value, and `assign` with a filter such as `url_decode`. Assigned `user`
-  text prints as it is stored. Add `escape` to these outputs. See
+  text prints as it is stored. Add `escape` to these outputs. Inside `fetchxml` a parameter is inserted as sent as a filter
+  argument, after an `assign` with a filter and as an `include` parameter: `a&b` breaks such a query, and a visitor can change
+  it. Add `escape` there too. See
   [Text from the request and the user](../mirage/docs/liquid-parity.md#text-from-the-request-and-the-user).
+- `json` prints a text of the request or of `user` without quotation marks, also after an `assign`, as a hosted site does.
 - After a plain `assign`, a value equals only its encoded text (`'a&amp;b'`). Compare `request.params.x` directly, or
   compare the encoded text.
-- A loop over `request.params` prints no names and no values. Read each parameter by its name.
+- A loop over `request.params` prints no names and no values. Read each parameter by its name. `request.params | json` no
+  longer lists cookies; read a cookie by its name too.
 - A Liquid tag ends at its first `%}`, also inside quotes. Move a `%}` out of a quoted text.
 - A page request with markup in a query value (`<b`, `&#`) or with `<`, `>` or `&` in its path answers 500, as a hosted
-  site does. Correct tests that expect the page. Send a FetchXML paging cookie in a form post. `observed.requestValidation: diagnostic` turns this
+  site does. A web file with `&` in its name is refused too. Correct tests that expect the page. Send a FetchXML paging cookie in a form post. `observed.requestValidation: diagnostic` turns this
   [rule](../mirage/docs/liquid-parity.md#refused-page-addresses) off.
 - A form with an empty required file is saved, and so is one with an empty required lookup when page script removed the
   client check. Check both on the server, for example in a plug-in. A drop-down lookup is refused.
@@ -125,14 +147,16 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 
 - Literal FetchXML `ne` and `neq` now match stored nulls in numeric, money, Boolean and choice columns. `not-like`,
   `not-begin-with`, `not-end-with` and `not-in` return rows with an empty column too. Add a `not-null` condition where
-  a page or plug-in must not get them. In the Dataverse Web API's `fetchXml` and in plug-in queries, a condition on a
-  column that column security hides now matches no row, also with `null` and `not-null`.
+  a page or plug-in must not get them. In the Dataverse Web API's `fetchXml`, in plug-in queries and in reads of a
+  portal visitor under enhanced authorization, a condition on a column that column security hides now matches no row,
+  also with `null` and `not-null`. `$filter` in the Dataverse Web API follows the same rule.
 - FetchXML that is not well-formed is refused, such as a `<` in an attribute value. Write `&lt;`.
 - A scoped portal read returns each row once. Remove code that filters repeated rows and correct tests that count
   them. The finding `PERMISSION_QUERY_DISTINCT_FORCED` replaces `PERMISSION_QUERY_ROW_MULTIPLICATION`.
 - A Liquid `fetchxml` query with a join under a Global permission can return a row once per joined row. Add
   `distinct="true"` where needed. In tests that compare `q.xml`, expect that a query granted by a permission also
-  gets `count="5000"` and `page="1"` when it names no page size or page, and that `neq` is written as `ne`.
+  gets `count="5000"` and `page="1"` when it names no page size or page, and that `neq` is written as `ne`. A joined table
+  under Parent permissions of a contact shows them as a filter in its `link-entity`.
 - A plug-in step on a portal `/_api` read receives a `FetchExpression`.
 - A portal FetchXML query that uses a column of a table without the Web API enabled answers 403 `90040101`, not 404.
 - A portal FetchXML answer also contains a column that the query uses only for ordering. Correct tests that compare whole
@@ -147,7 +171,10 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   the request answers 400. See [bulk requests](../mirage/docs/dataverse-api.md#records-and-bulk).
 - Send one `UpdateMultiple` entry per row, with its final values. When entries repeat a row, their columns are merged, the
   first value of a column stays. A state counts only when the last entry and an earlier one carry it: in the last entry alone
-  it answers 400, elsewhere it is ignored.
+  it answers 400, elsewhere it is ignored. `UpsertMultiple` merges the entries of an existing row the same way and answers 412
+  for a new row named twice.
+- A SOAP client that reads the XML itself finds no `i:type` on the `ExecuteResult` of a generic `OrganizationRequest`.
+  Read `ResponseName`. An SDK client needs no change.
 - Send both `scheduledstart` and `scheduledend` when you move an appointment.
 - A Web API operation of Dataverse or Dynamics 365 that is not simulated, such as `CloseIncident`, answers 501 instead of 404.
 - The `managedidentity.subjectscope` label of value 1 is `EnviornmentScope`, as the table reference spells it.
@@ -235,6 +262,14 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   and a missing record with 404. A request body that is too large gets its 413 answer instead of a closed connection.
   Every diagnostic has a severity.
 - `connectRuntime` can read and change operations and plug-in rules, also on a standalone runtime.
+- `createSimulator`, `createMirageContext` and `preflight` start or read
+  [a configured site or project](public-api.md#start-a-configured-site-or-project): pass `config` and `site`, or
+  `projectFile`. `profile` applies a startup profile of the site. `loadProjectConfig(file)` returns a resolved project
+  file.
+- A `signal` [cancels a start](public-api.md#cancel-a-start). The call rejects with an `AbortError` and closes what it
+  opened.
+- Every public entry point ships TypeScript declarations, and the [guide](public-api.md#the-simulator-object) lists every
+  member of the object that `createSimulator` returns.
 - `mirage operations list` shows the steps, flows and server logic of a running runtime with their effective mode, and
   `mirage operations set` [changes one or every uploaded step](../mirage/docs/operations.md#from-the-command-line).
 
@@ -300,6 +335,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - An SDK `EntityReference` with another table's name is accepted where the relationship has one possible target.
   `UpdateMultiple` works on rows that store `{ value, label }` choices.
 - The error of a FetchXML join that passes the local row limit names the link and the `FetchJoinRowLimit` setting.
+- A Web API call that names a platform message Mirage does not run there still answers 404. `OPERATION_NOT_SIMULATED` in the
+  diagnostics list names it once; a mistyped name has no entry.
 
 #### Plug-ins and flows
 
@@ -322,6 +359,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   pack. Preflight lists the grants each flow needs. An `execute` grant matches an action name with or without the
   `Microsoft.Dynamics.CRM.` prefix.
 - Saved background work runs after the next start is complete, so it is no longer lost or cancelled.
+- A start removes the CLR directories that ended runtimes left in `.paqvilo/plugin-assemblies`, also those of an older
+  Mirage. `PLUGIN_CLR_FOLDERS_KEPT` names the ones [a live process may still use](../mirage/docs/dataverse-plugins.md#uploaded-assemblies-run-by-default).
 
 #### Checks and reports
 
@@ -332,6 +371,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - Text reports print names, messages and paths of a source without control characters.
 - `mirage preflight` reports a missing .NET SDK and a stale or missing plug-in build, and accepts a standalone project
   without Solutions. `PLUGIN_STEP_UNSUPPORTED` names only the steps that this configuration cannot run.
+- `mirage bootstrap-report` for a portal and `mirage inspect` name every plug-in step that does not run, with its mode
+  and the reason, for example `PLUGIN_STEP_PLACEHOLDER`.
 - `analyze` hints at a flow input that starts with an escaped expression, such as `@@item(` (`FLOW-EXPR-003`).
 - `mirage bootstrap-report` sizes the local tables. It also accepts API and model-driven projects and lists their
   plug-in assemblies and steps.
@@ -345,6 +386,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   Web API and FetchXML reads derive table metadata once.
 - A changed portal file reloads without reading the Solutions again, and pages keep answering during a full source
   reload.
+- A state file may lie in a folder with sources: edits there reload, and only the files Mirage writes are left out.
+  Before, sources in that folder did not reload.
 - Background jobs, restarts, uploads and a plain `transact()` append changed rows to the
   [state journal](../mirage/docs/state-storage.md#how-the-journal-stays-small) instead of rewriting the state file. A
   journal that cannot be compacted is reported as `STATE_COMPACTION_FAILED`.

@@ -213,7 +213,7 @@ const NUMERIC = ([a]) => {
   if (NUMERIC_KINDS.has(a.type)) return { ...a };
   return { type: 'float' };
 };
-const ISNULL_TYPE = ([a, b]) => (a.type === 'null' ? { ...b } : { ...a });
+const ISNULL_TYPE = ([a, b]) => (a.type === 'null' || b.masked ? { ...b } : { ...a });
 const COMMON = (types) => commonType(types);
 
 const PRECEDENCE = [
@@ -236,11 +236,21 @@ const RANK = new Map(PRECEDENCE.map((t, i) => [t, i]));
 const aliasType = (t) =>
   ({ real: 'float', numeric: 'decimal', char: 'varchar', nchar: 'nvarchar', smalldatetime: 'datetime' })[t] ?? t;
 
-// Highest-precedence type among branch types; null when any branch type is unknown. A bare NULL takes no part.
+// Precision and scale that hold every decimal branch: decimal(10,2) beside decimal(9,4) gives decimal(12,4).
+function widestDecimal(metas) {
+  const parts = metas.filter((m) => m.type === 'decimal' && m.precision !== undefined);
+  if (!parts.length) return {};
+  const scale = Math.max(...parts.map((m) => m.scale ?? 0));
+  return { precision: Math.min(38, Math.max(...parts.map((m) => m.precision - (m.scale ?? 0))) + scale), scale };
+}
+
+// Highest-precedence type among branch types; null when any branch type is unknown. A bare NULL takes no part. A masked
+// column (masked: true) holds text that converts to nothing else, so beside it every branch is text.
 export function commonType(metas) {
   if (metas.some((m) => m === null || m === undefined)) return null;
   const real = metas.filter((m) => m.type !== 'null').map((m) => ({ ...m, type: aliasType(m.type) }));
   if (!real.length) return { type: 'null' };
+  if (real.some((m) => m.masked)) return { type: 'nvarchar', length: -1, masked: true };
   const best = real.reduce((a, b) => ((RANK.get(b.type) ?? 99) < (RANK.get(a.type) ?? 99) ? b : a));
   if (STRING_KINDS.has(best.type)) {
     const strings = real.filter((m) => STRING_KINDS.has(m.type));
@@ -250,7 +260,44 @@ export function commonType(metas) {
     );
     return { type: strings.some((m) => m.type === 'nvarchar') ? 'nvarchar' : 'varchar', length };
   }
+  if (best.type === 'decimal') return { ...best, ...widestDecimal(real) };
   return best;
+}
+
+const INTEGER_TYPES = new Set(['int', 'bigint', 'smallint', 'tinyint']);
+const isExactText = (value) => typeof value === 'object' && 'decimal' in value;
+// Whether a value already has the form of a static type (the value model above).
+function hasForm(value, type) {
+  if (type === 'bigint') return typeof value === 'bigint';
+  if (INTEGER_TYPES.has(type)) return Number.isInteger(value);
+  switch (type) {
+    case 'float':
+      return typeof value === 'number';
+    case 'decimal':
+    case 'money':
+      return isExactText(value);
+    case 'bit':
+      return typeof value === 'boolean';
+    case 'datetime':
+      return value instanceof Date;
+    case 'nvarchar':
+    case 'varchar':
+      return typeof value === 'string';
+    case 'uniqueidentifier':
+      return GUID_TEXT.test(value);
+    default:
+      return true;
+  }
+}
+
+// A value converted to its expression's static type, for expressions that take one of several operands (CASE, COALESCE,
+// UNION): the branches convert to the type they have in common. A type that isn't known leaves the value as it is.
+export function coerceValue(value, meta) {
+  if (value === null || value === undefined || !meta) return value;
+  const type = aliasType(meta.type);
+  if (hasForm(value, type)) return value;
+  if (type === 'decimal') return castValue(value, `decimal(38,${meta.scale ?? 0})`);
+  return castValue(value, STRING_KINDS.has(type) ? `${type}(max)` : type);
 }
 
 // Static return type of a scalar function, or null when the name is unknown.
@@ -342,6 +389,7 @@ const dtOf = (ms) => {
   return new Date(ms);
 };
 const dateOf = (v) => (v instanceof Date ? v : toDatetime(v, undefined, 'nvarchar'));
+export const isDatepart = (name) => PART_BY_NAME.has(String(name).toLowerCase());
 function datepart(name) {
   const part = PART_BY_NAME.get(String(name).toLowerCase());
   if (!part) fail(155, `'${name}' is not a recognized datepart option.`);
@@ -478,6 +526,7 @@ export function toFloat(value, fromType) {
   if (value instanceof Date) return (value.getTime() - EPOCH_1900) / DAY;
   if (typeof value === 'string') {
     const s = value.trim();
+    if (s === '') return 0;
     if (FLOAT_TEXT.test(s)) return Number(s);
     return fail(8114, `Error converting data type ${fromType} to float.`);
   }
@@ -494,7 +543,7 @@ function bytesToBigInt(buf) {
 function toInteger(value, t, fromType) {
   let n;
   if (typeof value === 'string') {
-    const s = value.trim();
+    const s = value.trim() || '0'; // blank text is 0
     if (!/^[+-]?\d+$/.test(s))
       fail(245, `Conversion failed when converting the ${fromType} value '${value}' to data type ${t.base}.`);
     n = BigInt(s);
@@ -531,7 +580,7 @@ function toBit(value, fromType) {
   if (typeof value === 'string') {
     const s = value.trim().toLowerCase();
     if (s === 'true') return true;
-    if (s === 'false') return false;
+    if (s === 'false' || s === '') return false;
     if (FLOAT_TEXT.test(s)) return Number(s) !== 0;
     return fail(245, `Conversion failed when converting the ${fromType} value '${value}' to data type bit.`);
   }
@@ -547,6 +596,7 @@ function parseStyledDate(text, style) {
   const s = Number(style ?? 0);
   if (s === 101 || s === 103) return parseUsStyleDate(text, s);
   if (s === 112) return parseCompactStyleDate(text);
+  if (s === 0 && US_DATE.test(text)) return parseUsStyleDate(text, 101); // the us_english date order
   if (s === 0 || s === 120 || s === 121 || s === 126) return parseIsoStyleDate(text);
   return fail(9809, `The style ${style} is not a valid style number for datetime.`);
 }
@@ -561,7 +611,8 @@ function parseCompactStyleDate(text) {
   const m = COMPACT_DATE.exec(text);
   return m ? { m, year: m[1], month: m[2], day: m[3] } : { m: null };
 }
-function parseIsoStyleDate(text) {
+function parseIsoStyleDate(input) {
+  const text = /T[\d:.]+Z$/.test(input) ? input.slice(0, -1) : input; // every datetime is UTC
   const m = ISO_DATE.exec(text) ?? COMPACT_DATE.exec(text);
   if (!m) return { m: null };
   const [year, month, day] = [m[1], m[2], m[3]];
@@ -599,7 +650,7 @@ function fromText(text, style) {
 }
 function toDatetime(value, style, _fromType) {
   if (value instanceof Date) return new Date(value.getTime()); // NOSONAR: Date subclass may override getTime
-  if (typeof value === 'string') return fromText(value.trim(), style);
+  if (typeof value === 'string') return value.trim() ? fromText(value.trim(), style) : new Date(EPOCH_1900);
   if (typeof value === 'boolean') fail(8114, 'Error converting data type bit to datetime.');
   // Numbers are days since 1900-01-01 with an optional fraction of a day.
   const days = typeof value === 'object' ? Number(value.decimal) : Number(value);
@@ -737,6 +788,7 @@ function convertOperand(v, other) {
 function convertStringOperand(value, other) {
   if (typeof other === 'string') return value;
   if (other instanceof Date) return toDatetime(value, undefined, 'nvarchar');
+  if (typeof other === 'boolean') return toBit(value, 'nvarchar');
   if (typeof other === 'bigint') return castValue(value, 'bigint');
   if (isDecimalValue(other)) {
     const p = parseDecimal(value);
@@ -1163,7 +1215,7 @@ def('DATEFROMPARTS', 3, 3, DATETIME, ([y, m, d]) => {
   return new Date(Date.UTC(yy, mm - 1, dd));
 });
 def('ISDATE', 1, 1, INT, ([v]) => {
-  if (v === null) return 0;
+  if (v === null || (typeof v === 'string' && !v.trim())) return 0;
   try {
     castValue(v, 'datetime');
     return 1;

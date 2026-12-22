@@ -8,7 +8,11 @@ type Fetch = typeof globalThis.fetch;
 type Environment = Record<string, string | undefined>;
 
 /** Launch options of Playwright, for a browser and for a persistent context. */
-export type BrowserLaunchOptions = LaunchOptions & NonNullable<Parameters<BrowserType['launchPersistentContext']>[1]>;
+export type BrowserLaunchOptions = LaunchOptions &
+  NonNullable<Parameters<BrowserType['launchPersistentContext']>[1]> & {
+    /** Part of every device descriptor of Playwright. It has no effect: `channel` selects the browser. */
+    defaultBrowserType?: 'chromium' | 'firefox' | 'webkit';
+  };
 /** The browser of owned runs: `PAQVILO_BROWSER`, else Edge on Windows and Chromium elsewhere. */
 export function browserChannel(options?: { platform?: string; env?: Environment }): string;
 export function browserLaunchOptions(

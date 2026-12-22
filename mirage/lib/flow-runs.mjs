@@ -1,7 +1,8 @@
 // Cloud flow run store: one `flowrun` row per run (the standard Dataverse table) plus the replay state in
 // state.simulator.flowRuns[runId] = { processId, definitionHash, input, parameters, steps, journal, wait, notResumable,
-// traceSealed?, volatile? }. volatile is the run's tape of volatile draws (utcNow, guid), kept with its suspension: an entry
-// without it resumes with an empty tape.
+// traceSealed?, volatile?, depth?, chain?, answer? }. depth and chain are the run's child flow nesting and trigger chain, which its
+// resumes go on with; answer is the outcome of its wait, kept until the resume so that a restart does not lose it. volatile is the run's
+// tape of volatile draws (utcNow, guid), kept with its suspension: an entry without it resumes with an empty tape.
 // Trace ids never enter that state: the trace store remembers a run's first flow-run span as 'flow-run:<runId>'.
 //
 // A run that waits (delay, approval, webhook) is suspended: its row becomes Waiting and the wait is recorded. Resume is
@@ -16,6 +17,8 @@
 // An open run has an AbortSignal (signalOf); cancel() aborts it, so the interpreter schedules nothing more and provider calls
 // in flight are aborted.
 // A parent waiting on a child run (wait kind child) is resumed by the child's completion.
+// recover (rearm) ends what a stopped process left open: a Running run that no process executes fails FlowRunInterrupted, since
+// its actions may have run without being journalled, and a wait that was already answered is resumed.
 //
 // Wait timers (timeoutAt, and `until` of a delay) run on the store's scheduler. They are in-memory: rearm() schedules
 // them again from the recorded waits after a restart. A durable committed job (committed-work.mjs) runs as soon as it is
@@ -49,6 +52,17 @@ const childOutcome = ({ status, outputs, error }) =>
           },
         },
       };
+const timedOut = () => ({
+  status: 'TimedOut',
+  outputs: { error: { code: 'ActionTimedOut', message: 'The action wait timed out.' } },
+});
+const notWaiting = () => new DataError('The flow run is not waiting.', 409, 'FlowRunNotWaiting');
+// The runs this process executes, per DataStore: a Running row outside this set was left by a process that stopped.
+const executing = new WeakMap();
+const executingOf = (store) => {
+  if (!executing.has(store)) executing.set(store, new Set());
+  return executing.get(store);
+};
 const same = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase();
 // A trigger's row may come from a paged table, which native cloning refuses.
 const clone = (value) => (value === undefined ? null : cloneStateData(value));
@@ -83,7 +97,8 @@ export function createFlowRunStore({
   // Process memory only, never state: the answers of child runs that ended before their parent recorded the wait on them, and
   // the cancellation controller of each open run.
   const childAnswers = new Map(),
-    controllers = new Map();
+    controllers = new Map(),
+    active = executingOf(store);
   // A secure outcome in state is { status, secure: true, sealed } (views show { status, secure: true } only).
   const sealedEntry = (status, outputs, attempts) => ({
     status,
@@ -174,18 +189,22 @@ export function createFlowRunStore({
     });
     if (handle !== null) timers.set(id, handle);
   }
-  // A due wait: a delay ends Succeeded, a timeout ends TimedOut (runAfter ['TimedOut'] branches run on resume).
+  // A due wait: a delay ends Succeeded, a timeout ends TimedOut (runAfter ['TimedOut'] branches run on resume). An answer that
+  // was already recorded wins over the time, so the run never ends TimedOut on an approval that says Approved.
   async function fire(id, waitId, reason) {
     timers.delete(id);
-    const entry = runEntry(id),
-      row = table()[indexOf(id)];
-    if (!entry?.wait || entry.wait.id !== waitId || row?.status !== 'Waiting') return;
-    if (reason === 'timeout' && entry.wait.kind === 'approval') await approvals?.close?.(waitId, 'TimedOut');
-    const outcome =
-      reason === 'timeout'
-        ? { status: 'TimedOut', outputs: { error: { code: 'ActionTimedOut', message: 'The action wait timed out.' } } }
-        : { status: 'Succeeded', outputs: {} };
-    if (resumeRun) return resumeRun(id, outcome);
+    const current = () => {
+      const entry = runEntry(id);
+      return entry?.wait?.id === waitId && table()[indexOf(id)]?.status === 'Waiting' ? entry : null;
+    };
+    if (!current()) return;
+    if (reason === 'timeout' && current().wait.kind === 'approval') await approvals?.close?.(waitId, 'TimedOut');
+    const entry = current();
+    if (!entry) return;
+    const ended = endedWait({ entry, wait: entry.wait });
+    let outcome = reason === 'timeout' ? timedOut() : { status: 'Succeeded', outputs: {} };
+    if (ended?.status) outcome = ended;
+    if (resumeRun) return resumeRun(id, outcome, { waitId });
     if (reason === 'timeout')
       return api.complete(id, {
         status: 'TimedOut',
@@ -193,6 +212,82 @@ export function createFlowRunStore({
       });
     diagnostic({ code: 'FLOW_RESUME_NOT_WIRED', runId: id, waitId });
   }
+
+  // The recorded answer of a wait (sealed for a secure action), kept until the resume takes it.
+  const keepAnswer = (entry, outcome) => {
+    entry.answer ??= entry.wait.secure ? { sealed: vault.seal(clone(outcome)) } : clone(outcome);
+  };
+  // The recorded outcome of a wait that ended without its run being resumed, null while it is still open.
+  function endedWait({ entry, wait }) {
+    if (entry.answer) {
+      const answer = entry.answer.sealed ? vault.open(entry.answer.sealed) : clone(entry.answer);
+      return answer ?? { unreadable: true };
+    }
+    if (wait.kind === 'approval' && typeof approvals?.outputs === 'function') {
+      const status = approvals.get(wait.id)?.status ?? 'Pending';
+      if (status === 'Pending') return null;
+      if (status === 'TimedOut') return timedOut();
+      if (status === 'Cancelled') return { cancelled: true };
+      return { status: 'Succeeded', outputs: approvals.outputs(wait.id) };
+    }
+    if (wait.kind !== 'child') return null;
+    const child = table()[indexOf(wait.id)];
+    if (!child)
+      return childOutcome({
+        status: 'Failed',
+        error: { code: 'FlowRunNotFound', message: 'The child flow run is no longer in the run history.' },
+      });
+    // A child without a recorded answer (a state of an earlier release) leaves only its status and error.
+    return TERMINAL.has(child.status)
+      ? childOutcome({ status: child.status, error: { code: child.errorcode, message: child.errormessage } })
+      : null;
+  }
+  const recoverRun = async (id, waitId) => {
+    timers.delete(id);
+    const row = table()[indexOf(id)],
+      entry = runEntry(id);
+    if (!entry || !row) return;
+    if (waitId === null) {
+      if (row.status !== 'Running' || active.has(id)) return;
+      diagnostic({ code: 'FLOW_RUN_INTERRUPTED', runId: id, processId: entry.processId });
+      await api.complete(id, {
+        status: 'Failed',
+        error: {
+          code: 'FlowRunInterrupted',
+          message: 'The flow run was interrupted: the runtime stopped while it ran. Its finished actions stay done.',
+        },
+      });
+      return;
+    }
+    const outcome =
+      row.status === 'Waiting' && entry.wait?.id === waitId ? endedWait({ entry, wait: entry.wait }) : null;
+    if (outcome?.cancelled) await api.complete(id, { status: 'Cancelled' });
+    else if (outcome?.unreadable)
+      await api.complete(id, {
+        status: 'Failed',
+        error: {
+          code: 'NotResumable',
+          message: 'The flow run cannot resume: SecureOutputs (action ' + entry.wait.actionPath + ').',
+        },
+      });
+    else if (outcome) await resumeRun(id, outcome, { waitId });
+  };
+  // Recovery runs on the scheduler, so rearm() stays a synchronous read of the state.
+  const scheduleRecovery = (id, waitId) => {
+    const handle = tasks().schedule(
+      () =>
+        recoverRun(id, waitId).catch((error) =>
+          diagnostic({
+            code: 'FLOW_RUN_RECOVERY_FAILED',
+            runId: id,
+            error: { code: error?.code ?? 'FlowRunRecoveryFailed', message: error?.message },
+          }),
+        ),
+      0,
+      { name: 'flow-run-recovery', continuation: false },
+    );
+    if (handle !== null) timers.set(id, handle);
+  };
 
   // Bounds: remove the oldest completed runs beyond keepRuns; drop journals and inputs of completed runs beyond keepJournals;
   // drop finished approvals beyond keepRuns (every Pending one stays).
@@ -263,6 +358,7 @@ export function createFlowRunStore({
     /** parameters: the run's resolved non-secret flow parameter values (never a Secret one); resume() answers them. */
     /** background: an on-demand run that completes without a Response (resume() answers it back). */
     /** sealed: the run captures no trace payloads (flow-runtime.mjs flowSealed, or a sealed parent); its resume keeps it. */
+    /** depth, chain ({ id, depth }): the run's child flow nesting and its row-trigger chain (resume() answers them back). */
     async start({
       processId,
       trigger = null,
@@ -273,6 +369,8 @@ export function createFlowRunStore({
       parameters = null,
       background = false,
       sealed = false,
+      depth = 0,
+      chain = null,
     } = {}) {
       if (typeof processId !== 'string' || !processId)
         throw new DataError('A flow run needs its workflow id.', 400, 'InvalidRequest');
@@ -306,7 +404,10 @@ export function createFlowRunStore({
           notResumable: null,
           ...(background ? { background: true } : {}),
           ...(sealed ? { traceSealed: true } : {}),
+          ...(depth ? { depth } : {}),
+          ...(chain ? { chain: { id: chain.id, depth: chain.depth } } : {}),
         };
+        active.add(id);
       });
       return view(id);
     },
@@ -384,19 +485,24 @@ export function createFlowRunStore({
         setRow(index, { status: 'Waiting', modifiedon: iso(stampMs(store, clock)) });
         entry.wait = recorded;
         entry.volatile = clone(volatile ?? {});
+        delete entry.answer;
+        if (ended) keepAnswer(entry, childOutcome(ended));
       });
+      active.delete(runId);
       arm(runId, recorded);
       if (ended && resumeRun) await resumeRun(runId, childOutcome(ended));
       return view(runId);
     },
 
     /** Turns a Waiting run back to Running and answers the replay inputs: { steps, input, parameters, replay, processId, correlationId,
-     * definitionHash }; replay lists the journalled action paths the run must consume as mocks before any live provider call. */
-    async resume(runId, outcome = {}, { definitionHash } = {}) {
+     * definitionHash, depth, chain }; replay lists the journalled action paths the run must consume as mocks before any live
+     * provider call. waitId names the wait the outcome answers: another current wait is FlowRunNotWaiting. */
+    async resume(runId, outcome = {}, { definitionHash, waitId = null } = {}) {
       const status = outcome.status ?? 'Succeeded';
       if (!ACTION_STATUSES.has(status)) throw new DataError('Invalid wait outcome status.', 400, 'InvalidRequest');
       const { row, entry } = entryOf(runId);
-      if (row.status !== 'Waiting') throw new DataError('The flow run is not waiting.', 409, 'FlowRunNotWaiting');
+      const answers = (wait) => waitId === null || wait?.id === waitId;
+      if (row.status !== 'Waiting' || !answers(entry.wait)) throw notWaiting();
       // A sealed secure output that this runtime's key cannot open (a memory-only runtime after a restart) names its action.
       const opened = Object.fromEntries(
         Object.entries(entry.journal ?? {})
@@ -421,14 +527,15 @@ export function createFlowRunStore({
       return write(() => {
         // The real guard: a second resume of the same wait may have answered between the check above and this write.
         const { index, row: current, entry: live } = entryOf(runId);
-        if (current.status !== 'Waiting' || !live.wait)
-          throw new DataError('The flow run is not waiting.', 409, 'FlowRunNotWaiting');
+        if (current.status !== 'Waiting' || !live.wait || !answers(live.wait)) throw notWaiting();
         // A secure waiting action (secureData outputs): state keeps { status, secure: true }, the answer stays in process memory.
         if (live.wait.secure) {
           live.journal[live.wait.actionPath] = sealedEntry(status, outcome.outputs);
           opened[live.wait.actionPath] = clone(outcome.outputs ?? {});
         } else live.journal[live.wait.actionPath] = { status, outputs: clone(outcome.outputs ?? {}) };
         live.wait = null;
+        delete live.answer;
+        active.add(runId);
         setRow(index, { status: 'Running', modifiedon: iso(stampMs(store, clock)) });
         // journal answers every occurrence-keyed entry (flow-runtime.mjs replays 'path#2' for a loop body's second run); steps
         // keeps the first-occurrence mocks for callers that execute the replay directly. Neither is written to state.
@@ -456,6 +563,8 @@ export function createFlowRunStore({
           background: Boolean(live.background),
           sealed: live.traceSealed === true,
           volatile: clone(live.volatile ?? {}),
+          depth: live.depth ?? 0,
+          chain: live.chain ? clone(live.chain) : null,
         };
       });
     },
@@ -484,11 +593,14 @@ export function createFlowRunStore({
             : {}),
         });
         Object.assign(entry, { wait: null, input: null, parameters: null });
+        delete entry.answer;
         // Only a parent still Waiting on this child run is resumed (a cancelled parent is left alone).
         const owner = entry.parent ? runEntry(entry.parent.runId) : null,
           ownerRow = entry.parent ? table()[indexOf(entry.parent.runId)] : null;
-        if (ownerRow?.status === 'Waiting' && owner?.wait?.kind === 'child' && same(owner.wait.id, runId))
+        if (ownerRow?.status === 'Waiting' && owner?.wait?.kind === 'child' && same(owner.wait.id, runId)) {
           parent = entry.parent;
+          keepAnswer(owner, childOutcome({ status, outputs, error }));
+        }
         // ponytail: a child that ends before its parent recorded the wait hands its answer over in memory, bounded to 200 runs.
         else if (!entry.parent && row.triggertype === 'ChildFlow') {
           childAnswers.set(runId, { status, outputs: clone(outputs), error: clone(error) });
@@ -502,6 +614,7 @@ export function createFlowRunStore({
         pruneIn();
       });
       controllers.delete(runId);
+      active.delete(runId);
       if (parent && resumeRun) await resumeRun(parent.runId, childOutcome({ status, outputs, error }));
       return unretained ?? view(runId);
     },
@@ -548,14 +661,37 @@ export function createFlowRunStore({
         })
         .filter((w) => !state || (state === 'overdue') === w.overdue);
     },
-    /** Schedules the timers of every recorded wait again (after a restart or a state load). Returns the number armed. */
+    /** Keeps the answer of a wait with its run before the resume that takes it is scheduled (the first answer stays). */
+    keepAnswer: (runId, waitId, outcome) =>
+      write(() => {
+        const entry = runEntry(runId);
+        if (entry?.wait?.id === waitId) keepAnswer(entry, outcome);
+      }),
+    /** The recorded row-triggered runs of one trigger chain (flow-triggers.mjs counts them against maxChainRuns). */
+    chainRuns: (chainId) =>
+      (store.state.tables.flowrun ?? []).filter(
+        (row) =>
+          localRun(row) &&
+          row.triggertype === 'Automated' &&
+          store.state.simulator?.flowRuns?.[row.flowrunid]?.chain?.id === chainId,
+      ).length,
+    /** Schedules the timers of every recorded wait again (after a restart or a state load) and recovers what the stopped
+     * process left: interrupted runs end Failed and waits that already have their answer resume. Returns the number armed. */
     rearm() {
       let count = 0;
-      for (const wait of api.waits())
-        if (!timers.has(wait.runId) && (wait.timeoutAt != null || wait.until != null)) {
+      for (const row of table())
+        if (localRun(row) && row.status === 'Running' && runEntry(row.flowrunid)) {
+          const id = row.flowrunid;
+          if (!active.has(id) && !timers.has(id)) scheduleRecovery(id, null);
+        }
+      for (const wait of api.waits()) {
+        if (timers.has(wait.runId)) continue;
+        if (resumeRun && endedWait({ entry: runEntry(wait.runId), wait })) scheduleRecovery(wait.runId, wait.id);
+        else if (wait.timeoutAt != null || wait.until != null) {
           arm(wait.runId, wait);
           count++;
         }
+      }
       return count;
     },
     prune: () => write(pruneIn),
@@ -567,6 +703,7 @@ export function createFlowRunStore({
   return api;
 }
 
+const REPEATED = Symbol('repeated answer');
 // The host's run store per DataStore (attach): the row-trigger runner and the portal cloud-flow route find it here.
 const attached = new WeakMap();
 /** The run store attached to this DataStore's organization, or null (then flows run untracked, as without a store). */
@@ -667,14 +804,17 @@ export function createHostFlowRuns({
       responseWaiters.set(runId, waiters);
     });
   }
-  async function resumeRun(runId, outcome) {
-    const answer = await resumeOnce(runId, outcome);
+  // waitId: the wait the outcome answers, by default the one the run has now. A second answer of a wait (a repeated request, or
+  // one at the moment its timer fires) changes nothing: not the run's next wait and not the requests held for its Response.
+  async function resumeRun(runId, outcome, { waitId = runs.get(runId)?.wait?.id ?? null } = {}) {
+    const answer = await resumeOnce(runId, outcome, waitId);
+    if (answer === REPEATED) return null;
     // A run that waits again without having answered keeps its held requests; any other answer (a Response, the run's end,
     // a failed resume as null) settles them.
     if (answer?.status !== 'Waiting' || answer.response) settleWaiters(runId, answer ?? { status: 'Failed' });
     return answer;
   }
-  async function resumeOnce(runId, outcome) {
+  async function resumeOnce(runId, outcome, waitId) {
     try {
       const run = runs.get(runId),
         flow = run ? flowOf(run.processId) : null;
@@ -696,7 +836,7 @@ export function createHostFlowRuns({
       return await runTrackedFlow({
         runs,
         flowOf,
-        resume: { runId, outcome },
+        resume: { runId, outcome, waitId },
         processId: run?.processId,
         name: flow?.name ?? null,
         wrap: (fn) => change(() => store.transact(fn, { cloneResult: false })),
@@ -711,6 +851,16 @@ export function createHostFlowRuns({
         diagnostic,
       });
     } catch (error) {
+      if (error.code === 'FlowRunNotWaiting') {
+        diagnostic({
+          code: 'FLOW_RUN_RESUME_IGNORED',
+          severity: 'info',
+          runId,
+          waitId,
+          message: 'This wait was already answered.',
+        });
+        return REPEATED;
+      }
       diagnostic({
         code: 'FLOW_RUN_RESUME_FAILED',
         runId,

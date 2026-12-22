@@ -77,13 +77,13 @@ import {
   uriToDisplayString,
   htmlEncode,
 } from './liquid-dotnet.mjs';
-import { REQUEST_ROOTS } from './liquid-request-text.mjs';
+import { REQUEST_ROOTS, bufferTwin } from './liquid-request-text.mjs';
 import { clockFunction, systemClock } from './runtime-clock.mjs';
 import { CMS_VIEW_TEMPLATES, EMBEDDED_TEMPLATES } from './liquid-builtins.mjs';
 import { createAdsDrop, createPollsDrop } from './liquid-community.mjs';
 import { serverLogicFallback } from './liquid-service-observations.mjs';
 import { resxCulture } from './liquid-resx.mjs';
-import { localizedPortalPage, portalLanguage, preferredPortalLanguage } from './portal-languages.mjs';
+import { localizedPortalPage, localizedSnippet, portalLanguage, preferredPortalLanguage } from './portal-languages.mjs';
 import fs from 'node:fs/promises';
 import { buildPortalSourceIndex, buildPortalSourceIndexInSteps, sourceIndexLanguage } from './portal-source-index.mjs';
 import {
@@ -94,6 +94,7 @@ import {
   transformRenderFragment,
   finalizePortalProvenance,
   appendRenderFragment,
+  clipRenderSpans,
   setObjectSource,
   getObjectSource,
   platformFragment,
@@ -1092,7 +1093,7 @@ async function renderNested(engine, source, context, sourceRef = null, label = '
     throw error;
   }
   context.resolvedFragment = renderFragment(buffer);
-  return buffer.join('');
+  return context.renderedText(buffer);
 }
 
 // ---- Portal tags
@@ -1112,10 +1113,16 @@ function fetchDiagnostics(context, value) {
       path: context.engine.portalHost.request(context)?.path,
     });
 }
+/** An error of a query with request text in it can quote that text: it prints on the page without a tag. */
+function queryError(error, requestText) {
+  if (requestText && error instanceof Error) error.message = error.message.replaceAll(/<(?=[a-z!/?])/gi, '&lt;');
+  return error;
+}
 class LazyFetchXmlQueryDrop extends LiquidDrop {
-  constructor({ xml, preview, host, context, right }) {
+  constructor({ xml, requestText, preview, host, context, right }) {
     super();
     this.xml = xml;
+    this.requestText = requestText;
     this.preview = preview;
     this.host = host;
     this.context = context;
@@ -1157,6 +1164,7 @@ class LazyFetchXmlQueryDrop extends LiquidDrop {
         })) ?? {};
     } catch (error) {
       fetchDiagnostics(this.context, error);
+      queryError(error, this.requestText);
       if (isInfrastructureError(error)) throw error;
       if (Number(error?.status) === 403)
         result = { entities: [], permission_granted: false, global_permission_granted: false };
@@ -1195,6 +1203,7 @@ class FetchXmlTag extends Block {
     const buffer = [];
     await collectBody(this.nodeList, context, buffer, 'fetchxml');
     const xml = buffer.join('');
+    const requestText = bufferTwin(buffer) !== null;
     const host = context.engine.portalHost;
     if (!host.fetchXml) throw new LiquidError('FetchXML data provider is not configured');
     const right = this.attributes.get('right')
@@ -1202,12 +1211,20 @@ class FetchXmlTag extends Block {
       : undefined;
     if (host.observed?.liquidFetchExecution === 'lazy-query-drop') {
       if (!host.previewFetchXml) throw new LiquidError('Lazy FetchXML requires a source permission preview provider.');
-      const preview = await host.previewFetchXml(xml, host.user(context), host.request(context), {
-        right,
-        liquidTag: true,
-      });
+      let preview;
+      try {
+        preview = await host.previewFetchXml(xml, host.user(context), host.request(context), {
+          right,
+          liquidTag: true,
+        });
+      } catch (error) {
+        throw queryError(error, requestText);
+      }
       if (typeof preview?.xml !== 'string') throw new LiquidError('Lazy FetchXML preview has no compiled query.');
-      context.assignGlobal(this.variable, new LazyFetchXmlQueryDrop({ xml, preview, host, context, right }));
+      context.assignGlobal(
+        this.variable,
+        new LazyFetchXmlQueryDrop({ xml, requestText, preview, host, context, right }),
+      );
       return;
     }
     let results;
@@ -1226,6 +1243,7 @@ class FetchXmlTag extends Block {
         })) ?? {};
     } catch (error) {
       fetchDiagnostics(context, error);
+      queryError(error, requestText);
       // FetchXmlQueryDrop: without a table permission granting read, results is an empty collection rather than an error; simulator infrastructure failures still propagate.
       if (isInfrastructureError(error) || Number(error?.status) !== 403) throw error;
       results = { entities: [], permission_granted: false, global_permission_granted: false };
@@ -1274,7 +1292,16 @@ class SubstitutionTag extends RawBlock {
       out.push(error.message);
       return;
     }
-    await context.stack(() => template.renderInto(fresh, out));
+    // The block reads the current request, also inside a cached header or footer: whether a form tag in it renders is
+    // decided by the page that is shown, not by the page that filled the copy.
+    const { state } = context,
+      { formTags } = state;
+    state.formTags = fresh.environments[0].get('__formTags') ?? formTags;
+    try {
+      await context.stack(() => template.renderInto(fresh, out));
+    } finally {
+      state.formTags = formTags;
+    }
   }
 }
 /** Editable: CMS wrapper markup for page attributes and snippets (non-editor view). */
@@ -1414,8 +1441,11 @@ function haltedFragment(fragment, halt) {
   let text = fragment.text + (halt.partial ?? '');
   const cut = halt.truncateAt ? text.indexOf(halt.truncateAt) : -1;
   if (cut >= 0) text = text.slice(0, cut);
-  const intervals = fragment.intervals.filter((interval) => interval.end <= text.length);
-  return { text: text + openElementEnds(text), intervals };
+  return {
+    text: text + openElementEnds(text),
+    intervals: clipRenderSpans(fragment.intervals, text.length),
+    complete: fragment.complete,
+  };
 }
 class EditableTag extends Tag {
   parse() {
@@ -1853,6 +1883,12 @@ function siteMapPathTag(portal) {
   };
 }
 
+/** The cookies in request.params: a page can read one by its name, and nothing lists them. */
+const cookieParams = (params) =>
+  Object.entries(Object.getOwnPropertyDescriptors(params))
+    .filter(([, { enumerable }]) => !enumerable)
+    .map(([name, { value }]) => [name, value]);
+
 function createLiquidRequest(requestInput, requestUrl) {
   const effectiveUrl = (() => {
     try {
@@ -1861,8 +1897,12 @@ function createLiquidRequest(requestInput, requestUrl) {
       return requestUrl;
     }
   })();
-  // Host code reads request.params as a plain object; Liquid sees it as a Hash.
-  const params = { ...(requestInput.params ?? Object.fromEntries(effectiveUrl.searchParams)) };
+  // Host code reads request.params as a plain object; Liquid sees it as a Hash. A cookie is not enumerable there
+  // (requestParams in server.mjs).
+  const params = Object.defineProperties(
+    {},
+    Object.getOwnPropertyDescriptors(requestInput.params ?? Object.fromEntries(effectiveUrl.searchParams)),
+  );
   const rawUrl = effectiveUrl.pathname + effectiveUrl.search;
   return {
     ...requestInput,
@@ -2164,7 +2204,7 @@ export function createPortalRenderer(
         throw error;
       }
       context.filterOutput = renderFragment(buffer);
-      return buffer.join('');
+      return context.renderedText(buffer);
     },
     renderWebTemplate: async (id, context) => {
       const record = Object.values(portal.templates ?? {}).find(
@@ -2407,6 +2447,9 @@ export function createPortalRenderer(
         registers: context.registers,
         diagnostics: context.diagnostics,
         state: context.state,
+        // A template that includes itself inside the block has to reach the depth limit. The outermost scope of the new
+        // context stands for the current one of the block, so the block itself adds nothing.
+        outerDepth: context.depth - 1,
       }),
     siteMarkerUrl: (name) => {
       const target = portal.sitemarkers?.[name];
@@ -2569,10 +2612,20 @@ export function createPortalRenderer(
   };
   engine.portalHost = portalHost;
 
+  // The site's pages by ID, the first of a repeated ID as find() answers; built again when the page list is replaced.
+  let pageIndex = { pages: null, byId: null };
+  function pageById(id) {
+    if (pageIndex.pages !== portal.pages) {
+      const byId = new Map();
+      for (const page of portal.pages) if (!byId.has(page.id)) byId.set(page.id, page);
+      pageIndex = { pages: portal.pages, byId };
+    }
+    return pageIndex.byId.get(id);
+  }
   function pageEntityReference(id, logicalName) {
     const lower = String(id).toLowerCase();
     let name;
-    if (logicalName === 'adx_webpage') name = portal.pages.find((p) => p.id === lower)?.name;
+    if (logicalName === 'adx_webpage') name = pageById(lower)?.name;
     else if (logicalName === 'adx_entityform') name = portal.forms?.find((f) => f.id === lower)?.name;
     else if (logicalName === 'adx_entitylist') name = portal.lists?.find((f) => f.id === lower)?.name;
     else if (logicalName === 'adx_webform') name = portal.advancedForms?.find((f) => f.id === lower)?.name;
@@ -2602,7 +2655,10 @@ export function createPortalRenderer(
     // A code site's landing page as the copy (lib/code-site.mjs codeSiteUploadPages) is the compiled build's bytes, as
     // the platform serves them: its scripts get no source debugging annotation.
     const landingCopy = Boolean(copy?.file) && copy.file === portal.codeSite?.entryFile;
-    const copyTarget = landingCopy ? null : exportFieldFile(p.metadata, 'copy.html');
+    // Only a copy with a script is annotated: every page of the site is decorated for each render, and naming the
+    // copy's file costs a file check.
+    const annotated = !landingCopy && /<script\b/i.test(String(p.html ?? ''));
+    const copyTarget = annotated ? exportFieldFile(p.metadata, 'copy.html') : null;
     const node = {
       ...attributes,
       ...p,
@@ -2674,7 +2730,6 @@ export function createPortalRenderer(
       current.breadcrumbs.unshift(decorate(parent));
       parent = portal.pages.find((p) => p.id === parent.parentId);
     }
-    current.children = portal.pages.filter((p) => p.parentId === page.id).map((p) => decorate(p));
     const pathAndQuery = requestUrl.pathname + requestUrl.search;
     const website = createWebsiteContext(language, escapeDataString(pathAndQuery));
     const request = createLiquidRequest(extra.request ?? {}, requestUrl);
@@ -2892,7 +2947,7 @@ export function createPortalRenderer(
     };
     const link = (item) => {
       const metadata = item.metadata ?? {};
-      const target = item.pageId ? portal.pages.find((p) => p.id === item.pageId) : null;
+      const target = item.pageId ? pageById(item.pageId) : null;
       const imageUrl = portalField(metadata, 'imageurl');
       const drop = {
         ...Object.fromEntries(
@@ -2932,7 +2987,7 @@ export function createPortalRenderer(
     const allowed = (item) => {
       if (!inVisibleState(item)) return false;
       if (!item.pageId || item.disable_page_validation) return true;
-      const target = portal.pages.find((p) => p.id === item.pageId);
+      const target = pageById(item.pageId);
       return !target || access.target(target).allowed;
     };
     const convertSet = (set) => ({
@@ -3014,7 +3069,7 @@ export function createPortalRenderer(
           new LiquidHash(value instanceof LiquidHash ? new Map(value.entries()) : value, {
             numericPairLookup: false,
             namedPairLookup: false,
-          }),
+          }).addNamed(value instanceof LiquidHash ? value.named?.map.values() : cookieParams(value)),
         );
       return hashes.get(value);
     };
@@ -3022,7 +3077,7 @@ export function createPortalRenderer(
     if (environment.request && typeof environment.request === 'object' && environment.request.params)
       environment.request = { ...environment.request, params: asHash(environment.request.params) };
     environment.params = environment.params ? asHash(environment.params) : (environment.request?.params ?? null);
-    const liquidContext = new LiquidContext(engine, { environment, diagnostics });
+    const liquidContext = new LiquidContext(engine, { environment, diagnostics, outerDepth: environment.__depth });
     // The page's form tag rule (claimFormTag) is carried by the fragment state, as the page's own render sees it.
     liquidContext.state.formTags = environment.__formTags;
     return liquidContext;
@@ -3151,7 +3206,8 @@ export function createPortalRenderer(
         source: template.source,
         page,
         url,
-        extra: { ...extra, now: context.now },
+        // The form tag rule is the filling page's too: a rewrite page renders no form tag from its copy.
+        extra: { ...extra, now: context.now, __formTags: context.__formTags },
       });
       return renderSourceFragment(template.source, context, sourceRef);
     }
@@ -3204,6 +3260,8 @@ export function createPortalRenderer(
       ],
     };
   }
+  /** A snippet the document shell writes itself, in the page's language as {{ snippets }} answers it. */
+  const shellSnippet = (name, context) => localizedSnippet(portal, name, context.__language?.id) ?? '';
   /* NOSONAR */ async function renderFoundPage(found, url, extra, span) {
     const context = contextForPage(found, url, extra);
     const index = sourceIndex(context.__language?.id);
@@ -3475,7 +3533,7 @@ export function createPortalRenderer(
       const shellBeforeContentScripts = urls(platform.remaining.beforeContentScripts, 'js');
       const shellAfterFooterScripts = urls(platform.remaining.afterFooterScripts, 'js');
       const headFragment = await renderSourceFragment(
-        portal.snippets['Head/Bottom'] ?? '',
+        shellSnippet('Head/Bottom', context),
         context,
         index.snippet('Head/Bottom'),
         'snippet Head/Bottom',
@@ -3483,7 +3541,7 @@ export function createPortalRenderer(
       // The site's "Tracking Code" snippet (Learn power-pages/go-live/telemetry-monitoring), rendered on every page
       // after the footer.
       const trackingFragment = await renderSourceFragment(
-        portal.snippets['Tracking Code'] ?? '',
+        shellSnippet('Tracking Code', context),
         context,
         index.snippet('Tracking Code'),
         'snippet Tracking Code',
@@ -3500,7 +3558,7 @@ export function createPortalRenderer(
           ? `<meta name="description" content="${htmlEscape(description)}">`
           : '';
       const titleSuffix = await renderSource(
-        portal.snippets['Browser Title Suffix'] ?? '',
+        shellSnippet('Browser Title Suffix', context),
         context,
         null,
         'snippet Browser Title Suffix',
@@ -3552,7 +3610,7 @@ export function createPortalRenderer(
       const nativeContentFragment = {
         ...contentFragment,
         text: nativeRegions.content,
-        intervals: editedContent.intervals.filter((span) => span.end <= contentRange.length).map(shifted),
+        intervals: clipRenderSpans(editedContent.intervals, contentRange.length).map(shifted),
         ...(editedContent.marks
           ? { marks: editedContent.marks.filter((mark) => mark.end <= contentRange.length).map(shifted) }
           : {}),
@@ -3705,7 +3763,7 @@ export function createPortalRenderer(
     // The Head/Bottom snippet with its render provenance: its elements are the snippet's (script nonces, X-ray).
     const index = sourceIndex(context.__language?.id);
     const headFragment = await renderSourceFragment(
-      portal.snippets?.['Head/Bottom'] ?? '',
+      shellSnippet('Head/Bottom', context),
       { ...context, __provenance: createRenderTrace({ sourceRevision: index.sourceRevision }) },
       index.snippet('Head/Bottom'),
       'snippet Head/Bottom',
@@ -3714,7 +3772,7 @@ export function createPortalRenderer(
       context,
       languageCode,
       html: `<html lang="${htmlEscape(languageCode)}" dir="${direction}"${layoutHtmlAttributes(languageCode, context.__language?.lcid)}>`,
-      title: htmlEscape(home?.title ?? page.title ?? ''),
+      title: htmlEscape(localizedPortalPage(home ?? page, context.__language?.id).title ?? ''),
       head: headFragment.text,
       headFragment,
       body: `<body${layoutBodyAttributes(page, context)}>`,

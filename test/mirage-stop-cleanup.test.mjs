@@ -29,10 +29,11 @@ import {
 import { newStartIdentity, recordedIdentityNow, startTokenOf } from '../lense/process-identity.mjs';
 import { guardShutdownSignals } from '../lense/signal-forwarding.mjs';
 import { workspace, cli, stopped } from './mirage-stop-workspace.mjs';
-import { processesNaming, trackedCliEnded } from './mirage-reaper.mjs';
+import { processesNaming, stopRecordedRuntimes, trackedCliEnded } from './mirage-reaper.mjs';
 import { captureConsoleOutput, readyRuntime } from './helpers/mirage-session-doubles.mjs';
 import { listenerBehindOpenHandles, portBinding } from './helpers/mirage-runtimes.mjs';
 import { SCENARIO_HANG_GUARD_MS } from './helpers/bounded-command.mjs';
+import { isRunning } from './helpers/process-state.mjs';
 
 const standalone = (directory) => [
   'mirage',
@@ -144,6 +145,69 @@ for (const moment of ['after start', 'during start'])
       assert.equal(fs.existsSync(directory), false, 'the reaper removed the workspace');
     },
   );
+
+// A service runs as `node service.mjs`, so its command line does not name the workspace.
+const SERVICE = "import fs from 'node:fs';fs.writeFileSync('ready.txt',String(process.pid));setInterval(()=>{},1000);";
+const NO_WRAPPER = process.platform === 'win32' && 'on Windows the launch wrapper ends the service with its owner';
+
+/** Runs `script` as an owner of `service.mjs` in `directory` until it kills itself; returns its output and the service. */
+async function killedOwner(t, directory, script) {
+  await fsp.writeFile(path.join(directory, 'service.mjs'), SERVICE);
+  const owner = spawn(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: directory,
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  const exited = once(owner, 'exit');
+  let output = '';
+  owner.stdout.setEncoding('utf8').on('data', (chunk) => (output += chunk));
+  await once(owner.stdout, 'end');
+  assert.deepEqual(await exited, [null, 'SIGKILL'], 'the owner was killed');
+  const pid = Number(/^service (\d+)$/m.exec(output)[1]);
+  // Ended here only when the code under test left it running.
+  t.after(() => {
+    if (isAlive(pid)) process.kill(pid, 'SIGKILL');
+  });
+  return { output, pid };
+}
+const startService = `
+import {spawn} from 'node:child_process';import fs from 'node:fs';import {setTimeout as delay} from 'node:timers/promises';
+const service=(env={})=>spawn(process.execPath,['service.mjs'],{detached:true,stdio:'ignore',env:{...process.env,...env}});
+const die=async(child)=>{while(!fs.existsSync('ready.txt'))await delay(20);fs.writeSync(1,'service '+child.pid+'\\n');process.kill(process.pid,'SIGKILL')};`;
+
+// @test-kind tooling: the reaper ends a companion service whose command line does not name the workspace
+test('the reaper ends a service that an abruptly ended test process had started', { skip: NO_WRAPPER }, async (t) => {
+  const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'paqvilo-reaped-service-')));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const reaper = new URL('./mirage-reaper.mjs', import.meta.url).href;
+  const { output, pid } = await killedOwner(
+    t,
+    directory,
+    `import {startReaper} from ${JSON.stringify(reaper)};${startService}startReaper(${JSON.stringify(directory)});await die(service());`,
+  );
+  const report = JSON.parse(output.split('\n').find((line) => line.startsWith('{')));
+  assert.deepEqual(report, { reaped: [], strays: [pid], left: [] });
+  assert.equal(await isRunning(pid), false, 'the service was ended');
+  assert.equal(fs.existsSync(directory), false, 'the reaper removed the workspace');
+});
+
+// @test-kind tooling: the workspace cleanup ends the recorded services of a killed runtime that no start recorded
+test(
+  'the workspace cleanup ends the recorded service of a killed foreground runtime',
+  { skip: NO_WRAPPER },
+  async (t) => {
+    const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'paqvilo-recorded-service-')));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const groups = new URL('../lense/child-groups.mjs', import.meta.url).href;
+    const { pid } = await killedOwner(
+      t,
+      directory,
+      `import {childGroupRecorder} from ${JSON.stringify(groups)};${startService}const recorder=childGroupRecorder('.paqvilo');const launch=recorder.launch();const child=service(launch.env);recorder.add(child,'worker',launch);await die(child);`,
+    );
+    assert.equal(isAlive(pid), true, 'the killed owner could not end its service');
+    assert.deepEqual(await stopRecordedRuntimes(directory), []);
+    assert.equal(await isRunning(pid), false, 'the service was ended');
+  },
+);
 
 // @test-kind tooling: a live unrelated process does not count as a workspace CLI when a PID is reused
 test('a live unrelated process does not count as a workspace CLI when a PID is reused', async (t) => {

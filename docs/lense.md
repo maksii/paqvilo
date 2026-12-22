@@ -66,6 +66,11 @@ reload alone does not mean an edit was applied.
 - Interactive dev leaves `alert`, `confirm`, `prompt` and before-unload dialogs to the user. Owned headless dev
   dismisses alerts, confirms and prompts and accepts before-unload so navigation completes. Each dialog's type, redacted
   message and disposition appear in Activity and agent events. Attached browsers keep control of their dialogs.
+- The panel stays usable while the page shows a modal. It moves into the page's topmost modal `<dialog>` and back, and
+  focus in it is hidden from the page, so a focus trap (Bootstrap) does not take it. A listener that a page adds to
+  `window` before Lense, or a trap that polls the focused element, can still take focus.
+- A visible browser that Lense opens saves downloads to your Downloads folder and prints where. A file that cannot be
+  written there is reported as `download not saved` with the reason.
 - The **Portal / environment** row appears only when there is another target; **Go** is enabled once a different one
   is selected. Target selection in the panel commits only on Go or Enter. Leaving a local runtime for a live target, or
   opening a `caution` environment, needs an in-panel confirmation. Check the destination before confirming.
@@ -302,6 +307,10 @@ the local build over the live site, as `pac pages upload-code-site` would deploy
   laid over: the export has no deployed landing page, the portal answered the route with another document, or the
   portal and the build changed the same line (deploy to see that change).
 
+The source watcher also finds a save whose file event the operating system lost, by comparing the watched files shortly
+after it started and after a burst of events (a branch switch, for example). A saved file that another program still
+holds is read as soon as it is released; until then the pages keep its previous version, and the terminal and the event
+log of the panel say so.
 The source watcher also watches `powerpages.config.json` and the build folder it names, also before the first build
 creates it: a rebuild reloads the open tabs with the new build. A configuration Lense cannot use (a `compiledPath`
 outside the project, a missing landing page) is reported once as a session fault and the export alone is overlaid.
@@ -783,7 +792,8 @@ return `foreign_origin`; a redirect off the origin returns `origin_changed`; a b
 ### agent reload
 
 Returns page and status. Only an observed GET document with no pending navigation can reload; unknown, restored-history
-and POST documents return `unsafe_reload` (409). Reload issues an explicit GET so a form post is never repeated.
+and POST documents return `unsafe_reload` (409). A download, an empty answer (204) or a stopped navigation leaves the
+open document as it was observed. Reload issues an explicit GET so a form post is never repeated.
 
 ### agent stop
 

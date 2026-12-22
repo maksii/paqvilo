@@ -158,3 +158,109 @@ test('polling an empty queue does not save the state', async (t) => {
   await flow;
   assert.equal(value(await waiting, 'MessageText'), 'from a flow');
 });
+
+test('a request that changes nothing in a queue commits nothing', async (t) => {
+  const clock = fixedClock();
+  const { queue, store } = await startEndpoints(t, { clock });
+  const create = () => queue('PUT', '/orders', { headers: { 'x-ms-meta-owner': 'Contoso' } });
+  const receive = (query = '') => queue('GET', `/orders/messages${query}`);
+  assert.equal((await create()).status, 201);
+  const unchanged = async (run) => {
+    const revision = store.dataRevision();
+    const reply = await run();
+    assert.equal(store.dataRevision(), revision);
+    return reply;
+  };
+  const empty = async () => assert.match((await unchanged(receive)).text, /<QueueMessagesList \/>/);
+  await empty();
+  assert.equal((await unchanged(create)).status, 204);
+  assert.equal((await unchanged(() => queue('DELETE', '/orders/messages'))).status, 204);
+  for (const [query, expected] of [
+    ['?numofmessages=33', [400, 'OutOfRangeQueryParameterValue']],
+    ['?visibilitytimeout=0', [400, 'OutOfRangeQueryParameterValue']],
+  ]) {
+    const refused = await unchanged(() => receive(query));
+    assert.deepEqual([refused.status, code(refused)], expected);
+  }
+  const missing = await unchanged(() => queue('GET', '/none/messages'));
+  assert.deepEqual([missing.status, code(missing)], [404, 'QueueNotFound']);
+
+  await queue('POST', '/orders/messages?messagettl=60', message('x'));
+  assert.equal(value(await receive('?visibilitytimeout=30'), 'DequeueCount'), '1');
+  await empty(); // the message is hidden
+  clock.advance(31_000);
+  assert.equal(value(await receive('?visibilitytimeout=60'), 'DequeueCount'), '2', 'it is visible again');
+  await empty();
+  clock.advance(31_000);
+  assert.match((await receive()).text, /<QueueMessagesList \/>/);
+  assert.deepEqual(Object.values(store.state.simulator.azureQueues), [[]], 'the expired message left the state');
+  await empty();
+});
+
+test('a request that waits for a running transaction sees its outcome and commits nothing of its own', async (t) => {
+  const { queue, store } = await startEndpoints(t, { clock: fixedClock() });
+  await queue('PUT', '/orders');
+  const [key] = Object.keys(store.state.simulator.azureQueues);
+  const pending = store.transactionPending.bind(store),
+    transact = store.transact.bind(store);
+  /** Sends a request while a transaction runs, which ends with change() once the request waits for it or is answered. */
+  async function during(change, send) {
+    const started = Promise.withResolvers(),
+      finish = Promise.withResolvers();
+    const running = transact(
+      async () => {
+        started.resolve();
+        await finish.promise;
+        change(store.state.simulator);
+      },
+      { incremental: true },
+    );
+    running.catch(() => {});
+    await started.promise;
+    const { revision } = store;
+    store.transactionPending = () => {
+      finish.resolve();
+      return pending();
+    };
+    store.transact = (...args) => {
+      finish.resolve();
+      return transact(...args);
+    };
+    const reply = await send();
+    finish.resolve();
+    Object.assign(store, { transact, transactionPending: pending });
+    const committed = await running.then(
+      () => true,
+      () => false,
+    );
+    return { reply, commits: store.revision - revision - (committed ? 1 : 0) };
+  }
+  const nothing = () => {};
+  const received = await during(nothing, () => queue('GET', '/orders/messages'));
+  assert.match(received.reply.text, /<QueueMessagesList \/>/);
+  const cleared = await during(nothing, () => queue('DELETE', '/orders/messages'));
+  const created = await during(nothing, () => queue('PUT', '/orders'));
+  assert.deepEqual([cleared.reply.status, created.reply.status], [204, 204]);
+  assert.deepEqual([received.commits, cleared.commits, created.commits], [0, 0, 0]);
+
+  // A queue that the transaction removes, or would have made, is judged by what was committed.
+  const removal = (simulator) => delete simulator.azureQueues[key];
+  const made = await during(removal, () => queue('PUT', '/orders'));
+  assert.deepEqual([made.reply.status, made.commits], [201, 1]);
+  const undone = await during(
+    (simulator) => {
+      simulator.azureQueues[key.replace('orders', 'undone')] = [];
+      throw new Error('invented failure');
+    },
+    () => queue('GET', '/undone/messages'),
+  );
+  assert.deepEqual([undone.reply.status, code(undone.reply), undone.commits], [404, 'QueueNotFound', 0]);
+});
+
+test('two receivers of one message never both get it', async (t) => {
+  const { queue } = await startEndpoints(t);
+  await queue('PUT', '/orders');
+  await queue('POST', '/orders/messages', message('x'));
+  const replies = await Promise.all(Array.from({ length: 6 }, () => queue('GET', '/orders/messages')));
+  assert.equal(replies.filter((reply) => value(reply, 'MessageText') === 'x').length, 1);
+});

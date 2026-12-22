@@ -129,7 +129,18 @@ test('an element a page script creates is mapped by its property, setAttribute a
     removeAttribute(name) {
       delete this.attributes[name];
     }
+    getAttribute(name) {
+      return this.attributes[name] ?? null;
+    }
   }
+  // The client also replaces these; the browser test uses them.
+  const markupType = (...names) => {
+    const type = class {};
+    for (const name of names) Object.defineProperty(type.prototype, name, { configurable: true, set() {} });
+    return type;
+  };
+  for (const name of ['innerHTML', 'outerHTML'])
+    Object.defineProperty(Element.prototype, name, { configurable: true, set() {} });
   const elementType = (...names) => {
     const type = class extends Element {};
     for (const name of names)
@@ -147,6 +158,11 @@ test('an element a page script creates is mapped by its property, setAttribute a
     HTMLScriptElement,
     HTMLLinkElement: elementType('href', 'integrity'),
     HTMLIFrameElement: elementType('src'),
+    ShadowRoot: markupType('innerHTML'),
+    ...Object.fromEntries(
+      ['Node', 'CharacterData', 'DocumentFragment', 'Range', 'Document'].map((name) => [name, markupType()]),
+    ),
+    document: { implementation: { createHTMLDocument() {} } },
     URL,
   };
   vm.runInNewContext(await (await fetch(app.url + '/_sim-local/resources/client.js')).text(), page);

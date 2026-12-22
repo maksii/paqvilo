@@ -1,4 +1,4 @@
-// @test-kind security: a companion service with outbound: loopback-only cannot call another host by its standard clients.
+// @test-kind security: a companion service with outbound: loopback-only cannot call another host unnoticed.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -192,6 +192,118 @@ test('a rewritten request calls back when its options are left out, undefined or
   assert.deepEqual(JSON.parse(stdout), { calls: 32, answers: ['called'], direct: 200 });
 });
 
+const otherCalls = `
+import child from 'node:child_process';
+import dgram from 'node:dgram';
+import dns from 'node:dns';
+import fs from 'node:fs';
+import http2 from 'node:http2';
+import os from 'node:os';
+import { promisify } from 'node:util';
+const [name, local] = process.argv.slice(2);
+const failure = (error) => (error.cause ?? error).code + ' ' + (error.cause ?? error).message.split('Refused ')[1];
+const viaCallback = (send) => new Promise((resolve) => send((error, value) => resolve(error ? failure(error) : value)));
+const viaEvent = (target) => new Promise((resolve) => target.on('error', (error) => resolve(failure(error))));
+const viaPromise = (call) => call.then((value) => value, failure);
+const socket = () => { const made = dgram.createSocket('udp4'); made.unref(); return made; };
+const event = socket(), connecting = socket(), connected = socket();
+const eventError = viaEvent(event), connectError = viaEvent(connecting);
+event.send('x', 53, name);
+connecting.connect(53, name);
+const receiver = socket();
+await new Promise((resolve) => receiver.bind(0, '127.0.0.1', resolve));
+const { port } = receiver.address();
+await new Promise((resolve) => connected.connect(port, '127.0.0.1', resolve));
+const websocket = globalThis.WebSocket ? new Promise((resolve) => {
+  new WebSocket('wss://' + name).addEventListener('error', () => resolve('error'));
+}) : 'error';
+const tool = (...args) => { try { child.execFileSync(...args); } catch {} };
+const report = {
+  refused: {
+    lookup: await viaCallback((done) => dns.lookup(name, done)),
+    lookupPromise: await viaPromise(dns.promises.lookup(name)),
+    promisified: await viaPromise(promisify(dns.lookup)(name)),
+    resolve: await viaCallback((done) => dns.resolve4(name, done)),
+    resolver: await viaCallback((done) => new dns.Resolver().resolve(name, 'TXT', done)),
+    resolverPromise: await viaPromise(new dns.promises.Resolver().resolveMx(name)),
+    reverse: await viaCallback((done) => dns.reverse('192.0.2.1', done)),
+    service: await viaCallback((done) => dns.lookupService('192.0.2.1', 80, done)),
+    datagram: await viaCallback((done) => socket().send('x', 53, name, done)),
+    range: await viaCallback((done) => socket().send(Buffer.from('xy'), 0, 1, 53, '192.0.2.1', done)),
+    event: await eventError,
+    connect: await connectError,
+    http2: await viaEvent(http2.connect('https://' + name)),
+  },
+  websocket: await websocket,
+  allowed: {
+    own: typeof (await promisify(dns.lookup)(os.hostname())).address,
+    address: (await dns.promises.lookup('192.0.2.1')).address,
+    datagram: await viaCallback((done) => socket().send('xy', port, '127.0.0.1', done)),
+    unnamed: await viaCallback((done) => socket().send('xy', port, done)),
+    connected: await viaCallback((done) => connected.send('xyz', done)),
+    range: await viaCallback((done) => connected.send(Buffer.from('xyz'), 0, 2, done)),
+  },
+};
+if (local) {
+  // Children without the environment of this process are guarded all the same.
+  const code = "fetch('https://" + name + "').catch((error) => console.log(error.cause.code + ' ' + (process.env.OWN ?? '')))";
+  fs.writeFileSync(local + 'child.cjs', code);
+  const args = ['-e', code], bare = { env: { OWN: 'kept' }, encoding: 'utf8' };
+  report.children = [
+    child.spawnSync(process.execPath, args, bare).stdout,
+    child.execFileSync(process.execPath, args, bare),
+    child.execSync([process.execPath, local + 'child.cjs'].map((part) => JSON.stringify(part)).join(' '), bare),
+    await new Promise((resolve) => child.execFile(process.execPath, args, bare, (error, stdout) => resolve(stdout))),
+  ].map((text) => text.trim());
+  tool('contoso-tool', ['--key', 'invented-secret']);
+  await viaEvent(child.spawn('contoso-other', { env: {} }));
+  await promisify(child.exec)('contoso-shell --key invented-secret', { env: {} }).catch(() => {});
+  try { process.dlopen({ exports: {} }, local + 'contoso.node'); } catch {}
+  process.binding('tcp_wrap');
+}
+console.log(JSON.stringify(report));
+process.exit();
+`;
+
+test('lookups, datagrams and children of Node services are guarded, and what cannot be is reported', async (t) => {
+  const directory = await folder(t);
+  const script = path.join(directory, 'others.mjs');
+  fs.writeFileSync(script, otherCalls);
+  const guard = guardFor(t, [], { toolchain: null });
+  const reports = [];
+  const env = guard.environment({ PATH: process.env.PATH }, [process.execPath], (text) => reports.push(text));
+  const { stdout, stderr } = await output(process.execPath, [script, 'example.invalid', directory + path.sep], { env });
+  assert.ok(stdout, stderr);
+  const refused = (target) => 'PAQVILO_OUTBOUND_REFUSED ' + target;
+  const names = ['lookup', 'lookupPromise', 'promisified', 'resolve', 'resolver', 'resolverPromise'];
+  assert.deepEqual(JSON.parse(stdout), {
+    refused: {
+      ...Object.fromEntries(names.map((name) => [name, refused('example.invalid')])),
+      reverse: refused('192.0.2.1'),
+      service: refused('192.0.2.1'),
+      datagram: refused('example.invalid:53'),
+      range: refused('192.0.2.1:53'),
+      event: refused('example.invalid:53'),
+      connect: refused('example.invalid:53'),
+      http2: refused('example.invalid:443'),
+    },
+    websocket: 'error',
+    allowed: { own: 'string', address: '192.0.2.1', datagram: 2, unnamed: 2, connected: 3, range: 2 },
+    children: Array(4).fill('PAQVILO_OUTBOUND_REFUSED kept'),
+  });
+  guard.close();
+  const started = (program) => `it started ${program}. Only Node.js and .NET programs are guarded`;
+  assert.deepEqual(reports, [
+    started('contoso-tool'),
+    started('contoso-other'),
+    started('contoso-shell'),
+    'it loaded the native code contoso.node, whose connections are not checked',
+    'it uses the internal binding tcp_wrap of Node.js, which is not checked',
+  ]);
+  for (const text of reports) assert.ok(stderr.includes(text), stderr);
+  assert.doesNotMatch(stderr, /invented-secret/);
+});
+
 // A client library with its own agent, a proxy named by the code, and Node's own proxy support.
 const proxyCalls = `
 import http from 'node:http';
@@ -313,6 +425,10 @@ const dotnetRefusal = (kind, address) =>
   `${kind} silent InvalidOperationException: Companion service HTTP permits loopback only (outbound: loopback-only). ` +
   `Refused ${address}`;
 
+const connectionRefusal = (kind, target) =>
+  `${kind} silent InvalidOperationException: Companion service connections permit loopback only (outbound: loopback-only). ` +
+  `Refused ${target}`;
+
 test(
   '.NET services and their children reach loopback and rewritten addresses only',
   { skip: DOTNET_SKIP },
@@ -348,8 +464,8 @@ test(
       'post network POST /target/body posted',
       'webrequest network GET /target/c',
       'client network GET /direct',
-      // This handler ignores the guard's error, so its proxy is a dead address on loopback: no name is resolved.
-      /^nopropagator network SocketException: /,
+      // This handler sends no request event: the lookup of the name is refused.
+      connectionRefusal('nopropagator', 'example.invalid'),
       'nopropagator network GET /direct',
     ];
     const env = guard.environment(own, ['dotnet']);
@@ -360,11 +476,113 @@ test(
       expected.forEach((line, index) =>
         line instanceof RegExp ? assert.match(lines[index], line) : assert.equal(lines[index], line, stderr),
       );
-      assert.match(stderr, /Refused https:\/\/example\.invalid\/private\r?\n/);
+      assert.match(stderr, /Refused example\.invalid\r?\n/);
       assert.doesNotMatch(stderr, /token/);
     }
   },
 );
+
+test('.NET sockets are refused by name and other ways out are reported', { skip: DOTNET_SKIP }, async (t) => {
+  const directory = await folder(t);
+  const local = await target(t);
+  const { port } = new URL(local);
+  const program = compile(callsSource, path.join(directory, 'Calls.dll'));
+  const guard = guardFor(t, [{ from: RELAY, to: local + 'target/' }]);
+  const run = async (calls, configuration) => {
+    if (configuration) {
+      const file = program.replace(/\.dll$/, '.runtimeconfig.json');
+      const config = JSON.parse(fs.readFileSync(file, 'utf8'));
+      config.runtimeOptions.configProperties = configuration;
+      fs.writeFileSync(file, JSON.stringify(config));
+    }
+    const reports = [];
+    const env = guard.environment({ ...process.env, OWN_PROXY: local, PROGRAM: process.execPath }, ['dotnet'], (text) =>
+      reports.push(text),
+    );
+    const { stdout, stderr } = await output(toolchain.dotnet, [program, ...calls.flat()], { env });
+    // The reports are read when a file changes; the file itself is complete once the process has ended.
+    assert.deepEqual(
+      fs
+        .readFileSync(env.PAQVILO_OUTBOUND_REPORT, 'utf8')
+        .split('\n')
+        .filter((line) => line && !stderr.includes(line)),
+      [],
+      'standard error names each report',
+    );
+    return { lines: stdout.trim().split(/\r?\n/).slice(1), stderr, reports, file: env.PAQVILO_OUTBOUND_REPORT };
+  };
+  const native = 'Calls can call native code (contoso_native), whose connections are not checked';
+  const datagrams = 'sends datagrams. Their address is checked only when it is a name or when the socket is connected';
+  const named = await run([
+    ['nochecks', EXTERNAL],
+    ['nochecks', local + 'away'],
+    ['nochecks', RELAY + 'a'],
+    ['ownproxy', EXTERNAL],
+    ['ownproxy', 'http://example.invalid/plain'],
+    ['ownproxy', RELAY + 'a'],
+    ['lookup', EXTERNAL],
+    ['tcp', EXTERNAL],
+    ['tcpasync', EXTERNAL],
+    ['address', 'http://192.0.2.1:81'],
+    ['udpname', EXTERNAL],
+    ['udpconnect', 'http://192.0.2.1:53'],
+    ['nochecks', local + 'direct'],
+    ['tcp', `http://localhost:${port}`],
+    ['udpconnect', 'http://127.0.0.1:9'],
+    ['lookup', 'http://' + os.hostname()],
+  ]);
+  const network = (line) => line.replace(' silent ', ' network '); // The connection to loopback before the refused step.
+  const allowed = named.lines.splice(-4);
+  assert.deepEqual(
+    named.lines,
+    [
+      connectionRefusal('nochecks', 'example.invalid'),
+      network(connectionRefusal('nochecks', 'example.invalid')),
+      connectionRefusal('nochecks', 'relay.contoso.invalid'),
+      network(dotnetRefusal('ownproxy', 'https://example.invalid/private')),
+      network(dotnetRefusal('ownproxy', 'http://example.invalid/plain')),
+      network(dotnetRefusal('ownproxy', 'https://relay.contoso.invalid/a')),
+      ...['lookup', 'tcp', 'tcpasync'].map((kind) => connectionRefusal(kind, 'example.invalid')),
+      connectionRefusal('address', '192.0.2.1:81'),
+      connectionRefusal('udpname', 'example.invalid'),
+      connectionRefusal('udpconnect', '192.0.2.1:53'),
+    ],
+    named.stderr,
+  );
+  // The lookup of a name on this machine is no way out.
+  assert.deepEqual(
+    allowed.map((line) => line.replace(/ (?:network|resolved) /, ' ')),
+    ['nochecks GET /direct', 'tcp done', 'udpconnect done', 'lookup done'],
+  );
+  assert.deepEqual(fs.readFileSync(named.file, 'utf8').trim().split('\n'), [native]);
+
+  // What the process cannot refuse. Every address is on loopback.
+  const reported = await run([
+    ['datagram', 'http://127.0.0.1:9'],
+    ['program', local],
+  ]);
+  assert.deepEqual(reported.lines, ['datagram silent done', 'program silent done']);
+  assert.deepEqual(fs.readFileSync(reported.file, 'utf8').trim().split('\n'), [
+    native,
+    'Calls ' + datagrams,
+    'Calls starts other programs. Only Node.js and .NET programs that get the environment of this process are guarded',
+  ]);
+  const counted = await run([
+    ['gather', local],
+    ['datagram', 'http://127.0.0.1:9'],
+    ['wait', 'http://datagrams'],
+  ]);
+  assert.deepEqual(fs.readFileSync(counted.file, 'utf8').trim().split('\n'), [native, 'a library ' + datagrams]);
+
+  const silent = await run([['client', EXTERNAL]], { 'System.Diagnostics.Tracing.EventSource.IsSupported': false });
+  assert.deepEqual(silent.lines, [dotnetRefusal('client', 'https://example.invalid/private')]);
+  assert.match(
+    fs.readFileSync(silent.file, 'utf8'),
+    /^this process switches off EventSource, so only its HTTP clients/,
+  );
+  guard.close();
+  assert.ok(named.reports.includes(native) && reported.reports.length === 3, 'the reports reach the runtime');
+});
 
 test('without a .NET SDK a .NET service is refused and no .NET child starts unguarded', async (t) => {
   const guard = guardFor(t, [], { toolchain: null });
@@ -407,6 +625,7 @@ const service = `
 import dns from 'node:dns';
 import fs from 'node:fs';
 import http from 'node:http';
+import { spawnSync } from 'node:child_process';
 const resolved = [];
 const lookup = dns.lookup;
 dns.lookup = (name, options, done) => {
@@ -414,6 +633,8 @@ dns.lookup = (name, options, done) => {
   resolved.push(name);
   (done ?? options)(Object.assign(new Error('recorded'), { code: 'ENOTFOUND' }));
 };
+// Its standard error stays with this process, so only the report of the guard can tell.
+spawnSync('contoso-tool', { stdio: 'pipe' });
 const call = (url) => fetch(url).then((response) => response.text(), (error) => error.cause.code);
 const report = {
   external: await call('https://example.invalid/'),
@@ -462,10 +683,20 @@ test('the option guards a started service with the configured rewrites, and with
     JSON.stringify({ sourceRoot: defaults, sites: { portal: { source: 'portal', environments, mirage } } }),
   );
   const site = ['--config', config, '--site', 'portal'];
-  const ignored = {};
+  const ignored = {},
+    unblocked = {};
   const report = async (profile) => {
     const session = await start([...site, '--profile', profile]);
-    const { diagnostics } = await (await fetch(new URL('/_sim/api/diagnostics', fixtureStatusURL(session)))).json();
+    const read = async () =>
+      (await (await fetch(new URL('/_sim/api/diagnostics', fixtureStatusURL(session)))).json()).diagnostics;
+    const messages = (list) =>
+      list.filter(({ code }) => code === 'COMPANION_OUTBOUND_NOT_BLOCKED').map(({ message }) => message);
+    let diagnostics = await read();
+    while (profile === 'guarded' && !messages(diagnostics).some((text) => text.includes('worker'))) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      diagnostics = await read();
+    }
+    unblocked[profile] = messages(diagnostics).filter((text) => text.includes('worker'));
     ignored[profile] = diagnostics
       .filter(({ code }) => code === 'COMPANION_PROXY_IGNORED')
       .map(({ message }) => message);
@@ -491,6 +722,13 @@ test('the option guards a started service with the configured rewrites, and with
     resolved: [],
     proxy: process.env.HTTPS_PROXY ?? null,
     switches: ['NODE_OPTIONS', 'DOTNET_STARTUP_HOOKS', 'PAQVILO_OUTBOUND_REWRITES'],
+  });
+  assert.deepEqual(unblocked, {
+    open: [],
+    guarded: [
+      'Companion service worker: outbound: loopback-only cannot block a part of it: it started contoso-tool. ' +
+        'Only Node.js and .NET programs are guarded.',
+    ],
   });
   if (toolchain)
     assert.deepEqual((await fs.promises.readFile(path.join(directory, 'dotnet.txt'), 'utf8')).trim().split(/\r?\n/), [

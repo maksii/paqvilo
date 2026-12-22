@@ -504,7 +504,7 @@ async function composeOrganizationRuntime({
   // principal context (dataverse-principal-context.mjs), every other caller through the host query scope
   // (dataverse-conditions.mjs runWithQueryResolvers); the module then reports its query operators at behaviour.
   if (api.hierarchy?.resolve) {
-    store.hierarchyResolver = (table, id, mode) => api.hierarchy.resolve(table, id, mode);
+    store.hierarchyResolver = (table, id, mode, trees) => api.hierarchy.resolve(table, id, mode, trees);
     api.hierarchyQueryWired = true;
   }
   // Plug-in SDK values type the platform columns a Solution export omits (createdon, transactioncurrencyid,

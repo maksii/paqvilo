@@ -712,6 +712,39 @@ test('an owned runtime that stays silent past the start-up bound refuses the sta
   assert.deepEqual(launch.launched, []);
 });
 
+// @test-kind contract: a computer too slow for the limit is told which limit to raise, not that a runtime is silent
+for (const running of [false, true])
+  test(`preparation that takes longer than the start-up limit names the limit${running ? ', not the running runtime' : ''}`, async (t) => {
+    const { root, paths } = await fixture(t);
+    let asked = 0;
+    const url = await probedRuntime(t, (res) => {
+      asked++;
+      answerReady(res);
+    });
+    if (running) await ownRuntime(paths, INJECTED_IDENTITY, url);
+    let now = 1_000_000;
+    const launch = ownedLaunch(paths);
+    launch.options.now = () => now;
+    // Source discovery takes 1400 ms of controlled time against a limit of 1000 ms.
+    const phase = (name) => {
+      if (name === 'existing runtime and ownership') now += 1400;
+    };
+    const pending = start(
+      modelDrivenConfig(root),
+      { port: '0', 'startup-timeout': '1000', startup: { phase } },
+      launch.options,
+    );
+    settleWithTest(t, pending);
+    await assert.rejects(pending, (error) => {
+      assert.match(error.message, /^Source discovery and ownership checks took 1400 ms/);
+      assert.match(error.message, /--startup-timeout 1000 ms, or mirage\.startupTimeout/);
+      assert.match(error.message, /no runtime was started\. Raise the limit\./);
+      return true;
+    });
+    assert.deepEqual(launch.launched, []);
+    assert.equal(asked, 0);
+  });
+
 // @test-kind contract: once the owned runtime's process has exited, the start launches a new runtime
 test('an owned runtime whose process exits while it is awaited is replaced by a new launch', async (t) => {
   const { root, paths } = await fixture(t);

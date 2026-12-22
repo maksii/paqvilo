@@ -7,6 +7,7 @@ import { createReadStream, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { runInSteps } from './cooperative.mjs';
+import { everyFile } from './source-changes.mjs';
 import { assertProjectOutput } from './project-output.mjs';
 import { types } from 'node:util';
 
@@ -91,22 +92,39 @@ const digestCache = new Map();
  * when a file changed too recently for its stat to prove it unchanged (recordedStamp).
  * `inSteps` reads the files in short synchronous steps: a runtime that answers requests meanwhile
  * needs far fewer turns for that than for many small asynchronous reads. `bytes` (a SourceBytes)
- * keeps the small files for the next digest, which then opens only the ones that changed.
+ * keeps the small files for the next digest, which then opens only the ones that changed. When it follows a file
+ * watcher, the next digest also lists no folder and checks only the reported files.
  */
 export async function sourceDirectoryDigest(dir, { inSteps = false, bytes = null } = {}) {
-  const root = path.resolve(dir);
-  const files = await directoryFiles(root, { skip: DIGEST_SKIP, concurrency: 1024 });
-  const stamps = await mapLimit(files, 1024, async (file) => {
+  const pass = bytes?.begin();
+  let digest = null;
+  try {
+    digest = await digestPass(path.resolve(dir), pass, inSteps);
+  } finally {
+    if (digest === null) pass?.fail();
+  }
+  return digest;
+}
+
+async function digestPass(root, pass, inSteps) {
+  const listed = pass?.listed(root);
+  const files = listed?.files ?? (await directoryFiles(root, { skip: DIGEST_SKIP, concurrency: 1024 }));
+  const stampOf = async (file) => {
     const stat = await fs.stat(file, { bigint: true });
     return recordedStamp(
       stat,
       `${path.relative(root, file)}\0${stat.size}\0${stat.mtimeNs}\0${stat.ctimeNs}\0${stat.ino}`,
     );
-  });
+  };
+  const stamps = listed ? [...listed.stamps] : await mapLimit(files, 1024, stampOf);
+  for (const index of listed?.changed ?? []) stamps[index] = await stampOf(files[index]);
+  pass?.list(root, files, stamps);
   const signature = createHash('sha256').update(stamps.join('\n')).digest('hex');
   const cached = digestCache.get(root);
-  if (cached?.signature === signature) return cached.digest;
-  const pass = bytes?.begin();
+  if (cached?.signature === signature) {
+    pass?.keepAll();
+    return cached.digest;
+  }
   const digest = inSteps
     ? await runInSteps(digestSteps(root, files, stamps, pass))
     : await digestFiles(root, files, stamps, pass);
@@ -115,6 +133,8 @@ export async function sourceDirectoryDigest(dir, { inSteps = false, bytes = null
   return digest;
 }
 
+// Files hashed as one block, which is kept while none of them changes.
+const DIGEST_BLOCK = 128;
 const KEPT_FILE_BYTES = 64 * 1024;
 const KEPT_TOTAL_BYTES = 32 * 1024 * 1024;
 /**
@@ -124,10 +144,22 @@ const KEPT_TOTAL_BYTES = 32 * 1024 * 1024;
  */
 export class SourceBytes {
   #kept = new Map();
+  #listing = null;
+  #blocks = new Map();
+  #changes;
+
+  constructor({ changes = everyFile } = {}) {
+    this.#changes = changes;
+  }
+
   begin() {
-    const known = this.#kept,
-      current = new Map();
-    let total = 0;
+    const pass = this.#changes.begin(),
+      known = this.#kept,
+      knownBlocks = this.#blocks,
+      current = new Map(),
+      blocks = new Map();
+    let total = 0,
+      listing = null;
     /** `stamp` has to be taken before the bytes were read. */
     const keep = (file, stamp, body) => {
       if (body.length > KEPT_FILE_BYTES || total + body.length > KEPT_TOTAL_BYTES) return;
@@ -143,30 +175,72 @@ export class SourceBytes {
         keep(file, stamp, found.body);
         return found.body;
       },
+      /** The files and stamps of the last digest, and which to check again; null when the folder has to be listed. */
+      listed: (root) => {
+        const last = this.#listing;
+        if (last?.root !== root || !pass.sameListing(last.files)) return null;
+        const changed = last.files.keys().filter((index) => !pass.unchanged(last.files[index], last.stamps[index]));
+        return { ...last, changed: [...changed] };
+      },
+      list(root, files, stamps) {
+        listing = { root, files, stamps };
+      },
+      /** The digest input of a run of files: what the last digest composed for the same stamps, or `compose()`. */
+      block(key, compose) {
+        const block = knownBlocks.get(key) ?? compose();
+        blocks.set(key, block);
+        return block;
+      },
       finish: () => {
         this.#kept = current;
+        this.#blocks = blocks;
+        this.#listing = listing;
+        pass.end(true);
       },
+      /** For a digest that is known without the bytes. */
+      keepAll: () => {
+        this.#listing = listing;
+        pass.end(true);
+      },
+      fail: () => pass.end(false),
     };
   }
 }
 
+const NUL = Buffer.from('\0');
+const digestInput = (root, file, bytes) => [
+  Buffer.from(path.relative(root, file).replaceAll('\\', '/')),
+  NUL,
+  bytes,
+  NUL,
+];
 function digestFile(hash, root, file, bytes) {
-  hash.update(path.relative(root, file).replaceAll('\\', '/'));
-  hash.update('\0');
-  hash.update(bytes);
-  hash.update('\0');
+  for (const part of digestInput(root, file, bytes)) hash.update(part);
 }
 
 function* digestSteps(root, files, stamps, bytes) {
   const hash = createHash('sha256');
-  for (const [index, file] of files.entries()) {
-    let body = bytes?.recall(file, stamps[index]);
+  const bodyOf = (file, stamp) => {
+    let body = bytes?.recall(file, stamp);
     if (!body) {
       body = readFileSync(file);
-      bytes?.keep(file, stamps[index], body);
+      bytes?.keep(file, stamp, body);
     }
-    digestFile(hash, root, file, body);
-    yield;
+    return body;
+  };
+  for (let start = 0; start < files.length; start += DIGEST_BLOCK) {
+    const run = files.slice(start, start + DIGEST_BLOCK),
+      runStamps = stamps.slice(start, start + DIGEST_BLOCK),
+      bodies = [];
+    for (const [index, file] of run.entries()) {
+      bodies.push(bodyOf(file, runStamps[index]));
+      yield;
+    }
+    const compose = () => Buffer.concat(run.flatMap((file, index) => digestInput(root, file, bodies[index])));
+    // Hashing one block costs far less than four calls for each file in it.
+    if (bytes && bodies.every((body) => body.length <= KEPT_FILE_BYTES))
+      hash.update(bytes.block(runStamps.join('\n'), compose));
+    else for (const [index, file] of run.entries()) digestFile(hash, root, file, bodies[index]);
   }
   return hash.digest('hex');
 }

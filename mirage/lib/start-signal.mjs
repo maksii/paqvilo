@@ -12,6 +12,19 @@ export function assertSignal(call, signal) {
     throw new TypeError(`${call} requires signal to be an AbortSignal.`);
 }
 
+/**
+ * The caller's signal for the time of one start. What the start leaves running (a reload reads the sources in the same
+ * phases) keeps this signal, so `release()` cuts it off from the caller's: a later abort has no effect.
+ */
+export function startSignal(signal) {
+  if (!signal) return { signal, release() {} };
+  const controller = new AbortController();
+  const forward = () => controller.abort(signal.reason);
+  if (signal.aborted) forward();
+  else signal.addEventListener('abort', forward, { once: true });
+  return { signal: controller.signal, release: () => signal.removeEventListener('abort', forward) };
+}
+
 /** Aborts with the first of the signals. A missing one is left out. */
 export const firstSignal = (...signals) => AbortSignal.any(signals.filter(Boolean));
 
@@ -21,7 +34,7 @@ export function throwIfAborted(signal) {
 
 /**
  * Runs `work`, and rejects with an AbortError when the signal aborted before it finished. A result that came in the
- * meantime goes to `discard`, which closes it. An error that the abort caused, or that hid it, becomes the `cause`.
+ * meantime goes to `discard`, which closes it. Whatever error the abort led to, `cause` is the caller's own reason.
  */
 export async function abortable(signal, work, discard = () => {}) {
   throwIfAborted(signal);
@@ -29,9 +42,9 @@ export async function abortable(signal, work, discard = () => {}) {
   try {
     result = await work();
   } catch (error) {
-    if (!signal?.aborted || error?.name === 'AbortError') throw error;
+    if (!signal?.aborted) throw error;
     const { cleanupErrors } = error ?? {};
-    throw Object.assign(abortError(error), cleanupErrors && { cleanupErrors });
+    throw Object.assign(abortError(signal.reason), cleanupErrors && { cleanupErrors });
   }
   if (signal?.aborted) await discard(result);
   throwIfAborted(signal);

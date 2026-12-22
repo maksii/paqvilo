@@ -46,6 +46,7 @@ import {
   pluginContextValues,
 } from './plugin-message-values.mjs';
 import {
+  executionFrames,
   pluginExecutionLifetime,
   pluginInvocationDepth,
   pluginInvocationSdkParent,
@@ -97,7 +98,6 @@ const sdkTargetRecord = (value) => {
     for (const key of Object.keys(copy)) if (isPrivateRowColumn(key)) delete copy[key];
   return copy;
 };
-const executionFrames = new WeakMap();
 function preValidationSnapshot(frame, values, images) {
   return {
     $type: 'ExecutionContext',

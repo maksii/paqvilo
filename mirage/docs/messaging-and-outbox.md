@@ -62,6 +62,8 @@ Automate:
 
 - A flow reads the base64 of the exact body bytes, whoever sent the message. Use `base64ToString()` or `base64ToBinary()`.
 - A flow writes base64, for example with `base64()`. Receivers get the decoded bytes.
+- A file that another action answered, `{ "$content-type", "$content" }`, is sent as its bytes. Its content type is not
+  taken over: set `ContentType`.
 - Text that is not valid base64 is sent as it is. This keeps flows working that send plain text.
 - Some plain text is also valid base64, for example `test`. With a text, JSON or XML `ContentType` it stays text when its
   decoded bytes are not UTF-8. Use `base64()` to be certain.
@@ -325,4 +327,5 @@ separators, ends in `authvalue`, `connectionstring`, `password`, `pwd`, `secret`
 `subscriptionkey`, or contains `functionskey`, has its value replaced with `[redacted]`, as does the `value` of a
 `{ key, value }` pair whose `key` is credential-named. The bare field `key` and `sharedaccesskeyname` never match.
 Free-text fields (`body`, `subject`, `message`, `description`, `reason` and similar) are also masked for embedded
-connection strings and credential headers.
+connection strings, credential headers and the other credentials that [traces mask in
+text](tracing.md#privacy-and-redaction).

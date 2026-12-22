@@ -11,6 +11,7 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { isAlive } from '../lense/process-identity.mjs';
+import { isRunning } from './helpers/process-state.mjs';
 import { holdLoopbackPort } from '../mirage/lib/loopback-port.mjs';
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import { cli, workspace } from './mirage-stop-workspace.mjs';
@@ -128,7 +129,7 @@ test(
     const stop = await run(['mirage', 'stop', ...target, '--json']);
     assert.equal(stop.status, 0, stop.stderr);
     assert.deepEqual(JSON.parse(stop.stdout).endedServices, [{ name: 'worker', pid: pids[0] }]);
-    assert.deepEqual(pids.map(isAlive), [false, false], 'they have ended when stop returns');
+    assert.deepEqual(await Promise.all(pids.map(isRunning)), [false, false], 'they have ended when stop returns');
   },
 );
 
@@ -140,10 +141,10 @@ test('after a kill, the next start ends the companion services of the old runtim
   await ended([pid]);
   await start([...target, '--profile', 'team']);
   const current = await services();
-  assert.deepEqual(old.map(isAlive), [false, false]);
+  assert.deepEqual(await Promise.all(old.map(isRunning)), [false, false]);
   assert.ok(current.every(isAlive), 'the services of the new runtime run');
   assert.equal((await run(['mirage', 'stop', ...target])).status, 0);
-  assert.deepEqual(current.map(isAlive), [false, false]);
+  assert.deepEqual(await Promise.all(current.map(isRunning)), [false, false]);
 });
 
 test('after a kill, the preStart commands run once the old services have ended', { skip: POSIX_ONLY }, async (t) => {
@@ -153,7 +154,7 @@ test('after a kill, the preStart commands run once the old services have ended',
   process.kill(pid, 'SIGKILL');
   await ended([pid]);
   await start([...target, '--profile', 'built']);
-  assert.deepEqual(old.map(isAlive), [false, false]);
+  assert.deepEqual(await Promise.all(old.map(isRunning)), [false, false]);
   assert.ok((await services()).every(isAlive), 'the services of the new runtime run');
 });
 
@@ -193,7 +194,7 @@ test('SIGINT sent only to the launcher of mirage serve stops the runtime', { ski
   child.kill('SIGINT');
   assert.deepEqual(await closed, [0, null], output.stderr);
   await assert.rejects(fetch(url), /fetch failed/);
-  assert.deepEqual(pids.map(isAlive), [false, false]);
+  assert.deepEqual(await Promise.all(pids.map(isRunning)), [false, false]);
   assert.deepEqual((await notes(file)).slice(1), ['SIGTERM']);
 });
 
@@ -208,7 +209,7 @@ test('mirage stop says what the runtime waits for, and keeps its JSON clean', { 
     new RegExp(`^mirage +pid ${pid} is still stopping: waiting for 1 companion service\\.$`, 'm'),
   );
   assert.match(stop.stderr, /Press Ctrl\+C to end it without waiting\./);
-  assert.deepEqual(pids.map(isAlive), [false]);
+  assert.deepEqual(await Promise.all(pids.map(isRunning)), [false]);
 });
 
 test('a terminal sees what serve waits for, and the next Ctrl+C ends it', { skip: POSIX_ONLY }, async (t) => {
@@ -228,7 +229,7 @@ test('a killed launcher of mirage serve ends the runtime and its services', { sk
   child.kill('SIGKILL');
   assert.deepEqual(await closed, [null, 'SIGKILL'], output.stderr);
   await assert.rejects(fetch(url), /fetch failed/);
-  assert.deepEqual(pids.map(isAlive), [false, false]);
+  assert.deepEqual(await Promise.all(pids.map(isRunning)), [false, false]);
   assert.deepEqual((await notes(file)).slice(1), ['SIGTERM'], 'one cleanup');
 });
 
@@ -238,7 +239,7 @@ test('Ctrl+C in a terminal, sent to the whole process group, still cleans up onc
   process.kill(-child.pid, 'SIGINT');
   assert.deepEqual(await closed, [0, null], output.stderr);
   assert.doesNotMatch(output.stderr, /forc/i);
-  assert.deepEqual(pids.map(isAlive), [false, false]);
+  assert.deepEqual(await Promise.all(pids.map(isRunning)), [false, false]);
   assert.deepEqual((await notes(file)).slice(1), ['SIGTERM'], 'one cleanup');
 });
 
@@ -272,7 +273,7 @@ process.stderr.write = (chunk, ...rest) => {
     const exit = await once(child, 'close');
     const pids = await services();
     assert.deepEqual(exit, [0, null], stderr);
-    assert.deepEqual(pids.map(isAlive), [false, false]);
+    assert.deepEqual(await Promise.all(pids.map(isRunning)), [false, false]);
     assert.deepEqual((await notes(file)).slice(1), ['SIGTERM'], 'one cleanup');
   },
 );

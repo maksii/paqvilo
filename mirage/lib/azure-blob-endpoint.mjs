@@ -15,6 +15,7 @@ import {
   xmlText,
   xmlValues,
 } from './azure-storage-http.mjs';
+import { releaseBody } from './storage-provider.mjs';
 import { validBlobContainer } from './storage-settings.mjs';
 
 const MAX_BLOCKS = 50_000;
@@ -453,13 +454,19 @@ export function blobRoutes({ blobs, origin }) {
       if (query.get(override)) reply[name] = overrideText(name, query.get(override));
     reply['content-length'] = range ? range.end - range.start + 1 : blob.size;
     if (req.method === 'HEAD') return { status: 200, headers: { ...reply, 'content-length': blob.size } };
-    const { body } = await blobs.read(...at(context), range ? { range } : {});
+    const checked = range !== null && headers['x-ms-range-get-content-md5'] === 'true';
+    if (checked && reply['content-length'] > MAX_CHECKED_RANGE) throw fail('OutOfRangeQueryParameterValue');
+    const { body, etag } = await blobs.read(...at(context), range ? { range } : {});
+    // Replaced since: these bytes do not belong to the length, range and headers above.
+    if (etag !== blob.etag && (await blobs.head(...at(context)))?.etag !== blob.etag) {
+      releaseBody(body);
+      return download(context, req);
+    }
     if (!range) return { status: 200, headers: reply, body };
     reply['content-range'] = `bytes ${range.start}-${range.end}/${blob.size}`;
     if (reply['content-md5']) reply['x-ms-blob-content-md5'] = reply['content-md5'];
     delete reply['content-md5'];
-    if (headers['x-ms-range-get-content-md5'] !== 'true') return { status: 206, headers: reply, body };
-    if (reply['content-length'] > MAX_CHECKED_RANGE) throw fail('OutOfRangeQueryParameterValue');
+    if (!checked) return { status: 206, headers: reply, body };
     const chunks = [];
     for await (const chunk of body) chunks.push(chunk);
     const bytes = Buffer.concat(chunks);

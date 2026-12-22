@@ -24,6 +24,7 @@ import { createSimulator } from '../server.mjs';
 import { calledFrom } from './support/timer-origin.mjs';
 import { isExactNumeric, stringifyExactJson } from '../lib/exact-numeric.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { permissionOption } from './support/permission-option.mjs';
 
 // @test-kind security: a flow file that grows during import is refused, so an oversized file is never imported
 test('modern flow imports bound the opened file and reject growth during its read', async (t) => {
@@ -250,8 +251,11 @@ test('cold server-logic worker startup does not consume the exported-code execut
   const program = path.join(dir, 'invoke.mjs');
   await fs.writeFile(
     program,
-    `import {Worker} from 'node:worker_threads';
+    `import workerThreads,{Worker} from 'node:worker_threads';
+import {syncBuiltinESMExports} from 'node:module';
 import {runExportedServerLogic} from ${JSON.stringify(new URL('../lib/exported-operations.mjs', import.meta.url).href)};
+workerThreads.Worker=class extends Worker{constructor(file,options){super(file,{...options,execArgv:['--import',${JSON.stringify(pathToFileURL(preload).href)}]});}};
+syncBuiltinESMExports();
 let ready=false;const limits=[];
 const emit=Worker.prototype.emit;
 Worker.prototype.emit=function(name,...args){if(name==='message'&&args[0]?.kind==='ready')ready=true;return emit.call(this,name,...args);};
@@ -261,8 +265,8 @@ const started=performance.now();
 const value=await runExportedServerLogic({record:${JSON.stringify(record)},portal:{},store:{state:{}},timeout:1000});
 console.log(JSON.stringify({value,elapsed:performance.now()-started,limits}));`,
   );
-  // The preload is inherited by the real Worker: its bootstrap alone exceeds the execution limit.
-  const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, program], {
+  // The program gives the real Worker this preload: its bootstrap alone exceeds the execution limit.
+  const result = spawnSync(process.execPath, [program], {
     encoding: 'utf8',
     windowsHide: true,
     timeout: CLI_HANG_GUARD_MS,
@@ -274,6 +278,73 @@ console.log(JSON.stringify({value,elapsed:performance.now()-started,limits}));`,
   assert.equal(answer.limits[0].ready, true, 'the execution limit is armed only when the worker is ready');
   assert.ok(answer.limits[0].at >= BOOTSTRAP_DELAY_MS, 'the worker bootstrap is not charged to the execution limit');
   assert.ok(answer.elapsed >= BOOTSTRAP_DELAY_MS, 'the execution completed after the delayed worker bootstrap');
+});
+
+// More memory than the server-logic worker has, taken in every thread that loads it.
+const HEAVY_PRELOAD = 'globalThis.held = Array.from({ length: 6_000_000 }, (_, index) => index + 0.5);';
+test('a preload of the process does not take the memory of a large server-logic call', async (t) => {
+  const { dir, record } = await source(
+    t,
+    'function post(){return String(JSON.parse(Server.Context.Body).text.length);}',
+  );
+  const preload = path.join(dir, 'heavy.mjs'),
+    program = path.join(dir, 'large.mjs');
+  await fs.writeFile(preload, HEAVY_PRELOAD);
+  await fs.writeFile(
+    program,
+    `import {runExportedServerLogic} from ${JSON.stringify(new URL('../lib/exported-operations.mjs', import.meta.url).href)};
+const body=JSON.stringify({text:'a'.repeat(2_200_000)});
+console.log(await runExportedServerLogic({record:${JSON.stringify(record)},portal:{},store:{state:{}},method:'POST',body}));`,
+  );
+  const option = `--import=${pathToFileURL(preload).href}`,
+    given = process.env.NODE_OPTIONS ?? '';
+  for (const [label, argv, nodeOptions] of [
+    ['none', [], given],
+    ['--import', [option], given],
+    ['NODE_OPTIONS', [], `${given} ${option}`.trim()],
+  ]) {
+    const result = spawnSync(process.execPath, [...argv, program], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: CLI_HANG_GUARD_MS,
+      env: { ...process.env, NODE_OPTIONS: nodeOptions },
+    });
+    assert.equal(result.stdout.trim(), '2200000', `${label}: ${result.stderr || result.error?.message}`);
+  }
+});
+
+// @test-kind security: a process under the Node.js permission model does not start its server logic without it
+test('the server-logic worker keeps the permission model of the process', async (t) => {
+  const { dir, record } = await source(
+    t,
+    // Reads the worker's own process: trusted code can, the worker is no sandbox.
+    "function get(){return String(Boolean(Server.Logger.Log.constructor('return process')().permission));}",
+  );
+  const program = path.join(dir, 'permission.mjs');
+  await fs.writeFile(
+    program,
+    `import {runExportedServerLogic} from ${JSON.stringify(new URL('../lib/exported-operations.mjs', import.meta.url).href)};
+console.log(await runExportedServerLogic({record:${JSON.stringify(record)},portal:{},store:{state:{}}}));`,
+  );
+  for (const [options, expected] of [
+    [[], 'false'],
+    [[permissionOption, '--allow-worker', '--allow-fs-read=*'], 'true'],
+  ]) {
+    const result = spawnSync(process.execPath, [...options, program], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: CLI_HANG_GUARD_MS,
+    });
+    assert.equal(result.stdout.trim(), expected, result.stderr || result.error?.message);
+  }
+});
+
+test('server logic that fills its memory names the operation and the limit', async (t) => {
+  const { record } = await source(t, 'function get(){const held=[];for(;;)held.push(new Array(100000).fill(1.5));}');
+  await assert.rejects(runExportedServerLogic({ record, portal: {}, store: store(), timeout: 60_000 }), {
+    code: 'ServerLogicFailed',
+    message: `Server logic ${record.name} (get) reached its memory limit of 32 MB.`,
+  });
 });
 
 test('a local run is bounded at 5 s by default, and an explicit timeout sets the bound up to the site limit', async (t) => {

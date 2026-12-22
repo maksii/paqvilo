@@ -1742,7 +1742,7 @@ test('diagnostic/default mode: math filters promote real operands to decimal, di
   assert.equal(await render('{{ -5 | abs }}|{{ 5 | at_least: 7 }}|{{ 5 | at_most: 3 }}'), '5|7|3');
 });
 
-// @test-kind contract: request.params is the request's cookies, then form values, then query values (ASP.NET order), and the runtime's own session, visitor and anti-forgery cookies never reach a template.
+// @test-kind contract: request.params reads a cookie by its name only, below form and query values (ASP.NET order); the collection as a whole lists no cookie, and the runtime's own session, visitor and anti-forgery cookies never reach a template.
 test('request.params carries cookies below form and query values and never the runtime cookies', async (t) => {
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'liquid-params-cookies-'));
   ownedFixture(t).remove(() => fs.rm(dir, { recursive: true, force: true }));
@@ -1755,7 +1755,7 @@ test('request.params carries cookies below form and query values and never the r
     'page-templates/Main.pagetemplate.yml': 'adx_pagetemplateid: main\nadx_webtemplateid: main',
     'web-templates/Main.webtemplate.yml': 'adx_webtemplateid: main\nadx_name: Main',
     'web-templates/Main.webtemplate.source.html':
-      '<p id="theme">{{ request.params.theme }}</p>{% assign all = request.params | json %}{{ all | escape }}',
+      '<p id="theme">{{ request.params.theme }}</p><p id="color">{{ request.params["color"] }}</p>{% assign all = request.params | json %}{{ all | escape }}',
   };
   for (const [name, body] of Object.entries(files)) {
     await fs.mkdir(path.dirname(path.join(dir, name)), { recursive: true });
@@ -1780,7 +1780,8 @@ test('request.params carries cookies below form and query values and never the r
   assert.match(cookieOnly, /<p id="theme">dark<\/p>/);
   const page = await (await fetch(`${app.url}/?theme=light`, { headers: { cookie } })).text();
   assert.match(page, /<p id="theme">light<\/p>/);
-  assert.match(page, /&quot;color&quot;:&quot;blue&quot;/);
+  assert.match(page, /<p id="color">blue<\/p>/);
+  assert.match(page, /\{&quot;theme&quot;:&quot;light&quot;\}/, 'the collection holds the query value and no cookie');
   assert.doesNotMatch(page, /&quot;theme&quot;:&quot;dark&quot;/);
   for (const secret of [
     sessionName,
@@ -1797,7 +1798,7 @@ test('request.params carries cookies below form and query values and never the r
   }
 });
 
-// @test-kind unproven: the culture currency patterns come from Intl and the culture table, not from a recorded portal case.
+// @test-kind unproven: the culture data is the .NET Framework recording of the plug-in sandbox (mirage/lib/clr-sandbox-cultures.json), not a recorded portal case.
 test('currency formats in the culture of its language argument and refuses a culture with no resources', () => {
   const { currency } = createFilters({});
   assert.equal(currency(10), '$10.00');
@@ -1818,16 +1819,16 @@ test('currency with en-US matches the tag-less path for a negative amount', () =
   assert.equal(currency(-12.5, 'en-US'), currency(-12.5, ''));
 });
 
-// @test-kind unproven: the .NET negative currency pattern 8 (-n $) is confirmed on Microsoft Learn for de-DE; the no-break space before the symbol is ICU output, not confirmed from Learn.
-test('de-DE negative currency puts the symbol after the number, with a no-break space', () => {
+// @test-kind unproven: the recorded .NET Framework data of the plug-in sandbox (mirage/lib/clr-sandbox-cultures.json) has pattern 8 (-n $) with an ordinary space for de-DE; no portal recording covers it.
+test('de-DE negative currency puts the symbol after the number, with a space', () => {
   const { currency } = createFilters({});
-  assert.equal(currency(-12.5, 'de-DE'), `-12,50${String.fromCharCode(0xa0)}€`);
+  assert.equal(currency(-12.5, 'de-DE'), '-12,50 €');
 });
 
-// @test-kind unproven: fr-FR negative currency is ICU output; its .NET NLS group separator and symbol spacing are not confirmed from Microsoft Learn.
-test('fr-FR negative currency puts the symbol after the number, with a no-break space', () => {
+// @test-kind unproven: the recorded .NET Framework data of the plug-in sandbox (mirage/lib/clr-sandbox-cultures.json) has a no-break space as the fr-FR group separator and an ordinary space before the symbol; no portal recording covers it.
+test('fr-FR negative currency puts the symbol after the number, with a space', () => {
   const { currency } = createFilters({});
-  assert.equal(currency(-12.5, 'fr-FR'), `-12,50${String.fromCharCode(0xa0)}€`);
+  assert.equal(currency(-1234.5, 'fr-FR'), `-1${String.fromCharCode(0xa0)}234,50 €`);
 });
 
 // ---- Multi-select columns on the Liquid paths, and attribute_type names

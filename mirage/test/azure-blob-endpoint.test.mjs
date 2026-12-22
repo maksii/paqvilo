@@ -5,6 +5,10 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { blobRoutes } from '../lib/azure-blob-endpoint.mjs';
+import { createBlobStore } from '../lib/azure-blob-store.mjs';
+import { DataStore, emptyState } from '../lib/data.mjs';
+import { createMemoryStorage } from '../lib/storage-memory.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.mjs';
 import { startEndpoints, signText } from './support/azure-endpoints.mjs';
 
@@ -96,6 +100,43 @@ test('conflicts, conditions, ranges and missing resources answer as the service 
   assert.deepEqual([past.status, code(past), past.headers['content-range']], [416, 'InvalidRange', 'bytes */5']);
   assert.equal((await blob('DELETE', '/orders/a')).status, 202);
   assert.equal((await blob('DELETE', '/orders?restype=container')).status, 202);
+});
+
+test('a blob that is replaced while its download starts arrives whole, as one version', async () => {
+  const blobs = createBlobStore({
+    store: await new DataStore({ state: emptyState() }).init(),
+    bindings: [],
+    providerOf: (
+      (storage) => () =>
+        storage
+    )(createMemoryStorage()),
+    defaultStorage: 'memory',
+  });
+  const place = ['contoso', 'orders', 'a.txt'];
+  const write = (body, contentType) => blobs.put(...place, Buffer.from(body), { contentType }, () => {});
+  await blobs.createContainer('contoso', 'orders', {});
+  for (const [headers, status, expected] of [
+    [{}, 200, 'the second version'],
+    [{ 'x-ms-range': 'bytes=4-' }, 206, 'second version'],
+    [{ 'x-ms-range': 'bytes=4-', 'x-ms-range-get-content-md5': 'true' }, 206, 'second version'],
+  ]) {
+    await write('first', 'text/plain');
+    let reads = 0;
+    const replaced = async (...args) => {
+      if (++reads === 1) await write('the second version', 'text/html');
+      return blobs.read(...args);
+    };
+    const route = blobRoutes({ blobs: { ...blobs, read: replaced }, origin: () => '' });
+    const request = { method: 'GET', query: new URLSearchParams(), path: place.slice(1), headers, account: place[0] };
+    const reply = await route(request).run({ method: 'GET', headers }, {});
+    const chunks = [];
+    for await (const chunk of Buffer.isBuffer(reply.body) ? [reply.body] : reply.body) chunks.push(chunk);
+    assert.equal(Buffer.concat(chunks).toString(), expected);
+    assert.deepEqual(
+      [reply.status, reply.headers['content-length'], reply.headers['content-type'], reads],
+      [status, expected.length, 'text/html', 2],
+    );
+  }
 });
 
 // @test-kind observation: index tag rules recorded from Azure Blob Storage with its .NET client on 2026-12-22.

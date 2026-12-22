@@ -343,7 +343,9 @@ target answers 401 `0x80040225`; an unknown `MSCRMCallerID` answers 404 `0x80040
 (`Code`, `Description`, `ErrorCode`, ...), not the envelope. Metadata writes and metadata messages (table, column,
 relationship, option set and key definitions, publish, solution import, export and component messages) check the
 privilege against the intersection of the caller's and the impersonated user's privileges: an administrator
-impersonating a user without it gets 403 `0x80040220` naming the impersonated principal.
+impersonating a user without it gets 403 `0x80040220` naming the impersonated principal. A row needs both users as
+well, each by a privilege or by a share with that user or one of its teams: a row shared with only one of them is not
+reachable unless the other reaches it by a privilege.
 
 ### Creating related rows
 
@@ -485,6 +487,9 @@ registered operation of such a name answers as usual. Any other name keeps the 4
 platform itself uses. This was recorded for `Send`, `Import`, `UtcTimeFromLocalTime`, `ExecuteFetch` and
 `RetrieveMembersTeam`. Mirage runs `ExecuteFetch` over SOAP.
 
+When such a 404 names a platform message that Mirage does not run on the Web API, the diagnostics list
+(`/_sim/api/diagnostics`) has one `OPERATION_NOT_SIMULATED` warning with the name in `operation`. A mistyped name has none.
+
 ### Records and bulk
 
 - Create, read, update, delete and upsert. Upsert by alternate key (`PATCH /<set>(<key>=<value>)` without `If-Match`,
@@ -526,13 +531,16 @@ answers a SOAP fault (HTTP 500):
   `*Multiple` messages run the Web API actions of the same names: `DeleteMultiple` works on elastic tables only, and
   `UpsertMultiple` answers one `UpsertResponse` (`RecordCreated`, `Target`) for each target. On a standard
   table `DeleteMultiple` faults with -2147220933 (`0x8004023b`) and deletes nothing, as recorded. `CreateMultiple` and
-  `UpsertMultiple` were recorded on standard and elastic tables; the XML of the answers is not compared yet.
+  `UpsertMultiple` were recorded on standard and elastic tables. On an elastic table these three messages answer no
+  `x-ms-session-token`, as recorded; a write of one row does.
 - Queries: `QueryExpression`, `QueryByAttribute` and `FetchExpression`, run as FetchXML.
 - Metadata: `RetrieveEntity`, `RetrieveAttribute`, `RetrieveAllEntities`, `RetrieveOptionSet`,
   `RetrieveAllOptionSets`, `RetrieveRelationship` and `RetrieveMetadataChanges` (typed nested metadata queries and
   deletion stamps).
 - Any registered Web API action or function, named by `RequestName` on a generic `OrganizationRequest`
-  (`ExecuteWorkflowRequest` among them). A generic request without `i:type`, as WCF sends it, is read the same way.
+  (`ExecuteWorkflowRequest` among them). A generic request without `i:type`, as WCF sends it, is read the same way. The
+  `ExecuteResult` of a generic request names no type, as recorded, so the SDK reads it as an `OrganizationResponse`. A
+  typed request gets its typed response.
 
 ### Metadata writes
 
@@ -903,9 +911,9 @@ local token matcher: no distributed index, Lucene, fuzzy matching, boosting or p
     `0x80060888`; without the permission the read answers 200 masked. Rules run as JavaScript regular expressions; one
     that cannot compile reads null with `MASKING_RULE_UNSUPPORTED`. Audit details show masked values; unmasked reads
     write no audit row.
-  - **Unreadable columns in queries** evaluate as null in every operand (`$filter` with navigation paths and lambdas,
-    `$orderby`, `$expand` options, `$apply`, FetchXML conditions, orders and link-entities), so a right and a wrong
-    guess answer alike. An aggregate or `groupby` over one answers 403 `0x8004f508`. Lookups cannot be secured, so joins
+  - **Unreadable columns in queries.** A condition on one matches no row, also `eq null` and a negated one (`$filter`
+    with navigation paths and lambdas, `$expand` options, `$apply`, FetchXML conditions). Orders and joins read it as
+    null, so a right and a wrong guess answer alike. An aggregate or `groupby` over one answers 403 `0x8004f508`. Lookups cannot be secured, so joins
     keep working.
   - **Masked columns in queries.** A masked column the read does not unmask cannot be a filter, order, `groupby`,
     `distinct` or aggregate operand (FetchXML `count`/`countcolumn` excepted) on any route: Web API, FetchXML, the local
@@ -914,8 +922,8 @@ local token matcher: no distributed index, Lucene, fuzzy matching, boosting or p
     column permission is not allowed." TDS applies the same rule and answers error 50000 with that message for a masked
     column in `WHERE`, `JOIN ... ON`, `GROUP BY`, `HAVING`, `ORDER BY` (expression, name or ordinal), `DISTINCT`,
     `UNION` without `ALL`, or as an aggregate argument (`COUNT(column)` is allowed, `COUNT(DISTINCT column)` is not).
-    The select list and `UNION ALL` show the masked value. A scalar subquery that returns a masked column compares the
-    masked text, so a guess of the clear value matches no row.
+    The select list and `UNION ALL` show the masked value; a masked number is text (`nvarchar`) in TDS. A scalar
+    subquery that returns a masked column compares the masked text, so a guess of the clear value matches no row.
   - `ExecuteCosmosSqlQuery` documents, `InitializeFrom` answers and the `ExportRetainedData` workbook carry hidden
     columns as null and masked columns masked.
 
@@ -999,13 +1007,23 @@ numbers and texts of TDS refusals are local choices, not captured answers.
 - Statements: `SELECT` with `DISTINCT`, `TOP n [PERCENT]`, aliases, `*` and `alias.*`, `SELECT @v = expr`, `DECLARE`
   and `SET`, separated by `;` or a line break; `GO` ends a batch. Output column names must be unique and every
   expression column needs an alias (`SELECT COUNT(*) AS n`). Parameterized client queries arrive as `sp_executesql` RPC
-  calls, the only procedure accepted; `EXEC` in batch text is refused.
+  calls, the only procedure accepted; `EXEC` in batch text is refused. A parameter keeps the type it was sent as, so a
+  decimal compares as a number and a date as a point in time.
+- `SELECT @v = expr` follows `ORDER BY` and `TOP`: the last of the ordered and limited rows decides the value, and each
+  row reads what the row before it assigned.
+- Types: column values, literals and parameters convert by T-SQL data type precedence, so text beside a number, date or
+  bit converts to that type (error 241 or 245 when it cannot) and `CASE`, `COALESCE`, `ISNULL` and `UNION` give one type
+  for all their branches. Date text without a style is ISO (a trailing `Z` is accepted), `yyyymmdd` or `mm/dd/yyyy`.
+  `char`, `varchar` and `nchar` columns reach the client as `nvarchar`.
 - Sources: `dbo` tables and derived tables (alias required). Joins: `INNER`, `LEFT`, `RIGHT`, `FULL` (optional
-  `OUTER`), `CROSS JOIN`, `CROSS APPLY` and `OUTER APPLY` over a derived table.
+  `OUTER`), `CROSS JOIN`, `CROSS APPLY` and `OUTER APPLY` over a derived table. One statement may build 1,000,000
+  intermediate rows (error 40000 past that, a local limit): a join whose `ON` clause compares columns for equality counts
+  only the pairs that are equal, any other join every pair. A subquery that reads nothing of the outer row runs once.
 - Clauses: `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY` (expressions or ordinals), `UNION`, `UNION ALL`. Predicates:
   comparisons, `LIKE` (see [Dataverse queries](dataverse-parity.md)), `BETWEEN`, `IN`, `IS NULL`, `EXISTS`, `CASE`,
   scalar and derived subqueries, `ANY`, `SOME`, `ALL`.
 - Aggregates: `AVG`, `COUNT`, `COUNT_BIG`, `MAX`, `MIN`, `STRING_AGG`, `SUM`, `STDEV`, `STDEVP`, `VAR`, `VARP`.
+  `DATEADD`, `DATEDIFF`, `DATEPART` and `DATENAME` take the datepart as a bare name or an abbreviation (`day`, `dd`).
   Scalar functions model T-SQL semantics (string, date, math, null handling, `CAST`, `CONVERT`, `TRY_CONVERT`); the
   `tds-sql` parity cases compare their results with Microsoft SQL Server.
 - Refused: `CHECKSUM_AGG`, `GROUPING`, window functions (`OVER`), CTEs (`WITH`), `OFFSET`/`FETCH`, `EXCEPT`,

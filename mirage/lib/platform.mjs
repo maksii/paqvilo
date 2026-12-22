@@ -54,7 +54,7 @@ import { approximateFormSchema, approximateAdvancedFormSchema } from './form-sch
 import { isNativeTextarea, systemFormSchemaFor } from './solution-metadata.mjs';
 import { hasPlatformBundles, bootstrapVariant } from './platform-manifest.mjs';
 import { documentAnchors, insertAt, scriptMarker } from './document-injection.mjs';
-import { portalLanguage } from './portal-languages.mjs';
+import { localizedSnippet, portalLanguage } from './portal-languages.mjs';
 import { clientPortalObjectRuntime } from './portal-client-object.mjs';
 import { parseDateValue, choiceFieldOptions } from './dataverse-values.mjs';
 import {
@@ -3565,7 +3565,7 @@ function prepopulateValue(row, identity, now) {
   if (accessDenied) {
     // crmentityformview: the EntitySecurity/Record/ReadAccessDeniedMessage
     // snippet, by default the Access_Denied_Error resource behind a lock icon.
-    const snippet = portal.snippets?.['EntitySecurity/Record/ReadAccessDeniedMessage'];
+    const snippet = localizedSnippet(portal, 'EntitySecurity/Record/ReadAccessDeniedMessage', context?.__language?.id);
     let message;
     if (typeof snippet === 'string') {
       if (renderLiquid) message = await renderLiquid(snippet, context);
@@ -3622,7 +3622,7 @@ function prepopulateValue(row, identity, now) {
       createAccessDeniedForm({
         ids,
         formName: schema.formName ?? schema.title ?? name,
-        snippet: portal.snippets?.['EntitySecurity/Record/CreateAccessDeniedMessage'],
+        snippet: localizedSnippet(portal, 'EntitySecurity/Record/CreateAccessDeniedMessage', context?.__language?.id),
       }).replace(/^<div id="[^"]*"/, '<!--pp-native-form-->$&')
     );
   // Native postbacks render two ways. A form that sets an entity reference rebuilds its

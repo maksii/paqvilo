@@ -66,6 +66,10 @@ export interface Scheduler {
 /** A data pack module (mirage/docs/data-packs.md). */
 export interface DataPack extends JsonObject {
   id: string;
+  name: string;
+  description: string;
+  /** Whether the pack serves this portal. It must return exactly true. */
+  matches(context: { portal: Portal }): boolean;
 }
 /** A module path, a file URL or a loaded pack. */
 export type PackSource = string | URL | DataPack;
@@ -118,7 +122,7 @@ export interface SimulatorOptions extends ConfigurationSelection {
   runtime?: { kind: RuntimeKind };
   modelDriven?: JsonObject;
   /** Options of the other portals of a shared organization. */
-  additionalPortals?: SimulatorOptions[];
+  additionalPortals?: PortalEntryOptions[];
   deploymentProfile?: string;
   deploymentProfiles?: JsonObject;
   dataModel?: 'standard' | 'enhanced';
@@ -221,6 +225,36 @@ export interface SimulatorOptions extends ConfigurationSelection {
   signal?: AbortSignal;
 }
 
+/** What an entry of `additionalPortals` can set. The first portal supplies every other option. */
+export type PortalEntryOptions = Pick<
+  SimulatorOptions,
+  | 'sourceDir'
+  | 'port'
+  | 'origin'
+  | 'setup'
+  | 'configuredSettings'
+  | 'startupProfile'
+  | 'personaContexts'
+  | 'identityProvider'
+  | 'liveBridge'
+  | 'localOverrides'
+  | 'localResources'
+  | 'compat'
+  | 'head'
+  | 'deploymentProfile'
+  | 'deploymentProfiles'
+  | 'dataModel'
+  | 'observed'
+  | 'operations'
+  | 'render'
+  | 'pcf'
+  | 'implicitGrant'
+  | 'logs'
+  | 'contentPolicyDefaults'
+  | 'richTextCompatibility'
+  | 'importedSources'
+>;
+
 /** The options of `createSimulator` that start a runtime without a portal. */
 export interface StandaloneSimulatorOptions extends SimulatorOptions {
   runtime: { kind: 'model-driven' | 'dataverse-api' };
@@ -228,6 +262,11 @@ export interface StandaloneSimulatorOptions extends SimulatorOptions {
 
 /** `simulator.live`: the optional read bridge to a portal in your own browser. */
 export interface LiveConnection {
+  /**
+   * Connects to your browser through its loopback debugging address and resolves to the status. Your session is used in
+   * place: no cookie leaves the browser.
+   */
+  connect(cdpUrl: string): Promise<JsonObject>;
   status(): JsonObject;
 }
 
@@ -290,7 +329,7 @@ export interface PreflightReport extends JsonObject {
   runtime: { kind: RuntimeKind; simulation: string | null; capabilities: JsonObject };
   scope: { scenario: JsonObject | null; requires: unknown[]; strict: boolean };
   sources: JsonObject;
-  requirements: (JsonObject & { inScope: boolean; status: string; message?: string })[];
+  requirements: (JsonObject & { inScope: boolean; status: string; message?: string | null })[];
   summary: JsonObject & { total: number; satisfied: number; blocking: number };
   diagnostics: Diagnostic[];
 }
@@ -315,7 +354,7 @@ export interface RuntimeHandle {
   /** Null when `dataverse` is off. */
   readonly dataverse: DataverseListener | null;
   readonly store: DataStore;
-  readonly live: LiveConnection;
+  readonly live: Pick<LiveConnection, 'status'>;
   /** A detached copy of the state with the runtime's status. `summary` leaves the rows out. */
   state(options?: { summary?: boolean }): JsonObject;
   /** Administration token (header `x-sim-csrf`). A secret of this runtime. */
@@ -337,6 +376,7 @@ export interface PowerPagesSimulator extends RuntimeHandle {
   readonly server: ListeningServer;
   readonly adminServer: ListeningServer;
   readonly appsServer: ListeningServer;
+  readonly live: LiveConnection;
   /** The imported portal. A reload replaces it. */
   readonly portal: Portal;
   readonly appsOrigin: string;
@@ -498,7 +538,7 @@ export interface ReadStateOptions {
 export function readStateFile(file: string, options?: ReadStateOptions): Promise<RuntimeState>;
 
 export interface SolutionData extends JsonObject {
-  roots: JsonObject[];
+  roots: string[];
   layers: JsonObject[];
   order: SolutionOrder;
   /** Bound to the location of the sources. */
@@ -607,8 +647,9 @@ export function initialState(
 /** Refreshes a preset in a kept state. Local edits and deletions win over the new defaults. */
 export function migrateScenarioState(
   current: JsonObject,
-  options?: {
-    latest?: JsonObject;
+  options: {
+    /** The preset as the packs provide it now. */
+    latest: JsonObject;
     legacy?: JsonObject;
     shellProfile?: JsonObject;
     managedControls?: JsonObject;
@@ -642,7 +683,7 @@ export interface ProjectConfig extends JsonObject {
   solutions: (JsonObject & { root: string })[];
   solutionRoots: string[];
   solutionOrder: SolutionOrder;
-  references: JsonObject;
+  references: JsonObject[];
   dataPacks: JsonObject[];
   environmentVariables: JsonObject;
   diagnostics: Diagnostic[];
@@ -688,7 +729,7 @@ export interface MirageContext {
   ): RuntimeState;
   migrateScenarioState(
     current: JsonObject,
-    options?: Parameters<typeof migrateScenarioState>[1],
+    options: Parameters<typeof migrateScenarioState>[1],
   ): ReturnType<typeof migrateScenarioState>;
   discoverPacks(): Promise<DataPack[]>;
   resolvePreset(name: string): JsonObject;

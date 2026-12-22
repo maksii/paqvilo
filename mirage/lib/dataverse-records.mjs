@@ -7536,8 +7536,8 @@ export function createRecordHandlers({
         rowIds = [];
       withUpsertClassificationIndex(store, mapping, targets, texts, () => {
         for (const [index, target] of targets.entries()) {
-          // Repeated rows follow the delegated operation: UpdateMultiple keeps the first write and CreateMultiple fails
-          // atomically. A new row takes the values of the key that names it; an existing row keeps its own.
+          // A row named twice: UpdateMultiple merges the entries of an existing one, and CreateMultiple fails for a new one
+          // (both recorded). A new row takes the values of the key that names it; an existing row keeps its own.
           // A target that names no key is a new row, whatever its columns hold (live open35 upsertBody).
           const key = texts[index] ? lookupKey(c, mapping, texts[index]) : { row: null, alternate: null };
           const values = { ...(key.row ? null : key.alternate), ...target };
@@ -7825,7 +7825,8 @@ export function createRecordHandlers({
       derived = [];
     // Whole seconds, as a single write stamps them (touchRow, createdon ??= in data.mjs).
     const now = store.recordStamp();
-    const seenIds = new Set();
+    const seenIds = new Set(),
+      derivedStatus = new Set();
     for (const target of raw) {
       const text = target[mapping.idColumn];
       if (update && text == null) {
@@ -7863,6 +7864,8 @@ export function createRecordHandlers({
               fieldKind(store.fieldDefinition(mapping.logicalName, name, fieldsOf)) === 'boolean')
           )
             input[name] = structuredClone(value);
+      if (update && Object.hasOwn(input, 'statuscode') && !Object.hasOwn(target, 'statuscode'))
+        derivedStatus.add(targets.length);
       // UpdateMultiple's Targets name the key (native bulk: the UpdateMultiple and bridged Update Targets at 10/20/40).
       targets.push({
         ...recordToSdkEntity(store, mapping.logicalName, update ? { ...input, [mapping.idColumn]: id } : input),
@@ -7906,6 +7909,7 @@ export function createRecordHandlers({
       },
       ...(concurrencyBehavior === undefined ? {} : { concurrencyBehavior }),
       delegated,
+      derivedStatus,
     });
   }
 

@@ -800,6 +800,8 @@ function statefulRunner(open) {
   };
 }
 
+const surfaceOf = (file) => path.basename(path.dirname(file));
+
 function adapterRunner(surface, adapter) {
   if (typeof adapter.open === 'function') return statefulRunner(adapter.open);
   if (typeof adapter.default === 'function') return { run: adapter.default, close: null };
@@ -833,13 +835,15 @@ export async function replayParityDirectory(options = {}) {
   const adapterDir = toFilePath(adapters);
   const gapDir = knownGaps === undefined ? undefined : toFilePath(knownGaps);
   const files = listCaseFiles(toFilePath(cases));
+  // Every adapter is imported before the first case is registered, and the cases and hooks are registered without a pause.
+  // node:test runs the `after` hooks once every test registered so far has ended. Cases that a name filter skips end at
+  // once, so a pause between two files would run the hooks before the last site is opened, and nothing would close it.
   const modules = new Map();
+  for (const surface of new Set(files.map(surfaceOf)))
+    modules.set(surface, await import(pathToFileURL(path.join(adapterDir, `${surface}.mjs`)).href));
   let registered = 0;
   for (const file of files) {
-    const surface = path.basename(path.dirname(file));
-    if (!modules.has(surface)) {
-      modules.set(surface, await import(pathToFileURL(path.join(adapterDir, `${surface}.mjs`)).href));
-    }
+    const surface = surfaceOf(file);
     const adapter = adapterRunner(surface, modules.get(surface));
     const loaded = replayParityCases(file, adapter.run, { test, knownGaps: readKnownGaps(gapDir, surface) });
     if (adapter.close) after(adapter.close);

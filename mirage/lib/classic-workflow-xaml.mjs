@@ -52,6 +52,7 @@
 // throwing; its snapshot resumes at the failing step.
 import { awaitPluginIo, drivePluginIo } from './plugin-io.mjs';
 import { parseSolutionXml } from './solution-xml.mjs';
+import { cloneStateData } from './state-clone.mjs';
 
 const XAML_LIMITS = Object.freeze({ length: 1024 * 1024, elements: 20_000, depth: 64, parameters: 64 });
 
@@ -1047,7 +1048,7 @@ function noteFailure(state, error, entry = null) {
   }
 }
 
-const clone = (value) => (value === null || value === undefined ? null : structuredClone(value));
+const clone = (value) => (value === null || value === undefined ? null : cloneStateData(value));
 const empty = (value) => value === null || value === undefined || value === '';
 const idOfValue = (value) => String(value?.id ?? value ?? '').toLowerCase();
 

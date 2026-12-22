@@ -501,7 +501,11 @@ async function enableTrigger(app, cookie) {
       body: JSON.stringify({ flowId, payload }),
     });
     if (raw) return response;
-    assert.equal(response.status, 200, await response.clone().text());
+    // The answer hides the cause, as on the portal; the diagnostics name it.
+    if (response.status !== 200) {
+      const diagnostics = await fetch(app.url + '/__sim/api/diagnostics', { headers: { 'x-sim-csrf': app.csrf } });
+      assert.fail(`${response.status} ${await response.text()}\n${(await diagnostics.text()).slice(0, 4000)}`);
+    }
     const envelope = JSON.parse((await response.json()).data);
     return typeof envelope === 'string' ? JSON.parse(envelope) : envelope;
   };

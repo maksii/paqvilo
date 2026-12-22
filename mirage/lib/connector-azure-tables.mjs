@@ -158,9 +158,15 @@ function pointAction(store, op, table, p) {
   }
   return writeRow(store, op, table, p, { PartitionKey, RowKey });
 }
-function act(store, binding, op, p) {
+const READS = new Set(['GetTables_V2', 'GetTable_V2', 'GetEntities_V2', 'GetEntity_V2']);
+function tablesOf(store, op) {
+  if (READS.has(op)) return store.state.simulator?.azureTables ?? {};
   const simulator = (store.state.simulator ??= {});
-  const tables = (simulator.azureTables ??= {});
+  simulator.azureTables ??= {};
+  return simulator.azureTables;
+}
+function act(store, binding, op, p) {
+  const tables = tablesOf(store, op);
   const current = tables[binding.key];
   const TableName = current?.TableName ?? p.TableName;
   const metadata = { TableName, 'odata.id': binding.endpoint + "/Tables('" + TableName + "')" };
@@ -227,7 +233,8 @@ export function azureTableConnectors(connections, store) {
         if (id !== undefined) response.headers = { ...response.headers, [requestId]: id };
         return response;
       },
-      { nested: true },
+      // A read commits nothing.
+      { nested: true, ...(READS.has(operationId) && { skipSaveIfUnchanged: true, lazyReadSnapshot: true }) },
     );
   }
   return [{ id: capability.name, connectors: ['shared_azuretables'], operations, capability, invoke }];

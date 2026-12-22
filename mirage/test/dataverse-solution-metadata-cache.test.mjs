@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import v8 from 'node:v8';
+import { DataStore, emptyState } from '../lib/data.mjs';
 import { createSolutionMetadataOverlay } from '../lib/dataverse-solution-metadata.mjs';
 
 // Whether two values are the same heap object; the flag is needed only while the function is compiled.
@@ -101,4 +102,35 @@ test('a cloned row is compared by its text once; the next comparison finds the s
   mock.mock.restore();
   assert.deepEqual(compared, [false, true]);
   assert.ok(answers.every((answer) => answer === first));
+});
+
+// @test-kind contract: a metadata check inside a transaction only compares the form, view and mapping rows, so the transaction keeps no copy of their tables.
+test('a metadata check in a transaction does not take the tables of forms and views', async (t) => {
+  const formid = 'ce2c038d-6679-4a77-8e49-9f9de6e539bf';
+  const savedqueryid = 'ce2c038d-6679-4a77-8e49-9f9de6e539c0';
+  const base = {
+    forms: [{ id: formid, entity: 'new_item', name: 'Form', xml: '<form/>' }],
+    views: [{ id: savedqueryid, entity: 'new_item', name: 'View', fetchXml: '<fetch/>', layoutXml: '<grid/>' }],
+    entities: {},
+    modelDrivenApps: [],
+  };
+  const state = emptyState();
+  state.tables.systemform = [{ formid, name: 'Changed form', formxml: '<form/>' }];
+  state.tables.savedquery = [{ savedqueryid, name: 'Changed view', fetchxml: '<fetch/>', layoutxml: '<grid/>' }];
+  const baseline = { [`systemform/${formid}`]: {}, [`savedquery/${savedqueryid}`]: {} };
+  state.dataverse = { ...state.dataverse, sourceSolutionComponents: { baseline } };
+  const store = new DataStore({ state });
+  const copies = [];
+  t.mock.method(DataStore.prototype, 'countBackupCopy', (kind) => copies.push(kind));
+  const overlay = createSolutionMetadataOverlay();
+  const read = (change) => store.transact(change, { tracked: true });
+  await read(() => {
+    const effective = overlay(base, store.state);
+    assert.deepEqual([effective.forms[0].name, effective.views[0].name], ['Changed form', 'Changed view']);
+    assert.equal(overlay(base, store.state), effective, 'the comparison of an unchanged state');
+  });
+  assert.deepEqual(copies, []);
+  // A plain read of a table takes it.
+  await read(() => assert.equal(store.state.tables.systemform.length, 1));
+  assert.notDeepEqual(copies, []);
 });

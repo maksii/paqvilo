@@ -142,6 +142,7 @@ import { sdkValueToRecord } from './local-organization-service.mjs';
 import { handoffPluginResponse } from './plugin-response.mjs';
 import {
   assertPluginExecutionActive,
+  executionFrames,
   pluginInvocationDepth,
   pluginInvocationSdkParent,
 } from './plugin-execution-lifetime.mjs';
@@ -2090,6 +2091,8 @@ export class DataStore {
   #startup = null;
   #startupUnsaved = false;
   #startupDelta = null;
+  // Tables whose rows changed in memory only (transact `derivedTables`): the file still has other rows at their positions.
+  #unsavedTables = new Set();
   #compaction = null;
   #compacting = null;
   #compactionTimer = null;
@@ -2552,6 +2555,12 @@ export class DataStore {
       yield* sectionDelta(entry.key, before, value, this.storage.sections);
     }
   }
+  /** `operations` with the tables that an earlier commit left unsaved written whole, as `state` holds them now. */
+  async *#withUnsavedTables(operations, state) {
+    const unsaved = [...this.#unsavedTables].filter((table) => Object.hasOwn(state.tables, table));
+    yield* journalEntries(unsaved.map((table) => ({ op: 'replace-table', table, rows: state.tables[table] })));
+    for await (const entry of operations) if (!unsaved.includes(entry.table)) yield entry;
+  }
   /** The journal operations of the commit in progress, or null when it writes a checkpoint. */
   #journalOperations(state) {
     if (!this.storage.journal || !this.storage.canAppend(state)) return null;
@@ -2658,9 +2667,11 @@ export class DataStore {
 
         await this.storage.assertUnchanged();
         this.deltaTables = null;
-        const operations = checkpoint ? null : this.#journalOperations(selectedState);
+        const changes = checkpoint ? null : this.#journalOperations(selectedState),
+          operations = changes && this.#withUnsavedTables(changes, selectedState);
         // A journal that may not grow further asks for a checkpoint (StateStorage#limitBytes).
         if (operations && (await this.storage.appendChanges(operations, { state: selectedState })) !== false) {
+          this.#unsavedTables.clear();
           this.persistedDigest = this.storage.digest;
           this.recordSave(performance.now() - saveStarted, 'journal');
           return;
@@ -2673,6 +2684,7 @@ export class DataStore {
         await rename(temp, this.file);
         syncDirectory(dirname(this.file));
         await this.storage.checkpointCommitted(prepared);
+        this.#unsavedTables.clear();
         this.persistedDigest = this.storage.digest;
         if (compaction) this.lastCompaction = { durationMs: performance.now() - saveStarted };
         else this.recordSave(performance.now() - saveStarted, 'checkpoint');
@@ -3377,6 +3389,9 @@ export class DataStore {
    * must not ask for it. Without it a plain transaction copies the whole state first, as it always did.
    * `checkpoint: true` is for one that replaces the state: the commit writes the new state whole, so the file does not
    * keep the replaced rows.
+   * `derivedTables` (a Set, with `incremental`) names tables whose rows every start derives from the sources again: a
+   * commit that wrote rows of these tables only does not save. The next save writes such a table whole, because the
+   * journal addresses rows by position.
    * `concurrentReads: true` is for an isolated transaction that takes long (a source reload): readOperation answers from
    * the committed state meanwhile instead of waiting behind it.
    */
@@ -3396,6 +3411,7 @@ export class DataStore {
       concurrentReads = false,
       deferSave = false,
       checkpoint = false,
+      derivedTables = null,
       [callbackQueue]: owner = this,
     } = {},
   ) {
@@ -3541,20 +3557,8 @@ export class DataStore {
               (boundary.backup !== null && !unchangedSince(this.state, boundary.backup))
             ) {
               frame.committing = true;
-              const commit = this.traceCommit();
-              try {
-                await this.save();
-              } catch (error) {
-                commit?.fail(error);
-                throw error;
-              }
-              commit?.end({
-                attributes: {
-                  eventsStaged: this.committedEventCandidates.length,
-                  saveMs: this.lastSave?.durationMs ?? null,
-                  saveMode: this.lastSave?.mode ?? null,
-                },
-              });
+              const unsaved = derivedTables && !staged.length && !boundary.independentCommit;
+              if (!unsaved || !this.#leaveUnsaved(derivedTables, rowTransaction)) await this.#saveCommit();
               // A journaled commit names the tables it wrote; a tracked one the tables that differ from its backup.
               let changed = null;
               if (rowTransaction && !rowTransaction.promoted && !isolated) changed = rowTransaction.touchedTables();
@@ -3657,6 +3661,30 @@ export class DataStore {
     };
     run.then(settled, settled);
     return run;
+  }
+  async #saveCommit() {
+    const commit = this.traceCommit();
+    try {
+      await this.save();
+    } catch (error) {
+      commit?.fail(error);
+      throw error;
+    }
+    commit?.end({
+      attributes: {
+        eventsStaged: this.committedEventCandidates.length,
+        saveMs: this.lastSave?.durationMs ?? null,
+        saveMode: this.lastSave?.mode ?? null,
+      },
+    });
+  }
+  /** Notes the written tables for the next save. False when the transaction wrote anything but rows of `derivedTables`. */
+  #leaveUnsaved(derivedTables, transaction) {
+    if (!transaction || transaction.promoted) return false;
+    const written = transaction.touchedTables();
+    if (!written.isSubsetOf(derivedTables)) return false;
+    for (const table of written) this.#unsavedTables.add(table);
+    return true;
   }
   // What a rolled-back transaction keeps is journaled as the difference from the durable state, never as the row journal
   // of the transaction itself: that one holds the aborted writes.
@@ -3865,6 +3893,17 @@ export class DataStore {
     const indexes = this.rowIndexes?.get(rows);
     if (indexes?.size) for (const [name, entry] of indexes) if (!entry.appended(rows, row)) indexes.delete(name);
     complete?.();
+  }
+  /**
+   * The object that `rows` holds for `row`, which was just written at `index`. A paged table holds a copy: only a change of
+   * that one is stored, so it takes over what the running operation noted about `row`.
+   */
+  storedRow(rows, row, index = -1) {
+    if (!pagedRecordsOf(rows)) return row;
+    const stored = rows.at(index);
+    for (const noted of [executionFrames, this.pluginFrames, this.pluginMainTargets])
+      if (noted?.has(row)) noted.set(stored, noted.get(row));
+    return stored;
   }
   /** System-owned plug-in trace facts survive a business rollback. Never retain another table this way. */
   appendPluginTraceLog(row) {
@@ -4918,7 +4957,10 @@ export class DataStore {
     const derived = this.virtualTable(logical);
     if (!derived?.mapping?.siteMembership || own(this.state.tables, logical) || this.liveData()) return;
     this.state.mappings[logical] ??= clone(derived.mapping);
-    this.state.tables[logical] = derived.rows.map((row) => clone(row));
+    // Row by row: a journaled state file takes the rows of a new table from the row operations only.
+    const rows = [];
+    this.state.tables[logical] = rows;
+    for (const row of derived.rows) this.insertRow(logical, rows, clone(row));
   }
   liveData() {
     return this.state.simulator?.mode === 'live';
@@ -6122,6 +6164,11 @@ export class DataStore {
           : undefined,
       // A portal Web API all lambda is false over an empty collection (odata-query.mjs lambda).
       lambdaAllNeedsRows: options.portalRequest === true,
+      // The columns column security hides from the caller or the visitor: (row) => hidden?, or null. No condition matches one
+      // (odata-query.mjs, fetchxml-engine.mjs), so `null` and a negated condition do not tell which rows it is hidden in.
+      hiddenColumn: options.backendRowsMask
+        ? (mapping, column) => maskOf(mapping.logicalName)?.hiddenColumn?.(column) ?? null
+        : undefined,
       readRows,
       related,
       navigate: (mapping, row, name) => {
@@ -8099,7 +8146,7 @@ export class DataStore {
     this.assertWritable(m.logicalName);
     const rows = (this.state.tables[m.logicalName] ??= []);
     const { input, nested, collectionBinds } = this.splitDeepInsert(m, data, identity);
-    const row = { ...this.normalizeRecord(m, input, identity, dataverseFields(options), options.pendingParent) };
+    let row = { ...this.normalizeRecord(m, input, identity, dataverseFields(options), options.pendingParent) };
     const blanks = blankTextColumns(this, m, row, options, 'create');
     if (options.coerce) this.coerceRecord(m, row, options);
     const pluginTarget = clone(row);
@@ -8302,6 +8349,7 @@ export class DataStore {
     options.authorizeEffectiveWrite?.(m.logicalName, 'create', row, null);
     for (const verify of parentBindChecks) verify();
     this.insertRow(m.logicalName, rows, row);
+    row = this.storedRow(rows, row);
     // The activity's parties belong to its create, as the platform writes them: no message of their own (hosted F2: the
     // create is the only Create the pipeline sees).
     if (nativeContactAssociation?.party) {
@@ -8728,6 +8776,7 @@ export class DataStore {
     this.assertAlternateKeys(mapping, row, rows, index);
     options.authorizeEffectiveWrite?.(mapping.logicalName, 'update', row, latest);
     this.writeRow(mapping.logicalName, rows, index, row);
+    row = this.storedRow(rows, row, index);
     this.applySecondary(effects);
     if (
       options.dataverseHttpReader &&
@@ -9410,6 +9459,18 @@ export class DataStore {
     else if (right === 'appendto') operation = 'appendTo';
     return { operation, unscopedCreate: operation === 'create' };
   }
+  /**
+   * Whether the Liquid tag writes the Parent permissions of a joined table into the query. The path ends at the row of the
+   * visitor's contact: without one in the data the query would lose rows that the permissions allow, so it stays unwritten.
+   */
+  writesLinkedParents(identity, options) {
+    if (options.liquidTag !== true || !identity.contactId || !this.state.mappings.contact) return false;
+    const mapping = this.resolveMapping('contact');
+    const rows =
+      this.primaryKeySubset(mapping, [identity.contactId]) ??
+      this.tableRows('contact').filter((row) => equal(row[mapping.idColumn], identity.contactId));
+    return rows.length > 0;
+  }
   preparePortalFetchXml(xml, identity, options) {
     const webapi = options.profile === 'webapi';
     const linkTypes = webapi ? this.observed?.webApiFetchXmlLinkTypes : this.observed?.liquidFetchXmlLinkTypes;
@@ -9435,6 +9496,7 @@ export class DataStore {
       forceScopedDistinct: !identity.admin,
       seedAliasesFromAuthoredLinks: native,
       liquidTag: options.liquidTag === true,
+      writeLinkedParents: this.writesLinkedParents(identity, options),
       ...this.liquidFetchPermissionOptions(options),
     });
     preview.authoredXml = authoredXml;
@@ -9561,6 +9623,7 @@ export class DataStore {
       forceScopedDistinct: options.portalRequest === true && !identity.admin,
       seedAliasesFromAuthoredLinks: nativeAdmission,
       liquidTag: options.liquidTag === true,
+      writeLinkedParents: this.writesLinkedParents(identity, options),
       ...(options.portalRequest === true ? this.liquidFetchPermissionOptions(options) : {}),
     });
     permissionQuery.authoredXml = authoredXml;
@@ -9822,7 +9885,7 @@ export class DataStore {
       (options.liquidTag === true || options.authoredPortalFetchXml === true) &&
       !plan.dataverseIdentity;
     const visibleRow = this.portalAuthorization?.rowReader?.(identity) ?? ((_logical, row) => row);
-    // The column security of the caller, which a Dataverse Web API or SDK read passes.
+    // The column security of the caller, which a Dataverse Web API or SDK read passes; a visitor's is ctx.hiddenColumn.
     const callerMask = options.portalRequest === true ? null : (options.backendRowsMask ?? null);
     // A lookup's virtual name column (<lookup>name, <lookup>yominame) reads the referenced row's current name, in
     // conditions and orders as in the projection (contact ParentCustomerIdName is a readable column, Microsoft Learn contact
@@ -9867,9 +9930,11 @@ export class DataStore {
             attribute,
             row[mapping.idColumn],
           ) !== false),
-      // Dataverse Web API and SDK queries. A portal query with a hidden column is not recorded: it keeps reading the column
-      // as empty, and only `null` and `not-in` match it.
-      hiddenColumn: (mapping, attribute) => callerMask?.(mapping.logicalName)?.hiddenColumn?.(attribute) ?? null,
+      // Recorded for Dataverse Web API and SDK queries. A visitor under enhanced authorization follows the same rule.
+      hiddenColumn: (mapping, attribute) =>
+        callerMask
+          ? (callerMask(mapping.logicalName)?.hiddenColumn?.(attribute) ?? null)
+          : (ctx.hiddenColumn?.(mapping, attribute) ?? null),
       permissionLink: (node) => permissionLinkNodes.has(node),
       permissionTerminalConditions: options.permissionQuery?.generatedTerminalConditions ?? [],
       nativePagingCookies:

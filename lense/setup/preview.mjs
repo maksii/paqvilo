@@ -2,12 +2,14 @@
 // configuration, and start, stop or restart them through the paqvilo CLI. Only local Mirage previews are started or
 // stopped; Lense (live portals) is never launched from here. Nothing in this module runs pack code.
 import fs from 'node:fs/promises';
+import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { detectSourceDialect } from '../../mirage/lib/source-dialect.mjs';
 import { solutionTreeAt } from '../../mirage/lib/solution-schema.mjs';
 import { portalSourceDir } from '../portal-model.mjs';
+import { newStartIdentity, START_TOKEN_OPTION, startTokenOf } from '../process-identity.mjs';
 
 const SKIP = new Set(['node_modules', 'dist', 'coverage', 'bin', 'obj']);
 const posix = (file) => file.split(path.sep).join('/');
@@ -405,41 +407,101 @@ const alive = (pid) => {
     return error.code === 'EPERM';
   }
 };
-/** The last start, stop or restart: { action, site, state: running | done | failed, step, message, at }. */
-export async function previewOperation(file) {
+const savedAt = (file) =>
+  fs.stat(file).then(
+    (stat) => stat.mtimeMs,
+    () => 0,
+  );
+/**
+ * Whether the configuration has changed since an operation began: by the settings a preview loads (`settings`), else by
+ * the files of all layers. A record without them, or a caller that gives none, compares the time of the main file.
+ */
+async function changedSince(value, file, configuration, settings) {
+  if (settings && value.identity) {
+    const identity = await configuration?.identity(value.site);
+    if (identity) return identity !== value.identity;
+  }
+  const revision = value.revision && (await configuration?.revision());
+  if (revision) return revision !== value.revision;
+  return Date.parse(value.at) < (await savedAt(file));
+}
+/**
+ * The last start, stop or restart: { action, site, state: running | done | failed, step, message, at, cancellable,
+ * settingsChanged }. `configuration` answers the current `identity(site)` and `revision()` (SetupStore), or null.
+ */
+export async function previewOperation(file, configuration) {
   try {
     const value = JSON.parse(await fs.readFile(operationFile(file), 'utf8'));
-    // A runner that died without a final record failed; a failure older than the configuration file no longer describes it.
-    if (value.state === 'running' && !alive(value.pid))
-      return { ...value, state: 'failed', message: value.message ?? 'The preview operation stopped unexpectedly.' };
-    const saved = await fs.stat(file).then(
-      (stat) => stat.mtimeMs,
-      () => 0,
-    );
-    if (value.state === 'failed' && Date.parse(value.at) < saved) return null;
-    // Settings saved after a preview started here apply only once it restarts.
+    // The page needs neither the digests nor the identity of the runner.
+    const { process: runner, configuration: owner, ...shown } = value;
+    for (const key of ['identity', 'revision', 'began']) delete shown[key];
+    // The configurations of a folder share this file: what another one started is only waited for.
+    const own = owner === undefined || owner === path.basename(file);
+    if (value.state === 'running' && alive(value.pid))
+      return { ...shown, cancellable: own && value.step === 'start' && Boolean(runner) };
+    if (!own) return null;
+    if (value.state === 'running') {
+      // A runner that died without a final record failed.
+      shown.state = 'failed';
+      shown.message ??= 'The preview operation stopped unexpectedly.';
+    }
+    // A failure older than the saved configuration no longer describes it.
+    if (shown.state === 'failed') return (await changedSince(value, file, configuration)) ? null : shown;
+    // Settings saved after a preview began to start here apply only once it restarts.
     return {
-      ...value,
-      settingsChanged: value.state === 'done' && value.action !== 'stop' && Date.parse(value.at) < saved,
+      ...shown,
+      settingsChanged: value.action !== 'stop' && (await changedSince(value, file, configuration, true)),
     };
   } catch {
     return null;
   }
 }
+
+/** The runner of the start that a stop ends, as it recorded itself. */
+async function runningStart(file) {
+  const { pid, process: runner, began } = JSON.parse(await fs.readFile(operationFile(file), 'utf8'));
+  return { pid, process: runner, began };
+}
+
+/** The operation files whose next operation this process is beginning. */
+const beginning = new Set();
+const operationRunning = () =>
+  Object.assign(new Error('Another preview operation is still running; wait for it to finish.'), { status: 409 });
+
 /**
  * Starts, stops or restarts the local preview of `site` in a detached runner, so a restart outlives the preview that
- * serves this page. One operation at a time.
+ * serves this page. One operation at a time; a stop ends the start of its own site that is still running.
  */
-export async function runPreviewOperation({ kind, file, site = null, action, selection = null }) {
+export async function runPreviewOperation({ kind, file, site = null, action, selection = null, configuration = null }) {
   if (!ACTIONS.has(action)) throw Object.assign(new Error('Choose start, stop or restart.'), { status: 400 });
-  const current = await previewOperation(file);
-  if (current?.state === 'running')
-    throw Object.assign(new Error('Another preview operation is still running; wait for it to finish.'), {
-      status: 409,
-    });
   const target = operationFile(file);
+  // Two requests at once would both find no running operation.
+  if (beginning.has(target)) throw operationRunning();
+  beginning.add(target);
+  try {
+    return await beginOperation({ kind, file, site, action, selection, configuration, target });
+  } finally {
+    beginning.delete(target);
+  }
+}
+
+async function beginOperation({ kind, file, site, action, selection, configuration, target }) {
+  const current = await previewOperation(file, configuration);
+  const cancels = action === 'stop' && current?.cancellable && current.site === site;
+  if (current?.state === 'running' && !cancels) throw operationRunning();
+  // The start that this stop was meant for has just finished: its preview has to be chosen now.
+  if (action === 'stop' && selection && !selection.stop && !cancels)
+    throw Object.assign(new Error('The start has just finished. Refresh, then stop the preview.'), { status: 409 });
   await fs.mkdir(path.dirname(target), { recursive: true });
+  // The state before the start: whether it reads what is saved while it runs is not known.
+  const carried = {
+    configuration: path.basename(file),
+    identity: await configuration?.identity(site),
+    revision: await configuration?.revision(),
+  };
+  const cancel = cancels ? await runningStart(file) : undefined;
   const runner = fileURLToPath(new URL('./preview-runner.mjs', import.meta.url));
+  const token = startTokenOf(newStartIdentity());
   const child = spawn(
     process.execPath,
     [
@@ -450,6 +512,8 @@ export async function runPreviewOperation({ kind, file, site = null, action, sel
       file,
       site ?? '',
       JSON.stringify(selection),
+      JSON.stringify({ ...carried, cancel }),
+      ...(token ? [START_TOKEN_OPTION, token] : []),
     ],
     { cwd: path.dirname(file), detached: true, stdio: 'ignore', windowsHide: true },
   );
@@ -461,7 +525,8 @@ export async function runPreviewOperation({ kind, file, site = null, action, sel
     pid: child.pid,
     at: new Date().toISOString(),
   };
-  await fs.writeFile(target, JSON.stringify(record));
+  // Written at once: the runner replaces it with its own record, which a later write would hide.
+  writeFileSync(target, JSON.stringify({ ...carried, ...record }));
   child.unref();
   return record;
 }

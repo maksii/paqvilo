@@ -1880,33 +1880,16 @@ function inspectNativeCodeBinding(binding, context) {
     inspectNativeBindingParameter(name, parameter, binding, row, report, metadata);
 }
 
-const LIQUID_TAG_LENGTH = 8192;
 /**
- * Liquid tags of one name, each scanned to its closing `%}` outside quoted strings, so an argument such as
- * width:'50%' does not end the tag. A quote left open within the length bound falls back to the first `%}`.
- * Returns regex-like matches: [0] the tag, [1] its arguments. Local scanner until mirage/lib/liquid-source.mjs
- * exports the shared quote-aware one.
+ * Liquid tags of one name, each up to its first `%}`: the engine ends a tag there, also inside quotes, so an open quote
+ * hides none of the tags after it. Returns regex-like matches: [0] the tag, [1] its arguments.
  */
-/** Where the tag whose opener ends at `start` closes (`%}` outside quotes), or the first `%}`; -1 when none. */
-function liquidTagEnd(text, start) {
-  const bound = Math.min(text.length, start + LIQUID_TAG_LENGTH);
-  let quote = null;
-  for (let index = start; index < bound - 1; index++) {
-    const character = text[index];
-    if (quote) {
-      if (character === quote) quote = null;
-    } else if (character === '"' || character === "'") quote = character;
-    else if (character === '%' && text[index + 1] === '}') return index;
-  }
-  return text.indexOf('%}', start);
-}
-
 function liquidTags(text, name, limit = 500) {
   const rows = [];
   const opener = new RegExp(String.raw`\{%-?\s*${name}\b`, 'gi');
   for (let match = opener.exec(text); match && rows.length < limit; match = opener.exec(text)) {
     const start = opener.lastIndex;
-    const close = liquidTagEnd(text, start);
+    const close = text.indexOf('%}', start);
     if (close < 0) break;
     rows.push(Object.assign([text.slice(match.index, close + 2), text.slice(start, close)], { index: match.index }));
     opener.lastIndex = close + 2;

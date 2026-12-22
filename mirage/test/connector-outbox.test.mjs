@@ -9,6 +9,7 @@ import { DataStore, emptyState } from '../lib/data.mjs';
 import { connectionSettings, createConnectorRuntime } from '../lib/connector-runtime.mjs';
 import { OUTBOX_OPERATIONS } from '../lib/connector-outbox.mjs';
 import { createOutbox } from '../lib/outbox.mjs';
+import { parseExactJson } from '../lib/exact-numeric.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 const FLOW = '7b0b0000-0000-4000-8000-000000000001';
@@ -196,6 +197,18 @@ test('recipients, bodies and attachments are read from flat and nested parameter
   assert.equal(card.entry.body, '{"type":"AdaptiveCard"}');
   const self = await last('shared_teams', 'PostMessageToSelf', { contentType: 'text', content: 'Note' });
   assert.deepEqual([self.entry.to, self.entry.body, self.entry.bodyType], [[], 'Note', 'text']);
+});
+
+test('a captured message keeps the digits of an exact number', async () => {
+  const { outbox, send } = await runtime(everyConnector);
+  await send('shared_office365', 'SendEmailV2', {
+    'emailMessage/To': 'a@example.test',
+    'emailMessage/Subject': parseExactJson('9007199254740993'),
+    'emailMessage/Body': { count: parseExactJson('9007199254740993') },
+  });
+  const [entry] = outbox.list({});
+  assert.match(JSON.stringify(entry), /"9007199254740993"/);
+  assert.doesNotMatch(JSON.stringify(entry), /DataverseNumeric/);
 });
 
 test('a send without a recipient, subject or message fails and records nothing', async () => {

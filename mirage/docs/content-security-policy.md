@@ -100,8 +100,14 @@ record field, a snippet or a string built in Liquid, and an authored external sc
 handler, also one a record writes (observed on a hosted site). By default Mirage keeps the safe treatment: the browser
 blocks these scripts locally and the page reports `PORTAL_CSP_NONCE_WITHHELD` with the number of scripts and handlers
 left without the nonce, and a message that states the hosted behaviour. Authored external scripts (`<script src>`) get
-no nonce by default. Their host must be listed in `script-src`, as Learn's troubleshooting section says. A site that
-relies on the hosted behaviour records it as an observation:
+no nonce by default. Their host must be listed in `script-src`, as Learn's troubleshooting section says.
+
+Mirage follows who wrote each piece of text for up to 500,000 pieces per rendered part of a page. An output and the
+markup between two outputs are one piece each, so a loop over 5000 rows with 40 outputs each stays below the limit.
+Mirage does not know who wrote the text after that: the scripts and handlers there get no nonce or hash, also those of
+the exported source, and the message names the limit. Render fewer rows or outputs on such a page.
+
+A site that relies on the hosted behaviour records it as an observation:
 
 ```yaml
 observed:

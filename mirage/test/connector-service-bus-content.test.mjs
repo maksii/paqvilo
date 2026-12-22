@@ -57,6 +57,9 @@ test('an SDK client receives the bytes behind the base64 of a flow, and other te
     [base64('no type'), undefined, 'no type', 'no type'],
     [base64(binary), 'application/octet-stream', binary, base64(binary)],
     [base64(binary), undefined, binary, base64(binary)],
+    // A file as an Http action or another connector answers it.
+    [{ '$content-type': 'application/pdf', $content: base64(binary) }, 'application/pdf', binary, base64(binary)],
+    [{ $content: base64(json) }, 'application/json', json, { id: 1, name: 'é' }],
     // Not base64, or base64 only by accident: these bytes would be no text.
     ['flow seven', 'text/plain', 'flow seven', 'flow seven'],
     ['test', 'text/plain', 'test', 'test'],

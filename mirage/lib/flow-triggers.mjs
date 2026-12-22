@@ -335,7 +335,9 @@ function stageFlowItem(event, item, context) {
   if (skipConfiguredFlow(item, workflow, note)) return;
   // A root event (no chain) starts its own chain, so the rows of one bulk commit never share one chain budget.
   const chain = event.chain ?? { id: (store.ids ?? systemIds).uuid(), depth: 0 },
-    runs = (counts.get(chain.id) ?? chainRuns.get(chain.id) ?? 0) + 1;
+    // A chain this process no longer counts (a run of it waited and was resumed after a restart) goes on from its recorded runs.
+    known = counts.get(chain.id) ?? chainRuns.get(chain.id),
+    runs = (known ?? (event.chain ? (flowRunsOf(store)?.chainRuns(chain.id) ?? 0) : 0)) + 1;
   if (flowTriggerLimitExceeded(chain, runs, limits)) {
     note('FLOW_TRIGGER_LIMIT', { operationKey: item.key, chainId: chain.id, depth: chain.depth });
     return;

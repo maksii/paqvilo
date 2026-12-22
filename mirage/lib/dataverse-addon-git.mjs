@@ -259,8 +259,8 @@ function installGit(api) {
         const branches = tableOf(api, 'sourcecontrolbranchconfiguration');
         let branch = branches.find((b) => lower(b.name) === lower(name));
         if (!branch) {
-          branch = { sourcecontrolbranchconfigurationid: randomUUID(), partitionid: null, ttlinseconds: null };
-          branches.push(branch);
+          branches.push({ sourcecontrolbranchconfigurationid: randomUUID(), partitionid: null, ttlinseconds: null });
+          branch = branches.at(-1); // the stored row: a paged table keeps a copy of what it takes
         }
         Object.assign(branch, {
           name,

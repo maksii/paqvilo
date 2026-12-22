@@ -6,6 +6,7 @@ import {
   addMessage,
   heldMessage,
   liveMessages,
+  receivable,
   takeMessages,
   updateMessage,
   WEEK_SECONDS,
@@ -61,6 +62,18 @@ export function queueRoutes({ store, origin }) {
       { incremental: true, nested: true },
     );
   const stateOf = (section) => store.state.simulator?.[section] ?? {};
+  // Whether a request has anything to write. While a transaction is queued or running, a flow's for example, the answer can
+  // still change, so the look takes its place behind it. It commits nothing.
+  const look = async (fn) => {
+    const answer = () => fn(stateOf('azureQueues'), stateOf('azureQueueMetadata'));
+    if (!store.transactionPending()) return answer();
+    return store.transact(answer, {
+      nested: true,
+      skipSaveIfUnchanged: true,
+      cloneResult: false,
+      lazyReadSnapshot: true,
+    });
+  };
   const withMessages = (key, fn) =>
     change((queues) => {
       const now = store.clock.now();
@@ -112,17 +125,24 @@ export function queueRoutes({ store, origin }) {
       `<EnumerationResults ServiceEndpoint="${xmlText(origin())}/${account}/">${content.join('')}</EnumerationResults>`,
     );
   }
-  const create = (_request, key, req) => {
+  const create = async (_request, key, req) => {
     const metadata = metadataOf(req);
-    return change((queues, all) => {
-      if (Object.hasOwn(queues, key)) {
-        if (!isDeepStrictEqual({ ...all[key] }, metadata)) throw fail('QueueAlreadyExists');
-        return { status: 204 };
-      }
-      queues[key] = [];
-      all[key] = metadata;
-      return { status: 201 };
-    });
+    const held = (queues, all) => {
+      if (!Object.hasOwn(queues, key)) return null;
+      if (!isDeepStrictEqual({ ...all[key] }, metadata)) throw fail('QueueAlreadyExists');
+      return { status: 204 };
+    };
+    // Clients repeat this before they send; a queue that is there is not written again.
+    return (
+      (await look(held)) ??
+      change((queues, all) => {
+        const found = held(queues, all);
+        if (found) return found;
+        queues[key] = [];
+        all[key] = metadata;
+        return { status: 201 };
+      })
+    );
   };
   const remove = (_request, key) =>
     change((queues, all) => {
@@ -160,7 +180,7 @@ export function queueRoutes({ store, origin }) {
       return messageList(201, [messageXml(row, { receipt, text: false })]);
     });
   }
-  function get({ query }, key) {
+  async function get({ query }, key) {
     const count = integerParameter(query, 'numofmessages', { min: 1, max: 32, fallback: 1 });
     if (query.get('peekonly') === 'true') {
       const now = store.clock.now();
@@ -171,12 +191,8 @@ export function queueRoutes({ store, origin }) {
       );
     }
     const visibilitySeconds = seconds(query, 'visibilitytimeout', 30, 1);
-    // A worker polls an empty queue all the time, and every write saves the state. A running transaction may add a message.
-    if (!store.transactionPending()) {
-      const now = store.clock.now();
-      const messages = existing(stateOf('azureQueues'), key);
-      if (!messages.some((row) => row.visible <= now || row.expires <= now)) return messageList(200, []);
-    }
+    // An idle worker polls all the time: only a receive that changes something is a commit.
+    if (!(await look((queues) => receivable(existing(queues, key), store.clock.now())))) return messageList(200, []);
     return withMessages(key, (messages, now) =>
       messageList(
         200,
@@ -186,11 +202,13 @@ export function queueRoutes({ store, origin }) {
       ),
     );
   }
-  const clear = (_request, key) =>
-    withMessages(key, (messages) => {
-      messages.length = 0;
-      return { status: 204 };
-    });
+  const clear = async (_request, key) =>
+    (await look((queues) => existing(queues, key).length))
+      ? withMessages(key, (messages) => {
+          messages.length = 0;
+          return { status: 204 };
+        })
+      : { status: 204 };
   const removeMessage = ({ query, path }, key) =>
     withMessages(key, (messages) => {
       messages.splice(indexOfHeld(messages, path[2], query.get('popreceipt')), 1);

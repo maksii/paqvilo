@@ -1,6 +1,6 @@
 // @test-kind security+contract: Setup can only control the current owned preview when profiles share a site and source path.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
@@ -156,4 +156,43 @@ test('Setup rejects a stale preview and scopes restart, stop and the live relay 
     JSON.parse(stopped.stdout).stopped.map((item) => item.pid),
     [other.pid],
   );
+});
+
+test('a stop during a start also ends the preview that the start has just finished, and no earlier one', async (t) => {
+  const { directory, ordinary, linked } = await sharedCheckout(t);
+  const page = await setup(t, directory);
+  await page.sessions();
+  // The runner of that start has gone; its number now belongs to a program that must be left alone.
+  const program = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  ownedFixture(t).add(() => program.kill());
+  const file = path.join(directory, '.paqvilo', 'setup', 'preview-operation.json');
+  const starting = (began) =>
+    fs.mkdir(path.dirname(file), { recursive: true }).then(() =>
+      fs.writeFile(
+        file,
+        JSON.stringify({
+          action: 'start',
+          site: 'sample',
+          state: 'running',
+          step: 'start',
+          pid: program.pid,
+          process: `token:${'0'.repeat(32)}`,
+          began,
+          at: new Date().toISOString(),
+        }),
+      ),
+    );
+  await starting(new Date().toISOString());
+  await page.control('stop');
+  await alive(ordinary);
+  await starting(new Date(0).toISOString());
+  await page.control('stop');
+  assert.deepEqual(
+    (await page.sessions()).map((item) => item.pid),
+    [linked.pid],
+  );
+  assert.equal(program.exitCode ?? program.signalCode, null);
 });

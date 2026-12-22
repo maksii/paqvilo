@@ -10,12 +10,14 @@
 //              pushdown is null or { filters, top, orderBy } (see pushdownOf): predicates the scan may apply.
 //              columns is the catalog columns the statement reads, always with the id column.
 //   params     sp_executesql parameters such as { "@p1": 5 }. Visible in every batch.
+//   paramTypes the SQL type each parameter was sent as, { "@p1": { name: "DECIMAL", length: 10, scale: 2 } }; optional.
 //   principal  accepted, not read here.
 //   maskedColumns  (logicalName) -> Set of catalog column names the caller reads masked (column security), or null. Such
 //              a column is never a WHERE, ON, GROUP BY, HAVING, ORDER BY, DISTINCT/set-operation or aggregate operand
 //              (COUNT excepted): the refusal is maskedOperand() (0x80041155), as on the Web API.
 //   signal     AbortSignal, checked between rows (error 3617).
-//   tupleBudget  intermediate rows one statement may build in joins (default 1,000,000); error 40000 past it.
+//   tupleBudget  intermediate rows one statement may build in joins (default 1,000,000); error 40000 past it. A join on
+//              equal columns counts only the pairs whose columns are equal.
 //   now        Date or () => Date, used by GETDATE and friends.
 // Returns { resultSets: [{ columns: [{ name, type, length, precision, scale, nullable }], rows: [[...values]] }], rowCount }.
 // rowCount is @@ROWCOUNT after the last statement. Values follow the model in dataverse-tds-sql-functions.mjs.
@@ -34,10 +36,12 @@
 import { maskedOperand } from './dataverse-fls.mjs';
 import { splitBatches } from './dataverse-tds-sql-lexer.mjs';
 import { equalityKey, foldText, likeTokens, likeTokensMatch } from './dataverse-values.mjs';
+import { matchIndex, matchKey, matchSet, sameKind } from './dataverse-tds-sql-match.mjs';
 import { parseBatch } from './dataverse-tds-sql-parser.mjs';
 import {
   callFunction,
   castValue,
+  coerceValue,
   commonType,
   compareValues,
   FUNCTIONS,
@@ -65,6 +69,9 @@ const AGGREGATES = new Set([
   'VAR',
   'VARP',
 ]);
+// Functions whose value changes per call, and functions that return one of their operands in the operands' common type.
+const VOLATILE = new Set(['NEWID', 'NEWSEQUENTIALID', 'RAND']);
+const CHOOSING = new Set(['CHOOSE', 'COALESCE', 'IIF', 'ISNULL']);
 const INT_MAX = 2147483647;
 const NVARCHAR_MAX_CHARS = 4000;
 const MONEY_SCALE = 4;
@@ -101,6 +108,7 @@ export async function executeBatch(
     catalog,
     scan,
     params = {},
+    paramTypes = {},
     principal: _principal,
     signal,
     now,
@@ -128,6 +136,9 @@ export async function executeBatch(
     session: { rowCount: 0 },
     vars: null,
     ctx: null,
+    paramTypes,
+    subqueries: null,
+    volatileCalls: 0,
   };
   const resultSets = [];
   for (const [i, batch] of batches.entries()) {
@@ -145,7 +156,7 @@ async function runBatchRepeat(st, params, statements, resultSets, around) {
   st.vars = new Map();
   for (const [name, value] of Object.entries(params)) {
     const key = name.startsWith('@') ? name : `@${name}`;
-    st.vars.set(lower(key), { name: key, value });
+    st.vars.set(lower(key), { name: key, type: st.paramTypes[name], value });
   }
   for (const statement of statements) await runStatementOperation(statement, st, resultSets, around);
 }
@@ -177,6 +188,8 @@ async function runStatement(statement, st, resultSets) {
   // One ctx per statement: functions read @@ROWCOUNT and seeded state from it.
   st.ctx = { now: st.now, rowCount: st.session.rowCount, collation: st.collation };
   st.referenced = referencedColumns(statement);
+  // A SELECT that assigns variables may change what its subqueries read, so it keeps no subquery result.
+  st.subqueries = statement.columns?.some((column) => column.kind === 'Assign') ? null : new Map();
   if (statement.type === 'Declare') {
     for (const variable of statement.variables) {
       const key = lower(variable.name);
@@ -290,6 +303,22 @@ function assertUnmasked(node, env, projection = false) {
 function maskedFlags(table, st) {
   const masked = st.maskedColumns(table.logicalName);
   return masked?.size ? table.columns.map((column) => masked.has(column.name)) : null;
+}
+
+// A table source. A masked column is text whatever its type, because the mask replaces characters of the value.
+function tableTemplate(source, table, st) {
+  const masked = maskedFlags(table, st);
+  const types = table.columns.map((column, i) => {
+    const meta = metaOfColumn(column);
+    if (!masked?.[i]) return meta;
+    return { ...(STRING_TYPES.has(meta.type) ? meta : { type: 'nvarchar', length: NVARCHAR_MAX_CHARS }), masked: true };
+  });
+  return templateOf(
+    source.alias ?? source.name,
+    table.columns.map((c) => c.name),
+    types,
+    masked,
+  );
 }
 
 function metaOfColumn(column) {
@@ -505,18 +534,28 @@ function pushdownOf(select, grouped, st) {
   return filters.length || top !== null ? { filters, top, orderBy } : null;
 }
 
+function columnsNamed(frames, qualifier, name) {
+  const hits = [];
+  for (const frame of frames) {
+    if (qualifier !== null && frame.t.alias !== qualifier) continue;
+    const i = frame.t.lower.indexOf(name);
+    if (i >= 0) hits.push({ t: frame.t, i, vals: frame.vals });
+  }
+  return hits;
+}
+
 // Resolves a column reference through the scope chain: the nearest scope with a match wins.
 function resolveColumn(env, parts) {
   const name = lower(parts.at(-1));
   const qualifier = parts.length >= 2 ? lower(parts.at(-2)) : null;
+  const probes = [];
   for (let scope = env; scope; scope = scope.parent) {
-    const hits = [];
-    for (const frame of scope.frames) {
-      if (qualifier !== null && frame.t.alias !== qualifier) continue;
-      const i = frame.t.lower.indexOf(name);
-      if (i >= 0) hits.push({ t: frame.t, i, vals: frame.vals });
+    if (scope.probe) probes.push(scope.probe);
+    const hits = columnsNamed(scope.frames, qualifier, name);
+    if (hits.length === 1) {
+      for (const probe of probes) probe.outer = true; // see subqueryResult
+      return hits[0];
     }
-    if (hits.length === 1) return hits[0];
     if (hits.length > 1) fail(209, `Ambiguous column name '${parts.at(-1)}'.`);
   }
   return fail(207, `Invalid column name '${parts.at(-1)}'.`);
@@ -589,6 +628,54 @@ async function evalQuery(query, outer, st) {
   return evalSelect(query, outer, st);
 }
 
+// The result of a subquery or derived table that may run once per outer row. One that read nothing of the outer row and
+// called no function whose value changes per call gives every row the same answer, so it runs once per statement.
+async function subqueryResult(query, env, st) {
+  if (env === null || !st.subqueries) return evalQuery(query, env, st);
+  const known = st.subqueries.get(query);
+  if (known) return known;
+  const probe = { outer: false };
+  const volatileCalls = st.volatileCalls;
+  const result = await evalQuery(query, { frames: [], parent: env, probe }, st);
+  if (!probe.outer && st.volatileCalls === volatileCalls) {
+    result.fixed = true;
+    st.subqueries.set(query, result);
+  }
+  return result;
+}
+
+// value IN the single column of a subquery's result: true, false, null (UNKNOWN), or undefined to compare row by row.
+function isMember(value, result, st) {
+  if (!result.fixed) return undefined;
+  result.members ??= matchSet(
+    result.rows.map((row) => row[0]),
+    st.ctx,
+  );
+  return result.members.has(value);
+}
+
+// The type of each output column of a set operation: the type both sides have in common. A side without a static type
+// takes the type of its values. A masked value converts to nothing but text.
+function unionTypes(left, right, masked) {
+  const typed = (side, i) => {
+    if (side.raw[i]) return side.raw[i];
+    const values = side.rows.map((row) => row[i]);
+    return values.every(isNull) ? null : inferMeta(values);
+  };
+  return left.names.map((_, i) => {
+    const [a, b] = [typed(left, i), typed(right, i)];
+    if (!a || !b) return a ?? b;
+    return masked[i] && a.type !== b.type ? { type: 'nvarchar', length: -1 } : commonType([a, b]);
+  });
+}
+
+// Rows of one side with their values in the output types. A masked value stays as the caller may read it.
+function unionRows(side, types) {
+  const converts = types.map((type, i) => type?.type !== side.raw[i]?.type && side.masked?.[i] !== true);
+  if (!converts.includes(true)) return side.rows;
+  return side.rows.map((row) => row.map((value, i) => (converts[i] ? coerceValue(value, types[i]) : value)));
+}
+
 async function evalSetOperation(node, outer, st) {
   const left = await evalQuery(node.left, outer, st);
   const right = await evalQuery(node.right, outer, st);
@@ -600,7 +687,8 @@ async function evalSetOperation(node, outer, st) {
   }
   // Column security: a set operation without ALL compares rows, as DISTINCT does, so no output may be masked.
   const masked = left.masked?.map((flag, i) => flag || right.masked?.[i] === true) ?? [];
-  let entries = [...left.rows, ...right.rows].map((out) => ({ out }));
+  const raw = unionTypes(left, right, masked);
+  let entries = [...unionRows(left, raw), ...unionRows(right, raw)].map((out) => ({ out }));
   if (!node.all) {
     if (masked.some(Boolean)) throw maskedOperand();
     entries = dedupe(entries, (entry) => entry.out, st);
@@ -618,10 +706,10 @@ async function evalSetOperation(node, outer, st) {
   const rows = entries.map((entry) => entry.out);
   return {
     names: left.names,
-    raw: left.raw,
+    raw,
     masked,
     rows,
-    columns: finishColumns(left.names, left.raw, rows),
+    columns: finishColumns(left.names, raw, rows),
     rowCount: rows.length,
   };
 }
@@ -856,14 +944,7 @@ function subqueryMeta(query, env, st) {
   if (query.type !== 'Select' || query.columns.length !== 1 || query.columns[0].kind !== 'Expr') return null;
   const sources = sourcesOf(query);
   if (!sources.every((s) => s.type === 'TableRef' && st.catalog.tables.has(lower(s.name)))) return null;
-  const templates = sources.map((s) => {
-    const table = st.catalog.tables.get(lower(s.name));
-    return templateOf(
-      s.alias ?? s.name,
-      table.columns.map((c) => c.name),
-      table.columns.map(metaOfColumn),
-    );
-  });
+  const templates = sources.map((s) => tableTemplate(s, st.catalog.tables.get(lower(s.name)), st));
   const expr = query.columns[0].expr;
   const inner = envOf(templates, null, env);
   bindColumns(expr, inner);
@@ -887,6 +968,9 @@ function distinctValues(values, st) {
   });
 }
 
+// The text of a value where text is expected (STRING_AGG, LIKE, CONTAINS), as an implicit conversion gives it.
+const asText = (value) => castValue(value, 'nvarchar(max)');
+
 // STRING_AGG(expr, sep) WITHIN GROUP (ORDER BY ...): NULLs are skipped; without WITHIN GROUP the group's row order holds.
 async function stringAgg(node, group, st) {
   const order = (node.withinGroup ?? []).map((term) => ({ desc: term.direction === 'DESC' }));
@@ -903,7 +987,7 @@ async function stringAgg(node, group, st) {
   if (!items.length) return null;
   items.sort((a, b) => compareEntries(a, b, order, st));
   const sep = await evalExpr(node.args[1], group.env, st);
-  return items.map((i) => String(i.v)).join(isNull(sep) ? '' : String(sep));
+  return items.map((i) => asText(i.v)).join(isNull(sep) ? '' : asText(sep));
 }
 
 /* NOSONAR: preserve asynchronous lifecycle and concurrent operation ordering */ async function aggregateValue(
@@ -1017,14 +1101,25 @@ function checkAggregates(node) {
   }
 }
 
-// Same expression for GROUP BY matching: column references compare by what they resolve to.
+// Same expression for GROUP BY and DISTINCT matching, at every depth: column references compare by what they resolve to,
+// function and variable names without case, and parentheses do not count. A subquery compares by its text.
+const NAMED_NODES = new Set(['FunctionCall', 'Variable', 'GlobalVariable']);
 function sameExpr(a, b, env) {
-  if (a.type === 'ColumnRef' && b.type === 'ColumnRef') {
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return a === b;
+  if (Array.isArray(a) || Array.isArray(b))
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => sameExpr(x, b[i], env));
+  if (a.type !== b.type) return false;
+  if (a.type === 'ColumnRef') {
     const x = resolveColumn(env, a.parts);
     const y = resolveColumn(env, b.parts);
     return x.t === y.t && x.i === y.i;
   }
-  return JSON.stringify(a) === JSON.stringify(b);
+  if (a.query || a.subquery) return JSON.stringify(a) === JSON.stringify(b);
+  return Object.keys({ ...a, ...b }).every((key) => {
+    if (key === 'bracketed') return true;
+    if (key === 'name' && NAMED_NODES.has(a.type)) return lower(a.name) === lower(b.name);
+    return sameExpr(a[key], b[key], env);
+  });
 }
 
 // Outside an aggregate, every column must be a GROUP BY expression (8120). Subqueries are not checked.
@@ -1159,9 +1254,7 @@ async function groupUnits(select, rel, tuples, outer, st) {
               column.expr.type === 'ColumnRef' &&
               lower(column.expr.parts.at(-1)) === lower(expr.parts.at(-1)),
           )
-        : select.columns.some(
-            (column) => column.kind === 'Expr' && JSON.stringify(column.expr) === JSON.stringify(expr),
-          );
+        : select.columns.some((column) => column.kind === 'Expr' && sameExpr(column.expr, expr, bindEnv));
     if (order.some((item) => item.expr && !listed(item.expr))) {
       fail(145, 'ORDER BY items must appear in the select list if SELECT DISTINCT is specified.');
     }
@@ -1189,13 +1282,13 @@ async function groupUnits(select, rel, tuples, outer, st) {
     : kept.map((tuple) => ({ env: envOf(rel.templates, tuple, outer), tuple }));
 
   const produced = [];
-  let assigned = 0;
   for (const { env, tuple } of units) {
     await tick(st);
     if (select.having && truth(await evalExpr(select.having, env, st)) !== true) continue;
     if (isAssign) {
-      assigned += 1;
-      for (const item of plan) setVar(st, item.name, await evalExpr(item.expr, env, st));
+      const keys = [];
+      for (const item of order) keys.push(await evalExpr(item.expr, env, st));
+      produced.push({ env, keys });
       continue;
     }
     const out = [];
@@ -1205,7 +1298,7 @@ async function groupUnits(select, rel, tuples, outer, st) {
     for (const item of order) keys.push(item.expr ? await evalExpr(item.expr, env, st) : out[item.index]);
     produced.push({ out, keys });
   }
-  if (isAssign) return { columns: null, rows: [], rowCount: assigned };
+  if (isAssign) return assignRows(select, plan, order, produced, outer, st);
 
   // Order of effects: DISTINCT, then ORDER BY, then TOP (T-SQL applies TOP after sorting).
   let entries = produced;
@@ -1214,6 +1307,19 @@ async function groupUnits(select, rel, tuples, outer, st) {
   if (select.top) entries = entries.slice(0, await topLimit(select.top, outer, st, entries.length));
   const rows = entries.map((entry) => entry.out);
   return { names, raw, masked, rows, columns: finishColumns(names, raw, rows), rowCount: rows.length };
+}
+
+// SELECT @v = expr: the rows assign in their order, each reading what the one before it assigned, so the last row of the
+// ordered and limited rows decides. TOP is read before the first assignment.
+async function assignRows(select, plan, order, rows, outer, st) {
+  if (order.length) rows.sort((a, b) => compareEntries(a, b, order, st));
+  const count = select.top ? await topLimit(select.top, outer, st, rows.length) : rows.length;
+  const assigning = rows.slice(0, count);
+  for (const { env } of assigning) {
+    await tick(st);
+    for (const item of plan) setVar(st, item.name, await evalExpr(item.expr, env, st));
+  }
+  return { columns: null, rows: [], rowCount: assigning.length };
 }
 
 function valueAt(tuple, item) {
@@ -1285,7 +1391,7 @@ function finishColumns(names, raw, rows) {
     else meta = { ...raw[i] };
     if (meta.type === 'decimal' || meta.type === 'money') rescaleColumn(rows, i, meta);
     if (STRING_TYPES.has(meta.type)) meta.length = stringLength(meta.length, values);
-    const column = { name, type: meta.type, nullable: meta.nullable ?? true };
+    const column = { name, type: meta.type, nullable: (meta.nullable ?? true) || values.some(isNull) };
     for (const key of ['length', 'precision', 'scale']) {
       if (isNull(meta[key])) continue;
       if (key !== 'length' && meta.type !== 'decimal' && meta.type !== 'money') continue;
@@ -1324,8 +1430,8 @@ function inferMeta(values) {
   return { type: 'nvarchar', length: inferLength(present) };
 }
 
-// Pads every decimal value in the column to one scale, the largest any value needs. Money is fixed at four places and
-// its values round to them, so SUM and AVG of money stay money(19,4).
+// Pads every decimal value in the column to one scale, the largest any value needs, with a precision that holds them.
+// Money is fixed at four places and its values round to them, so SUM and AVG of money stay money(19,4).
 function rescaleColumn(rows, i, meta) {
   const money = meta.type === 'money';
   const scale = money
@@ -1335,8 +1441,14 @@ function rescaleColumn(rows, i, meta) {
   for (const row of rows) {
     if (!isDec(row[i])) continue;
     row[i] = money ? roundedDecimal(row[i].decimal, scale) : { decimal: formatDec(decParts(row[i]), scale) };
+    if (!money) meta.precision = Math.min(38, Math.max(meta.precision ?? 0, integerDigits(row[i]) + scale));
   }
 }
+
+const integerDigits = (value) => {
+  const { int } = decParts(value);
+  return int === '0' ? 0 : int.length;
+};
 
 // A decimal text rounded half away from zero to `scale` places.
 function roundedDecimal(text, scale) {
@@ -1362,19 +1474,16 @@ async function buildFrom(from, outer, st, pushdown = null) {
 // A relation: templates (one per source) and tuples (one value array or null per template).
 async function sourceRel(source, outer, st, pushdown = null) {
   if (source.type === 'Derived') {
-    const result = await evalQuery(source.query, outer, st);
+    const result = await subqueryResult(source.query, outer, st);
     const template = templateOf(source.alias, result.names, result.raw, result.masked);
     return { templates: [template], tuples: result.rows.map((row) => [row]) };
   }
   const table = tableOf(source, st);
-  const template = templateOf(
-    source.alias ?? source.name,
-    table.columns.map((c) => c.name),
-    table.columns.map(metaOfColumn),
-    maskedFlags(table, st),
-  );
+  const template = tableTemplate(source, table, st);
+  const { masked } = template;
   const rows = await scanTable(table, st, pushdown);
-  return { templates: [template], tuples: rows.map((row) => [row]) };
+  const shown = (row) => (masked ? row.map((value, i) => (masked[i] ? asText(value) : value)) : row);
+  return { templates: [template], tuples: rows.map((row) => [shown(row)]) };
 }
 
 /* NOSONAR: preserve asynchronous lifecycle and concurrent operation ordering */ async function joinRel(
@@ -1393,8 +1502,9 @@ async function sourceRel(source, outer, st, pushdown = null) {
     const template = templateOf(join.source.alias, queryNames(join.source.query, st), null);
     const out = [];
     for (const lt of left.tuples) {
-      const result = await evalQuery(join.source.query, envOf(left.templates, lt, outer), st);
+      const result = await subqueryResult(join.source.query, envOf(left.templates, lt, outer), st);
       template.masked = result.masked;
+      template.types = result.raw;
       if (result.rows.length === 0 && join.kind === 'OUTER') out.push([...lt, null]);
       for (const row of result.rows) {
         await tick(st);
@@ -1410,11 +1520,13 @@ async function sourceRel(source, outer, st, pushdown = null) {
     bindColumns(join.on, envOf(templates, null, outer));
     assertUnmasked(join.on, envOf(templates, null, outer));
   }
+  const candidates = await equalPairs(left, right, join, templates, outer, st);
   const rightHit = right.tuples.map(() => false);
   const out = [];
-  for (const lt of left.tuples) {
+  for (const [i, lt] of left.tuples.entries()) {
     let hit = false;
-    for (let j = 0; j < right.tuples.length; j += 1) {
+    await tick(st);
+    for (const j of candidates ? candidates(i) : right.tuples.keys()) {
       await tick(st);
       spend(st);
       const candidate = [...lt, ...right.tuples[j]];
@@ -1434,6 +1546,47 @@ async function sourceRel(source, outer, st, pushdown = null) {
     });
   }
   return { templates, tuples: out };
+}
+
+// The right rows that can join a left row, from the column equalities every pair must meet (`a.x = b.y AND ...`), or null
+// when the ON clause has none that keys can decide. The whole ON clause still decides each pair.
+async function equalPairs(left, right, join, templates, outer, st) {
+  if (!join.on) return null;
+  const env = envOf(templates, null, outer);
+  const pairs = conjunctsOf(join.on)
+    .map((node) => columnPair(node, env, left.templates, right.templates))
+    .filter(Boolean);
+  const leftKeys = left.tuples.map(() => []);
+  const rightKeys = right.tuples.map(() => []);
+  for (const [a, b] of pairs) {
+    const x = await columnKeys(left.tuples, a, st);
+    const y = await columnKeys(right.tuples, b, st);
+    if (!sameKind([...x, ...y])) continue;
+    x.forEach((key, i) => leftKeys[i].push(key));
+    y.forEach((key, j) => rightKeys[j].push(key));
+  }
+  const keyed = leftKeys[0]?.length > 0 && rightKeys[0]?.length > 0;
+  return keyed ? matchIndex(leftKeys, rightKeys) : null;
+}
+
+// A comparison of a left column with a right one, as [left item, right item] for valueAt; null for any other condition.
+function columnPair(node, env, left, right) {
+  if (node.type !== 'Binary' || node.operator !== '=') return null;
+  if (node.left.type !== 'ColumnRef' || node.right.type !== 'ColumnRef') return null;
+  const refs = [resolveColumn(env, node.left.parts), resolveColumn(env, node.right.parts)];
+  const itemIn = (templates) =>
+    refs.map(({ t, i }) => ({ ti: templates.indexOf(t), i })).filter((item) => item.ti >= 0);
+  const [a, b] = [itemIn(left), itemIn(right)];
+  return a.length === 1 && b.length === 1 ? [a[0], b[0]] : null;
+}
+
+async function columnKeys(tuples, item, st) {
+  const keys = [];
+  for (const tuple of tuples) {
+    await tick(st);
+    keys.push(matchKey(valueAt(tuple, item), st.ctx));
+  }
+  return keys;
 }
 
 async function crossRel(a, b, st) {
@@ -1857,7 +2010,7 @@ function singleColumn(result) {
     }
     case 'Quantified': {
       const value = await evalExpr(node.left, env, st);
-      const result = singleColumn(await evalQuery(node.query, env, st));
+      const result = singleColumn(await subqueryResult(node.query, env, st));
       let unknown = false;
       for (const row of result.rows) {
         const r = compareOp(node.operator, value, row[0], st);
@@ -1882,7 +2035,10 @@ function singleColumn(result) {
       const items = [];
       const itemTypes = [];
       if (node.subquery) {
-        for (const row of singleColumn(await evalQuery(queryOf(node.subquery), env, st)).rows) items.push(row[0]);
+        const listed = singleColumn(await subqueryResult(queryOf(node.subquery), env, st));
+        const member = isMember(value, listed, st);
+        if (member !== undefined) return node.negated ? not3(member) : member;
+        for (const row of listed.rows) items.push(row[0]);
       } else {
         for (const item of node.list) {
           items.push(await evalExpr(item, env, st));
@@ -1921,14 +2077,14 @@ function singleColumn(result) {
       const escapeChar = node.escape ? String(escape) : null;
       if (escapeChar !== null && escapeChar.length !== 1)
         fail(506, `The invalid escape character "${escapeChar}" was specified in a LIKE predicate.`);
-      const compiled = likeRegex(String(pattern), escapeChar, st.collation);
-      const matched = compiled?.test(foldText(value, st.collation)) ?? false;
+      const compiled = likeRegex(asText(pattern), escapeChar, st.collation);
+      const matched = compiled?.test(foldText(asText(value), st.collation)) ?? false;
       return node.negated ? !matched : matched;
     }
     case 'Exists':
-      return (await evalQuery(queryOf(node.subquery), env, st)).rows.length > 0;
+      return (await subqueryResult(queryOf(node.subquery), env, st)).rows.length > 0;
     case 'Subquery': {
-      const result = singleColumn(await evalQuery(node.query, env, st));
+      const result = singleColumn(await subqueryResult(node.query, env, st));
       if (result.rows.length > 1) {
         fail(
           512,
@@ -1942,9 +2098,9 @@ function singleColumn(result) {
       for (const { when, then } of node.whens) {
         const value = await evalExpr(when, env, st);
         const hit = node.operand ? compareOp('=', subject, value, st) === true : truth(value) === true;
-        if (hit) return evalExpr(then, env, st);
+        if (hit) return coerceValue(await evalExpr(then, env, st), typeOf(node, env, st));
       }
-      return node.elseExpr ? evalExpr(node.elseExpr, env, st) : null;
+      return node.elseExpr ? coerceValue(await evalExpr(node.elseExpr, env, st), typeOf(node, env, st)) : null;
     }
     case 'Cast': {
       const value = await evalExpr(node.operand, env, st);
@@ -1972,11 +2128,13 @@ function singleColumn(result) {
         // ponytail: substring match only; no full-text semantics
         const [column, text] = args;
         if (isNull(column) || isNull(text)) return null;
-        const haystack = String(column);
-        const needle = String(text);
+        const haystack = asText(column);
+        const needle = asText(text);
         return st.ctx.caseSensitive ? haystack.includes(needle) : haystack.toLowerCase().includes(needle.toLowerCase());
       }
-      return callFunction(node.name, args, st.ctx);
+      if (VOLATILE.has(name)) st.volatileCalls += 1;
+      const result = callFunction(node.name, args, st.ctx);
+      return CHOOSING.has(name) ? coerceValue(result, typeOf(node, env, st)) : result;
     }
     default:
       return fail(40000, `expression ${node.type} is not implemented.`);

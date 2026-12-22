@@ -5,6 +5,7 @@
 import { createHash } from 'node:crypto';
 import { AzureStorageError } from './azure-storage-errors.mjs';
 import { blobContainerKey, blobKey, blobNameOf } from './connector-azure-blob.mjs';
+import { releaseBody } from './storage-provider.mjs';
 
 const BLOCKS = 'workflow-blocks/';
 const PAGE = 5000;
@@ -191,7 +192,11 @@ export function createBlobStore({ store, bindings, providerOf, defaultStorage })
       guard(current);
       const { contentType, headers, metadata, tags, blocks } = { ...current, ...changes };
       const source = await target.provider.get(target.key);
-      return write(target, current, source.body, { contentType, headers, metadata, tags, blocks });
+      try {
+        return await write(target, current, source.body, { contentType, headers, metadata, tags, blocks });
+      } finally {
+        releaseBody(source.body); // a write that fails early has not read it
+      }
     });
   }
   /** Index tags are no part of a blob's version: its ETag stays. */

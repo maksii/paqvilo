@@ -5,6 +5,7 @@ import { metadataComponentId, unreadableField } from './dataverse-metadata.mjs';
 import { organizationRecord } from './organization-context.mjs';
 import { onceReporter } from './dataverse-addon-common.mjs';
 import { fieldKind } from './dataverse-values.mjs';
+import { isExactNumeric } from './exact-numeric.mjs';
 import { immutableColumnRights } from './field-rights.mjs';
 import { plainDataObject } from './state-clone.mjs';
 
@@ -398,11 +399,12 @@ function createFieldSecurity({
     (access.unmasked === UNMASK_ALL || (access.unmasked === UNMASK_ONE && view.single === true));
 
   // Each match of the rule's expression becomes one masked character.
-  function maskedValue(entity, column, value, access, view) {
-    if (value === null || value === undefined || typeof value === 'object') return value;
+  function maskedValue(entity, column, stored, access, view) {
+    // Money and other exact numbers are objects; the rule reads their digits.
+    const value = isExactNumeric(stored) ? stored.value : stored;
+    if (value === null || value === undefined || typeof value === 'object') return stored;
     const rule = maskOf(entity, column);
-    if (!rule) return value;
-    if (unmaskable(access, view)) return value;
+    if (!rule || unmaskable(access, view)) return stored;
     if (rule.error) {
       report({
         code: 'MASKING_RULE_UNSUPPORTED',

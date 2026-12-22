@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { authorizeStorage } from './azure-storage-auth.mjs';
 import { AzureStorageError, storageFailureOf } from './azure-storage-errors.mjs';
 import { requestChunks } from './http-body.mjs';
+import { releaseBody } from './storage-provider.mjs';
 
 // A parser reads a raw carriage return as a line feed, so one that belongs to the text is a character reference (XML 1.0, 2.11).
 const REFERENCES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', '\r': '&#xD;' };
@@ -109,7 +110,14 @@ export const headerText = (value) =>
 // Released Azure clients for Node.js do not decode character references (azure-sdk-for-js issue 40799): the text would hold
 // `&#xD;` itself. They get the raw character, which they read as a line feed.
 const readsReferences = (req) => !/\bazsdk-js-/i.test(req.headers['user-agent'] ?? '');
-async function writeReply(req, res, { status, headers = {}, body = null, reason }) {
+async function writeReply(req, res, reply) {
+  try {
+    await write(req, res, reply);
+  } finally {
+    releaseBody(reply.body); // a header that Node refuses leaves it unread
+  }
+}
+async function write(req, res, { status, headers = {}, body = null, reason }) {
   for (const [name, value] of Object.entries(headers)) if (value != null) res.setHeader(name, headerText(value));
   res.statusCode = status;
   if (reason) res.statusMessage = reason.replace(/[^\x20-\x7e]/g, ' ');

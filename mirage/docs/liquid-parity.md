@@ -84,6 +84,18 @@ or `html_safe_escape` to keep safe formatting in untrusted HTML: it parses again
 and URI-scheme allowlist, removes executable markup and unsafe styles, and may normalize malformed markup and void-tag
 spacing.
 
+**Numbers in a culture.** `format`, `decimals`, `max_decimals` and the culture form of `currency` (not registered with
+`liquidFilterRegistration: observed`) take a culture name, such as `{{ 1234.5 | format: 'N2', 'de-DE' }}` (`1.234,50`).
+Separators, group sizes, patterns, symbols and default decimals are those of the .NET Framework, recorded in the
+Dataverse plug-in sandbox. No portal recording covers a culture argument. Without one, numbers use en-US. An unknown
+name gives `Culture is not supported.` `format` follows `decimal.ToString`: the standard formats `C`, `E`, `F`, `G`, `N`
+and `P`, and custom formats with zero padding (`00000`), sections, `%`, scaling commas and literal text. `D`, `X` and `R`
+are not formats of a decimal and give `Format specifier was invalid.`; write `000` instead of `D3`. `max_decimals`
+follows the published portal source, which removes zeros only when the text holds a `.`, the en-US separator: in de-DE
+`1234.5` gives `1.234,5`, and `1.5` keeps `1,50`.
+
+`group_by` and `uniq` compare as .NET `object.Equals` does: `5` and `5.0` are different values, `5.0` and `5.00` are not.
+
 ### Text from the request and the user
 
 Text read from `request`, `params` or `user` is HTML-encoded on output unless `Site/EnableDefaultHtmlEncoding` is
@@ -92,8 +104,8 @@ Text read from `request`, `params` or `user` is HTML-encoded on output unless `S
 
 **The rule.** An output `{{ … }}` encodes such a value once, before its first filter. `escape` anywhere in the chain
 replaces that step. Everything else takes the text as sent: a filter argument, an `include` parameter, `cycle`, a loop over
-a list of `user`, and the filters of an `assign`. What a filter, an argument or a parameter makes of the text is ordinary
-text, and it prints as it is.
+a list of `user`, and the filters of an `assign`. What a filter, an argument or a parameter makes of the text prints as it
+is, on a page and, for a text of `params`, inside `fetchxml`.
 
 For `?q=a%26b%22|tail`, whose text is `a&b"|tail`:
 
@@ -112,6 +124,15 @@ For `?q=a%26b%22|tail`, whose text is `a&b"|tail`:
 The "as sent" rows let a visitor inject markup, on the hosted site too. Escape such an output, for example
 `{{ d | escape }}`.
 
+**Inside `fetchxml`** these forms are inserted as sent: a parameter as a filter argument (`{{ '%' | append: params.q }}`),
+after an `assign` with a filter, and as an `include` parameter. So `a&b` and `a"b` answer the inline XML error, and a visitor
+can change the query. Add `escape` there too: `{{ '%' | append: params.q | escape }}` finds its rows. A value used directly,
+and a plain `assign`, are encoded.
+
+`json` adds no quotation marks around a text of the request or of `user`, in every form of the table, also after an
+`assign`. So `var q = {{ params.q | json }};` is no JavaScript string. A text in a list or an object keeps its marks, and so
+do a literal and a record column.
+
 Some forms differ from the rule:
 
 - **`assign` without a filter.** `{% assign a = params.q %}` stores the encoded text. `{{ a }}`, its filters, `fetchxml`, a
@@ -119,28 +140,44 @@ Some forms differ from the rule:
   parameter and `url_decode` use the text as sent.
 - **`assign` of `user` text.** After `{% assign n = user.x %}`, `{{ n }}` and its filters use the stored text, so a stored
   `<b>` reaches the page. `{{ n | json }}` is encoded when the text holds a `<`. A comparison uses the encoded text, while
-  `{{ n | size }}` counts the stored one.
+  `{{ n | size }}` counts the stored one. Inside `fetchxml`, `{{ n }}` is encoded for `a"b` and inserted as stored for
+  `a&b`, which breaks the query.
 - **Pieces of an assigned value.** After `{% assign p = a | split: '|' %}`, `{{ p[0] }}` and a loop print the text encoded
   twice. A list with one piece prints it encoded once.
 - **`url_decode` in an output.** It decodes `%xx` after the encoding. A visitor who sends `%253Cb%253E` gets a real `<b>`
-  from `{{ params.q | url_decode }}`, also with `json` after it. Quotes and `&` stay encoded.
+  from `{{ params.q | url_decode }}`, also with `json` after it. Quotes and `&` stay encoded. Inside `fetchxml` that `<`
+  breaks the query, which answers the inline XML error. `{{ request.url | url_decode }}` prints `%26` and `%27` as `&` and
+  `'`; `"` and `<` stay encoded. `{{ user.x | url_decode }}` prints a stored `%3Cb%3E` as `<b>` too, and
+  `{{ request.query | url_decode }}` decodes one level: `?q=%253Cb%253E` prints `?q=%3Cb%3E`.
+- **`request.url` as an argument.** `{{ 'x' | append: request.url }}` prints `%22` and `%3E` as `"` and `>`.
 - **Comparisons.** A direct value compares as sent: `request.params.w == 'a&b'` is true. So does a piece of
   `url_decode | split`. After `{% assign w = request.params.w %}` only `w == 'a&amp;b'` is true.
 - **Filter errors.** The error text of a filter shows the value encoded.
 
 `{{ params.q | size }}` counts the encoded text: `&quot;` is six characters.
 
-Items of `request.params` have no key and no value: `{{ p[0] }}`, `{{ p.key }}` and `{{ p }}` print nothing in a loop, and
-`tablerow` answers "The given key was not present in the dictionary.". Read a parameter by its name.
+Items of `request.params` have no key and no value: `{{ p[0] }}`, `{{ p.key }}` and `{{ p }}` print nothing in a loop, nor does
+`{{ p | json }}` for the first item, and `tablerow` answers "The given key was not present in the dictionary.". Read a
+parameter by its name.
 
 `{{ request.params | json }}` differs on purpose. A hosted site prints its server variables too, the visitor's cookies among
-them. Mirage prints the query values only. Do not use this output on a page.
+them. Mirage prints the query and form values only. No output of the whole collection, no loop and no count shows a cookie.
+A page can read a cookie by its name, `{{ request.params.theme }}`, but never one of Mirage's own. Do not print the whole
+collection on a page.
 
 These forms are not recorded. Mirage prints them encoded:
 
+- inside `fetchxml`: a text from `cycle`, a loop, `include … with` or a `capture` of an "as sent" text; a piece of
+  `assign … | url_decode | split`; `user` text and
+  `request.url` as a filter argument, after an `assign` with a filter and as an `include` parameter; and an assigned `user`
+  text that holds both `&` and a quote, `<` or `>`;
+- `{{ p | json }}` for the second and later items `p` of a loop over `request.params`;
+- `url_decode` in an output over a `user` text after another filter, and over `request.query`, `request.path_and_query` or
+  `request.raw_url` when markup would appear;
+- a `<` in `request.url` as an argument, and a quote, `<` or `>` in it as a parameter or in an `assign` with a filter: it
+  stays percent-encoded, as in the address;
 - a loop over the characters of a direct value;
-- an assigned `user` text inside `fetchxml`, as a filter argument or in a loop, and any assigned value in
-  `include … with`;
+- an assigned `user` text as a filter argument or in a loop, and any assigned value in `include … with`;
 - the filters `add_query`, `remove_query`, `path`, `path_and_query`, `base`, `host`, `liquid` and `html_safe_escape` over
   such text print no markup characters.
 
@@ -160,6 +197,10 @@ the same: status 500 with the site's own error page, titled "We're sorry, but so
 | Form post              | nothing by this rule; see [request validation](forms-lists-parity.md) | everything                         |
 
 A FetchXML paging cookie starts with `<cookie`, so a page address cannot carry it as it is. Send it in a form post.
+
+`%u003c` in a query value counts as `<`. A missing page answers 500 to a refused query instead of its Page Not Found page; a
+site without such a page was not recorded and keeps its 404. The query of a web file is not checked, but the path rule holds
+for it: a file `a&b.txt` cannot be opened. `HEAD` answers the status of `GET` without a body.
 
 A private site sends a visitor without its cookie to the sign-in first, but answers a refused path with 500. The Web API,
 `/_sim/` and other local routes were not recorded and do not apply the rule. The diagnostics list shows
@@ -234,6 +275,12 @@ An explicit published language in the URL wins over `ContextLanguageCode`, then 
 language, then the site default. Local requests that select a published language set the session language cookie.
 The selected page variant supplies its template, form/list bindings and publishing state. The default document shell
 uses its `adx_meta_description` or `mspp_meta_description` when an authored head snippet has no meta description.
+The snippets that Mirage writes into a document itself (`Head/Bottom`, `Tracking Code`, `Browser Title Suffix` and the
+`EntitySecurity/Record/*AccessDeniedMessage` texts of a refused form) are those of the selected language, as
+`{{ snippets }}` answers them.
+The sign-in and invitation redemption pages follow the same language order: the header, footer, snippets, title and
+page copy are those of the language, and a language without its own copy shows the default one. Mirage's own labels in
+the sign-in content stay English; no localized hosted sign-in page has been captured.
 Exported `robots.txt` and `sitemap.xml` web files follow ordinary web-file routing. Without an exported
 `robots.txt`, a site observed as private (`siteVisibility: private`) answers `/robots.txt` in any letter case and with
 any query as a hosted site answers it: 200 `text/plain`, `private, max-age=3600`, an inline disposition and the 26
@@ -256,9 +303,12 @@ from its render. A changed template source or source revision replaces the copy 
 contact's web roles (the hosted timing after a role removal differed between observations, so it is not modelled). A
 cached copy is rendered again from the inputs of the request that filled it (page, URL, visitor, language and time):
 request values outside `{% substitution %}` stay those of that request and every substitution block reads the current
-request; data the template reads is read again. A cached copy whose template reads a request-dependent value outside
-`{% substitution %}` (the reads `paqvilo analyze` reports as `PP-CACHE-001`, `website.sign_in_url` and its returnUrl
-included) reports `OUTPUT_CACHE_REQUEST_VALUE` (warning) each time it is served, naming the reads.
+request; data the template reads is read again. A form tag in the copy follows the page that filled it (a Rewrite page
+renders none from its copy), and one inside `{% substitution %}` follows the page that is shown. A cached copy whose
+template reads a request-dependent value outside `{% substitution %}` (the reads `paqvilo analyze` reports as
+`PP-CACHE-001`, `website.sign_in_url` and its returnUrl included) reports `OUTPUT_CACHE_REQUEST_VALUE` (warning) each
+time it is served, naming the reads. Templates that include each other through a `{% substitution %}` block count for the
+same nesting limit as other includes (`Nesting too deep`).
 [Output caching](https://learn.microsoft.com/power-pages/configure/enable-header-footer-output-caching).
 
 A shortcut takes the first set target in the documented order: external URL, web page, survey, web file, event, forum.

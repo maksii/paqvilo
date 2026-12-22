@@ -24,6 +24,7 @@ import {
 } from './external-login.mjs';
 import { authRoute, parseCookies, returnUrlParameter, safeReturnUrl } from './auth-session.mjs';
 import { loginPath } from './redirects.mjs';
+import { localizedSnippet } from './portal-languages.mjs';
 import { tracedFetch } from './trace-hosts.mjs';
 import { registrationSnippetText } from './registration-snippet-text.mjs';
 import { stripTrailingCharacter } from './text-scanning.mjs';
@@ -1301,13 +1302,14 @@ export function createExternalSignIn({
   }
 
   // ---- mapping the external identity to a contact ----
-  /** The Account/Register/RegistrationDisabledMessage snippet (Learn) as text, else a local message. */
-  const registrationDisabledMessage = () => {
-    const snippet = portal().snippets?.['Account/Register/RegistrationDisabledMessage'];
+  /** The Account/Register/RegistrationDisabledMessage snippet (Learn) in the request's language as text, else a local message. */
+  const registrationDisabledMessage = (languageId) => {
+    const snippet = localizedSnippet(portal(), 'Account/Register/RegistrationDisabledMessage', languageId);
     const value = typeof snippet === 'string' ? registrationSnippetText(snippet) : '';
     return value || 'Registration is disabled for this site.';
   };
-  const registrationDisabled = () => new SignInProblem(registrationDisabledMessage(), 'REGISTRATION_DISABLED', 403);
+  const registrationDisabled = (languageId) =>
+    new SignInProblem(registrationDisabledMessage(languageId), 'REGISTRATION_DISABLED', 403);
   /** UserInfo claims of an external sign-in, when the provider reads them (UseUserInfoEndpointforClaims). */
   const userinfoOf = (provider, external) => (provider.useUserInfo ? (external.u ?? null) : null);
   async function applyLoginClaims(provider, contactId, claims, userinfo = null) {
@@ -1329,33 +1331,79 @@ export function createExternalSignIn({
       key(contactId),
     );
   }
-  async function register(provider, external, invitation = null, invitationCode = null) {
+  const contactsWithEmail = (email) =>
+    contactRows().filter(
+      (item) =>
+        String(item.row.emailaddress1 ?? '')
+          .trim()
+          .toLowerCase() === email.toLowerCase(),
+    );
+  /** The one active contact an external sign-in maps to by email (AllowContactMappingWithEmail), else null. */
+  const contactMappedByEmail = (provider, external) => {
+    const email = provider.emailMapping ? emailClaim(external.c ?? {}) : null;
+    const matches = email ? contactsWithEmail(email).filter((item) => active(item.row)) : [];
+    return matches.length === 1 ? matches[0].id : null;
+  };
+  /** The sign-in of a subject the local data already links to a contact, or null; an inactive contact is refused. */
+  const linkedLogin = (provider, external) => {
+    const identityRow = findIdentity(provider, external.s);
+    if (!identityRow) return null;
+    const contactId = lookupOf(identityRow, 'adx_contactid');
+    if (!active(contactById(contactId)))
+      throw new SignInProblem('Invalid sign-in attempt.', 'EXTERNAL_LOGIN_CONTACT_INACTIVE', 403);
+    return { contactId, route: 'external-sign-in' };
+  };
+  /**
+   * First step inside a transaction that registers or links a subject. The transaction waits for the ones before it, and
+   * one of them may have registered the same subject (a repeated callback) or its email: the sign-in then belongs to that
+   * contact and nothing is registered. Null when the subject is still unknown.
+   */
+  async function settledLogin(provider, external, mapEmail) {
+    const linked = linkedLogin(provider, external);
+    if (linked) return linked;
+    const contactId = mapEmail ? contactMappedByEmail(provider, external) : null;
+    if (!contactId) return null;
+    const externalIdentityId = await createIdentityRow(provider, external.s, contactId, 'email-mapping');
+    return { contactId, externalIdentityId, route: 'external-sign-in-email-mapping' };
+  }
+  /** After the commit: the audit entry of an identity linked by email, or the login claims of a known identity. */
+  async function finishLogin(provider, external, { contactId, externalIdentityId, route }) {
+    if (externalIdentityId)
+      record(
+        'external-identity',
+        IDENTITY_TABLE,
+        { externalIdentityId, contactId, provider: provider.id, username: external.s, origin: 'email-mapping' },
+        contactId,
+      );
+    else await applyLoginClaims(provider, contactId, external.c ?? {}, userinfoOf(provider, external));
+    return { contactId, route };
+  }
+  function requireUnusedEmail(provider, external) {
     const claims = external.c ?? {};
-    const userinfo = userinfoOf(provider, external);
     const email =
-      contactFieldsFromClaims(claims, provider.registrationClaims, { userinfo, ...claimOptions(provider) })
-        .emailaddress1 ?? emailClaim(claims);
-    if (
-      settings().requireUniqueEmail &&
-      email &&
-      contactRows().some(
-        (item) =>
-          String(item.row.emailaddress1 ?? '')
-            .trim()
-            .toLowerCase() === email.toLowerCase(),
-      )
-    )
+      contactFieldsFromClaims(claims, provider.registrationClaims, {
+        userinfo: userinfoOf(provider, external),
+        ...claimOptions(provider),
+      }).emailaddress1 ?? emailClaim(claims);
+    if (settings().requireUniqueEmail && email && contactsWithEmail(email).length)
       throw new SignInProblem(
         `Email already in use: ${email} belongs to another contact (Authentication/UserManager/UserValidator/RequireUniqueEmail).`,
         'REGISTRATION_EMAIL_IN_USE',
         409,
       );
+  }
+  async function register(provider, external, { invitation = null, invitationCode = null, mapEmail = false } = {}) {
+    requireUnusedEmail(provider, external);
+    let settled = null;
     let contactId;
     let externalIdentityId;
     const transact = invitation ? (work) => invitationTransaction(work) : (work) => store.transact(work);
     await transact(async () => {
+      settled = await settledLogin(provider, external, mapEmail);
+      if (settled) return;
       if (invitation) invitation = currentInvitation(invitationCode, invitation);
-      contactId = await createContactRow(provider, claims, userinfo);
+      requireUnusedEmail(provider, external);
+      contactId = await createContactRow(provider, external.c ?? {}, userinfoOf(provider, external));
       externalIdentityId = await createIdentityRow(
         provider,
         external.s,
@@ -1365,6 +1413,7 @@ export function createExternalSignIn({
       );
       if (invitation) await applyInvitation(invitation, contactId, external.s);
     });
+    if (settled) return finishLogin(provider, external, settled);
     if (invitation) await startRedemptionWorkflow(invitation, contactId);
     const origin = invitation ? 'invitation' : 'registration';
     record(
@@ -1552,20 +1601,25 @@ export function createExternalSignIn({
     return found.invitation;
   }
 
-  async function redeem(provider, external, code) {
+  async function redeem(provider, external, code, { mapEmail = false } = {}) {
     const found = findInvitation(code);
     if (found.problem) throw new SignInProblem(found.problem, 'INVITATION_INVALID', 200);
     let { invitation } = found;
-    if (invitation.type === 'group') return register(provider, external, invitation, code);
+    if (invitation.type === 'group')
+      return register(provider, external, { invitation, invitationCode: code, mapEmail });
+    let settled = null;
     let externalIdentityId;
     let roles = [];
     await invitationTransaction(async () => {
+      settled = await settledLogin(provider, external, mapEmail);
+      if (settled) return;
       invitation = currentInvitation(code, invitation);
       externalIdentityId = await createIdentityRow(provider, external.s, invitation.invited, 'invitation', {
         invitationId: invitation.id,
       });
       roles = await applyInvitation(invitation, invitation.invited, external.s);
     });
+    if (settled) return finishLogin(provider, external, settled);
     await startRedemptionWorkflow(invitation, invitation.invited);
     record(
       'registration',
@@ -1585,50 +1639,19 @@ export function createExternalSignIn({
   }
 
   /** The documented decision for an external sign-in (identity, email mapping, registration). */
-  async function resolveLogin(provider, external, { invitationCode = null } = {}) {
+  async function resolveLogin(provider, external, { invitationCode = null, languageId = null } = {}) {
     const flags = settings();
-    const existing = findIdentity(provider, external.s);
-    if (existing) {
-      const contactId = lookupOf(existing, 'adx_contactid');
-      if (!active(contactById(contactId)))
-        throw new SignInProblem('Invalid sign-in attempt.', 'EXTERNAL_LOGIN_CONTACT_INACTIVE', 403);
-      await applyLoginClaims(provider, contactId, external.c ?? {}, userinfoOf(provider, external));
-      return { contactId, route: 'external-sign-in' };
-    }
-    const email = emailClaim(external.c ?? {});
-    if (provider.emailMapping && email) {
-      const matches = contactRows().filter(
-        (item) =>
-          active(item.row) &&
-          String(item.row.emailaddress1 ?? '')
-            .trim()
-            .toLowerCase() === email.toLowerCase(),
-      );
-      if (matches.length === 1) {
-        let externalIdentityId;
-        await store.transact(async () => {
-          externalIdentityId = await createIdentityRow(provider, external.s, matches[0].id, 'email-mapping');
-        });
-        record(
-          'external-identity',
-          IDENTITY_TABLE,
-          {
-            externalIdentityId,
-            contactId: matches[0].id,
-            provider: provider.id,
-            username: external.s,
-            origin: 'email-mapping',
-          },
-          matches[0].id,
-        );
-        return { contactId: matches[0].id, route: 'external-sign-in-email-mapping' };
-      }
-    }
-    if (!flags.registration || !provider.registration) throw registrationDisabled();
-    if (invitationCode && flags.invitation) return redeem(provider, external, invitationCode);
-    if (flags.openRegistration) return register(provider, external);
+    let login = linkedLogin(provider, external);
+    if (!login && contactMappedByEmail(provider, external))
+      await store.transact(async () => {
+        login = await settledLogin(provider, external, true);
+      });
+    if (login) return finishLogin(provider, external, login);
+    if (!flags.registration || !provider.registration) throw registrationDisabled(languageId);
+    if (invitationCode && flags.invitation) return redeem(provider, external, invitationCode, { mapEmail: true });
+    if (flags.openRegistration) return register(provider, external, { mapEmail: true });
     if (flags.invitation) return { invitationRequired: true };
-    throw registrationDisabled();
+    throw registrationDisabled(languageId);
   }
   function completeExternalSignIn(res, returnUrl, provider, external, outcome) {
     signedIn(outcome.contactId, provider.id);
@@ -1642,7 +1665,7 @@ export function createExternalSignIn({
     ]);
   }
 
-  async function externalLoginCallback(req, res, url) {
+  async function externalLoginCallback(req, res, url, { languageId }) {
     const returnUrl = safeReturnUrl(returnUrlParameter(url.searchParams));
     const external = readExternal(req);
     if (!external)
@@ -1667,7 +1690,7 @@ export function createExternalSignIn({
     const invitationCode = text(url.searchParams.get('InvitationCode') ?? url.searchParams.get('invitationCode'));
     let outcome;
     try {
-      outcome = await resolveLogin(provider, external, { invitationCode });
+      outcome = await resolveLogin(provider, external, { invitationCode, languageId });
     } catch (error) {
       if (!(error instanceof SignInProblem)) throw error;
       return fail(req, res, url, error, { returnUrl, cookies: [clearExternal()] });
@@ -1702,11 +1725,11 @@ export function createExternalSignIn({
     ].join('');
     return renderPage(req, res, url, { status, title: 'Redeem invitation', content, route: 'redeem-invitation' });
   }
-  async function redeemInvitation(req, res, url, { language }) {
+  async function redeemInvitation(req, res, url, { language, languageId }) {
     const flags = settings();
     const returnUrl = safeReturnUrl(returnUrlParameter(url.searchParams));
     if (!flags.registration || !flags.invitation) {
-      const problem = registrationDisabled();
+      const problem = registrationDisabled(languageId);
       diagnostic({ code: problem.code, severity: 'warning', message: problem.message, path: url.pathname });
       return renderSignIn(req, res, url, { status: problem.status, returnUrl, error: problem.message });
     }
@@ -1728,7 +1751,14 @@ export function createExternalSignIn({
         error: 'The anti-forgery token is missing or invalid: reload the page and try again.',
       });
     const found = findInvitation(code);
-    if (found.problem) return redeemPage(req, res, url, { status: 200, code, returnUrl, error: found.problem });
+    if (found.problem) {
+      // A repeated post of the form that just redeemed the code: its pending external sign-in has its contact now.
+      const external = readExternal(req);
+      const provider = external ? providerList().find((item) => item.slug === external.p) : null;
+      if (provider && findIdentity(provider, external.s))
+        return redeemExternal(req, res, url, { provider, external, code, returnUrl });
+      return redeemPage(req, res, url, { status: 200, code, returnUrl, error: found.problem });
+    }
     return redeemValidCode(req, res, url, { code, byLogin, returnUrl, language });
   }
   // Redeems a valid posted code: through the local sign-in or registration, a provider's sign-in or the pending external
@@ -1771,8 +1801,8 @@ export function createExternalSignIn({
 
   /**
    * Invitation codes for local accounts (lib/local-accounts.mjs): find(code) answers the redeemable invitation or null;
-   * redeem() redeems it for a contact in one transaction with the contact's own fields, then starts the redemption
-   * workflow after the commit.
+   * redeem() redeems it for a contact in one transaction with the contact's own fields (verify() runs first in it and may
+   * refuse by throwing), then starts the redemption workflow after the commit.
    */
   const invitations = {
     find(code) {
@@ -1781,13 +1811,14 @@ export function createExternalSignIn({
       const { id, type, invited } = found.invitation;
       return { id, type, invited, invitedEmail: text(contactById(invited)?.emailaddress1) };
     },
-    async redeem({ code, contactId, subject, contactFields = null }) {
+    async redeem({ code, contactId, subject, contactFields = null, verify = () => {} }) {
       const found = findInvitation(code);
       if (found.problem) throw new SignInProblem(found.problem, 'INVITATION_INVALID', 200);
       let { invitation } = found;
       const contact = contactMapping();
       await invitationTransaction(async () => {
         invitation = currentInvitation(code, invitation);
+        verify();
         if (contactFields) await updateRow(contact.logicalName, contactId, contactFields);
         await applyInvitation(invitation, contactId, subject);
       });
@@ -1871,15 +1902,15 @@ export function createExternalSignIn({
     logoff: { methods: ['GET', 'HEAD', 'POST'], handle: (req, res, url) => logOff(req, res, url) },
     externallogin: {
       methods: ['POST'],
-      handle: (req, res, url, language) => externalLogin(req, res, url, { language }),
+      handle: (req, res, url, { language }) => externalLogin(req, res, url, { language }),
     },
     externallogincallback: {
       methods: ['GET', 'HEAD'],
-      handle: (req, res, url) => externalLoginCallback(req, res, url),
+      handle: (req, res, url, languages) => externalLoginCallback(req, res, url, languages),
     },
     redeeminvitation: {
       methods: ['GET', 'HEAD', 'POST'],
-      handle: (req, res, url, language) => redeemInvitation(req, res, url, { language }),
+      handle: (req, res, url, languages) => redeemInvitation(req, res, url, languages),
     },
   };
 
@@ -1936,14 +1967,14 @@ export function createExternalSignIn({
 
   /**
    * Answers the external sign-in routes; false when the request is not one of them.
-   * `language`: the request's website language code, when its URL carried one.
+   * `language`, `languageId`: the code and ID of the request's website language, when the site has languages.
    */
-  async function route(req, res, url, { language = null, privateSiteOnly = false } = {}) {
+  async function route(req, res, url, { language = null, languageId = null, privateSiteOnly = false } = {}) {
     const path = trimPath(url.pathname);
     const account = ACCOUNT_PATH.exec(path)?.[1];
     const accountRoute = ACCOUNT_ROUTES[account];
     if (!privateSiteOnly && accountRoute?.methods.includes(req.method)) {
-      await accountRoute.handle(req, res, url, language);
+      await accountRoute.handle(req, res, url, { language, languageId });
       return true;
     }
     if (await routeProviderReply(req, res, url, path, privateSiteOnly)) return true;

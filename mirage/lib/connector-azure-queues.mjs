@@ -1,7 +1,7 @@
 // Explicit organization-local action provider for https://learn.microsoft.com/en-us/connectors/azurequeues/.
 // Queue Storage hides received messages. Unlike Service Bus, the last receipt still works after
 // the visibility timeout until another receive replaces it, the message expires or it is deleted.
-import { addMessage, heldMessage, liveMessages, takeMessages, WEEK_SECONDS } from './azure-queue-store.mjs';
+import { addMessage, heldMessage, liveMessages, receivable, takeMessages, WEEK_SECONDS } from './azure-queue-store.mjs';
 import { validateQueueConnection } from './connection-settings.mjs';
 import { DataError } from './data-error.mjs';
 
@@ -12,6 +12,7 @@ const fields = new Map([
   ['GetMessages', ['queueName', 'numofmessages', 'visibilitytimeout']],
   ['DeleteMessage', ['queueName', 'messageId', 'popreceipt']],
 ]);
+const READS = new Set(['ListQueues', 'GetMessages']);
 const operations = [...fields.keys()].flatMap((name) => [name, name + '_V2']);
 const invalid = () => new DataError('Invalid Azure Queues action parameters.');
 const date = (ms) => new Date(ms).toUTCString();
@@ -63,11 +64,17 @@ function remove(messages, { messageId, popreceipt }) {
   return { statusCode: 204, body: null };
 }
 
+// The answer of an action that changes nothing now, or null. A flow that waits for messages runs these again and again.
+function look(store, { key, queue }, name, p) {
+  const messages = store.state.simulator?.azureQueues?.[key];
+  if (name === 'ListQueues') return { statusCode: 200, body: messages ? [{ Name: queue }] : [] };
+  if (name === 'GetMessages' && messages && !receivable(messages, store.clock.now())) return receive([], p);
+  return null;
+}
 function act(store, { key, queue }, name, p) {
   const simulator = (store.state.simulator ??= {});
   const queues = (simulator.azureQueues ??= {});
   const existing = queues[key];
-  if (name === 'ListQueues') return { statusCode: 200, body: existing ? [{ Name: queue }] : [] };
   if (name === 'PutQueue') {
     queues[key] ??= [];
     return { statusCode: existing ? 204 : 201, body: queue };
@@ -122,13 +129,18 @@ export function azureQueueConnectors(connections, store) {
         if (!store?.transact) throw new DataError('A local store is required.', 503, 'ProviderUnavailable');
         const name = actionName(binding, operationId, parameters);
         signal?.throwIfAborted();
-        return store.transact(
-          () => {
-            signal?.throwIfAborted();
-            return act(store, binding, name, parameters);
-          },
-          { nested: true },
-        );
+        const run = (work, options) =>
+          store.transact(
+            () => {
+              signal?.throwIfAborted();
+              return work(store, binding, name, parameters);
+            },
+            { nested: true, ...options },
+          );
+        const unchanged = READS.has(name)
+          ? await run(look, { skipSaveIfUnchanged: true, lazyReadSnapshot: true })
+          : null;
+        return unchanged ?? run(act);
       },
     },
   ];

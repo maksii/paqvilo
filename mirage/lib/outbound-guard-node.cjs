@@ -1,6 +1,7 @@
-// Preloaded into a Node process (NODE_OPTIONS --require, which its children and workers inherit): connections may only
-// reach loopback, and fetch, http and https follow the rewrites of PAQVILO_OUTBOUND_REWRITES first. It uses only what
-// every supported Node version of a companion service has.
+// Preloaded into a Node process (NODE_OPTIONS --require, which its children and workers get too): connections, datagrams
+// and name lookups may only reach loopback, and fetch, http and https follow the rewrites of PAQVILO_OUTBOUND_REWRITES
+// first. Programs and native code that it cannot check are reported. It uses only what every supported Node version of a
+// companion service has.
 'use strict';
 // A proxy on loopback would forward a request to any host. Node and most client libraries read these variables when they
 // are first used, so they go before anything else is loaded. outbound-guard.mjs already reports the ones of the service.
@@ -13,9 +14,15 @@ if (proxies.length)
     code: 'PAQVILO_OUTBOUND_PROXY',
   });
 
+const childProcess = require('node:child_process');
+const dgram = require('node:dgram');
+const dns = require('node:dns');
+const { appendFileSync } = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
 const net = require('node:net');
+const os = require('node:os');
+const path = require('node:path');
 const threads = require('node:worker_threads');
 const { syncBuiltinESMExports } = require('node:module');
 const { urlToHttpOptions } = require('node:url');
@@ -36,11 +43,32 @@ const isLoopback = (host) => {
   return name === 'localhost' || name === '::1' || name === '[::1]' || (net.isIPv4(name) && name.startsWith('127.'));
 };
 
-const refusal = (host, port) =>
+const refused = (target) =>
   Object.assign(
-    new Error(`Companion service connections permit loopback only (outbound: loopback-only). Refused ${host}:${port}`),
+    new Error(`Companion service connections permit loopback only (outbound: loopback-only). Refused ${target}`),
     { code: 'PAQVILO_OUTBOUND_REFUSED' },
   );
+const refusal = (host, port) => refused(`${host}:${port}`);
+
+const REPORT = process.env.PAQVILO_OUTBOUND_REPORT;
+const reported = new Set();
+/**
+ * Names what this process cannot refuse: on standard error, and in a file for the diagnostics of Mirage, because a parent
+ * process may keep the standard error of this one to itself. At once, because the process may end with the call.
+ */
+function report(text) {
+  if (reported.has(text)) return;
+  reported.add(text);
+  for (const [target, line] of [
+    [2, `Not blocked by outbound: loopback-only: ${text}\n`],
+    [REPORT, text + '\n'],
+  ])
+    try {
+      if (target) appendFileSync(target, line);
+    } catch {
+      // A closed standard error, or the runtime that reads the file has ended.
+    }
+}
 
 // Every TCP and TLS client of Node, fetch included, connects here before it resolves a name.
 const connect = net.Socket.prototype.connect;
@@ -53,6 +81,67 @@ net.Socket.prototype.connect = function guardedConnect(...args) {
   process.nextTick(() => this.destroy(refusal(host, options.port)));
   return this;
 };
+
+/** The same function with other behaviour. It keeps the marks that util.promisify reads. */
+function replaceFunction(owner, name, make) {
+  const original = owner[name];
+  owner[name] = Object.defineProperties(make(original), Object.getOwnPropertyDescriptors(original));
+}
+
+// A lookup of an address needs no name server, and a server listens on the name of its own machine.
+const isLocalName = (name) =>
+  isLoopback(name) || net.isIP(name) !== 0 || name.toLowerCase() === os.hostname().toLowerCase();
+function guardLookups(owner, answersPromise) {
+  const names = Object.getOwnPropertyNames(owner).filter((name) => /^(?:lookup|resolve|reverse)/.test(name));
+  for (const name of names)
+    replaceFunction(owner, name, (original) => {
+      const isAllowed = name === 'lookup' ? isLocalName : isLoopback;
+      return function (...args) {
+        const [host] = args;
+        const done = args.at(-1);
+        if (typeof host !== 'string' || !host || isAllowed(host)) return original.apply(this, args);
+        if (answersPromise) return Promise.reject(refused(host));
+        if (typeof done !== 'function') return original.apply(this, args); // Node reports the invalid argument.
+        process.nextTick(done, refused(host));
+        return undefined;
+      };
+    });
+}
+guardLookups(dns, false);
+guardLookups(dns.Resolver.prototype, false);
+guardLookups(dns.promises, true);
+guardLookups(dns.promises.Resolver.prototype, true);
+
+/** Fails a datagram call as Node does: through its callback, or else as an error of the socket. */
+function guardDatagrams(name, destinationOf) {
+  replaceFunction(
+    dgram.Socket.prototype,
+    name,
+    (original) =>
+      function (...args) {
+        const [port, address] = destinationOf(this, args);
+        if (!address || typeof address !== 'string' || isLoopback(address)) return original.apply(this, args);
+        const error = refusal(address, port);
+        const done = args.findLast((value) => typeof value === 'function');
+        process.nextTick(() => (done ? done(error) : this.emit('error', error)));
+        return undefined;
+      },
+  );
+}
+const isConnected = (socket) => {
+  try {
+    return Boolean(socket.remoteAddress());
+  } catch {
+    return false;
+  }
+};
+guardDatagrams('connect', (_socket, args) => args);
+// send(message, offset, length, port, address) or send(message, port, address); a connected socket names no address.
+guardDatagrams('send', (socket, args) => {
+  if (isConnected(socket)) return [];
+  const hasRange = args[4] || (args[3] && typeof args[3] !== 'function');
+  return hasRange ? args.slice(3) : args.slice(1);
+});
 
 /** The address a request to an HTTP proxy asks it for: CONNECT host:port, or a whole URL as the path. */
 function proxiedAddress({ method, path }) {
@@ -100,8 +189,8 @@ function guardRequests(module, defaultProtocol) {
     const href = found.proxied ? null : rewritten(found.url.href);
     if (href) return redirected(found, new URL(href), found.options.agent === false ? false : undefined);
     // The agent of a client library may connect to a proxy. Without it the connection is refused by the name of the host.
-    const refused = [found.url, found.proxied].find((url) => url && !isLoopback(url.hostname));
-    return refused ? redirected(found, refused, false) : original(...args);
+    const external = [found.url, found.proxied].find((url) => url && !isLoopback(url.hostname));
+    return external ? redirected(found, external, false) : original(...args);
   };
   module.request = request;
   module.get = (...args) => {
@@ -131,13 +220,20 @@ if (originalFetch)
     return originalFetch(isRequest ? new Request(moved, input) : moved, init);
   };
 
-// A worker thread with an environment of its own would start without this file.
+// A worker thread or a child process with an environment of its own would start without the guard.
 const PRELOAD = '--require ' + JSON.stringify(__filename);
 const REWRITES = process.env.PAQVILO_OUTBOUND_REWRITES;
+const [DOTNET_HOOK] = (process.env.DOTNET_STARTUP_HOOKS || '').split(path.delimiter);
+const withFirst = (first, given, separator) =>
+  given.includes(first) ? given : [first, given].filter(Boolean).join(separator);
 function guardedEnvironment(env) {
-  const given = String(env.NODE_OPTIONS ?? '');
-  const NODE_OPTIONS = given.includes(PRELOAD) ? given : [PRELOAD, given].filter(Boolean).join(' ');
-  return { ...env, NODE_OPTIONS, PAQVILO_OUTBOUND_REWRITES: REWRITES };
+  return {
+    ...env,
+    NODE_OPTIONS: withFirst(PRELOAD, String(env.NODE_OPTIONS ?? ''), ' '),
+    DOTNET_STARTUP_HOOKS: withFirst(DOTNET_HOOK, String(env.DOTNET_STARTUP_HOOKS ?? ''), path.delimiter),
+    PAQVILO_OUTBOUND_REWRITES: REWRITES,
+    ...(REPORT && { PAQVILO_OUTBOUND_REPORT: REPORT }),
+  };
 }
 threads.Worker = class Worker extends threads.Worker {
   constructor(file, options) {
@@ -145,4 +241,80 @@ threads.Worker = class Worker extends threads.Worker {
     super(file, own ? { ...options, env: guardedEnvironment(options.env) } : options);
   }
 };
+
+const GUARDED = /^(?:node|nodejs|npm|npx|pnpm|yarn|dotnet)(?:\.(?:exe|cmd))?$/i;
+const programName = (file) => String(file).split(/[\\/]/).at(-1);
+/** The first word of a shell command: the rest can hold secrets. */
+const shellProgram = (command) => /^\s*"?([\w./\\:@+-]+)"?(?=\s|$)/.exec(command)?.[1] ?? 'a shell command';
+function reportProgram(file, command) {
+  const program = programName(command === undefined ? file : shellProgram(command));
+  // A shell can start further programs in the same command.
+  if (GUARDED.test(program) && !/[|&;<>`$()\n]/.test(command ?? '')) return;
+  report(`it started ${program}. Only Node.js and .NET programs are guarded`);
+}
+/** The command of `sh -c command` or `cmd /d /s /c "command"`, as Node builds it for the option `shell`. */
+const shellCommand = (args) => {
+  const at = (args ?? []).findIndex((value) => /^(?:-c|\/c)$/i.test(value));
+  return at < 0 ? undefined : String(args[at + 1] ?? '').replace(/^"/, '');
+};
+const isShell = (file) => /^(?:(?:ba|da|z|k)?sh|cmd|powershell|pwsh)(?:\.exe)?$/i.test(programName(file));
+
+// spawn, exec, execFile and fork start their process here.
+replaceFunction(
+  childProcess.ChildProcess.prototype,
+  'spawn',
+  (original) =>
+    function (options) {
+      if (!options || typeof options.file !== 'string') return original.call(this, options);
+      reportProgram(options.file, isShell(options.file) ? shellCommand(options.args?.slice(1)) : undefined);
+      const pairs = options.envPairs?.map((pair) => [
+        pair.slice(0, pair.indexOf('=', 1)),
+        pair.slice(pair.indexOf('=', 1) + 1),
+      ]);
+      const env = guardedEnvironment(pairs ? Object.fromEntries(pairs) : process.env);
+      const envPairs = Object.entries(env)
+        .filter(([, value]) => value !== undefined)
+        .map(([name, value]) => `${name}=${value}`);
+      return original.call(this, { ...options, envPairs });
+    },
+);
+for (const name of ['spawnSync', 'execFileSync', 'execSync'])
+  replaceFunction(
+    childProcess,
+    name,
+    (original) =>
+      function (file, ...rest) {
+        const given = rest.find((value) => value && typeof value === 'object' && !Array.isArray(value));
+        const args = rest.find(Array.isArray);
+        const command = isShell(file) ? shellCommand(args) : undefined;
+        const hasShell = name === 'execSync' || given?.shell;
+        if (typeof file === 'string') reportProgram(file, hasShell ? [file, ...(args ?? [])].join(' ') : command);
+        const options = { ...given, env: guardedEnvironment(given?.env ?? process.env) };
+        return name === 'execSync' ? original(file, options) : original(file, args ?? [], options);
+      },
+  );
+
+// Native code opens its own connections.
+replaceFunction(
+  process,
+  'dlopen',
+  (original) =>
+    function (module, filename, ...flags) {
+      report(`it loaded the native code ${programName(filename)}, whose connections are not checked`);
+      return original.call(this, module, filename, ...flags);
+    },
+);
+const SOCKET_BINDING = /^(?:tcp|udp|cares|spawn_sync|process)(?:_wrap)?$/;
+replaceFunction(
+  process,
+  'binding',
+  (original) =>
+    function (name) {
+      if (SOCKET_BINDING.test(name)) report(`it uses the internal binding ${name} of Node.js, which is not checked`);
+      return original.call(this, name);
+    },
+);
+for (const name of ['ffi', 'quic'])
+  if ([...process.execArgv, process.env.NODE_OPTIONS].join(' ').includes('--experimental-' + name))
+    report(`it can use the experimental module node:${name}, whose connections are not checked`);
 syncBuiltinESMExports();

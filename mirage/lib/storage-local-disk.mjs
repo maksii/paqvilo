@@ -273,10 +273,13 @@ export function createLocalDiskStorage({
       }
       const file = objectFile(entry.sha256);
       const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-      if (!(await handle.stat()).isFile() || (await fs.lstat(file)).isSymbolicLink()) {
-        await handle.close();
-        throw error('Unavailable', 'Storage object is not a regular file.', 'PROVIDER_OBJECT_INVALID');
+      let regular = false;
+      try {
+        regular = (await handle.stat()).isFile() && !(await fs.lstat(file)).isSymbolicLink();
+      } finally {
+        if (!regular) await handle.close();
       }
+      if (!regular) throw error('Unavailable', 'Storage object is not a regular file.', 'PROVIDER_OBJECT_INVALID');
       const body = entry.size === 0 ? (async function* () {})() : handle.createReadStream({ start, end, signal });
       if (entry.size === 0) await handle.close();
       return {

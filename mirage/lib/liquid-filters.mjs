@@ -10,6 +10,7 @@
 // mismatches raise the .NET exception that renders as "Liquid error: ...".
 import sanitize from 'sanitize-html';
 import { parseFragment, serializeOuter } from 'parse5';
+import { formatNetNumber, numberCulture } from './liquid-number-format.mjs';
 import { stripTrailingCharacter } from './text-scanning.mjs';
 import { clockFunction, systemClock } from './runtime-clock.mjs';
 import {
@@ -351,6 +352,21 @@ function strictEquals(a, b) {
   if (isDate(a) && isDate(b)) return a.getTime() === b.getTime();
   return a === b;
 }
+/**
+ * The Map key of a value whose equality is strictEquals: a number by its .NET type and exact value (5 and 5.0 differ,
+ * 5.0 and 5.00 do not), a date by its time, nil and undefined alike, everything else as it is. NaN equals itself, as
+ * Double.Equals answers.
+ */
+function equalityKey(value) {
+  if (value == null) return null;
+  if (typeof value === 'string') return `s:${value}`;
+  if (isNumber(value)) {
+    const kind = numberKind(value);
+    return `n:${kind}:${kind === 'decimal' ? NetDecimal.from(value) : String(value)}`;
+  }
+  if (isDate(value)) return `d:${value.getTime()}`;
+  return value;
+}
 /** Comparer<object>.Default ordering used by LINQ OrderBy. */
 function compareForOrder(a, b) {
   if (a == null && b == null) return 0;
@@ -567,64 +583,6 @@ function fileSize(value, precision) {
   const scaled = bytes / 1024 ** pow;
   return `${pow === 0 ? scaled.toFixed(0) : scaled.toFixed(precision)} ${units[pow]}`;
 }
-/** decimal.ToString("N<decimals>", en-US) with AwayFromZero midpoint formatting. */
-function formatN(value, decimals) {
-  const decimal = NetDecimal.from(value);
-  const scaled =
-    decimal.scale > decimals
-      ? (() => {
-          const factor = 10n ** BigInt(decimal.scale - decimals);
-          let q = decimal.mantissa / factor;
-          const r = decimal.mantissa % factor;
-          if ((r < 0n ? -r : r) * 2n >= factor) q += decimal.mantissa < 0n ? -1n : 1n;
-          return new NetDecimal(q, decimals);
-        })()
-      : new NetDecimal(decimal.mantissa * 10n ** BigInt(decimals - decimal.scale), decimals);
-  const text = scaled.toFixedString();
-  const negative = text.startsWith('-');
-  const [whole, fraction] = text.replace('-', '').split('.');
-  const groups = [];
-  for (let end = whole.length; end > 0; end -= 3) groups.push(whole.slice(Math.max(0, end - 3), end));
-  const grouped = groups.reverse().join(','); // NOSONAR: retain in-place receiver mutation and ordering
-  const sign = negative ? '-' : '',
-    suffix = fraction ? '.' + fraction : '';
-  return sign + grouped + suffix;
-}
-/** .NET numeric format strings used by the `format` filter (subset: N/F/C/P/D and custom 0/#). */
-function formatNumberString(value, format) {
-  const decimal = NetDecimal.from(value);
-  const m = /^([NnFfCcPpDd])(\d*)$/.exec(format ?? '');
-  if (m) return formatStandardNumber(decimal, m);
-  if (/^[0#,.]+$/.test(format ?? '')) return formatCustomNumber(decimal, format);
-  throw new LiquidError('Format specifier was invalid.', 'System.FormatException');
-}
-function formatStandardNumber(decimal, match) {
-  let precision;
-  if (match[2] === '') precision = /[Dd]/.test(match[1]) ? 0 : 2;
-  else precision = Number(match[2]);
-  if (/[Nn]/.test(match[1])) return formatN(decimal, precision);
-  if (/[Ff]/.test(match[1])) return formatN(decimal, precision).replaceAll(',', '');
-  if (/[Cc]/.test(match[1])) {
-    const text = formatN(decimal, precision);
-    return text.startsWith('-') ? `($${text.slice(1)})` : `$${text}`;
-  }
-  if (/[Pp]/.test(match[1])) return `${formatN(decimalMultiply(decimal, 100), precision)} %`;
-  return String(Math.trunc(decimal.valueOf())).padStart(precision, '0');
-}
-function formatCustomNumber(decimal, format) {
-  const [, fractionPattern = ''] = format.split('.');
-  const required = (fractionPattern.match(/0/g) ?? []).length;
-  const optional = (fractionPattern.match(/#/g) ?? []).length;
-  let text = formatN(decimal, required + optional);
-  if (!format.includes(',')) text = text.replaceAll(',', '');
-  if (optional) {
-    const [whole, fraction = ''] = text.split('.');
-    const trimmed = fraction.slice(0, required) + stripTrailingCharacter(fraction.slice(required), '0');
-    text = trimmed ? `${whole}.${trimmed}` : whole;
-  }
-  return text;
-}
-
 // ---- html_safe_escape: closest local equivalent of the managed HTML sanitizer.
 function sanitizeHtml(input, { htmlSafeInput } = {}) {
   return sanitize(String(input), {
@@ -844,79 +802,31 @@ function validateObservedTimes(input, operand) {
 }
 
 /** `this` is the LiquidContext for every filter. */
-// The currency of each culture the portal ships resources for (liquid-resx.mjs) and of en-US. currency(value, tag) formats
-// in these cultures; a culture outside the table is refused. Keys are lowercase, as .NET culture names compare.
-const CULTURE_CURRENCIES = new Map(
-  Object.entries({
-    'en-US': 'USD',
-    'bg-BG': 'BGN',
-    'ca-ES': 'EUR',
-    'cs-CZ': 'CZK',
-    'da-DK': 'DKK',
-    'de-DE': 'EUR',
-    'el-GR': 'EUR',
-    'es-ES': 'EUR',
-    'et-EE': 'EUR',
-    'eu-ES': 'EUR',
-    'fi-FI': 'EUR',
-    'fr-FR': 'EUR',
-    'gl-ES': 'EUR',
-    'hi-IN': 'INR',
-    'hr-HR': 'EUR',
-    'hu-HU': 'HUF',
-    'id-ID': 'IDR',
-    'it-IT': 'EUR',
-    'ja-JP': 'JPY',
-    'kk-KZ': 'KZT',
-    'ko-KR': 'KRW',
-    'lt-LT': 'EUR',
-    'lv-LV': 'EUR',
-    'ms-MY': 'MYR',
-    'nb-NO': 'NOK',
-    'nl-NL': 'EUR',
-    'pl-PL': 'PLN',
-    'pt-BR': 'BRL',
-    'pt-PT': 'EUR',
-    'ro-RO': 'RON',
-    'ru-RU': 'RUB',
-    'sk-SK': 'EUR',
-    'sl-SI': 'EUR',
-    'sr-Cyrl-CS': 'CSD',
-    'sr-Cyrl-RS': 'RSD',
-    'sr-Latn-CS': 'CSD',
-    'sr-Latn-RS': 'RSD',
-    'sv-SE': 'SEK',
-    'th-TH': 'THB',
-    'tr-TR': 'TRY',
-    'uk-UA': 'UAH',
-    'vi-VN': 'VND',
-    'zh-CN': 'CNY',
-    'zh-HK': 'HKD',
-    'zh-TW': 'TWD',
-  }).map(([culture, code]) => [culture.toLowerCase(), code]),
-);
+// Cultures the portal ships resources for (liquid-resx.mjs) whose currency the recorded culture data lacks.
+const UNRECORDED_CURRENCIES = new Map([
+  ['sr-cyrl-cs', 'CSD'],
+  ['sr-latn-cs', 'CSD'],
+]);
 
-/** The number a currency filter formats: a number, or a numeric string (currency symbols and spaces ignored); null otherwise. */
+/** The decimal a currency filter formats: a number, or a numeric string (dollar signs and spaces ignored); null otherwise. */
 function currencyAmount(input) {
-  if (isNumber(input)) return Number(input);
+  if (isNumber(input)) return NetDecimal.from(input);
   try {
-    return toNetDecimal(String(input).replaceAll(/[$\s]/g, '')).valueOf();
+    return toNetDecimal(String(input).replaceAll(/[$\s]/g, ''));
   } catch {
     return null;
   }
 }
 
-/** currency(value, tag) for a culture: the culture's currency pattern from Intl, as the .NET CultureInfo lookup refuses an unknown culture. */
+/** currency(value, tag): the currency format of the culture; an unknown culture is refused, whatever the value. */
 function currencyInCulture(input, tag) {
-  const currency = CULTURE_CURRENCIES.get(tag.toLowerCase());
-  if (!currency)
-    throw new LiquidError(
-      `Culture is not supported.\r\nParameter name: name\r\nActual value was ${tag}.`,
-      'System.Globalization.CultureNotFoundException',
-    );
+  const culture = numberCulture(tag);
   const amount = currencyAmount(input);
   if (amount === null) return formatItem(input);
-  return new Intl.NumberFormat(tag, { style: 'currency', currency }).format(amount);
+  const unrecorded = UNRECORDED_CURRENCIES.get(tag.toLowerCase());
+  if (unrecorded)
+    return new Intl.NumberFormat(tag, { style: 'currency', currency: unrecorded }).format(amount.toFixedString());
+  return formatNetNumber(amount, 'C', culture);
 }
 
 export function createFilters(host = {}) {
@@ -1181,10 +1091,12 @@ export function createFilters(host = {}) {
     uniq(input) {
       if (input == null) return null;
       const list = isEnumerable(input) ? [...toList(input)].flat(Infinity) : [input];
-      const result = [];
-      for (const item of list)
-        if (!result.some((existing) => strictEquals(existing, item) || existing === item)) result.push(item);
-      return result;
+      const distinct = new Map();
+      for (const item of list) {
+        const key = equalityKey(item);
+        if (!distinct.has(key)) distinct.set(key, item);
+      }
+      return [...distinct.values()];
     },
     abs(input) {
       const parsed = Number(String(formatItem(input)).replaceAll(',', ''));
@@ -1243,14 +1155,7 @@ export function createFilters(host = {}) {
     currency(input, languageTag) {
       if (input == null) return null;
       const tag = languageTag == null ? '' : asString(languageTag);
-      // en-US uses the .NET en-US pattern that the tag-less path formats with, so both paths agree.
-      if (tag && tag.toLowerCase() !== 'en-us') return currencyInCulture(input, tag);
-      if (isNumber(input)) return formatNumberString(input, 'C');
-      try {
-        return formatNumberString(toNetDecimal(String(input).replace(/[$\s]/g, '')), 'C');
-      } catch {
-        return formatItem(input);
-      }
+      return currencyInCulture(input, tag ?? '');
     },
 
     // ---- Adxstudio Filters
@@ -1349,17 +1254,14 @@ export function createFilters(host = {}) {
     },
     async group_by(input, key) {
       const list = asEnumerable(input) ?? [];
-      const groups = [];
+      const groups = new Map();
       for (const item of list) {
-        const groupKey = await memberOf(item, asString(key), this);
-        let group = groups.find((entry) => strictEquals(entry.key, groupKey));
-        if (!group) {
-          group = { key: groupKey, items: [] };
-          groups.push(group);
-        }
-        group.items.push(item);
+        const value = await memberOf(item, asString(key), this);
+        const same = equalityKey(value);
+        if (!groups.has(same)) groups.set(same, { key: value, items: [] });
+        groups.get(same).items.push(item);
       }
-      return groups.map((group) => new LiquidHash({ key: group.key, items: group.items }));
+      return Array.from(groups.values(), (group) => new LiquidHash(group));
     },
     async order_by(input, key, direction = 'asc') {
       if (!isEnumerable(input) && !Array.isArray(input)) return input;
@@ -1534,8 +1436,9 @@ export function createFilters(host = {}) {
     },
     json(input) {
       if (isDate(input)) return dateToNetString(input);
+      if (input instanceof KeyValuePair && input.silent) return '';
       if (typeof input !== 'string') return jsonSerialize(input, new Set());
-      // Recorded for a value read straight from a request object.
+      // Recorded for text of the request and the user, whatever made it (liquid-request-text.mjs).
       if (this?.encodedFilterSource) return input;
       return `"${input.trim()}"`;
     },
@@ -1550,15 +1453,17 @@ export function createFilters(host = {}) {
       return host.htmlVoidSerialization === 'html' ? htmlVoidSerialization(sanitized) : sanitized;
     },
 
-    // ---- Adxstudio NumberFormatFilters (en-US current UI culture)
-    format(number, format) {
-      return formatNumberString(toNetDecimal(number), asString(format));
+    // ---- Adxstudio NumberFormatFilters (en-US without a culture argument)
+    format(number, format, culture) {
+      return formatNetNumber(toNetDecimal(number), asString(format), numberCulture(asString(culture)));
     },
-    decimals(number, decimals) {
-      return formatN(toNetDecimal(number), asInt(decimals));
+    decimals(number, decimals, culture) {
+      return formatNetNumber(toNetDecimal(number), `N${asInt(decimals)}`, numberCulture(asString(culture)));
     },
-    max_decimals(number, decimals) {
-      let result = formatN(toNetDecimal(number), asInt(decimals));
+    // The published portal source looks for the decimal separator of the site's own UI culture (en-US), not of the
+    // culture argument: '1.234,50' in de-DE loses its zero because of the group separator, and '1,50' keeps it.
+    max_decimals(number, decimals, culture) {
+      let result = filters.decimals.call(this, number, decimals, culture);
       if (result.includes('.')) result = stripTrailingCharacter(result, '0').replace(/\.$/, '');
       return result;
     },
@@ -1570,7 +1475,7 @@ export function createFilters(host = {}) {
         );
       return roundDecimal(toNetDecimal(number ?? 0), asInt(decimals)).toFixedString();
     },
-    base_currency: (value) => formatNumberString(toNetDecimal(value ?? 0), 'C'),
+    base_currency: (value) => formatNetNumber(toNetDecimal(value ?? 0), 'C'),
 
     // ---- Adxstudio UrlFilters
     add_query(url, parameterName, value) {

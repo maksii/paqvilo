@@ -41,6 +41,10 @@ window, and `signal` aborts the work when the probe ends, after which `preflight
 `satisfied`; `ready: false`, a throw or a refused connection is `missing` with the reason. The same rules apply to
 [message providers](messaging-and-outbox.md#configuration-keys).
 
+**Bodies**: `body` of `get` is a Node stream, a web stream or an async generator. A caller that does not read it to the end
+ends it with `destroy()`, `cancel()` or `return()`, also before the first read. Release the file or connection behind it
+then. `return()` on a generator that has not started runs none of its code, so open the file inside the generator.
+
 **Errors** are `ProviderError` (a `DataError`) with `code`, HTTP `status`, the `provider` id and an optional
 `diagnostic`: `NotFound` 404, `PreconditionFailed` 412, `Conflict` 409 (`ifNoneMatch: '*'` on an existing object),
 `TooLarge` 413, `InvalidKey` 400, `InvalidRange` 416, `Unavailable` 503, `Unauthorized` 401, `Unsupported` 501. Messages

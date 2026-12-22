@@ -57,12 +57,26 @@ metadata and packs supply project behaviour. State writes follow the
 
 - When only files of the portal export (or of the active profile's `pages` section) changed, a portal reload is a
   **content reload**: Mirage imports the changed files, updates the pages, templates, snippets, settings and web files,
-  and keeps the Solutions, the permissions and the stored rows. It reads no Solution file. It saves the state only when
-  the export gained or lost a record. Its result is the same as that of a full reload.
+  and keeps the Solutions, the permissions and the stored rows. It reads no Solution file and saves no state. Its
+  result is the same as that of a full reload.
+- The rows of the portal tables (`adx_webtemplate`, `adx_contentsnippet` and others) follow the export in memory, also
+  when it gained or lost a record. Every start derives them from the export again, so nothing is lost when the process
+  is killed. The next write of anything else saves them too. Until then the state file, and a copy of it, holds the
+  rows of the last save. What a visitor changes in these tables is saved by that change and stays.
+- A content reload looks at the files the watcher reported. It compares every file of the export after an added,
+  removed or renamed file, after more than 50 changes at once, and for the first reload after a start.
+  `POST /_sim/api/reload` always does. The watcher does not report files in `bin`, `obj` and `node_modules` folders of
+  the export: a reload compares the ones it knows each time, and finds such a folder that is new when it compares every
+  file.
+- When the operating system reports that file events were lost, the watcher compares the watched files and reloads what
+  changed. A notice about files that did not change starts no reload. Until the comparison is done every reload is full.
 - Every other change gets a **full reload**: a Solution, plug-in or control file; a website, language, web role, table or
   column permission, access rule or publishing state; a `Webapi/<table>/enabled` setting; a change of the data presets;
   and any change that Mirage cannot prove to concern pages only. `POST /_sim/api/reload` always uses the full reload.
 - With several portals in one organization each portal reloads on its own, and the rows of the others stay.
+- What Mirage writes itself never starts a reload: the state file with its records, lock, journal and temporary files,
+  and the caches, file bytes, keys, evidence and traces beside it. Every other file in the folder of the state file is
+  watched, so a state file may lie beside sources.
 - Pages and other reads are answered from the previous sources until the new ones are complete. One response never mixes
   two versions. A page also does not wait while the reload saves. Web API reads can wait for the save, and writes wait
   until the new sources are in force.
@@ -89,12 +103,20 @@ metadata and packs supply project behaviour. State writes follow the
 - A portal source file that is listed but cannot be read, or that reads as empty although its size is not zero, refuses
   the import with `PORTAL_SOURCE_READ_FAILED`: its record, a page access rule for example, would otherwise be missing.
   The start fails, and a reload or profile change keeps the previous portal.
+- A changed file that another program holds (an editor, a virus scanner, a synchronisation client) delays the reload: the
+  previous sources stay in force, and the reload tries again after 0.25, 0.5, 1, 2 and 4 seconds without another save.
+  After that the other changes are read without it, and a file that is still held is checked every 30 seconds and read
+  once it is released. Every other failed reload of changed files is tried again at the same intervals, then with the
+  next save. A YAML or XML file of the export that was just emptied counts as still being written.
+- `failedReload` of `GET /_sim/api/status` on both hosts is null, or holds the `message` of the last reload when it
+  failed, the time (`at`), the `files` it has still to read and whether it is `retrying`. The Mirage tab of the panel and
+  the dashboard of `/_sim/` show it. The `RELOAD_FAILED` finding goes away with the reload that succeeds.
 - A reload that overlaps a deployment-profile change reads the sources again for the profile that was selected.
 - The portal source is whatever is on disk, so a reload that loses records is accepted. When a whole kind of portal
   record is gone (every web template, every table permission, the website record), the reload reports one
   `PORTAL_SOURCE_REMOVED` warning that lists the kinds and their previous counts; it goes away with the reload that
   finds them again.
-- Data packs load at startup. A pack file saved later is reported as `PACK_FILE_CHANGED`; restart Mirage to use it.
+- Data packs load at startup. A pack file saved later is reported as `PACK_FILE_CHANGED` on both hosts; restart Mirage to use it.
 
 Project files declare portals, Solutions, reference origins and explicit pack modules. They can also set the
 [port, state file and browser](../../docs/configuration.md#port-state-file-and-browser), with personal values in
@@ -110,8 +132,12 @@ a catalogue site. A `dataverse-api` or `model-driven` project or site gets the s
 Solution layers, tables, relationships, environment variables, plug-in assemblies and steps,
 [table sizes](runtime-performance.md#table-sizes-and-heap) and findings.
 
-- `pluginAssemblies` and `pluginSteps` are part of the report of a standalone project or site; a portal report keeps to
-  its findings. `pluginSteps` lists each registered step with the status and message [preflight](capabilities-and-preflight.md) gives
+- `pluginAssemblies` and `pluginSteps` are part of the report of a standalone project or site. A portal report, and
+  `inspect` for every project, names each step that does not run as one finding in `diagnostics`, with `stepId`, `name`,
+  `mode` and the reason: `PLUGIN_STEP_PLACEHOLDER`, `PLUGIN_STEP_SIMULATED` (a JSON mock), `PLUGIN_STEP_DISABLED`
+  (information), `PLUGIN_STEP_UNSUPPORTED` or `PLUGIN_TYPE_NOT_IN_ASSEMBLY`. The text of a portal report prints them;
+  when every step runs it has no plug-in line.
+- `pluginSteps` lists each registered step with the status and message [preflight](capabilities-and-preflight.md) gives
   it; the text names every step that does not run. The verdict takes uploaded assemblies, data-pack handlers, web
   hooks and the default modes of the `operations` setting and the packs into account. `--profile ID` adds those of a
   catalogue startup profile. A mode chosen in `/_sim/` belongs to a running state and shows only there. So

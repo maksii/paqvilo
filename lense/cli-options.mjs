@@ -2,19 +2,47 @@ import { parseArgs } from 'node:util';
 import { unknownNameError } from './cli-contract.mjs';
 
 /**
- * Refuses a string option that is given twice unless its table entry is `multiple: true`, so a duplicated
- * `--env` cannot silently replace the value the reader saw first. Reads the `tokens` parseArgs reports.
+ * The words of the command to which npm appends what follows `--`: the last one of the running script. npm (7 and later)
+ * keeps the script without the appended words in npm_lifecycle_script, so the two can be told apart.
  */
-function refuseRepeatedOptions(tokens, options, allowOverrides) {
-  const seen = new Set();
+const scriptWords = (env) =>
+  (env.npm_lifecycle_script ?? '')
+    .split(/[;&|\n]/)
+    .at(-1)
+    .split(/[\s"']+/);
+
+const STARTUP_ACTIONS = new Set(['start', 'dev', 'serve']);
+
+/** What to run instead, when the running npm script starts a Mirage and does not repeat the option itself. */
+function repeatCorrection(name, words, given, env) {
+  const script = env.npm_lifecycle_event ?? '';
+  const starts = words.some((word, index) => word === 'mirage' && STARTUP_ACTIONS.has(words[index + 1]));
+  if (!starts || given > 1 || !/^[\w:.-]+$/.test(script)) return '';
+  return `. Run: npm run ${script} -- --${name} <value>`;
+}
+
+/**
+ * Refuses a string option that is given twice unless its table entry is `multiple: true`, so a duplicated
+ * `--env` cannot silently replace the value the reader saw first. Reads the `tokens` parseArgs reports. With
+ * `scriptDefaults` the value the running npm script gives is a default, which one value after `--` replaces: parseArgs
+ * keeps the last one.
+ */
+function refuseRepeatedOptions(tokens, options, { scriptDefaults, env }) {
+  const words = scriptDefaults ? scriptWords(env) : [];
+  const seen = new Map();
   for (const token of tokens) {
     if (token.kind !== 'option') continue;
-    const declared = options[token.name];
+    const { name } = token;
+    const declared = options[name];
     if (declared?.type !== 'string' || declared.multiple) continue;
-    if (allowOverrides && token.name !== 'start-token') continue;
-    if (seen.has(token.name))
-      throw Object.assign(new Error(`--${token.name} may be given only once`), { code: 'invalid_argument' });
-    seen.add(token.name);
+    const count = (seen.get(name) ?? 0) + 1;
+    seen.set(name, count);
+    if (count === 1) continue;
+    const own = scriptDefaults && name !== 'start-token';
+    const given = words.filter((word) => word === `--${name}` || word.startsWith(`--${name}=`)).length;
+    if (own && given === 1 && count === 2) continue;
+    const correction = own ? repeatCorrection(name, words, given, env) : '';
+    throw Object.assign(new Error(`--${name} may be given only once${correction}`), { code: 'invalid_argument' });
   }
 }
 
@@ -72,11 +100,11 @@ function unknownOption(error, config, accepted) {
 }
 
 /**
- * node:util parseArgs with the refusals every command shares. Only startup commands opt into script forwarding with
- * `allowOverrides`: parseArgs already keeps the last single value. `accepted` narrows the suggested option to those of
- * the command the positional arguments name.
+ * node:util parseArgs with the refusals every command shares. Only the commands that start a Mirage let an option
+ * replace the one of the npm script that runs them (`scriptDefaults`, from the positional arguments). `accepted` narrows
+ * the suggested option to those of the command the positional arguments name.
  */
-export function parseOptions(config, { allowOverrides, accepted } = {}) {
+export function parseOptions(config, { scriptDefaults, accepted, env = process.env } = {}) {
   let parsed;
   try {
     parsed = parseArgs({ ...config, tokens: true });
@@ -91,7 +119,7 @@ export function parseOptions(config, { allowOverrides, accepted } = {}) {
     throw error;
   }
   refuseEmptyValues(parsed.tokens, config.options);
-  refuseRepeatedOptions(parsed.tokens, config.options, allowOverrides?.(parsed.positionals));
+  refuseRepeatedOptions(parsed.tokens, config.options, { scriptDefaults: scriptDefaults?.(parsed.positionals), env });
   return parsed;
 }
 

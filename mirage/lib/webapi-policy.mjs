@@ -1095,8 +1095,9 @@ export const fetchNameAttributesIgnored = (store) => store.observed?.webApiFetch
 // 200 at any depth, and a selected column or a condition on one 403 90040101 naming the column and its table (recorded live
 // 2026-12-22, two runs; dec17-portal scope-item-contact-parent-ab-1797636566155 contact-link-fetch for an outer link). The
 // read grant on each table still applies. An order, an aggregate, a grouping and all-attributes are refused as a selected
-// column is, while an outer link from an enabled table may join on any two columns (same day, two runs). An inner link on a
-// column no relationship uses compares its value as a condition does; it was not recorded and stays refused.
+// column is, while an outer link from an enabled table was accepted on two text columns, alone and with one inner link in
+// it (same day, two runs each; isRecordedTextJoin). Any other join on a column no relationship uses can compare its value
+// as a condition does; it was not recorded and stays refused.
 function joinsByRelationship(store, mapping, column) {
   const table = mapping.logicalName;
   if (column === mapping.idColumn) return true;
@@ -1257,8 +1258,45 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
   }
   // The native lane permits relationship keys to join tables without enabling those keys for projected/filter/order API access.
   // Dataverse column/type validation remains in the query executor.
-  function assertJoinKey(policy, name, recordedOuter = false) {
-    if (name && policy && (!structuralJoinFields || (policy.disabled && !recordedOuter))) policy.assert(name);
+  function assertJoinKey(policy, name) {
+    if (name && policy && (!structuralJoinFields || policy.disabled)) policy.assert(name);
+  }
+  // Every condition and order that names a link of the query, by its link.
+  const namedLinks = new Set();
+  function collectNamedLinks(node) {
+    const { entityname, valueof } = node.attrs ?? {};
+    for (const alias of [entityname, valueof?.includes('.') ? valueof.split('.', 1)[0] : null])
+      if (alias != null) namedLinks.add(plan.byAlias.get(alias) ?? plan.byName.get(alias));
+    for (const child of node.children ?? []) collectNamedLinks(child);
+  }
+  collectNamedLinks(root);
+  // The recorded content of the join below: nothing, or one inner link by a relationship that holds columns only.
+  function isRecordedInnerLink(node) {
+    return (
+      node.name === 'link-entity' &&
+      (node.attrs['link-type'] ?? 'inner') === 'inner' &&
+      node.children.every((child) => child.name === 'attribute') &&
+      !namedLinks.has(node)
+    );
+  }
+  // The one join on columns without a relationship that was recorded: an outer link directly under the enabled root, on two
+  // text columns. One inner link in it drops the parents without a match and returns its listed columns, as recorded, so
+  // such a query shows whether a value equals one of the closed table. Every other content, an aggregate and an unlisted
+  // root column stay refused; the last one was recorded too.
+  function isRecordedTextJoin(node, policy, parent) {
+    const text = (mapping, name) => fieldKind(store.fieldDefinition(mapping.logicalName, name)) === 'string';
+    const content = node.children.filter((child) => child.name !== 'attribute');
+    return (
+      policy.disabled &&
+      node.attrs['link-type'] === 'outer' &&
+      plan.root.children.includes(node) &&
+      content.length <= 1 &&
+      content.every(isRecordedInnerLink) &&
+      !plan.aggregate &&
+      parent.allowedFetch(node.attrs.to) &&
+      text(policy.mapping, node.attrs.from) &&
+      text(parent.mapping, node.attrs.to)
+    );
   }
   function walkEntityNode(node, parent) {
     const policy = nodePolicies.get(node);
@@ -1271,7 +1309,8 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
         // dec17-portal spare-more fetchxml-entity-mismatch, runs a and b: 400 9004010D, cdscode 0x80060888.
         { innerCode: '0x80060888' },
       );
-    assertJoinKey(policy, node.attrs.from, node.attrs['link-type'] === 'outer' && !parent?.disabled);
+    if (!structuralJoinFields || !parent || !isRecordedTextJoin(node, policy, parent))
+      assertJoinKey(policy, node.attrs.from);
     assertJoinKey(parent, node.attrs.to);
     walkEntityChildren(node, policy);
   }

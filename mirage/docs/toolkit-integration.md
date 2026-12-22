@@ -114,7 +114,8 @@ The optional `stateFile` resolves relative to the catalogue. By default the chec
 A separate `--runtime` process cannot attach to a running group. Use the group's apps and API directly.
 
 For the in-process API, pass `additionalPortals: [{ sourceDir: readerSource, port: 0 }]` to `createSimulator`.
-Set common options such as `solutionRoots`, `stateFile`, `dataPacks` and `dataverse` on the parent. Inspect
+Set common options such as `solutionRoots`, `stateFile`, `dataPacks` and `dataverse` on the parent: an entry refuses an
+option that has no effect there. Inspect
 `simulator.additionalPortals` for the other listeners and call `close()` on any handle to close the whole group.
 
 ## What status shows

@@ -199,3 +199,70 @@ test('$expand reads related rows through the SDK service grants and keeps $selec
     { status: 501 },
   );
 });
+
+test('$expand finds the related rows of a page without comparing every pair', async (t) => {
+  const SIZE = 400,
+    parents = Array.from({ length: SIZE }, (_, i) => ({ x_parentid: id(1000 + i), x_name: 'p' + i })),
+    // Two children for each parent but the last, in another order than the parents, and one without a parent.
+    children = Array.from({ length: 2 * SIZE - 2 }, (_, i) => ({
+      x_childid: id(5000 + i),
+      x_name: 'c' + i,
+      x_parentid: id(1000 + ((((SIZE - 2 - i) % (SIZE - 1)) + (SIZE - 1)) % (SIZE - 1))),
+    }));
+  children.push({ x_childid: id(9000), x_name: 'orphan', x_parentid: null });
+  const relationship = { schemaName: 'x_parent_children', entity: 'x_child', from: 'x_parentid', to: 'x_parentid' };
+  const store = await new DataStore({
+    state: {
+      version: 1,
+      mappings: {
+        x_parent: {
+          entitySet: 'x_parents',
+          idColumn: 'x_parentid',
+          fields: { x_name: { type: 'string' } },
+          relationships: { x_parent_children: { ...relationship, many: true } },
+        },
+        x_child: {
+          entitySet: 'x_children',
+          idColumn: 'x_childid',
+          fields: { x_name: { type: 'string' }, x_parentid: { type: 'lookup', target: 'x_parent' } },
+        },
+      },
+      tables: { x_parent: parents, x_child: children },
+      permissions: [],
+      plugins: [],
+      settings: { permissionMode: 'enforce' },
+    },
+  }).init();
+  const connectors = createConnectorRuntime({ store });
+  const lowered = t.mock.method(String.prototype, 'toLowerCase');
+  const list = (expand) =>
+    connectors.invoke({
+      connectorId: 'shared_commondataserviceforapps',
+      operationId: 'ListRecords',
+      parameters: { entityName: 'x_parents', $expand: expand },
+      context: {
+        principal: {
+          userId: id(100),
+          evidence: 'Invented flow owner',
+          grants: ['x_parent', 'x_child'].map((entity) => ({ entity, operations: ['read'] })),
+        },
+      },
+    });
+  const { body } = await list('x_parent_children($select=x_name)');
+  const calls = lowered.mock.callCount();
+  lowered.mock.restore();
+  for (const [index, row] of body.value.entries()) {
+    const expected = children.filter((child) => child.x_parentid === row.x_parentid).map((child) => child.x_name);
+    assert.deepEqual(
+      row.x_parent_children.map((child) => child.x_name),
+      expected,
+    );
+    assert.equal(expected.length, index === SIZE - 1 ? 0 : 2);
+  }
+  assert.ok(calls < SIZE * children.length, `${calls} name comparisons`);
+  const first = await list('x_parent_children($select=x_name;$top=1)');
+  assert.deepEqual(
+    first.body.value.map((row) => row.x_parent_children.length),
+    body.value.map((row) => Math.min(1, row.x_parent_children.length)),
+  );
+});
