@@ -73,12 +73,18 @@ test('the loopback hosts join the NO_PROXY list that Node reads, only when Node 
   });
   assert.equal((await adjusted({ NODE_OPTIONS: '--no-warnings --use-env-proxy' })).NO_PROXY, LOOPBACK);
   assert.equal((await adjusted({}, ['--use-env-proxy'])).NO_PROXY, LOOPBACK);
+  assert.equal((await adjusted({}, ['--use_env_proxy'])).NO_PROXY, LOOPBACK);
+  for (const option of ['--use_env_proxy', '"--use-env-proxy"', '--use-env"-proxy"', '--use-env-proxy=true'])
+    assert.equal((await adjusted({ NODE_OPTIONS: `--no-warnings ${option}` })).NO_PROXY, LOOPBACK, option);
   for (const env of [
     { ...used, NO_PROXY: '*' },
     { ...used, NO_PROXY: LOOPBACK },
     { HTTP_PROXY: 'http://proxy.example' },
     { ...used, NODE_OPTIONS: '--no-use-env-proxy' },
     { NODE_OPTIONS: '--use-env-proxy --no-use-env-proxy' },
+    { ...used, NODE_OPTIONS: '--no-use_env_proxy' },
+    { NODE_OPTIONS: '--use-env-proxy "--no_use-env-proxy"' },
+    { NODE_OPTIONS: String.raw`--title="Contoso \" --use-env-proxy"` },
   ])
     assert.deepEqual(await adjusted({ ...env }), { ...env, applied: 0 });
   assert.equal((await adjusted({ NODE_OPTIONS: '--no-use-env-proxy' }, ['--use-env-proxy'])).applied, 1);
@@ -112,4 +118,6 @@ test('a proxy that the user turned off stays off', async () => {
   assert.equal(await proxyUse([]), 'true true');
   assert.equal(await proxyUse(['--no-use-env-proxy']), 'false false');
   assert.equal(await proxyUse([], { NODE_OPTIONS: '--no-use-env-proxy' }), 'false false');
+  assert.equal(await proxyUse(['--no-use_env_proxy']), 'false false');
+  assert.equal(await proxyUse([], { NODE_OPTIONS: '"--no_use-env-proxy"' }), 'false false');
 });

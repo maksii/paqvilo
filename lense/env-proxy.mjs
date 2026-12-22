@@ -2,14 +2,15 @@
 // makes no exception for loopback. The commands ask and stop local runtimes there, where no proxy can reach them.
 const LOOPBACK = ['127.0.0.1', 'localhost', '[::1]', '::1'];
 
-const USE = '--use-env-proxy';
-const USE_NOT = '--no-use-env-proxy';
+// Node also reads an underscore for each dash of the name, and it ignores a value.
+const SWITCH = /^--(no[-_])?use[-_]env[-_]proxy(?:=|$)/;
+// In NODE_OPTIONS, double quotes keep a space in an option, and a backslash inside them keeps the next character.
+const optionsOf = (text = '') =>
+  (text.match(/(?:[^ "]|"(?:\\.|[^"\\])*")+/gs) ?? []).map((option) => option.replace(/\\(.)|"/gs, '$1'));
 /** As Node decides it: the last option counts, the command line after NODE_OPTIONS, and any option before the variable. */
 const envProxyUsed = (env, execArgv) => {
-  const option = [...(env.NODE_OPTIONS ?? '').split(/\s+/), ...execArgv].findLast((name) =>
-    [USE, USE_NOT].includes(name),
-  );
-  return option ? option === USE : env.NODE_USE_ENV_PROXY === '1';
+  const last = [...optionsOf(env.NODE_OPTIONS), ...execArgv].map((option) => SWITCH.exec(option)).findLast(Boolean);
+  return last ? !last[1] : env.NODE_USE_ENV_PROXY === '1';
 };
 
 /**
