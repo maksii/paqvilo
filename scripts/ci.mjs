@@ -57,6 +57,10 @@ function npm(args) {
 function npmScript(script) {
   npm(['run', script]);
 }
+/** A restore or build without the shared build servers, which outlive the step and answer later builds with its environment. */
+function dotnet(...args) {
+  execute('dotnet', [...args, '--disable-build-servers']);
+}
 function environment(name, value) {
   process.env[name] = value;
   if (process.env.GITHUB_ENV) fs.appendFileSync(process.env.GITHUB_ENV, `${name}=${value}\n`);
@@ -404,21 +408,10 @@ export async function prepareLane(
     ]);
     npm(['ci', '--prefix', 'examples/implicit-grant/functions', '--ignore-scripts', '--no-audit', '--no-fund']);
     if (process.platform === 'win32' && ['examples', 'all'].includes(suite)) {
-      execute('dotnet', [
-        'restore',
-        'examples/company-operations/plugins/SdkProbes/SdkProbes.csproj',
-        '--locked-mode',
-        '--disable-build-servers',
-      ]);
+      const probes = 'examples/company-operations/plugins/SdkProbes/SdkProbes.csproj';
+      dotnet('restore', probes, '--locked-mode');
       // Compile once here: a cold MSBuild run inside the test budget times out on loaded runners.
-      execute('dotnet', [
-        'build',
-        'examples/company-operations/plugins/SdkProbes/SdkProbes.csproj',
-        '--no-restore',
-        '--configuration',
-        'Release',
-        '--disable-build-servers',
-      ]);
+      dotnet('build', probes, '--no-restore', '--configuration', 'Release');
     }
   }
   if (browser) installChromium();
@@ -657,12 +650,12 @@ async function verifySdkGates() {
   const { requireSdkFixtures, auditServiceClientDependencies } = await import('./sdk-preparation.mjs');
   await requireSdkFixtures(root); // NOSONAR: await kept: the value may be a thenable and timing matters
   environment('PAQ_TEST_REQUIRE_SDK_GATES', '1');
-  execute('dotnet', ['restore', 'mirage/test-sdk/cert-auth/Gate/Gate.csproj', '--locked-mode']);
+  dotnet('restore', 'mirage/test-sdk/cert-auth/Gate/Gate.csproj', '--locked-mode');
   for (const project of ['tds', 'dynamics-web-api', 'cert-auth'])
     npm(['--prefix', 'mirage/test-sdk/' + project, 'test']);
-  execute('dotnet', ['restore', 'mirage/test-sdk/serviceclient/Gate/Gate.csproj', '--locked-mode']);
+  dotnet('restore', 'mirage/test-sdk/serviceclient/Gate/Gate.csproj', '--locked-mode');
   await auditServiceClientDependencies({ root, execute });
-  execute('dotnet', ['restore', 'mirage/test-sdk/azure-clients/Gate/Gate.csproj', '--locked-mode']);
+  dotnet('restore', 'mirage/test-sdk/azure-clients/Gate/Gate.csproj', '--locked-mode');
   execute(process.execPath, ['--test', '--test-timeout=600000', 'mirage/test-sdk/serviceclient/gate.test.mjs'], {
     env: { ...process.env, PAQ_TEST_REQUIRE_SDK_GATES: '1' },
   });
@@ -681,7 +674,7 @@ async function verifySdkGates() {
   );
   // Overrides references App's build output, so the gate builds both after this restore.
   for (const project of ['App', 'Overrides'])
-    execute('dotnet', ['restore', `mirage/test-sdk/functions-worker/${project}/${project}.csproj`, '--locked-mode']);
+    dotnet('restore', `mirage/test-sdk/functions-worker/${project}/${project}.csproj`, '--locked-mode');
   execute(process.execPath, ['--test', '--test-timeout=600000', 'mirage/test-sdk/functions-worker/gate.test.mjs'], {
     env: { ...process.env, PAQ_TEST_REQUIRE_SDK_GATES: '1' },
   });
@@ -716,8 +709,8 @@ function verifyUnitLane(suite, shard) {
 function verifyExampleDotnetProjects() {
   for (const project of ['Tests', 'QueryObservation', 'PipelineTests']) {
     const file = `examples/company-operations/plugins/${project}/${project}.csproj`;
-    execute('dotnet', ['restore', file, '--locked-mode']);
-    execute('dotnet', ['build', file, '--no-restore', '-c', 'Release']);
+    dotnet('restore', file, '--locked-mode');
+    dotnet('build', file, '--no-restore', '-c', 'Release');
     if (project === 'Tests')
       execute(path.join(root, 'examples/company-operations/plugins/Tests/bin/Release/net462/Tests.exe'), []);
   }

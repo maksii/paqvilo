@@ -1401,6 +1401,16 @@ test('pre-push rejects both unstaged and staged differences from pushed HEAD, in
   }
 });
 
+test('no dotnet restore or build of the CI commands leaves a shared build server behind', () => {
+  for (const file of ['ci.mjs', 'sdk-preparation.mjs']) {
+    const source = fs.readFileSync(new URL('../scripts/' + file, import.meta.url), 'utf8');
+    const calls = [...source.matchAll(/'dotnet',\s*\[(?!'--version')[^\]]*\]/g)].map(([call]) => call);
+    const builds = calls.filter((call) => !/'list'/.test(call));
+    assert.ok(builds.length > 0, file);
+    for (const call of builds) assert.match(call, /'--disable-build-servers'/, file);
+  }
+});
+
 test('SDK fixtures reject stale DLL bytes and compiler pinning matches every CLR-capable CI lane', async (t) => {
   const { verifyClrSdk } = await import('../scripts/ci.mjs');
   const { root, write } = fixture(t);
