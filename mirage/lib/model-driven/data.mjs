@@ -9,6 +9,29 @@ import { appCatalogue, appCatalogueAsync } from './catalogue.mjs';
 const invalid = (message, status = 400) =>
   Object.assign(new Error(message), { status, code: 'ModelDrivenRequestInvalid' });
 const node = (name, attrs = {}, children = []) => ({ name, attrs, children, text: '' });
+/** The first order of a FetchXML entity or, without one, of its linked tables, as the sort column and direction a list
+ * reports: `alias.column` for a linked column, no column for one the result cannot name. Undefined without any order. */
+function firstOrder(element, alias) {
+  const order = element.children.find((item) => item.name === 'order');
+  if (order) {
+    const { attribute, alias: aggregate, descending } = order.attrs,
+      linked = element.name === 'link-entity';
+    const column = linked && alias && attribute ? `${alias}.${attribute}` : attribute;
+    return {
+      sort: linked && !alias ? aggregate : (column ?? aggregate),
+      direction: ['true', '1'].includes(descending) ? 'desc' : 'asc',
+    };
+  }
+  for (const link of element.children.filter((item) => item.name === 'link-entity')) {
+    const found = firstOrder(link, link.attrs.alias);
+    if (found) return found;
+  }
+  return undefined;
+}
+function removeOrders(element) {
+  element.children = element.children.filter((item) => item.name !== 'order');
+  for (const link of element.children) if (link.name === 'link-entity') removeOrders(link);
+}
 const admin = Object.freeze({ admin: true });
 function validateWebApiQuery(input) {
   if (
@@ -61,12 +84,17 @@ function validateNonNullValue(field, value) {
     throw invalid(`${field.label} exceeds ${field.maxLength} characters.`);
   validateChoice(field, value);
 }
+// Dataverse itself refuses an empty value only in a system-required column. A business-required column is a rule of the
+// form that shows it: the Web API, an import or a form without the column saves the row. A column that is required without
+// an exported level (the management tables) keeps its rule here.
+const requiredByStorage = (field) =>
+  field.required && ['', 'systemrequired'].includes(String(field.requiredLevel ?? '').toLowerCase());
 function validateRequiredFields(table, operation, result) {
   if (operation !== 'create') return;
   for (const field of Object.values(table.fields))
     if (
       field.required &&
-      String(field.requiredLevel ?? '').toLowerCase() !== 'systemrequired' &&
+      !field.requiredLevel &&
       writableField(field, operation) &&
       (result[field.name] == null || result[field.name] === '')
     )
@@ -78,7 +106,7 @@ function validateRequiredFields(table, operation, result) {
   for (const [name, value] of Object.entries(values)) {
     const field = Object.hasOwn(table.fields, name) ? table.fields[name] : null;
     if (!field || !writableField(field, operation)) throw invalid(`Column ${name} is unavailable for ${operation}.`);
-    if (field.required && (value == null || value === '' || (Array.isArray(value) && !value.length)))
+    if (requiredByStorage(field) && (value == null || value === '' || (Array.isArray(value) && !value.length)))
       throw invalid(`${field.label} is required.`);
     if (value != null) validateNonNullValue(field, value);
     // The form API uses numeric arrays; the shared Dataverse record pipeline
@@ -462,13 +490,14 @@ export function createModelDrivenData({
         if (input.sort) {
           if (!Object.hasOwn(table.fields, input.sort) || !['asc', 'desc'].includes(input.direction ?? 'asc'))
             throw invalid('Unsupported sort.');
-          target.children = target.children.filter((item) => item.name !== 'order');
+          // The user's column replaces every order of the view, those of its linked tables too.
+          removeOrders(target);
           target.children.push(
             node('order', { attribute: input.sort, descending: input.direction === 'desc' ? 'true' : 'false' }),
           );
         }
-        if (!target.children.some((item) => item.name === 'order'))
-          target.children.push(node('order', { attribute: table.nameColumn }));
+        // A view may be ordered by a column of a linked table alone; the default order would come before it.
+        if (!firstOrder(target)) target.children.push(node('order', { attribute: table.nameColumn }));
         const db = backend(table);
         const secured = recordService ? await recordService.query(entity, serializeXml(root), actor) : null;
         let result = null;
@@ -477,7 +506,7 @@ export function createModelDrivenData({
             db === store
               ? db.fetchXml(serializeXml(root), admin)
               : await db.readOperation(() => db.fetchXml(serializeXml(root), admin));
-        const order = target.children.find((item) => item.name === 'order');
+        const order = firstOrder(target);
         return {
           rows: secured?.rows ?? format(table, result.entities),
           total: secured?.total ?? result.total_record_count,
@@ -500,8 +529,7 @@ export function createModelDrivenData({
           pageSize: Number(root.attrs.count),
           columns: fields,
           view: view.id,
-          sort: order?.attrs.attribute,
-          direction: order?.attrs.descending === 'true' ? 'desc' : 'asc',
+          ...order,
         };
       });
     },

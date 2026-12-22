@@ -245,7 +245,7 @@ test('WebApi sends query options unchanged to the canonical local staff query en
     options: "?$select=x_name,x_quantity&$filter=x_quantity ge 2 and x_name ne 'Gold'&$orderby=x_quantity desc&$top=5",
   });
   await runtime.Xrm.WebApi.updateRecord('x_item', 'id', { x_name: 'Gold' });
-  assert.equal(requests.at(-1).options.etag, 'W/"1"');
+  assert.equal(requests.at(-1).options.etag, '*', 'a script write names no version');
   assert.equal(requests.at(-1).options.method, 'PATCH');
   await runtime.Xrm.WebApi.retrieveMultipleRecords('x_item', "?$filter=contains(x_name,'A')", 25);
   assert.deepEqual(requests.at(-1).options.query, {
@@ -425,7 +425,7 @@ test('WebApi binds imported single-valued relationships without guessing entity 
   assert.deepEqual(requests.at(-1).options, {
     method: 'PATCH',
     data: { x_parentid: { id, entity: 'x_item' } },
-    etag: 'W/"1"',
+    etag: '*',
   });
   await runtime.Xrm.WebApi.updateRecord('x_child', id, { 'x_Parent@odata.bind': null });
   assert.deepEqual(requests.at(-1).options.data, { x_parentid: null });

@@ -680,10 +680,11 @@ function catalogueProvenanceRefs(include, provenanceIndex, clientExtensions, app
     : [];
 }
 
+// The zone of the staff user's dates as the project configured it: a fixed offset, or `zoneRules` when formatted values follow
+// recorded zone rules that the browser does not have. Without either, the form uses the browser's zone.
 function catalogueFormatting(settings) {
-  return Number.isInteger(settings.timeZoneOffsetMinutes) &&
-    Math.abs(settings.timeZoneOffsetMinutes) <= 1440 &&
-    !settings.formattedValueTimeZone
+  if (settings.formattedValueTimeZone) return { formatting: { zoneRules: true } };
+  return Number.isInteger(settings.timeZoneOffsetMinutes) && Math.abs(settings.timeZoneOffsetMinutes) <= 1440
     ? { formatting: { timeZoneOffsetMinutes: settings.timeZoneOffsetMinutes } }
     : {};
 }
