@@ -1,6 +1,10 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileIdentity, sameFile } from '../../lense/file-identity.mjs';
+import { assertKnownOptions } from './known-options.mjs';
+import { requiredArgument } from './required-argument.mjs';
+
+const CALL = 'assertReportOutput(file, options)';
 
 // Resolve a not-yet-created output through its nearest existing ancestor as well.
 async function canonicalOutput(file) {
@@ -67,14 +71,20 @@ async function matchesLinkedSourceFile(candidate, outputStat) {
   return stat.isFile() && stat.ino && stat.ino === outputStat.ino && stat.dev === outputStat.dev;
 }
 
-const needsLinkedSourceScan = (output) => Boolean(output.stat && output.stat.nlink > 1n && output.stat.ino);
+// A directory always has several links, and none of them is a source file.
+const needsLinkedSourceScan = (output) => Boolean(output.stat?.isFile() && output.stat.nlink > 1n && output.stat.ino);
 
 function rejectInputReplacement(output, input) {
   if (sameFile(output, input)) throw new Error('Report output must not replace a configuration or source file');
 }
 
-/** Keep generated reports outside the exports and distinct from the selected configuration. */
-export async function assertReportOutput(file, { sourceRoots = [], inputFiles = [] } = {}) {
+/**
+ * Keep generated reports outside the exports and distinct from the selected configuration. `file` is a report file or
+ * folder that need not exist yet; links in its path are followed, also a hard link to a source.
+ */
+export async function assertReportOutput(file = requiredArgument(CALL, 'the path of the report'), options = {}) {
+  assertKnownOptions(CALL, options, ['sourceRoots', 'inputFiles']);
+  const { sourceRoots = [], inputFiles = [] } = options;
   const output = await fileIdentity(file);
   const canonical = await canonicalOutput(file);
   for (const input of inputFiles.filter(Boolean)) rejectInputReplacement(output, await fileIdentity(input));

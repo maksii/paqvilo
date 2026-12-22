@@ -18,6 +18,7 @@ import {
   processIdentityAsync,
   START_TOKEN_OPTION,
 } from './process-identity.mjs';
+import { processTable } from './process-tree.mjs';
 
 const MARKER_ENV = 'PAQVILO_PROCESS_MARKER';
 const MARKER = /^[0-9a-f]{32}$/;
@@ -91,24 +92,8 @@ export async function groupMembers(group) {
   } catch (error) {
     if (error.code === 'ESRCH') return [];
   }
-  if (process.platform !== 'linux') {
-    const rows = (await run('ps', ['-A', '-o', 'pid=,pgid=,stat=']))
-      .split('\n')
-      .map((line) => line.trim().split(/\s+/));
-    return rows.filter(([, pgid, stat]) => Number(pgid) === group && !stat.startsWith('Z')).map(([pid]) => Number(pid));
-  }
-  const members = [];
-  for (const name of fs.readdirSync('/proc')) {
-    if (!/^\d+$/.test(name)) continue;
-    try {
-      const stat = fs.readFileSync(`/proc/${name}/stat`, 'utf8');
-      const [state, , pgid] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-      if (Number(pgid) === group && state !== 'Z') members.push(Number(name));
-    } catch {
-      /* ended meanwhile */
-    }
-  }
-  return members;
+  const table = await processTable();
+  return table.filter(({ pgid, ended }) => pgid === group && !ended).map(({ pid }) => pid);
 }
 
 /** Whether one of these processes has the marker in its environment. The environment is only searched, never reported. */

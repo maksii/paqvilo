@@ -138,26 +138,25 @@ function predecessorOf(request, rows) {
   return row;
 }
 
+/** A document of the frame that replaced `before` and was completely received: HTTP 200 HTML, without a redirect. */
+const completedDocument = (row, before) =>
+  row.method === 'GET' &&
+  !row.redirected &&
+  Boolean(row.loaderId) &&
+  row.loaderId !== before.loaderId &&
+  row.status === 200 &&
+  row.mimeType === 'text/html' &&
+  !row.failure &&
+  !row.playwrightFailure &&
+  Number.isFinite(row.finishedTimestamp) &&
+  row.finishedTimestamp >= row.startedTimestamp;
+
 function completedReplacement(before, rows) {
   const next = rows.find(
     (row) =>
       row.type === 'Document' && row.frameId === before.frameId && row.startedTimestamp > before.startedTimestamp,
   );
-  if (
-    !next?.quickViewRefresh ||
-    next.method !== 'GET' ||
-    next.redirected ||
-    !next.loaderId ||
-    next.loaderId === before.loaderId ||
-    next.status !== 200 ||
-    next.mimeType !== 'text/html' ||
-    next.failure ||
-    next.playwrightFailure ||
-    !Number.isFinite(next.finishedTimestamp) ||
-    next.finishedTimestamp < next.startedTimestamp
-  )
-    return null;
-  return next;
+  return next?.quickViewRefresh && completedDocument(next, before) ? next : null;
 }
 
 function replacementLifecycle(before, next, rows, events) {
@@ -222,16 +221,122 @@ function replacementCommit(before, next, request, rows, events) {
     : null;
 }
 
-/** Retain the failure and give its verdict an exact same-frame replacement proof. */
-export function reconcileQuickViewReplacement(failure, { request, rows, events, origin }) {
+const abortedQuickView = (failure, request) =>
+  failure.method === 'GET' &&
+  failure.errorText === 'net::ERR_ABORTED' &&
+  (failure.status === undefined || failure.status === 200) &&
+  request?.type === 'document' &&
+  request.finished === false;
+
+/** Whether `row` loads the same control of the same form path as `initial`; the record it shows may be another one. */
+function sameControl(initial, row, origin) {
+  const url = localQuickViewUrl(row.path, origin);
+  const control = initial.searchParams.getAll('controlid');
+  const reloaded = url?.searchParams.getAll('controlid') ?? [];
+  return (
+    url?.pathname === initial.pathname &&
+    control.length === 1 &&
+    reloaded.length === 1 &&
+    control[0] !== '' &&
+    control[0] === reloaded[0]
+  );
+}
+
+/** A quick-view document request that was given up: aborted, or replaced without a final browser event. */
+const abandonedDocument = (row) =>
+  row.method === 'GET' &&
+  !row.redirected &&
+  Boolean(row.frameId && row.loaderId) &&
+  row.finishedTimestamp === undefined &&
+  (!row.failure || row.failure === 'net::ERR_ABORTED') &&
+  (row.status === undefined || (row.status === 200 && row.mimeType === 'text/html'));
+
+/**
+ * The documents that replaced `before` in its frame, up to the first completed one. A script can change the URL again
+ * before its last change has loaded, so documents given up in between are allowed; every one loads the same control.
+ */
+function reloadsUntilComplete(before, initial, rows, origin) {
+  const later = rows
+    .filter(
+      (row) =>
+        row.type === 'Document' && row.frameId === before.frameId && row.startedTimestamp > before.startedTimestamp,
+    )
+    .sort((a, b) => a.startedTimestamp - b.startedTimestamp);
+  const last = later.findIndex((row) => completedDocument(row, before));
+  if (last < 0) return null;
+  const reloads = later.slice(0, last + 1);
+  return reloads.every((row) => sameControl(initial, row, origin)) && reloads.slice(0, -1).every(abandonedDocument)
+    ? reloads
+    : null;
+}
+
+/** The commit of the completed reload, when the frame stayed and the abort lies between the reload's start and it. */
+function reloadCommit(before, reloads, request, events) {
+  const [next] = reloads;
+  const completed = reloads.at(-1);
+  const frameEvents = events.filter(
+    (event) => event.frameId === before.frameId && event.observedTicks >= before.observedTicks,
+  );
+  const navigation = frameEvents.find((event) => event.event === 'frameRequestedNavigation');
   if (
-    failure.method !== 'GET' ||
-    failure.errorText !== 'net::ERR_ABORTED' ||
-    (failure.status !== undefined && failure.status !== 200) ||
-    request?.type !== 'document' ||
-    request.finished !== false
+    !['scriptInitiated', 'reload'].includes(navigation?.reason) ||
+    navigation.path !== next.path ||
+    navigation.observedTicks > next.observedTicks
   )
     return null;
+  const commit = frameEvents.find((event) => event.event === 'frameNavigated' && event.loaderId === completed.loaderId);
+  if (!commit?.parentFrameId || commit.observedTicks < completed.observedTicks) return null;
+  if (frameEvents.some((event) => event.event === 'frameDetached' && event.observedTicks <= commit.observedTicks))
+    return null;
+  const afterStart =
+    request.endedTicks >= navigation.observedTicks || sameSendReceipt(request.endedTicks, navigation.observedTicks);
+  const beforeCommit =
+    request.endedTicks <= commit.observedTicks || sameSendReceipt(request.endedTicks, commit.observedTicks);
+  return afterStart && beforeCommit ? commit : null;
+}
+
+/**
+ * Opt-in proof for a page's own script: it gave the frame a new URL while the quick view was still loading. The abort is
+ * reconciled only when the same frame then completed a quick view of the same control with HTTP 200.
+ */
+export function reconcileQuickViewReload(failure, { request, rows, events, origin }) {
+  if (!abortedQuickView(failure, request)) return null;
+  const initial = localQuickViewUrl(request.path, origin);
+  const before = initial && observedQuickViewDocument(request, rows);
+  if (!before || !abandonedDocument(before)) return null;
+  const reloads = reloadsUntilComplete(before, initial, rows, origin);
+  const commit = reloads && reloadCommit(before, reloads, request, events);
+  if (!commit) return null;
+  const completed = reloads.at(-1);
+  const shown = localQuickViewUrl(completed.path, origin).searchParams;
+  return {
+    classification: 'page-quick-view-reloaded',
+    requestKey: failure.requestKey,
+    path: initial.pathname,
+    frameId: commit.frameId,
+    parentFrameId: commit.parentFrameId,
+    entity: initial.searchParams.get('entityname'),
+    record: initial.searchParams.get('entityid'),
+    form: initial.searchParams.get('formname'),
+    control: initial.searchParams.get('controlid'),
+    requestId: before.requestId,
+    loaderId: before.loaderId,
+    status: before.status ?? failure.status ?? null,
+    replacement: {
+      requestId: completed.requestId,
+      loaderId: completed.loaderId,
+      status: completed.status,
+      committedAt: commit.observedAt,
+      entity: shown.get('entityname'),
+      record: shown.get('entityid'),
+      form: shown.get('formname'),
+    },
+  };
+}
+
+/** Retain the failure and give its verdict an exact same-frame replacement proof. */
+export function reconcileQuickViewReplacement(failure, { request, rows, events, origin }) {
+  if (!abortedQuickView(failure, request)) return null;
   const initial = localQuickViewUrl(request.path, origin);
   if (!initial) return null;
   const before = predecessorOf(request, rows);
@@ -263,8 +368,19 @@ export function reconcileQuickViewReplacement(failure, { request, rows, events, 
   };
 }
 
-/** A completed initial frame can start a local head asset just before the verified refresh replaces its loader. */
-export function reconcileQuickViewAssetReplacement(failure, { request, rows, events, origin }) {
+/** The verified refresh that replaced `before`, or with `pageReloads` the page's own reload of the same control. */
+function assetReplacement(before, initial, rows, { origin, pageReloads }) {
+  const refreshed = completedReplacement(before, rows);
+  if (refreshed && sameBinding(initial, refreshed, origin)) return refreshed;
+  const reloads = pageReloads ? reloadsUntilComplete(before, initial, rows, origin) : null;
+  return reloads?.length === 1 ? reloads[0] : null;
+}
+
+/**
+ * A completed initial frame can start a local head asset just before the verified refresh replaces its loader. The same
+ * holds for a page's own reload (`pageReloads`, the opt-in of reconcileQuickViewReload).
+ */
+export function reconcileQuickViewAssetReplacement(failure, { request, rows, events, origin, pageReloads = false }) {
   if (
     failure.method !== 'GET' ||
     failure.errorText !== 'net::ERR_ABORTED' ||
@@ -308,11 +424,10 @@ export function reconcileQuickViewAssetReplacement(failure, { request, rows, eve
     before.finishedTimestamp > asset.startedTimestamp
   )
     return null;
-  const next = completedReplacement(before, rows);
+  const next = assetReplacement(before, initial, rows, { origin, pageReloads });
   // The cancel and replacement send share Chromium's clock. Chromium may cancel the old asset just before sending
   // the new document, or cancel it while that response is committing.
-  if (!next || !sameBinding(initial, next, origin) || asset.failedTimestamp < next.startedTimestamp - 0.025)
-    return null;
+  if (!next || asset.failedTimestamp < next.startedTimestamp - 0.025) return null;
   const lifecycle = replacementLifecycle(before, next, rows, events);
   if (
     lifecycle?.priorCommits.length !== 1 ||
@@ -351,7 +466,7 @@ export function reconcileQuickViewAssetReplacement(failure, { request, rows, eve
       loaderId: next.loaderId,
       status: reloaded[0].status,
       committedAt: lifecycle.commit.observedAt,
-      compatibilitySha256: next.quickViewRefresh,
+      ...(next.quickViewRefresh ? { compatibilitySha256: next.quickViewRefresh } : {}),
     },
   };
 }
