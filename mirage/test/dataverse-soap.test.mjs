@@ -231,6 +231,33 @@ async function createWidget(t, attributes) {
   return guidOf(res.body, 'id');
 }
 
+// @test-kind compatibility: WCF data contract serialization omits i:type when the runtime type is the declared parameter type (OrganizationRequest)
+test('a base OrganizationRequest without i:type runs the message its RequestName names', async () => {
+  const t = await setup();
+  const whoAmI = '<a:Parameters/><a:RequestName>WhoAmI</a:RequestName>';
+  for (const request of [
+    `<request>${whoAmI}</request>`,
+    `<request i:type="a:OrganizationRequest">${whoAmI}</request>`,
+  ]) {
+    const res = await t.send(envelope(`<Execute xmlns="${NS.svc}">${request}</Execute>`));
+    assert.equal(res.status, 200, res.body);
+    assert.match(res.body, /<a:ResponseName>WhoAmI<\/a:ResponseName>/);
+    assert.equal(guidOf(res.body, 'UserId'), t.admin.systemuserid);
+  }
+  // A collection item without i:type is read the same way.
+  const batch = await t.send(
+    execOne('ExecuteTransactionRequest', 'ExecuteTransaction', [
+      pair(
+        'Requests',
+        `<b:value i:type="a:OrganizationRequestCollection"><a:OrganizationRequest>${whoAmI}</a:OrganizationRequest></b:value>`,
+      ),
+      pair('ReturnResponses', bool(true)),
+    ]),
+  );
+  assert.equal(batch.status, 200, batch.body);
+  assert.match(batch.body, /<a:ResponseName>WhoAmI<\/a:ResponseName>/);
+});
+
 test("WhoAmI answers the caller's ids in the g contract namespace", async () => {
   const t = await setup();
   const res = await t.send(execOne('WhoAmIRequest', 'WhoAmI'));

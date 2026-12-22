@@ -510,7 +510,7 @@ answers a SOAP fault (HTTP 500):
   `RetrieveAllOptionSets`, `RetrieveRelationship` and `RetrieveMetadataChanges` (typed nested metadata queries and
   deletion stamps).
 - Any registered Web API action or function, named by `RequestName` on a generic `OrganizationRequest`
-  (`ExecuteWorkflowRequest` among them).
+  (`ExecuteWorkflowRequest` among them). A generic request without `i:type`, as WCF sends it, is read the same way.
 
 ### Metadata writes
 

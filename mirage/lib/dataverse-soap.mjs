@@ -164,18 +164,23 @@ function valueOf(node) {
   }
 }
 
+// The generic OrganizationRequest names its message in RequestName, and WCF omits its i:type when the runtime type is
+// the declared one. A typed request carries the message in its type (or element) name.
+function messageOf(node) {
+  const type = typeKey(node);
+  const generic = !type || type.name === 'OrganizationRequest';
+  const named = generic ? kidText(node, NS.a, 'RequestName') : null;
+  if (type?.name === 'OrganizationRequest') return named;
+  return named || (type?.name ?? node.name).replace(/Request$/, '');
+}
+
 // An OrganizationRequest (Execute's request, or one item of a collection): the message name and its Parameters.
-// The generic OrganizationRequest names its message in RequestName; typed requests carry it in their type name.
 function requestOf(node) {
   const suppliedId = kid(node, NS.a, 'RequestId');
   const requestId = !suppliedId || isNilNode(suppliedId) ? undefined : suppliedId.text.trim();
   if (requestId !== undefined && !GUID.test(requestId))
     throw invalid('OrganizationRequest.RequestId requires a GUID value.');
-  const type = typeKey(node);
-  const name =
-    type?.name === 'OrganizationRequest'
-      ? kidText(node, NS.a, 'RequestName')
-      : (type?.name ?? node.name).replace(/Request$/, '');
+  const name = messageOf(node);
   const params = new Map();
   for (const pair of kids(node, NS.a, 'Parameters')) {
     const key = kidText(pair, NS.b, 'key');
