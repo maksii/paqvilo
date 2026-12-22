@@ -31,10 +31,11 @@ function rememberList(list, read, input) {
   requestLists.set(list, { whole });
 }
 
-const originalText = ({ value, request }, text) => {
-  if (!request) return text;
-  return request.direct ? (typeof value === 'string' ? value : text) : request.original;
-};
+/** The text an output prints before the page encodes it; `text` is the plain output form of the value. */
+function originalText({ value, request }, text) {
+  if (request?.direct) return typeof value === 'string' ? value : text;
+  return request ? request.original : text;
+}
 
 /** What a member (index, first, last, property or loop item) of a value is: `request` is what the value itself is. */
 export function memberRequest(request, owner, member) {
