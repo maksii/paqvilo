@@ -8332,7 +8332,7 @@ export function createRecordHandlers({
     logical,
     id,
     data,
-    { authorized = false, writeOptions: extra = {}, partitionId, sync = false, postWriteEffects },
+    { authorized = false, writeOptions: extra = {}, partitionId, sync = false, postWriteEffects, stateRules = false },
   ) {
     const mapping = store.resolveMapping(logical);
     const existing = existingRow(mapping, id, partitionId);
@@ -8343,6 +8343,8 @@ export function createRecordHandlers({
     delete data[mapping.idColumn];
     const hookInfo = { operation: 'update', data, existing, sync };
     yield* writeHooks('beforeWrite', c, mapping, hookInfo);
+    // An SDK UpdateMultiple checks a status reason against the stored state and derives a missing one, as the Web API does.
+    if (stateRules) applyStateStatus(mapping, data, existing);
     const write = sync ? store.updateRecord : store.updateRecordAsync;
     const options = updateOptions(actorOf(c), { ...(partitionId === undefined ? {} : { partitionId }), ...extra });
     if (hookInfo.platformLookups?.length) options.platformLookups = hookInfo.platformLookups;

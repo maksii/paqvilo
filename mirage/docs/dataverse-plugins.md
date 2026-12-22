@@ -324,20 +324,35 @@ an alternate key binds its row and keeps the key in the Target.
   typed (TotalRecordCount 0 at PreValidation, -1 and MinActiveRowVersion `"-1"` afterwards), each target has its own
   Context4 image set, and a delegated record runs only its own message's steps. UpdateMultiple keeps duplicate entries:
   one UpdateMultiple step runs, and the single Update steps run for each entry. The columns of the entries are merged, and
-  the first value of a column stays. For `statecode` and `statuscode` the last entry decides:
+  the first value of a column stays. `statecode` and `statuscode` of a repeated row follow these steps in order:
 
-  | The last entry holds             | Result                                                                                           |
-  | -------------------------------- | ------------------------------------------------------------------------------------------------ |
-  | `statecode`, an earlier one too  | the state and reason of the last entry apply                                                     |
-  | `statecode`, no earlier one does | 400 `0x80048408` "-1 is not a valid state code on `<table>` with Id `<id>`."; nothing is written |
-  | `statuscode` alone               | the first `statuscode` of all entries counts, and must fit the stored state                      |
-  | neither                          | the state and reason of earlier entries are ignored, the other columns are written               |
+  1. When an entry holds `statuscode` without `statecode`, the first `statuscode` of all entries must fit the stored state.
+     Otherwise the request answers 400 `0x80048408` "2 is not a valid status code for state code `<table>`State.Active on
+     `<table>` with Id `<id>`."
+  2. When the last entry holds `statecode`, an earlier entry must hold one too. Otherwise the request answers 400
+     `0x80048408` "-1 is not a valid state code on `<table>` with Id `<id>`." With an earlier one, the state and reason of
+     the last entry apply.
+  3. When the last entry holds no `statecode`, the state stays as it is, without an error. The first `statuscode` is written
+     when an entry holds it alone, otherwise it is ignored too.
 
-  A reason that does not fit answers 400 `0x80048408` "2 is not a valid status code for state code `<table>`State.Active …",
-  and nothing is written. So `{statecode: 1, statuscode: 2}` and then `{statuscode: 1}` is refused for an active row: the
-  first reason is 2, and the state beside it is ignored. This was recorded on the Web API, the first line of the table also
-  through `IOrganizationService`; SOAP runs the same message. Which reason is written when two valid ones differ was not
-  recorded: Mirage writes the first, as for any other column.
+  | Two entries for one active row                         | Result                                            |
+  | ------------------------------------------------------ | ------------------------------------------------- |
+  | `{statecode: 1}`, `{x_name}`                           | 204, the name is written, the row stays active    |
+  | `{x_name}`, `{statecode: 1}`                           | 400, -1 is not a valid state code                 |
+  | `{statecode: 1}`, `{statuscode: 2}`, in either order   | 400, 2 is not a valid status code                 |
+  | `{statecode: 1}`, `{statuscode: 3}` (an active reason) | 204, the row stays active with reason 3           |
+  | `{statuscode: 3}`, `{statecode: 1}`                    | 400, -1 is not a valid state code                 |
+  | `{statecode: 1, statuscode: 2}`, `{statuscode: 1}`     | 400, 2 is not a valid status code                 |
+  | both columns in both entries                           | 204, the state and reason of the last entry apply |
+
+  Entries for different rows do not affect each other: each row gets its own columns in any order, and a `statuscode` alone
+  is checked against the stored state of its own row, whatever state another entry sets. The metadata of `statuscode` names
+  the state of each reason, added ones included. A refused request writes nothing: every row keeps its values, `modifiedon`
+  and row version. This was recorded on the Web API, the last line of the table also through `IOrganizationService`; SOAP runs
+  the same message. Every Update step sees the columns of its own entry in Target, also a state that is not applied. Not
+  recorded: a `statuscode` alone before an entry without state columns, and two different reasons that both fit. Mirage
+  follows the steps above there.
+
   UpsertMultiple merges the columns of an existing row named twice, and a new row named twice answers 412 `0x80040237`
   "A record with matching key values already exists." with nothing written (both recorded). For the same column twice, and
   for a state, it follows UpdateMultiple. The diagnostics list shows

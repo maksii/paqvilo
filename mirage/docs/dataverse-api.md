@@ -505,8 +505,10 @@ When such a 404 names a platform message that Mirage does not run on the Web API
   returns 400 `0x80048d19` before any target is written. An empty object in `UpdateMultiple` returns 400 `0x80040216`.
   For legacy local clients that omit the type, set [`observed.dataverseBulkTargetType`](../../docs/configuration.md)
   to `inferred` with evidence. This setting leaves SDK calls and elastic tables unchanged.
-- When `UpsertMultiple` repeats a primary ID on a standard table, the first update to an existing record wins.
-  Repeating a new primary ID fails the request with 412 `0x80040237` and leaves all records unchanged.
+- When `UpdateMultiple` or `UpsertMultiple` repeats an existing row on a standard table, the columns of its entries are
+  merged and the first value of a column stays. `statecode` and `statuscode` follow
+  [their own steps](dataverse-plugins.md#bulk-messages). Repeating a new primary ID in `UpsertMultiple` fails the request
+  with 412 `0x80040237` and leaves all records unchanged.
 - `DeleteMultiple` deletes on elastic tables. On a standard table it validates `Targets` (an empty array returns
   400 `0x80040800`), runs bulk and per-record PreValidation, then answers 405 `0x8004023b` "DeleteMultiple has
   not yet been implemented" and deletes nothing.
