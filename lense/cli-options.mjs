@@ -70,6 +70,7 @@ export const LENSE_OPTIONS = {
   portals: { type: 'string' },
   browser: { type: 'string' },
   profile: { type: 'string' },
+  'browser-profile': { type: 'string' },
   'user-data-dir': { type: 'string' },
   'profile-directory': { type: 'string' },
   'cdp-url': { type: 'string' },
@@ -142,7 +143,7 @@ export const LENSE_OPTIONS = {
 
 /** Per-command operational options, shared by validation and command-specific help. */
 const selection = ['site', 'env', 'url', 'source', 'source-profile', 'repo', 'config', 'scope', 'baseline'];
-const browserSelection = ['browser', 'profile', 'user-data-dir', 'profile-directory'];
+const browserSelection = ['browser', 'profile', 'browser-profile', 'user-data-dir', 'profile-directory'];
 export const LENSE_COMMAND_OPTIONS = {
   dev: [
     ...selection,

@@ -63,6 +63,7 @@ How sources are laid over the site
 Browser selection (dev/list/verify/doctor)
   --browser <channel>    msedge, chrome or chromium
   --profile <name>       Mirage startup profile where declared, otherwise a named persistent toolkit browser profile
+  --browser-profile <name> named toolkit browser profile, also beside a Mirage startup profile
   --user-data-dir <dir>  explicit existing browser user-data root
   --profile-directory <dir> child profile in that root, such as Default or Profile 1;
                          with --cdp-url, the open profile of the attached browser to use

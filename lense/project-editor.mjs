@@ -11,6 +11,8 @@ import {
   generatedDevelopmentScripts,
   developmentWorkflows,
   siteWorkflowName,
+  startupProfileWorkflows,
+  catalogueStartupProfiles,
 } from './project-workflows.mjs';
 
 const json = (value) => JSON.stringify(value, null, 2) + '\n';
@@ -36,10 +38,14 @@ export function editorFiles({
   scripts,
   folders = ['.'],
   config = '${workspaceFolder}/paqvilo.config.yml',
+  startupProfiles = {},
 }) {
   const prefix = name[0].toUpperCase() + name.slice(1);
   const label = (script) => `${prefix}: ${script}`;
-  const workflows = developmentWorkflows({ sites, browser, config });
+  const workflows = {
+    ...developmentWorkflows({ sites, browser, config, startupProfiles }),
+    ...startupProfileWorkflows({ sites, browser, config, startupProfiles }),
+  };
   // Remove stale generated site tasks while keeping project-authored shortcuts.
   const generated = generatedDevelopmentScripts(scripts, sites);
   const tasks = Object.entries(scripts)
@@ -204,7 +210,9 @@ async function deploymentFolders(catalogue, resolved) {
     [...siteRoots.values()].find((root) => path.isAbsolute(root)) ?? webRoot,
     editorConfig,
   );
+  const startupProfiles = catalogueStartupProfiles(catalogue);
   const files = editorFiles({
+    startupProfiles,
     name: manifest.name,
     sites: resolved.sites.map((site) => site.name),
     browser: catalogue.settings.values.PAQVILO_BROWSER ?? catalogue.root.browser.channel,
@@ -278,6 +286,7 @@ async function deploymentFolders(catalogue, resolved) {
       scripts: manifest.scripts ?? {},
       sites: resolved.sites.map((site) => site.name),
       config: scriptConfig,
+      startupProfiles,
     }),
   };
 }
