@@ -111,7 +111,11 @@ export function companionLogs(apps, portals, stateDir, { maxBytes = MAX_FILE_BYT
     for (const app of apps) {
       if (!app.logFile) continue;
       if (!stateDir)
-        throw new Error('Companion service ' + app.name + ': logFile needs the stateDir option of createSimulator.');
+        throw new Error(
+          'Companion service ' +
+            app.name +
+            ': logFile needs the stateDir option of createSimulator, or a stateFile that the runtime writes.',
+        );
       const file = path.resolve(stateDir, app.logPath);
       if (files.has(file.toLowerCase()))
         throw new Error('Two companion services write the same logFile ' + app.logPath);

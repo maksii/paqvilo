@@ -43,8 +43,10 @@ import { DATASET_ERRORS } from './lib/dataset-error.mjs';
 import { forgetDatasetPlugin, resetDatasetSlices } from './lib/dataset-slices.mjs';
 import { datasetApplied } from './lib/startup-dataset.mjs';
 import { personaViews, profileDatasets } from './lib/startup-profiles.mjs';
-import { operationLayers } from './lib/operation-defaults.mjs';
+import { operationLayers, profileField } from './lib/operation-defaults.mjs';
 import { activeRuleSwitches, chooseRules, installRuleSwitches } from './lib/rule-switches.mjs';
+import { nameChoices, personaChoices } from './lib/close-matches.mjs';
+import { companionOptions } from './lib/companion-options.mjs';
 import { assertKnownNames } from './lib/known-names.mjs';
 import { launchRuntimeCompanions } from './lib/runtime-companions.mjs';
 import { startupStop } from './lib/runtime-shutdown.mjs';
@@ -71,7 +73,7 @@ import {
 import { identityProviderSettings, identityProviderAssets } from './lib/identity-provider-settings.mjs';
 import { createLocalAccounts, rememberedBrowserCookieName } from './lib/local-accounts.mjs';
 import { createLocalCaptcha } from './lib/local-captcha.mjs';
-import { closestPersonaKeys, personaGroupSwitchUrl, showsAllPersonaGroups } from './lib/persona-search.mjs';
+import { personaGroupSwitchUrl, showsAllPersonaGroups } from './lib/persona-search.mjs';
 import { createPersonaContexts } from './lib/persona-contexts.mjs';
 import { personaContextSettings } from './lib/persona-context-settings.mjs';
 import { copyStateFiles, seedStateFile } from './lib/state-copy.mjs';
@@ -266,6 +268,7 @@ import {
 import { CHART_BUILDER_PATH, chartBuilderAnswer } from './lib/portal-chart-builder.mjs';
 import {
   validateOperationOverrides,
+  withField,
   operationPlaceholder,
   importSolutionOperationSources,
   withSolutionOperations,
@@ -1179,6 +1182,9 @@ async function createPortalGroup(options, runtime) {
   group.datasetIds = [primary, ...additionalPortals].flatMap(({ startupProfile }) =>
     profileDatasets(startupProfile?.datasets).map(({ id }) => id),
   );
+  group.companionServices = [primary, ...additionalPortals].flatMap(
+    ({ startupProfile }) => startupProfile?.companionServices ?? [],
+  );
   Object.assign(primary, settings);
   const members = [];
   // The group starts until its services run: a shutdown request before that closes the owner, which ends the start.
@@ -1243,7 +1249,7 @@ async function startConfigured(call, options) {
     ? await (await import('./lib/configured-runtime.mjs')).expandConfiguredOptions(call, options)
     : options;
   requireRuntimeSources(call, resolved);
-  return atOwnOrigin(resolved, startSimulator);
+  return atOwnOrigin(companionOptions(resolved), startSimulator);
 }
 
 async function startSimulator(options) {
@@ -1769,13 +1775,19 @@ async function startSimulator(options) {
   // (lib/pack-change-notice.mjs). `packFileNotice` reports to the diagnostic sink once that exists.
   const changedPackFiles = new Set();
   let packFileNotice = null;
+  // A save of the state or of pack DATA in the folder of a pack module changes no pack.
+  const isStateOutput = stateOutputFilter({ stateFile });
+  let packData = null;
   const releasePackFiles = watchPackFiles(
     (await packModules({ project, explicit: dataPacks })).map((entry) => entry.module),
     (file) => {
       changedPackFiles.add(file);
       packFileNotice?.(file);
     },
-    { since: sourcesReadAt },
+    {
+      since: sourcesReadAt,
+      isOwn: async (file) => isStateOutput(file) || Boolean(await packData?.holdsOwnData(file)),
+    },
   );
   recordOwners?.add({ closeHost: releasePackFiles });
   // HTTP endpoints of the packs that serve this portal (built-in and project packs).
@@ -2079,6 +2091,7 @@ async function startSimulator(options) {
         stateFile,
         diagnostic: (entry) => sourceDiagnostic(entry),
       });
+  packData = storageAdapter;
   const hostClock =
     typeof settingOptionsRest.clock === 'function'
       ? { now: settingOptionsRest.clock }
@@ -2117,6 +2130,7 @@ async function startSimulator(options) {
   const operationSetting = settingOptionsRest.operations;
   const operationSettings = portalGroup?.operationSettings ?? {
     profile: startupProfile?.operations,
+    profileName: startupProfile?.name,
     pluginRules: startupProfile?.pluginRules,
     setting: operationSetting,
   };
@@ -4962,14 +4976,8 @@ async function startSimulator(options) {
   const findPersona = (key) => {
     const report = fullPersonaReport(),
       persona = report.personas.find((entry) => entry.key === key);
-    if (!report.enabled || !persona) {
-      const closest = closestPersonaKeys(key, report.personas);
-      throw error(
-        'Unknown persona "' + key + '".' + (closest.length ? ' Closest keys: ' + closest.join(', ') : ''),
-        404,
-        'PersonaNotFound',
-      );
-    }
+    if (!report.enabled || !persona)
+      throw error(`Unknown persona "${key}". ${personaChoices(key, report.personas)}`, 404, 'PersonaNotFound');
     return persona;
   };
   const personaRuntimes = createPersonaContexts({
@@ -5048,7 +5056,11 @@ async function startSimulator(options) {
       );
     const report = fullPersonaReport();
     const scenario = body.scenario ? report.scenarios.find((entry) => entry.id === body.scenario) : null;
-    if (body.scenario && !scenario) throw error('Unknown persona scenario', 404, 'PersonaScenarioNotFound');
+    if (body.scenario && !scenario) {
+      const known = report.scenarios.map((entry) => entry.id);
+      const choices = nameChoices(body.scenario, known, 'persona scenarios');
+      throw error(`Unknown persona scenario "${body.scenario}". ${choices}`, 404, 'PersonaScenarioNotFound');
+    }
     const persona = findPersona(scenario?.persona ?? body.personaKey);
     const contextId = scenario?.context ?? persona.context;
     const definition = contextId ? report.contexts.find((entry) => entry.id === contextId) : null;
@@ -11646,7 +11658,8 @@ async function startSimulator(options) {
     startupPreset.appliedDatasets = addedDatasets;
   }
   if (startupProfile?.defaultPersona) {
-    const { key, contactId = null, name = null } = findPersona(startupProfile.defaultPersona);
+    const field = profileField(startupProfile.name, 'defaultPersona');
+    const { key, contactId = null, name = null } = withField(field, () => findPersona(startupProfile.defaultPersona));
     startupPersona = { key, contactId, name };
   }
   bootstrapTimings.presetMs = Math.round(performance.now() - bootstrapStageAt);
@@ -11693,14 +11706,15 @@ async function startSimulator(options) {
         reloadSources: (options) => reload(options),
       }));
     // Uploaded CLR registrations become visible only once the organization has imported its assemblies.
-    const inProfile = (setting) => `Startup profile ${startupProfile?.name}: ${setting}`;
+    const inProfile = (setting) => profileField(startupProfile?.name, setting);
     assertKnownNames(startupProfile?.operations, {
       at: inProfile('operations'),
       kind: 'operation',
       known: () => operations().map((item) => item.key),
       error,
     });
-    if (startupProfile?.operations) checkOperationOverrides(startupProfile.operations, operations, error);
+    if (startupProfile?.operations)
+      checkOperationOverrides(startupProfile.operations, operations, error, { at: inProfile('operations') });
     operationModes.check({
       setting: operationSetting,
       packs: !sharedOrganization,
@@ -12320,6 +12334,9 @@ async function startSimulator(options) {
       storageRoots: stateFile
         ? localStorageRoots(settingOptionsRest.providers, path.dirname(path.resolve(stateFile)))
         : [],
+      stateDir,
+      // The services of all portals of an organization keep their logs in one state directory.
+      services: portalGroup?.companionServices ?? startupProfile?.companionServices,
     });
     const ignoreSource = solutionWatchFilter({
       sourceDir,
@@ -12376,7 +12393,7 @@ async function startSimulator(options) {
       }, 250);
     };
     watcher.on('all', (event, file) => {
-      if (closing) return;
+      if (closing || isOutput.parentFolder(event, file ?? '')) return;
       if (file) changedPaths.set(file, event);
       sourceChanges.note(event, file ?? '');
       scheduleReload();

@@ -1,3 +1,4 @@
+import { nameChoices } from './close-matches.mjs';
 import { assertKnownOptions } from './known-options.mjs';
 import { validatePortalOverrides } from './portal-overrides.mjs';
 import { requiredArgument } from './required-argument.mjs';
@@ -307,7 +308,10 @@ function validatePersonaScenario(
   order(scenario, at);
   groupReference(scenario, at);
   contextReference(scenario, at);
-  if (!personaKeys.has(scenario.persona)) fail(`${at}.persona "${scenario.persona}" is not a declared persona`);
+  if (!personaKeys.has(scenario.persona))
+    fail(
+      `${at}.persona "${scenario.persona}" is not a declared persona. ${nameChoices(scenario.persona, personaKeys, 'personas')}`,
+    );
   if (scenario.startPath !== undefined)
     personaStartPath(scenario.startPath, `${source}: personaCatalog.${at}.startPath`);
   if (scenario.preset !== undefined && (typeof scenario.preset !== 'string' || !scenario.preset.trim()))

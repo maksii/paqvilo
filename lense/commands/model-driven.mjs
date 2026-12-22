@@ -6,8 +6,10 @@ import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { watchFiles } from '../watch-files.mjs';
 import { createSourceRetry, heldFileError, heldFiles } from '../source-retry.mjs';
-import { loadProjectConfig } from '../../mirage/lib/project-config.mjs';
+import { localStorageRoots } from '../../mirage/lib/storage-settings.mjs';
+import { loadProjectConfig, projectStateFile } from '../../mirage/lib/project-config.mjs';
 import { solutionWatchFilter } from '../../mirage/lib/solution-roots.mjs';
+import { stateOutputFilter } from '../../mirage/lib/state-output.mjs';
 import { standaloneMirageConfiguration } from '../standalone-mirage.mjs';
 import { startAgentServer } from '../agent-server.mjs';
 import { openBrowser, refreshDocument } from '../browser.mjs';
@@ -387,6 +389,29 @@ export async function closeModelDrivenResources(steps, onError) {
   return failures;
 }
 
+/** What a Mirage runtime of the same project writes itself, when its state file lies among the sources. */
+export function modelDrivenOutput(project) {
+  const local = path.join(path.dirname(project.configFile), '.paqvilo', 'simulator', 'projects');
+  const stateFile = projectStateFile(project, 'organization', local);
+  const stateDir = path.dirname(stateFile);
+  return stateOutputFilter({
+    stateFile,
+    storageRoots: localStorageRoots(project.providers, stateDir),
+    stateDir,
+    services: project.companionServices,
+  });
+}
+
+/** What the watcher of a session leaves out: files that no import reads, and the output of a Mirage runtime. */
+export function modelDrivenWatchFilter(project, layers, isOutput = modelDrivenOutput(project)) {
+  const clientSources = project.modelDriven?.clientSources ?? [];
+  return solutionWatchFilter({
+    roots: [...project.solutionRoots, ...clientSources],
+    layers: [...layers, ...clientSources.map((dir) => ({ type: 'directory', dir }))],
+    exclude: [isOutput],
+  });
+}
+
 /* NOSONAR */ async function runModelDriven(args, action, progress, deadline, open) {
   const startupWait = (work, disposeLate) => (deadline ? deadline.wait(work, disposeLate) : work);
   // Start-up progress and its deadline both begin in the configuration phase; announcing it again printed it twice.
@@ -618,11 +643,8 @@ export async function closeModelDrivenResources(steps, onError) {
       const mapFiles = targets.flatMap((target) => (target.mapFile ? [target.mapFile] : []));
       const clientSources = project.modelDriven?.clientSources ?? [],
         sourceRoots = [...project.solutionRoots, ...clientSources];
-      const watchFilter = () =>
-        solutionWatchFilter({
-          roots: sourceRoots,
-          layers: [...imported.layers, ...clientSources.map((dir) => ({ type: 'directory', dir }))],
-        });
+      const isOutput = modelDrivenOutput(project);
+      const watchFilter = () => modelDrivenWatchFilter(project, imported.layers, isOutput);
       let ignoredSource = watchFilter();
       let watchedLayers = new Set(
         imported.layers.filter((layer) => layer.type === 'directory').map((layer) => layer.dir),
@@ -682,7 +704,8 @@ export async function closeModelDrivenResources(steps, onError) {
           }),
         }),
       );
-      watcher.on('all', (_event, f) => {
+      watcher.on('all', (event, f) => {
+        if (isOutput.parentFolder(event, f)) return;
         const file = path.resolve(f);
         saved.add(file);
         gate.touch(file);

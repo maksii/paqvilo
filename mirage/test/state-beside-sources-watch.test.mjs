@@ -92,6 +92,122 @@ for (const [name, host] of Object.entries(HOSTS))
       },
     );
 
+const PACK = (settings = '') =>
+  `export default { id: 'contoso', name: 'Contoso', description: 'x', matches: () => true, presets: () => ({}), ${settings} };`;
+const DATA_FILES =
+  "dataFiles: [{ file: 'data.json', tables: { x_item: { path: ['records'], idColumn: 'x_itemid' } } }]";
+const records = (x_name) => [{ x_itemid: ID, x_name }];
+const PACK_FOLDERS = {
+  'the state': { stateFile: 'pack/state.json', initial: { tables: { x_item: records('Before') } } },
+  'pack DATA': { stateFile: 'state/state.json', dataFiles: DATA_FILES, simulation: { level: 'simulation' } },
+};
+for (const [name, host] of Object.entries(HOSTS))
+  for (const [saved, { stateFile, dataFiles, ...options }] of Object.entries(PACK_FOLDERS))
+    test(
+      `${name}: a save of ${saved} beside the pack module is no changed pack file, an edit of a person is`,
+      { timeout: SCENARIO_HANG_GUARD_MS },
+      async (t) => {
+        // Persistence refuses DATA files below a symbolic link (macOS /var).
+        const root = await fs.realpath(await workspace(t));
+        const inPack = (file) => path.join(root, 'pack', file);
+        await fs.mkdir(path.join(root, 'pack'));
+        await fs.writeFile(inPack('pack.mjs'), PACK(dataFiles));
+        await fs.writeFile(inPack('data.json'), JSON.stringify({ records: records('Before') }));
+        const sim = await createSimulator({
+          ...host.options(root),
+          ...options,
+          projectRoot: root,
+          dataPacks: [{ module: inPack('pack.mjs') }],
+          stateFile: path.join(root, stateFile),
+          port: 0,
+          watch: false,
+        });
+        ownedFixture(t).add(() => sim.close());
+        const changed = async () => {
+          const { diagnostics } = await (await fetch(`${sim.url}/_sim/api/diagnostics`)).json();
+          return diagnostics
+            .filter((item) => item.code === 'PACK_FILE_CHANGED')
+            .map((item) => path.basename(item.file));
+        };
+        await sim.store.update('x_item', ID, { x_name: 'Saved' }, { admin: true });
+        await sim.store.save();
+        assert.match(await fs.readFile(dataFiles ? inPack('data.json') : path.join(root, stateFile), 'utf8'), /Saved/);
+        // The helper module is saved after it: its notice shows that the watch has passed the save.
+        await fs.writeFile(inPack('helper.mjs'), 'export {};');
+        await eventually(async () => (await changed()).includes('helper.mjs'));
+        await pause(NO_RELOAD_WINDOW_MS);
+        assert.deepEqual(await changed(), ['helper.mjs']);
+        await fs.writeFile(inPack('data.json'), JSON.stringify({ records: records('Edited') }));
+        await eventually(async () => (await changed()).includes('data.json'));
+      },
+    );
+
+const worker = `import http from 'node:http';
+http
+  .createServer((request, response) => {
+    if (request.url === '/work') console.log('worked');
+    response.end('ready');
+  })
+  .listen(Number(process.env.PORT), '127.0.0.1');
+await (await import('node:fs/promises')).writeFile('port.txt', process.env.PORT);`;
+for (const [name, host] of Object.entries(HOSTS))
+  for (const logFile of [true, 'worker.log'])
+    test(
+      `${name}: with logFile ${logFile} among the sources, a line of a companion service starts no reload`,
+      { timeout: SCENARIO_HANG_GUARD_MS },
+      async (t) => {
+        const root = await workspace(t);
+        await fs.writeFile(path.join(root, 'worker.mjs'), worker);
+        const folder = path.join(root, path.dirname(host.source));
+        const companionServices = [
+          { name: 'worker', command: [process.execPath, 'worker.mjs'], port: 0, readinessPath: '/', logFile },
+        ];
+        const sim = await createSimulator({
+          ...host.options(root),
+          projectRoot: root,
+          stateFile: path.join(folder, 'state.json'),
+          ...(name === 'standalone' ? { companionServices } : { startupProfile: { companionServices } }),
+          port: 0,
+          watch: true,
+        });
+        ownedFixture(t).add(() => sim.close());
+        const { diagnostics } = await (await fetch(`${sim.url}/_sim/api/diagnostics`)).json();
+        const reloads = (items) => items.filter((item) => /RELOAD|REFRESHED/.test(item.code)).length;
+        const before = reloads(diagnostics);
+        const file = path.join(folder, logFile === true ? 'mirage/companions/worker.log' : logFile);
+        await eventually(async () => await fs.readFile(path.join(root, 'port.txt'), 'utf8').catch(() => ''));
+        const port = await fs.readFile(path.join(root, 'port.txt'), 'utf8');
+        await fetch(`http://127.0.0.1:${port}/work`);
+        await eventually(async () => (await fs.readFile(file, 'utf8')).includes('worked'));
+        await pause(NO_RELOAD_WINDOW_MS);
+        const after = await (await fetch(`${sim.url}/_sim/api/diagnostics`)).json();
+        assert.equal(reloads(after.diagnostics), before);
+      },
+    );
+
+test('process records and logs in the state directory are output, wherever that directory is', () => {
+  const stateDir = path.join(path.parse(process.cwd()).root, 'invented', 'work');
+  const isOutput = stateOutputFilter({ stateDir, services: [{ logFile: 'logs/worker.log' }, { logFile: true }, {}] });
+  for (const name of [
+    'mirage/children/12-ab.json',
+    'mirage/children/12-ab.json.tmp',
+    'mirage/companions/portal/worker.log',
+    'mirage/logs/startup-1.log',
+    'mirage/sessions.json',
+    'mirage/record-folders.json',
+    'simulator/session-12.json',
+    'logs/worker.log',
+  ])
+    assert.equal(isOutput(path.join(stateDir, name)), true, name);
+  for (const name of ['logs/other.log', 'mirage/Page.webpage.yml', 'simulator/a.json', 'state.json', 'mirage'])
+    assert.equal(isOutput(path.join(stateDir, name)), false, name);
+  // Creating the folder of such output changes no source, although sources in it are watched.
+  for (const name of ['mirage', 'simulator', 'logs'])
+    assert.equal(isOutput.parentFolder('addDir', path.join(stateDir, name)), true, name);
+  assert.equal(isOutput.parentFolder('addDir', path.join(stateDir, 'web-pages')), false);
+  assert.equal(isOutput.parentFolder('add', path.join(stateDir, 'logs')), false);
+});
+
 test('only the files Mirage writes beside a state file are its output', () => {
   const folder = path.join(path.parse(process.cwd()).root, 'invented', 'work');
   const data = path.join(folder, 'pack', 'data.json');

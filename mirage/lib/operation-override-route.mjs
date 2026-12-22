@@ -1,4 +1,5 @@
-import { validateOperationOverrides } from './operation-catalogue.mjs';
+import { validateOperationOverrides, withField } from './operation-catalogue.mjs';
+import { operationKeyProblem, shownOperationKey } from './operation-keys.mjs';
 
 // Why an operation cannot be configured at all, or null.
 const unconfigurable = (item) => {
@@ -27,7 +28,11 @@ function unavailableMode(item, value) {
 // The configurable operation `key` names in the current source exports: unknown answers 404, unconfigurable 409.
 function configurableItem(items, key, fail) {
   const item = items.find((item) => item.key === key);
-  if (!item) throw fail('This operation is not in the current source exports.', 404);
+  if (!item) {
+    const problem = operationKeyProblem(key);
+    if (problem) throw fail(`Invalid operation key '${shownOperationKey(key)}': it ${problem}`, 404);
+    throw fail('This operation is not in the current source exports.', 404);
+  }
   const refused = unconfigurable(item);
   if (refused) throw fail(refused, 409);
   return item;
@@ -42,13 +47,13 @@ function checkValue(item, key, value, fail) {
 
 /**
  * The `operations` map of PATCH /_sim/api/config on both hosts replaces every override: each entry is refused exactly as
- * PATCH /_sim/api/operations/<key> refuses it, before the host applies the map.
+ * PATCH /_sim/api/operations/<key> refuses it, before the host applies the map. `at` names the setting a map comes from.
  */
-export function checkOperationOverrides(overrides, operations, fail) {
-  validateOperationOverrides(overrides);
+export function checkOperationOverrides(overrides, operations, fail, { at } = {}) {
+  validateOperationOverrides(overrides, { at });
   const items = operations();
   for (const [key, value] of Object.entries(overrides ?? {}))
-    checkValue(configurableItem(items, key, fail), key, value, fail);
+    withField(at && `${at}.${key}`, () => checkValue(configurableItem(items, key, fail), key, value, fail));
 }
 
 // Applies `changes` (key to override, null to reset) through the host: `apply(next, commit)` gets the whole next override

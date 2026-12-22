@@ -6,6 +6,7 @@ import { orderedMap } from '../../lense/async-map.mjs';
 import { createHash } from 'node:crypto';
 import { parseSolutionXml, child, childText, descendants } from './solution-xml.mjs';
 import { inspectFlowDefinition, inspectFlowTrigger } from './flow-runtime.mjs';
+import { operationKeyProblem, operationModeProblem, shownOperationKey } from './operation-keys.mjs';
 
 const canonical = (value) =>
   String(value ?? '')
@@ -510,12 +511,32 @@ function validatePluginMockBody(body, step) {
   if (step) validateMockStage(body, step);
 }
 
-export function validateOperationOverrides(overrides, { pluginStep } = {}) {
+/** Runs `check`; a refusal then starts with the `field` it is about, when one is given. */
+export function withField(field, check) {
+  try {
+    return check();
+  } catch (error) {
+    if (field) error.message = `${field}: ${error.message}`;
+    throw error;
+  }
+}
+
+// `at` names the setting that holds the map; every refusal then says which entry of it is wrong.
+export function validateOperationOverrides(overrides, { pluginStep, at } = {}) {
   if (overrides === undefined) return;
   if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides))
-    fail('operations must map discovered operation keys to local configurations.');
+    fail((at ?? 'operations') + ' must map discovered operation keys to local configurations.');
   if (Object.keys(overrides).length > 1000) fail('Too many local operation configurations.');
-  for (const [key, value] of Object.entries(overrides)) validateOperationOverride(key, value, pluginStep);
+  for (const [key, value] of Object.entries(overrides)) {
+    const problem = operationKeyProblem(key);
+    if (problem)
+      fail(
+        at
+          ? `${at}.${shownOperationKey(key)} ${problem}`
+          : `Invalid operation key '${shownOperationKey(key)}': it ${problem}`,
+      );
+    withField(at && `${at}.${key}`, () => validateOperationOverride(key, value, pluginStep));
+  }
 }
 
 function validateFlowSteps(key, steps) {
@@ -543,16 +564,10 @@ function validateFlowSteps(key, steps) {
 }
 
 /* NOSONAR */ function validateOperationOverride(key, value, pluginStep) {
-  if (!/^(server-logic|cloud-flow|plugin-step):[^\s]{1,250}$/.test(key)) fail('Invalid operation key.');
   if (!value || typeof value !== 'object' || Array.isArray(value))
     fail('An operation configuration must be an object.');
-  if (!['placeholder', 'mock', 'exported', 'handler', 'disabled', 'clr'].includes(value.mode))
-    fail('Operation mode must be placeholder, mock, exported, handler, disabled or clr.');
-  if (value.mode === 'clr' && !key.startsWith('plugin-step:')) fail('CLR mode applies only to plugin steps.');
-  if (key.startsWith('plugin-step:') && value.mode === 'exported')
-    fail(
-      'Plugin steps do not use exported mode. Select clr for an explicitly trusted original .NET assembly, handler for a trusted project model, mock, or disabled.',
-    );
+  const refused = operationModeProblem(key, value.mode);
+  if (refused) fail(refused);
   if (Object.keys(value).some((name) => !['mode', 'status', 'body', 'steps', 'activation'].includes(name)))
     fail('Unknown operation configuration field.');
   if (value.activation !== undefined && (!key.startsWith('cloud-flow:') || value.activation !== 'local-enabled'))

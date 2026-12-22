@@ -221,6 +221,7 @@ used and `command_failed` for a failure of the inspection itself, beside the cod
 ### Errors about names, files and ports
 
 - An unknown `--profile`, `--portal`, `--site`, `--env` or `--preset` lists the configured ones, close matches first.
+  An unknown `defaultPersona` of a startup profile lists the personas, the closest keys first.
 - A refused catalogue setting starts with the file that holds it, `paqvilo.config.local.yml` when the personal file is
   the cause: `paqvilo.config.yml: sites.contoso.mirage.port must be ...`. A refused project setting starts with
   `Project file <path>:`. A file that is not valid YAML or JSON is named with the position, never with its content; this

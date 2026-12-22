@@ -456,11 +456,15 @@ function profileDefaultLocation({ setup, project }) {
   sourceDiagnostic = diagnostic;
   // An error project code throws outside a request (project-code-watch.mjs) is a finding of this runtime.
   const releaseProjectCodeFaults = onProjectCodeFault(diagnostic);
-  // Packs load once, at startup: a pack file saved later is reported once.
+  // Packs load once, at startup: a pack file saved later is reported once, unless Mirage saved its state or DATA there.
+  const isStateOutput = stateOutputFilter({ stateFile });
   const releasePackFiles = watchPackFiles(
     (await packModules({ project: options.project, explicit: options.dataPacks })).map((entry) => entry.module),
     (file) => diagnostic(packChangeNotice(file)),
-    { since: packsReadAt },
+    {
+      since: packsReadAt,
+      isOwn: async (file) => isStateOutput(file) || Boolean(await storageAdapter?.holdsOwnData(file)),
+    },
   );
   // Files the watcher reported and no reload has read yet.
   const changedFiles = new Set();
@@ -1587,6 +1591,8 @@ function profileDefaultLocation({ setup, project }) {
         stateFile,
         files: storageAdapter?.dataFiles,
         storageRoots: stateFile ? localStorageRoots(options.providers, path.dirname(path.resolve(stateFile))) : [],
+        stateDir: options.stateDir,
+        services: options.companionServices,
       });
       // A <Library>@<version>.js clientSources entry is a file root (watched as that file), never a directory layer.
       const ignored = solutionWatchFilter({
@@ -1610,8 +1616,8 @@ function profileDefaultLocation({ setup, project }) {
       );
       watcher = watched;
       watchedSourceSignature = sourceSignature();
-      watched.on('all', (_event, file) => {
-        if (closing) return;
+      watched.on('all', (event, file) => {
+        if (closing || isOutput.parentFolder(event, file ?? '')) return;
         if (file) changedFiles.add(file);
         clearTimeout(reloadTimer);
         reloadTimer = setTimeout(reloadWatched, 100);

@@ -366,6 +366,8 @@ function changedRows(active, sourcePublication, baselineRows, rows) {
   const allFiles = [...descriptors.map((entry) => entry.file), ...(runtimeFile ? [runtimeFile] : [])];
   let active = false,
     blocked = null,
+    // The publication that runs or ran last: until it settles, a DATA file can be newer than its recorded digest.
+    publishing = null,
     schemaHash,
     baselineRows = new Map(),
     initialRows = new Map(),
@@ -420,6 +422,19 @@ function changedRows(active, sourcePublication, baselineRows, rows) {
     schemaRecordsAuthoritative: (table) => authoritativeSchemaRecords.has(table),
     /** The declared pack DATA files, which only this runtime may change while it runs. */
     dataFiles: descriptors.map((entry) => entry.file),
+    /** Whether `file` is a declared pack DATA file with the content that this runtime read or wrote last. */
+    async holdsOwnData(file) {
+      const real = await io.realpath(file).catch(() => null);
+      const entry = descriptors.find((item) => item.file === real);
+      if (!entry) return false;
+      for (;;) {
+        const settled = publishing;
+        await settled?.catch(() => {});
+        const content = await io.readFile(entry.file).catch(() => null);
+        // Another save that began meanwhile can have written what was just read.
+        if (publishing === settled) return content !== null && bytesHash(content) === entry.digest;
+      }
+    },
     /** Whether a declared pack DATA file owns this table: its rows are authoritative at startup, at every level. */
     dataOwned: (table) => owners.has(table),
     /** Runs fn (a preset application) with the preset's table mappings accepted as declared schema. */
@@ -568,7 +583,7 @@ function changedRows(active, sourcePublication, baselineRows, rows) {
       }));
       entries.push({ file: runtimeFile, value: state, expectedDigest: runtimeDigest });
       try {
-        const published = await publishTransactionalFiles({
+        publishing = publishTransactionalFiles({
           entries,
           journalFile,
           io,
@@ -576,6 +591,7 @@ function changedRows(active, sourcePublication, baselineRows, rows) {
           allowedFiles: allFiles,
           onReclaim: diagnostic,
         });
+        const published = await publishing;
         runtimeDigest = updatePublishedFiles(published, runtimeFile, runtimeDigest, descriptors, documents);
         capture(state, rows, currentSchema);
         markAuthoritativeSchema(schemaChanged, schemaTables, authoritativeSchemaRecords);

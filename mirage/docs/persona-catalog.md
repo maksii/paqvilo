@@ -133,8 +133,11 @@ Saves use a catalogue digest; concurrent edits require a reload before saving.
 
 On the portal address, `/_sim/sign-in?persona=reviewer-own&returnUrl=/reviews/` presents one persona and a sign-in
 button protected by the portal token. GET never establishes a session; without `persona` it answers 400
-(`The persona parameter is required.`), and an unknown key answers 404 naming the closest keys. This shortcut works even
+(`The persona parameter is required.`), and an unknown key answers 404. This shortcut works even
 when the source site disables native local login.
+
+An unknown persona is refused with the closest keys and up to 20 of the available ones. This applies to
+`defaultPersona` of a startup profile, the sign-in link, the administration API and `createPersonaSession`.
 
 ## Isolated contexts and scenarios
 

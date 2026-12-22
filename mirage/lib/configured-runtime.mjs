@@ -178,6 +178,18 @@ function projectRootOption({ cfg, project }, kind) {
   return file ? { projectRoot: path.dirname(file) } : {};
 }
 
+/**
+ * The folder for process records and logs of companion services: beside the `stateFile` of the caller, else beside the
+ * project's, else the state folder that the commands use for this configuration. A `stateFile` of the project changes
+ * nothing else: the state stays in memory unless the caller passes one.
+ */
+function companionFolder({ cfg, project }, stateFile) {
+  const file = stateFile || project?.stateFile;
+  if (file) return { stateDir: path.dirname(path.resolve(file)) };
+  if (cfg) return { stateDir: cfg.stateDir };
+  return project ? { stateDir: path.join(path.dirname(project.configFile), '.paqvilo') } : {};
+}
+
 function presetOptions(selection, { profile, preset }) {
   const args = { ...(profile == null ? {} : { profile }), ...(preset == null ? {} : { preset }) };
   const choice = startupPresetChoice(args, { project: selection.project, catalogue: selection.cfg?.mirageConfig });
@@ -205,6 +217,7 @@ export function configuredRuntimeOptions(selection, options = {}, { configuredPr
     ...configured,
     configuredSettings: configuredSettingKeys({ project, portal, catalogue }),
     ...projectRootOption(selection, kind),
+    ...companionFolder(selection, settings.stateFile),
     ...sourceOptions(selection, startupProfile, kind),
     ...(project ? { project: projectSummary(project, portal?.id ?? null) } : {}),
     ...(project?.watch === false ? { watch: false } : {}),

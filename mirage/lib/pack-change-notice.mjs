@@ -36,10 +36,11 @@ function watchFolder(folder, { since, ...options }, listener) {
  * Packs load once, at startup: a later save of a pack file changes nothing in the running runtime, and nothing says
  * so. This watches the folder of every project pack module (`modules`: absolute paths or file URLs) and calls
  * `onChange(file)` once per JavaScript or JSON file saved there. A folder that cannot be watched is passed over.
- * `since`: when the packs began to load; a file changed after that is reported too. Returns a function that ends the
- * watch.
+ * `since`: when the packs began to load; a file changed after that is reported too. `isOwn(file)` tells (also later)
+ * whether Mirage wrote the file itself: that is no change of the pack, and a later edit of the same file is reported.
+ * Returns a function that ends the watch.
  */
-export function watchPackFiles(modules, onChange, { watch = watchFolder, since } = {}) {
+export function watchPackFiles(modules, onChange, { watch = watchFolder, since, isOwn } = {}) {
   const folders = new Set(
     modules
       .map(moduleFile)
@@ -47,6 +48,26 @@ export function watchPackFiles(modules, onChange, { watch = watchFolder, since }
       .map((file) => path.dirname(file)),
   );
   const reported = new Set();
+  let closed = false;
+  // The files that isOwn() looks at, with whether another save arrived meanwhile.
+  const checks = new Map();
+  const report = (file) => {
+    reported.add(file);
+    onChange(file);
+  };
+  const reportForeign = async (file) => {
+    if (checks.has(file)) {
+      checks.set(file, true);
+      return;
+    }
+    let own;
+    do {
+      checks.set(file, false);
+      own = await isOwn(file);
+    } while (own && checks.get(file));
+    checks.delete(file);
+    if (!own && !closed) report(file);
+  };
   const watchers = [];
   for (const folder of folders) {
     try {
@@ -54,8 +75,8 @@ export function watchPackFiles(modules, onChange, { watch = watchFolder, since }
         if (!name || !PACK_FILE.test(String(name))) return;
         const file = path.join(folder, String(name));
         if (reported.has(file)) return;
-        reported.add(file);
-        onChange(file);
+        if (isOwn) reportForeign(file).catch(() => {});
+        else report(file);
       });
       watcher.on?.('error', () => {});
       watchers.push(watcher);
@@ -64,6 +85,7 @@ export function watchPackFiles(modules, onChange, { watch = watchFolder, since }
     }
   }
   return () => {
+    closed = true;
     for (const watcher of watchers) watcher.close();
   };
 }
