@@ -676,9 +676,10 @@ async function composePreflight(options) {
       ? readSandboxAssemblies(path.resolve(projectRoot, pluginSandboxAssemblies))
       : null;
     const savedState = simulationSettings(simulation)?.level === 'dry-run' ? null : stateFile;
-    const saved = savedState
-      ? await savedFindings({ stateFile: savedState, preset, presetMode, startupProfile, packs, portal, sources })
-      : [];
+    const saved =
+      savedState || preset
+        ? await savedFindings({ stateFile: savedState, preset, presetMode, startupProfile, packs, portal, sources })
+        : [];
     return await description.preflight({
       scenario,
       strict,

@@ -7,6 +7,7 @@ import { importSolutionOperationSources } from './operation-catalogue.mjs';
 import { solutionApps } from './model-driven/catalogue.mjs';
 import { importModelDrivenResources } from './model-driven-resources.mjs';
 import { buildSourceGraph } from './source-graph.mjs';
+import { currentInventory } from './solution-inventory.mjs';
 
 /**
  * Load organization sources without creating a portal or reading an unrelated directory. A root that cannot be read is a
@@ -66,7 +67,7 @@ export async function loadOrganizationSources({
     workflows,
     operations,
     clientResources,
-    inventory: scan.inventory ?? [],
+    inventory: currentInventory(scan.inventory ?? []),
     graph,
   };
 }

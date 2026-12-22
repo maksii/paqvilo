@@ -4,7 +4,7 @@ import { canvasRenderingGaps } from './canvas-rendering.mjs';
 // optional portal). Nothing is re-read or rewritten; consumers ask the graph which source of a component is in effect
 // and what a run still requires.
 import { createHash } from 'node:crypto';
-import { COMPONENT_BY_TYPE } from './solution-inventory.mjs';
+import { COMPONENT_BY_TYPE, currentInventory, inventoryVariants } from './solution-inventory.mjs';
 import { loadOrganizationSources } from './solution-runtime-source.mjs';
 import { loaderFindings } from './solution-schema.mjs';
 import { pcfAdmission } from './model-driven/pcf-runtime.mjs';
@@ -114,7 +114,9 @@ function addWorkflowNodes(add, workflows) {
 }
 
 function addInventoryNodes(add, inventory) {
-  for (const record of inventory.filter((item) => item.component !== 'connectionreference'))
+  for (const { record, variants } of inventoryVariants(
+    inventory.filter((item) => item.component !== 'connectionreference'),
+  ))
     add({
       kind: record.component,
       key: record.name,
@@ -129,7 +131,7 @@ function addInventoryNodes(add, inventory) {
       reason: record.reason,
       componentType: record.componentType,
       inventory: true,
-      variants: record.variants ?? 1,
+      variants,
       ...(record.sources ? { sources: record.sources } : {}),
       ...(record.contributions ? { contributions: record.contributions } : {}),
       sourceMissing: record.sourceMissing === true,
@@ -325,7 +327,7 @@ export function buildSourceGraph({
     metadata,
     clientResources,
     portalPlatformLibraries,
-    inventory: scan?.inventory ?? [],
+    inventory: currentInventory(scan?.inventory ?? []),
     nodes,
     relationships: Object.values(schema.relationships ?? {}),
     tableNames: mappings

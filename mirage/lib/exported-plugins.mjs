@@ -409,11 +409,16 @@ function importPluginDocument(document, maps, diagnostics, fingerprint) {
 function importPluginLayer(layer, maps, diagnostics, fingerprint) {
   const prefix = layer.documents?.find((document) => document.facts?.solution?.publisherPrefix)?.facts.solution
     .publisherPrefix;
+  const earlier = new Map(maps.messages);
   for (const document of layer.documents ?? []) importPluginDocument(document, maps, diagnostics, fingerprint);
   const files = new Set((layer.documents ?? []).map((document) => document.file));
-  for (const message of maps.messages.values())
-    if (message.customProcessAction && !message.name && prefix && files.has(message.sourceFile))
-      message.name = `${prefix}_${message.customProcessAction.uniqueName}`;
+  for (const message of maps.messages.values()) {
+    if (!message.customProcessAction || message.name || !files.has(message.sourceFile)) continue;
+    // A layer without a publisher prefix cannot name the message: the name of the earlier layer stays.
+    message.name = prefix
+      ? `${prefix}_${message.customProcessAction.uniqueName}`
+      : (earlier.get(message.id)?.name ?? null);
+  }
 }
 
 // The files alone cannot tell whether a step's images reach a handler, assembly or endpoint; the operation catalogue

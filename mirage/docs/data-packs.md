@@ -823,6 +823,29 @@ write. Like every secondary action it runs as the platform: no table permission,
 applies, and it starts no plug-in step or flow. A rule has no download: only a
 [JavaScript handler](dataverse-plugins.md#model-a-write) can use the bytes of a file.
 
+Standard PCF controls come from Solution manifests, not packs; see [code components](code-components.md).
+
+#### Rule keys
+
+Mirage reads these keys of a rule:
+
+| Place                                            | Keys                                                                                                                                                           |
+| ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Rule                                             | `id`, `name`, `description`, `entity`, `enabled`, `operations`, `when`, `validate`, `defaults`, `set`, `secondary`, `pluginSteps`, `after`                     |
+| `after`                                          | `delayMs`                                                                                                                                                      |
+| Entry of `validate`                              | `field`, `required`, `pattern`, `min`, `max`, `oneOf`, `assert`, `unique`, `message`, `innerCode`                                                              |
+| Entry of `secondary`                             | `entity`, `operation`, `match`, `requireMatch`, `foreach`; for rows also `set`; for files also `column`, `fileName`, `contentType`, `content`, `contentBase64` |
+| Expression in `set`, `defaults`, `match`, `args` | `literal`, or `op` and `args`; `find` and `findMany` also `match`; the operator of a pack may read others                                                      |
+
+Any other key changes nothing, so a typing mistake such as `operation` for `operations` makes the rule run on more
+writes than intended. It is reported as the warning `RULE_KEY_UNKNOWN`, which names the pack, the rule, the place of the
+key and the nearest key. The warning is in `/_sim/api/diagnostics`, `paqvilo mirage preflight` and the pack's
+diagnostics on the **Data packs** page. It does not stop the start. Rules that a `load()`, `createOwned()` or dataset
+adds are known once a start has applied them; without a state file, preflight checks the rules that the preset declares.
+Column names in `set`, `defaults` and `match` are not checked.
+
+#### Delayed rules
+
 A rule with `after: { delayMs }` (whole milliseconds, 0 to 600000; `id` required; create/update only; no `validate`)
 models an external service that writes a row's outcome later, such as a cloud flow whose HTTP call returns at once and
 whose function updates the row afterwards. It does not apply inside the write: once the write commits, each matching
@@ -832,8 +855,6 @@ Update through the record pipeline (rules, plug-in steps, flows), then `secondar
 System Job corresponds, so the job row is removed when it ends; diagnostics `RULE_FOLLOW_UP_COMPLETED`, `_SKIPPED` and
 `_FAILED` report it. A failing job rolls back only its own writes, and a pending job survives a restart. It runs only
 on an organization backend (`mirage serve`/`dev`, `createSimulator`).
-
-Standard PCF controls come from Solution manifests, not packs; see [code components](code-components.md).
 
 ## Portal search summary fixture
 
@@ -1038,7 +1059,8 @@ Flow extension exports (both contract level):
 `virtualTables` declares tables virtual, optionally with `fallback: 'local'`; see
 [Dataverse contract modules](dataverse-contract-modules.md#virtual-providers).
 
-An unknown key (a typo such as `customAPIs`) is a `PACK_EXPORT_UNKNOWN` warning and the pack still loads.
+An unknown key (a typo such as `customAPIs`) is a `PACK_EXPORT_UNKNOWN` warning and the pack still loads. Unknown keys of
+declarative rules are [`RULE_KEY_UNKNOWN`](#rule-keys) warnings.
 `discoverPacks` returns the diagnostics as `packs.diagnostics`; `validatePackExports(pack, { strict: true })` throws
 instead.
 

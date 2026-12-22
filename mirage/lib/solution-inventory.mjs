@@ -607,13 +607,18 @@ function fieldPermissionsOf(node) {
  * The security definitions of a Solution source: `{ securityRoles: [{ id, name, solution, managed, privileges }],
  * fieldSecurityProfiles: [{ id, name, solution, managed, permissions }] }` from inventory records (role and
  * fieldsecurityprofile). A later layer replaces a role's privilege set and a profile's permissions (Learn
- * how-managed-solutions-merged, "Replace behavior for custom security roles"). `managed` names the managed layers
- * (a Set of solution unique names, lower case) when the caller knows them.
+ * how-managed-solutions-merged, "Replace behavior for custom security roles"), also under another name of the same id.
+ * `managed` names the managed layers (a Set of solution unique names, lower case) when the caller knows them.
  */
 export function securityDefinitions(records = [], { managed = new Set() } = {}) {
   const roles = new Map(),
     profiles = new Map();
   const ordered = [...records].sort((a, b) => (a.layer ?? 0) - (b.layer ?? 0));
+  const define = (definitions, definition) => {
+    for (const [name, earlier] of definitions)
+      if (definition.id && earlier.id === definition.id) definitions.delete(name);
+    definitions.set(definition.name.toLowerCase(), definition);
+  };
   for (const record of ordered) {
     const base = {
       id: record.id ?? null,
@@ -622,9 +627,9 @@ export function securityDefinitions(records = [], { managed = new Set() } = {}) 
       managed: managed.has(String(record.solution ?? '').toLowerCase()),
     };
     if (record.component === 'role' && Array.isArray(record.privileges))
-      roles.set(record.name.toLowerCase(), { ...base, privileges: record.privileges });
+      define(roles, { ...base, privileges: record.privileges });
     if (record.component === 'fieldsecurityprofile' && Array.isArray(record.permissions))
-      profiles.set(record.name.toLowerCase(), { ...base, permissions: record.permissions });
+      define(profiles, { ...base, permissions: record.permissions });
   }
   return { securityRoles: [...roles.values()], fieldSecurityProfiles: [...profiles.values()] };
 }
@@ -1003,20 +1008,70 @@ function upgradeMergedInventory(merged) {
   upgradeConnectorRecords(merged);
 }
 
+// Kinds whose record name is the schema name, which is unique in an organization. Solutions of two development environments
+// may give one component two ids. The other kinds are named by a title, which several components may share.
+const NAMED_UNIQUELY = new Set([
+  'canvasapp',
+  'connector',
+  'connectionreference',
+  'environmentvariable',
+  'customcontrol',
+  'webresource',
+]);
+// Where each component stands in a list. Two records are one component when their ids are equal, or their names when the name
+// is unique or one of them has no id: two charts of one title are two components.
+function componentPlaces() {
+  const ids = new Map(),
+    names = new Map();
+  const keyOf = (record, key) => `${record.component}:${key}`;
+  const nameOf = (record) => keyOf(record, record.name.toLowerCase());
+  return {
+    find(record) {
+      const place = record.id ? ids.get(keyOf(record, record.id)) : undefined;
+      if (place !== undefined) return place;
+      const named = names.get(nameOf(record));
+      return record.id && named?.id && !NAMED_UNIQUELY.has(record.component) ? undefined : named?.place;
+    },
+    note(record, place) {
+      if (record.id) ids.set(keyOf(record, record.id), place);
+      const named = names.get(nameOf(record));
+      names.set(nameOf(record), { place, id: record.id ?? (named?.place === place ? named.id : null) });
+    },
+  };
+}
+
 export function mergeInventory(records) {
-  const merged = new Map();
+  const merged = [],
+    places = componentPlaces();
   for (const record of records) {
-    const key = `${record.component}:${record.name.toLowerCase()}`;
-    const current = merged.get(key);
-    if (!current) {
-      merged.set(key, { ...record, dependencies: [...record.dependencies] });
-      continue;
-    }
-    mergeInventoryRecord(current, record);
+    let place = places.find(record);
+    if (place === undefined) place = merged.push({ ...record, dependencies: [...record.dependencies] }) - 1;
+    else mergeInventoryRecord(merged[place], record);
+    places.note(record, place);
   }
   upgradeMergedInventory(merged);
-  return [...merged.values()];
+  return merged;
 }
+
+/**
+ * The components in effect among the inventory records of ordered layers, each with the number of its contributions: one
+ * record per component, of the later layer. A layer that only lists a component, without its source, replaces no source.
+ */
+export function inventoryVariants(records) {
+  const current = [],
+    places = componentPlaces();
+  for (const record of records) {
+    let place = places.find(record);
+    if (place === undefined) place = current.push({ record, variants: 0 }) - 1;
+    const entry = current[place];
+    if (!record.sourceMissing || entry.record.sourceMissing) entry.record = record;
+    entry.variants += record.variants ?? 1;
+    places.note(record, place);
+  }
+  return current;
+}
+/** The records of inventoryVariants alone. */
+export const currentInventory = (records) => inventoryVariants(records).map((entry) => entry.record);
 
 /** Canvas payloads and metadata may be supplied by separate selected layers. */
 export function mergeCanvasLayers(records) {

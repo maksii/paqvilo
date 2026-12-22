@@ -23,6 +23,15 @@ const idKey = (value) =>
     .replace(/[{}]/g, '')
     .toLowerCase();
 
+// One row per id: the later layer's row wins, as for tables.
+const layered = (rows) =>
+  Object.fromEntries(
+    Object.entries(rows).map(([logical, list]) => [
+      logical,
+      [...new Map(list.map((row) => [idKey(row[`${logical}id`]), row])).values()],
+    ]),
+  );
+
 function seedLogicalRows(store, seeded, logical, rows) {
   // An explicitly declared normalized schema snapshot owns the entire operation table, including an empty array representing deletion.
   // Source defaults must not resurrect or replace those authored rows.
@@ -129,7 +138,7 @@ function readSolutionCatalogs(layers, customapis, { folderFiles, text, diagnosti
   for (const files of folderFiles(layers, /^assets$/i))
     for (const file of files.filter((item) => /^[^/]+\/catalogassignments\.xml$/i.test(item.name)))
       appendCatalogAssignmentFile(file, context);
-  return rows;
+  return layered(rows);
 }
 
 /**
@@ -178,27 +187,33 @@ export async function sourceOrganizationExtensions({
       .filter((file) => /\.xml$/i.test(file.name))
       .map((file) => ({ path: file.name.slice(file.name.indexOf('/') + 1), text: text(file) }));
   const readSolutionCustomApis = (layers) => {
-    const fxexpression = folderFiles(layers, /^fxexpressions$/i).flatMap(
-      (files) => parseFxExpressionFiles(relative(files)).fxexpression,
-    );
+    const { fxexpression } = layered({
+      fxexpression: folderFiles(layers, /^fxexpressions$/i).flatMap(
+        (files) => parseFxExpressionFiles(relative(files)).fxexpression,
+      ),
+    });
     const rows = { fxexpression, customapi: [], customapirequestparameter: [], customapiresponseproperty: [] };
     for (const files of folderFiles(layers, /^customapis$/i)) {
       const parsed = parseCustomApiFiles(relative(files), { fxexpressions: fxexpression });
       for (const logical of Object.keys(parsed)) rows[logical].push(...parsed[logical]);
     }
-    return rows;
+    return layered(rows);
   };
-  // Duplicate rules of the Solution sources: duplicaterules/<rule>/duplicaterule.xml at each layer's root.
+  // Duplicate rules of the Solution sources: duplicaterules/<rule>/duplicaterule.xml at each layer's root. A rule's file holds
+  // all its conditions, so the later layer's file replaces the rule with its conditions.
   const readSolutionDuplicateRules = (layers) => {
-    const rows = { duplicaterule: [], duplicaterulecondition: [] };
+    const rules = new Map();
     for (const files of folderFiles(layers, /^duplicaterules$/i)) {
       for (const file of files.filter((item) => /^[^/]+\/[^/]+\/duplicaterule\.xml$/i.test(item.name))) {
         const parsed = parseDuplicateRuleXml(text(file));
-        rows.duplicaterule.push(parsed.duplicaterule);
-        rows.duplicaterulecondition.push(...parsed.duplicaterulecondition);
+        rules.set(parsed.duplicaterule.duplicateruleid, parsed);
       }
     }
-    return rows;
+    const parsed = [...rules.values()];
+    return {
+      duplicaterule: parsed.map((rule) => rule.duplicaterule),
+      duplicaterulecondition: parsed.flatMap((rule) => rule.duplicaterulecondition),
+    };
   };
   // Catalogs and catalog assignments of the Solution sources ("When an action is performed" lists the actions of a Catalog and a
   // Category): catalogs/<uniquename>/catalog.xml and the catalogassignments.xml file of the Assets folder

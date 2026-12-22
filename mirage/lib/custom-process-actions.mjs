@@ -83,17 +83,20 @@ function signatureOf(xaml) {
   };
 }
 
-// The parsed signature of each definition, kept while its XAML is the same text.
+// The parsed signature of each XAML text the store's actions have. Keyed by the text, so a text is parsed once whichever
+// definition holds it; the texts no definition holds any more go when they outnumber the current ones.
 const signatures = new WeakMap();
-function cachedSignature(store, id, xaml) {
+function cachedSignature(store, xaml) {
   if (!signatures.has(store)) signatures.set(store, new Map());
   const cache = signatures.get(store);
-  let entry = cache.get(id);
-  if (!entry || entry.xaml !== xaml) {
-    entry = { xaml, signature: signatureOf(xaml) };
-    cache.set(id, entry);
-  }
-  return entry.signature;
+  if (!cache.has(xaml)) cache.set(xaml, signatureOf(xaml));
+  return cache.get(xaml);
+}
+function dropOldSignatures(store, definitions) {
+  const cache = signatures.get(store);
+  if (!cache || cache.size <= 2 * definitions.length) return;
+  const current = new Set(definitions.map((row) => row.xaml));
+  for (const xaml of cache.keys()) if (!current.has(xaml)) cache.delete(xaml);
 }
 
 /** The message name of an exported action, or null: its unique name with the prefix of the Solution's publisher. */
@@ -108,14 +111,12 @@ export const processActionMessage = (fact, publisherPrefix) =>
  */
 export function processActionRows(store, { drafts = false } = {}) {
   const names = store.state.dataverse?.processActionMessages ?? {};
-  return store
+  const definitions = store
     .tableRows('workflow')
-    .filter(
-      (row) =>
-        Number(row.category) === CATEGORY_ACTION &&
-        Number(row.type) === DEFINITION &&
-        (drafts || Number(row.statecode) === ACTIVATED),
-    )
+    .filter((row) => Number(row.category) === CATEGORY_ACTION && Number(row.type) === DEFINITION);
+  dropOldSignatures(store, definitions);
+  return definitions
+    .filter((row) => drafts || Number(row.statecode) === ACTIVATED)
     .map((row) => {
       const table = same(row.primaryentity, 'none') ? null : row.primaryentity || null;
       return {
@@ -128,7 +129,7 @@ export function processActionRows(store, { drafts = false } = {}) {
         isfunction: false,
         isprivate: false,
         allowedcustomprocessingsteptype: 2,
-        ...cachedSignature(store, String(row.workflowid), row.xaml),
+        ...cachedSignature(store, row.xaml),
       };
     })
     .filter((row) => row.uniquename);

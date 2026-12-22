@@ -244,21 +244,33 @@ function workflowFacts(files, publisherPrefix) {
   return facts;
 }
 
+// What a later layer's definition can lack although an earlier layer has it: its XAML or JSON file, and the message name that
+// needs a publisher prefix.
+const OUTSIDE_DEFINITION = ['xaml', 'clientdata', 'messageName'];
+function laterFact(earlier, later) {
+  const missing = OUTSIDE_DEFINITION.filter(
+    (key) => (later[key] ?? null) === null && (earlier?.[key] ?? null) !== null,
+  );
+  return missing.length ? { ...later, ...Object.fromEntries(missing.map((key) => [key, earlier[key]])) } : later;
+}
+
 /**
- * The workflow facts of the Solution sources: every Workflows/*.data.xml with a WorkflowId, its XAML (classic) or JSON
- * (cloud flow) text. The folder name matches without case, in a directory or a Solution ZIP layer (solutionLayerFiles).
- * Facts are plain values; seedWorkflows turns them into rows.
+ * The workflow facts of the Solution sources, one per WorkflowId: every Workflows/*.data.xml with a WorkflowId, its XAML
+ * (classic) or JSON (cloud flow) text. The later layer's definition wins, as for tables. The folder name matches without
+ * case, in a directory or a Solution ZIP layer (solutionLayerFiles). Facts are plain values; seedWorkflows turns them into
+ * rows.
  */
 export async function readSolutionWorkflows(layers = [], { diagnostic = () => {} } = {}) {
-  const facts = [];
+  const facts = new Map();
   for (const layer of layers) {
     if (!layer.dir) continue;
     const files = workflowFiles(layer, diagnostic);
     if (files) {
-      for (const fact of workflowFacts(files, layer.publisherPrefix)) facts.push(fact);
+      for (const fact of workflowFacts(files, layer.publisherPrefix))
+        facts.set(fact.id, laterFact(facts.get(fact.id), fact));
     }
   }
-  return facts;
+  return [...facts.values()];
 }
 
 // The definition row and, when activated, its activation row (type 2, parentworkflowid = the definition).

@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { DataError } from './data-error.mjs';
 import { isDatasetPermission } from './dataset-permissions.mjs';
 import { PRESET_BODY, presetDescriptor } from './preset-registry.mjs';
+import { unknownRuleKeys } from './rule-keys.mjs';
 
 const REFRESH_RULES = '--refresh-rules';
 const sorted = (value) => {
@@ -228,6 +229,23 @@ function comparedPlan(state, source, receipt, loaded, refreshRules) {
 
 const sliceOfRule = (state, id) =>
   id && Object.entries(state.provenance?.datasetSliceDetails ?? {}).find(([, slice]) => slice.pluginIds?.includes(id));
+
+// The data pack that a rule of the state came from, by its dataset or its preset; null for a local rule.
+function rulePack(state, rule) {
+  const slice = sliceOfRule(state, rule.id);
+  if (slice) return slice[1].packId ?? null;
+  const receipt = state.provenance?.presetRules;
+  return receipt?.rules.some((entry) => keyOf(entry) === ruleKey(rule)) ? (receipt.pack ?? null) : null;
+}
+
+/** The rule keys of the state that nothing reads. Read each time, so a finding goes with the rule that has it. */
+export const stateRuleKeys = (state) => unknownRuleKeys(state.plugins, (rule) => rulePack(state, rule));
+
+/** The rules a start that applies the preset installs, as `{ pack, rules }`; `rules` is undefined when it defines none. */
+export function presetRules(state, libraries, id) {
+  const body = presetBody(state, libraries, id, { declaredOnly: true });
+  return { pack: presetSource(state, libraries, id)?.pack ?? null, rules: body?.plugins };
+}
 
 // Name the file, the rule, the pack it came from and what gets the state started again.
 function unloadable(state, rule, cause, { stateFile, configured, libraries, applying }) {

@@ -19,6 +19,7 @@ import { detectFormat } from '../portal-model.mjs';
 import { browserProfileInfo, validateBrowserProfile } from '../browser-profile.mjs';
 import { catalogueReport } from '../resolved-catalogue.mjs';
 import { scanSolutionSources } from '../../mirage/lib/solution-schema.mjs';
+import { currentInventory } from '../../mirage/lib/solution-inventory.mjs';
 import { inventoryCounts } from '../model-driven.mjs';
 import { miragePaths } from './mirage.mjs';
 import { GIT_HANG_GUARD_MS, GIT_MISSING_MESSAGE, gitAnswered, gitMissing } from '../git.mjs';
@@ -210,10 +211,11 @@ async function scanSiteInventories(sites, cacheFile, writesFiles) {
       } catch {
         /* the cache only saves parsing time */
       }
+      const inventory = currentInventory(scan.inventory);
       site.inventory = {
         level: 'inventory',
-        counts: inventoryCounts(scan.inventory),
-        components: scan.inventory.length,
+        counts: inventoryCounts(inventory),
+        components: inventory.length,
         cache: scan.cache?.stats ?? null,
       };
     } catch (error) {

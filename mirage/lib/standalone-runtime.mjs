@@ -405,7 +405,7 @@ function profileDefaultLocation({ setup, project }) {
     diagnostic: (entry) => sourceDiagnostic(entry),
   });
   // What this runtime noted, without the findings about its steps.
-  const notedDiagnostics = () => [...packState.drift(), ...diagnostics.list()].map(withSeverity);
+  const notedDiagnostics = () => [...packState.findings(), ...diagnostics.list()].map(withSeverity);
   // The steps this runtime cannot run and what its sources failed to load, then its notes.
   const allDiagnostics = () => [
     ...stepVerdicts(organizationHost.operations()).map(withSeverity),
@@ -736,7 +736,7 @@ function profileDefaultLocation({ setup, project }) {
       simulation,
       scenario,
       strict,
-      diagnostics: [...(profile?.diagnostics ?? []), ...packState.drift(), ...(organization?.unsetSecrets() ?? [])],
+      diagnostics: [...(profile?.diagnostics ?? []), ...packState.findings(), ...(organization?.unsetSecrets() ?? [])],
       graph: buildSourceGraph({
         scan: sources.scan,
         metadata: sources.metadata,

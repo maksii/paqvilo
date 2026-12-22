@@ -580,7 +580,11 @@ function solutionStepLinks(step, org, message, entity) {
 }
 
 function appendSolutionImageRows(rows, step, org) {
-  for (const image of step.images ?? []) rows.sdkmessageprocessingstepimage.push(solutionImageRow(step, image, org));
+  const images = (step.images ?? []).map((image) => solutionImageRow(step, image, org));
+  // Two images of one type and alias are one row: the last one.
+  rows.sdkmessageprocessingstepimage.push(
+    ...new Map(images.map((row) => [row.sdkmessageprocessingstepimageid, row])).values(),
+  );
 }
 
 function solutionImageRow(step, image, org) {
@@ -640,7 +644,7 @@ function mutableOf(row, images) {
 
 // A step the Dataverse API registered, shaped like importSolutionPlugins' steps. A web hook step (eventhandler is a service endpoint)
 // has no plug-in type and carries serviceEndpointId instead.
-function stepFromRow(store, row, images) {
+function stepFromRow(store, row, images, contractOf) {
   const id = String(row.sdkmessageprocessingstepid).toLowerCase();
   const message = rowById(store, 'sdkmessage', 'sdkmessageid', row.sdkmessageid);
   const filter = rowById(store, 'sdkmessagefilter', 'sdkmessagefilterid', row.sdkmessagefilterid);
@@ -675,27 +679,38 @@ function stepFromRow(store, row, images) {
     serviceEndpointId: endpoint ? String(endpoint.serviceendpointid).toLowerCase() : null,
     stageName: STAGE_NAME[Number(row.stage)] ?? `Stage ${row.stage ?? 'unknown'}`,
     ...mutableOf(row, images),
-    ...customApiContract(store, message?.name),
+    ...contractOf(message?.name),
   };
   return { ...step, unsupported: pluginUnsupported(step) };
 }
 
 // The API's extension policy belongs to its message, including an unbound API. A draft process action keeps its contract: its
-// name answers as an unknown operation, not as a message whose steps cannot run.
-function customApiContract(store, name) {
-  const api = [...store.tableRows('customapi'), ...processActionRows(store, { drafts: true })].find(
-    (row) => String(row.uniquename).toLowerCase() === String(name).toLowerCase(),
-  );
-  return api
-    ? {
-        customApi: {
-          name: api.uniquename,
-          bindingType: Number(api.bindingtype ?? 0),
-          allowedCustomProcessingStepType: Number(api.allowedcustomprocessingsteptype ?? 0),
-          isFunction: api.isfunction === true,
-        },
-      }
-    : {};
+// name answers as an unknown operation, not as a message whose steps cannot run. Answers the contract of a message name; the
+// APIs and actions are read once for all the steps of a list, and not at all for a list without steps.
+function customApiContracts(store) {
+  let byName = null;
+  const read = () => {
+    const apis = new Map();
+    for (const api of [...store.tableRows('customapi'), ...processActionRows(store, { drafts: true })]) {
+      const name = String(api.uniquename).toLowerCase();
+      if (!apis.has(name)) apis.set(name, api);
+    }
+    return apis;
+  };
+  return (name) => {
+    byName ??= read();
+    const api = byName.get(String(name).toLowerCase());
+    return api
+      ? {
+          customApi: {
+            name: api.uniquename,
+            bindingType: Number(api.bindingtype ?? 0),
+            allowedCustomProcessingStepType: Number(api.allowedcustomprocessingsteptype ?? 0),
+            isFunction: api.isfunction === true,
+          },
+        }
+      : {};
+  };
 }
 
 /**
@@ -755,12 +770,13 @@ export function overlayRegisteredSteps(plugins, store) {
         })
       : step;
   };
+  const contractOf = customApiContracts(store);
   const steps = [],
     solutionIds = new Set();
   for (const source of plugins?.steps ?? []) {
     const step = copyStepConstructorSettings(source, {
         ...resolved(source),
-        ...customApiContract(store, source.message),
+        ...contractOf(source.message),
       }),
       id = String(step.id).toLowerCase();
     solutionIds.add(id);
@@ -788,13 +804,13 @@ export function overlayRegisteredSteps(plugins, store) {
   }
   for (const row of stepRows) {
     const id = String(row.sdkmessageprocessingstepid).toLowerCase();
-    if (!solutionIds.has(id)) steps.push(stepFromRow(store, row, imagesOf(id)));
+    if (!solutionIds.has(id)) steps.push(stepFromRow(store, row, imagesOf(id), contractOf));
   }
   return { ...plugins, steps: steps.map(uploaded) };
 }
 
 // Insert-or-replace by id: a row with the same id is removed first, so the seeded rows match the Solution on every reseed.
-// Rows built here for the call (fresh) are stored as they are; others are copied.
+// Rows built here for the call (fresh) are stored as they are; others are copied. The last of several rows with one id wins.
 function upsert(store, logical, idColumn, rows, { fresh = false } = {}) {
   store.state.tables[logical] ??= [];
   const table = store.state.tables[logical];
@@ -808,7 +824,7 @@ function upsert(store, logical, idColumn, rows, { fresh = false } = {}) {
     if (!kept.has(id) && isDeepStrictEqual(table[i], next.get(id))) kept.add(id);
     else store.removeRow(logical, table, i);
   }
-  for (const row of rows) if (!kept.has(idOf(row))) store.insertRow(logical, table, fresh ? row : structuredClone(row));
+  for (const [id, row] of next) if (!kept.has(id)) store.insertRow(logical, table, fresh ? row : structuredClone(row));
 }
 
 // Seeds sdkmessage and sdkmessagefilter, then the Solution rows when given. Runs inside a store transaction.

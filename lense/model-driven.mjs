@@ -5,6 +5,7 @@ import { hasSourceMap, withFileSourceMap, fileSourceMapEstimate } from './source
 import { importModelDrivenResources } from '../mirage/lib/model-driven-resources.mjs';
 import { scanSolutionSources } from '../mirage/lib/solution-schema.mjs';
 import { importSolutionMetadata } from '../mirage/lib/solution-metadata.mjs';
+import { currentInventory } from '../mirage/lib/solution-inventory.mjs';
 import { solutionApps } from '../mirage/lib/model-driven/catalogue.mjs';
 import { createModelDrivenMetadataIndex } from './model-driven-metadata.mjs';
 import { scriptSourceBody, scriptResourceProofFromSourceRefs } from './script-source-evidence.mjs';
@@ -220,7 +221,9 @@ export async function importModelDrivenProject(project) {
   // The same tables, columns, forms, views and apps Mirage builds its model-driven apps from (one scan, read once).
   const metadata = await importSolutionMetadata(project.solutionRoots, { scan, lcid: project.lcid ?? 1033 });
   const apps = solutionApps(scan, { lcid: project.lcid ?? 1033 });
-  // Inventory components (canvas apps, connectors, dashboards...) are listed with counts; they are never overlaid or counted as coverage.
+  // Inventory components (canvas apps, connectors, dashboards...) are listed with counts; they are never overlaid or counted
+  // as coverage. A component of several layers is listed once.
+  const inventory = currentInventory(scan.inventory ?? []);
   return {
     ...imported,
     layers: scan.layers,
@@ -236,8 +239,8 @@ export async function importModelDrivenProject(project) {
         ...(item.inventory ? { inventory: true, name: item.name } : {}),
       })),
     ],
-    inventory: scan.inventory ?? [],
-    inventoryCounts: inventoryCounts(scan.inventory),
+    inventory,
+    inventoryCounts: inventoryCounts(inventory),
   };
 }
 
