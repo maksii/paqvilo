@@ -107,6 +107,18 @@ test('a date the server cannot read is refused with the unfilled example of the 
   assert.deepEqual(orders(), []);
 });
 
+test('a DateOnly column takes its midnight in UTC and saves the date; the bare date is refused', async (t) => {
+  const { app, orders } = await requiredColumnsSite(t, { fields: RECORDED_KINDS });
+  const accepted = await submit(app, 'entityform', { ...KIND_VALUES, x_due: '2026-12-22T00:00:00.0000000Z' });
+  assert.match(accepted.html, /Order received/);
+  const refused = await submit(app, 'entityform', { ...KIND_VALUES, x_due: '2026-12-22' });
+  assert.deepEqual(summaryOf(refused.html).entries, ['Due must have a valid date format. Example: {1}']);
+  assert.deepEqual(
+    orders().map((row) => row.x_due),
+    ['2026-12-22'],
+  );
+});
+
 test('a required yes/no column posts its preselected No and is saved as false', async (t) => {
   const { app, orders } = await requiredColumnsSite(t, {
     fields: [

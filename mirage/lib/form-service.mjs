@@ -539,6 +539,10 @@ function refusesEmptyRequired(field) {
   return EMPTY_REQUIRED_REFUSED[kind === 'lookup' && field.lookupStyle === 'dropdown' ? 'dropdown' : kind] ?? true;
 }
 
+// The server also takes a DateOnly column's midnight in UTC and saves its date (hosted capture 2026-12-22). Another time
+// with a Z and an offset are not captured.
+const utcMidnightDate = (value) => /^(\d{4}-\d{2}-\d{2})T00:00:00\.0000000Z$/.exec(value)?.[1] ?? null;
+
 function validateFormAttachmentCount({ count, existing, limit, required, component, text }) {
   const invalid = (code, message) => {
     throw new DataError(message, 400, code, { validationErrors: [{ field: 'AttachFile', code, message }] });
@@ -2459,8 +2463,14 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
           : behavior === 'UserLocal' // NOSONAR: preserve lazy branch evaluation and coercion
             ? /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z$/
             : /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}$/;
-        if (typeof value !== 'string' || !parseDateValue(value) || (!assigned.has(key) && !native.test(value)))
+        const utcDate = behavior === 'DateOnly' ? utcMidnightDate(value) : null;
+        if (
+          typeof value !== 'string' ||
+          !parseDateValue(value) ||
+          (!assigned.has(key) && !native.test(value) && !utcDate)
+        )
           invalid(field, 'FormFieldInvalid', field.validationMessage || dateFormatMessage(field.label));
+        else if (utcDate) values[Object.keys(values).find((name) => canonical(name) === key) ?? field.name] = utcDate;
       }
     }
     // Server-side counterparts of the native regular-expression and length validators.
