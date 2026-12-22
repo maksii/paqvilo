@@ -503,33 +503,39 @@ test('stale temporaries of exited processes are removed, and an unmarked directo
   assert.equal(reader.info().ownership, 'missing-owner-marker');
 });
 
-// @test-kind contract: a refused file replacement is tried again on Windows only, where an open file causes it (mirage/docs/state-storage.md "Write integrity")
-test('a refused replacement waits for another program on Windows and is answered as it is elsewhere', async (t) => {
+// @test-kind contract: a refused file replacement is tried again only for the answers that a Windows program's hold gives (mirage/docs/state-storage.md "Write integrity")
+test('a refused replacement waits for a Windows program, also from Linux, and any other refusal is final', async (t) => {
   withoutWaits(t);
-  const refusal = Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
-  for (const platform of ['win32', 'linux', 'darwin']) {
-    const attempts = async (action) => {
-      let made = 0;
-      const answer = await waitOutSharingHold('state.json', () => action(++made), platform).catch((error) => error);
-      return { made, answer };
-    };
-    assert.deepEqual(await attempts(async () => 'replaced'), { made: 1, answer: 'replaced' });
-    const refused = await attempts(async () => {
-      throw refusal;
-    });
-    if (platform === 'win32') {
+  const waits = { win32: ['EPERM', 'EACCES', 'EBUSY'], linux: ['EACCES'], darwin: [] };
+  for (const [platform, waited] of Object.entries(waits))
+    for (const code of ['EPERM', 'EACCES', 'EBUSY', 'ENOENT']) {
+      const refusal = Object.assign(new Error(`${code}: invented refusal`), { code });
+      const attempts = async (action) => {
+        let made = 0;
+        const answer = await waitOutSharingHold('state.json', () => action(++made), platform).catch((error) => error);
+        return { made, answer };
+      };
+      const label = `${code} on ${platform}`;
+      assert.deepEqual(await attempts(async () => 'replaced'), { made: 1, answer: 'replaced' });
+      const refused = await attempts(async () => {
+        throw refusal;
+      });
+      if (!waited.includes(code)) {
+        assert.deepEqual(refused, { made: 1, answer: refusal }, label);
+        continue;
+      }
       const released = await attempts(async (attempt) => {
         if (attempt < 3) throw refusal;
         return 'replaced';
       });
-      assert.deepEqual(released, { made: 3, answer: 'replaced' });
-      assert.ok(refused.made > 3 && refused.made < 100, `${refused.made} attempts`);
-      assert.match(refused.answer.message, /^state\.json cannot be written \(EBUSY\): another program, /);
-      assert.equal(refused.answer.code, 'EBUSY');
-      assert.equal(refused.answer.cause, refusal);
-    } else {
-      assert.equal(refused.made, 1, platform);
-      assert.equal(refused.answer, refusal);
+      assert.deepEqual(released, { made: 3, answer: 'replaced' }, label);
+      assert.ok(refused.made > 3 && refused.made < 100, `${label}: ${refused.made} attempts`);
+      // Linux gives a missing permission the same answer, so the error stays the system's own there.
+      if (platform === 'linux') assert.equal(refused.answer, refusal);
+      else {
+        assert.match(refused.answer.message, /^state\.json cannot be written \([A-Z]+\): another program, /);
+        assert.equal(refused.answer.code, code);
+        assert.equal(refused.answer.cause, refusal);
+      }
     }
-  }
 });

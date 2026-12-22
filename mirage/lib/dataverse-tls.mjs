@@ -238,6 +238,7 @@ async function restrictKeyFile(file) {
     if (process.platform !== 'win32') await chmod(file, 0o600);
     else restrictToCurrentUser(file);
   } catch (error) {
+    if (process.platform === 'win32' && restrictWithIcacls(file)) return;
     process.emitWarning(
       `Other users of this computer may be able to read ${file}: its permissions cannot be changed.`,
       {
@@ -254,6 +255,17 @@ const systemTool = (name, ...args) =>
     windowsHide: true,
   });
 
+/** The security identifier of the account that runs Mirage on Windows; undefined when it cannot be found out. */
+const currentAccount = () => /"(S-[\d-]+)"/.exec(systemTool('whoami.exe', '/user', '/fo', 'csv', '/nh').stdout)?.[1];
+
+// The same as restrictToCurrentUser, for a session in which Windows PowerShell does not run or may not change access lists.
+// The file counts as private only when its access list then says so.
+function restrictWithIcacls(file) {
+  const account = currentAccount();
+  if (account) systemTool('icacls.exe', resolve(file), '/inheritance:r', '/grant:r', `*${account}:F`);
+  return isRestricted(file);
+}
+
 // Whether the one entry of a Windows file's access list is the current user's, set on the file with full access. The
 // account is compared by its security identifier: icacls prints names in the console's code page, which has no
 // characters for many of them. Whatever cannot be found out counts as not private, so the file is restricted then.
@@ -267,7 +279,7 @@ function isRestricted(file) {
         .split('\n');
     // An entry taken from the folder has (I) before its rights.
     if (listed.status !== 0 || others.length || !entry.trim().endsWith(':(F)')) return false;
-    const [, account] = /"(S-[\d-]+)"/.exec(systemTool('whoami.exe', '/user', '/fo', 'csv', '/nh').stdout) ?? [];
+    const account = currentAccount();
     if (!account) return false;
     // The answer names the file only when an entry of its access list is this account's.
     const found = systemTool('icacls.exe', target, '/findsid', `*${account}`);

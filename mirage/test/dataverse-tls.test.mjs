@@ -244,6 +244,21 @@ for (const [obstacle, hinder] of [
       );
     },
   ],
+  [
+    'Windows PowerShell starts and may not change permissions',
+    (t) => {
+      const { spawnSync: original } = childProcess;
+      return substitute(t, childProcess, 'spawnSync', (command, ...rest) =>
+        basename(command) === 'powershell.exe'
+          ? {
+              status: 1,
+              stdout: '',
+              stderr: 'Cannot create type. Only core types are supported in this language mode.',
+            }
+          : original(command, ...rest),
+      );
+    },
+  ],
 ])
   test(
     `a new and a reused certificate file are private when ${obstacle}`,
@@ -257,6 +272,10 @@ for (const [obstacle, hinder] of [
       const { fingerprint256 } = await ensureCertificate(reused, { clock: () => ISSUED });
       icacls(reused, '/reset');
       assert.ok(entries(reused).length > 1);
+      const warnings = [],
+        warn = ({ code }) => warnings.push(code);
+      process.on('warning', warn);
+      t.after(() => process.off('warning', warn));
       const undo = hinder(t, dir);
       try {
         assert.equal((await ensureCertificate(reused, { clock: () => ISSUED })).fingerprint256, fingerprint256);
@@ -268,6 +287,7 @@ for (const [obstacle, hinder] of [
         assert.match(await readFile(file, 'utf8'), /-----BEGIN PRIVATE KEY-----/);
         restricted(file);
       }
+      assert.ok(!warnings.includes('PAQVILO_KEY_FILE_PERMISSIONS'), 'a private file needs no warning');
     },
   );
 

@@ -4,7 +4,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import timers from 'node:timers/promises';
 
-/** Test options of a wait for such a program: on the other systems an open file refuses nothing, so nothing waits. */
+/** Test options of a wait for such a program: the folders of these tests are the system's own, and only Windows refuses there. */
 export const HOLDS_ON_WINDOWS = {
   skip: process.platform === 'win32' ? false : 'only Windows refuses to replace a file that a program has open',
 };
