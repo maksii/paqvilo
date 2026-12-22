@@ -1,5 +1,6 @@
 // An invented site with one record of every kind a content reload handles, a Solution table and seeded rows, for the tests
 // that compare a content reload with a full one.
+import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -55,6 +56,14 @@ export const SITE = {
   'solution/Entities/x_task/FormXml/main/form.xml': `<systemform><formid>{${id('4444', 1)}}</formid><type>2</type><LocalizedNames><LocalizedName description="Main" languagecode="1033"/></LocalizedNames><form><tabs><tab name="general"><columns><column><sections><section><rows><row><cell><control datafieldname="x_name"/></cell></row></rows></section></sections></column></columns></tab></tabs></form></systemform>`,
 };
 
+/** The files of a second portal in `folder`: the same export with its own record ids. */
+export const siblingPortal = (folder) =>
+  Object.fromEntries(
+    Object.entries(SITE)
+      .filter(([name]) => name.startsWith('portal/'))
+      .map(([name, content]) => [name.replace('portal', folder), content.replaceAll('-8111-', '-9111-')]),
+  );
+
 export async function writeSite(t, extra = {}) {
   const dir = await fs.realpath(await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-mirage-content-reload-')));
   const owner = ownedFixture(t);
@@ -99,3 +108,50 @@ export async function editAndSettle(app, edit) {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
+
+// Ids, tokens, times and the process's own addresses differ between two runtimes on the same sources.
+const text = (value) =>
+  value
+    .replace(/[0-9a-f]{64}/g, '<token>')
+    .replace(/127\.0\.0\.1:\d+/g, '<origin>')
+    .replace(/"revision":\d+|simulation\.revision=\d+/g, '<revision>')
+    .replace(/<script data-paqvilo-mirage-runtime>[\s\S]*?<\/script>/, '<runtime>')
+    .replace(/<div id="antiforgerytoken"[^>]*>|<input[^>]*__RequestVerificationToken[^>]*>/g, '<token>');
+const ROUTES = ['/', '/about', '/info', '/old', '/app.js', '/de-DE/', '/_api/x_tasks?$select=x_name', '/_api/x_tasks'];
+
+/** What a reload can change, without what differs between two runtimes: pages, rows, mappings, permissions, sources. */
+export async function observed(app) {
+  const pages = {};
+  for (const route of ROUTES) {
+    const response = await fetch(app.url + route);
+    pages[route] = [response.status, text(await response.text())];
+  }
+  const { tables, mappings, permissions, settings: values, presets } = structuredClone(app.store.state);
+  for (const row of Object.values(tables).flat())
+    for (const name of [
+      'createdon',
+      'modifiedon',
+      'versionnumber',
+      '@odata.etag',
+      'overriddencreatedon',
+      'organizationid',
+    ])
+      delete row[name];
+  const { sourceFingerprint, website } = await (await fetch(app.url + '/_sim/api/status')).json();
+  return JSON.parse(
+    JSON.stringify({
+      pages,
+      tables,
+      mappings,
+      permissions,
+      values,
+      presets,
+      sourceFingerprint,
+      website,
+      portal: app.portal,
+    }),
+  );
+}
+export const equal = (actual, expected, label) => {
+  for (const part of Object.keys(expected)) assert.deepEqual(actual[part], expected[part], `${label}: ${part}`);
+};

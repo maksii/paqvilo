@@ -26,6 +26,7 @@ import { createHash } from 'node:crypto';
 import { requiredArgument } from './required-argument.mjs';
 import { validatePagesProfile } from './deployment-profiles.mjs';
 import { isPagesModule, pagesModulePatches } from './pages-profile-module.mjs';
+import { PortalSourceCache } from './portal-source-cache.mjs';
 const sourceRevisionOf = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
 
 const execFileAsync = promisify(execFile);
@@ -177,18 +178,8 @@ const SIDECARS = {
   list: ['custom_javascript.js'],
   advancedformstep: ['custom_javascript.js'],
 };
-async function prefetch(files, sources) {
-  const selected = files.filter((file) => TEXT_SOURCE.test(file));
-  if (sources) return sources.texts(selected);
-  const contents = await mapLimit(selected, IO_CONCURRENCY, async (file) => {
-    try {
-      return await fs.readFile(file, 'utf8');
-    } catch {
-      return '';
-    }
-  });
-  return new Map(selected.map((file, index) => [file, contents[index]]));
-}
+const prefetch = (files, sources) =>
+  (sources ?? new PortalSourceCache()).texts(files.filter((file) => TEXT_SOURCE.test(file)));
 async function containedFile(root, file) {
   try {
     const [realRoot, realFile] = await Promise.all([fs.realpath(root), fs.realpath(file)]);

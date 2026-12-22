@@ -102,6 +102,12 @@ test('default values and values without an effect are reported, observations are
     ),
     [],
   );
+  // The content delivery network model keeps files of a site stated as public only.
+  const network = (contentDeliveryNetwork) =>
+    settingsOf(observedConfig({ siteVisibility: 'public', contentDeliveryNetwork, evidence: 'seen' }));
+  assert.deepEqual(network('enabled'), []);
+  assert.deepEqual(network('azure-front-door-static'), []);
+  assert.deepEqual(network('disabled'), ['siteVisibility', 'contentDeliveryNetwork']);
 });
 
 test('the sign-in path carries the evidence of loginPath, and findings are added once', () => {

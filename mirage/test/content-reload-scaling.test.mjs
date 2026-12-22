@@ -18,12 +18,18 @@ const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 /** A SourceBytes that records the files a digest had to open. */
 function countedBytes(root) {
   const bytes = new SourceBytes(),
-    recall = bytes.recall.bind(bytes),
+    begin = bytes.begin.bind(bytes),
     opened = [];
-  bytes.recall = (file, stamp) => {
-    const body = recall(file, stamp);
-    if (!body) opened.push(path.relative(root, file).replaceAll('\\', '/'));
-    return body;
+  bytes.begin = () => {
+    const pass = begin();
+    return {
+      ...pass,
+      recall(file, stamp) {
+        const body = pass.recall(file, stamp);
+        if (!body) opened.push(path.relative(root, file).replaceAll('\\', '/'));
+        return body;
+      },
+    };
   };
   return { bytes, opened };
 }
@@ -140,8 +146,32 @@ test('a source index built with a cache equals one built without, also for the b
       plain(buildPortalSourceIndex({ portal: portal(title), metadata, cache })),
       plain(buildPortalSourceIndex({ portal: portal(title), metadata })),
     );
+  const pass = cache.begin();
   for (const text of ['', 'short', 'long '.repeat(1000)]) {
-    assert.equal(cache.hash(text), sha256(text));
-    assert.equal(cache.hash(text), sha256(text));
+    assert.equal(pass.hash(text), sha256(text));
+    assert.equal(pass.hash(text), sha256(text));
   }
+});
+
+test('overlapping passes over kept files neither see nor lose what the other one works on', () => {
+  const bytes = new SourceBytes();
+  const fill = (pass, text) => pass.keep('a.html', 'stamp', Buffer.from(text));
+  const start = bytes.begin();
+  fill(start, 'kept');
+  start.finish();
+  const [first, second] = [bytes.begin(), bytes.begin()];
+  assert.equal(String(first.recall('a.html', 'stamp')), 'kept');
+  assert.equal(String(second.recall('a.html', 'stamp')), 'kept');
+  assert.equal(second.recall('a.html', 'other stamp'), undefined);
+  first.finish();
+  assert.equal(String(bytes.begin().recall('a.html', 'stamp')), 'kept');
+
+  const file = import.meta.filename,
+    cache = new SourceIndexCache();
+  const [early, late] = [cache.begin(), cache.begin()];
+  early.remember(file, 'ref', 'early');
+  assert.equal(late.recall(file, 'ref'), undefined);
+  late.remember(file, 'ref', 'late');
+  late.finish();
+  assert.equal(early.recall(file, 'ref'), 'early');
 });

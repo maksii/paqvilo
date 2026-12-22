@@ -1,5 +1,5 @@
 // @test-kind contract: the native postback HTTP transport (postback, JSON, attach-file staging and CSRF) answers as the Paqvilo runtime designs it.
-import { actionDuringPublication } from './support/source-refresh-gate.mjs';
+import { actionDuringPublication, reloadDuringAction } from './support/source-refresh-gate.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -508,8 +508,8 @@ test('a filtered state action refuses a stale button request and updates only th
   assert.notEqual(app.store.state.tables.sample[0].statecode, 1);
 });
 
-test('a local state action writes nothing when a source publication overlaps it', async (t) => {
-  const { app } = await fixture(t, { actionSettings: { Actions: [{ Type: 'DeactivateAction' }] } });
+test('a local state action writes nothing when a publication is waiting, and commits when a reload starts during its write', async (t) => {
+  const { app, root } = await fixture(t, { actionSettings: { Actions: [{ Type: 'DeactivateAction' }] } });
   const actionRequest = () =>
     fetch(app.url + '/__sim/forms/entityform/second/submit', {
       method: 'POST',
@@ -521,12 +521,24 @@ test('a local state action writes nothing when a source publication overlaps it'
         query: { secondrow: 'second-row' },
       }),
     });
+  const write = [app.store.recordPipeline, 'updateInternal'];
+  const update = t.mock.method(...write);
   const response = await actionDuringPublication(t, { app, start: actionRequest });
+  assert.equal(update.mock.callCount(), 0, 'the refused action never wrote');
+  update.mock.restore();
   assert.equal(response.status, 409);
   assert.equal((await response.json()).error.code, 'SourceRefreshConflict');
   assert.notEqual(app.store.state.tables.sample[1].statecode, 1);
-  assert.equal((await actionRequest()).status, 200);
-  assert.equal(app.store.state.tables.sample[1].statecode, 1);
+  const { revision } = app.state().status;
+  const committed = await reloadDuringAction(t, {
+    app,
+    sourcePath: path.join(root, 'Second.basicform.yml'),
+    write,
+    start: actionRequest,
+  });
+  assert.equal(committed.status, 200, await committed.text());
+  assert.equal(app.store.state.tables.sample[1].statecode, 1, 'the reload keeps the committed action');
+  assert.ok(app.state().status.revision > revision, 'the reload published after it');
 });
 
 test('default JSON route and JSON profile remain unchanged', async (t) => {

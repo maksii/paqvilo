@@ -15,42 +15,34 @@ function stampOf(file) {
 // Longer texts are hashed again: for those the bytes cost more than the call, and keeping them would hold the export twice.
 const KEPT_TEXT_LENGTH = 1024;
 
-/**
- * What the source index (portal-source-index.mjs) derived from each file, kept between the indexes one runtime builds.
- * A file with the same identity is not opened again; one that changed, or changed too recently for its identity to
- * prove it unchanged, is. Entries no build used are dropped by the build after it.
- */
-export class SourceIndexCache {
-  #previous = new Map();
-  #current = new Map();
-  #previousHashes = new Map();
+/** What one index build derived from each file, and the files it opened. */
+class SourceIndexPass {
+  #known;
+  #files = new Map();
   #hashes = new Map();
-  /** Files the last build had to open. */
+  #finish;
   opened = 0;
 
-  begin() {
-    this.#previous = this.#current;
-    this.#current = new Map();
-    this.#previousHashes = this.#hashes;
-    this.#hashes = new Map();
-    this.opened = 0;
+  constructor(known, finish) {
+    this.#known = known;
+    this.#finish = finish;
   }
 
   /** The SHA-256 of a text, as hex. An index hashes a key, a name or a title for every record, mostly the same ones. */
   hash(text) {
-    let value = this.#hashes.get(text) ?? this.#previousHashes.get(text);
+    let value = this.#hashes.get(text) ?? this.#known.hashes.get(text);
     value ??= createHash('sha256').update(text).digest('hex');
     if (text.length <= KEPT_TEXT_LENGTH) this.#hashes.set(text, value);
     return value;
   }
 
   #entry(file) {
-    let entry = this.#current.get(file);
+    let entry = this.#files.get(file);
     if (entry) return entry;
     const stamp = stampOf(file);
-    const known = this.#previous.get(file);
-    entry = stamp !== null && known?.stamp === stamp ? known : { stamp, values: new Map() };
-    this.#current.set(file, entry);
+    const known = this.#known.files.get(file);
+    entry = { stamp, values: new Map(stamp !== null && known?.stamp === stamp ? known.values : []) };
+    this.#files.set(file, entry);
     return entry;
   }
 
@@ -71,5 +63,29 @@ export class SourceIndexCache {
 
   remember(file, key, value) {
     this.#entry(file).values.set(key, value);
+  }
+
+  /** Keeps what this complete build used for the next one. */
+  finish() {
+    this.#finish({ files: this.#files, hashes: this.#hashes }, this.opened);
+  }
+}
+
+/**
+ * What the source index (portal-source-index.mjs) derived from each file, kept between the indexes one runtime builds.
+ * A file with the same identity is not opened again; one that changed, or changed too recently for its identity to
+ * prove it unchanged, is. A build in steps can overlap another one, so each works on its own pass (`begin()`), and a
+ * finished pass replaces what was kept.
+ */
+export class SourceIndexCache {
+  #kept = { files: new Map(), hashes: new Map() };
+  /** Files the last finished build had to open. */
+  opened = 0;
+
+  begin() {
+    return new SourceIndexPass(this.#kept, (kept, opened) => {
+      this.#kept = kept;
+      this.opened = opened;
+    });
   }
 }

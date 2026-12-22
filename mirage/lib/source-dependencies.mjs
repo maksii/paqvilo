@@ -95,7 +95,14 @@ export async function discoverSourceDependencies(portal, { sources = new PortalS
   );
   // The normal resource index reports missing files. A missing optional
   // source file (an empty text here) must not prevent the rest of the portal from starting.
-  const authored = [...(await sources.texts(scripts.map((file) => file.file))).values()];
+  const authored = [
+    ...(
+      await sources.texts(
+        scripts.map((file) => file.file),
+        { optional: true },
+      )
+    ).values(),
+  ];
   authored.push(
     ...strings(portal.templates),
     ...strings(portal.snippets),

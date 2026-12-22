@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { ID, editAndSettle, writeSite } from './support/content-reload-site.mjs';
+import { ID, SITE, editAndSettle, equal, observed, writeSite } from './support/content-reload-site.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
 
 const template = 'portal/web-templates/main/Main.webtemplate.source.html';
@@ -13,6 +13,26 @@ const permission = 'portal/table-permissions/Read.tablepermission.yml';
 const snippet = 'portal/content-snippets/greeting/Greeting.en-US.contentsnippet';
 const setting = (name, value, number) =>
   `- adx_name: ${name}\n  adx_value: ${value}\n  adx_sitesettingid: 7777000${number}-1111-4111-8111-111111111111\n`;
+
+const rule = 'portal/webpagerule.yml';
+const states = 'portal/publishingstate.yml';
+const redirect = 'portal/redirect.yml';
+const link = 'portal/weblink.yml';
+const pageTemplate = 'portal/page-templates/Page.pagetemplate.yml';
+const record = (kind, number) => `${kind}000${number}-1111-4111-8111-111111111111`;
+const publishingState = (name, number, visible) =>
+  `- adx_name: ${name}\n  adx_publishingstateid: ${record('8888', number)}\n  adx_isvisible: ${visible}\n`;
+// Records of the kinds that the shared site lacks, and a list of the web links on every page.
+const RECORDS = {
+  [states]: publishingState('Published', 1, true) + publishingState('Draft', 2, false),
+  [redirect]: `- adx_redirectid: ${record('8888', 3)}\n  adx_name: Old\n  adx_inboundurl: old\n  adx_statuscode: 302\n  adx_webpageid: ${ID.home}\n`,
+  'portal/weblinkset.yml': `- adx_weblinksetid: ${record('8888', 4)}\n  adx_name: Primary\n  adx_websitelanguageid: ${ID.english}\n`,
+  [link]: `- adx_weblinkid: ${record('8888', 5)}\n  adx_name: First link\n  adx_externalurl: https://contoso.example.invalid/\n  adx_weblinksetid: ${record('8888', 4)}\n`,
+  [template]: SITE[template].replace(
+    '<output>',
+    '<nav>{% for link in weblinks["Primary"].weblinks %}[{{ link.name }}]{% endfor %}</nav><output>',
+  ),
+};
 
 // Each edit, and the scope of the reload it must get: anything access, Solutions or presets read needs the full one.
 const EDITS = [
@@ -93,6 +113,44 @@ const EDITS = [
       await s.edit(`${snippet}.value.html`, () => 'Bye');
     },
   ],
+  ['redirect', 'portal-content', (s) => s.edit(redirect, (text) => text.replace(ID.home, ID.about))],
+  ['web link', 'portal-content', (s) => s.edit(link, (text) => text.replace('First link', 'Renamed link'))],
+  [
+    'page template',
+    'portal-content',
+    (s) => s.edit(pageTemplate, (text) => text.replace(`webtemplateid: ${ID.main}`, `webtemplateid: ${ID.shared}`)),
+  ],
+  [
+    'page template restored',
+    'portal-content',
+    (s) => s.edit(pageTemplate, (text) => text.replace(`webtemplateid: ${ID.shared}`, `webtemplateid: ${ID.main}`)),
+  ],
+  [
+    'access rule',
+    'full',
+    (s) =>
+      s.add(
+        rule,
+        `- adx_name: Members only\n  adx_right: 2\n  adx_scope: 1\n  adx_webpageaccesscontrolrule_webrole:\n  - ${record('eeee', 9)}\n  adx_webpageaccesscontrolruleid: ${record('8888', 6)}\n  adx_webpageid: ${ID.about}\n`,
+      ),
+    { '/info': 'refused' },
+  ],
+  ['access rule removed', 'full', (s) => s.edit(rule, () => '[]\n'), { '/info': 'shown' }],
+  [
+    'page set to draft',
+    'portal-content',
+    async (s) => {
+      for (const name of ['portal/web-pages/about/About.webpage.yml', `${about}.yml`])
+        await s.edit(name, (text) => `${text}adx_publishingstateid: ${record('8888', 2)}\n`);
+    },
+    { '/info': 'refused' },
+  ],
+  [
+    'publishing state',
+    'full',
+    (s) => s.edit(states, (text) => text.replace('adx_isvisible: false', 'adx_isvisible: true')),
+    { '/info': 'shown' },
+  ],
   [
     'template and permission at once',
     'full',
@@ -108,6 +166,7 @@ function actions({ dir, write, read }) {
   const edit = async (name, change) => write(name, change(await read(name)));
   return {
     edit,
+    add: write,
     rename: (from, to) => fs.rename(at(from), at(to)),
     remove: (name) => fs.rm(at(name), { recursive: true }),
     async addSnippet(name, language, text) {
@@ -127,58 +186,13 @@ function actions({ dir, write, read }) {
   };
 }
 
-// Ids, tokens, times and the process's own addresses differ between two runtimes on the same sources.
-const text = (value) =>
-  value
-    .replace(/[0-9a-f]{64}/g, '<token>')
-    .replace(/127\.0\.0\.1:\d+/g, '<origin>')
-    .replace(/"revision":\d+|simulation\.revision=\d+/g, '<revision>')
-    .replace(/<script data-paqvilo-mirage-runtime>[\s\S]*?<\/script>/, '<runtime>')
-    .replace(/<div id="antiforgerytoken"[^>]*>|<input[^>]*__RequestVerificationToken[^>]*>/g, '<token>');
-const ROUTES = ['/', '/about', '/info', '/app.js', '/de-DE/', '/_api/x_tasks?$select=x_name', '/_api/x_tasks'];
-
-async function observed(app) {
-  const pages = {};
-  for (const route of ROUTES) {
-    const response = await fetch(app.url + route);
-    pages[route] = [response.status, text(await response.text())];
-  }
-  const { tables, mappings, permissions, settings: values, presets } = structuredClone(app.store.state);
-  for (const row of Object.values(tables).flat())
-    for (const name of [
-      'createdon',
-      'modifiedon',
-      'versionnumber',
-      '@odata.etag',
-      'overriddencreatedon',
-      'organizationid',
-    ])
-      delete row[name];
-  const { sourceFingerprint, website } = await (await fetch(app.url + '/_sim/api/status')).json();
-  return JSON.parse(
-    JSON.stringify({
-      pages,
-      tables,
-      mappings,
-      permissions,
-      values,
-      presets,
-      sourceFingerprint,
-      website,
-      portal: app.portal,
-    }),
-  );
-}
-const equal = (actual, expected, label) => {
-  for (const part of Object.keys(expected)) assert.deepEqual(actual[part], expected[part], `${label}: ${part}`);
-};
 const TASKS = () => [{ x_taskid: '33330001-1111-4111-8111-111111111111', x_name: 'First task' }];
 
 test(
   'a content reload and a full reload of the same edits give the same pages, rows, permissions and fingerprint',
   { timeout: SCENARIO_HANG_GUARD_MS },
   async (t) => {
-    const site = await writeSite(t);
+    const site = await writeSite(t, RECORDS);
     const watched = await site.start('watched', { watch: true, tasks: TASKS() });
     const full = await site.start('full', { tasks: TASKS() });
     const steps = actions(site);
@@ -186,16 +200,23 @@ test(
     await Promise.all([watched.reload(), full.reload()]);
     equal(await observed(watched), await observed(full), 'start');
     const scopes = [];
-    for (const [name, expected, edit] of EDITS) {
+    for (const [name, expected, edit, access = {}] of EDITS) {
       const last = await editAndSettle(watched, () => edit(steps));
       await full.reload();
-      equal(await observed(watched), await observed(full), name);
+      const short = await observed(watched);
+      equal(short, await observed(full), name);
+      for (const [route, outcome] of Object.entries(access))
+        assert.equal(/<nav>/.test(short.pages[route][1]) && short.pages[route][0] === 200, outcome === 'shown', name);
       scopes.push([name, last.scope]);
       if (expected) assert.equal(last.scope, expected, name);
     }
     t.diagnostic(JSON.stringify(scopes));
     const { pages } = await observed(watched);
-    assert.match(pages['/'][1], /Shared two.*<b class="y">second.*<i class="z">Bye.*<output>1:First task/s);
+    assert.match(
+      pages['/'][1],
+      /Shared two.*<b class="y">second.*<i class="z">Bye.*\[Renamed link\].*<output>1:First task/s,
+    );
+    assert.match(pages['/old'][1], /<title>About us</, 'the redirect leads to its new page');
     assert.deepEqual(
       [pages['/about'][0], pages['/info'][0], pages['/_api/x_tasks?$select=x_name'][0]],
       [404, 200, 200],

@@ -84,7 +84,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readLocalFile } from '../lense/local-file.mjs';
 import { readWebFileSource, webFileBlobKey, webFileSourcePaths } from './lib/web-file-source.mjs';
-import { createWebFileCdn } from './lib/web-file-cdn.mjs';
+import { createWebFileCdn, observedCdn } from './lib/web-file-cdn.mjs';
 import { onProjectCodeFault } from './lib/project-code-watch.mjs';
 import { packHandlerAnswer } from './lib/pack-handler-answer.mjs';
 import { collectPackExport } from './lib/pack-exports.mjs';
@@ -1537,20 +1537,28 @@ async function startSimulator(options) {
     );
   };
   // The whole reload of a change set inside control folders: the code component catalogue and the model-driven client
-  // resources are imported again; the PCF findings of the previous catalogue are replaced, never accumulated.
+  // resources are imported again; the PCF findings of the previous catalogue are replaced, never accumulated. False when
+  // the Solutions were read again meanwhile (a deployment profile switch): the full reload then reads everything.
   async function reloadCodeComponentSources() {
     const stale = diagnostics.list().filter((entry) => /^(?:MODEL_)?PCF_/.test(entry.code ?? ''));
-    const candidate = { ...currentSources(), ...(await loadCodeComponents(solutionScan)) };
-    candidate.clientResources = await loadClientResources(solutionScan, candidate.codeComponents);
-    candidate.solutionMetadata = {
-      ...solutionMetadata,
-      modelDrivenRibbonDocuments: candidate.clientResources.ribbonDocuments,
-      modelDrivenAppActions: candidate.clientResources.appActions,
-    };
-    candidate.fingerprint = await calculateFingerprint(undefined, candidate);
-    candidate.renderer = await publishing.prepare(candidate, () => warmRendererInSteps(buildRenderer()));
-    adoptSources(candidate);
-    diagnostics.remove(stale);
+    const scan = solutionScan;
+    const components = await loadCodeComponents(scan);
+    const resources = await loadClientResources(scan, components.codeComponents);
+    // Queued with configuration changes: the other sources are the ones in force when these are adopted.
+    return change(async () => {
+      if (scan !== solutionScan) return false;
+      const candidate = { ...currentSources(), ...components, clientResources: resources };
+      candidate.solutionMetadata = {
+        ...solutionMetadata,
+        modelDrivenRibbonDocuments: resources.ribbonDocuments,
+        modelDrivenAppActions: resources.appActions,
+      };
+      candidate.fingerprint = await calculateFingerprint(undefined, candidate);
+      candidate.renderer = await publishing.prepare(candidate, () => warmRendererInSteps(buildRenderer()));
+      adoptSources(candidate);
+      diagnostics.remove(stale);
+      return true;
+    });
   }
   // The Solution sources the organization uninstalled; none until the state is restored.
   let uninstalledSolutions = () => [];
@@ -11529,8 +11537,10 @@ async function startSimulator(options) {
     applyPortalOverrides(await environmentBound(source, store.state, metadata), config().portalOverrides);
   // What a reload reads whatever its scope: the deployment profile, the portal export and what its scripts depend on.
   async function importReloadSources() {
-    const profiles = await loadDeploymentProfiles(profileConfig, config().deploymentProfilePin ?? null);
-    const records = structuredClone(config().modelDriven?.records);
+    const replaced = sourcePortal,
+      pin = structuredClone(config().deploymentProfilePin ?? null),
+      records = structuredClone(config().modelDriven?.records);
+    const profiles = await loadDeploymentProfiles(profileConfig, pin);
     const imported = await importSource(records, profiles);
     if (requirePortalSource) assertPortalSource(imported);
     const candidate = { ...currentSources(), activeProfiles: profiles, sourcePortal: imported };
@@ -11540,9 +11550,16 @@ async function startSimulator(options) {
         ...(await discoverSourceDependencies(candidate.portal, { sources: scriptSourceCache })),
         compat: localOverrides.compat,
       });
-      return { replaced: sourcePortal, imported, records, profiles, dependencies, portal: candidate.portal };
+      return { replaced, pin, records, imported, profiles, dependencies, portal: candidate.portal };
     });
   }
+  // False when a configuration change replaced or selected other sources after `loaded` was read: a deployment profile
+  // switch that finished meanwhile, or one that had set the portal but not yet its pin when the import began. Asked in
+  // the change queue, where no switch is halfway.
+  const stillSelected = (loaded) =>
+    sourcePortal === loaded.replaced &&
+    isDeepStrictEqual(config().deploymentProfilePin ?? null, loaded.pin) &&
+    isDeepStrictEqual(config().modelDriven?.records, loaded.records);
   // The findings of the last full load. A content reload keeps them: it does not repeat the steps that raised them.
   let loadFindings = new Set();
   // A finding that a content reload raises again replaces the kept one.
@@ -11558,11 +11575,9 @@ async function startSimulator(options) {
    * change needs the full reload.
    */
   async function reloadPortalContent(loaded) {
-    if (portalGroup || sharedOrganization || storageAdapter) return false;
     const previousFindings = new Set(diagnostics.list());
     const reloaded = await change(async () => {
-      if (sourcePortal !== loaded.replaced || !isDeepStrictEqual(config().modelDriven?.records, loaded.records))
-        return false;
+      if (!stillSelected(loaded)) return false;
       const candidate = {
         ...currentSources(),
         activeProfiles: withDefinedVariables(loaded.profiles, solutionData.environmentVariables),
@@ -11577,8 +11592,8 @@ async function startSimulator(options) {
         candidate.solutionMetadata = metadata;
         const effective = contentMetadata.current(metadata);
         const tables = changedProjections(
-          powerPagesTables(portal, effective),
-          powerPagesTables(candidate.portal, effective),
+          projectedTables(portal, effective),
+          projectedTables(candidate.portal, effective),
           store.state.mappings,
         );
         if (!tables) return false;
@@ -11587,7 +11602,7 @@ async function startSimulator(options) {
         candidate.renderer = await warmRendererInSteps(
           buildRenderer(candidate.portal, contentMetadata.current(metadata)),
         );
-        await publishProjectedRows(tables, () => adoptSources(candidate));
+        await publishContent(tables, candidate);
         return true;
       });
     });
@@ -11599,6 +11614,19 @@ async function startSimulator(options) {
     }
     return reloaded;
   }
+  async function publishContent(tables, candidate) {
+    const publish = () => publishProjectedRows(tables, () => adoptSources(candidate));
+    if (!storageAdapter) return publish();
+    return storageAdapter.bootstrap(publish, () => store.state, { tables: new Set(Object.keys(tables)) });
+  }
+  // The projected portal tables with `site` as this portal. A shared organization holds the rows of all its portals.
+  const projectedTables = (site, metadata) => {
+    const own = () => powerPagesTables(site, metadata);
+    if (!portalGroup) return own();
+    return sharedManagementTables(
+      portalGroup.projections.map((projection) => (projection === siteProjection ? own : projection)),
+    );
+  };
   // The rows of the projected portal tables follow the export in memory: a start derives them from the export again.
   // Only added, removed or moved rows are saved, because the row journal addresses rows by position.
   async function publishProjectedRows(tables, adopt) {
@@ -11630,7 +11658,8 @@ async function startSimulator(options) {
   }
   /**
    * The full reload: the Solutions are read and the whole state is composed again. Everything is prepared beside the
-   * sources in force, which answer requests until the state commits; a failure leaves them as they are.
+   * sources in force, which answer requests until the state commits; a failure leaves them as they are. False when
+   * `loaded` is no longer what the configuration selects.
    */
   async function reloadPortalAndSolutionSources(loaded) {
     const solutions = await publishing.prepare({ ...currentSources(), activeProfiles: loaded.profiles }, () =>
@@ -11641,24 +11670,24 @@ async function startSimulator(options) {
     // secret before the state transaction starts. Keep those findings and the ones raised during publication.
     const previousFindings = diagnostics.list();
     // The switch queues with configuration changes and takes the overrides in force now.
-    await change(() => {
-      // A deployment profile switch that finished meanwhile keeps its own import.
-      const own = sourcePortal === loaded.replaced;
+    const published = await change(async () => {
+      if (!stillSelected(loaded)) return false;
       const candidate = {
         ...currentSources(),
         ...solutions.sources,
-        ...(own ? { sourcePortal: loaded.imported, sourceDependencies: loaded.dependencies } : {}),
+        sourcePortal: loaded.imported,
+        sourceDependencies: loaded.dependencies,
       };
-      candidate.activeProfiles = withDefinedVariables(
-        own ? loaded.profiles : activeProfiles,
-        candidate.solutionData.environmentVariables,
-      );
-      return publishing.prepare(candidate, () => publishCandidate(candidate));
+      candidate.activeProfiles = withDefinedVariables(loaded.profiles, candidate.solutionData.environmentVariables);
+      await publishing.prepare(candidate, () => publishCandidate(candidate));
+      return true;
     });
+    if (!published) return false;
     // A full list drops its oldest entries meanwhile, so the previous findings are known by identity.
     diagnostics.remove(previousFindings);
     localResources.check();
     loadFindings = new Set(diagnostics.list());
+    return true;
   }
   async function publishCandidate(candidate) {
     candidate.portal = await configuredPortal(candidate.sourcePortal, candidate.solutionData);
@@ -11742,15 +11771,14 @@ async function startSimulator(options) {
   async function reloadPass({ changed, portalOnly, controlsOnly, notified }) {
     const started = performance.now(),
       previousPortal = sourcePortal;
-    let scope = 'full';
-    if (controlsOnly) {
-      await reloadCodeComponentSources();
-      scope = 'code-components';
-    } else {
+    let scope = controlsOnly && (await reloadCodeComponentSources()) ? 'code-components' : null;
+    // Sources that a configuration change replaced while they were read are read again, for what it selected.
+    while (!scope && !closing) {
       const loaded = await importReloadSources();
       if (portalOnly && (await reloadPortalContent(loaded))) scope = 'portal-content';
-      else await reloadPortalAndSolutionSources(loaded);
+      else if (await reloadPortalAndSolutionSources(loaded)) scope = 'full';
     }
+    if (!scope) return;
     // A web file edit was announced when it was saved (announceWebFiles): nothing else changed since.
     const announced = scope === 'portal-content' && fingerprint === announcedFingerprint;
     announcedFingerprint = null;
@@ -11798,16 +11826,20 @@ async function startSimulator(options) {
       ],
     });
   // The bytes of a web file are read for each request, so the browser is told as soon as the file is saved. The pass that
-  // follows refreshes the source index and the script dependencies.
+  // follows refreshes the source index and the script dependencies. With the content delivery network model the bytes are
+  // kept until that pass publishes, so its event is the first after which a page gets the new file.
   let announcedFingerprint = null;
   async function announceWebFiles(changed) {
+    if (observedCdn(portal)) return;
     const served = new Set(portal.webFiles.map((entry) => entry.file && path.resolve(entry.file)));
     const edited = changed.filter(([file, event]) => event === 'change' && served.has(path.resolve(file)));
     if (!edited.length) return;
     // With another change in the same save, the fingerprint and that change's own event follow with the pass.
     if (edited.length === changed.length) {
+      const epoch = portalSourcePublications ? null : portalSourceEpoch;
       const next = await calculateFingerprint();
-      if (closing || next === fingerprint) return;
+      // Sources published meanwhile have their own event, and a fingerprint that is newer than this one.
+      if (closing || next === fingerprint || epoch !== portalSourceEpoch) return;
       announcedFingerprint = fingerprint = next;
     }
     revision++;
