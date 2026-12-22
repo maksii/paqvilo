@@ -10,10 +10,18 @@
 //   { lane: 'sdk', fetchXml | condition, user }     one RetrieveMultiple of a plug-in -> error or rows
 //   { lane: 'bind', via, method, body }             a write whose body binds ctso_region, then its row read back
 //   { lane: 'update-multiple', via, targets }       UpdateMultiple whose targets are all one row, then the row
+//   { lane: 'update-child', before, targets }       the same on a child row with two text columns
+//   { lane: 'ref', target }                         PUT of the child's parent $ref, then its parent
+//   { lane: 'message', method, path, body }         one unbound or bound message of the Dataverse Web API
+//   { lane: 'soap', request, envelope, rows, table } one SOAP Execute over the named rows -> its result or fault, and
+//                                                  after a delete the names of the rows left
+//   { lane: 'request', method, path, body, signedIn } one page request -> status, and what kind of error page it is
+// A case may name the parent and child tables' permissions (`family`) and the visitor's web roles (`roles`).
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { openUpstreamSite } from './upstream-fixture-site.mjs';
+import { xmlInfoset } from './adapters/xml-infoset.mjs';
+import { openUpstreamSite, upstreamId } from './upstream-fixture-site.mjs';
 
 /**
  * The labelled parts a recorded page printed (`A[…] B[…]`, `ROWS[…] XML[…]`) and, as `text`, what it printed before
@@ -58,6 +66,13 @@ export const projectBound = (status, body) =>
       }
     : null;
 export const projectWrite = (status, body) => ({ status, error: errorOf(body) });
+// A fault that names the written row ends with its id, which differs in every run.
+export function projectNamedWrite(status, body) {
+  const answer = projectWrite(status, body);
+  if (answer.error)
+    answer.error.message = answer.error.message.replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi, '<row>');
+  return answer;
+}
 /** The one answer inside a batch response: the operation's status and error. */
 export function projectBatch(text) {
   const status = Number(/HTTP\/1\.1 (\d{3})/.exec(text)?.[1]);
@@ -234,17 +249,97 @@ const lanes = {
   },
 };
 
+const CHILD = upstreamId(45),
+  CHILD_PARENT = upstreamId(34);
+/** The SOAP answer: the Execute result's infoset, or the fault's error code and message. */
+export function projectSoap(status, xml) {
+  const fault = /<ErrorCode>(-?\d+)<\/ErrorCode>/.exec(xml);
+  if (fault)
+    return { status, fault: { code: Number(fault[1]), message: /<Message>([\s\S]*?)<\/Message>/.exec(xml)?.[1] } };
+  const [envelope] = xmlInfoset(xml).children;
+  return { status, result: envelope.children[0].children[0] };
+}
+/** A page answer: its status and, when it failed, its type, title and whether it is the site's own page. */
+export const projectRequest = (status, contentType, html) =>
+  status === 500 ? { status, contentType, title: /<title>([^<]*)/i.exec(html)?.[1].trim() ?? null } : { status };
+export const projectChild = (body) => ({
+  name: body.ctso_name,
+  code: body.ctso_code,
+  ...('statecode' in body ? { statecode: body.statecode, statuscode: body.statuscode } : {}),
+});
+
+Object.assign(lanes, {
+  async 'update-child'(site, input) {
+    const target = `ctso_upchildren(${CHILD})`;
+    await site.organization('PATCH', target, { body: { ...input.before, statecode: 0, statuscode: 1 } });
+    const sent = await site.organization('POST', 'ctso_upchildren/Microsoft.Dynamics.CRM.UpdateMultiple', {
+      body: {
+        Targets: input.targets.map((values) => ({
+          '@odata.type': 'Microsoft.Dynamics.CRM.ctso_upchild',
+          ctso_upchildid: CHILD,
+          ...values,
+        })),
+      },
+    });
+    const after = await site.organization('GET', `${target}?$select=${input.columns}`);
+    return { ...projectNamedWrite(sent.status, sent.body), row: projectChild(after.body) };
+  },
+  async ref(site, input) {
+    const target = `ctso_upchildren(${CHILD})`;
+    await site.organization('PATCH', target, {
+      body: { 'ctso_parent@odata.bind': `/ctso_upparents(${CHILD_PARENT})` },
+    });
+    const sent = await site.portal('PUT', `/_api/${target}/ctso_parent/$ref`, {
+      '@odata.id': site.app.url + input.target,
+    });
+    const after = await site.organization('GET', `${target}?$select=_ctso_parent_value`);
+    return { ...projectWrite(sent.status, sent.body), parent: after.body._ctso_parent_value };
+  },
+  async message(site, input) {
+    const { status, body } = await site.organization(input.method, input.path, { body: input.body });
+    return projectWrite(status, body);
+  },
+  async soap(site, input) {
+    const { table } = input;
+    const set = table === 'ctso_upchild' ? 'ctso_upchildren' : `${table}s`;
+    for (const { id, name } of input.rows ?? [])
+      await site.organization('POST', set, { body: { [`${table}id`]: id, ctso_name: name } });
+    try {
+      const { status, text } = await site.soap(input.envelope);
+      const answer = projectSoap(status, text);
+      if (input.request !== 'DeleteMultiple') return answer;
+      const left = await site.organization('GET', `${set}?$select=ctso_name&$filter=startswith(ctso_name,'soap')`);
+      return { ...answer, left: left.body.value.map((row) => row.ctso_name).sort() };
+    } finally {
+      for (const id of input.ids ?? []) await site.organization('DELETE', `${set}(${id})`);
+    }
+  },
+  async request(site, input) {
+    const response = await fetch(site.app.url + input.path, {
+      method: input.method,
+      redirect: 'manual',
+      headers: {
+        accept: 'text/html',
+        ...(input.signedIn ? { cookie: site.cookie } : {}),
+        ...(input.body === undefined ? {} : { 'content-type': 'application/x-www-form-urlencoded' }),
+      },
+      body: input.body,
+    });
+    return projectRequest(response.status, response.headers.get('content-type'), await response.text());
+  },
+});
+
 /** One session for a case file: a site per distinct settings, opened when a case first needs it. */
 export function openUpstreamReplay() {
   const sites = new Map();
   return {
     async run(input) {
-      const { observed, settings = {} } = input;
-      const key = JSON.stringify([observed, settings]);
+      const { observed, settings = {}, family, roles } = input;
+      const key = JSON.stringify([observed, settings, family, roles]);
       if (!sites.has(key)) {
         // The recorded pages of these suites; each case writes its own template into its page.
         const pages = Object.fromEntries(RECORDED_PAGES.map((name) => [name, '']));
-        sites.set(key, await openUpstreamSite({ observed, settings, pages }));
+        sites.set(key, await openUpstreamSite({ observed, settings, pages, family, roles }));
       }
       return lanes[input.lane](sites.get(key), input);
     },
@@ -263,4 +358,8 @@ const RECORDED_PAGES = [
   'ctso-up-orders',
   'ctso-up-orders-customer',
   'ctso-up-direct',
+  'ctso-up-joined',
+  'ctso-up-secret',
+  'ctso-up-text',
+  'ctso-up-unclosed',
 ];

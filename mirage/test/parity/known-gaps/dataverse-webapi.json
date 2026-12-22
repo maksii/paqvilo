@@ -1,4 +1,20 @@
 {
+  "upstream-update-multiple-columns#different-columns": {
+    "/row/code": "UpdateMultiple whose Targets hold one row more than once merges the columns of all entries; Mirage writes only the first entry (recorded 2026-12-22, two runs)."
+  },
+  "upstream-update-multiple-columns#state-between-columns": {
+    "/row/code": "UpdateMultiple whose Targets hold one row more than once merges the columns of all entries; Mirage writes only the first entry (recorded 2026-12-22, two runs)."
+  },
+  "upstream-update-multiple-columns#state-first": {
+    "/row/name": "UpdateMultiple whose Targets hold one row twice does not apply the deactivation of the first entry and writes the columns of the second; Mirage applies the first entry alone (recorded 2026-12-22, two runs).",
+    "/row/statecode": "UpdateMultiple whose Targets hold one row twice does not apply the deactivation of the first entry and writes the columns of the second; Mirage applies the first entry alone (recorded 2026-12-22, two runs).",
+    "/row/statuscode": "UpdateMultiple whose Targets hold one row twice does not apply the deactivation of the first entry and writes the columns of the second; Mirage applies the first entry alone (recorded 2026-12-22, two runs)."
+  },
+  "upstream-update-multiple-columns#state-last": {
+    "/status": "UpdateMultiple whose Targets hold one row twice refuses a deactivation in the last entry with 400 0x80048408 and writes nothing; Mirage writes the first entry (recorded 2026-12-22, two runs).",
+    "/error": "UpdateMultiple whose Targets hold one row twice refuses a deactivation in the last entry with 400 0x80048408 and writes nothing; Mirage writes the first entry (recorded 2026-12-22, two runs).",
+    "/row/name": "UpdateMultiple whose Targets hold one row twice refuses a deactivation in the last entry with 400 0x80048408 and writes nothing; Mirage writes the first entry (recorded 2026-12-22, two runs)."
+  },
   "upstream-update-multiple#sdk:inactive-active": {
     "/row/statecode": "UpdateMultiple whose Targets hold one row twice keeps the first entry's plain columns and the last entry's state and status; Mirage keeps the first entry's state too (recorded 2026-12-22, two runs).",
     "/row/statuscode": "UpdateMultiple whose Targets hold one row twice keeps the first entry's plain columns and the last entry's state and status; Mirage keeps the first entry's state too (recorded 2026-12-22, two runs)."

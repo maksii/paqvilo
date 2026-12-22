@@ -1,4 +1,288 @@
 {
+  "upstream-refused-requests#signed-in:path:amp": {
+    "/status": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-in:path:amp-hash": {
+    "/status": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-in:path:amp-hash-x": {
+    "/status": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-in:path:amp-letter": {
+    "/status": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-in:path:gt": {
+    "/status": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-in:path:letter-lt-letter": {
+    "/status": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-in:path:lt": {
+    "/status": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-in:path:lt-bang": {
+    "/status": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-in:path:lt-digit": {
+    "/status": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-in:path:lt-letter": {
+    "/status": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-in:path:lt-question": {
+    "/status": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-in:path:lt-slash": {
+    "/status": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-in:path:lt-space-letter": {
+    "/status": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-in:post:amp": {
+    "/status": "A urlencoded post without a form postback target is answered with the page; Mirage refuses it with 400 as an incomplete form postback (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-in:post:amp-hash": {
+    "/status": "A urlencoded post without a form postback target is answered with the page; Mirage refuses it with 400 as an incomplete form postback (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-in:post:amp-hash-x": {
+    "/status": "A urlencoded post without a form postback target is answered with the page; Mirage refuses it with 400 as an incomplete form postback (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-in:post:amp-letter": {
+    "/status": "A urlencoded post without a form postback target is answered with the page; Mirage refuses it with 400 as an incomplete form postback (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-in:post:control": {
+    "/status": "A urlencoded post without a form postback target is answered with the page; Mirage refuses it with 400 as an incomplete form postback (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-in:post:gt": {
+    "/status": "A urlencoded post without a form postback target is answered with the page; Mirage refuses it with 400 as an incomplete form postback (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-in:post:letter-lt-letter": {
+    "/status": "A urlencoded post without a form postback target is answered with the page; Mirage refuses it with 400 as an incomplete form postback (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-in:post:lt": {
+    "/status": "A urlencoded post without a form postback target is answered with the page; Mirage refuses it with 400 as an incomplete form postback (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-in:post:lt-bang": {
+    "/status": "A urlencoded post without a form postback target is answered with the page; Mirage refuses it with 400 as an incomplete form postback (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-in:post:lt-digit": {
+    "/status": "A urlencoded post without a form postback target is answered with the page; Mirage refuses it with 400 as an incomplete form postback (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-in:post:lt-letter": {
+    "/status": "A urlencoded post without a form postback target is answered with the page; Mirage refuses it with 400 as an incomplete form postback (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-in:post:lt-question": {
+    "/status": "A urlencoded post without a form postback target is answered with the page; Mirage refuses it with 400 as an incomplete form postback (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-in:post:lt-slash": {
+    "/status": "A urlencoded post without a form postback target is answered with the page; Mirage refuses it with 400 as an incomplete form postback (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-in:post:lt-space-letter": {
+    "/status": "A urlencoded post without a form postback target is answered with the page; Mirage refuses it with 400 as an incomplete form postback (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-in:query:amp-hash": {
+    "/status": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-in:query:amp-hash-x": {
+    "/status": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-in:query:letter-lt-letter": {
+    "/status": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-in:query:lt-bang": {
+    "/status": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-in:query:lt-letter": {
+    "/status": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-in:query:lt-question": {
+    "/status": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-in:query:lt-slash": {
+    "/status": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:path:amp": {
+    "/status": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:path:amp-hash": {
+    "/status": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:path:amp-hash-x": {
+    "/status": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:path:amp-letter": {
+    "/status": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:path:gt": {
+    "/status": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:path:letter-lt-letter": {
+    "/status": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:path:lt": {
+    "/status": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:path:lt-bang": {
+    "/status": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:path:lt-digit": {
+    "/status": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:path:lt-letter": {
+    "/status": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:path:lt-question": {
+    "/status": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:path:lt-slash": {
+    "/status": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:path:lt-space-letter": {
+    "/status": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a path that holds <, > or & with its 500 page; Mirage answers 404 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:post:amp": {
+    "/status": "A urlencoded post without a form postback target is answered with the page; Mirage refuses it with 400 as an incomplete form postback (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:post:amp-hash": {
+    "/status": "A urlencoded post without a form postback target is answered with the page; Mirage refuses it with 400 as an incomplete form postback (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:post:amp-hash-x": {
+    "/status": "A urlencoded post without a form postback target is answered with the page; Mirage refuses it with 400 as an incomplete form postback (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:post:amp-letter": {
+    "/status": "A urlencoded post without a form postback target is answered with the page; Mirage refuses it with 400 as an incomplete form postback (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:post:control": {
+    "/status": "A urlencoded post without a form postback target is answered with the page; Mirage refuses it with 400 as an incomplete form postback (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:post:gt": {
+    "/status": "A urlencoded post without a form postback target is answered with the page; Mirage refuses it with 400 as an incomplete form postback (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:post:letter-lt-letter": {
+    "/status": "A urlencoded post without a form postback target is answered with the page; Mirage refuses it with 400 as an incomplete form postback (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:post:lt": {
+    "/status": "A urlencoded post without a form postback target is answered with the page; Mirage refuses it with 400 as an incomplete form postback (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:post:lt-bang": {
+    "/status": "A urlencoded post without a form postback target is answered with the page; Mirage refuses it with 400 as an incomplete form postback (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:post:lt-digit": {
+    "/status": "A urlencoded post without a form postback target is answered with the page; Mirage refuses it with 400 as an incomplete form postback (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:post:lt-letter": {
+    "/status": "A urlencoded post without a form postback target is answered with the page; Mirage refuses it with 400 as an incomplete form postback (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:post:lt-question": {
+    "/status": "A urlencoded post without a form postback target is answered with the page; Mirage refuses it with 400 as an incomplete form postback (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:post:lt-slash": {
+    "/status": "A urlencoded post without a form postback target is answered with the page; Mirage refuses it with 400 as an incomplete form postback (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:post:lt-space-letter": {
+    "/status": "A urlencoded post without a form postback target is answered with the page; Mirage refuses it with 400 as an incomplete form postback (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:query:amp-hash": {
+    "/status": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:query:amp-hash-x": {
+    "/status": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:query:letter-lt-letter": {
+    "/status": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:query:lt-bang": {
+    "/status": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:query:lt-letter": {
+    "/status": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:query:lt-question": {
+    "/status": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-requests#signed-out:query:lt-slash": {
+    "/status": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses a query value that holds < before a letter, !, / or ?, or &#, with its 500 page; Mirage serves the page (recorded 2026-12-22, two runs)."
+  },
   "upstream-request-encoding-off#condition:a&b": {
     "/parts/text": "Malformed FetchXML prints the .NET XML reader's message with its line and position; Mirage prints its own wording (recorded 2026-12-22, two runs)."
   },
@@ -219,5 +503,227 @@
   },
   "upstream-request-output#quote:O2": {
     "/parts/O2": "With default encoding on, size counts the characters of the encoded request parameter; Mirage counts the raw text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L0-plain:asked": {
+    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L0-plain:percent": {
+    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L0-plain:plain": {
+    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L1-append:asked": {
+    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L1-append:percent": {
+    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L1-append:plain": {
+    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L1-assigned-json:asked": {
+    "/parts/T1": "json prints a text without quotation marks around it, encoded once when it comes straight from the request and raw after an assignment; Mirage prints a raw JSON string (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L1-assigned-json:percent": {
+    "/parts/T1": "json prints a text without quotation marks around it, encoded once when it comes straight from the request and raw after an assignment; Mirage prints a raw JSON string (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L1-assigned-json:plain": {
+    "/parts/T1": "json prints a text without quotation marks around it, encoded once when it comes straight from the request and raw after an assignment; Mirage prints a raw JSON string (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L1-decode:asked": {
+    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L1-decode:percent": {
+    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L1-decode:plain": {
+    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L1-default:asked": {
+    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L1-default:percent": {
+    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L1-default:plain": {
+    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L1-json:asked": {
+    "/parts/T1": "json prints a text without quotation marks around it, encoded once when it comes straight from the request and raw after an assignment; Mirage prints a raw JSON string (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L1-json:percent": {
+    "/parts/T1": "json prints a text without quotation marks around it, encoded once when it comes straight from the request and raw after an assignment; Mirage prints a raw JSON string (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L1-json:plain": {
+    "/parts/T1": "json prints a text without quotation marks around it, encoded once when it comes straight from the request and raw after an assignment; Mirage prints a raw JSON string (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L1-plain-json:asked": {
+    "/parts/T1": "json prints a text without quotation marks around it, encoded once when it comes straight from the request and raw after an assignment; Mirage prints a raw JSON string (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L1-plain-json:percent": {
+    "/parts/T1": "json prints a text without quotation marks around it, encoded once when it comes straight from the request and raw after an assignment; Mirage prints a raw JSON string (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L1-plain-json:plain": {
+    "/parts/T1": "json prints a text without quotation marks around it, encoded once when it comes straight from the request and raw after an assignment; Mirage prints a raw JSON string (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L1-strip-html:asked": {
+    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L1-strip-html:percent": {
+    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L1-strip-html:plain": {
+    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L1-twice:asked": {
+    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L1-twice:percent": {
+    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L1-twice:plain": {
+    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L1-upcase:asked": {
+    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L1-upcase:percent": {
+    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L1-upcase:plain": {
+    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L14-append:asked": {
+    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L14-append:percent": {
+    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L14-append:plain": {
+    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L15-json:asked": {
+    "/parts/T1": "json prints a text without quotation marks around it, encoded once when it comes straight from the request and raw after an assignment; Mirage prints a raw JSON string (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L15-json:percent": {
+    "/parts/T1": "json prints a text without quotation marks around it, encoded once when it comes straight from the request and raw after an assignment; Mirage prints a raw JSON string (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L15-json:plain": {
+    "/parts/T1": "json prints a text without quotation marks around it, encoded once when it comes straight from the request and raw after an assignment; Mirage prints a raw JSON string (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L18-plain:asked": {
+    "/parts/T1": "request.url prints \" and < encoded and | decoded and keeps %26 and %27, and url_decode turns those two into a raw & and an apostrophe; Mirage keeps every character percent-encoded and encodes the decoded text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L18-plain:percent": {
+    "/parts/T1": "request.url prints \" and < encoded and | decoded and keeps %26 and %27, and url_decode turns those two into a raw & and an apostrophe; Mirage keeps every character percent-encoded and encodes the decoded text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L18-plain:plain": {
+    "/parts/T1": "request.url prints \" and < encoded and | decoded and keeps %26 and %27, and url_decode turns those two into a raw & and an apostrophe; Mirage keeps every character percent-encoded and encodes the decoded text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L18:asked": {
+    "/parts/T1": "request.url prints \" and < encoded and | decoded and keeps %26 and %27, and url_decode turns those two into a raw & and an apostrophe; Mirage keeps every character percent-encoded and encodes the decoded text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L18:percent": {
+    "/parts/T1": "request.url prints \" and < encoded and | decoded and keeps %26 and %27, and url_decode turns those two into a raw & and an apostrophe; Mirage keeps every character percent-encoded and encodes the decoded text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L18:plain": {
+    "/parts/T1": "request.url prints \" and < encoded and | decoded and keeps %26 and %27, and url_decode turns those two into a raw & and an apostrophe; Mirage keeps every character percent-encoded and encodes the decoded text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L19:asked": {
+    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L19:percent": {
+    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L19:plain": {
+    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L21-now:asked": {
+    "/parts/T1": "date with a format that opens a quotation mark prints the .NET message about the missing quote; Mirage prints another .NET message (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L21:asked": {
+    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L21:percent": {
+    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L21:plain": {
+    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L5-capture:asked": {
+    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L5-capture:percent": {
+    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L5-capture:plain": {
+    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L5-fetchxml-direct:asked": {
+    "/parts/T1": "A request parameter written into fetchxml with params or through url_decode is HTML-encoded and therefore well-formed, and a decoded tag fails with the .NET XML reader message; Mirage inserts the raw text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L5-fetchxml-direct:percent": {
+    "/parts/T1": "A request parameter written into fetchxml with params or through url_decode is HTML-encoded and therefore well-formed, and a decoded tag fails with the .NET XML reader message; Mirage inserts the raw text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L5-fetchxml-direct:plain": {
+    "/parts/T1": "A request parameter written into fetchxml with params or through url_decode is HTML-encoded and therefore well-formed, and a decoded tag fails with the .NET XML reader message; Mirage inserts the raw text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L5-fetchxml:asked": {
+    "/parts/T1": "A request parameter written into fetchxml with params or through url_decode is HTML-encoded and therefore well-formed, and a decoded tag fails with the .NET XML reader message; Mirage inserts the raw text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L5-fetchxml:percent": {
+    "/parts/T1": "A request parameter written into fetchxml with params or through url_decode is HTML-encoded and therefore well-formed, and a decoded tag fails with the .NET XML reader message; Mirage inserts the raw text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L5-fetchxml:plain": {
+    "/parts/T1": "A request parameter written into fetchxml with params or through url_decode is HTML-encoded and therefore well-formed, and a decoded tag fails with the .NET XML reader message; Mirage inserts the raw text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L9-assigned-size:asked": {
+    "/parts/T1": "An item of request.params has no key or value to index; Mirage gives each item its name and value (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L9-assigned-size:percent": {
+    "/parts/T1": "An item of request.params has no key or value to index; Mirage gives each item its name and value (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L9-assigned-size:plain": {
+    "/parts/T1": "An item of request.params has no key or value to index; Mirage gives each item its name and value (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L9-tablerow:asked": {
+    "/parts/T1": "tablerow over request.params fails with the dictionary message; Mirage prints a cell per parameter (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L9-tablerow:percent": {
+    "/parts/T1": "tablerow over request.params fails with the dictionary message; Mirage prints a cell per parameter (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#L9-tablerow:plain": {
+    "/parts/T1": "tablerow over request.params fails with the dictionary message; Mirage prints a cell per parameter (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-output#unclosed": {
+    "/parts/text": "An unclosed quotation mark inside a tag ends with the tag: the block prints nothing and the page goes on; Mirage fails the page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-visitor-text#L6-assigned-json:ctso_upnotb": {
+    "/parts/T1": "json prints an assigned text without quotation marks, raw, and encoded once when it holds a tag; Mirage prints it as a JSON string (recorded 2026-12-22, two runs)."
+  },
+  "upstream-visitor-text#L6-assigned-json:ctso_upnotc": {
+    "/parts/T1": "json prints an assigned text without quotation marks, raw, and encoded once when it holds a tag; Mirage prints it as a JSON string (recorded 2026-12-22, two runs)."
+  },
+  "upstream-visitor-text#L6-assigned-json:ctso_upnote": {
+    "/parts/T1": "json prints an assigned text without quotation marks, raw, and encoded once when it holds a tag; Mirage prints it as a JSON string (recorded 2026-12-22, two runs)."
+  },
+  "upstream-visitor-text#L6-decode-json:ctso_upnotb": {
+    "/parts/T1": "url_decode decodes the encoded text of a visitor column, so a percent-encoded tag reaches the page as markup while quotation marks and ampersands stay encoded; Mirage encodes the decoded text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-visitor-text#L6-decode:ctso_upnotb": {
+    "/parts/T1": "url_decode decodes the encoded text of a visitor column, so a percent-encoded tag reaches the page as markup while quotation marks and ampersands stay encoded; Mirage encodes the decoded text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-visitor-text#L6-size:ctso_upnotb": {
+    "/parts/T1": "size of a text column of the visitor counts its encoded text; Mirage counts the stored text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-visitor-text#L6-size:ctso_upnotc": {
+    "/parts/T1": "size of a text column of the visitor counts its encoded text; Mirage counts the stored text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-visitor-text#L6-size:ctso_upnote": {
+    "/parts/T1": "size of a text column of the visitor counts its encoded text; Mirage counts the stored text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-visitor-text#L7-compare:ctso_upnotc": {
+    "/parts/T1": "A comparison reads an assigned text column of the visitor as its encoded text, although it prints raw; Mirage compares the stored text (recorded 2026-12-22, two runs)."
   }
 }

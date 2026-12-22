@@ -31,5 +31,16 @@
     "/message": "The server accepts a posted DateOnly value that ends in Z (2026-12-22T00:00:00.0000000Z) and saves its date; Mirage refuses it as an invalid date format, so its answer and rows differ (recorded 2026-12-22, two runs).",
     "/validation": "The server accepts a posted DateOnly value that ends in Z (2026-12-22T00:00:00.0000000Z) and saves its date; Mirage refuses it as an invalid date format, so its answer and rows differ (recorded 2026-12-22, two runs).",
     "/rows": "The server accepts a posted DateOnly value that ends in Z (2026-12-22T00:00:00.0000000Z) and saves its date; Mirage refuses it as an invalid date format, so its answer and rows differ (recorded 2026-12-22, two runs)."
+  },
+  "upstream-required-kinds#basic:all": {
+    "/validation": "The server does not check an empty required file or an empty required dialog lookup; Mirage lists it among the required columns (recorded 2026-12-22, two runs)."
+  },
+  "upstream-required-kinds#dialog:lookup": {
+    "/message": "An empty required dialog lookup and an empty required file are not checked by the server, which saves the row; Mirage refuses both (recorded 2026-12-22, two runs).",
+    "/validation": "An empty required dialog lookup and an empty required file are not checked by the server, which saves the row; Mirage refuses both (recorded 2026-12-22, two runs).",
+    "/rows": "An empty required dialog lookup and an empty required file are not checked by the server, which saves the row; Mirage refuses both (recorded 2026-12-22, two runs)."
+  },
+  "upstream-required-kinds#dropdown:lookup": {
+    "/validation": "The server does not check an empty required file; Mirage lists it among the required columns (recorded 2026-12-22, two runs)."
   }
 }

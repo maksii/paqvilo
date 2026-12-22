@@ -94,5 +94,13 @@
     "/status": "The portal Web API ignores the entity set an odata.bind names when that set exists, binds the lookup's own table and saves; Mirage refuses it with 400 9004010D (recorded 2026-12-22, two runs).",
     "/error": "The portal Web API ignores the entity set an odata.bind names when that set exists, binds the lookup's own table and saves; Mirage refuses it with 400 9004010D (recorded 2026-12-22, two runs).",
     "/row": "The portal Web API ignores the entity set an odata.bind names when that set exists, binds the lookup's own table and saves; Mirage refuses it with 400 9004010D (recorded 2026-12-22, two runs)."
+  },
+  "upstream-ref-sets#wrong-set": {
+    "/status": "A $ref whose @odata.id names a row the lookup table does not hold answers 404 9004010D; Mirage answers 400 with the same code (recorded 2026-12-22, two runs)."
+  },
+  "upstream-ref-sets#wrong-set-parent-id": {
+    "/status": "A $ref whose @odata.id names another existing entity set with an id of the lookup's own table is accepted and sets the lookup; Mirage refuses it with 400 9004010D (recorded 2026-12-22, two runs).",
+    "/error": "A $ref whose @odata.id names another existing entity set with an id of the lookup's own table is accepted and sets the lookup; Mirage refuses it with 400 9004010D (recorded 2026-12-22, two runs).",
+    "/parent": "A $ref whose @odata.id names another existing entity set with an id of the lookup's own table is accepted and sets the lookup; Mirage refuses it with 400 9004010D (recorded 2026-12-22, two runs)."
   }
 }

@@ -1,0 +1,230 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "portal-form-postback",
+  "suite": "upstream-required-kinds",
+  "oracle": {
+    "kind": "native",
+    "name": "Power Pages site and its Dataverse organization",
+    "version": "9.8.9.29",
+    "scope": "Insert postbacks after the page's validators of the required columns were removed: choice, date, whole number and yes/no on a multistep form's insert step; memo, email, decimal, float, money, choices, file and lookup on a basic form; and the lookup alone, as a dialog and as a drop-down. The empty dialog lookup and the empty file are saved, the empty drop-down lookup is refused. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-required-kinds-a",
+      "sha256": "90ab5c874bb5deb44534e54b715d88790f3185abbb76c9b7653a90f9bada4167",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-required-kinds-b",
+      "sha256": "bb3413e8c351f05889a3be0b355367524e8964ed85b0702da8f8ddaa1472b6fc",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "basic:all",
+      "input": {
+        "page": "/ctso-up-kinds/",
+        "query": {},
+        "fields": {
+          "ctso_note": "basic all <run>",
+          "ctso_memo": "",
+          "ctso_email": "",
+          "ctso_decimal": "",
+          "ctso_float": "",
+          "ctso_money": "",
+          "ctso_choices": "",
+          "ctso_filehidden_filename": "",
+          "ctso_filehidden_filetype": "",
+          "ctso_filehidden_record_id": "",
+          "ctso_filehidden_file_id": "",
+          "ctso_filehidden_file_change": "",
+          "ctso_filehidden_file_size": "",
+          "ctso_parent_name": "",
+          "ctso_parent": "",
+          "ctso_parent_entityname": ""
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upkind",
+          "match": {
+            "ctso_note": "basic all <run>"
+          },
+          "columns": [
+            "ctso_memo",
+            "ctso_email",
+            "ctso_decimal",
+            "ctso_float",
+            "ctso_money",
+            "ctso_choices",
+            "ctso_file",
+            "ctso_parent"
+          ]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": null,
+        "validation": [
+          "Required memo is a required field.",
+          "Required email is a required field.",
+          "Required decimal is a required field.",
+          "Required float is a required field.",
+          "Required money is a required field.",
+          "Required choices is a required field."
+        ],
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "dialog:lookup",
+      "input": {
+        "page": "/ctso-up-kinds/",
+        "query": {},
+        "fields": {
+          "ctso_note": "dialog lookup <run>",
+          "ctso_memo": "memo",
+          "ctso_email": "a@example.com",
+          "ctso_decimal": "1.5",
+          "ctso_float": "1.5",
+          "ctso_money": "1.5",
+          "ctso_choices": "[{\"Value\":100000000}]",
+          "ctso_filehidden_filename": "",
+          "ctso_filehidden_filetype": "",
+          "ctso_filehidden_record_id": "",
+          "ctso_filehidden_file_id": "",
+          "ctso_filehidden_file_change": "",
+          "ctso_filehidden_file_size": "",
+          "ctso_parent_name": "",
+          "ctso_parent": "",
+          "ctso_parent_entityname": ""
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upkind",
+          "match": {
+            "ctso_note": "dialog lookup <run>"
+          },
+          "columns": [
+            "ctso_memo",
+            "ctso_email",
+            "ctso_decimal",
+            "ctso_float",
+            "ctso_money",
+            "ctso_choices",
+            "ctso_file",
+            "ctso_parent"
+          ]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Kind Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_memo": "memo",
+            "ctso_email": "a@example.com",
+            "ctso_decimal": 1.5,
+            "ctso_float": 1.5,
+            "ctso_money": 1.5,
+            "ctso_choices": "100000000",
+            "ctso_file": null,
+            "ctso_parent": null
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "dropdown:lookup",
+      "input": {
+        "page": "/ctso-up-kind-dropdown/",
+        "query": {},
+        "fields": {
+          "ctso_note": "dropdown lookup <run>",
+          "ctso_memo": "memo",
+          "ctso_email": "a@example.com",
+          "ctso_decimal": "1.5",
+          "ctso_float": "1.5",
+          "ctso_money": "1.5",
+          "ctso_choices": "[{\"Value\":100000000}]",
+          "ctso_filehidden_filename": "",
+          "ctso_filehidden_filetype": "",
+          "ctso_filehidden_record_id": "",
+          "ctso_filehidden_file_id": "",
+          "ctso_filehidden_file_change": "",
+          "ctso_filehidden_file_size": "",
+          "ctso_parent": "",
+          "ctso_parent_entityname": "ctso_upparent"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upkind",
+          "match": {
+            "ctso_note": "dropdown lookup <run>"
+          },
+          "columns": [
+            "ctso_memo",
+            "ctso_email",
+            "ctso_decimal",
+            "ctso_float",
+            "ctso_money",
+            "ctso_choices",
+            "ctso_file",
+            "ctso_parent"
+          ]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": null,
+        "validation": ["Required parent is a required field."],
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "steps:all",
+      "input": {
+        "page": "/ctso-up-kind-steps/",
+        "query": {},
+        "fields": {
+          "ctso_note": "steps all <run>",
+          "ctso_choice": "",
+          "ctso_date": "",
+          "ctso_number": "",
+          "ctso_flag": "0"
+        },
+        "action": "NextButton",
+        "readBack": {
+          "table": "ctso_upreqb",
+          "match": {
+            "ctso_note": "steps all <run>"
+          },
+          "columns": ["ctso_choice", "ctso_date", "ctso_number", "ctso_flag"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": null,
+        "validation": [
+          "Required choice is a required field.",
+          "Required date is a required field.",
+          "Required number is a required field."
+        ],
+        "rows": []
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}
