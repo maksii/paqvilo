@@ -10,7 +10,7 @@ import { stripByteOrderMark } from '../local-file.mjs';
 import { duplicateYamlDiagnostics } from '../yaml-diagnostics.mjs';
 import { scaffoldWarning } from '../project-check.mjs';
 import YAML from 'yaml';
-import { jsonErrorLocation } from '../../mirage/lib/json-diagnostics.mjs';
+import { jsonErrorLocation } from '../json-diagnostics.mjs';
 import { validateAnalysisPolicy } from '../analysis/index.mjs';
 import {
   analysisBudget,

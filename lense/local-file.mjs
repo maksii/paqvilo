@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { jsonErrorLocation } from '../mirage/lib/json-diagnostics.mjs';
+import { jsonErrorLocation } from './json-diagnostics.mjs';
 
 // The legacy Windows resolver walks every path component with synchronous lstat.
 // Native resolution keeps the same canonical-path boundary without that walk.
