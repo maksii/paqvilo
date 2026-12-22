@@ -164,7 +164,7 @@ export interface SimulatorOptions extends ConfigurationSelection {
   stateFile?: string | null;
   /** A closed state file to copy when `stateFile` does not exist. */
   seedState?: string;
-  /** Folder for companion process records and logs. */
+  /** Folder for companion process records and logs. Default: the folder of the state file or the configuration. */
   stateDir?: string;
   persistence?: { journalThresholdBytes?: number; compactionIdleMs?: number } & JsonObject;
   /** A loopback address. Default: 127.0.0.1. */
@@ -210,6 +210,7 @@ export interface SimulatorOptions extends ConfigurationSelection {
   connections?: JsonObject;
   secrets?: JsonObject;
   localServices?: JsonObject | JsonObject[];
+  /** Companion services of a standalone runtime, in the shape of the project file. */
   companionServices?: JsonObject[];
   canvas?: JsonObject;
   codeApps?: JsonObject | JsonObject[];

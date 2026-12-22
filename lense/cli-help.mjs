@@ -101,7 +101,7 @@ const sharedOptionHelp = {
     dev: '  --path <urlpath>  optional first tab only',
     verify: '  --path <urlpath>  page to test',
     agent: '  --path <urlpath>  navigate: portal path to open',
-    'model-driven': '  --path <urlpath>  dev: start path of the app tab',
+    'model-driven': '  --path <urlpath>  start path of the app tab',
     'mirage dev': '  --path <urlpath>  optional first tab only',
     mirage: '  --path <urlpath>  dev: optional first tab only',
   },

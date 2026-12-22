@@ -3,21 +3,24 @@
 import { validateOperationOverrides } from './operation-catalogue.mjs';
 import { checkOperationOverrides } from './operation-override-route.mjs';
 import { collectPackExport } from './pack-exports.mjs';
-import { operationKey } from './startup-profiles.mjs';
+import { operationKey } from './operation-keys.mjs';
 
 const canonicalKeys = (entries) =>
   Object.fromEntries(Object.entries(entries ?? {}).map(([key, value]) => [operationKey(key), value]));
+/** How messages name a `setting` of a startup profile. Portals of one organization can combine several profiles. */
+export const profileField = (name, setting) => `Startup profile${name ? ' ' + name : ''}: ${setting}`;
 const SOURCES = { site: 'the operations setting', pack: 'a data pack' };
 
 /**
  * The operation modes under the administrator's choices. `setting` is the `operations` setting and `profile` the map of
- * the startup profile. `effective(overrides)` puts the choices over them: the host memoizes its catalogue on that object,
+ * the startup profile `profileName`. `effective(overrides)` puts the choices over them: the host memoizes its catalogue on that object,
  * so it stays the same one until something changes.
  */
-export function operationLayers({ packs = [], setting, profile } = {}) {
+export function operationLayers({ packs = [], setting, profile, profileName } = {}) {
   const pack = Object.fromEntries([...collectPackExport(packs, 'operationDefaults')].map(([k, v]) => [k, v.value]));
-  const layers = { pack, site: canonicalKeys(setting), profile: profile ?? {} };
-  for (const layer of Object.values(layers)) validateOperationOverrides(layer);
+  const layers = { pack, site: canonicalKeys(setting), profile: canonicalKeys(profile) };
+  const fields = { pack: 'operationDefaults', site: 'operations', profile: profileField(profileName, 'operations') };
+  for (const [name, layer] of Object.entries(layers)) validateOperationOverrides(layer, { at: fields[name] });
   let base, previous, merged;
   const rebuild = () => {
     base = { ...layers.pack, ...layers.site, ...layers.profile };

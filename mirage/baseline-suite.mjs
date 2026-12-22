@@ -8,6 +8,7 @@ import {
   ensureCaptureDestination,
 } from './baseline-paths.mjs';
 import { assertToolOptions, mirageToolUsage, toolArguments } from './tool-registry.mjs';
+import { nameChoices } from './lib/close-matches.mjs';
 import { readJsonOption } from './lib/path-options.mjs';
 /**
  * Baseline suite: capture every scenario of a matrix on one side into deterministic evidence
@@ -88,7 +89,9 @@ function validateScenarioDefinition(scenario, personas, ids) {
   ids.add(scenario.id);
   if (!Array.isArray(scenario.steps) || !scenario.steps.length) throw new Error(`Scenario ${scenario.id} needs steps.`);
   if (scenario.persona && !personas?.[scenario.persona])
-    throw new Error(`Scenario ${scenario.id} uses unknown persona ${scenario.persona}.`);
+    throw new Error(
+      `Scenario ${scenario.id} uses unknown persona ${scenario.persona}. ${nameChoices(scenario.persona, Object.keys(personas ?? {}), 'personas')}`,
+    );
   if (scenario.compareScreenshot !== undefined && typeof scenario.compareScreenshot !== 'boolean')
     throw new Error(`Scenario ${scenario.id} compareScreenshot must be a Boolean.`);
 }
@@ -653,7 +656,10 @@ async function mirageSide({ matrix, config, site, env, source, state, headed, wo
     url: owned.url,
     async persona(name) {
       const persona = matrix.personas?.[name];
-      if (!persona) throw new Error(`Unknown persona ${name}`);
+      if (!persona)
+        throw new Error(
+          `Unknown persona ${name}. ${nameChoices(name, Object.keys(matrix.personas ?? {}), 'personas')}`,
+        );
       if (persona.anonymous) {
         await identity.restore();
         return;

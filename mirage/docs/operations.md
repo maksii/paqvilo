@@ -54,6 +54,8 @@ root. The first of these that names an operation wins, with its whole entry:
 4. `operationDefaults` of the packs;
 5. the built-in default.
 
+- A key starts with `cloud-flow:`, `plugin-step:` or `server-logic:`. `mirage inspect`, `init --check` and every start
+  refuse another key, and an unknown mode, and name the setting with the profile, group or service it is in.
 - `activation: local-enabled` starts a flow that the Solution exports as Draft.
 - A plug-in step with the mode `placeholder` does not run, so a declarative rule that names it in `pluginSteps` runs in
   its place. The step needs no dummy handler.

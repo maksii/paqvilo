@@ -89,8 +89,9 @@ metadata and packs supply project behaviour. State writes follow the
   notices it within about a second and reads all sources again.
 - With several portals in one organization each portal reloads on its own, and the rows of the others stay.
 - What Mirage writes itself never starts a reload: the state file with its records, lock, journal and temporary files,
-  and the caches, file bytes, keys, evidence and traces beside it. Every other file in the folder of the state file is
-  watched, so a state file may lie beside sources.
+  the caches, file bytes, keys, evidence and traces beside it, and the process records and logs of companion services.
+  Every other file in the folder of the state file is watched, so a state file may lie beside sources. Lense makes the
+  same exception for a model-driven project.
 - Pages and other reads are answered from the previous sources until the new ones are complete. One response never mixes
   two versions. A page also does not wait while the reload saves. Web API reads can wait for the save, and writes wait
   until the new sources are in force.
@@ -136,7 +137,8 @@ metadata and packs supply project behaviour. State writes follow the
   record is gone (every web template, every table permission, the website record), the reload reports one
   `PORTAL_SOURCE_REMOVED` warning that lists the kinds and their previous counts; it goes away with the reload that
   finds them again.
-- Data packs load at startup. A pack file saved later is reported as `PACK_FILE_CHANGED` on both hosts; restart Mirage to use it.
+- Data packs load at startup. A pack file saved later is reported as `PACK_FILE_CHANGED` on both hosts; restart Mirage to
+  use it. A save by Mirage itself, of its state or of pack DATA, is not reported.
 
 Project files declare portals, Solutions, reference origins and explicit pack modules. They can also set the
 [port, state file and browser](../../docs/configuration.md#port-state-file-and-browser), with personal values in

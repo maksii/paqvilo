@@ -1,6 +1,6 @@
 // What `paqvilo mirage operations` accepts: its actions, choices and the options that belong together.
 import { unknownNameError } from '../lense/cli-contract.mjs';
-import { operationKey } from './lib/startup-profiles.mjs';
+import { operationKey } from './lib/operation-keys.mjs';
 import { TOOL_ACTIONS } from './tool-options.mjs';
 import { mirageToolUsage } from './tool-registry.mjs';
 

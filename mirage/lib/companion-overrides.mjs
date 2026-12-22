@@ -193,7 +193,8 @@ export async function attachCompanionOverrides(plan, { store, host, saveState, e
       delete store.companionScope;
     };
   }
-  if (Object.keys(plan.operations).length) checkOperationOverrides(plan.operations, host.operations, error);
+  if (Object.keys(plan.operations).length)
+    checkOperationOverrides(plan.operations, host.operations, error, { at: 'Companion services: operations' });
   const rebase = batchEdit(plan, store, editRuleBatch);
   const state = store.snapshot(undefined, { forkTables: true });
   rebase(state);

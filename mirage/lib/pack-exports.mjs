@@ -5,7 +5,8 @@ import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { validateEndpoints } from './extensions.mjs';
 import { choiceMessage } from './runtime-config.mjs';
-import { operationKey, operationMap } from './startup-profiles.mjs';
+import { operationKey } from './operation-keys.mjs';
+import { operationMap } from './startup-profiles.mjs';
 
 const GUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const isMap = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);

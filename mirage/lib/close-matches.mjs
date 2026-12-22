@@ -1,6 +1,7 @@
 // Suggestions for a name that does not exist: which of the known names it was probably meant to be.
 
 import { editDistance } from '../../lense/cli-contract.mjs';
+import { closestPersonaKeys } from './persona-search.mjs';
 
 const MAX_NAME = 200;
 
@@ -19,14 +20,17 @@ export function closeMatches(name, names) {
 
 const MAX_LISTED = 20;
 
-/** What to use instead of the unknown `name`: its close matches, then the `label` (a plural) there are. */
-export function nameChoices(name, names, label) {
+/**
+ * What to use instead of the unknown `name`: its close matches, then the `label` (a plural) there are. `close` is the
+ * word for the matches.
+ */
+export function nameChoices(name, names, label, { close: heading = 'Close matches' } = {}) {
   const known = [...new Set(names)];
   if (!known.length) return `No ${label} are configured.`;
   const matches = closeMatches(name, known);
   const rest = known.length - MAX_LISTED;
   const listed = known.slice(0, MAX_LISTED).join(', ') + (rest > 0 ? ` and ${rest} more` : '');
-  const close = matches.length ? `Close matches: ${matches.join(', ')}. ` : '';
+  const close = matches.length ? `${heading}: ${matches.join(', ')}. ` : '';
   return `${close}Available ${label}: ${listed}.`;
 }
 
@@ -49,3 +53,7 @@ export const unknownPortal = (project, id) =>
       'portals',
     )}`,
   );
+
+/** The persona keys to use instead of the unknown `key`, of `personas`: the closest first, and never hundreds. */
+export const personaChoices = (key, personas) =>
+  nameChoices(key, closestPersonaKeys(key, personas, personas.length), 'personas', { close: 'Closest keys' });

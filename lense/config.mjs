@@ -232,8 +232,23 @@ function readYamlFile(file, readText, cwd) {
   }
 }
 
+// Set by the toolkit for the processes it starts (preStart commands, companion services, dev servers, guarded .NET and
+// Functions hosts). Such a process may read the catalogue or run the CLI with the environment it got.
+export const CHILD_VARIABLES = [
+  'PAQVILO_PROCESS_MARKER',
+  'PAQVILO_STAGE_MARKER',
+  'PAQVILO_LAUNCHER',
+  'PAQVILO_OUTBOUND_REWRITES',
+  'PAQVILO_OUTBOUND_REPORT',
+  'PAQVILO_FUNCTIONS_SERVICES',
+  'PAQVILO_FUNCTIONS_SERVICE_BUS',
+  'PAQVILO_START_TOKEN_MATCH',
+  'PAQVILO_VAULT_FILE',
+];
+
 // Read directly by tools, scripts, Mirage and Code Apps, so they are not catalogue settings.
 const TOOL_VARIABLES = new Set([
+  ...CHILD_VARIABLES,
   'PAQVILO_DEBUG',
   'PAQVILO_KEEP_TEMP',
   'PAQVILO_XRM_SDK',

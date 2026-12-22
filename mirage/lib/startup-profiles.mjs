@@ -7,6 +7,7 @@ import { companionLogFile } from './companion-log.mjs';
 import { nodeHeapSetting, preStartSetting, startupTimeoutSetting } from './launch-settings.mjs';
 import { personaStartPath } from './persona-path.mjs';
 import { GUID_PATTERN } from './dataverse-settings.mjs';
+import { operationKey, operationKeyProblem, operationModeProblem, shownOperationKey } from './operation-keys.mjs';
 
 const id = (value) => typeof value === 'string' && /^[a-z0-9][a-z0-9._-]*$/i.test(value);
 function map(value, at, fields) {
@@ -123,7 +124,6 @@ function serviceOverrides(entry, field, outbound) {
     throw new Error(field + '.clientId requires a seeded app ID and entraAuthority: local.');
   assertManagedIdentity(entry, field);
   if (typeof admin !== 'boolean') throw new Error(field + '.admin must be boolean.');
-  map(operations, field + '.operations');
   ruleSwitches(pluginRules, field + '.pluginRules');
   map(pluginOutbound, field + '.pluginOutbound', ['rewrites']);
   const rewrites = [
@@ -150,7 +150,7 @@ function serviceOverrides(entry, field, outbound) {
     clientId,
     ...(managedIdentity && { managedIdentity }),
     admin,
-    operations,
+    operations: operationMap(operations, field + '.operations'),
     pluginRules,
     ...(entry.operationGroups && { operationGroups: groupNames(entry.operationGroups, field + '.operationGroups') }),
     rewrites,
@@ -158,7 +158,20 @@ function serviceOverrides(entry, field, outbound) {
   };
 }
 
-// Share the command, cwd and environment validation and pinned loopback probes with Code App dev servers.
+// Share the command, cwd and environment validation and pinned loopback probes with Code App dev servers. A refusal
+// names the setting as a service writes it.
+function serviceApps(apps, at) {
+  try {
+    return codeAppSettings(apps, at);
+  } catch (error) {
+    error.message = error.message
+      .replace('].devServer.', '].')
+      .replace('].localAppUrl ', '].readinessUrl ')
+      .replace('the app directory', 'the default folder of the service');
+    throw error;
+  }
+}
+
 export function companions(services, at, base, outbound) {
   const apps = list(services, at).map((entry, index) => {
     const field = at + '[' + index + ']';
@@ -190,7 +203,7 @@ export function companions(services, at, base, outbound) {
     const { name, command, cwd, env, timeoutMs } = entry;
     return { name, dir: '.', localAppUrl: readiness(entry, field), devServer: { command, cwd, env, timeoutMs } };
   });
-  return codeAppSettings(apps, at).map((app, index) => ({
+  return serviceApps(apps, at).map((app, index) => ({
     ...app,
     dir: path.resolve(base ?? '.'),
     dynamic: services[index].port === 0,
@@ -215,19 +228,18 @@ function validateDataverse(value, at) {
     throw new Error(at + '.port must be an integer from 0 to 65535.');
 }
 
-const OPERATION_KEY = /^(?:server-logic|cloud-flow|plugin-step):\S{1,250}$/;
-/** The spelling the operation catalogue uses: lower case, without braces. */
-export const operationKey = (key) => String(key).replace(/[{}]/g, '').toLowerCase();
-
 /** A map of operation keys to local configurations. The runtime checks each configuration against its operation. */
 export function operationMap(value, at) {
   map(value, at);
   return Object.fromEntries(
     Object.entries(value).map(([key, entry]) => {
-      if (!OPERATION_KEY.test(key))
-        throw new Error(at + '.' + key + ' must start with cloud-flow:, plugin-step: or server-logic: and name one.');
-      map(entry, at + '.' + key);
-      if (typeof entry.mode !== 'string') throw new Error(at + '.' + key + '.mode is required.');
+      const field = at + '.' + shownOperationKey(key);
+      const problem = operationKeyProblem(key);
+      if (problem) throw new Error(field + ' ' + problem);
+      map(entry, field);
+      if (typeof entry.mode !== 'string') throw new Error(field + '.mode is required.');
+      const refused = operationModeProblem(key, entry.mode);
+      if (refused) throw new Error(field + ': ' + refused);
       return [operationKey(key), entry];
     }),
   );
@@ -358,6 +370,8 @@ export function inheritProfile(profiles, name, label, chain = [name]) {
   return merged;
 }
 
+const whenGiven = (value, at, parse) => (value === undefined ? undefined : parse(value, at));
+
 export function startupProfiles(value, label, base, outbound) {
   map(value, label);
   return Object.fromEntries(
@@ -394,13 +408,14 @@ export function startupProfiles(value, label, base, outbound) {
       }
       const datasets = profileDatasets(profile.datasets ?? [], at + '.datasets');
       if (profile.dataverse !== undefined) validateDataverse(profile.dataverse, at + '.dataverse');
-      if (profile.operations !== undefined) map(profile.operations, at + '.operations');
+      const operations = whenGiven(profile.operations, at + '.operations', operationMap);
       if (profile.operationGroups !== undefined) groupNames(profile.operationGroups, at + '.operationGroups');
       if (profile.pluginRules !== undefined) ruleSwitches(profile.pluginRules, at + '.pluginRules');
-      const environmentVariables =
-        profile.environmentVariables === undefined
-          ? undefined
-          : launchEnvironment(profile.environmentVariables, at + '.environmentVariables');
+      const environmentVariables = whenGiven(
+        profile.environmentVariables,
+        at + '.environmentVariables',
+        launchEnvironment,
+      );
       const services = companions(profile.companionServices ?? [], at + '.companionServices', base, outbound);
       const preStart = preStartSetting(profile.preStart, at + '.preStart', base);
       return [
@@ -409,6 +424,7 @@ export function startupProfiles(value, label, base, outbound) {
           ...profile,
           name,
           datasets,
+          ...(operations && { operations }),
           environmentVariables,
           companionServices: services,
           ...(preStart && { preStart }),

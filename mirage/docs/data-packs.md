@@ -376,8 +376,9 @@ profiles:
   See [Outbound guard](#outbound-guard).
 - `stdin: pipe` lets a service end by itself when the runtime is killed: its standard input stays open, without data,
   until the runtime has ended. The default is `stdin: ignore`.
-- If your own code calls `createSimulator`, pass `stateDir` (for example `.paqvilo`) to record the service processes and
-  to allow `logFile`. `mirage serve`, `start` and `dev` always pass it.
+- If your own code calls `createSimulator`, service processes are recorded, and `logFile` is written, in the folder of
+  its state file. Pass `stateDir` to select another folder; without a state file or a configuration `logFile` needs it.
+  `mirage serve`, `start` and `dev` use `.paqvilo`.
 
 #### Outbound guard
 

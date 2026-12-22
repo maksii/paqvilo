@@ -212,7 +212,14 @@ const project = await createSimulator({ projectFile: './mirage.project.yml', por
   `dataverse: { port: 0 }` keeps the site's applications.
 - The runtime listens on a free port and keeps its state in memory, also when the configuration sets a port or a state
   file. Pass `port` and `stateFile` to change that. The state
-  of a runtime started by a command is never used. Pass `stateDir` to record companion processes and to keep their logs.
+  of a runtime started by a command is never used.
+- `companionServices` of a standalone runtime, and `companionServices` in the body of a `startupProfile` for a portal,
+  take the [shape of the configuration files](../mirage/docs/data-packs.md#companion-services). An invalid entry is
+  refused by name before anything starts. Operation groups belong to a configuration: list `operations` instead.
+  Relative paths start at `projectRoot`, by default the working directory.
+- `stateDir` is the folder for the process records and logs of companion services. By default it is the folder of the
+  `stateFile` you pass, else of the project's `stateFile`, else `.paqvilo` beside the configuration. Runtimes that run at
+  the same time need a `stateDir` each to keep the logs of their services apart.
 - `watch: false` in a project file also applies when the site links the project with `mirage.project`.
 - A site of a [shared organization](../mirage/docs/toolkit-integration.md#shared-organizations) starts alone. Add its
   siblings with `additionalPortals`.

@@ -106,7 +106,9 @@ resolved paths under `resolved` (programmatic: [`resolveCatalogue`](public-api.m
 as `-`. An undeclared `<SITE>` adds a site named in lower case (`PAQVILO_MY_SITE_SOURCE` adds `my_site`). Any other
 `PAQVILO_*` variable in `.env` or the shell is an error, except the tool variables read directly by scripts (such as
 `PAQVILO_DEBUG` and `PAQVILO_KEEP_TEMP`, or `PAQVILO_MIRAGE_NAME`, the instance name a Mirage runtime reports in its
-[identity](../mirage/docs/runtime-identity.md)). Boolean values accept `true/false`, `1/0`, `yes/no` and `on/off`.
+[identity](../mirage/docs/runtime-identity.md)) and the variables that Paqvilo sets for the processes it starts. A
+`preStart` command or a companion service can therefore run `paqvilo` or call `loadConfig` with its own environment.
+Boolean values accept `true/false`, `1/0`, `yes/no` and `on/off`.
 
 Linked worktrees do not inherit another checkout's `.env`. Keep the catalogue, its local file and `.env` in a shared
 external folder, select it with `--config`, and point `PAQVILO_REPO` (or `--repo`) at the current worktree. Refresh

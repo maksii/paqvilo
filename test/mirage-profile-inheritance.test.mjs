@@ -40,13 +40,13 @@ test('a profile inherits every setting of the profile it extends and overrides i
     `api: { extends: team, preset: other, datasets: [own], environmentVariables: { x_B: two } }
 team:
   extends: base
-  operations: { 'flow:one': { mode: exported }, 'flow:two': { mode: exported, activation: local-enabled } }
+  operations: { 'cloud-flow:one': { mode: exported }, 'cloud-flow:two': { mode: exported, activation: local-enabled } }
 base:
   startPath: /a/
   preset: core
   datasets: [common, extra]
   environmentVariables: { x_A: one, x_B: one }
-  operations: { 'flow:one': { mode: disabled, note: base } }
+  operations: { 'cloud-flow:one': { mode: disabled, note: base } }
   dataverse: { enabled: true, port: 0 }`,
   );
   const { api } = profiles;
@@ -60,8 +60,8 @@ base:
   );
   assert.deepEqual(api.environmentVariables, { x_A: 'one', x_B: 'two' });
   assert.deepEqual(api.operations, {
-    'flow:one': { mode: 'exported' },
-    'flow:two': { mode: 'exported', activation: 'local-enabled' },
+    'cloud-flow:one': { mode: 'exported' },
+    'cloud-flow:two': { mode: 'exported', activation: 'local-enabled' },
   });
   assert.deepEqual(api.dataverse, { enabled: true, port: 0 });
   assert.equal(profiles.base.preset, 'core');

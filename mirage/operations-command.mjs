@@ -2,7 +2,7 @@
 import { reportResult, unknownNameError } from '../lense/cli-contract.mjs';
 import { printable } from '../lense/printable.mjs';
 import { reportCliError } from './cli-output.mjs';
-import { operationKey } from './lib/startup-profiles.mjs';
+import { operationKey } from './lib/operation-keys.mjs';
 import { checkOperationsSyntax } from './operations-options.mjs';
 import { connectRuntime } from './testing/runtime.mjs';
 import { assertToolPaths, parseToolCommand } from './tool-options.mjs';
