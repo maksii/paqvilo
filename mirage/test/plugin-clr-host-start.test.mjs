@@ -239,7 +239,7 @@ for (const persistentHost of [false, true])
           (error) =>
             error.status === 503 &&
             error.code === 'LocalPluginHostUnavailable' &&
-            error.message === 'spawn EINVAL (invented refusal)' &&
+            /^spawn EINVAL(?:: the system did not start Silent\.exe\.)?$/.test(error.message) &&
             error.stack.includes('clr-spawn-refused-worker.mjs'),
         );
       } finally {
@@ -261,10 +261,18 @@ for (const persistentHost of [false, true])
     },
   );
 
-// Windows reports a program that a policy blocks as EPERM or EACCES, or as UNKNOWN for an error Node has no name for.
+// Windows reports a program that a policy blocks as EPERM or EACCES, or as UNKNOWN for an error Node has no name for. One
+// that an antivirus removed is missing.
+const BLOCKED =
+  'the system refused to start Silent.exe. An application control policy or an antivirus may block this program.';
 for (const persistentHost of [false, true])
-  for (const refusal of ['EPERM', 'EACCES', 'UNKNOWN'])
-    test(`a ${persistentHost ? 'pooled' : 'fresh'} CLR host the system does not let start (${refusal}) is named with the likely cause`, async (t) => {
+  for (const [refusal, outcome] of [
+    ['EPERM', BLOCKED],
+    ['EACCES', BLOCKED],
+    ['UNKNOWN', BLOCKED],
+    ['ENOENT', 'the system did not start Silent.exe.'],
+  ])
+    test(`a ${persistentHost ? 'pooled' : 'fresh'} CLR host the system does not start (${refusal}) is named without its path`, async (t) => {
       const runtime = await silentHostRuntime(t, { persistentHost }, null);
       runtime.launcher = null;
       const workers = [],
@@ -277,11 +285,8 @@ for (const persistentHost of [false, true])
             assert.equal(error.status, 503);
             assert.equal(error.code, 'LocalPluginHostUnavailable');
             // Callers of the API get the message: it names the file without its local path.
-            assert.equal(
-              error.message,
-              `spawn ${refusal} (invented refusal): the system refused to start Silent.exe. An application control policy or an antivirus may block this program.`,
-            );
-            assert.match(error.stack, /clr-spawn-refused-worker\.mjs/);
+            assert.equal(error.message, `spawn ${refusal}: ${outcome}`);
+            assert.match(error.stack, /Caused by: Error: spawn .*node:internal\/child_process/s);
             return true;
           },
         );
@@ -289,10 +294,12 @@ for (const persistentHost of [false, true])
         restore();
       }
       await Promise.all(workers);
-      const [refused, ...others] = notes.filter((note) => note.code === 'PLUGIN_CLR_HOST_REFUSED');
-      assert.equal(others.length, 0);
-      assert.equal(refused.severity, 'error');
-      assert.ok(refused.message.includes(path.dirname(runtime.directory)), 'the diagnostic has the whole path');
+      const refused = notes.filter((note) => note.code === 'PLUGIN_CLR_HOST_REFUSED');
+      assert.deepEqual(
+        refused.map((note) => [note.severity, note.message.includes(path.dirname(runtime.directory))]),
+        outcome === BLOCKED ? [['error', true]] : [],
+        'the diagnostic has the whole path',
+      );
       assert.deepEqual(clrHostPoolStatus(), []);
     });
 

@@ -7,7 +7,6 @@ import { companionReader } from './companion-credentials.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs/promises';
 import syncFs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
@@ -733,23 +732,46 @@ function clrManifestAssemblies(files, hostName) {
   return assemblies;
 }
 /**
- * Runs `compile(names, cwd)` in a private temporary folder with copies of `files`, whose bare names it gets. The .NET
+ * Removes a folder of this process. One that another process still reads (an antivirus or indexer scan) stays, and the
+ * first start after this process ended removes it (clr-cache-owner.mjs): it changes no result.
+ */
+function discardClrDirectory(directory) {
+  try {
+    syncFs.rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 });
+    releaseClrDirectory(directory);
+  } catch {
+    /* The caller's own result or failure stays the reported one. */
+  }
+}
+/**
+ * Runs `compile(names, cwd)` in a private folder of the cache with copies of `files`, whose bare names it gets. The .NET
  * Framework compiler splits the value of /reference at a comma or a semicolon and reads `name=` as an alias, and quotes
  * do not change that: a bare name keeps the project path out of it. The folder holds nothing else, because the compiler
  * looks for the framework's own references in its working folder first.
  */
-function inCompileFolder(files, compile) {
-  const cwd = syncFs.mkdtempSync(path.join(os.tmpdir(), 'paqvilo-csc-'));
+function inCompileFolder(cacheParent, files, compile) {
+  const cwd = makeClrDirectory(cacheParent, 'clr-run-');
   try {
     const names = files.map((file) => path.basename(file));
     for (const [index, file] of files.entries()) syncFs.copyFileSync(file, path.join(cwd, names[index]));
     return compile(names, cwd);
   } finally {
-    syncFs.rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 });
+    discardClrDirectory(cwd);
   }
 }
 /** The host compiler run for `defines` into `folder`: the SDK's csc under .NET, else the .NET Framework compiler. */
-function clrHostCompiler({ toolchain, inputs, compilerFile, run, timeout, sourceFile, sdkFile, hostName, workflow }) {
+function clrHostCompiler({
+  toolchain,
+  inputs,
+  compilerFile,
+  run,
+  timeout,
+  sourceFile,
+  sdkFile,
+  hostName,
+  workflow,
+  cacheParent,
+}) {
   if (inputs)
     return (defines, folder) =>
       dotnetCompile({ ...toolchain, dotnet: compilerFile }, inputs, {
@@ -762,7 +784,7 @@ function clrHostCompiler({ toolchain, inputs, compilerFile, run, timeout, source
         timeout,
       });
   return (defines, folder) =>
-    inCompileFolder([sourceFile, sdkFile, ...workflow], ([source, ...references], cwd) =>
+    inCompileFolder(cacheParent, [sourceFile, sdkFile, ...workflow], ([source, ...references], cwd) =>
       run(
         compilerFile,
         [
@@ -874,6 +896,7 @@ export function buildClrRuntime(descriptor, { assembly, sdk, dependencies = [], 
     const files = snapshotClrOriginals(directory, originals, nameOf);
     const executable = path.join(directory, 'paqvilo-plugin-host.exe'),
       sourceFile = path.join(directory, 'paqvilo-plugin-host.cs');
+    if (!dotnet && descriptor.persistentHost !== true) requireStartablePath(executable);
     syncFs.writeFileSync(sourceFile, source, { flag: 'wx' });
     const hostName = path.basename(executable),
       compilerFile = compiler ?? toolchain.compiler;
@@ -893,6 +916,7 @@ export function buildClrRuntime(descriptor, { assembly, sdk, dependencies = [], 
       sdkFile: files[1].path,
       workflow: workflowFiles.map((file) => file.path),
       hostName,
+      cacheParent,
     });
     // The ILogger, IFeatureControlService(2) and IManagedIdentityService classes compile when the SDK declares them.
     const services = clrServiceDefines(sdkTypes);
@@ -950,15 +974,19 @@ export function buildClrRuntime(descriptor, { assembly, sdk, dependencies = [], 
     // This newly created directory belongs only to this preparation attempt.
     // Preserve the original preparation failure if Windows delays handle release.
     const relative = path.relative(cacheParent, directory);
-    if (relative && !relative.startsWith('..') && !path.isAbsolute(relative))
-      try {
-        syncFs.rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 });
-        releaseClrDirectory(directory);
-      } catch {
-        /* The preparation failure stays the reported error. */
-      }
+    if (relative && !relative.startsWith('..') && !path.isAbsolute(relative)) discardClrDirectory(directory);
     throw cause;
   }
+}
+/**
+ * A fresh host runs from the runtime folder (a pooled one from a copy with a shorter path). .NET Framework ends a program
+ * without a word when the path of its configuration file reaches the Windows limit, so the length is reported here.
+ */
+function requireStartablePath(executable) {
+  if (`${executable}.config`.length < 260) return;
+  fail(
+    `The CLR host cannot start: its path is ${executable.length} characters long. Use a shorter project or cache path.`,
+  );
 }
 /** A new runtime directory; a cache path too long for one is reported by its length. */
 function makeRuntimeDirectory(cacheParent, prefix) {
@@ -2720,18 +2748,21 @@ function workerFault(cause, message = cause?.message ?? String(cause)) {
 const REFUSED_START_CODES = new Set(['EACCES', 'EPERM', 'UNKNOWN']);
 /**
  * The fault of a worker that failed. The compiled .NET Framework host (no launcher) is a new, unsigned program: a refused
- * start of it names the file and the likely cause, and its path only in the diagnostic, since the fault reaches API callers.
+ * start of it names the file and the likely cause. The fault reaches API callers, and Node puts the whole path into some
+ * of these errors (`spawn <path> EACCES`): it is worded from the code, and only the diagnostic has the path.
  */
 function hostWorkerFault(cause, { executable, launcher }, diagnostic) {
-  if (launcher || !REFUSED_START_CODES.has(cause?.code) || !String(cause.syscall).startsWith('spawn'))
-    return workerFault(cause);
+  if (launcher || !cause?.code || !String(cause.syscall).startsWith('spawn')) return workerFault(cause);
+  const failure = `spawn ${cause.code}`,
+    name = path.basename(executable);
+  if (!REFUSED_START_CODES.has(cause.code)) return workerFault(cause, `${failure}: the system did not start ${name}.`);
   const reason = 'An application control policy or an antivirus may block this program.';
   diagnostic({
     code: 'PLUGIN_CLR_HOST_REFUSED',
     severity: 'error',
-    message: `The system refused to start the plug-in host ${executable} (${cause.message}). ${reason}`,
+    message: `The system refused to start the plug-in host ${executable} (${failure}). ${reason}`,
   });
-  return workerFault(cause, `${cause.message}: the system refused to start ${path.basename(executable)}. ${reason}`);
+  return workerFault(cause, `${failure}: the system refused to start ${name}. ${reason}`);
 }
 
 function startClrWorker(pooled, data) {

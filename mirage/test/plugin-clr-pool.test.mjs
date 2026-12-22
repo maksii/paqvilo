@@ -1010,7 +1010,6 @@ function watchStartedWorkers(t) {
   return { terminate, exit };
 }
 
-// Writes an invented assembly and a copy of the protocol host into a folder; returns the runtime fields that list them.
 /** Compiles an invented host that answers every line with a result. */
 async function writeProtocolHost(root, executable) {
   const source = path.join(root, 'Protocol.cs');
@@ -1020,6 +1019,7 @@ async function writeProtocolHost(root, executable) {
   );
   compileClr(source, executable, { target: 'exe' });
 }
+// Writes an invented assembly and a copy of the protocol host into a folder; returns the runtime fields that list them.
 async function stageProtocolFiles(directory, executable) {
   const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
   const assembly = path.join(directory, 'Original.dll'),

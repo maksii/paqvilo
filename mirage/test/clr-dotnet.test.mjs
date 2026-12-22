@@ -121,6 +121,23 @@ test('the probe builds in its private folder pinned to the chosen SDK and keeps 
   assert.equal(compile.at(-1), 'Host.cs');
 });
 
+test('every reference below a folder whose name has a comma, a semicolon or an equals sign is quoted', () => {
+  const [plain, packaged, sdk] = [
+    '/packs/System.Runtime.dll',
+    '/home/Contoso, Ltd/nuget/System.ServiceModel.Primitives.dll',
+    '/projects/a=b; c/Microsoft.Xrm.Sdk.dll',
+  ];
+  const compile = dotnetCompile(
+    { dotnet: 'dotnet' },
+    { csc: 'csc.dll', compile: [plain, packaged] },
+    { out: 'Host.exe', target: 'exe', sources: ['Host.cs'], references: [sdk], run: (file, args) => args },
+  );
+  assert.deepEqual(
+    compile.filter((argument) => argument.startsWith('/reference:')),
+    [`/reference:${plain}`, `/reference:"${packaged}"`, `/reference:"${sdk}"`],
+  );
+});
+
 test('a failed restore names the packages it needs and the last lines of the build output', (t) => {
   const run = () => ({
     status: 1,

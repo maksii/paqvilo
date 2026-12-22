@@ -668,9 +668,17 @@ use, or on Windows without a .NET SDK, restore it ahead of time. Windows uses th
 `net6.0`. A package continues to supply its own dependencies.
 
 A reference to an older version of the SDK, of an assembly in the package or of this `Newtonsoft.Json` binds the version
-that is supplied, so a plug-in built with an earlier SDK runs unchanged and a package needs no binding redirects. A
-reference to a newer version than the supplied one is refused. An assembly .NET Framework has itself, such as
-`System.Net.Http`, comes from there and not from the package.
+that is supplied, so a plug-in built with an earlier SDK runs here and a package needs no binding redirects. A reference
+to a newer version than the supplied one is refused. On Windows this applies to assemblies with a strong name only:
+without one, .NET Framework ignores the version and binds the supplied file. An assembly .NET Framework has itself, such
+as `System.Net.Http`, comes from there and not from the package.
+
+A plug-in can embed an assembly and load it in its own `AppDomain.AssemblyResolve` handler. On Windows that handler is
+asked before an older reference with a strong name gets the supplied version, so the plug-in keeps its own copy. On macOS
+and Linux .NET binds the supplied version first and asks the handler only when none fits.
+
+These are the rules of the local host. How the Dataverse sandbox treats versions has not been recorded, so test a package
+with mixed versions in Dataverse.
 
 An explicit sandbox folder replaces the default. Use an empty folder to disable it, or put your required
 `Newtonsoft.Json.dll` there along with any other dependencies. Set

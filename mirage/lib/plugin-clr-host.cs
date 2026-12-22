@@ -482,7 +482,14 @@ public static class PaqviloPluginHost {
  // of the same assembly beside the host, as on modern .NET.
  // This event is raised only for a reference .NET Framework could not bind itself. A configuration file would come first
  // and put a package's System.Net.Http, which can have its own transport, in place of the one the HTTP check covers.
+ //
+ // The host is the last resort: a plug-in that embeds an assembly and loads it in its own handler keeps getting that copy.
+ // .NET Framework asks the handlers in the order they were added, and a plug-in can add one at any time, so each one is
+ // asked from here first. Only the field of the event lists them.
+ static readonly FieldInfo Handlers=typeof(AppDomain).GetField("_AssemblyResolve",BindingFlags.NonPublic|BindingFlags.Instance);
+ static readonly ResolveEventHandler LastResort=ResolveNewer;
  static Assembly ResolveNewer(object sender,ResolveEventArgs request){
+  foreach(ResolveEventHandler handler in ((Delegate)Handlers.GetValue(AppDomain.CurrentDomain)).GetInvocationList()){var own=handler==LastResort?null:handler(sender,request);if(own!=null)return own;}
   var wanted=new AssemblyName(request.Name);if(wanted.Version==null||ExactVersions.Contains(wanted.Name,StringComparer.OrdinalIgnoreCase))return null;
   var file=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,wanted.Name+".dll");AssemblyName found;
   try{found=AssemblyName.GetAssemblyName(file);}catch(Exception){return null;}
@@ -511,7 +518,7 @@ public static class PaqviloPluginHost {
 #endif
   Input=new StreamReader(Console.OpenStandardInput(),new System.Text.UTF8Encoding(false));Output=new StreamWriter(Console.OpenStandardOutput(),new System.Text.UTF8Encoding(false));Console.SetOut(TextWriter.Null);Console.SetError(TextWriter.Null);
 #if !PAQVILO_CORECLR
-  AppDomain.CurrentDomain.AssemblyResolve+=ResolveNewer;
+  AppDomain.CurrentDomain.AssemblyResolve+=LastResort;
 #endif
   SandboxCulture();InstallOutboundPolicy();Send(new {kind="ready"});
   // The reader routes SDK answers to their waiting callers and runs every invocation on its own thread, so a nested Execute

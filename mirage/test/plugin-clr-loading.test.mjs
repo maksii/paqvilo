@@ -3,22 +3,30 @@
 // SDK assemblies are in the sandbox. Invented assemblies, types and names only.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
+import syncFs from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { inspectAssembly } from '../lib/clr-assembly-reader.mjs';
+import { sweepClrDirectories } from '../lib/clr-cache-owner.mjs';
 import { dotnetBuildInputs } from '../lib/clr-dotnet.mjs';
 import { nugetPackageFiles } from '../lib/clr-nuget.mjs';
 import { clrToolchain } from '../lib/clr-toolchain.mjs';
 import { zipOf } from '../lib/dataverse-solutions.mjs';
-import { buildClrRuntime, closeClrHostPool, executeClrPlugin, prepareClrRuntime } from '../lib/plugin-clr.mjs';
+import {
+  buildClrRuntime,
+  closeClrHostPool,
+  clrHostCount,
+  executeClrPlugin,
+  prepareClrRuntime,
+} from '../lib/plugin-clr.mjs';
 import { readSandboxAssemblies, resolveXrmSdk, uploadedClrRuntime } from '../lib/plugin-uploaded.mjs';
 import { createSimulator } from '../server.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.mjs';
-import { CLR_SKIP, clrSdk, compileClr, strongNameKey } from './fixtures/clr-sdk.mjs';
+import { CLR_FRAMEWORK, CLR_SKIP, clrSdk, compileClr, retypeClrRuntime, strongNameKey } from './fixtures/clr-sdk.mjs';
 import { disableSteps, pluginFixture, pluginId, registerAssemblyFile } from './plugin-fixture.mjs';
 
 const id = (n) => `10000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -215,6 +223,62 @@ test(
   },
 );
 
+test(
+  'a plug-in that loads an older assembly it embeds gets that copy, and other references the supplied version',
+  { skip: CLR_SKIP || (!CLR_FRAMEWORK && 'modern .NET binds the supplied newer version before it asks a plug-in') },
+  async (t) => {
+    const root = await folder(t),
+      keyFile = strongNameKey(path.join(root, 'ctso.snk')),
+      [older, newer] = ['1.0.0.0', '2.0.0.0'];
+    const library = (name, value) =>
+      build(
+        root,
+        'Ctso.' + name,
+        `${version(value)}namespace Ctso { public static class ${name} { public static string Version() { return "${name} ${value}"; } } }`,
+        { into: value, keyFile },
+      );
+    const names = ['Early', 'Late', 'Shared'];
+    const [early, late, shared] = await Promise.all(names.map((name) => library(name, older)));
+    const supplied = await Promise.all(names.map((name) => library(name, newer)));
+    // The host serves both plug-ins. Each one adds a handler of its own, before its first use or while it runs, that knows
+    // the assembly it embeds only.
+    const embedded = async (file) =>
+      `(sender, request) => new System.Reflection.AssemblyName(request.Name).Name == "${path.parse(file).name}" ? System.Reflection.Assembly.Load(Convert.FromBase64String("${(await fs.readFile(file)).toString('base64')}")) : null;`;
+    const assembly = await build(
+      root,
+      'Contoso.Plugins',
+      `using System; using System.Runtime.CompilerServices; using Microsoft.Xrm.Sdk;
+namespace Contoso {
+  public sealed class Probe : IPlugin {
+    static Probe() { AppDomain.CurrentDomain.AssemblyResolve += ${await embedded(early)} }
+    public void Execute(IServiceProvider services) { ((ITracingService)services.GetService(typeof(ITracingService))).Trace(Ctso.Early.Version()); }
+  }
+  public sealed class Second : IPlugin {
+    public void Execute(IServiceProvider services) {
+      AppDomain.CurrentDomain.AssemblyResolve += ${await embedded(late)}
+      Use((ITracingService)services.GetService(typeof(ITracingService)));
+    }
+    [MethodImpl(MethodImplOptions.NoInlining)] static void Use(ITracingService trace) { trace.Trace(Ctso.Late.Version()); trace.Trace(Ctso.Shared.Version()); }
+  }
+}`,
+      { references: [clrSdk(), early, late, shared] },
+    );
+    const uploaded = await runUploaded(root, assembly, { packaged: supplied });
+    assert.deepEqual(uploaded.traces, ['Early 1.0.0.0']);
+    const described = await prepareClrRuntime(
+      descriptor(root, { dependencies: names.map((name) => `${newer}/Ctso.${name}.dll`) }),
+    );
+    assert.deepEqual(tracesOf(described), ['Early 1.0.0.0']);
+    for (const runtime of [uploaded.runtime, described]) {
+      assert.deepEqual(tracesOf(retypeClrRuntime(runtime, { typeName: 'Contoso.Second' })), [
+        'Late 1.0.0.0',
+        'Shared 2.0.0.0',
+      ]);
+      assert.equal(clrHostCount([runtime]), 1, 'one host served both plug-ins');
+    }
+  },
+);
+
 // @test-kind security: the HTTP check of a CLR host covers the HTTP client of the runtime, so a package's own System.Net.Http never replaces it
 test('a System.Net.Http in the package does not replace the checked HTTP client', { skip: CLR_SKIP }, async (t) => {
   const root = await folder(t);
@@ -291,15 +355,8 @@ test(
   },
 );
 
-/** Builds the host with an empty compile cache below `cacheRoot` and runs Contoso.Probe there: its traces. */
-async function buildAndRun(root, cacheRoot) {
-  const assembly = await build(root, 'Contoso.Plugins', plugin('trace.Trace("ran");'), { references: [clrSdk()] });
-  const read = async (file) => ({ path: file, bytes: await fs.readFile(file) });
-  const runtime = buildClrRuntime(
-    descriptor(root, { cacheRoot }),
-    { assembly: await read(assembly), sdk: await read(clrSdk()) },
-    { compileCache: path.join(root, 'compiled') },
-  );
+/** Runs a prepared plug-in: its traces. */
+function tracesOf(runtime) {
   const traces = [];
   executeClrPlugin(
     runtime,
@@ -309,12 +366,60 @@ async function buildAndRun(root, cacheRoot) {
   return traces;
 }
 
+/** Builds the host with an empty compile cache below `cacheRoot` and runs Contoso.Probe there: its traces. */
+async function buildAndRun(root, cacheRoot, { run, ...overrides } = {}) {
+  const assembly = await build(root, 'Contoso.Plugins', plugin('trace.Trace("ran");'), { references: [clrSdk()] });
+  const read = async (file) => ({ path: file, bytes: await fs.readFile(file) });
+  return tracesOf(
+    buildClrRuntime(
+      descriptor(root, { cacheRoot, ...overrides }),
+      { assembly: await read(assembly), sdk: await read(clrSdk()) },
+      { compileCache: path.join(root, 'compiled'), ...(run && { run }) },
+    ),
+  );
+}
+
 test(
   'the host is built below a folder whose name has a comma, a semicolon and an equals sign',
   { skip: CLR_SKIP },
   async (t) => {
     const root = await folder(t);
     assert.deepEqual(await buildAndRun(root, path.join(root, 'OneDrive - Contoso, Ltd', 'a=b; c')), ['ran']);
+  },
+);
+
+test(
+  'a file of the compiler folder that another process holds does not fail the build, and a later start removes the folder',
+  { skip: CLR_SKIP || (!CLR_FRAMEWORK && 'only the .NET Framework compiler gets a folder of its own') },
+  async (t) => {
+    const root = await folder(t),
+      cache = path.join(root, 'cache');
+    // As a scanner that allows no other use: Windows refuses to remove the file until it is closed.
+    const UV_FS_O_EXLOCK = 0x10000000;
+    let held;
+    ownedFixture(t).add(() => held !== undefined && syncFs.closeSync(held));
+    const run = (command, args, options) => {
+      const result = spawnSync(command, args, options);
+      held ??= syncFs.openSync(
+        path.join(options.cwd, 'Microsoft.Xrm.Sdk.dll'),
+        syncFs.constants.O_RDONLY | UV_FS_O_EXLOCK,
+      );
+      return result;
+    };
+    assert.deepEqual(await buildAndRun(root, cache, { run }), ['ran']);
+    closeClrHostPool();
+    const [left, ...others] = (await fs.readdir(cache)).filter((name) => name.startsWith('clr-run-'));
+    assert.deepEqual([typeof left, others], ['string', []]);
+    syncFs.closeSync(held);
+    held = undefined;
+    // This process has ended when the next start looks.
+    const record = path.join(
+      cache,
+      (await fs.readdir(cache)).find((name) => name.startsWith('owner-')),
+    );
+    await fs.writeFile(record, JSON.stringify({ ...JSON.parse(await fs.readFile(record, 'utf8')), pid: 2 ** 30 }));
+    assert.ok((await sweepClrDirectories(cache)).removed.includes(left));
+    assert.deepEqual(await fs.readdir(cache), []);
   },
 );
 
@@ -343,6 +448,26 @@ test(
       await assert.rejects(buildAndRun(root, longPath(root, length)), {
         message: `The CLR runtime folder cannot be created: its path is ${whole} characters long. Use a shorter project or cache path.`,
       });
+  },
+);
+
+test(
+  'a cache path too long for a host that runs from its runtime folder is reported by its length',
+  { skip: CLR_SKIP || (!CLR_FRAMEWORK && 'only .NET Framework has this limit') },
+  async (t) => {
+    const root = await folder(t),
+      fresh = { persistentHost: false };
+    assert.deepEqual(await buildAndRun(root, longPath(root, 175), fresh), ['ran']);
+    for (const [length, whole] of [
+      [176, 253],
+      [190, 267],
+    ]) {
+      const cacheRoot = longPath(root, length);
+      await assert.rejects(buildAndRun(root, cacheRoot, fresh), {
+        message: `The CLR host cannot start: its path is ${whole} characters long. Use a shorter project or cache path.`,
+      });
+      assert.deepEqual(await fs.readdir(cacheRoot), [], 'nothing of the runtime stays');
+    }
   },
 );
 
@@ -398,7 +523,10 @@ async function createThroughProject(t, fixture, initial, project, options = {}) 
   const result = {
     status: response.status,
     note: app.store.snapshot().tables.fx_widget?.at(-1)?.fx_note ?? null,
-    failure: diagnostics.find((note) => note.code === 'PLUGIN_CLR_LOAD_FAILED')?.message ?? null,
+    // A descriptor that cannot be prepared leaves its step to the uploaded assembly, which would hide the failure.
+    failure:
+      diagnostics.find((note) => ['PLUGIN_CLR_LOAD_FAILED', 'PLUGIN_CLR_PREPARATION_FAILED'].includes(note.code))
+        ?.message ?? null,
   };
   await app.close();
   return result;

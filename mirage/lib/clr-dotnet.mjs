@@ -191,6 +191,10 @@ export function dotnetBuildInputs(
   return inputs;
 }
 
+// The compiler splits an unquoted value at a comma or a semicolon and reads `name=` as an alias. The SDK reference lies
+// below the project folder and the packages below the NuGet folder: both can have them in a name.
+const referenceArgument = (reference) => '/reference:' + (/[,;=]/.test(reference) ? `"${reference}"` : reference);
+
 /** The dotnet arguments that start the SDK's C# compiler against the .NET reference assemblies (csc options follow). */
 const dotnetCompilerArguments = (inputs) => [
   'exec',
@@ -199,12 +203,8 @@ const dotnetCompilerArguments = (inputs) => [
   '/nostdlib+',
   '/nologo',
   '/deterministic+',
-  ...inputs.compile.map((reference) => '/reference:' + reference),
+  ...inputs.compile.map(referenceArgument),
 ];
-
-// The compiler splits an unquoted value at a comma or a semicolon and reads `name=` as an alias. The SDK reference lies
-// below the project folder, whose name can have them.
-const referenceArgument = (reference) => '/reference:' + (/[,;=]/.test(reference) ? `"${reference}"` : reference);
 
 /**
  * Runs the SDK's C# compiler: `target` (exe or library) into `out` from `sources`, against the .NET reference assemblies
