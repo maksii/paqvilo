@@ -10,13 +10,15 @@
 //   { lane: 'sdk', fetchXml | condition, user }     one RetrieveMultiple of a plug-in -> error or rows
 //   { lane: 'bind', via, method, body }             a write whose body binds ctso_region, then its row read back
 //   { lane: 'update-multiple', via, targets }       UpdateMultiple whose targets are all one row, then the row
-//   { lane: 'update-child', before, targets }       the same on a child row with two text columns
+//   { lane: 'update-child', message, before, targets } the same, or UpsertMultiple, on a child row with two text columns;
+//                                                  without `before` on a row that does not exist
 //   { lane: 'ref', target }                         PUT of the child's parent $ref, then its parent
 //   { lane: 'message', method, path, body }         one unbound or bound message of the Dataverse Web API
 //   { lane: 'soap', request, envelope, rows, table } one SOAP Execute over the named rows -> its result or fault, and
 //                                                  after a delete the names of the rows left
 //   { lane: 'request', method, path, body, signedIn } one page request -> status, and what kind of error page it is
-// A case may name the parent and child tables' permissions (`family`) and the visitor's web roles (`roles`).
+// A case may name the parent and child tables' permissions (`family`), the visitor's web roles (`roles`) and the rows of
+// the later recording (`named`).
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -110,7 +112,9 @@ const lanes = {
     await site.app.reload();
     const { status, text } = await site.page(input.page, input.query);
     if (status !== 200) return { status };
-    return { status, parts: labelledParts(PRINTED.exec(text)?.[1] ?? text) };
+    // An address the page printed starts with the site's origin.
+    const printed = (PRINTED.exec(text)?.[1] ?? text).replaceAll(site.app.url, '<origin>');
+    return { status, parts: labelledParts(printed) };
   },
   async subgrid(site, input) {
     const { text } = await site.page(input.page, input.query);
@@ -270,19 +274,26 @@ export const projectChild = (body) => ({
 
 Object.assign(lanes, {
   async 'update-child'(site, input) {
-    const target = `ctso_upchildren(${CHILD})`;
-    await site.organization('PATCH', target, { body: { ...input.before, statecode: 0, statuscode: 1 } });
-    const sent = await site.organization('POST', 'ctso_upchildren/Microsoft.Dynamics.CRM.UpdateMultiple', {
+    // Without `before` the row does not exist yet.
+    const id = input.before ? CHILD : randomUUID(),
+      target = `ctso_upchildren(${id})`;
+    if (input.before)
+      await site.organization('PATCH', target, { body: { ...input.before, statecode: 0, statuscode: 1 } });
+    const message = input.message ?? 'UpdateMultiple';
+    const sent = await site.organization('POST', `ctso_upchildren/Microsoft.Dynamics.CRM.${message}`, {
       body: {
         Targets: input.targets.map((values) => ({
           '@odata.type': 'Microsoft.Dynamics.CRM.ctso_upchild',
-          ctso_upchildid: CHILD,
+          ctso_upchildid: id,
           ...values,
         })),
       },
     });
     const after = await site.organization('GET', `${target}?$select=${input.columns}`);
-    return { ...projectNamedWrite(sent.status, sent.body), row: projectChild(after.body) };
+    return {
+      ...projectNamedWrite(sent.status, sent.body),
+      row: after.status === 404 ? null : projectChild(after.body),
+    };
   },
   async ref(site, input) {
     const target = `ctso_upchildren(${CHILD})`;
@@ -334,12 +345,12 @@ export function openUpstreamReplay() {
   const sites = new Map();
   return {
     async run(input) {
-      const { observed, settings = {}, family, roles } = input;
-      const key = JSON.stringify([observed, settings, family, roles]);
+      const { observed, settings = {}, family, roles, named } = input;
+      const key = JSON.stringify([observed, settings, family, roles, named]);
       if (!sites.has(key)) {
         // The recorded pages of these suites; each case writes its own template into its page.
         const pages = Object.fromEntries(RECORDED_PAGES.map((name) => [name, '']));
-        sites.set(key, await openUpstreamSite({ observed, settings, pages, family, roles }));
+        sites.set(key, await openUpstreamSite({ observed, settings, pages, family, roles, named }));
       }
       return lanes[input.lane](sites.get(key), input);
     },
@@ -362,4 +373,5 @@ const RECORDED_PAGES = [
   'ctso-up-secret',
   'ctso-up-text',
   'ctso-up-unclosed',
+  'ctso-up-more',
 ];

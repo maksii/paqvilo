@@ -725,5 +725,94 @@
   },
   "upstream-visitor-text#L7-compare:ctso_upnotc": {
     "/parts/T1": "A comparison reads an assigned text column of the visitor as its encoded text, although it prints raw; Mirage compares the stored text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-fetchxml-values#fetchxml-append:amp": {
+    "/parts/text": "Raw text inside fetchxml that breaks the XML prints the message of the .NET XML reader with its position; Mirage prints its own wording (recorded 2026-12-22, two runs)."
+  },
+  "upstream-fetchxml-values#fetchxml-append:quote": {
+    "/parts/text": "Raw text inside fetchxml that breaks the XML prints the message of the .NET XML reader with its position; Mirage prints its own wording (recorded 2026-12-22, two runs)."
+  },
+  "upstream-fetchxml-values#fetchxml-decode:amp": {
+    "/parts/text": "Raw text inside fetchxml that breaks the XML prints the message of the .NET XML reader with its position; Mirage prints its own wording (recorded 2026-12-22, two runs)."
+  },
+  "upstream-fetchxml-values#fetchxml-decode:quote": {
+    "/parts/text": "Raw text inside fetchxml that breaks the XML prints the message of the .NET XML reader with its position; Mirage prints its own wording (recorded 2026-12-22, two runs)."
+  },
+  "upstream-fetchxml-values#fetchxml-include:amp": {
+    "/parts/text": "Raw text inside fetchxml that breaks the XML prints the message of the .NET XML reader with its position; Mirage prints its own wording (recorded 2026-12-22, two runs)."
+  },
+  "upstream-fetchxml-values#fetchxml-include:quote": {
+    "/parts/text": "Raw text inside fetchxml that breaks the XML prints the message of the .NET XML reader with its position; Mirage prints its own wording (recorded 2026-12-22, two runs)."
+  },
+  "upstream-fetchxml-values#fetchxml-user-direct:ctso_upnotb": {
+    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element and distinct only as the query wrote it, for a Global permission; Mirage writes distinct=\"true\" and no count or page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-fetchxml-values#fetchxml-user-direct:ctso_upnote": {
+    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element and distinct only as the query wrote it, for a Global permission; Mirage writes distinct=\"true\" and no count or page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-fetchxml-values#fetchxml-user:ctso_upnotb": {
+    "/parts/N": "An assigned text column of the visitor is encoded in fetchxml when it holds a quotation mark and raw when it holds an ampersand; Mirage inserts the raw text (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "An assigned text column of the visitor is encoded in fetchxml when it holds a quotation mark and raw when it holds an ampersand; Mirage inserts the raw text (recorded 2026-12-22, two runs).",
+    "/parts/XML": "An assigned text column of the visitor is encoded in fetchxml when it holds a quotation mark and raw when it holds an ampersand; Mirage inserts the raw text (recorded 2026-12-22, two runs).",
+    "/parts/text": "An assigned text column of the visitor is encoded in fetchxml when it holds a quotation mark and raw when it holds an ampersand; Mirage inserts the raw text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-fetchxml-values#fetchxml-user:ctso_upnote": {
+    "/parts/text": "An assigned text column of the visitor is encoded in fetchxml when it holds a quotation mark and raw when it holds an ampersand; Mirage inserts the raw text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-request-values#append-url": {
+    "/parts/T1": "request.url as the argument of append prints its query with quotation marks and markup decoded; Mirage keeps them percent-encoded (recorded 2026-12-22, two runs)."
+  },
+  "upstream-request-values#append-url-assigned": {
+    "/parts/T1": "request.url as the argument of append prints its query with quotation marks and markup decoded; Mirage keeps them percent-encoded (recorded 2026-12-22, two runs)."
+  },
+  "upstream-request-values#params-item": {
+    "/parts/T1": "An item of request.params prints nothing, with json too; Mirage gives each item its name and value (recorded 2026-12-22, two runs)."
+  },
+  "upstream-request-values#params-item-first": {
+    "/parts/T1": "An item of request.params prints nothing, with json too; Mirage gives each item its name and value (recorded 2026-12-22, two runs)."
+  },
+  "upstream-request-values#params-json": {
+    "/parts/T1": "An item of request.params prints nothing, with json too; Mirage gives each item its name and value (recorded 2026-12-22, two runs)."
+  },
+  "upstream-request-values#params-json-first": {
+    "/parts/T1": "An item of request.params prints nothing, with json too; Mirage gives each item its name and value (recorded 2026-12-22, two runs)."
+  },
+  "upstream-request-values#user-decode:ctso_upnotc": {
+    "/parts/T1": "url_decode of a visitor column that holds an encoded tag prints markup; Mirage encodes the decoded text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-heads#get:path": {
+    "/status": "The site refuses markup in a query value or in the path with its 500 page, for HEAD too, for %u003c in a value and for a page that does not exist; Mirage serves the request (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses markup in a query value or in the path with its 500 page, for HEAD too, for %u003c in a value and for a page that does not exist; Mirage serves the request (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses markup in a query value or in the path with its 500 page, for HEAD too, for %u003c in a value and for a page that does not exist; Mirage serves the request (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-heads#get:query": {
+    "/status": "The site refuses markup in a query value or in the path with its 500 page, for HEAD too, for %u003c in a value and for a page that does not exist; Mirage serves the request (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses markup in a query value or in the path with its 500 page, for HEAD too, for %u003c in a value and for a page that does not exist; Mirage serves the request (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses markup in a query value or in the path with its 500 page, for HEAD too, for %u003c in a value and for a page that does not exist; Mirage serves the request (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-heads#get:unicode-query": {
+    "/status": "The site refuses markup in a query value or in the path with its 500 page, for HEAD too, for %u003c in a value and for a page that does not exist; Mirage serves the request (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses markup in a query value or in the path with its 500 page, for HEAD too, for %u003c in a value and for a page that does not exist; Mirage serves the request (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses markup in a query value or in the path with its 500 page, for HEAD too, for %u003c in a value and for a page that does not exist; Mirage serves the request (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-heads#head:path": {
+    "/status": "The site refuses markup in a query value or in the path with its 500 page, for HEAD too, for %u003c in a value and for a page that does not exist; Mirage serves the request (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses markup in a query value or in the path with its 500 page, for HEAD too, for %u003c in a value and for a page that does not exist; Mirage serves the request (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses markup in a query value or in the path with its 500 page, for HEAD too, for %u003c in a value and for a page that does not exist; Mirage serves the request (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-heads#head:query": {
+    "/status": "The site refuses markup in a query value or in the path with its 500 page, for HEAD too, for %u003c in a value and for a page that does not exist; Mirage serves the request (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses markup in a query value or in the path with its 500 page, for HEAD too, for %u003c in a value and for a page that does not exist; Mirage serves the request (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses markup in a query value or in the path with its 500 page, for HEAD too, for %u003c in a value and for a page that does not exist; Mirage serves the request (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-heads#missing:head": {
+    "/status": "The site refuses markup in a query value or in the path with its 500 page, for HEAD too, for %u003c in a value and for a page that does not exist; Mirage serves the request (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses markup in a query value or in the path with its 500 page, for HEAD too, for %u003c in a value and for a page that does not exist; Mirage serves the request (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses markup in a query value or in the path with its 500 page, for HEAD too, for %u003c in a value and for a page that does not exist; Mirage serves the request (recorded 2026-12-22, two runs)."
+  },
+  "upstream-refused-heads#missing:query": {
+    "/status": "The site refuses markup in a query value or in the path with its 500 page, for HEAD too, for %u003c in a value and for a page that does not exist; Mirage serves the request (recorded 2026-12-22, two runs).",
+    "/contentType": "The site refuses markup in a query value or in the path with its 500 page, for HEAD too, for %u003c in a value and for a page that does not exist; Mirage serves the request (recorded 2026-12-22, two runs).",
+    "/title": "The site refuses markup in a query value or in the path with its 500 page, for HEAD too, for %u003c in a value and for a page that does not exist; Mirage serves the request (recorded 2026-12-22, two runs)."
   }
 }

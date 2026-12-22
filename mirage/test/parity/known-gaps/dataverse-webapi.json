@@ -26,5 +26,31 @@
   "upstream-update-multiple#webapi:inactive-active": {
     "/row/statecode": "UpdateMultiple whose Targets hold one row twice keeps the first entry's plain columns and the last entry's state and status; Mirage keeps the first entry's state too (recorded 2026-12-22, two runs).",
     "/row/statuscode": "UpdateMultiple whose Targets hold one row twice keeps the first entry's plain columns and the last entry's state and status; Mirage keeps the first entry's state too (recorded 2026-12-22, two runs)."
+  },
+  "upstream-repeated-rows#name-then-state": {
+    "/status": "UpdateMultiple whose Targets hold one row twice checks a state or status reason of a later entry against the stored row and refuses the message; Mirage writes the first entry (recorded 2026-12-22, two runs).",
+    "/error": "UpdateMultiple whose Targets hold one row twice checks a state or status reason of a later entry against the stored row and refuses the message; Mirage writes the first entry (recorded 2026-12-22, two runs).",
+    "/row/name": "UpdateMultiple whose Targets hold one row twice checks a state or status reason of a later entry against the stored row and refuses the message; Mirage writes the first entry (recorded 2026-12-22, two runs)."
+  },
+  "upstream-repeated-rows#state-and-reason-then-active-reason": {
+    "/status": "UpdateMultiple whose Targets hold one row twice checks a state or status reason of a later entry against the stored row and refuses the message; Mirage writes the first entry (recorded 2026-12-22, two runs).",
+    "/error": "UpdateMultiple whose Targets hold one row twice checks a state or status reason of a later entry against the stored row and refuses the message; Mirage writes the first entry (recorded 2026-12-22, two runs).",
+    "/row/statecode": "UpdateMultiple whose Targets hold one row twice checks a state or status reason of a later entry against the stored row and refuses the message; Mirage writes the first entry (recorded 2026-12-22, two runs).",
+    "/row/statuscode": "UpdateMultiple whose Targets hold one row twice checks a state or status reason of a later entry against the stored row and refuses the message; Mirage writes the first entry (recorded 2026-12-22, two runs)."
+  },
+  "upstream-repeated-rows#upsert-existing": {
+    "/row/code": "UpsertMultiple whose Targets hold one existing row twice writes the columns of both entries; Mirage writes only the first entry (recorded 2026-12-22, two runs)."
+  },
+  "upstream-hidden-odata#eq-null:reader": {
+    "/rows": "For a caller without column security access a condition on the hidden column matches no row, whatever its operator, null included; Mirage evaluates it as if every row held null (recorded 2026-12-22, two runs)."
+  },
+  "upstream-hidden-odata#ne-text:reader": {
+    "/rows": "For a caller without column security access a condition on the hidden column matches no row, whatever its operator, null included; Mirage evaluates it as if every row held null (recorded 2026-12-22, two runs)."
+  },
+  "upstream-hidden-odata#not-contains:reader": {
+    "/rows": "For a caller without column security access a condition on the hidden column matches no row, whatever its operator, null included; Mirage evaluates it as if every row held null (recorded 2026-12-22, two runs)."
+  },
+  "upstream-hidden-odata#only-eq-null:reader": {
+    "/rows": "For a caller without column security access a condition on the hidden column matches no row, whatever its operator, null included; Mirage evaluates it as if every row held null (recorded 2026-12-22, two runs)."
   }
 }

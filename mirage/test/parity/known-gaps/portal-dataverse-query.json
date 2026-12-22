@@ -626,5 +626,60 @@
   },
   "upstream-secured-column#valueof:liquid": {
     "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element and no distinct attribute for a Global permission; Mirage writes distinct=\"true\" and no count or page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-nested-links#root-unlisted:liquid": {
+    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element and distinct only as the query wrote it, for a Global permission; Mirage writes distinct=\"true\" and no count or page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-nested-links#text-outer-inner-column:liquid": {
+    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element and distinct only as the query wrote it, for a Global permission; Mirage writes distinct=\"true\" and no count or page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-nested-links#text-outer-inner-column:portal": {
+    "/status": "A joined query needs the Web API enabled only for a table whose columns it uses, and a column that is not listed answers 403 90040101 with its name and table; Mirage answers 404 9004010C for the linked table (recorded 2026-12-22, two runs).",
+    "/error": "A joined query needs the Web API enabled only for a table whose columns it uses, and a column that is not listed answers 403 90040101 with its name and table; Mirage answers 404 9004010C for the linked table (recorded 2026-12-22, two runs).",
+    "/total": "A joined query needs the Web API enabled only for a table whose columns it uses, and a column that is not listed answers 403 90040101 with its name and table; Mirage answers 404 9004010C for the linked table (recorded 2026-12-22, two runs).",
+    "/rows": "A joined query needs the Web API enabled only for a table whose columns it uses, and a column that is not listed answers 403 90040101 with its name and table; Mirage answers 404 9004010C for the linked table (recorded 2026-12-22, two runs)."
+  },
+  "upstream-nested-links#text-outer-inner-not-enabled:liquid": {
+    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element and distinct only as the query wrote it, for a Global permission; Mirage writes distinct=\"true\" and no count or page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-nested-links#text-outer-inner-not-enabled:portal": {
+    "/status": "A joined query needs the Web API enabled only for a table whose columns it uses, and a column that is not listed answers 403 90040101 with its name and table; Mirage answers 404 9004010C for the linked table (recorded 2026-12-22, two runs).",
+    "/error": "A joined query needs the Web API enabled only for a table whose columns it uses, and a column that is not listed answers 403 90040101 with its name and table; Mirage answers 404 9004010C for the linked table (recorded 2026-12-22, two runs).",
+    "/total": "A joined query needs the Web API enabled only for a table whose columns it uses, and a column that is not listed answers 403 90040101 with its name and table; Mirage answers 404 9004010C for the linked table (recorded 2026-12-22, two runs).",
+    "/rows": "A joined query needs the Web API enabled only for a table whose columns it uses, and a column that is not listed answers 403 90040101 with its name and table; Mirage answers 404 9004010C for the linked table (recorded 2026-12-22, two runs)."
+  },
+  "upstream-nested-links#text-outer-inner-unlisted:liquid": {
+    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element and distinct only as the query wrote it, for a Global permission; Mirage writes distinct=\"true\" and no count or page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-nested-links#text-outer-inner-unlisted:portal": {
+    "/status": "A joined query needs the Web API enabled only for a table whose columns it uses, and a column that is not listed answers 403 90040101 with its name and table; Mirage answers 404 9004010C for the linked table (recorded 2026-12-22, two runs).",
+    "/error/code": "A joined query needs the Web API enabled only for a table whose columns it uses, and a column that is not listed answers 403 90040101 with its name and table; Mirage answers 404 9004010C for the linked table (recorded 2026-12-22, two runs).",
+    "/error/message": "A joined query needs the Web API enabled only for a table whose columns it uses, and a column that is not listed answers 403 90040101 with its name and table; Mirage answers 404 9004010C for the linked table (recorded 2026-12-22, two runs)."
+  },
+  "upstream-nested-links#text-outer-inner:liquid": {
+    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element and distinct only as the query wrote it, for a Global permission; Mirage writes distinct=\"true\" and no count or page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-nested-links#text-outer-inner:portal": {
+    "/status": "A joined query needs the Web API enabled only for a table whose columns it uses, and a column that is not listed answers 403 90040101 with its name and table; Mirage answers 404 9004010C for the linked table (recorded 2026-12-22, two runs).",
+    "/error": "A joined query needs the Web API enabled only for a table whose columns it uses, and a column that is not listed answers 403 90040101 with its name and table; Mirage answers 404 9004010C for the linked table (recorded 2026-12-22, two runs).",
+    "/total": "A joined query needs the Web API enabled only for a table whose columns it uses, and a column that is not listed answers 403 90040101 with its name and table; Mirage answers 404 9004010C for the linked table (recorded 2026-12-22, two runs).",
+    "/rows": "A joined query needs the Web API enabled only for a table whose columns it uses, and a column that is not listed answers 403 90040101 with its name and table; Mirage answers 404 9004010C for the linked table (recorded 2026-12-22, two runs)."
+  },
+  "upstream-nested-links#text-outer-root-unlisted:liquid": {
+    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element and distinct only as the query wrote it, for a Global permission; Mirage writes distinct=\"true\" and no count or page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-nested-links#text-outer-root-unlisted:portal": {
+    "/status": "A joined query needs the Web API enabled only for a table whose columns it uses, and a column that is not listed answers 403 90040101 with its name and table; Mirage answers 404 9004010C for the linked table (recorded 2026-12-22, two runs).",
+    "/error/code": "A joined query needs the Web API enabled only for a table whose columns it uses, and a column that is not listed answers 403 90040101 with its name and table; Mirage answers 404 9004010C for the linked table (recorded 2026-12-22, two runs).",
+    "/error/message": "A joined query needs the Web API enabled only for a table whose columns it uses, and a column that is not listed answers 403 90040101 with its name and table; Mirage answers 404 9004010C for the linked table (recorded 2026-12-22, two runs)."
+  },
+  "upstream-nested-links#text-outer:liquid": {
+    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element and distinct only as the query wrote it, for a Global permission; Mirage writes distinct=\"true\" and no count or page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-nested-links#text-outer:portal": {
+    "/status": "A joined query needs the Web API enabled only for a table whose columns it uses, and a column that is not listed answers 403 90040101 with its name and table; Mirage answers 404 9004010C for the linked table (recorded 2026-12-22, two runs).",
+    "/error": "A joined query needs the Web API enabled only for a table whose columns it uses, and a column that is not listed answers 403 90040101 with its name and table; Mirage answers 404 9004010C for the linked table (recorded 2026-12-22, two runs).",
+    "/total": "A joined query needs the Web API enabled only for a table whose columns it uses, and a column that is not listed answers 403 90040101 with its name and table; Mirage answers 404 9004010C for the linked table (recorded 2026-12-22, two runs).",
+    "/rows": "A joined query needs the Web API enabled only for a table whose columns it uses, and a column that is not listed answers 403 90040101 with its name and table; Mirage answers 404 9004010C for the linked table (recorded 2026-12-22, two runs)."
   }
 }

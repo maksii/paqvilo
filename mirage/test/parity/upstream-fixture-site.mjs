@@ -73,6 +73,7 @@ const STATUS = {
 const table = (name, set, fields, relationships = {}) => ({
   logicalName: name,
   entitySet: set,
+  ownership: 'UserOwned',
   idColumn: `${name}id`,
   nameColumn: 'ctso_name',
   fields: {
@@ -94,6 +95,15 @@ const VISITOR_TEXT = {
   ctso_upnote: `<b>"x"&'y'</b>`,
   ctso_upnotb: `%3Cb%3E"x"&'y'%3C/b%3E`,
   ctso_upnotc: 'A&B"c',
+};
+// A later recording: other texts in those columns, two parents named like them, and a child whose code is a parent's name.
+const NAMED_TEXT = { ctso_upnote: 'a&b', ctso_upnotb: 'a"b', ctso_upnotc: '%3Cb%3E' };
+const NAMED = {
+  parents: [
+    [35, 'a&b'],
+    [36, 'a"b'],
+  ],
+  child: [46, 'K6', 'P1', 32, 'P2'],
 };
 const ORDERS_OF_CUSTOMER = 'ctso_customer_ctso_upcustomer_ctso_uporder';
 const CHILDREN_OF_PARENT = 'ctso_parent_ctso_upparent_ctso_upchild';
@@ -545,6 +555,10 @@ const steppedForm = (id, name) => ({
   }),
 });
 
+// The one that holds a whole query, with the given text as its condition value.
+export const UPSTREAM_QUERY_PART =
+  '{% fetchxml r %}<fetch><entity name="ctso_upparent"><attribute name="ctso_name" /><order attribute="ctso_name" /><filter><condition attribute="ctso_name" operator="eq" value="{{ given }}" /></filter></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]';
+
 /** Writes the site source into `directory`; `settings` go over the recorded site settings (null removes one). */
 export async function writeUpstreamFixtureSite(directory, { settings = {}, pages = {} } = {}) {
   const effective = Object.entries({ ...SETTINGS, ...settings }).filter(([, value]) => value !== null);
@@ -577,14 +591,42 @@ export async function writeUpstreamFixtureSite(directory, { settings = {}, pages
     // The one the text recordings include with `given:` or `with`.
     'textpart.webtemplate.yml': yaml({ adx_webtemplateid: 'textpart', adx_name: 'ctso_up_part' }),
     'textpart.webtemplate.source.html': 'P[{{ given }}|{{ ctso_up_part }}]',
+    'ctso-up.css.webfile.yml': yaml({
+      adx_webfileid: 'stylesheet',
+      adx_name: 'ctso-up.css',
+      adx_partialurl: 'ctso-up.css',
+      adx_parentpageid: 'home',
+      filename: 'ctso-up.css',
+    }),
+    'ctso-up.css': 'body { color: black; }',
+    'querypart.webtemplate.yml': yaml({ adx_webtemplateid: 'querypart', adx_name: 'ctso_up_fx' }),
+    'querypart.webtemplate.source.html': UPSTREAM_QUERY_PART,
   };
   for (const [name, source] of FORM_PAGES) Object.assign(files, page(name, source, true));
   for (const [name, source] of Object.entries(pages)) Object.assign(files, page(name, source, false));
   for (const [file, source] of Object.entries(files)) await fs.writeFile(path.join(directory, file), source);
 }
 
-/** The simulator options of the site; `observed` are the recorded site's settings, `family` names a FAMILY entry. */
-export const upstreamFixtureOptions = (sourceDir, observed, family = 'global') => ({
+function namedTables() {
+  const all = tables();
+  Object.assign(
+    all.contact.find((contact) => contact.contactid === UPSTREAM_CONTACT),
+    NAMED_TEXT,
+  );
+  for (const [n, name] of NAMED.parents)
+    all.ctso_upparent.push(row('ctso_upparent', n, { ctso_name: name, ctso_secret: null, ctso_owner: null }));
+  const [n, name, code, parent, parentName] = NAMED.child;
+  all.ctso_upchild.push(
+    row('ctso_upchild', n, { ctso_name: name, ctso_code: code, ctso_parent: ref(parent, 'ctso_upparent', parentName) }),
+  );
+  return all;
+}
+
+/**
+ * The simulator options of the site; `observed` are the recorded site's settings, `family` names a FAMILY entry and
+ * `named` adds the rows and texts of the later recording.
+ */
+export const upstreamFixtureOptions = (sourceDir, observed, family = 'global', named = false) => ({
   sourceDir,
   observed,
   watch: false,
@@ -592,7 +634,7 @@ export const upstreamFixtureOptions = (sourceDir, observed, family = 'global') =
   initial: {
     version: 1,
     mappings: mappings(),
-    tables: tables(),
+    tables: named ? namedTables() : tables(),
     permissions: permissions(family),
     settings: { permissionMode: 'enforce' },
     simulator: { mode: 'local', pageMode: 'local', live: {}, endpoints: [], componentSchemas: componentSchemas() },
@@ -608,7 +650,14 @@ const json = (value) => {
     return null;
   }
 };
-export async function openUpstreamSite({ observed, settings = {}, pages = {}, family, roles = [UPSTREAM_ROLE] } = {}) {
+export async function openUpstreamSite({
+  observed,
+  settings = {},
+  pages = {},
+  family,
+  named,
+  roles = [UPSTREAM_ROLE],
+} = {}) {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mirage-replay-upstream-'));
   const variable = `PAQVILO_UPSTREAM_REPLAY_${process.pid}_${randomUUID().replaceAll('-', '').toUpperCase()}`;
   process.env[variable] = randomUUID();
@@ -621,7 +670,7 @@ export async function openUpstreamSite({ observed, settings = {}, pages = {}, fa
   try {
     await writeUpstreamFixtureSite(directory, { settings, pages });
     app = await createSimulator({
-      ...upstreamFixtureOptions(directory, observed, family),
+      ...upstreamFixtureOptions(directory, observed, family, named),
       dataverse: {
         enabled: true,
         tds: { enabled: false },
