@@ -1,4 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { answerCode } from './admin-api.mjs';
 import { parseCookies } from './auth-session.mjs';
 import { DataError } from './data-error.mjs';
 import { uuidV5 } from './dataverse-security.mjs';
@@ -398,13 +399,15 @@ export function createStaffSessions({ organization, port = () => '', secret = ra
 const tokenMatches = (header, token) => typeof token === 'string' && token.length > 0 && sameToken(header, token);
 
 export function createStaffSessionHandler({ sessions, csrf, json, readBody }) {
-  const answerError = (res, error) =>
+  const answerError = (req, res, error) => {
+    const status = error.status ?? 500;
     json(
       res,
-      error.status ?? 500,
-      { error: { message: error.message, code: error.code ?? 'StaffSessionError' } },
+      status,
+      { error: { code: answerCode(req, error.code, status), message: error.message } },
       error.responseHeaders ?? {},
     );
+  };
   const serve = async (req, res) => {
     if (req.method === 'POST') {
       const body = await readBody(req);
@@ -424,13 +427,13 @@ export function createStaffSessionHandler({ sessions, csrf, json, readBody }) {
       throw missingCsrfToken();
     if (!['GET', 'POST', 'DELETE'].includes(req.method)) {
       const allowed = { responseHeaders: { allow: 'GET, HEAD, POST, DELETE' } };
-      answerError(res, Object.assign(new DataError('Method not allowed.', 405, 'MethodNotAllowed'), allowed));
+      answerError(req, res, Object.assign(new DataError('Method not allowed.', 405, 'MethodNotAllowed'), allowed));
       return true;
     }
     try {
       await serve(req, res);
     } catch (error) {
-      answerError(res, error);
+      answerError(req, res, error);
     }
     return true;
   };

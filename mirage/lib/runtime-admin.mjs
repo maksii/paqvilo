@@ -6,7 +6,7 @@ import { isElastic } from './dataverse-elastic.mjs';
 import { platformSettingEntries, validatePlatformOverrides } from './platform-settings.mjs';
 import { sameToken } from './admin-origin.mjs';
 import { changeWithBody } from './http-body.mjs';
-import { createRecordChecks, queryFlag, queryInteger } from './admin-record-checks.mjs';
+import { asksForPage, createRecordChecks, queryFlag, queryInteger } from './admin-record-checks.mjs';
 /** The Content-Security-Policy of the /_sim/ administration page on both hosts: same-origin only, no inline script or style. */
 export const ADMIN_CSP =
   "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
@@ -117,11 +117,20 @@ export function createRuntimeAdminRouter({
   staffSession,
 }) {
   const checks = createRecordChecks(store);
+  /** The rows of a table: one page of the paged list, or the complete list, in the order that `sort` and `order` name. */
+  async function recordList(res, url, entity) {
+    const params = url.searchParams;
+    checks.list(entity, params);
+    if (asksForPage(params)) return pagedRecords(res, url, entity);
+    checks.query(entity, params);
+    const answer = await store.query(entity, params, { admin: true });
+    const sort = params.get('sort');
+    return json(res, 200, sort ? { ...answer, value: sortRows(answer.value, sort, params.get('order')) } : answer);
+  }
   const pagedRecords = (res, url, entity) => {
     const identity = { admin: true };
     const pageSize = queryInteger(url.searchParams, 'pageSize', { max: 100, fallback: 25 });
     const wantedPage = queryInteger(url.searchParams, 'page', { fallback: 1 });
-    checks.sort(entity, url.searchParams.get('sort'), url.searchParams.get('order'));
     const search = (url.searchParams.get('search') ?? '').trim().toLowerCase();
     // References to a linked ID can fill earlier pages. Locate the exact row during the normal
     // filtered read and return only its page, without reading the other pages into the browser.
@@ -162,21 +171,13 @@ export function createRuntimeAdminRouter({
       const [, entity, id] = record.map((x) => x && decodeAdminIdentifier(x));
       const identity = { admin: true };
       const options = url.searchParams.has('partitionid') ? { partitionId: url.searchParams.get('partitionid') } : {};
-      if (
-        method === 'GET' &&
-        !id &&
-        (url.searchParams.has('page') || url.searchParams.has('pageSize') || url.searchParams.has('search'))
-      ) {
-        return pagedRecords(res, url, entity);
-      }
       if (method === 'GET' && id) {
         const row = await store.get(entity, id, identity, options);
         if (!row) throw error('Record not found.', 404, 'NotFound');
         return json(res, 200, row);
       }
       if (method === 'GET') {
-        checks.query(entity, url.searchParams);
-        return json(res, 200, await store.query(entity, url.searchParams, identity));
+        return recordList(res, url, entity);
       }
       const read = async () => (method === 'DELETE' ? null : jsonObjectBody(req));
       return changeWithBody(change, read, async (readBody) => {

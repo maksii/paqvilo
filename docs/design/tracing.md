@@ -301,7 +301,7 @@ const traces = createTraceStore({
 | `track(cancel)`, `close()`                                           | Register an open body capture's cancel function; `close()` cancels them all. The organization host closes the store it created, after its runtimes.    |
 
 `checkTraceFilters(filters)` throws what `query` would (the CLI uses it before connecting). `simulator.trace` is the
-read and settings subset (`traceMethods` in `organization-host.mjs`); instrumentation members stay on `host.traces`.
+read and settings subset (`traceMethods` in `simulator-handle.mjs`); instrumentation members stay on `host.traces`.
 
 **Parent resolution.** An explicit `parentSpanId` or `traceId` (even `null`) disables the ambient fallback; else the
 current span of `run`; else the request context; else a new root. A retained parent decides the trace. An unknown parent

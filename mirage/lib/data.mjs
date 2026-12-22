@@ -2247,7 +2247,14 @@ export class DataStore {
     restoredStorage,
     importDiagnostics = [],
     prepare = (state) => ({ state, save: false }),
+    ...unknown
   } = {}) {
+    assertKnownOptions('store.init(options)', unknown, [
+      'restoredState',
+      'restoredStorage',
+      'importDiagnostics',
+      'prepare',
+    ]);
     const restore = (loaded) => {
       const prepared = prepare(loaded);
       const state = withFindings(prepared.state, importDiagnostics);
@@ -2576,7 +2583,8 @@ export class DataStore {
     );
     return selected;
   }
-  async save({ checkpoint = false } = {}) {
+  async save({ checkpoint = false, ...unknown } = {}) {
+    assertKnownOptions('store.save(options)', unknown, ['checkpoint']);
     assertPluginExecutionActive(this);
     if (this.#deferFirstCheckpoint) return;
     const frame = transactionFrameOf(this);
@@ -2913,7 +2921,8 @@ export class DataStore {
   /** Serialize reads that may invoke backend plugin writes. Pure reads do not
    * change the persisted state or its revision. Invoke this only at a request
    * boundary; nested SDK reads already use their caller's synchronous frame. */
-  readOperation(fn, { allowPluginCallback = false, duringCommit = false } = {}) {
+  readOperation(fn, { allowPluginCallback = false, duringCommit = false, ...unknown } = {}) {
+    assertKnownOptions('store.readOperation(read, options)', unknown, ['allowPluginCallback', 'duringCommit']);
     // A companion can query the portal before its caller returns. The request keeps a read boundary
     // of its own for observer writes and sees the committed snapshot, as the organization Web API does.
     if (allowPluginCallback) {
@@ -4612,8 +4621,18 @@ export class DataStore {
       skipSaveIfUnchanged = false,
       // Inside a transaction this replacement joins it (the caller built the state from that transaction's state).
       nested = false,
+      ...unknown
     } = {},
   ) {
+    assertKnownOptions('store.replaceState(state, options)', unknown, [
+      'expectedSnapshot',
+      'expectedDigest',
+      'expectedRevision',
+      'returnSnapshot',
+      'cloneInput',
+      'skipSaveIfUnchanged',
+      'nested',
+    ]);
     return this.transact(
       () => {
         if (expectedRevision !== undefined && this.revision !== expectedRevision)
@@ -9550,7 +9569,11 @@ export class DataStore {
     });
   }
   /** startup: the tables a declared pack DATA file owns keep the file's rows (pack DATA is authoritative at startup). */
-  async applyPreset(name, { generatedPresets = this.presetLibrary, returnSnapshot = true, startup = false } = {}) {
+  async applyPreset(
+    name,
+    { generatedPresets = this.presetLibrary, returnSnapshot = true, startup = false, ...unknown } = {},
+  ) {
+    assertKnownOptions('store.applyPreset(name, options)', unknown, ['generatedPresets', 'returnSnapshot', 'startup']);
     const preset = resolvePreset(this.state, name, generatedPresets, this.recordContext());
     if (!preset)
       throw new DataError(

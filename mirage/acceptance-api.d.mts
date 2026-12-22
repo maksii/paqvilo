@@ -1,6 +1,6 @@
 // Type declarations of `paqvilo/mirage/acceptance` (docs/public-api.md). test/public-types.test.mjs compares them with
 // the exports and the accepted option names.
-import type { BrowserContext, BrowserType, Frame, LaunchOptions, Locator, Page } from 'playwright-core';
+import type { BrowserContextLike, BrowserLaunchOptions, FrameLike, PageLike } from './browser-types.mjs';
 import type { Diagnostic, JsonObject, Portal } from './api.mjs';
 import type { PortalSession } from './testing.mjs';
 
@@ -8,11 +8,7 @@ type Fetch = typeof globalThis.fetch;
 type Environment = Record<string, string | undefined>;
 
 /** Launch options of Playwright, for a browser and for a persistent context. */
-export type BrowserLaunchOptions = LaunchOptions &
-  NonNullable<Parameters<BrowserType['launchPersistentContext']>[1]> & {
-    /** Part of every device descriptor of Playwright. It has no effect: `channel` selects the browser. */
-    defaultBrowserType?: 'chromium' | 'firefox' | 'webkit';
-  };
+export type { BrowserLaunchOptions } from './browser-types.mjs';
 /** The browser of owned runs: `PAQVILO_BROWSER`, else Edge on Windows and Chromium elsewhere. */
 export function browserChannel(options?: { platform?: string; env?: Environment }): string;
 export function browserLaunchOptions(
@@ -21,7 +17,7 @@ export function browserLaunchOptions(
 ): BrowserLaunchOptions;
 export function windowsLaunchOptions(options?: BrowserLaunchOptions): BrowserLaunchOptions;
 /** Launch options of an anonymous capture with a debugging port. */
-export function captureLaunchOptions(channel: string, port: number, platform?: string): LaunchOptions;
+export function captureLaunchOptions(channel: string, port: number, platform?: string): BrowserLaunchOptions;
 export const BROWSER_HANG_GUARD_MS: number;
 export const CHROMIUM_DISABLED_FEATURES: readonly string[];
 export const CHROMIUM_DEFAULT_DISABLED_FEATURES: string;
@@ -69,8 +65,8 @@ export function runAcceptance(options: {
   channel?: string;
   timeout?: number;
   navigationCommitReserveMs?: number;
-  /** Runs on the local browser context before the flows. */
-  prepareContext?: ((context: BrowserContext) => unknown) | null;
+  /** Runs on the local browser context before the flows. Give the parameter the `BrowserContext` type of your Playwright. */
+  prepareContext?: ((context: any) => unknown) | null;
   onNavigationHold?: ((hold: any) => unknown) | null;
   /** Capabilities that the flows need, as IDs or patterns. */
   requires?: string[] | null;
@@ -135,7 +131,7 @@ interface LifecycleOptions {
 }
 /** Observes a page. Attach before the navigation. */
 export function observePageLifecycle(
-  page: Page,
+  page: PageLike,
   options: LifecycleOptions,
 ): Promise<{
   snapshot(): PageObservation;
@@ -144,7 +140,7 @@ export function observePageLifecycle(
 }>;
 /** Observes the present and future pages of a context. */
 export function observeContextLifecycle(
-  context: BrowserContext,
+  context: BrowserContextLike,
   options: LifecycleOptions,
 ): Promise<{
   /** Await it after you create a page and before you navigate it. */
@@ -154,7 +150,7 @@ export function observeContextLifecycle(
 }>;
 /** Observes the policy diagnostics of a page. Attach before the navigation. */
 export function observeBrowserPolicyDiagnostics(
-  page: Page,
+  page: PageLike,
   options: { origin: string; capturedAssets?: JsonObject[] },
 ): Promise<{
   report(): Promise<{
@@ -221,23 +217,28 @@ export function escapeXmlAttribute(value: unknown): string;
 export function auditQuery(value: unknown): any;
 
 export type RichTextMode = 'native' | 'adapter';
-export function richTextBody(page: Page | Frame, field: string, options?: { mode?: RichTextMode }): Locator;
+/** The editable body, as a locator of the page or frame that you pass. */
+export function richTextBody<Page extends FrameLike>(
+  page: Page,
+  field: string,
+  options?: { mode?: RichTextMode },
+): ReturnType<Page['locator']>;
 export function resolveRichTextMode(
-  page: Page | Frame,
+  page: FrameLike,
   field: string,
   options?: { timeout?: number },
 ): Promise<RichTextMode>;
 /** Waits until the modal that shows the frame has finished opening. */
-export function settleHostModal(frame: Frame | Page, options?: { timeout?: number }): Promise<void>;
+export function settleHostModal(frame: FrameLike, options?: { timeout?: number }): Promise<void>;
 /** Edits a rich text control and returns the mode that was used. */
 export function editRichText(
-  page: Page | Frame,
+  page: FrameLike,
   field: string,
   text: string,
   options?: { mode?: RichTextMode | 'auto' },
 ): Promise<RichTextMode>;
 export function assertRichText(
-  page: Page | Frame,
+  page: FrameLike,
   field: string,
   text: string,
   options?: { mode?: RichTextMode | 'auto' },
@@ -305,7 +306,7 @@ export function classifyNavigationObservations(report: JsonObject, pages?: JsonO
 
 /** Observes the pages of your own Playwright script under the pass rules of `runAcceptance`. */
 export function observeContext(
-  context: BrowserContext,
+  context: BrowserContextLike,
   options: {
     /** Origin of the site under test. */
     origin: string;
@@ -318,7 +319,7 @@ export function observeContext(
   },
 ): Promise<ContextObservation>;
 export interface ContextObservation {
-  /** Await it after you open a page and before you drive it. */
+  /** Await it after you open a page and before you drive it. It rejects when a page does not answer in time. */
   ready(): Promise<void>;
   /** Waits until no request is open and no busy selector is visible. `settled` is false when `timeout` came first. */
   settle(options?: { timeout?: number }): Promise<{
@@ -329,7 +330,10 @@ export interface ContextObservation {
   }>;
   /** The report as of now, or as of `close()`. */
   result(): Promise<JsonObject & { passed: boolean; origin: string; failures: string[]; pages: JsonObject[] }>;
-  /** Stops the observation. The context stays open. */
+  /**
+   * Stops the observation. The context stays open. It ends also when a page answers nothing; `result()` then has an
+   * entry in `observationErrors`.
+   */
   close(): Promise<void>;
 }
 /** Throws unless the state is that of a runtime that answers from local data only and the origin is a loopback address. */

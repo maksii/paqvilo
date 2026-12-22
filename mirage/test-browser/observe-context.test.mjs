@@ -207,6 +207,52 @@ test('a page whose renderer crashed fails, and the observation still settles and
   assert.deepEqual((await observation.result()).failures, ['crashed']);
 });
 
+test('a page whose script never ends does not settle, and close() ends with an error that names it', async (t) => {
+  const { origin, rowsRequested } = await portal(t);
+  const { context, observation } = await observed(t, origin, { busySelectors: ['.loading'] });
+  const other = await observeContext(context, { origin });
+  const page = await openPage(context, observation, origin + '/held-read');
+  await openPage(context, observation, origin + '/clean');
+  await rowsRequested;
+  // The renderer takes its commands in order: it answers none of those that follow this one.
+  void page
+    .evaluate(() => {
+      for (;;);
+    })
+    .catch(() => {});
+  const settled = await observation.settle({ timeout: 500 });
+  assert.equal(settled.settled, false);
+  const [unanswered] = settled.busy;
+  assert.deepEqual([unanswered.page, unanswered.error], [origin + '/held-read', 'The page did not answer.']);
+
+  await observation.close();
+  const result = await observation.result();
+  assert.equal(result.passed, false);
+  assert.deepEqual(result.failures, ['pendingRequests', 'busySelectors', 'observationErrors']);
+  assert.equal(result.busy[0].error, 'The page did not answer.');
+  const left = [`The page ${origin}/held-read did not answer when its observation ended.`];
+  assert.deepEqual(result.observationErrors, left);
+
+  // Without a busy selector the stopped page is found too.
+  assert.equal((await other.settle({ timeout: 500 })).settled, false);
+  await other.close();
+  assert.deepEqual((await other.result()).observationErrors, left);
+});
+
+test('a stopped page without an open request does not settle', async (t) => {
+  const { origin } = await portal(t);
+  const { context, observation } = await observed(t, origin);
+  const page = await openPage(context, observation, origin + '/clean');
+  assert.equal((await observation.settle(settling)).settled, true);
+  void page
+    .evaluate(() => {
+      for (;;);
+    })
+    .catch(() => {});
+  const { settled, pendingRequests } = await observation.settle({ timeout: 500 });
+  assert.deepEqual([settled, pendingRequests], [false, []]);
+});
+
 test('an expected entry covers its message, and an entry nothing matched fails as stale', async (t) => {
   const { origin } = await portal(t);
   const { context, observation } = await observed(t, origin, {

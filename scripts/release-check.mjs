@@ -17,6 +17,7 @@ const CLR_SOURCES =
 const API_DECLARATIONS = new Set([
   'mirage/api.d.mts',
   'mirage/acceptance-api.d.mts',
+  'mirage/browser-types.d.mts',
   'mirage/testing.d.mts',
   'mirage/packs.d.mts',
   'mirage/fixtures.d.mts',

@@ -463,6 +463,17 @@ test("a visitor's json() names its trace and its audit entry apart", async (t) =
   assert.ok(untraced.auditId, 'the audit log does not depend on tracing');
 });
 
+test('a record query leaves out an option without a value and joins a list', async (t) => {
+  const { app } = await fixture(t);
+  const runtime = await connectRuntime({ origin: app.url });
+  const names = ({ value }) => value.map((row) => row.fullname);
+  const absent = { sort: undefined, order: undefined, page: undefined, $filter: null };
+  assert.deepEqual(names(await runtime.records('contact', absent)), names(await runtime.records('contact')));
+  const [first] = (await runtime.records('contact', { $select: ['contactid', 'fullname'], $top: 1, sort: undefined }))
+    .value;
+  assert.equal(first.fullname, 'Visitor 0');
+});
+
 test('session bootstrap reads cheap current status while verification still walks implementation files', async (t) => {
   const { app } = await fixture(t);
   let implementationStats = 0;

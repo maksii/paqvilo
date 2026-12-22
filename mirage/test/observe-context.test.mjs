@@ -85,6 +85,49 @@ test('close() removes every context listener and keeps the last report', async (
   await assert.rejects(observation.settle(), /closed/);
 });
 
+test('a page that never answers ends observeContext() and ready() with an error', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
+  const turns = async () => {
+    for (let turn = 0; turn < 20; turn++) await new Promise((resolve) => setImmediate(resolve));
+  };
+  /** Runs the mocked clock until `work` has ended. */
+  const outcome = async (work) => {
+    let ended;
+    void work.then(
+      () => (ended = 'resolved'),
+      (error) => (ended = error.message),
+    );
+    for (let second = 0; second < 60 && ended === undefined; second++) {
+      await turns();
+      t.mock.timers.tick(1000);
+    }
+    await turns();
+    return ended;
+  };
+  const silent = () =>
+    Object.assign(new EventEmitter(), {
+      url: () => ORIGIN + '/orders?name=Contoso',
+      isClosed: () => false,
+      frames: () => [],
+      exposeBinding: () => new Promise(() => {}),
+    });
+  const unobserved = /A page could not be observed: the browser did not answer\./;
+
+  const open = Object.assign(emptyContext(), { pages: () => [silent()] });
+  assert.match(await outcome(observeContext(open, { origin: ORIGIN })), unobserved);
+  assert.equal(listening(open), 0);
+
+  const context = emptyContext();
+  const observation = await observeContext(context, { origin: ORIGIN });
+  context.emit('page', silent());
+  assert.match(await outcome(observation.ready()), unobserved);
+  assert.equal(await outcome(observation.close()), 'resolved');
+  assert.equal(listening(context), 0);
+  const { passed, observationErrors } = await observation.result();
+  assert.equal(passed, false);
+  assert.match(observationErrors.join(), unobserved);
+});
+
 test('requests of a window that never became a page fail the report', async () => {
   const context = emptyContext();
   const observation = await observeContext(context, { origin: ORIGIN });

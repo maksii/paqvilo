@@ -3,17 +3,9 @@ import { connectRuntime } from './runtime.mjs';
 import { createPortalSession } from './sessions.mjs';
 import { requiredArgument } from '../lib/required-argument.mjs';
 
-const LAUNCH_OPTIONS = [
-  'origin',
-  'config',
-  'site',
-  'personaKey',
-  'scenario',
-  'instanceKey',
-  'returnUrl',
-  'fetchImpl',
-  'timeoutMs',
-];
+/** What a launch says about the persona itself. */
+export const LAUNCH_NAMES = Object.freeze(['personaKey', 'scenario', 'instanceKey', 'returnUrl']);
+const LAUNCH_OPTIONS = ['origin', 'config', 'site', ...LAUNCH_NAMES, 'fetchImpl', 'timeoutMs'];
 
 async function launch(options, call) {
   const { origin, config, site, fetchImpl, personaKey, scenario, instanceKey, returnUrl } = options;

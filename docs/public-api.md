@@ -41,14 +41,32 @@ lists names only, never a value. This covers `/mirage`, `/mirage/packs`, `/mirag
 `additionalPortals` is checked too, and the message gives its index: `createSimulator(options), additionalPortals[0]`.
 `resolveMirageConfig(raw, where)` takes only `configDir`, `sourceRoot`, `sourceDir` and
 `analysis` in `where`. `loadConfig` and `loadDevTargets` take `checkSource` and `resolveSources` in their third
-argument, not among the selection options. `browserLaunchOptions` and `windowsLaunchOptions` take everything that
+argument, not among the selection options.
+
+The methods of what these functions return check their options in the same way, before they send a request or change
+anything: the runtimes of `createSimulator` and `connectRuntime` with their `trace`, a portal session, the observers, a
+scheduler, `AssetCache`, `DataverseClient`, and `init`, `save`, `readOperation`, `replaceState` and `applyPreset` of a
+`DataStore`. An asynchronous method rejects with the `TypeError`: `runtime.state(options) does not know the option
+'sumary' (did you mean 'summary'?). It accepts: summary.` The filters of a running runtime (`audit`, `logs`,
+`trace.query` and others) may also be a `URLSearchParams`, whose names are checked too. The second argument of a
+session's `request` and `json` takes the options of `fetch`, with `duplex` and `dispatcher` of Node.js. Not checked are
+the options of the record methods of a `DataStore` and of its `transact`, which the runtime itself uses.
+`runtime.createSession` takes no `origin` or `fetchImpl`: a session belongs to its runtime.
+
+`browserLaunchOptions` and `windowsLaunchOptions` take everything that
 Playwright launches with, including a device descriptor such as `...devices['Desktop Edge']`.
 
 Every entry point ships TypeScript declarations, so an import needs no `@types` package. A misspelt option is an error
 in the editor too. Documents whose fields depend on your sources, such as the state or a report, have open types. The
-acceptance and testing declarations use the types of `playwright-core`, which Paqvilo installs. Those types need
-`@types/node`: add it to your project if you check these two entry points without `skipLibCheck`. The Code Apps entry
-points need `vite` and `@microsoft/power-apps` in your project for theirs. `codeApps(options?)` is the
+declarations need neither `@types/node` nor `skipLibCheck`; only the Code Apps entry points need `vite` and
+`@microsoft/power-apps` in your project for theirs. If your `lib` leaves out `DOM`, add `@types/node`: it then declares
+`fetch`, `URL` and `AbortSignal`.
+
+The acceptance and testing functions take the pages, contexts and browsers of your project's own `playwright-core` or
+`playwright`, also of another version than the one Paqvilo installs, and what they return has your types. The parameter
+of the `prepareContext` option has the type `any`: write `(context: BrowserContext) => …` to name yours. If your code
+imports `playwright-core` itself, its types need `@types/node` (with TypeScript 6 also `"types": ["node"]`) when you
+check without `skipLibCheck`. `codeApps(options?)` is the
 development-only Vite plugin for a local Mirage workbench, and the client exports are the typed
 lower-level APIs for application-owned service adapters.
 
@@ -409,9 +427,9 @@ Evidence reads return sanitized data without headers or row bodies:
   at least 8 characters), `contactId`, `afterSequence` (exclusive), `throughSequence` (inclusive), kind,
   path, entity, method, status and outcome. Capture `latestSequence` as the upper bound for stable paging;
   `oldestSequence` and `dropped` disclose retention loss. Sequences mark request starts.
-- `logs({ since, limit, type, traceId })` reads `GET /_sim/api/logs` (`mirage.logs.retain` lines):
+- `logs({ since, before, limit, type, traceId })` reads `GET /_sim/api/logs` (`mirage.logs.retain` lines):
   `{ items, latestSequence, oldestSequence, retained, dropped, retain, more }`, oldest first, after the
-  exclusive `since` or else the newest `limit` (default 500); `type` is one or more of `startup`,
+  exclusive `since`, before the exclusive `before`, or else the newest `limit` (default 500); `type` is one or more of `startup`,
   `request`, `liquid`, `data`, `plugin`, `diagnostic`, `reload`; another `type` is refused with `status: 400`,
   `code` `InvalidLogFilter` and `parameter: 'type'`.
 - `exportBundle(filters)` returns the [activity bundle](../mirage/docs/tracing.md#activity-bundle)
@@ -635,9 +653,11 @@ try {
   ready.
 - Attach it before you open the first page. A page that is open already is observed from then on. After
   you open a page, `await observation.ready()` before you drive it: a request that is abandoned before
-  the observation is attached has no browser evidence and counts as failed.
+  the observation is attached has no browser evidence and counts as failed. `ready()` rejects when a page
+  has not answered after 15 seconds.
 - `settle({ timeout })` (default 15000 ms) waits until no request is open and no busy element is visible.
-  It does not throw at the limit: it returns `{ settled, waitedMs, pendingRequests, busy }`.
+  It does not throw at the limit: it returns `{ settled, waitedMs, pendingRequests, busy }`. A page that
+  answers nothing, because its script never ends, is not settled.
 - `result()` returns `{ passed, origin, failures, pages, busy, observationErrors }` and, with expected
   entries, their match counts and `unmatchedExpectedConsole` or `unmatchedExpectedPageErrors`. It can be
   called again. Each entry of `pages` holds the raw lists, the `unexpected…` lists that failed it, and the
@@ -646,7 +666,8 @@ try {
   entry nothing matched, a page that crashed (`crashed`) and a page or new window that could not be observed
   each fail the report, and so does a report without any page.
 - `close()` removes the listeners, page scripts and browser sessions, and leaves the context open. A later
-  `result()` returns the report as of closing.
+  `result()` returns the report as of closing. It ends also when a page answers nothing: it stops waiting for
+  that page after a few seconds, and the report fails with an entry in `observationErrors` that names it.
 - URLs and messages are redacted as in an acceptance report. Cookies, headers and request bodies are never
   recorded. To explain an abandoned read, the observation asks a loopback runtime for its request audit and
   for the visitor the context's cookies belong to; for any other origin it asks nothing, and reports show
@@ -764,7 +785,9 @@ has `snapshot()`, `settle({ timeout: 5000, quietMs: 100, pollMs: 25 })` and `dis
 when its frame detached or its document was replaced becomes `superseded-read`; a failure seen before that
 proof stays a failure (Chromium can report an iframe abort before its detach). Reports omit query values,
 headers, cookies and bodies; reaching `maxRecords` sets `overflow` and prevents a successful settle.
-`dispose()` removes listeners and CDP sessions without closing pages.
+`dispose()` removes listeners and CDP sessions without closing pages. A page that answers nothing, because its script
+never ends, does not hold these observers or `observeBrowserPolicyDiagnostics`: attaching and `ready()` reject after
+15 seconds, and `dispose()` stops waiting after 3 seconds.
 
 ## Shell capture and rich text
 

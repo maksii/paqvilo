@@ -76,7 +76,6 @@ import { ensureCertificate } from './dataverse-tls.mjs';
 import { platformSettingEntries } from './platform-settings.mjs';
 import {
   composeOrganizationHost,
-  traceMethods,
   providerDescriptors,
   inventorySummary,
   codeAppDataverse,
@@ -118,6 +117,7 @@ import {
   createEnvironmentRoutes,
   environmentVariableTable,
   applyEnvironmentOverrides,
+  NO_DEPLOYMENT_PROFILES,
   routes as ENVIRONMENT_ROUTES,
 } from './sim-environment-routes.mjs';
 import { docsLinks } from './docs-links.mjs';
@@ -126,6 +126,8 @@ import { keepIdleConnections } from './idle-connections.mjs';
 import { operationLayers } from './operation-defaults.mjs';
 import { answerIdentity, createRuntimeIdentity, identityRequest } from './runtime-identity.mjs';
 import { RUNNING, runningSummary } from './running-summary.mjs';
+import { handleMethods, traceMethods } from './simulator-handle.mjs';
+import { assertKnownOptions } from './known-options.mjs';
 import {
   STANDALONE_ROUTES,
   adminServes,
@@ -1257,11 +1259,11 @@ function profileDefaultLocation({ setup, project }) {
         profiles: () =>
           profile
             ? deploymentProfilesSummary(profile.config, profile)
-            : { supported: false, reason: 'No deploymentProfiles are configured for this runtime.' },
+            : { supported: false, reason: NO_DEPLOYMENT_PROFILES },
         selectProfileUnsupported: () =>
           profile
             ? `The standalone host does not switch deployment profiles while it runs: ${profileDefaultLocation(options)} and restart.`
-            : 'No deploymentProfiles are configured for this runtime.',
+            : NO_DEPLOYMENT_PROFILES,
         setOverrides,
         extra: () => ({
           solutionRoots,
@@ -1740,13 +1742,14 @@ function profileDefaultLocation({ setup, project }) {
       get dataverse() {
         return dataverse;
       },
-      state: exposed,
+      ...handleMethods({ state: exposed, preflight, reload }),
       csrf: adminToken,
       appsToken: csrf,
-      status,
-      reload,
+      status(statusOptions) {
+        assertKnownOptions('simulator.status(options)', statusOptions, ['reuseCapabilities']);
+        return status(statusOptions);
+      },
       close,
-      preflight,
       settle: () => organizationHost.settle(),
       // What close() still waits for, by kind.
       pendingWork: () => ({

@@ -118,7 +118,7 @@ still signs in.
 The standalone runtime loads `deploymentProfiles` like the Power Pages host: the default profile (or the pin saved in
 state) supplies environment variable values and connection reference bindings to the Solution data, the preflight source
 graph and `GET /_sim/api/environment` (`profileSelection`). Switching profiles at run time
-(`PUT /_sim/api/environment/profiles`) is a Power Pages host feature and answers 501 here. Source reloads re-register
+(`PUT /_sim/api/environment/profiles`) is a Power Pages host feature and answers 501 `NotImplemented` here. Source reloads re-register
 Solution components and reject a scan with new errors, as described in
 [sources and bootstrap](bootstrap-and-sources.md); `reload()` rejects with `SOURCE_RELOAD_REJECTED` (409) and its
 `details.diagnostics` list the new errors.

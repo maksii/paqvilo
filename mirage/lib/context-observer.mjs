@@ -251,7 +251,7 @@ export async function observeContext(
   async function reportPage(entry, expected, deadline) {
     const { observer } = entry;
     if (!isLive && observer.active().length) await observer.reconcilePending();
-    await answerBy(observer.responsesRead(), deadline);
+    await observer.responsesRead(deadline);
     const target = { ...observer.observation };
     const rules = { ...expected, allowedHttpStatuses, pageReloads };
     return pageReport(entry, target, await observer.classify(target, rules), settings);
@@ -280,23 +280,36 @@ export async function observeContext(
   }
 
   async function stop() {
+    let ended, left;
     try {
-      final = await report();
+      ended = await report();
     } finally {
-      await watched.stop();
+      left = await watched.stop();
     }
+    if (left.length) {
+      ended.passed = false;
+      ended.observationErrors = [...new Set([...ended.observationErrors, ...left])];
+      ended.failures = [...new Set([...ended.failures, 'observationErrors'])];
+    }
+    final = ended;
   }
 
-  await watched.attached();
-  const [unobserved] = watched.errors();
+  /** The error of a page that is not fully observed after the time an attachment may take. */
+  const attachmentError = async () =>
+    (await answerBy(watched.attached(), Date.now() + DEFAULT_TIMEOUT_MS)).late ? UNANSWERED : null;
+
+  const unobserved = (await attachmentError()) ?? watched.errors()[0];
   if (unobserved) {
-    closing = stop();
-    await closing.catch(() => {});
+    closing = watched.stop();
+    await closing;
     throw new Error(`${CALL} could not observe the open pages: ${unobserved}`);
   }
   return {
     /** Resolves once every page opened so far is fully observed. Await it after opening a page, before driving it. */
-    ready: watched.attached,
+    async ready() {
+      const error = await attachmentError();
+      if (error) throw new Error(`${CALL}: ${error}`);
+    },
     /** Waits until no request is open and no busy selector is visible; `settled` is false when `timeout` came first. */
     async settle(settleOptions) {
       assertKnownOptions('settle(options)', settleOptions, ['timeout']);
@@ -311,7 +324,10 @@ export async function observeContext(
       if (closing) await closing;
       return final ?? report();
     },
-    /** Stops the observation. It can be called again, and after the context was closed. */
+    /**
+     * Stops the observation. It can be called again, and after the context was closed. It ends in bounded time: a page
+     * that does not answer keeps its page scripts and is one of the observationErrors.
+     */
     close: () => (closing ??= stop()),
   };
 }

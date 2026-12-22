@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import { MIRAGE_SETTINGS } from '../mirage/lib/config-keys.mjs';
 import { PORTAL_ENTRY_OPTIONS, PREFLIGHT_OPTIONS, SIMULATOR_OPTIONS } from '../mirage/lib/runtime-option-names.mjs';
 import { optionLists } from './option-lists.mjs';
-import { CALLS, emptyFolder, failureOf } from './public-calls.mjs';
+import { CALLS, emptyFolder, failureOf, HANDLES } from './public-calls.mjs';
+import { publicHandles } from './public-handles.mjs';
 
 const LISTS = await optionLists();
 // Options that a function takes from other toolkit modules only. It does not list them, so a caller gets no hint of them.
@@ -15,8 +16,12 @@ const INTERNAL = {
 };
 
 test('every check belongs to a public call, and every option that a function reads is one that it accepts', () => {
-  // `settle` belongs to what observePageLifecycle and observeContextLifecycle return.
-  const calls = new Set([...Object.values(CALLS).flatMap((entry) => Object.keys(entry)), 'settle(options)']);
+  // Both `settle` belong to observers of a browser: observeContext, observePageLifecycle and observeContextLifecycle.
+  const calls = new Set([
+    ...[...Object.values(CALLS), ...Object.values(HANDLES)].flatMap((entry) => Object.keys(entry)),
+    'settle(options)',
+    'observer.settle(options)',
+  ]);
   assert.deepEqual([...LISTS.keys()].sort(), [...calls].sort());
   const problems = [];
   for (const [call, { accepted, read, complete }] of LISTS) {
@@ -35,22 +40,84 @@ for (const [entry, calls] of Object.entries(CALLS))
     const api = await import(entry);
     const dir = await emptyFolder(t);
     const problems = [];
-    for (const [call, run] of Object.entries(calls)) {
-      const refused = await failureOf(() => run(api, { __typo: 'a value that no message shows' }, dir));
-      if (!(refused instanceof TypeError) || !refused.message.startsWith(`${call} does not know the option '__typo'`)) {
-        problems.push(`${call}: ${refused ?? 'accepted __typo'}`);
-        continue;
-      }
-      assert.doesNotMatch(refused.message, /a value that no message shows/);
-      const names = LISTS.get(call).accepted;
-      const unnamed = names.filter((name) => !refused.message.includes(name));
-      if (unnamed.length) problems.push(`${call}: the refusal does not name ${unnamed.join(', ')}`);
-      const all = Object.fromEntries(names.map((name) => [name, undefined]));
-      const accepted = await failureOf(() => run(api, all, dir));
-      if (/does not know the option/.test(accepted?.message)) problems.push(`${call}: ${accepted.message}`);
-    }
+    for (const [call, run] of Object.entries(calls))
+      problems.push(...(await problemsOf(call, (options) => run(api, options, dir))));
     assert.deepEqual(problems, []);
   });
+
+/** What is wrong with the check of one call: `run(options)` calls it with nothing but the options left open. */
+async function problemsOf(call, run) {
+  const refused = await failureOf(() => run({ __typo: 'a value that no message shows' }));
+  if (!(refused instanceof TypeError) || !refused.message.startsWith(`${call} does not know the option '__typo'`))
+    return [`${call}: ${refused ?? 'accepted __typo'}`];
+  assert.doesNotMatch(refused.message, /a value that no message shows/);
+  const problems = [];
+  const names = LISTS.get(call).accepted;
+  const unnamed = names.filter((name) => !refused.message.includes(name));
+  if (unnamed.length) problems.push(`${call}: the refusal does not name ${unnamed.join(', ')}`);
+  const accepted = await failureOf(() => run(Object.fromEntries(names.map((name) => [name, undefined]))));
+  if (accepted?.message.startsWith(`${call} does not know`)) problems.push(`${call}: ${accepted.message}`);
+  return problems;
+}
+
+// The members of the walked objects that take no options object. A method that is new here needs a decision: a check of
+// its options and an entry in public-calls.mjs, or an entry in this list.
+const WITHOUT_OPTIONS = {
+  'Mirage.PowerPagesSimulator': 'identity settle pendingWork applyPreset close',
+  'Mirage.StandaloneSimulator': 'identity settle pendingWork close',
+  'Mirage.TraceMethods': 'tree span ancestry clear settings configure status flush',
+  'Mirage.Scheduler': 'cancel pending runDue advance drain beginClose close status',
+  'Testing.RuntimeClient':
+    'transportDiagnostics personaRuntimes stopPersonaRuntime status identity platformSettings setPlatformSettings ' +
+    'resetPlatformSetting siteSettings setSiteSetting resetSiteSetting setSnippet resetSnippet experiments ' +
+    'saveExperiment applyExperiment deleteExperiment signOut operations setOperation plugins setPluginRules ' +
+    'liveConnect liveDisconnect',
+  'Testing.RemoteTraceMethods': 'tree span ancestry settings status clear flush',
+  'Testing.PortalSession': 'session signOut setRoles close toJSON',
+};
+
+test('every method of a returned object refuses an option it does not know, before any request', async (t) => {
+  const { handles, sent } = await publicHandles(t);
+  const problems = [];
+  for (const [type, calls] of Object.entries(HANDLES)) {
+    const handle = handles[type];
+    if (WITHOUT_OPTIONS[type]) {
+      const methods = Object.keys(handle).filter((name) => typeof handle[name] === 'function');
+      const checked = Object.values(calls).map(([name]) => name);
+      assert.deepEqual(methods.sort(), [...checked, ...WITHOUT_OPTIONS[type].split(' ')].sort(), type);
+    }
+    for (const [call, [, run]] of Object.entries(calls)) {
+      sent.length = 0;
+      const refused = await failureOf(() => run(handle, { __typo: true }));
+      if (sent.length) problems.push(`${call}: sent ${sent.join(', ')} before it refused with ${refused?.message}`);
+      problems.push(...(await problemsOf(call, (options) => run(handle, options))));
+    }
+  }
+  assert.deepEqual(problems, []);
+});
+
+test('a filter of a running runtime may be the parsed query of an address', async (t) => {
+  const { handles, sent } = await publicHandles(t);
+  const runtime = handles['Testing.RuntimeClient'];
+  sent.length = 0;
+  await runtime.trace.query(new URLSearchParams('entity=x_item'));
+  await runtime.audit(new URLSearchParams('table=x_item'));
+  await runtime.audit({ traceId: ['one', 'two'], page: undefined });
+  await runtime.logs({ type: ['error', 'warning'], before: 7 });
+  await runtime.records('x_item', { $filter: 'x_name eq @name', '@name': "'Contoso'" });
+  assert.deepEqual(sent, [
+    '/_sim/api/trace?entity=x_item',
+    '/_sim/api/audit?table=x_item',
+    '/_sim/api/audit?traceId=one%2Ctwo',
+    '/_sim/api/logs?type=error%2Cwarning&before=7',
+    '/_sim/api/records/x_item?%24filter=x_name+eq+%40name&%40name=%27Contoso%27',
+  ]);
+  for (const run of [
+    () => runtime.trace.query(new URLSearchParams('entty=x_item')),
+    () => runtime.records('x_item', new URLSearchParams('$fliter=x')),
+  ])
+    assert.match(String(await failureOf(run)), /^TypeError: .+ does not know the option '(?:entty|\$fliter)'/);
+});
 
 test('a misspelt option names the function, the option and the nearest accepted name', async () => {
   const { createMirageContext, createSimulator, preflight } = await import('paqvilo/mirage');

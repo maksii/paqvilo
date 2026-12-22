@@ -13,6 +13,8 @@ const REQUEST_EVENTS = ['request', 'response', 'requestfinished', 'requestfailed
 
 /** The error of a page whose attachment has not ended in time. */
 export const UNANSWERED = 'A page could not be observed: the browser did not answer.';
+// A page whose script never ends answers nothing, so what needs its answer at the end of an observation is bounded.
+const DETACH_MS = 3000;
 
 const pageOf = (request) => {
   try {
@@ -101,6 +103,20 @@ export function watchPages(context, { observe, text, ignored = [], admits = () =
   const attached = async () => {
     while (attaching.size) await Promise.all(attaching);
   };
+  const report = (list, error) => {
+    if (!list.includes(error)) list.push(error);
+  };
+  /** Removes what the observers added to their pages, and names in `left` the pages that did not answer in time. */
+  const detachAll = (left) =>
+    Promise.allSettled(
+      all().map(async ({ page, observer }) => {
+        if ((await observer.detach(DETACH_MS)) === false && !page.isClosed())
+          report(
+            left,
+            `The page ${pageAddress(page, observer.observation)} did not answer when its observation ended.`,
+          );
+      }),
+    );
   return {
     all,
     /** The pages that can still answer: neither closed nor crashed. */
@@ -118,17 +134,22 @@ export function watchPages(context, { observe, text, ignored = [], admits = () =
       const requests = new Set(expected().map(({ request }) => request));
       return requests.size ? [unreported(requests.size)] : [];
     },
-    /** Removes the listeners and everything the observers added to their pages. */
+    /**
+     * Removes the listeners and everything the observers added to their pages. It ends also when a page answers nothing:
+     * it resolves with an error for each page that kept what was added to it.
+     */
     async stop() {
       stopped = true;
       for (const [event, handler] of listeners.splice(0)) context.off(event, handler);
       early = [];
-      await Promise.allSettled(all().map(({ observer }) => observer.detach()));
+      const left = [];
+      const running = attaching.size > 0;
+      await detachAll(left);
+      if (!running) return left;
       // An attachment that was still running has added its own listeners and session meanwhile.
-      if (attaching.size) {
-        await attached();
-        await Promise.allSettled(all().map(({ observer }) => observer.detach()));
-      }
+      const late = attached().then(() => detachAll(left));
+      if ((await answerBy(late, Date.now() + 2 * DETACH_MS)).late) report(left, UNANSWERED);
+      return [...left];
     },
   };
 }

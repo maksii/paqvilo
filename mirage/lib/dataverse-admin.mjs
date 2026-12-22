@@ -7,6 +7,13 @@ import { seedManagedIdentityRows } from './dataverse-managed-identity.mjs';
 import { changeWithBody } from './http-body.mjs';
 import { configuredPlatformValue, organizationSetting } from './platform-settings.mjs';
 import { classicWorkflowsView, runOverride } from './dataverse-workflows.mjs';
+const ENVIRONMENT_SETTINGS = [
+  'auditing',
+  'duplicateDetection',
+  'tdsEnabled',
+  'pluginTimeoutSeconds',
+  'requestsPer300s',
+];
 const error = (message, status = 400, code = 'INVALID_REQUEST') => Object.assign(new Error(message), { status, code });
 // The settings validator, with its message as the administration error.
 const checkSpaRedirectUris = (value, publicClient) => {
@@ -611,6 +618,9 @@ export function createDataverseAdmin({
     if (method === 'PATCH' && relative === '/dataverse/environment')
       return changeBody(req, async (readBody) => {
         const body = readBody();
+        const unknown = Object.keys(body).find((name) => !ENVIRONMENT_SETTINGS.includes(name));
+        if (unknown !== undefined)
+          throw error(`Unknown environment setting: ${unknown}. The settings are ${ENVIRONMENT_SETTINGS.join(', ')}.`);
         for (const name of ['auditing', 'duplicateDetection', 'tdsEnabled'])
           if (body[name] !== undefined && typeof body[name] !== 'boolean') throw error(`${name} must be a boolean.`);
         if (

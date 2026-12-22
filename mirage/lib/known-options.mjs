@@ -14,7 +14,9 @@ export function assertKnownOptions(call, options, allowed) {
   if (options === null || typeof options !== 'object' || Array.isArray(options))
     throw new TypeError(`${call} takes an options object.`);
   const names = [...allowed];
-  const unknown = Object.keys(options).filter((key) => !names.includes(key));
+  // Filters may also be the parsed query of an address.
+  const given = options instanceof URLSearchParams ? [...new Set(options.keys())] : Object.keys(options);
+  const unknown = given.filter((key) => !names.includes(key));
   if (!unknown.length) return options;
   const described = unknown.map((key) => {
     const [nearest] = closeMatches(key, names);
