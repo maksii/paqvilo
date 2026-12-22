@@ -1172,10 +1172,10 @@
         : isReadOnly(element);
     const maxFileSize = () =>
       Number(
-        /(?:fileLoad\(this, '[^']*'|imageLoad\(this, '\d+'), '(\d+)'/.exec(
+        /(?:fileLoad\(this, '[^']*'|imageLoad\(this, '[^']*'), '(\d+)'/.exec(
           fileInput?.getAttribute('onchange') ?? '',
         )?.[1] ?? 0,
-      ) * 1024;
+      );
     const setFile = (files) => {
       fileInput.files = files;
       fire(fileInput);

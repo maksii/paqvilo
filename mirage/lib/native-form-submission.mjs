@@ -371,27 +371,59 @@ function validateNativeRequest(submission, portal) {
   }
 }
 
+// The file and image columns a save changes. The chosen file is the part named after the column; without one, the hidden
+// fields the upload script fills tell a deleted file from an unchanged one. Every other file part of the page belongs to
+// another form or to the page's own markup and is ignored.
+function postedFileColumns(descriptor, posted, files) {
+  const controls = new URLSearchParams(posted);
+  return (descriptor?.fileColumns ?? []).flatMap(({ name, control, wireName }) => {
+    const file = files.find((item) => item.field === `${wireName}_input_file`);
+    if (file) return [{ field: name, operation: 'upload', name: file.name, type: file.type, content: file.content }];
+    const deleted =
+      control === 'image'
+        ? /^true$/i.test(controls.get(`${wireName}hidden_image_change`) ?? '') && !controls.get(`${wireName}hidden`)
+        : /^delete$/i.test(controls.get(`${wireName}hidden_file_change`) ?? '');
+    return deleted ? [{ field: name, operation: 'delete' }] : [];
+  });
+}
+
 /** Transport-neutral adapter: source/session/permission checks stay in the service. */
 export async function submitNativePostback(entries, rendered, options) {
   const posted = [...entries];
   const submission = resolveNativeFormSubmission(posted, rendered, options?.requestUrl);
-  // Files posted with the page (the attach-file control) are the submission's attachments.
-  if (Array.isArray(options?.attachments) && options.attachments.length)
-    submission.body.attachments = options.attachments.map(({ name, type, content, noteId, regarding }) => ({
+  const descriptor = rendered.find(
+    (item) => item.descriptor.kind === submission.kind && item.descriptor.formId === submission.formId,
+  )?.descriptor;
+  const files = Array.isArray(options?.attachments) ? options.attachments : [];
+  // The files of the submitted form's own attach-file control are the submission's attachments (a staged file has no
+  // part name).
+  const attachments = files.filter(
+    ({ field }) => field === undefined || field === `${descriptor?.ids.names}AttachFile`,
+  );
+  if (attachments.length)
+    submission.body.attachments = attachments.map(({ name, type, content, noteId, regarding }) => ({
       name,
       type,
       content,
       // A staged note row of the runtime's own upload staging (server.mjs), never a posted value.
       ...(noteId ? { noteId, regarding } : {}),
     }));
+  const fileColumns = postedFileColumns(descriptor, posted, files);
+  if (fileColumns.length && submission.body.action === 'submit') submission.body.fileColumns = fileColumns;
   // Next/Previous of an auto-generated step form re-render the page on another tab without a save.
-  if (submission.body.action === 'tab') return { result: { outcome: { type: 'tab' } }, context: submission.context };
+  if (submission.body.action === 'tab') {
+    // The page's hidden state carries text values to the next tab, no file.
+    for (const { field, operation } of fileColumns)
+      options.diagnostic?.({
+        code: 'FORM_TAB_FILE_NOT_KEPT',
+        severity: 'warning',
+        message: `The ${operation === 'delete' ? 'deletion of the file' : 'file chosen'} in column '${field}' is not kept on another step of an auto-generated step form. Choose it on the last step.`,
+      });
+    return { result: { outcome: { type: 'tab' } }, context: submission.context };
+  }
   const definition = (submission.kind === 'webform' ? options.portal.advancedForms : options.portal.forms)?.find(
     (row) => row.id === submission.formId,
   );
-  const descriptor = rendered.find(
-    (item) => item.descriptor.kind === submission.kind && item.descriptor.formId === submission.formId,
-  )?.descriptor;
   // Request validation reads the whole post before the form handles it, for every form kind and without a known form.
   validateNativeRequest(submission, options.portal);
   if (!definition)
@@ -427,10 +459,20 @@ const nativeValidationCodes = new Set([
   'FormFieldTooLong',
   'FormAttachmentRequired',
   'FormAttachmentTooMany',
+  'FormAttachmentTooLarge',
+  'FormAttachmentType',
+  'FormConstantSumInvalid',
+  'FormMultipleChoiceInvalid',
+  'FormRankOrderTie',
+  'FormFileColumnInvalid',
   'CaptchaInvalid',
 ]);
 
-/** Only native field validators have an observed successful HTML response status. */
+/**
+ * Only native field validators have an observed successful HTML response status. The survey group rules and the file size
+ * and type of Attach File are validators of the same form, so their messages answer in the form's summary as well; the
+ * hosted answer to those is not recorded.
+ */
 export function nativePostbackResponse({ result, error, context, values, observed, portal }) {
   if (error) {
     // Request validation re-renders the form with its own error panel (hosted F2: `message alert error alert alert-danger`).

@@ -63,6 +63,10 @@ lookups every table carries (`ownerid`, `owninguser`, `owningteam`, `owningbusin
 multi-table relationship gets the documented `<lookup>_<table>` navigation name (`objectid_<table>` for notes,
 `regardingobjectid_<table>` for document locations); a single-table custom lookup keeps its schema name.
 
+A lookup column itself takes no ID: `{"x_region": "<id>"}` in a portal `/_api` write answers 400 `9004010D`, also in a
+nested row, and nothing is written. Use the bind, a nested record or `null`. The portal's own answer to a bare ID is not
+captured; the status follows the recorded refusal of `_<column>_value`.
+
 ## Token failures
 
 A portal Web API write that the anti-forgery check refuses answers 401 `90040107` with `Request validation failed : `
@@ -524,9 +528,10 @@ don’t have permission to create records for <table> table."), and a `$ref` nav
 (403 `90040101`, checked after the permissions). These are the hosted answers,
 observed through a site's `/_api`. A lookup that a create sets by a deep insert is checked like a
 bind; that case was not observed on a hosted site. Grants imported from a portal export enforce these checks unless the
-state sets `settings.associationPermissions: "compatibility"`. Metadata-declared intersect rows do not require a
-separate Create/Delete grant for an association operation. Direct intersect-table writes and manually configured edge
-mappings retain their own CRUD checks. Export bootstrap preserves explicit Append and AppendTo flags, including false
+state sets `settings.associationPermissions: "compatibility"`. An associate or disassociate request of a lookup dialog or
+subgrid changes all its rows or none on local data; the live bridge changes them in order and stops at the first
+refusal. Metadata-declared intersect rows do not require a separate Create/Delete grant for an association operation.
+Direct intersect-table writes and manually configured edge mappings retain their own CRUD checks. Export bootstrap preserves explicit Append and AppendTo flags, including false
 values.
 
 On the enhanced data model the web role memberships are the N:N `powerpagecomponent_mspp_webrole_contact`, which

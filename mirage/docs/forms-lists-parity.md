@@ -60,7 +60,7 @@ actions and saved results against an explicitly registered dataset.
 ## Submission
 
 A Power Pages export is a WebForms portal, so native forms post the page back by default: URL-encoded (multipart with
-the attach-file control) successful controls to the form action, including modal documents and auto-generated steps.
+an attach-file, file or image control) successful controls to the form action, including modal documents and auto-generated steps.
 `observed.nativeFormTransport: json` selects the local JSON form endpoint instead.
 Number boxes show and parse the page culture's marks for en-US and de-DE (captured); another page language keeps
 invariant numbers and reports `FORM_NUMBER_CULTURE_UNCAPTURED` unless `observed.nativeNumberCultures: locale-data`
@@ -69,8 +69,15 @@ takes its marks from the locale data (uncaptured).
 - Mirage resolves the page's forms, actor, record and advanced-form session before decoding the WebForms target;
   posted record or session controls cannot replace that context. ASP.NET view state and event validation are not
   emulated. The postback keeps exact decimal and Int64 tokens, repeated and omitted controls, and converts textarea line
-  endings to LF. Files post only through the attach-file control's multipart form; URL-encoded file submission is
-  rejected. File selections do not survive a reload.
+  endings to LF. URL-encoded file submission is rejected. File selections do not survive a reload, nor a move to
+  another tab of an auto-generated step form (`FORM_TAB_FILE_NOT_KEPT`).
+- **File and image columns.** An edit form or step stores, replaces and deletes the file of its editable file and image
+  columns in the same unit as the record: a refused file keeps the whole record unchanged, and a refused record stores no
+  file. The column's maximum size, the blocked extensions and the image format are checked as for a Web API upload, and
+  the refusal is a message at the form. An insert form shows that a file can be added after the record is created. Other
+  file inputs of the page, and those of a read-only column, are ignored. The live bridge sends the file after the record
+  update, so a refused file leaves the updated record there. One form post takes at most 128 MiB with all its files. The
+  hosted postback of a chosen file is not captured.
 - A URL-encoded POST to a page that names no form control (`__EVENTTARGET`) submits no form. It answers the page, with the
   posted values in `request.params` (recorded 2026-12-22, two runs). A JSON or multipart body without a control was not
   recorded and answers 400 on a page with header and footer.
@@ -106,6 +113,12 @@ takes its marks from the locale data (uncaptured).
     no staged note. The hosted observations do not separate Create from Append.
   - An upload without a resolvable form or regarding record, such as on an insert form, stays staged in memory until
     the form saves it as a new note.
+  - A file of a selection that is refused or fails to upload is reported in a message; the other files stay, its place is
+    free again and the same file can be chosen once more. Its staged note is deleted when the visitor has annotation
+    Delete; otherwise the note stays and keeps its slot. More files than the remaining count upload none. Submit waits for
+    every running upload and is given back when one of them fails, so that no file is missing from a saved record
+    unnoticed. `observed.nativeFormTransport: json` saves the same uploaded files. The hosted script's own steps after a
+    failed upload are not captured.
 - **Required columns.** The page's own validators check every required column, and a form that fails them sends no post.
   When page script hides a column and removes its entries from `Page_Validators`, the server decides, by column kind, as
   captured on a hosted site (basic form and multistep form):
@@ -145,9 +158,15 @@ takes its marks from the locale data (uncaptured).
   writes the party rows with the record (no activityparty Create of their own) and adds the activity owner's party
   (Owner, 9) when the record has an owner. A provider that writes through the Web API (the live bridge) sends the
   contact's party as a deep insert of the record create.
+- **Set Value On Save.** A date for a date-only column is stored as its written calendar day, whatever the time zone. For
+  another date column a date without a zone is read as UTC, and a written zone or offset counts. An empty
+  column of the current contact clears the target; a column the contact table does not have still fails with 501.
+- **Parent record.** The parent of `refentity`, `refid` and `refrel`, or of Set Entity Reference, is the only value of
+  its lookup column on an insert: a posted value for the same column is ignored.
 - **Metadata validators.** The constant sum, multiple choice and rank order groups of basic form metadata are checked
   on the server as in the browser: `FormConstantSumInvalid`, `FormMultipleChoiceInvalid` and `FormRankOrderTie`
-  re-render the form with the group's message. A Geolocation Lookup Validator needs the hosted map service and reports
+  re-render the form with the group's message and the posted values, together with the messages of other fields. A
+  Geolocation Lookup Validator needs the hosted map service and reports
   `FORM_GEOLOCATION_VALIDATOR_HOSTED`; Timeline metadata reports `FORM_TIMELINE_METADATA_UNSUPPORTED`.
 - **Checkboxes** follow ASP.NET successful-control rules: a non-empty posted value (including a script's custom value)
   saves `true`, empty or omitted saves `false`. Only editable checkboxes rendered by the selected form participate.

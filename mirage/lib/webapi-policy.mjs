@@ -12,7 +12,7 @@ import {
   dateTimeRangeError,
 } from './dataverse-values.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
-import { standardTableDef } from './dataverse-standard.mjs';
+import { OWNER_COLUMNS, standardTableDef } from './dataverse-standard.mjs';
 import { attachODataReaderDetails, odataConversionDetails } from './webapi-error-details.mjs';
 import {
   applyPaths,
@@ -320,6 +320,8 @@ function webApiPermissionProfiles(portal, store, mapping) {
 /** Site settings apply only to the public Web API, independently of table grants. */
 // A lookup's _x_value property with a record id is passed on to Dataverse, which refuses it: 400 9004010D, cdscode and
 // inner code 0x80060888 (dec17-portal r4-demo-a-1797651533296 and r4-demo-b-1797651598687 write-lookup-value-alias:patch).
+// The same refusal answers a lookup written as a bare id under its column or navigation name: the portal hands the value to
+// Dataverse, which takes a reference only through @odata.bind. The portal's own answer to that form is not recorded.
 const lookupValueWrite = () =>
   new DataError(
     'CRM do not support direct update of Entity Reference properties, Use Navigation properties instead.',
@@ -949,6 +951,16 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
   const write = (body, operation = 'update') => {
     for (const [name, value] of Object.entries(body)) writeEntry(name, value, operation);
   };
+  const assertNoPlainLookup = (name, value, lookup) => {
+    if (lookup && value != null && typeof value !== 'object' && !name.endsWith('@odata.bind')) throw lookupValueWrite();
+  };
+  // Whether a written property is a lookup, by its column type or, for a column without one, by its navigation.
+  const isLookup = (rel, physical, definition) => {
+    // Every user-owned table has ownerid, also one whose sources do not declare it.
+    const owner = physical === 'ownerid' ? OWNER_COLUMNS.ownerid : undefined;
+    const kind = fieldKind(definition ?? store.fieldDefinition(mapping.logicalName, physical) ?? owner);
+    return kind === 'lookup' || (!kind && rel?.many === false);
+  };
   // Dataverse ignores values invalid for this operation; portal field and
   // column permissions still apply before those immutable values are omitted.
   // https://learn.microsoft.com/power-apps/developer/data-platform/entity-attribute-metadata
@@ -966,6 +978,7 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
         fetchLookup(physical))
     )
       return { skip: true };
+    assertNoPlainLookup(name, value, isLookup(rel, physical, definition));
     let written = value;
     if (rel && !name.endsWith('@odata.bind') && value && typeof value === 'object')
       written = Array.isArray(value)

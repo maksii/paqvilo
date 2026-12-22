@@ -68,6 +68,7 @@
     PRINTABLE_ASCII.test(name)
       ? { 'x-ms-file-name': name }
       : { 'x-ms-file-name': encodeURIComponent(name), 'x-ms-file-name-encoding': 'uri-component' };
+  let opening = Promise.resolve();
   const upload = async (file) => {
     const verification = await token();
     const common = { formId: value('_HiddenField_FormID'), formType: value('_HiddenField_FormType') };
@@ -79,30 +80,52 @@
       'x-ms-form-session-id': value('_HiddenField_InstanceId'),
       'X-Requested-With': 'XMLHttpRequest',
     };
-    const started = await send(
-      'POST',
-      `/_api/file/InitializeFileUpload/note?${new URLSearchParams({ ...common, regardingId: value('_HiddenField_RegardingId') })}`,
-      { ...headers, 'x-ms-file-size': String(file.size) },
-      null,
-    );
+    // One file at a time: the first answer can start the visitor session that owns every file of the save.
+    const begin = () =>
+      send(
+        'POST',
+        `/_api/file/InitializeFileUpload/note?${new URLSearchParams({ ...common, regardingId: value('_HiddenField_RegardingId') })}`,
+        { ...headers, 'x-ms-file-size': String(file.size) },
+        null,
+      );
+    opening = opening.then(begin, begin);
+    const started = await opening;
     const { AnnotationId, FileContinuationToken } = JSON.parse(started.responseText);
-    await send(
-      'PUT',
-      `/_api/file/UploadFileBlock/note?${new URLSearchParams({ chunkSize: String(file.size), fileSize: String(file.size), ...common, noteId: AnnotationId, offset: '0' })}`,
-      { ...headers, 'x-ms-file-continuation-token': FileContinuationToken },
-      file,
-    );
+    try {
+      await send(
+        'PUT',
+        `/_api/file/UploadFileBlock/note?${new URLSearchParams({ chunkSize: String(file.size), fileSize: String(file.size), ...common, noteId: AnnotationId, offset: '0' })}`,
+        { ...headers, 'x-ms-file-continuation-token': FileContinuationToken },
+        file,
+      );
+    } catch (error) {
+      // The note of a file whose bytes did not arrive is not left behind; the upload's own failure is what is reported.
+      await send(
+        'DELETE',
+        `/_api/file/delete/note?${new URLSearchParams({ noteId: AnnotationId })}`,
+        { __RequestVerificationToken: verification, 'X-Requested-With': 'XMLHttpRequest' },
+        null,
+      ).catch(() => {});
+      throw error;
+    }
     return AnnotationId;
   };
   // Pending uploads; a postback started meanwhile waits for them (window.__ppAttachUploads).
-  let pending = 0;
+  let pending = 0,
+    failedSelections = 0;
   globalThis.__ppAttachUploads = Promise.resolve();
   for (const name of ['WebForm_DoPostBackWithOptions', '__doPostBack']) {
     const original = window[name];
     if (typeof original !== 'function' || original.__ppAttachWait) continue;
     /* NOSONAR: captures variables of the enclosing function */ const wrapped = function (...args) {
       if (!pending) return original.apply(this, args);
-      globalThis.__ppAttachUploads.finally(() => original.apply(this, args));
+      const failedBefore = failedSelections;
+      globalThis.__ppAttachUploads.finally(() => {
+        // Another selection can start while this one is waited for, so the wait is checked again.
+        if (failedSelections === failedBefore) return wrapped.apply(this, args);
+        // A file that failed meanwhile is not left out silently: the visitor reads the message and submits again.
+        globalThis.__ppRestoreButtons?.();
+      });
     };
     wrapped.__ppAttachWait = true;
     window[name] = wrapped;
@@ -110,6 +133,83 @@
   globalThis.selectAttachment = function () {
     byId('AttachFile')?.click();
     byId('UploadButton')?.blur();
+  };
+  const updateButton = () => {
+    const button = byId('UploadButton');
+    if (button) button.disabled = retainedCount + chosen.length >= maxFiles();
+  };
+  const listFile = (file, info) => {
+    const item = document.createElement('div');
+    item.className = 'custom-button';
+    const name = document.createElement('div');
+    name.className = 'filename';
+    name.tabIndex = 0;
+    name.title = `${file.name} (${sizeText(file.size)})`;
+    name.textContent = name.title;
+    item.append(name);
+    info.append(item);
+    return item;
+  };
+  // The dialogs of a file over the form's size or outside its accepted types; any other failure shows the control's own
+  // error line. The form's error message of the setting comes first.
+  const REFUSALS = {
+    FormAttachmentTooLarge: ['ModalToShowErrorForFileSize', 'file-size', 'data-file-size-error-message'],
+    FormAttachmentType: ['ModalToShowErrorForFileType', 'file-type', 'data-file-type-error-message'],
+  };
+  const refusalOf = (failure) => {
+    if (failure?.code) return failure;
+    try {
+      const answer = JSON.parse(failure.responseText);
+      return { code: answer.ErrorCode, message: answer.ErrorMessage };
+    } catch {
+      return {};
+    }
+  };
+  const showFailures = (failures) => {
+    const refusals = failures.map(refusalOf);
+    for (const [code, [modalId, bodyId, attribute]] of Object.entries(REFUSALS)) {
+      const messages = refusals.filter((refusal) => refusal.code === code).map((refusal) => refusal.message);
+      if (!messages.length) continue;
+      const body = byId(bodyId);
+      if (body) body.textContent = byId('AttachFile')?.getAttribute?.(attribute)?.trim() || messages.join(' ');
+      const modal = byId(modalId);
+      if (modal) modal.style.display = 'block';
+    }
+    if (refusals.every((refusal) => Object.hasOwn(REFUSALS, refusal.code))) return;
+    const error = document.querySelector('.errordiv.generic');
+    if (!error) return;
+    const text = error.querySelector?.('.retrySpanforgeneric');
+    if (text) text.textContent = 'One or More files could not be uploaded. Retry uploading the files.';
+    error.style.display = '';
+  };
+  // The rendered limit is in bytes, whatever its name says; 0 is no limit. The accepted types are checked by the server,
+  // which knows whether the form restricts them.
+  const checkedUpload = async (file) => {
+    const limit = Number(value('_HiddenField_MaxFileSizeInKB'));
+    if (limit > 0 && file.size > limit)
+      throw Object.assign(new Error(`${file.name} exceeds the maximum file size.`), { code: 'FormAttachmentTooLarge' });
+    return upload(file);
+  };
+  // Each file of a selection succeeds or fails for itself: a stored one is in the postback, a failed one leaves the list
+  // and gives its place back.
+  const settle = (files, items, results) => {
+    const failures = [];
+    for (const [index, result] of results.entries()) {
+      if (result.status === 'fulfilled') {
+        uploaded.push(result.value);
+        continue;
+      }
+      failures.push(result.reason);
+      chosen.splice(chosen.indexOf(files[index]), 1);
+      items[index].remove?.();
+    }
+    const ids = byId('AttachFile_HiddenField_AnnotationIds');
+    if (ids) ids.value = uploaded.length ? JSON.stringify(uploaded) : '';
+    if (failures.length) {
+      failedSelections += 1;
+      updateButton();
+      showFailures(failures);
+    }
   };
   globalThis.chooseAttachment = function () {
     restore();
@@ -129,40 +229,21 @@
       input.value = '';
       return;
     }
-    for (const file of offered) {
-      chosen.push(file);
-      const item = document.createElement('div');
-      item.className = 'custom-button';
-      const name = document.createElement('div');
-      name.className = 'filename';
-      name.tabIndex = 0;
-      name.title = `${file.name} (${sizeText(file.size)})`;
-      name.textContent = name.title;
-      item.append(name);
-      info.append(item);
-    }
-    // The required validator reads the annotation ids the uploads return; the file input is
-    // emptied so the postback carries the ids only.
-    const ids = byId('AttachFile_HiddenField_AnnotationIds');
-    const files = [...(input.files ?? [])].filter((file) => chosen.includes(file));
+    const items = offered.map((file) => listFile(file, info));
+    chosen.push(...offered);
+    // The file input is emptied at once, so the postback carries the ids only and the same file can be chosen again. The
+    // required validator reads the annotation ids the uploads return.
+    input.value = '';
+    updateButton();
     pending += 1;
-    globalThis.__ppAttachUploads = Promise.all(files.map(upload))
+    globalThis.__ppAttachUploads = Promise.all([
+      globalThis.__ppAttachUploads,
+      Promise.allSettled(offered.map(checkedUpload)),
+    ])
+      .then(([, results]) => settle(offered, items, results))
       .finally(() => {
         pending -= 1;
-      })
-      .then(
-        (annotationIds) => {
-          uploaded.push(...annotationIds);
-          if (ids) ids.value = JSON.stringify(uploaded);
-          input.value = '';
-        },
-        () => {
-          const error = document.querySelector('.errordiv.generic');
-          if (error) error.style.display = '';
-        },
-      );
-    const button = byId('UploadButton');
-    if (button && retainedCount + chosen.length >= max) button.disabled = true;
+      });
   };
   // Platform scripts can load before the form's controls exist.
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', restore, { once: true });
