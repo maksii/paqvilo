@@ -134,6 +134,50 @@ test('a standalone project without Solutions still gets a report', async (t) => 
   assert.match(result.stdout, /SOLUTION_SOURCES_NOT_CONFIGURED/);
 });
 
+test('a standalone report applies the selected deployment profile', async (t) => {
+  const { root } = await fixture(t);
+  const settings = (value) => JSON.stringify({ EnvironmentVariables: [{ SchemaName: 'x_Url', Value: value }] });
+  await fs.writeFile(path.join(root, 'dev.json'), settings('dev'));
+  await fs.writeFile(path.join(root, 'test.json'), settings('test'));
+  const project = path.join(root, 'profiles.project.json');
+  await fs.writeFile(
+    project,
+    JSON.stringify({
+      version: 2,
+      runtime: { kind: 'dataverse-api' },
+      solutions: [{ id: 'core', path: './solution' }],
+      deploymentProfiles: {
+        default: 'dev',
+        profiles: { dev: { environmentVariables: './dev.json' }, test: { environmentVariables: './test.json' } },
+      },
+    }),
+  );
+  for (const [selected, expected] of [
+    [{}, 'dev'],
+    [{ 'deployment-profile': 'test' }, 'test'],
+  ]) {
+    const { inputs } = await report({ project, ...selected });
+    assert.equal(inputs.profileSelection.default, expected);
+    assert.equal(inputs.profileSelection.counts.environmentVariables, 1);
+  }
+});
+
+test('a standalone runtime reports the table sizes it started with', async (t) => {
+  const { solution } = await fixture(t);
+  const sim = await createSimulator({
+    runtime: { kind: 'dataverse-api' },
+    solutionRoots: [solution],
+    watch: false,
+    port: 0,
+    dataverse: { enabled: true, port: 0, tls: false, tds: { enabled: false } },
+  });
+  ownedFixture(t).add(() => sim.close());
+  const { tableSizes: sizes } = (await (await fetch(`${sim.url}/_sim/api/status`)).json()).bootstrap;
+  assert.ok(sizes.tableCount > 0 && sizes.largest.length <= 20);
+  assert.ok(sizes.largest.every((table) => table.rows > 0 && table.approximateBytes > 0 && !table.paged));
+  assert.equal(sizes.inMemoryBytes, sizes.approximateBytes);
+});
+
 test('table sizes count every row, estimate the bytes of large tables and separate paged tables', () => {
   const rows = (length) => Array.from({ length }, (_, index) => ({ x_widgetid: `row-${index}`, x_name: 'Invented' }));
   const bytes = (items) => items.reduce((sum, item) => sum + Buffer.byteLength(JSON.stringify(item)), 0);
