@@ -291,7 +291,11 @@ import {
   recordsOfWebsite,
 } from './lib/shared-organization.mjs';
 import { createModelDrivenStorage } from './lib/model-driven-storage.mjs';
-import { createMappedTables, createSolutionMetadataOverlay } from './lib/dataverse-solution-metadata.mjs';
+import {
+  createCommittedMetadata,
+  createMappedTables,
+  createSolutionMetadataOverlay,
+} from './lib/dataverse-solution-metadata.mjs';
 import { writeJsonChunks } from './lib/json-response.mjs';
 import { createSourceSolutionComponentStorage } from './lib/dataverse-source-components.mjs';
 import { importSolutionData, applySolutionData, solutionEnvironmentState } from './lib/solution-data.mjs';
@@ -304,7 +308,7 @@ import {
   withoutSolutions,
 } from './lib/solution-schema.mjs';
 import { solutionContentFingerprint, solutionSideFileHashes } from './lib/solution-content-fingerprint.mjs';
-import { SolutionFileCache, sourceDirectoryDigest } from './lib/solution-cache.mjs';
+import { SolutionFileCache, SourceBytes, sourceDirectoryDigest } from './lib/solution-cache.mjs';
 import {
   resolveUnmatchedRoute,
   platformRobotsResponse,
@@ -1415,7 +1419,8 @@ async function startSimulator(options) {
     runtime: { product: 'Mirage', sourceDir },
   });
   bootstrapTimings.configurationMs = Math.round(performance.now() - startedAt);
-  const sourceDigest = sourceDirectoryDigest(sourceDir);
+  const sourceBytes = new SourceBytes();
+  const sourceDigest = sourceDirectoryDigest(sourceDir, { bytes: sourceBytes });
   // Awaited below; a bootstrap failure before then must not leave an unhandled rejection.
   sourceDigest.catch(() => {});
   // Portal imports keep duplicate-copy commit lookups beside the state file
@@ -1747,7 +1752,7 @@ async function startSimulator(options) {
     };
     const hash = createHash('sha256')
       .update(runtimeFingerprint)
-      .update(await (digest ?? sourceDirectoryDigest(sourceDir, { inSteps: true })));
+      .update(await (digest ?? sourceDirectoryDigest(sourceDir, { inSteps: true, bytes: sourceBytes })));
     for (const part of solutionFingerprint(from)) hash.update(part);
     hash.update(from.activeProfiles.fingerprint);
     // Web file bytes a deployment profile supplies can lie outside the export.
@@ -3822,13 +3827,13 @@ async function startSimulator(options) {
     permissions: mutableRenderInput(entityPermissions),
     related: mutableRenderInput(entityRelated),
   };
-  const buildRenderer = (source = sources().portal) =>
+  const buildRenderer = (source = sources().portal, metadata = modelMetadata()) =>
     createPortalRenderer(source, {
       sourceIndexCache,
       clock: store.clock,
       provenance: false,
       traces,
-      metadata: modelMetadata(),
+      metadata,
       codeCatalogue: sources().codeComponents,
       render,
       observed: config().observed ?? source.observed,
@@ -11542,6 +11547,7 @@ async function startSimulator(options) {
     const again = new Set(raised.map(text));
     return new Set([...loadFindings].filter((finding) => again.has(text(finding))));
   };
+  const contentMetadata = createCommittedMetadata({ store, read: modelMetadata });
   /**
    * The short reload: only what pages read changed (portal-content-reload.mjs), so the Solutions, the permissions and
    * the rest of the state are kept, and nothing is saved unless the export gained or lost a record. False when the
@@ -11565,14 +11571,18 @@ async function startSimulator(options) {
         const metadata = contentReloadMetadata(currentSources(), candidate, { savedPresets: store.state.presets });
         if (!metadata) return false;
         candidate.solutionMetadata = metadata;
+        const effective = contentMetadata.current(metadata);
         const tables = changedProjections(
-          powerPagesTables(portal, modelMetadata()),
-          powerPagesTables(candidate.portal, modelMetadata()),
+          powerPagesTables(portal, effective),
+          powerPagesTables(candidate.portal, effective),
           store.state.mappings,
         );
         if (!tables) return false;
         candidate.fingerprint = await calculateFingerprint(undefined, candidate);
-        candidate.renderer = await warmRendererInSteps(buildRenderer());
+        // Read again: a request can have changed the metadata since.
+        candidate.renderer = await warmRendererInSteps(
+          buildRenderer(candidate.portal, contentMetadata.current(metadata)),
+        );
         await publishProjectedRows(tables, () => adoptSources(candidate));
         return true;
       });
@@ -11600,9 +11610,14 @@ async function startSimulator(options) {
       () => {
         // A write that was queued before this transaction changed the rows: choose again.
         if (inMemory && !sameRows()) return false;
+        // The projected portal tables hold no form, view, app or site map.
+        const carry = contentMetadata.carrier();
         managementStorage.materializeRows(tables);
         if (inMemory && Object.keys(tables).length) store.committed(Object.keys(tables));
-        store.onCommit(adopt);
+        store.onCommit(() => {
+          adopt();
+          carry();
+        });
         return true;
       },
       inMemory ? { lazyReadSnapshot: true, skipSaveIfUnchanged: true } : { incremental: true },

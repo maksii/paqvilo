@@ -259,6 +259,34 @@ export function createMappedTables({ revision, readEpoch } = {}) {
   };
 }
 
+/**
+ * The effective metadata for work between requests (a reload of portal content). `read()` compares every form, view and
+ * Solution component of the state with its last result, so its cost grows with the Solutions; `current(base)` keeps the
+ * value while nothing was committed. Work that commits only tables `read` does not use carries the value over its own
+ * commit: `const carry = carrier()` before it, `carry()` after it.
+ */
+export function createCommittedMetadata({ store, read }) {
+  let last = null;
+  // `store.revision` counts commits. `dataRevision` also follows the site tables, which `read` does not use and which
+  // differ for every candidate of a reload.
+  const valid = (base) =>
+    last !== null && last.base === base && last.state === store.state && last.revision === store.revision;
+  return {
+    current(base) {
+      // The state of an open transaction has no revision yet.
+      if (store.inTransaction()) return read();
+      if (!valid(base)) last = { base, state: store.state, revision: store.revision, value: read() };
+      return last.value;
+    },
+    carrier() {
+      const kept = valid(last?.base) ? last : null;
+      return () => {
+        if (kept && kept === last) last = { ...kept, revision: store.revision };
+      };
+    },
+  };
+}
+
 /** Build one host-local overlay, never write exported files or run imported code.
  * Parsed documents are cached by immutable asset digest. Normal business-record
  * writes do not decode or parse ZIP payloads again. appsOf is the model-driven

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { recordedStamp } from '../../lense/file-cache.mjs';
 
@@ -11,6 +12,9 @@ function stampOf(file) {
   }
 }
 
+// Longer texts are hashed again: for those the bytes cost more than the call, and keeping them would hold the export twice.
+const KEPT_TEXT_LENGTH = 1024;
+
 /**
  * What the source index (portal-source-index.mjs) derived from each file, kept between the indexes one runtime builds.
  * A file with the same identity is not opened again; one that changed, or changed too recently for its identity to
@@ -19,13 +23,25 @@ function stampOf(file) {
 export class SourceIndexCache {
   #previous = new Map();
   #current = new Map();
+  #previousHashes = new Map();
+  #hashes = new Map();
   /** Files the last build had to open. */
   opened = 0;
 
   begin() {
     this.#previous = this.#current;
     this.#current = new Map();
+    this.#previousHashes = this.#hashes;
+    this.#hashes = new Map();
     this.opened = 0;
+  }
+
+  /** The SHA-256 of a text, as hex. An index hashes a key, a name or a title for every record, mostly the same ones. */
+  hash(text) {
+    let value = this.#hashes.get(text) ?? this.#previousHashes.get(text);
+    value ??= createHash('sha256').update(text).digest('hex');
+    if (text.length <= KEPT_TEXT_LENGTH) this.#hashes.set(text, value);
+    return value;
   }
 
   #entry(file) {

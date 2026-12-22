@@ -90,9 +90,10 @@ const digestCache = new Map();
  * digest is recomputed only when a file's size, mtime, ctime or identity changed, or
  * when a file changed too recently for its stat to prove it unchanged (recordedStamp).
  * `inSteps` reads the files in short synchronous steps: a runtime that answers requests meanwhile
- * needs far fewer turns for that than for many small asynchronous reads.
+ * needs far fewer turns for that than for many small asynchronous reads. `bytes` (a SourceBytes)
+ * keeps the small files for the next digest, which then opens only the ones that changed.
  */
-export async function sourceDirectoryDigest(dir, { inSteps = false } = {}) {
+export async function sourceDirectoryDigest(dir, { inSteps = false, bytes = null } = {}) {
   const root = path.resolve(dir);
   const files = await directoryFiles(root, { skip: DIGEST_SKIP, concurrency: 1024 });
   const stamps = await mapLimit(files, 1024, async (file) => {
@@ -105,9 +106,43 @@ export async function sourceDirectoryDigest(dir, { inSteps = false } = {}) {
   const signature = createHash('sha256').update(stamps.join('\n')).digest('hex');
   const cached = digestCache.get(root);
   if (cached?.signature === signature) return cached.digest;
-  const digest = inSteps ? await runInSteps(digestSteps(root, files)) : await digestFiles(root, files);
+  bytes?.begin();
+  const digest = inSteps
+    ? await runInSteps(digestSteps(root, files, stamps, bytes))
+    : await digestFiles(root, files, stamps, bytes);
   digestCache.set(root, { signature, digest });
   return digest;
+}
+
+const KEPT_FILE_BYTES = 64 * 1024;
+const KEPT_TOTAL_BYTES = 32 * 1024 * 1024;
+/**
+ * The bytes of the small files of one source folder, kept between the digests of one runtime. An export has thousands
+ * of them, and opening each costs far more than hashing it. A file is reused only while its stamp is the same; the
+ * digest after the one that no longer lists a file drops it.
+ */
+export class SourceBytes {
+  #previous = new Map();
+  #current = new Map();
+  #total = 0;
+  begin() {
+    this.#previous = this.#current;
+    this.#current = new Map();
+    this.#total = 0;
+  }
+  /** The bytes kept for `file` with this stamp, or undefined. */
+  recall(file, stamp) {
+    const known = this.#previous.get(file);
+    if (known?.stamp !== stamp) return undefined;
+    this.keep(file, stamp, known.body);
+    return known.body;
+  }
+  /** `stamp` has to be taken before the bytes were read. */
+  keep(file, stamp, body) {
+    if (body.length > KEPT_FILE_BYTES || this.#total + body.length > KEPT_TOTAL_BYTES) return;
+    this.#total += body.length;
+    this.#current.set(file, { stamp, body });
+  }
 }
 
 function digestFile(hash, root, file, bytes) {
@@ -117,22 +152,30 @@ function digestFile(hash, root, file, bytes) {
   hash.update('\0');
 }
 
-function* digestSteps(root, files) {
+function* digestSteps(root, files, stamps, bytes) {
   const hash = createHash('sha256');
-  for (const file of files) {
-    digestFile(hash, root, file, readFileSync(file));
+  for (const [index, file] of files.entries()) {
+    let body = bytes?.recall(file, stamps[index]);
+    if (!body) {
+      body = readFileSync(file);
+      bytes?.keep(file, stamps[index], body);
+    }
+    digestFile(hash, root, file, body);
     yield;
   }
   return hash.digest('hex');
 }
 
-async function digestFiles(root, files) {
+async function digestFiles(root, files, stamps, bytes) {
   const hash = createHash('sha256');
   const window = 256;
   for (let start = 0; start < files.length; start += window) {
     const slice = files.slice(start, start + window);
     const contents = await mapLimit(slice, 32, (file) => fs.readFile(file));
-    slice.forEach((file, index) => digestFile(hash, root, file, contents[index]));
+    slice.forEach((file, index) => {
+      bytes?.keep(file, stamps[start + index], contents[index]);
+      digestFile(hash, root, file, contents[index]);
+    });
   }
   return hash.digest('hex');
 }

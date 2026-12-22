@@ -86,7 +86,7 @@ function sourceFieldOrigin(record, field, portal, fieldBodies) {
 
 function addPortalSource(context, record, field, text, extra = {}) {
   if (typeof text !== 'string' || !record?.id) return null;
-  const { portal, profileId, lcid, sources, records, identityDiagnostics } = context;
+  const { portal, profileId, lcid, sources, records, identityDiagnostics, textHash } = context;
   const languageId =
     norm(portalField(record, 'contentsnippetlanguageid') ?? portalField(record, 'webpagelanguageid')) || null;
   const selectedProfile = extra.profileId ?? (record._profileSourceFiles?.[field] ? record._deploymentProfile : null);
@@ -101,7 +101,7 @@ function addPortalSource(context, record, field, text, extra = {}) {
   if (typeof text !== 'string') return null;
   const selectedIdentityProfile = selectedProfile ?? profileId ?? null;
   const key = JSON.stringify([
-    hash(String(portal.sourceDir ?? 'memory')),
+    textHash(String(portal.sourceDir ?? 'memory')),
     record.kind,
     norm(record.id),
     field,
@@ -112,7 +112,7 @@ function addPortalSource(context, record, field, text, extra = {}) {
   ]);
   const sourceFile = origin.file;
   const ref = {
-    id: hash(key),
+    id: textHash(key),
     key,
     kind: record.kind,
     recordId: norm(record.id),
@@ -120,7 +120,7 @@ function addPortalSource(context, record, field, text, extra = {}) {
     languageId,
     profileId: selectedIdentityProfile,
     layer: extra.layer ?? null,
-    contentRevision: hash(text),
+    contentRevision: textHash(text),
     region: { start: 0, end: text.length, line: 1, column: 1 },
     file: sourceFile ?? null,
     sourceDir: portal.sourceDir,
@@ -556,7 +556,8 @@ function* sourceIndexSteps({
   const language = sourceIndexLanguage(portal, languageId);
   const lcid = portal.selectedLcid ?? 1033;
   const fieldBodies = new Map();
-  const addContext = { portal, profileId, lcid, sources, records, identityDiagnostics, fieldBodies };
+  const textHash = cache ? (text) => cache.hash(text) : hash;
+  const addContext = { portal, profileId, lcid, sources, records, identityDiagnostics, fieldBodies, textHash };
   const fieldOrigin = (record, field) => sourceFieldOrigin(record, field, portal, fieldBodies);
   const add = (record, field, text, extra = {}) => addPortalSource(addContext, record, field, text, extra);
   indexPortalRecords(portal, fieldOrigin, add);
@@ -586,7 +587,8 @@ function* sourceIndexSteps({
     : undefined;
   const metadataIndex = createModelDrivenMetadataIndex(
     { metadata, pcf, assets: codeCatalogue?.assets },
-    { sourceRevision: revision },
+    // A runtime replaces its metadata object when a definition changes and never edits it.
+    { sourceRevision: revision, reuseDefinitions: cache !== null },
   );
   const definitions = solutionSources(metadataIndex, componentSourceKeys(metadata, pcf), sources, portal);
   const formSourceEntries = new Map();
