@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createSimulator } from '../../server.mjs';
 import { makeTemporaryDirectory, ownedFixture, removeFixtureDirectory } from '../../testing/owned-fixture.mjs';
 import { clrSdk, compileClr } from '../fixtures/clr-sdk.mjs';
-import { clientCredentialsCall } from './web-api.mjs';
+import { clientCredentialsCall, clientCredentialsSoap } from './web-api.mjs';
 
 export const clrId = (n) => `d5200000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const NAME = 'Contoso.Plugins';
@@ -43,8 +43,9 @@ const stepXml = (types, { n, type, message = 'Create', entity, stage = 40, mode 
 /**
  * `source` is C# with one class per name in `types`, each extending Step and overriding Run(ctx, svc); `steps` register them
  * (stepXml above); `files` are more files by path relative to the fixture folder (`solution/...`, `portal/...`,
- * `pack.mjs`, a data pack when present); `options` add to the simulator options. Answers `{ app, dir, call }`, where
- * `call(method, suffix, body)` is a Web API request of the signed-in application.
+ * `pack.mjs`, a data pack when present); `options` add to the simulator options. Answers `{ app, dir, call, soap }`, where
+ * `call(method, suffix, body)` is a Web API request of the signed-in application and `soap(action, envelope)` one to the
+ * Organization service.
  */
 export async function clrSolution(t, { source, types, steps, files = {}, options = {} }) {
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-clr-solution-'));
@@ -90,7 +91,8 @@ export async function clrSolution(t, { source, types, steps, files = {}, options
   });
   if (created.status !== 201) throw new Error('Application not created: ' + (await created.text()));
   const { secret } = await created.json();
-  return { app, dir, call: await clientCredentialsCall(app.dataverse, appId, secret) };
+  const call = await clientCredentialsCall(app.dataverse, appId, secret);
+  return { app, dir, call, soap: await clientCredentialsSoap(app.dataverse, appId, secret) };
 }
 
 /** A `pack.mjs` whose only preset, `contoso`, holds `body` (JSON data). */

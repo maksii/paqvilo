@@ -14,6 +14,7 @@ import { spawnSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Worker, MessageChannel, receiveMessageOnPort } from 'node:worker_threads';
 import { DataError } from './data-error.mjs';
+import { customMessageRows } from './custom-process-actions.mjs';
 import { pluginFailure, SANDBOX_WORKER_CRASH } from './plugin-fault.mjs';
 import { bypassStepIds as parseBypassStepIds } from './plugin-bypass.mjs';
 import { pluginInvocationDepth, pluginInvocationSdkParent } from './plugin-execution-lifetime.mjs';
@@ -1429,7 +1430,7 @@ function* sdkCallSteps(args) {
         'RevokeAccess',
         'Upsert',
       ].includes(method) ||
-        store.tableRows('customapi').some((row) => row.uniquename === method && !row.isfunction))
+        customMessageRows(store).some((row) => row.uniquename === method && !row.isfunction))
     )
       store.markPluginTransactionFailure?.(error);
     throw error;
@@ -1785,14 +1786,16 @@ function independentSdkRequest(store, message, call) {
       Disassociate: ['Target', 'Relationship', 'RelatedEntities'],
     },
     shape = shapes[request.requestName];
-  if (
+  const customMessage =
     !shape &&
-    store
-      .tableRows('customapi')
-      .some((row) => String(row.uniquename).toLowerCase() === String(request.requestName).toLowerCase())
-  ) {
+    customMessageRows(store).find(
+      (row) => String(row.uniquename).toLowerCase() === String(request.requestName).toLowerCase(),
+    );
+  if (customMessage) {
+    // The Target names the record a bound message runs on; an unbound message may declare a parameter of that name.
     const ref = parameters.Target;
-    const target = ref?.$type === 'EntityReference' ? { entity: ref.logicalName, id: ref.id } : null;
+    const bound = ref?.$type === 'EntityReference' && Number(customMessage.bindingtype) === 1;
+    const target = bound ? { entity: ref.logicalName, id: ref.id } : null;
     const input = {
       $type: 'ParameterCollection',
       values: Object.fromEntries(

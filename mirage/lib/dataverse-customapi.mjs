@@ -57,6 +57,11 @@ import { changedColumns, dataverseHost } from './power-fx-dataverse.mjs';
 import { uuidV5 } from './dataverse-security.mjs';
 import { authorizeGrant, validateServiceProfile } from './local-organization-service.mjs';
 import { child, childText, parseSolutionXml } from './solution-xml.mjs';
+import {
+  customMessageRows,
+  messageParametersOf as parametersOf,
+  messagePropertiesOf as propertiesOf,
+} from './custom-process-actions.mjs';
 
 // Dataverse type codes 0-12 (customapirequestparameter.type and customapiresponseproperty.type).
 const TYPES = [
@@ -160,11 +165,7 @@ const notFound = (name) =>
     innerCode: '0x80060888',
     route: true,
   });
-const apiNamed = (store, name) => store.tableRows('customapi').find((r) => key(r.uniquename) === key(name));
-const parametersOf = (store, row) =>
-  store.tableRows('customapirequestparameter').filter((p) => sameId(p.customapiid, row.customapiid));
-const propertiesOf = (store, row) =>
-  store.tableRows('customapiresponseproperty').filter((p) => sameId(p.customapiid, row.customapiid));
+const apiNamed = (store, name) => customMessageRows(store).find((r) => key(r.uniquename) === key(name));
 /** The response property types of the custom API named name, by property name (empty for an unknown name). */
 export function responsePropertyTypes(store, name) {
   const row = apiNamed(store, name);
@@ -481,8 +482,10 @@ function assignMissingParameter(typed, parameter, type, row, context, value, abs
 }
 
 function checkParameterNames(input, params, row, context) {
+  // An SDK or SOAP request (it has no HTTP payload) carries the bound record as its Target beside the parameters.
+  const boundRequest = Boolean(context.target) && !context.payload;
   for (const name of Object.keys(input)) {
-    if (params.some((p) => p.uniquename === name)) continue;
+    if (params.some((p) => p.uniquename === name) || (boundRequest && name === 'Target')) continue;
     if (row.isfunction) throw notFound(row.uniquename);
     throw payloadError(
       `The parameter '${name}' in the request payload is not a valid parameter for the operation '${row.uniquename}'.`,
@@ -1171,6 +1174,16 @@ function portalCaller(store, c) {
   return { parentContext, isPortalsClientCall, portalsContactId, portalCall };
 }
 
+// A custom process action's designer steps are its native main operation; without a handler it is empty here.
+function reportSkippedSteps(api, row, handler) {
+  if (handler || !row.hasSteps) return;
+  api.diagnostic?.({
+    code: 'CUSTOM_PROCESS_ACTION_STEPS_SKIPPED',
+    severity: 'warning',
+    message: `The designer steps of the custom process action ${row.uniquename} are not run; its plug-in steps are. Register a pack customApis handler of that name to model them.`,
+  });
+}
+
 function* invokeSteps(api, name, c, options, synchronous = false, span = null) {
   const { handlers, pluginTypes = new Map(), timeoutMs: limit } = options;
   const { store } = api;
@@ -1185,6 +1198,7 @@ function* invokeSteps(api, name, c, options, synchronous = false, span = null) {
     bindingType: Number(row.bindingtype ?? 0),
     handler: customApiHandlerKind(registration, row, original),
   });
+  reportSkippedSteps(api, row, registration);
   // The plug-in's type (the custom API name when the pack names none) and the trace lines its handler writes; it runs as
   // the main operation (stage 30) at the main operation's depth (its fault identity, D-R3-19).
   const plugin = {
@@ -2389,7 +2403,7 @@ export function install(api, options = {}) {
   }
   if (registry.setProvider) {
     registry.setProvider('dataverse-customapi', () =>
-      store.tableRows('customapi').map((row) => operationOf(api, row, resolved)),
+      customMessageRows(store).map((row) => operationOf(api, row, resolved)),
     );
     return { sync: () => {}, ready };
   }
@@ -2398,7 +2412,7 @@ export function install(api, options = {}) {
     const revision = store.dataRevision();
     if (revision === seen) return;
     seen = revision;
-    for (const row of store.tableRows('customapi'))
+    for (const row of customMessageRows(store))
       if (!registry.has(row.uniquename)) registry.register(operationOf(api, row, resolved));
   };
   sync();
