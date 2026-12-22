@@ -24,7 +24,7 @@ import { uploadedClrRuntime } from './plugin-uploaded.mjs';
 import { conditionsOf, publishedRules } from './dataverse-duplicate-rules.mjs';
 import { parseSolutionXml } from './solution-xml.mjs';
 import { requiredArgument } from './required-argument.mjs';
-import { PLATFORM_SDK_MESSAGES } from './dataverse-sdk-message-catalogue.mjs';
+import { PLATFORM_SDK_MESSAGES, requestMessage } from './dataverse-sdk-message-catalogue.mjs';
 import {
   clrContext,
   deleteExecutionUser,
@@ -608,6 +608,9 @@ function pluginExecutionIssue(step) {
 function pluginPipelineIssue(step, customApi) {
   if (!step.message)
     return 'The SDK message name is not exported. Add evidence-backed observed.sdkMessages or exported SDK message metadata; the step label is not used to guess behaviour.';
+  const actual = customApi ? step.message : requestMessage(step.message);
+  if (actual !== step.message)
+    return `'${step.message}' is a request, not an SDK message: online, steps register on '${actual}'. Name '${actual}' in the step or in observed.sdkMessages.`;
   const inert = pluginStepInert(step);
   if (!inert && !pluginMessageHasPipeline(step)) return 'This message has no configured local execution pipeline.';
   if (step.unfiltered === true && (step.entity || step.messageFilterId))

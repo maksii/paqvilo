@@ -795,15 +795,31 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
   later as the submitter through the record handlers; an empty `QuerySet` answers 400. `StartDateTime` is kept in
   whole seconds as the job's `postponeuntil` and the operation row's `nextrun`, also when it is now or past; a later
   one keeps both rows Suspended (1) / Waiting (10) until that time, then Ready, and the operation row reports the
-  job's `statecode` and `statuscode` throughout. `RecurrencePattern` accepts `FREQ=HOURLY`, `DAILY`, `WEEKLY` or `MONTHLY` with an optional `INTERVAL`, and any other
-  form answers 501 `0x80040216` ("Only FREQ=HOURLY, DAILY, WEEKLY or MONTHLY with an INTERVAL is simulated for
-  RecurrencePattern."). Each run writes a
+  job's `statecode` and `statuscode` throughout. Each run writes a
   `bulkdeleteoperation` row and two `bulkdeletefailure` rows per row it could not delete: one with the row's own error
   number and `1 record(s) failed to be deleted. Error: <message>`, one with `-2147187659` and the platform's "One or
   more records consistently failed to be deleted" text; `failurecount` counts the row once. Jobs resume after a restart.
-  A row that several queries or a link select more than once is one target, counted once, for the first query. A monthly
-  recurrence keeps the day it started on and takes the last day of a month without that day (31 January, 28 February,
-  31 March): what Dataverse does there is not recorded. A next occurrence after the year 9999 is not queued.
+  A row that several queries or a link select more than once is one target, counted once, for the first query.
+- A bulk delete recurs by days only (recorded 2026-12-22, two runs). `RecurrencePattern` takes `FREQ=DAILY` with an
+  optional `INTERVAL` and `COUNT`, or nothing. `FREQ` `MINUTELY`, `HOURLY`, `WEEKLY`, `MONTHLY` and `YEARLY` answer
+  400 `0x8004d2a0` ("Bulk Delete and Duplicate Detection recurrence must be specified as daily."). Another rule part
+  such as `UNTIL` or `BYMONTHDAY`, a part name in lower case, `BYDAY`, a missing or unknown `FREQ` and an `INTERVAL`
+  outside 1 to 2147483647 answer 400 `0x80040246` with the recorded text. Runs that were missed are skipped: a daily
+  job from 20 December that runs on 22 December runs next on 23 December. `COUNT` ends the recurrence after that many
+  runs, as RFC 2445 defines it; the last run online is not recorded. `BulkDetectDuplicates` ignores its
+  `RecurrencePattern` and runs once.
+- A waiting bulk delete that recurs takes a PATCH of its schedule (recorded). `postponeuntil` is stored as sent and the
+  job runs at that time. `recurrencepattern` with `recurrencestarttime` stores both and moves `postponeuntil` to the
+  start; `recurrencestarttime` alone moves the job and clears the pattern, so it runs once more. `null` for
+  `postponeuntil`, and `null` or an empty text for the pattern, change nothing. A pattern on a job without one answers
+  400 `0x80044168`.
+- A bulk delete job that has not completed cannot be deleted: 400 `0x8004416a`. After a cancel (`statecode` 3) the
+  answer is 400 `0x80044f02` (both recorded once, on a waiting job). How long that lasts online is not recorded: here a
+  job canceled before it ran is never deleted, and one canceled during its run is deleted once it has stopped.
+- A job that an earlier release saved with an hourly, weekly or monthly pattern goes on with it. Its date moves month by
+  month, is cut to the end of a short month and keeps the shorter day (31 January, 28 February, 28 March), as recorded
+  for a yearly job. A next run after the year 9999 is not queued. Flow Recurrence triggers and the hourly rollup
+  calculation have their own schedules, and none of these rules applies to them.
 - `ParseImport`, `TransformImport` and `ImportRecordsImport` create rows from the CSV text of an `importfile`. Without an
   import map a header names its column by logical name, in any case. A lookup or owner column takes the id of a row; any
   other text needs a lookup or owner mapping. A header without a column is written to `importlog`; when no header has a

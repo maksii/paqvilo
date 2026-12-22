@@ -14,6 +14,7 @@ import {
   PLATFORM_MESSAGES_UNRECORDED,
   PLATFORM_SDK_MESSAGES,
   PRIVATE_PLATFORM_MESSAGES_UNRECORDED,
+  REQUEST_NAMES,
   requestMessage,
 } from './dataverse-sdk-message-catalogue.mjs';
 import { InvalidAssembly, inspectAssembly, inspectPackage, inspectSigningCertificate } from './clr-assembly-reader.mjs';
@@ -279,8 +280,18 @@ const KNOWN_MESSAGE_IDS = new Map(Object.entries(SDK_MESSAGES).map(([id, name]) 
 // Own keys only: a name such as constructor or toString is a key of every object, so it is no entry of a table here.
 const own = (table, key) => (Object.hasOwn(table, key) ? table[key] : undefined);
 const platformMessage = (name) => own(PLATFORM_MESSAGES, name);
-const messageId = (name) =>
-  platformMessage(name)?.id ?? KNOWN_MESSAGE_IDS.get(name) ?? uuidV5(NAMESPACE, `sdkmessage:${name}`); // the id of a non-platform message is a guess
+const localMessageId = (name) => uuidV5(NAMESPACE, `sdkmessage:${name}`);
+const messageId = (requestName) => {
+  const name = requestMessage(requestName);
+  return platformMessage(name)?.id ?? KNOWN_MESSAGE_IDS.get(name) ?? localMessageId(name); // the id of a non-platform message is a guess
+};
+// The local ids an earlier release gave messages whose id is recorded now, and request names that are no message, with the
+// message that replaces each.
+const REPLACED_MESSAGES = new Map(
+  [...Object.keys(PLATFORM_MESSAGES), ...REQUEST_NAMES]
+    .filter((name) => localMessageId(name) !== messageId(name))
+    .map((name) => [localMessageId(name), requestMessage(name)]),
+);
 const filterId = (org, message, table) => uuidV5(org, `sdkmessagefilter:${message}:${table}`);
 // A lookup is stored as its id (Solution rows) or as { id, logical_name, name } (rows the API wrote).
 const idOfValue = (value) => (value !== null && typeof value === 'object' ? value.id : value);
@@ -371,7 +382,8 @@ function messageRows(store, org, names, availability) {
       workflowsdkstepenabled: platform?.workflowsdkstepenabled === true,
       autotransact: platform?.autotransact ?? true,
       customizationlevel: platformNames.has(name) && !CUSTOMIZED_PLATFORM_MESSAGES.has(name) ? 0 : 1,
-      categoryname: apiNames.has(name) ? 'CustomAPI' : null,
+      categoryname: apiNames.has(name) ? 'CustomAPI' : (platform?.categoryname ?? null),
+      isvalidforexecuteasync: null,
       organizationid: org,
     };
   });
@@ -811,12 +823,36 @@ function upsert(store, logical, idColumn, rows, { fresh = false } = {}) {
   for (const row of rows) if (!kept.has(idOf(row))) store.insertRow(logical, table, fresh ? row : structuredClone(row));
 }
 
+// A saved state keeps no message row under a replaced id: its steps move to the message that replaces it.
+function replaceMessages(store) {
+  const messages = store.state.tables.sdkmessage ?? [];
+  let found = false;
+  for (let i = messages.length - 1; i >= 0; i--)
+    if (REPLACED_MESSAGES.has(String(messages[i].sdkmessageid).toLowerCase())) {
+      store.removeRow('sdkmessage', messages, i);
+      found = true;
+    }
+  if (!found) return;
+  const steps = store.state.tables.sdkmessageprocessingstep ?? [];
+  for (const [index, step] of steps.entries()) {
+    const name = REPLACED_MESSAGES.get(String(idOfValue(step.sdkmessageid)).toLowerCase());
+    if (!name) continue;
+    const { sdkmessageid: value } = step;
+    const id = messageId(name);
+    store.mutateRow('sdkmessageprocessingstep', steps, index, {
+      sdkmessageid:
+        value !== null && typeof value === 'object' ? { ...value, id, ...(value.name ? { name } : {}) } : id,
+    });
+  }
+}
+
 // Seeds sdkmessage and sdkmessagefilter, then the Solution rows when given. Runs inside a store transaction.
 function seed(api, plugins = null) {
   const { store } = api;
   const org = organizationOf(store) || String(api.settings?.organizationId ?? '').toLowerCase(); // reset runs before the organization row is re-seeded
   const stepMessages = (plugins?.steps ?? []).map((step) => step.message).filter(Boolean);
-  const names = [...(api.registry?.names?.() ?? []).map(requestMessage), ...stepMessages];
+  const names = [...(api.registry?.names?.() ?? []), ...stepMessages].map(requestMessage);
+  replaceMessages(store);
   const availability = plugins ? sourceAvailability(plugins) : (store.state.dataverse?.pluginSourceAvailability ?? {});
   if (plugins) {
     store.state.dataverse ??= {};

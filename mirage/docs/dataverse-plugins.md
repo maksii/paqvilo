@@ -194,12 +194,16 @@ whether a step executes.
 
 **Message catalogue.** Standard SDK messages keep their native `sdkmessageid`, availability, private, auto-transaction
 and workflow flags and `none` filter: the request messages of the official SDK assemblies plus the data, bulk, retention
-and archive messages. Platform messages whose native id is not recorded (AddMembers, RemoveMembers, Route, Handle, Send,
-the privilege, role and Replicate messages, ...) get a local id. Web API actions whose message has another name
-(AddMembersTeam is AddMembers, SetParentTeam and SetParentSystemUser are SetParent, ...) seed no message; other Web API
-operation names seed one with a local id. Messages a Microsoft solution installs come from the exported Solution or the
-project's `observed.sdkMessages`. A custom API created, renamed, rebound or deleted at runtime gets, replaces or loses
-its `sdkmessage` row and filter at once.
+and archive messages. AddMembers, RemoveMembers, AddPrivileges, RemovePrivilege, ReplacePrivileges, AssignUserRoles,
+RemoveUserRoles, Route, Handle, AddToQueue, Book, Reschedule and DeleteOpenInstances have their recorded id and
+`categoryname` too. Platform messages whose native id is not recorded (Send, SetParent, the Replicate messages, ...) get a
+local id. Web API actions whose message has another name (AddMembersTeam is AddMembers, SetParentTeam and
+SetParentSystemUser are SetParent, AddPrivilegesRole is AddPrivileges, RemovePrivilegeRole is RemovePrivilege,
+ReplacePrivilegesRole is ReplacePrivileges, ...) seed no message: a step registers on the message, and a step that names
+the action is reported as unsupported with the name to use. A saved state moves its steps from a local id to the recorded
+one at the next start. Other Web API operation names seed a message with a local id. Messages a Microsoft solution
+installs come from the exported Solution or the project's `observed.sdkMessages`. A custom API created, renamed, rebound
+or deleted at runtime gets, replaces or loses its `sdkmessage` row and filter at once.
 
 **Filters per table.**
 
@@ -509,7 +513,8 @@ answers its typed response class (`WhoAmIResponse`), a generic one the base `Org
   `StartDateTime` is kept in whole seconds as `asyncoperation.postponeuntil` and `bulkdeleteoperation.nextrun`, also
   when it is now or past (both null without one); a later one keeps both rows Suspended (1) / Waiting (10) until that
   time, when the job turns Ready and runs (`advance()` to that time with a manual scheduler), as observed on one
-  hosted environment. `RecurrencePattern` repeats it. `SendEmailNotification`, the recipients and `SourceImportId` are ignored.
+  hosted environment. `RecurrencePattern` repeats it by days only, with the refusals of the Web API action.
+  `SendEmailNotification`, the recipients and `SourceImportId` are ignored.
 
 Faults: a missing row is `0x80040217` ("Entity '<table>' With Id = <id> Does Not Exist"), an undeclared column
 `0x80041103`; organization failures arrive as `FaultException<OrganizationServiceFault>` with the Web API's code for the
