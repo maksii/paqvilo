@@ -75,6 +75,9 @@ const readPluginConstructorSource = async (file, expectedHash) => {
   return bytes;
 };
 const IO_CONCURRENCY = 24;
+// Listing a folder and a stat hold no file open between turns. Many at once need few turns of a runtime that also answers
+// requests while it reloads.
+const LOOKUP_CONCURRENCY = 1024;
 const XML_LIMIT = 128 * 1024 * 1024;
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'bin', 'obj', '.paqvilo']);
 // Directories of an unpacked solution tree that carry table metadata.
@@ -536,7 +539,7 @@ async function walkFiles(dir, accept = () => true, failures = []) {
   let level = [dir];
   while (level.length) {
     const next = [];
-    await mapLimit(level, IO_CONCURRENCY, async (current) => {
+    await mapLimit(level, LOOKUP_CONCURRENCY, async (current) => {
       let entries;
       try {
         entries = await fs.readdir(current, { withFileTypes: true });
@@ -1252,7 +1255,7 @@ function xmlZipEntry(bytes, member, classified) {
   }
   // Stat every candidate once; parsed results are reused for unchanged files.
   const allFiles = layers.flatMap((layer) => layer.files);
-  await mapLimit(allFiles, IO_CONCURRENCY * 2, async (file) => {
+  await mapLimit(allFiles, LOOKUP_CONCURRENCY, async (file) => {
     try {
       const stamp = await fileStamp(file.path);
       file.stamp = stamp.stamp;

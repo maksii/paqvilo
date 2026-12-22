@@ -84,7 +84,7 @@ import { serverLogicFallback } from './liquid-service-observations.mjs';
 import { resxCulture } from './liquid-resx.mjs';
 import { localizedPortalPage, portalLanguage, preferredPortalLanguage } from './portal-languages.mjs';
 import fs from 'node:fs/promises';
-import { buildPortalSourceIndex } from './portal-source-index.mjs';
+import { buildPortalSourceIndex, buildPortalSourceIndexInSteps, sourceIndexLanguage } from './portal-source-index.mjs';
 import {
   createRenderTrace,
   createRenderBuffer,
@@ -2013,19 +2013,21 @@ export function createPortalRenderer(
   };
   const sourceIndexes = new Map();
   const sourceIndex = (languageId = null) => {
-    const key = String(languageId ?? '');
-    if (!sourceIndexes.has(key))
-      sourceIndexes.set(
-        key,
-        buildPortalSourceIndex({
-          portal,
-          languageId,
-          metadata: options.metadata,
-          codeCatalogue: options.codeCatalogue,
-        }),
-      );
+    // The language-less index is the one of the default language: both names share it.
+    const key = sourceIndexLanguage(portal, languageId);
+    if (!sourceIndexes.has(key)) sourceIndexes.set(key, buildPortalSourceIndex(sourceIndexOptions(languageId)));
     return sourceIndexes.get(key);
   };
+  const sourceIndexOptions = (languageId) => ({
+    portal,
+    languageId,
+    metadata: options.metadata,
+    codeCatalogue: options.codeCatalogue,
+    cache: options.sourceIndexCache ?? null,
+  });
+  // The language an anonymous request for "/" selects (null without languages).
+  const firstRequestLanguage = () =>
+    requestLanguage(new URL('/', 'http://localhost'), { user: null }).selected?.id ?? null;
   // The runtime template that stands in for an exported template record without source text, or undefined.
   const managedFor = (name, record) => {
     if (typeof record?.source === 'string' && record.source.trim()) return undefined;
@@ -3912,9 +3914,19 @@ export function createPortalRenderer(
      * language record references read (recordRef). Returns that language id (null without languages).
      */
     warmSourceIndex() {
-      const languageId = requestLanguage(new URL('/', 'http://localhost'), { user: null }).selected?.id ?? null;
+      const languageId = firstRequestLanguage();
       sourceIndex(languageId);
       sourceIndex(null);
+      return languageId;
+    },
+    /** The same, in short steps, so pages of the renderer in use are answered meanwhile. */
+    async warmSourceIndexInSteps() {
+      const languageId = firstRequestLanguage();
+      for (const id of [languageId, null]) {
+        const key = sourceIndexLanguage(portal, id);
+        if (!sourceIndexes.has(key))
+          sourceIndexes.set(key, await buildPortalSourceIndexInSteps(sourceIndexOptions(id)));
+      }
       return languageId;
     },
     async renderStringWithProvenance(source, context = {}, sourceRef = null) {

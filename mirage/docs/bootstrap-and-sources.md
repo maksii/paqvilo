@@ -39,6 +39,21 @@ metadata and packs supply project behaviour. State writes follow the
 
 **Reloads.** A watch reload refreshes changed configuration and metadata without overwriting authoritative local state.
 
+- When only files of the portal export (or of the active profile's `pages` section) changed, a portal reload is a
+  **content reload**: Mirage imports the changed files, updates the pages, templates, snippets, settings and web files,
+  and keeps the Solutions, the permissions and the stored rows. It reads no Solution file. It saves the state only when
+  the export gained or lost a record. Its result is the same as that of a full reload.
+- Every other change gets a **full reload**: a Solution, plug-in or control file; a website, language, web role, table or
+  column permission, access rule or publishing state; a `Webapi/<table>/enabled` setting; a change of the data presets;
+  and any change that Mirage cannot prove to concern pages only. `POST /_sim/api/reload` and a runtime with several
+  portals or a shared organization always use the full reload.
+- Pages and other reads are answered from the previous sources until the new ones are complete. One response never mixes
+  two versions. A page also does not wait while the reload saves. Web API reads can wait for the save, and writes wait
+  until the new sources are in force.
+- The reload event of a changed web file is sent as soon as the file is saved, because its bytes are read on each request.
+- `status.bootstrap.timings.lastReload` of `GET /_sim/api/state?summary=1` and the `SOURCES_RELOADED` diagnostic name
+  the `scope`: `portal-content`, `code-components` or `full`.
+
 - On both hosts a reload re-registers the Solution source modules (custom APIs, duplicate rules, classic workflows with
   their activation rows, plug-in registrations, and Dataverse Functions from `fxexpressions/`; see
   [Dataverse plug-ins](dataverse-plugins.md)), removes rows a previous seed wrote whose definition is gone (state

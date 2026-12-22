@@ -2759,14 +2759,65 @@ export class DataStore {
   /** Serialize reads that may invoke backend plugin writes. Pure reads do not
    * change the persisted state or its revision. Invoke this only at a request
    * boundary; nested SDK reads already use their caller's synchronous frame. */
-  readOperation(fn, { allowPluginCallback = false } = {}) {
+  readOperation(fn, { allowPluginCallback = false, duringCommit = false } = {}) {
     // A companion can query the portal before its caller returns. The request keeps a read boundary
     // of its own for observer writes and sees the committed snapshot, as the organization Web API does.
     if (allowPluginCallback) {
       const callback = this.tryPluginCallback(fn, { read: true });
       if (callback) return callback;
     }
-    return this.transact(fn, { skipSaveIfUnchanged: true, cloneResult: false, lazyReadSnapshot: true });
+    const queued = () => this.transact(fn, { skipSaveIfUnchanged: true, cloneResult: false, lazyReadSnapshot: true });
+    return this.#composing && !this.inTransaction() ? this.#readBeside(fn, queued, duringCommit) : queued();
+  }
+  // The open transaction reads need not wait for (transact `concurrentReads`), from its call until it settles.
+  #composing = null;
+  /**
+   * A read while such a transaction runs: it sees the committed state, which nothing changes until the commit replaces
+   * it, instead of waiting for the whole transaction. Once the commit is being written only a `duringCommit` read (its
+   * caller checks afterwards that the state is still current) starts here. A read that turns out to write is run again
+   * from the queue.
+   */
+  async #readBeside(fn, queued, duringCommit) {
+    const composing = this.#composing;
+    await composing.promise;
+    if (composing.frame.closed || (composing.frame.committing && !duringCommit)) return queued();
+    const frame = { store: this, working: this._state, readOnly: true, writes: false };
+    const refuse = () => {
+      frame.writes = true;
+      throw new DataError('This read changes data and has to wait for the running transaction.', 409, 'ReadNeedsQueue');
+    };
+    const answer = await this.withOperationContext(
+      async () => {
+        frame.parent = transactionFrames.getStore();
+        transactionFrames.enterWith(frame);
+        this.stateTracker = null;
+        this.rowTransaction = null;
+        this.committedEventCandidates = [];
+        this.pluginInTransaction = false;
+        this.pluginRollbackBoundary = { backup: null, eventCount: 0, ensureSnapshot: refuse };
+        this.isolatedCount = (this.isolatedCount ?? 0) + 1;
+        try {
+          const value = await fn();
+          frame.writes ||= this.committedEventCandidates.length > 0;
+          return { value };
+        } catch (error) {
+          return { error };
+        } finally {
+          this.isolatedCount -= 1;
+          frame.closed = true;
+          frame.working = null;
+        }
+      },
+      { fresh: true },
+    );
+    if (frame.writes) return queued();
+    if (answer.error) throw answer.error;
+    return answer.value;
+  }
+  /** True inside a read that runs beside a transaction (readOperation): it reads the state `revision` names. */
+  readsCommitted() {
+    const frame = this.isolatedCount ? transactionFrameOf(this) : null;
+    return Boolean(frame?.readOnly) && frame.working === this._state;
   }
   /**
    * Resolve provider reads before the synchronous query engine evaluates and authorizes the rows. `params` are the OData
@@ -3249,6 +3300,8 @@ export class DataStore {
    * only the tables and mappings the transaction reaches (state-tracking.mjs) instead of the whole state. A reference to
    * a row, table or mapping kept from before the transaction is outside that backup, so a callback that may use one
    * must not ask for it. Without it a plain transaction copies the whole state first, as it always did.
+   * `concurrentReads: true` is for an isolated transaction that takes long (a source reload): readOperation answers from
+   * the committed state meanwhile instead of waiting behind it.
    */
   transact(
     fn,
@@ -3263,6 +3316,7 @@ export class DataStore {
       pluginVisible = true,
       sdkRequest = false,
       tracked = false,
+      concurrentReads = false,
       deferSave = false,
       [callbackQueue]: owner = this,
     } = {},
@@ -3276,6 +3330,8 @@ export class DataStore {
     const active = transactionFrameOf(this);
     if ((nested || active?.working) && active?.store === this && !active.closed)
       return (async () => {
+        // A read beside a transaction joins further reads; anything else needs the queue.
+        if (active.readOnly && !(skipSaveIfUnchanged && lazyReadSnapshot)) this.ensureReadSnapshot();
         const result = await fn();
         return cloneResult ? clone(result) : result;
       })();
@@ -3290,6 +3346,8 @@ export class DataStore {
     }
     this.contendReadLeases();
     const frame = { store: this, working: null, initializing: privateInitialization, deferSave, tracker: null };
+    const composing = isolated && concurrentReads ? { frame, ...Promise.withResolvers() } : null;
+    if (composing) this.#composing = composing;
     // Queued and running transactions (transactionPending): an independent read does not queue behind one.
     this.transactionsQueued = (this.transactionsQueued ?? 0) + 1;
     const run = owner.queue.then(() =>
@@ -3306,6 +3364,7 @@ export class DataStore {
           }
           frame.parent = transactionFrames.getStore();
           transactionFrames.enterWith(frame);
+          composing?.resolve();
           // An isolated transaction works on a private copy of the committed state and publishes it at commit: a fork that
           // copies the tables and mappings it takes. A write that bypasses transact is lost at commit, and an
           // independent plugin commit inside it persists the working copy.
@@ -3511,6 +3570,10 @@ export class DataStore {
     owner.queue = run.catch(() => {});
     const settled = () => {
       this.transactionsQueued--;
+      if (!composing) return;
+      composing.resolve();
+      // A later transaction of this kind can have been queued meanwhile.
+      if (Object.is(this.#composing, composing)) this.#composing = null;
     };
     run.then(settled, settled);
     return run;
@@ -3760,6 +3823,37 @@ export class DataStore {
     else rows.splice(index, 1);
     if (indexes?.size)
       for (const [name, entry] of indexes) if (!entry.removed(rows, index, removed)) indexes.delete(name);
+    complete?.();
+  }
+  /**
+   * Brings the rows of a table to `next`, in that order, through the row operations of the running transaction. Rows of
+   * the table that `next` contains are left alone; the others are removed, written or inserted at their place.
+   */
+  arrangeRows(table, next, keyOf) {
+    const rows = (this.state.tables[table] ??= []),
+      wanted = new Set(next.map(keyOf));
+    for (let index = rows.length - 1; index >= 0; index--)
+      if (!wanted.has(keyOf(rows[index]))) this.removeRow(table, rows, index);
+    next.forEach((row, index) => {
+      if (index < rows.length && keyOf(rows[index]) === keyOf(row)) {
+        if (rows[index] !== row) this.writeRow(table, rows, index, row);
+        return;
+      }
+      const moved = rows.findIndex((other, position) => position > index && keyOf(other) === keyOf(row));
+      if (moved >= 0) this.removeRow(table, rows, moved);
+      this.insertRowAt(table, rows, index, row);
+    });
+    while (rows.length > next.length) this.removeRow(table, rows, rows.length - 1);
+  }
+  insertRowAt(table, rows, index, row) {
+    if (index === rows.length) return this.insertRow(table, rows, row);
+    assertPluginExecutionActive(this);
+    this.stateTracker?.reach('tables', table);
+    const complete = this.beforeRowMembershipChange?.(table, rows, row, index);
+    if (this.rowTransaction) this.rowTransaction.insert(table, rows, index, row);
+    else rows.splice(index, 0, row);
+    // The cached indexes know rows appended at the end, not in between: the next lookup builds them again.
+    this.rowIndexes?.delete(rows);
     complete?.();
   }
   /**

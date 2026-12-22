@@ -1,0 +1,140 @@
+// @test-kind contract: Paqvilo's own localResources setting, documented in mirage/docs/platform-resources.md
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { createSimulator } from '../server.mjs';
+import { localResourceSettings } from '../lib/local-resources.mjs';
+import { profileFixture } from './fixtures/deployment-profiles.mjs';
+
+const PAGE = `<html><head>
+<script src="https://cdn.contoso.test/lib.js?v=2" integrity="sha256-AAAA" crossorigin="anonymous"></script>
+<link rel="stylesheet" href="//cdn.contoso.test/site.css">
+<script src="https://www.googletagmanager.com/gtag/js?id=G-1"></script>
+</head><body><iframe title="Report" src="https://reports.contoso.test/embed?id=1&amp;page=2"></iframe>
+<script src="https://other.contoso.test/kept.js"></script><p>https://cdn.contoso.test/lib.js</p></body></html>`;
+
+async function site(t, localResources, options = {}) {
+  const fixture = await profileFixture(t);
+  await fs.writeFile(path.join(fixture.sourceDir, 'web-templates/Main.webtemplate.source.html'), PAGE);
+  await fs.mkdir(path.join(fixture.root, 'local'));
+  await fs.writeFile(path.join(fixture.root, 'local/lib.js'), 'window.lib = "local";');
+  await fs.writeFile(path.join(fixture.root, 'local/site.css'), 'h1 { color: red }');
+  await fs.writeFile(
+    path.join(fixture.root, 'local/report.html'),
+    '<html><body>Local report<script src="https://cdn.contoso.test/lib.js"></script></body></html>',
+  );
+  const app = await createSimulator({
+    sourceDir: fixture.sourceDir,
+    projectRoot: fixture.root,
+    stateFile: path.join(fixture.root, 'state.json'),
+    port: 0,
+    watch: false,
+    contentPolicyDefaults: { confinePortalPages: true },
+    localResources,
+    ...options,
+  });
+  fixture.onCleanup(() => app.close());
+  const diagnostics = async () => (await (await fetch(app.url + '/_sim/api/diagnostics')).json()).diagnostics;
+  return { ...fixture, app, diagnostics };
+}
+const MAP = [
+  { url: 'https://cdn.contoso.test/lib.js', file: 'local/lib.js' },
+  { url: 'https://cdn.contoso.test/site.css', file: 'local/site.css' },
+  { url: 'https://reports.contoso.test/embed', file: 'local/report.html' },
+  { standIn: 'telemetry' },
+];
+
+test('mapped scripts, style sheets and frames load from the runtime under the unchanged policy', async (t) => {
+  const { app, diagnostics } = await site(t, MAP);
+  const response = await fetch(app.url + '/');
+  const html = await response.text();
+  assert.match(html, /<script src="\/_sim-local\/resources\/0\/script\?v=2" +crossorigin="anonymous">/);
+  assert.match(html, /href="\/_sim-local\/resources\/1\/link"/);
+  assert.match(html, /src="\/_sim-local\/resources\/2\/iframe\?id=1&amp;page=2"/);
+  assert.match(html, /src="\/_sim-local\/resources\/3\/script\?id=G-1"/);
+  assert.match(html, /src="https:\/\/other\.contoso\.test\/kept\.js"/);
+  assert.match(html, /<p>https:\/\/cdn\.contoso\.test\/lib\.js<\/p>/);
+  const policy = response.headers.get('content-security-policy');
+  assert.doesNotMatch(policy, /contoso|https:/);
+  const script = await fetch(app.url + '/_sim-local/resources/0/script?v=2');
+  assert.equal(await script.text(), 'window.lib = "local";');
+  assert.match(script.headers.get('content-type'), /javascript/);
+  const frame = await fetch(app.url + '/_sim-local/resources/2/iframe');
+  assert.equal(frame.headers.get('content-security-policy'), policy, 'a framed file is confined as its page is');
+  assert.match(await frame.text(), /Local report<script src="\/_sim-local\/resources\/0\/script">/);
+  const quiet = await fetch(app.url + '/_sim-local/resources/3/script');
+  assert.match(await quiet.text(), /Local stand-in/);
+  const found = await diagnostics();
+  assert.deepEqual(
+    found
+      .filter((item) => item.code === 'LOCAL_RESOURCE_REPLACED')
+      .map((item) => [item.url, item.file])
+      .sort(),
+    [
+      ['https://cdn.contoso.test/lib.js', 'local/lib.js'],
+      ['https://cdn.contoso.test/site.css', 'local/site.css'],
+      ['https://reports.contoso.test/embed', 'local/report.html'],
+    ],
+  );
+  assert.equal(found.filter((item) => item.code === 'LOCAL_RESOURCE_STAND_IN').length, 1);
+  const { localResources } = await (await fetch(app.url + '/_sim/api/status')).json();
+  assert.deepEqual(localResources[0], {
+    url: 'https://cdn.contoso.test/lib.js',
+    file: 'local/lib.js',
+    available: true,
+  });
+});
+
+test('a missing file is reported at the start, answers 404 and is no longer reported once it exists', async (t) => {
+  const { app, root, diagnostics } = await site(t, [
+    { url: 'https://cdn.contoso.test/lib.js?key=private', file: 'local/absent.js' },
+  ]);
+  const missing = async () => (await diagnostics()).filter((item) => item.code === 'LOCAL_RESOURCE_MISSING');
+  const [finding] = await missing();
+  assert.equal(finding.file, 'local/absent.js');
+  assert.doesNotMatch(JSON.stringify(finding), /private/);
+  assert.equal((await fetch(app.url + '/_sim-local/resources/0/script')).status, 404);
+  assert.equal((await missing()).length, 1);
+  await app.reload();
+  assert.equal((await missing()).length, 1, 'a reload keeps reporting it');
+  await fs.writeFile(path.join(root, 'local/absent.js'), 'window.lib = 1;');
+  assert.equal((await fetch(app.url + '/_sim-local/resources/0/script')).status, 200);
+  assert.deepEqual(await missing(), []);
+});
+
+test('a page without mapped resources is served unchanged', async (t) => {
+  const { app } = await site(t, undefined);
+  const html = await (await fetch(app.url + '/')).text();
+  assert.match(html, /src="https:\/\/cdn\.contoso\.test\/lib\.js\?v=2" integrity="sha256-AAAA"/);
+  assert.doesNotMatch(html, /_sim-local\/resources/);
+});
+
+// @test-kind security: a request selects a configured entry and cannot name a file; a link out of the file's folder is refused
+test('requests cannot reach a file the setting does not name', async (t) => {
+  const { app, root } = await site(t, [{ url: 'https://cdn.contoso.test/lib.js', file: 'local/linked.js' }]);
+  await fs.writeFile(path.join(root, 'secret.txt'), 'secret text');
+  await fs.symlink(path.join(root, 'secret.txt'), path.join(root, 'local/linked.js'));
+  for (const name of ['0/script', '1/script', '0/other', '0/script/..%2f..%2fsecret.txt', '..%2fsecret.txt']) {
+    const response = await fetch(`${app.url}/_sim-local/resources/${name}`);
+    assert.ok([400, 404].includes(response.status), `${name}: ${response.status}`);
+    assert.doesNotMatch(await response.text(), /secret text/, name);
+  }
+});
+
+test('the setting refuses unclear entries', () => {
+  const file = 'local/lib.js';
+  for (const [entry, message] of [
+    [{ url: '/lib.js', file }, /absolute HTTP\(S\) URL/],
+    [{ url: 'file:///etc/hosts', file }, /absolute HTTP\(S\) URL/],
+    [{ url: 'https://user:pass@cdn.contoso.test/', file }, /without credentials/],
+    [{ url: 'http://127.0.0.1:9/lib.js', file }, /external URL/],
+    [{ url: 'https://cdn.contoso.test/lib.js' }, /file must be a file path/],
+    [{ url: 'https://cdn.contoso.test/lib.js', file: '../outside.js' }, /must stay inside the folder/],
+    [{ url: 'https://cdn.contoso.test/lib.js', file, contentType: 'text/html\r\nx: y' }, /content type/],
+    [{ url: 'https://cdn.contoso.test/lib.js', file, other: 1 }, /must be \{ url, file, contentType \}/],
+    [{ standIn: 'everything' }, /must be telemetry or report-embed/],
+  ])
+    assert.throws(() => localResourceSettings([entry], 'localResources', '/project'), message);
+  assert.throws(() => localResourceSettings({}), /must be an array/);
+});

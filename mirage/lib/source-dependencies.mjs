@@ -1,4 +1,4 @@
-import fs from 'node:fs/promises';
+import { PortalSourceCache } from './portal-source-cache.mjs';
 import { adapterEnabled } from './local-overrides.mjs';
 import { hasPlatformBundles } from './platform-manifest.mjs';
 import { documentAnchors, insertAt, scriptMarker } from './document-injection.mjs';
@@ -78,27 +78,24 @@ const scriptSources = (html) =>
   [...String(html).matchAll(/<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi)].map((match) => match[1]);
 
 /** Find browser globals used by exported code so clean local runs can supply
- * small, named compatibility assets only when the source needs them. */
-export async function discoverSourceDependencies(portal) {
+ * small, named compatibility assets only when the source needs them. `sources` (a PortalSourceCache)
+ * keeps the scripts' texts for the next call. */
+export async function discoverSourceDependencies(portal, { sources = new PortalSourceCache() } = {}) {
   const files = (portal.webFiles ?? []).filter(
     (file) => /\.m?js(?:$|\?)/i.test(file.url ?? '') || /javascript/i.test(file.mimeType ?? ''),
   );
-  const authored = [];
-  for (const file of files) {
-    if (
-      /(?:^|\/)jquery(?:[-.]|$)/i.test(file.url ?? '') ||
-      /(?:^|\/)moment(?:[-.]|$)/i.test(file.url ?? '') ||
-      /datetimepicker/i.test(file.url ?? '')
-    )
-      continue;
-    try {
-      const body = await fs.readFile(file.file, 'utf8');
-      authored.push(body);
-    } catch {
-      // The normal resource index reports missing files. A missing optional
-      // source file must not prevent the rest of the portal from starting.
-    }
-  }
+  const scripts = files.filter(
+    (file) =>
+      file.file &&
+      !(
+        /(?:^|\/)jquery(?:[-.]|$)/i.test(file.url ?? '') ||
+        /(?:^|\/)moment(?:[-.]|$)/i.test(file.url ?? '') ||
+        /datetimepicker/i.test(file.url ?? '')
+      ),
+  );
+  // The normal resource index reports missing files. A missing optional
+  // source file (an empty text here) must not prevent the rest of the portal from starting.
+  const authored = [...(await sources.texts(scripts.map((file) => file.file))).values()];
   authored.push(
     ...strings(portal.templates),
     ...strings(portal.snippets),

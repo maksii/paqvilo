@@ -51,6 +51,11 @@ const MIRAGE = {
   confinePortalPages: { kind: 'boolean', stage: 2, example: 'confinePortalPages: true\n' },
   externalAssets: { kind: 'boolean', stage: 2, example: 'externalAssets: false\n' },
   externalFrameOrigins: { kind: 'list', stage: 2, example: 'externalFrameOrigins:\n  - https://media.example.test\n' },
+  localResources: {
+    kind: 'list',
+    stage: 2,
+    example: 'localResources:\n  - url: https://cdn.example.test/library.js\n    file: ./local/library.js\n',
+  },
   observed: {
     kind: 'object',
     stage: 3,

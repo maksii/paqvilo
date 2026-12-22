@@ -24,7 +24,7 @@ import { settleCommittedWork } from '../lib/committed-work.mjs';
 import { createTraceStore } from '../lib/trace-store.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { signInHeaders } from '../testing/session.mjs';
-import { reloadDuringHandler } from './support/source-refresh-gate.mjs';
+import { actionDuringPublication } from './support/source-refresh-gate.mjs';
 import { startListWorkflowSimulator } from './support/list-workflow-fixture.mjs';
 import { bearerCall } from './support/web-api.mjs';
 
@@ -1166,24 +1166,17 @@ it('runs a trusted real-time workflow only for its authorized native list action
   );
 });
 
-// @test-kind contract: a source refresh overlapping a trusted classic list workflow rolls back its local records before the new configuration takes effect.
-it('rolls back a classic list workflow if the list source changes during its handler', async (t) => {
+// @test-kind contract: a trusted classic list workflow admitted before a source refresh publishes writes nothing after the new configuration takes effect.
+it('refuses a classic list workflow without a trace if the list source is published while it waits', async (t) => {
   const { app, id, post, selected, filtered, listPath, listSource } = await portalListWorkflowFixture(t);
   // A failed real-time run of this workflow also records a process session; the refused run must not.
   await app.store.transact(() => {
     app.store.tableRows('workflow').find((row) => row.workflowid === id).syncworkflowlogonfailure = true;
   });
-  const refused = await reloadDuringHandler(t, {
-    app,
-    sourcePath: listPath,
-    start: () => post(),
-    beforeReload: async () => {
-      const updatedSource = listSource.replaceAll('alpha', 'beta');
-      assert.notEqual(updatedSource, listSource);
-      await fs.writeFile(listPath, updatedSource);
-    },
-    label: 'list',
-  });
+  const updatedSource = listSource.replaceAll('alpha', 'beta');
+  assert.notEqual(updatedSource, listSource);
+  await fs.writeFile(listPath, updatedSource);
+  const refused = await actionDuringPublication(t, { app, start: () => post() });
   const status = (id) => app.store.tableRows('contoso_widget').find((row) => row.contoso_widgetid === id).status;
   assert.deepEqual(
     {

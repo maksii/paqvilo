@@ -27,6 +27,10 @@ const lookupIdentity = (field, value) => {
   return { id: String(id).replace(/[{}]/g, '').toLowerCase(), target: target?.toLowerCase() ?? null };
 };
 
+// The organization create pipeline supplies a default status reason even for a thin portal export that declares only statecode.
+const preservedColumns = (table) => (name) =>
+  system(name) || (name === 'statuscode' && !Object.hasOwn(table.fields, name));
+
 function materializedRows(state, entity, table, preserve) {
   const previous = new Map((state.tables[entity] ?? []).map((row) => [row[table.idColumn], row]));
   return table.rows.map((source) => materializeRow(state, table, preserve, previous, source));
@@ -60,8 +64,7 @@ function materializeRow(state, table, preserve, previous, source) {
 
 function materializeProjection(state, projections, entity, table) {
   if (!table.projected) return;
-  // The organization create pipeline supplies a default status reason even for a thin portal export that declares only statecode.
-  const preserve = (name) => system(name) || (name === 'statuscode' && !Object.hasOwn(table.fields, name));
+  const preserve = preservedColumns(table);
   const previousMapping = state.mappings[entity] ?? {};
   const relationships = { ...previousMapping.relationships };
   for (const field of Object.values(table.fields)) {
@@ -145,9 +148,23 @@ export function createModelDrivenStorage({ store, tables, overlayOf }) {
     store.rowIndexes = null;
     return state;
   };
+  // The rows of tables whose columns are unchanged, inside the caller's transaction. A row whose source is unchanged
+  // stays the same object, so only the rows a source edit reached are written.
+  const materializeRows = (projections) => {
+    const { state } = store;
+    for (const [entity, table] of Object.entries(projections)) {
+      const current = new Map((state.tables[entity] ?? []).map((row) => [row[table.idColumn], row]));
+      const rows = materializedRows(state, entity, table, preservedColumns(table)).map((row) => {
+        const before = current.get(row[table.idColumn]);
+        return before && isDeepStrictEqual(before, row) ? before : row;
+      });
+      store.arrangeRows(entity, rows, (row) => row[table.idColumn]);
+    }
+  };
   return {
     owns,
     materialize,
+    materializeRows,
     close: () => {
       stopDeleteGuard();
       unsubscribe();

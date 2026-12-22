@@ -188,6 +188,7 @@ export function sharedPortalOptions(primary, portal) {
     'identityProvider',
     'liveBridge',
     'localOverrides',
+    'localResources',
     'compat',
     'head',
     'deploymentProfile',

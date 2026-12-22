@@ -3,9 +3,10 @@ import { orderedMap } from '../../lense/async-map.mjs';
 import { directoryFiles } from '../../lense/directory-files.mjs';
 import { recordedStamp } from '../../lense/file-cache.mjs';
 import fs from 'node:fs/promises';
-import { createReadStream } from 'node:fs';
+import { createReadStream, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { runInSteps } from './cooperative.mjs';
 import { assertProjectOutput } from './project-output.mjs';
 import { types } from 'node:util';
 
@@ -15,11 +16,13 @@ import { types } from 'node:util';
 const FORMAT = 3;
 const HEADER = JSON.stringify({ format: FORMAT });
 const DERIVED = 'D';
+// Large blocks: each read or write waits for a turn of a runtime that also answers requests while it reloads.
+const BLOCK_BYTES = 8 * 1024 * 1024;
 
 /** The lines of a cache file; nothing when it does not start with this format's header. */
 async function* cacheLines(file) {
   let rest = null;
-  for await (const chunk of createReadStream(file, { encoding: 'utf8', highWaterMark: 1024 * 1024 })) {
+  for await (const chunk of createReadStream(file, { encoding: 'utf8', highWaterMark: BLOCK_BYTES })) {
     let start = 0,
       end;
     const text = rest === null ? chunk : rest + chunk;
@@ -86,11 +89,13 @@ const digestCache = new Map();
  * node_modules/.paqvilo skipped), with directories and files read concurrently. The
  * digest is recomputed only when a file's size, mtime, ctime or identity changed, or
  * when a file changed too recently for its stat to prove it unchanged (recordedStamp).
+ * `inSteps` reads the files in short synchronous steps: a runtime that answers requests meanwhile
+ * needs far fewer turns for that than for many small asynchronous reads.
  */
-export async function sourceDirectoryDigest(dir) {
+export async function sourceDirectoryDigest(dir, { inSteps = false } = {}) {
   const root = path.resolve(dir);
-  const files = await directoryFiles(root, { skip: DIGEST_SKIP, concurrency: 32 });
-  const stamps = await mapLimit(files, 64, async (file) => {
+  const files = await directoryFiles(root, { skip: DIGEST_SKIP, concurrency: 1024 });
+  const stamps = await mapLimit(files, 1024, async (file) => {
     const stat = await fs.stat(file, { bigint: true });
     return recordedStamp(
       stat,
@@ -100,21 +105,36 @@ export async function sourceDirectoryDigest(dir) {
   const signature = createHash('sha256').update(stamps.join('\n')).digest('hex');
   const cached = digestCache.get(root);
   if (cached?.signature === signature) return cached.digest;
+  const digest = inSteps ? await runInSteps(digestSteps(root, files)) : await digestFiles(root, files);
+  digestCache.set(root, { signature, digest });
+  return digest;
+}
+
+function digestFile(hash, root, file, bytes) {
+  hash.update(path.relative(root, file).replaceAll('\\', '/'));
+  hash.update('\0');
+  hash.update(bytes);
+  hash.update('\0');
+}
+
+function* digestSteps(root, files) {
+  const hash = createHash('sha256');
+  for (const file of files) {
+    digestFile(hash, root, file, readFileSync(file));
+    yield;
+  }
+  return hash.digest('hex');
+}
+
+async function digestFiles(root, files) {
   const hash = createHash('sha256');
   const window = 256;
   for (let start = 0; start < files.length; start += window) {
     const slice = files.slice(start, start + window);
     const contents = await mapLimit(slice, 32, (file) => fs.readFile(file));
-    slice.forEach((file, index) => {
-      hash.update(path.relative(root, file).replaceAll('\\', '/'));
-      hash.update('\0');
-      hash.update(contents[index]);
-      hash.update('\0');
-    });
+    slice.forEach((file, index) => digestFile(hash, root, file, contents[index]));
   }
-  const digest = hash.digest('hex');
-  digestCache.set(root, { signature, digest });
-  return digest;
+  return hash.digest('hex');
 }
 
 // Parsed results shared by every SolutionFileCache of this process while a share is open
@@ -329,6 +349,20 @@ export class SolutionFileCache {
     return value;
   }
   /**
+   * Takes the parsed results another cache of this process holds for files this one has none of, so that saving this
+   * cache keeps them for the next load.
+   */
+  adopt(other) {
+    for (const [file, entry] of other?.entries ?? []) {
+      this.used.add(file);
+      const own = this.entries.get(file);
+      const results = own?.stamp === entry.stamp ? own.results : {};
+      if (Object.keys(entry.results).every((name) => Object.hasOwn(results, name))) continue;
+      this.entries.set(file, { ...entry, results: { ...results, ...entry.results } });
+      this.dirty = true;
+    }
+  }
+  /**
    * A plain-JSON value computed from inputs that `key` identifies completely (a content
    * fingerprint). It is stored as the JSON text of `split(value)` parts and rebuilt by
    * `join(parts)`, so no single string holds the whole value; every call returns its own value.
@@ -386,17 +420,18 @@ export class SolutionFileCache {
       let batch = HEADER + '\n';
       const flush = async (limit) => {
         if (batch.length < limit) return;
-        await handle.writeFile(batch);
+        const bytes = Buffer.from(batch);
         batch = '';
+        for (let offset = 0; offset < bytes.length;) offset += (await handle.write(bytes, offset)).bytesWritten;
       };
       for (const name of names) {
         batch += JSON.stringify([name, this.entries.get(name)]) + '\n';
-        await flush(1024 * 1024);
+        await flush(BLOCK_BYTES);
       }
       for (const key of derived)
         for (const part of this.derived.get(key)) {
           batch += DERIVED + key + '\t' + part + '\n';
-          await flush(1024 * 1024);
+          await flush(BLOCK_BYTES);
         }
       await flush(0);
       await handle.sync();

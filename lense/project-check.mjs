@@ -135,6 +135,14 @@ function checkCatalogueSources(name, site, catalogue, folder, add) {
   const mirage = resolveMirageConfig(site.mirage, { ...catalogue, sourceDir: site.sourceDir });
   for (const root of mirage.solutionRoots) folder(root, `sites.${name}.mirage.solutionRoots`);
   if (mirage.selectedPluginRoot) folder(mirage.pluginAssemblyBuilds, `sites.${name}.mirage.pluginAssemblyBuilds`);
+  for (const { file } of mirage.localResources ?? [])
+    if (file && !fs.existsSync(file))
+      add(
+        'missing-local-resource',
+        `sites.${name}.mirage.localResources: file does not exist: ${file}`,
+        `sites.${name}.mirage.localResources`,
+        'warning',
+      );
   for (const pack of mirage.dataPacks) {
     try {
       if (fs.statSync(pack.module).isFile()) continue;

@@ -89,6 +89,22 @@ import { onProjectCodeFault } from './lib/project-code-watch.mjs';
 import { packHandlerAnswer } from './lib/pack-handler-answer.mjs';
 import { collectPackExport } from './lib/pack-exports.mjs';
 import { portalSourceLoss } from './lib/portal-source-loss.mjs';
+import { PortalSourceCache } from './lib/portal-source-cache.mjs';
+import { SourceIndexCache } from './lib/source-index-cache.mjs';
+import {
+  changedProjections,
+  contentReloadMetadata,
+  isWithin,
+  onlyPortalPaths,
+  webApiTablesOf,
+} from './lib/portal-content-reload.mjs';
+import {
+  createSolutionFingerprint,
+  createSourcePublication,
+  suppliedFilesDigest,
+  suppliedWebFiles,
+} from './lib/source-publication.mjs';
+import { giveTurn } from './lib/cooperative.mjs';
 import { packChangeNotice, watchPackFiles } from './lib/pack-change-notice.mjs';
 import { deferredStateClaim, STATE_CLAIM } from './lib/state-file-claim.mjs';
 import { randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypto';
@@ -177,6 +193,7 @@ import {
   runtimeCompatibilityEdits,
 } from './lib/source-dependencies.mjs';
 import { resolveLocalOverrides, injectLocalHead } from './lib/local-overrides.mjs';
+import { createLocalResources, localResourceSettings } from './lib/local-resources.mjs';
 import { platformStylesStatus, formStyleDiagnostics } from './lib/platform-styles.mjs';
 import { LiveBridge, normalizeLiveRecord } from './lib/live.mjs';
 import { AssetCache } from './lib/asset-cache.mjs';
@@ -916,6 +933,8 @@ function guardStalledBody(req, idleMs) {
 }
 const MAX_RAW_BODY = 8 * 1024 * 1024;
 async function rawBody(req, limit = MAX_RAW_BODY) {
+  // A request that is bound again to published sources reads the body it has already received.
+  if (req[requestBody]?.length <= limit) return req[requestBody];
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
@@ -1070,12 +1089,18 @@ function renderedSources(spans, index, fallback) {
 }
 
 // The SOURCES_RELOADED notice of one reload pass: a code-component-only pass keeps the portal and Solution metadata.
-function sourcesReloadedDiagnostic(revision, changed, controlsOnly) {
+function sourcesReloadedDiagnostic(revision, changed, scope) {
   const notice = { code: 'SOURCES_RELOADED', severity: 'info', revision, changed: changed.slice(0, 20) };
-  if (controlsOnly)
+  if (scope === 'portal-content')
     return {
       ...notice,
-      scope: 'code-components',
+      scope,
+      message: `Reloaded portal sources (${changed.length} changed path(s)); Solution metadata, permissions and local data were kept.`,
+    };
+  if (scope === 'code-components')
+    return {
+      ...notice,
+      scope,
       message: `Reloaded code component sources (${changed.length} changed path(s)); portal and Solution metadata were kept.`,
     };
   return {
@@ -1398,17 +1423,22 @@ async function startSimulator(options) {
   const portalCacheFile = stateFile
     ? path.join(path.dirname(path.resolve(stateFile)), 'cache', 'portal-sources.json')
     : null;
+  // What earlier imports of this runtime read and parsed: an import reads only the files that changed since.
+  const portalSourceCache = importedSources?.portalSources ?? new PortalSourceCache();
+  const scriptSourceCache = new PortalSourceCache();
+  const sourceIndexCache = new SourceIndexCache();
   let sourcePortal;
-  const importSource = async (recordOverrides = {}) => {
+  const importSource = async (recordOverrides = {}, profiles = activeProfiles) => {
     startupPhase('portal-import');
     const started = performance.now();
     const cache = await SolutionFileCache.open(portalCacheFile);
     const imported = applyObserved(
       await importPortal(sourceDir, {
-        deploymentProfile: activeProfiles.pagesFile ? activeProfiles.profile : deploymentProfile,
-        deploymentProfileFile: activeProfiles.pagesFile,
+        deploymentProfile: profiles.pagesFile ? profiles.profile : deploymentProfile,
+        deploymentProfileFile: profiles.pagesFile,
         dataModel,
         cache,
+        sources: portalSourceCache,
         recordOverrides:
           portalGroup && sourcePortal ? recordsOfWebsite(recordOverrides, sourcePortal.website) : recordOverrides,
       }),
@@ -1418,6 +1448,7 @@ async function startSimulator(options) {
     cache.release();
     bootstrapTimings.portalCache = { ...cache.stats, file: portalCacheFile };
     bootstrapTimings.portalMs = Math.round(performance.now() - started);
+    bootstrapTimings.portalFiles = portalSourceCache.stats;
     return imported;
   };
   sourcePortal =
@@ -1468,18 +1499,21 @@ async function startSimulator(options) {
     solutionScan = null;
   // The code component catalogue of a scan and the pcf.sources build outputs layered after it.
   async function loadCodeComponents(scan) {
-    pcfLayers = await pcfBuildLayers(settingOptionsRest.pcf, { diagnostic: (entry) => sourceDiagnostic(entry) });
-    pcfPlatform = await pcfPlatformLibraries(settingOptionsRest.pcf, {
+    const buildLayers = await pcfBuildLayers(settingOptionsRest.pcf, {
       diagnostic: (entry) => sourceDiagnostic(entry),
     });
-    codeComponents = await importCodeComponents([...scan.layers, ...pcfLayers], {
+    const platform = await pcfPlatformLibraries(settingOptionsRest.pcf, {
+      diagnostic: (entry) => sourceDiagnostic(entry),
+    });
+    const catalogue = await importCodeComponents([...scan.layers, ...buildLayers], {
       retainBytes: true,
       ...pcfImportOptions(settingOptionsRest.pcf),
     });
+    return { pcfLayers: buildLayers, pcfPlatform: platform, codeComponents: catalogue };
   }
-  const loadClientResources = (scan) =>
+  const loadClientResources = (scan, catalogue) =>
     importModelDrivenResources(scan.layers, {
-      codeComponents,
+      codeComponents: catalogue,
       clientSources: modelDrivenSettingsValue.clientSources,
       projectRoot,
       diagnostic: (entry) => sourceDiagnostic(entry),
@@ -1510,21 +1544,22 @@ async function startSimulator(options) {
   // resources are imported again; the PCF findings of the previous catalogue are replaced, never accumulated.
   async function reloadCodeComponentSources() {
     const stale = diagnostics.list().filter((entry) => /^(?:MODEL_)?PCF_/.test(entry.code ?? ''));
-    await loadCodeComponents(solutionScan);
-    clientResources = await loadClientResources(solutionScan);
-    solutionMetadata = {
+    const candidate = { ...currentSources(), ...(await loadCodeComponents(solutionScan)) };
+    candidate.clientResources = await loadClientResources(solutionScan, candidate.codeComponents);
+    candidate.solutionMetadata = {
       ...solutionMetadata,
-      modelDrivenRibbonDocuments: clientResources.ribbonDocuments,
-      modelDrivenAppActions: clientResources.appActions,
+      modelDrivenRibbonDocuments: candidate.clientResources.ribbonDocuments,
+      modelDrivenAppActions: candidate.clientResources.appActions,
     };
-    fingerprint = await calculateFingerprint();
-    renderer = warmRenderer(buildRenderer());
+    candidate.fingerprint = await calculateFingerprint(undefined, candidate);
+    candidate.renderer = await publishing.prepare(candidate, () => warmRendererInSteps(buildRenderer()));
+    adoptSources(candidate);
     diagnostics.remove(stale);
   }
   // The Solution sources the organization uninstalled; none until the state is restored.
   let uninstalledSolutions = () => [];
   const loadSolutions = async (options) => (await readSolutions(options)).publish();
-  // Reads the Solution sources for a portal; only publish() puts them in force (the code component catalogue excepted).
+  // Reads the Solution sources for a portal; only publish() puts them in force. `sources` are what publish() assigns.
   async function readSolutions({ reuseImported = false, source = portal } = {}) {
     if (
       !solutionRoots.length &&
@@ -1533,7 +1568,7 @@ async function startSimulator(options) {
       !settingOptionsRest.pcf?.sources?.length &&
       !settingOptionsRest.pcf?.platformLibraries?.length
     )
-      return { data: solutionData, publish() {} };
+      return { data: solutionData, sources: {}, publish() {} };
     startupPhase('solution-import');
     const started = performance.now();
     const cache = await SolutionFileCache.open(solutionCacheFile);
@@ -1565,7 +1600,7 @@ async function startSimulator(options) {
     bootstrapTimings.solutionReuse = { scan: scan === previous, schema: reuse };
     const workflows = await importOperationWorkflows(scan.layers);
     const operations = await importSolutionOperationSources(scan.layers, source.website);
-    await loadCodeComponents(scan);
+    const components = await loadCodeComponents(scan);
     const [metadata, data] = await Promise.all([
       importSolutionMetadata(solutionRoots, {
         portal: source,
@@ -1584,9 +1619,12 @@ async function startSimulator(options) {
         : importSolutionData(solutionRoots, { scan, schema, lcid }),
     ]);
     metadata.modelDrivenApps = solutionApps(scan, { lcid, projectRoot });
-    const resources = await loadClientResources(scan);
+    const resources = await loadClientResources(scan, components.codeComponents);
     metadata.modelDrivenRibbonDocuments = resources.ribbonDocuments;
     metadata.modelDrivenAppActions = resources.appActions;
+    // A context that scanned the Solutions before this runtime had no cache file: its parses fill this one, so the
+    // first reload (and the next start) reads no unchanged Solution file again.
+    if (previous) cache.adopt(previous.cache);
     await cache.save();
     cache.release();
     bootstrapTimings.solutionsMs = Math.round(performance.now() - started);
@@ -1595,8 +1633,19 @@ async function startSimulator(options) {
       [operationWorkflows, solutionOperations] = [workflows, operations];
       [solutionMetadata, solutionData] = [metadata, data];
       [clientResources, solutionInventory, solutionScan] = [resources, scan.inventory ?? [], scan];
+      ({ pcfLayers, pcfPlatform, codeComponents } = components);
     };
-    return { data, publish };
+    const sources = {
+      ...components,
+      operationWorkflows: workflows,
+      solutionOperations: operations,
+      solutionMetadata: metadata,
+      solutionData: data,
+      clientResources: resources,
+      solutionInventory: scan.inventory ?? [],
+      solutionScan: scan,
+    };
+    return { data, sources, publish };
   }
   await loadSolutions({ reuseImported: true });
   activeProfiles = withDefinedVariables(activeProfiles, solutionData.environmentVariables);
@@ -1632,12 +1681,52 @@ async function startSimulator(options) {
   const registeredWebApiErrorTemplates = collectWebApiErrorTemplates(projectPacks ?? []);
   const registeredDataverseErrorTemplates = collectDataverseErrorTemplates(projectPacks ?? []);
   const registeredDataverseMetadataDocument = collectDataverseMetadataDocument(projectPacks ?? []);
-  const operationPortal = () => withSolutionOperations(portal, solutionOperations);
+  // The sources in force, read through one object. While a reload composes the next state (publishSources), the functions
+  // that take part in it read the reload's candidate instead; every other request keeps the sources in force until the
+  // commit, which replaces state and sources in one step (source-publication.mjs).
+  const publishing = createSourcePublication({
+    get portal() {
+      return portal;
+    },
+    get generatedPresets() {
+      return generatedPresets;
+    },
+    get solutionMetadata() {
+      return solutionMetadata;
+    },
+    get solutionData() {
+      return solutionData;
+    },
+    get operationWorkflows() {
+      return operationWorkflows;
+    },
+    get solutionOperations() {
+      return solutionOperations;
+    },
+    get solutionInventory() {
+      return solutionInventory;
+    },
+    get codeComponents() {
+      return codeComponents;
+    },
+    get sourceDependencies() {
+      return sourceDependencies;
+    },
+    get activeProfiles() {
+      return activeProfiles;
+    },
+  });
+  const sources = publishing.sources;
+  const operationPortal = () => withSolutionOperations(sources().portal, sources().solutionOperations);
   if (siteScope) {
     siteScope.operations = operationPortal;
-    siteScope.source = () => portal;
+    siteScope.source = () => sources().portal;
   }
-  const bootstrapOptions = () => ({ origin, metadata: solutionData, ...(projectPacks ? { packs: projectPacks } : {}) });
+  const bootstrapOptions = (metadata = solutionData) => ({
+    origin,
+    metadata,
+    ...(projectPacks ? { packs: projectPacks } : {}),
+  });
   const presetLibraryStarted = performance.now();
   startupPhase('preset-library');
   const bootstrapState = initialState(portal, bootstrapOptions());
@@ -1645,27 +1734,36 @@ async function startSimulator(options) {
   bootstrapTimings.presetLibraryMs = Math.round(performance.now() - presetLibraryStarted);
   const implementationFingerprint = await loadedImplementationFingerprint;
   const runtimeFingerprint = implementationFingerprint;
-  const calculateFingerprint = async (digest) =>
-    createHash('sha256')
+  const solutionFingerprint = createSolutionFingerprint();
+  const calculateFingerprint = async (digest, candidate = null) => {
+    const from = candidate ?? {
+      portal,
+      activeProfiles,
+      solutionMetadata,
+      solutionData,
+      operationWorkflows,
+      solutionOperations,
+      codeComponents,
+    };
+    const hash = createHash('sha256')
       .update(runtimeFingerprint)
-      .update(await (digest ?? sourceDirectoryDigest(sourceDir)))
-      .update(solutionMetadata.fingerprint ?? '')
-      .update(solutionData.fingerprint ?? JSON.stringify(solutionData))
-      .update(JSON.stringify([...operationWorkflows]))
-      .update(JSON.stringify(solutionOperations))
-      .update(JSON.stringify([...codeComponents.controls].map(([name, control]) => [name, control.fingerprint])))
-      .update(activeProfiles.fingerprint)
-      .digest('hex');
+      .update(await (digest ?? sourceDirectoryDigest(sourceDir, { inSteps: true })));
+    for (const part of solutionFingerprint(from)) hash.update(part);
+    hash.update(from.activeProfiles.fingerprint);
+    // Web file bytes a deployment profile supplies can lie outside the export.
+    const supplied = await suppliedFilesDigest(suppliedWebFiles(from.portal));
+    if (supplied) hash.update(supplied);
+    // A pages module can compute other patches from the same text.
+    if (from.portal.computedProfileRevision) hash.update(from.portal.computedProfileRevision);
+    return hash.digest('hex');
+  };
   let fingerprint = await calculateFingerprint(sourceDigest);
   let appliedPermissionModel;
-  const webApiTables = () =>
-    Object.entries(portal.settings ?? {})
-      .filter(([name, value]) => /^Webapi\/[^/]+\/enabled$/i.test(name) && String(value).toLowerCase() === 'true')
-      .map(([name]) => name.split('/')[1].toLowerCase());
+  const webApiTables = () => webApiTablesOf(sources().portal);
   portalGroup?.apiTables.push(webApiTables);
-  portalGroup?.profiles.push(() => activeProfiles);
+  portalGroup?.profiles.push(() => sources().activeProfiles);
   const solutionBindings = (state) => {
-    const bindings = portalGroup ? sharedProfileBindings(portalGroup.profiles) : activeProfiles;
+    const bindings = portalGroup ? sharedProfileBindings(portalGroup.profiles) : sources().activeProfiles;
     return {
       // Local values set in _sim (simulator.environmentVariables) win over project-level overrides.
       environmentVariables: Object.fromEntries(
@@ -1679,17 +1777,19 @@ async function startSimulator(options) {
     };
   };
   const applySolutions = (state, { owned = false } = {}) =>
-    applySolutionData(state, solutionData, {
+    applySolutionData(state, sources().solutionData, {
       owned,
-      presetLibrary: generatedPresets,
+      presetLibrary: sources().generatedPresets,
       webApiTables: portalGroup ? portalGroup.apiTables.flatMap((tables) => tables()) : webApiTables(),
       ...solutionBindings(state),
     });
   const compilePermissions = (state) => {
     // Compile imported permissions from the requesting website even if a different site led a previous start.
     // The local rules (without imported: true) remain available across the organization.
-    const model = buildPermissionModel(portal, portalGroup ? websitePermissionState(portal, state) : state, {
-      relationships: solutionData.relationships,
+    const source = sources();
+    const visible = portalGroup ? websitePermissionState(source.portal, state) : state;
+    const model = buildPermissionModel(source.portal, visible, {
+      relationships: source.solutionData.relationships,
       ...(portalGroup ? { source: state.simulator?.permissionSource ?? 'combined', shared: true } : {}),
     });
     return {
@@ -1723,17 +1823,27 @@ async function startSimulator(options) {
   // Every replacement keeps solution-derived mappings, column metadata and seeded rows current.
   const replaceCompiledState = async (
     state,
-    { expectedRevision = store.snapshotRevision(state) ?? store.revision, nested = false } = {},
+    { expectedRevision = store.snapshotRevision(state) ?? store.revision, nested = false, inPlace = false } = {},
   ) => {
-    const candidate = compilePermissions(
-      applySolutions(state, {
-        owned: store.isInitializing() || store.snapshotRevision(state) !== undefined,
-      }),
-    );
+    // `inPlace`: `state` is the private working copy of the isolated transaction this runs in, so it is composed without
+    // another copy, and other requests get a turn between the steps.
+    const turn = inPlace ? giveTurn : null;
+    const before = inPlace
+      ? { ...store.state, mappings: { ...store.state.mappings }, provenance: structuredClone(store.state.provenance) }
+      : store.state;
+    const applied = applySolutions(state, {
+      owned: inPlace || store.isInitializing() || store.snapshotRevision(state) !== undefined,
+    });
+    if (turn) await turn();
+    const candidate = compilePermissions(applied);
     const publishModel = preparePermissionViews(candidate);
+    if (turn) await turn();
     sourceComponentStorage?.materialize(candidate.state);
+    if (turn) await turn();
     managementStorage?.materialize(candidate.state);
-    const keyDiagnostics = sharedOrganization || organization ? recheckSeededKeys(candidate.state, store.state) : [];
+    if (turn) await turn();
+    const keyDiagnostics = sharedOrganization || organization ? recheckSeededKeys(candidate.state, before) : [];
+    if (turn) await turn();
     // Source composition produced this private detached candidate; normalization
     // can adopt it without cloning the entire business graph again.
     await store.replaceState(candidate.state, {
@@ -1828,7 +1938,8 @@ async function startSimulator(options) {
     revision: () => (store.inTransaction() && !store.isUnmodifiedRead() ? null : store.dataRevision()),
     readEpoch: () => solutionMetadataOverlay.readEpochToken(),
   });
-  const modelMetadata = () => mappedTables(solutionMetadataOverlay(solutionMetadata, store.state), store.state);
+  const modelMetadata = () =>
+    mappedTables(solutionMetadataOverlay(sources().solutionMetadata, store.state), store.state);
   const storageAdapter = sharedOrganization
     ? sharedOrganization.storageAdapter
     : await createSimulationPersistence({
@@ -1895,7 +2006,7 @@ async function startSimulator(options) {
           dataverseApi: dataverseConfig.enabled,
           modelDriven: modelDrivenSettingsValue.enabled !== false,
         }),
-      inventory: () => solutionInventory,
+      inventory: () => sources().solutionInventory,
       localOrigin: () => localOrigin ?? null,
       codeApps: () => codeAppRecords,
       projectRoot,
@@ -1916,16 +2027,14 @@ async function startSimulator(options) {
       simulation,
       sources: {
         readMetadata: (fn, options) => solutionMetadataOverlay.withReadEpoch(fn, options),
-        plugins: () => solutionMetadata.plugins,
-        workflows: () => operationWorkflows,
-        layers: () => solutionData?.layers ?? [],
+        plugins: () => sources().solutionMetadata.plugins,
+        workflows: () => sources().operationWorkflows,
+        layers: () => sources().solutionData?.layers ?? [],
       },
-      sourcesKey: () => [
-        portalGroup?.current().source() ?? portal,
-        solutionMetadata,
-        operationWorkflows,
-        solutionOperations,
-      ],
+      sourcesKey: () => {
+        const { portal: site, solutionMetadata, operationWorkflows, solutionOperations } = sources();
+        return [portalGroup?.current().source() ?? site, solutionMetadata, operationWorkflows, solutionOperations];
+      },
       overrides: () => effectiveOperations(store.state.simulator?.operations ?? NO_OVERRIDES),
       overrideSource: (key) => operationModes.source(key, store.state.simulator?.operations),
       portalOperations: () => portalGroup?.current().operations() ?? operationPortal(),
@@ -1996,7 +2105,7 @@ async function startSimulator(options) {
     localeId: project?.lcid ?? dataverseInput?.localeId ?? 1033,
   });
   const managedIdentityMode = dataverseConfig.managedIdentity?.mode ?? 'appservice';
-  const siteProjection = () => powerPagesTables(portal, modelMetadata());
+  const siteProjection = () => powerPagesTables(sources().portal, modelMetadata());
   portalGroup?.projections.push(siteProjection);
   const managementStorage =
     sharedOrganization?.managementStorage ??
@@ -2011,7 +2120,7 @@ async function startSimulator(options) {
     sharedOrganization?.sourceComponentStorage ??
     createSourceSolutionComponentStorage({
       store,
-      components: () => solutionMetadata.sourceComponents,
+      components: () => sources().solutionMetadata.sourceComponents,
       entityId: (logical, state) =>
         state.mappings[logical] ? uuidV5(dataverseOrganizationId(dataverseConfig), `entity:${logical}`) : null,
     });
@@ -2077,7 +2186,7 @@ async function startSimulator(options) {
       get: () => (config().observed ?? portal.observed)?.legacyJqueryUiScript,
     });
   let sourceDependencies = withObservedDependencies({
-    ...(await discoverSourceDependencies(portal)),
+    ...(await discoverSourceDependencies(portal, { sources: scriptSourceCache })),
     compat: localOverrides.compat,
   });
   bootstrapTimings.dependenciesMs = Math.round(performance.now() - bootstrapStageAt);
@@ -2724,10 +2833,15 @@ async function startSimulator(options) {
   // The site's hosted portal id when observed (observed.portalId, hosted session F8 section 1), else null: Mirage then shows
   // the exported website id as Microsoft.Dynamic365.Portal.id and sends it as a cloud flow's siteId.
   const observedPortalId = () => (config().observed ?? portal.observed)?.portalId ?? null;
-  const portalAssets = (html) => (config().confinePortalPages === true ? localizePlatformBundles(html) : html);
+  const localResources = createLocalResources(
+    localResourceSettings(settingOptionsRest.localResources, 'localResources', projectRoot),
+    { projectRoot, mime, diagnostics, recordDiagnostic: (finding) => recordDiagnostic(finding) },
+  );
+  const portalAssets = (html, options) =>
+    localResources.localize(config().confinePortalPages === true ? localizePlatformBundles(html) : html, options);
   // injectRuntime with the observed portal id as the page client object's Portal.id.
   const injectPageRuntime = (html, token, revision, identity, traceId, languages, options = {}) =>
-    injectRuntime(portalAssets(html), token, revision, identity, traceId, languages, {
+    injectRuntime(portalAssets(html, options), token, revision, identity, traceId, languages, {
       ...options,
       site: { ...options.site, ...(observedPortalId() ? { portalId: observedPortalId() } : {}) },
     });
@@ -2940,7 +3054,7 @@ async function startSimulator(options) {
       requireRenderSource();
       return execute();
     };
-    return store.inTransaction() ? read() : store.readOperation(read);
+    return store.inTransaction() ? read() : store.readOperation(read, { duringCommit: true });
   };
   const localPortalFetch = (xml, identity, fetchOptions = {}) => {
     const metadata = solutionMetadata;
@@ -3708,13 +3822,14 @@ async function startSimulator(options) {
     permissions: mutableRenderInput(entityPermissions),
     related: mutableRenderInput(entityRelated),
   };
-  const buildRenderer = (source = portal) =>
+  const buildRenderer = (source = sources().portal) =>
     createPortalRenderer(source, {
+      sourceIndexCache,
       clock: store.clock,
       provenance: false,
       traces,
       metadata: modelMetadata(),
-      codeCatalogue: codeComponents,
+      codeCatalogue: sources().codeComponents,
       render,
       observed: config().observed ?? source.observed,
       serverLogic: mutableRenderInput(async ({ name, operation, input }) => {
@@ -3734,7 +3849,7 @@ async function startSimulator(options) {
         }
       }),
       observationOrigin: live.origin,
-      sourceDependencies,
+      sourceDependencies: sources().sourceDependencies,
       fetchXml: async (xml, _user, _request, fetchOptions) => {
         requireRenderSource();
         const empty =
@@ -3888,8 +4003,19 @@ async function startSimulator(options) {
     if (deferSourceIndexWarm) return built;
     const started = performance.now();
     built.warmSourceIndex();
+    recordIndexWarm(started);
+    return built;
+  };
+  const recordIndexWarm = (started) => {
     bootstrapTimings.sourceIndexMs = Math.round(performance.now() - started);
     bootstrapTimings.sourceIndexWarmups = (bootstrapTimings.sourceIndexWarmups ?? 0) + 1;
+    bootstrapTimings.sourceIndexFiles = sourceIndexCache.opened;
+  };
+  // The same for a reload, in short steps: pages of the renderer in force are answered meanwhile.
+  const warmRendererInSteps = async (built) => {
+    const started = performance.now();
+    await built.warmSourceIndexInSteps();
+    recordIndexWarm(started);
     return built;
   };
   renderer = warmRenderer(buildRenderer());
@@ -4182,7 +4308,7 @@ async function startSimulator(options) {
       portal = applyPortalOverrides(await environmentBound(sourcePortal, state), state.simulator?.portalOverrides);
       if (pinChanged) {
         sourceDependencies = withObservedDependencies({
-          ...(await discoverSourceDependencies(portal)),
+          ...(await discoverSourceDependencies(portal, { sources: scriptSourceCache })),
           compat: localOverrides.compat,
         });
         await loadSolutions();
@@ -4265,7 +4391,7 @@ async function startSimulator(options) {
       const imported = await importSource(records);
       const nextPortal = applyPortalOverrides(await environmentBound(imported, store.state), config().portalOverrides);
       const dependencies = withObservedDependencies({
-        ...(await discoverSourceDependencies(nextPortal)),
+        ...(await discoverSourceDependencies(nextPortal, { sources: scriptSourceCache })),
         compat: localOverrides.compat,
       });
       const previous = { portal, sourcePortal, sourceDependencies };
@@ -5171,6 +5297,8 @@ async function startSimulator(options) {
       externalFrameOrigins: Array.isArray(state.simulator?.externalFrameOrigins)
         ? state.simulator.externalFrameOrigins.length
         : 0,
+      // Local files and stand-ins that replace external page resources (lib/local-resources.mjs).
+      localResources: localResources.status(),
       presets: runtimePresets(experimentPresets(state, sourcePortal, packConfigurations.presets)),
       scenarios: Array.isArray(state.simulator?.scenarios) ? state.simulator.scenarios : [],
       activeScenario: state.simulator?.activeScenario ?? null,
@@ -6870,6 +6998,7 @@ async function startSimulator(options) {
   // A permitted portal association stores the derived memberships (data.mjs storeSiteMembership): the intersect then
   // leaves the site tables, so whether local data holds it is part of the key.
   function siteTables() {
+    const { portal } = sources();
     const cache = siteTables.cache,
       stored = Object.hasOwn(store.state.tables ?? {}, contactRoleIntersection(portal).table);
     if (cache?.portal !== portal || cache?.state !== store.state || cache?.stored !== stored)
@@ -7013,11 +7142,31 @@ async function startSimulator(options) {
       context.provider = forceLocal ? 'local' : config().mode;
     }
     if (!forceLocal && config().mode === 'live') return forward(req, res, url);
-    // Local portals Web API : routes, query options, annotations,
-    // writes and the documented error envelope live in lib/webapi-handler.mjs.
-    const identity = currentIdentity();
+    // A request that waited while a reload published reads the site settings again: the old ones never answer under the
+    // new table permissions. The check runs before the request reads or writes data.
+    for (let attempt = 0; ; attempt++)
+      try {
+        return await localApi(req, res, url, context);
+      } catch (error_) {
+        if (error_?.code !== 'SourceRefreshConflict' || res.headersSent || attempt >= PAGE_SOURCE_RETRIES) throw error_;
+      }
+  }
+  // Local portals Web API : routes, query options, annotations,
+  // writes and the documented error envelope live in lib/webapi-handler.mjs.
+  function localApi(req, res, url, context) {
+    const identity = currentIdentity(),
+      sourceEpoch = portalSourceEpoch;
+    const requireSources = () => {
+      if (sourceEpoch !== portalSourceEpoch)
+        throw error('Portal sources changed while this request waited.', 409, 'SourceRefreshConflict');
+    };
+    const changeFromSources = (fn) => () => {
+      requireSources();
+      return fn();
+    };
     return handleWebApi(req, res, url, {
       ...webApiReadDeps(identity),
+      requireSources,
       attachmentBody: portalAttachmentReader(identity, organizationHost.attachmentBody),
       captureAttachmentBody: portalAttachmentReader(identity, organizationHost.captureAttachmentBody),
       webApiErrorTemplates: registeredWebApiErrorTemplates,
@@ -7035,7 +7184,7 @@ async function startSimulator(options) {
       },
       jsonBody,
       // A visitor's write commits beside a write whose CLR step waits for a service, as an organization request does.
-      change: (fn) => store.runPluginCallback(fn) ?? change(fn),
+      change: (fn) => store.runPluginCallback(changeFromSources(fn)) ?? change(changeFromSources(fn)),
       onError: (cause, response) => {
         if (context) context.error = cause;
         recordDiagnostic({
@@ -9728,6 +9877,22 @@ async function startSimulator(options) {
         ),
       );
     }
+    const localResource = ['GET', 'HEAD'].includes(req.method) && (await localResources.answer(url.pathname));
+    if (localResource) {
+      const { status, contentType, body } = localResource;
+      const isDocument = /^text\/html\b/i.test(contentType);
+      const policy = confinementPolicy();
+      res.writeHead(status, {
+        'content-type': contentType,
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+        'x-sim-local-only': 'resource',
+        // A framed local document is confined as the page around it is.
+        ...(policy ? { 'content-security-policy': policy } : {}),
+      });
+      if (req.method === 'HEAD') return res.end();
+      return res.end(isDocument ? portalAssets(body.toString('utf8')) : body);
+    }
     const localHeadAsset = localOverrides.assets.find((asset) => asset.url === url.pathname);
     if (localHeadAsset && ['GET', 'HEAD'].includes(req.method)) {
       const body = await readLocalFile(localHeadAsset.file, { root: localHeadAsset.root, maxBytes: 8 * 1024 * 1024 });
@@ -11296,7 +11461,8 @@ async function startSimulator(options) {
   // reads a reload as pending from the first notification on, through the debounce and the host settle before reload().
   let watchNotified = 0,
     watchCovered = 0;
-  const changedPaths = new Set();
+  // Changed paths and the last event reported for each.
+  const changedPaths = new Map();
   let watchedLayers = '';
   const layerSignature = () =>
     JSON.stringify([
@@ -11304,60 +11470,201 @@ async function startSimulator(options) {
       pcfLayers.map((layer) => layer.dir),
       solutionMetadata.plugins?.sourceFiles ?? [],
       portal.codeSite?.compiledDir ?? null,
+      suppliedWebFiles(portal).map((entry) => entry.file),
     ]);
-  // A full reload pass: deployment profiles, the portal export, Solutions and the recompiled state.
-  async function reloadPortalAndSolutionSources() {
-    activeProfiles = await loadDeploymentProfiles(profileConfig, config().deploymentProfilePin ?? null);
-    const imported = await importSource(config().modelDriven?.records);
+  const currentSources = () => ({
+    portal,
+    sourcePortal,
+    sourceDependencies,
+    generatedPresets,
+    solutionMetadata,
+    solutionData,
+    operationWorkflows,
+    solutionOperations,
+    codeComponents,
+    pcfLayers,
+    pcfPlatform,
+    fingerprint,
+    renderer,
+    activeProfiles,
+    solutionScan,
+    solutionInventory,
+    clientResources,
+  });
+  // Puts a reload's candidate in force in one synchronous step. A page render admitted before it is dispatched again
+  // (requirePortalSourceEpoch), so its response comes from one version of the sources.
+  function adoptSources(candidate) {
+    ({
+      portal,
+      sourcePortal,
+      sourceDependencies,
+      generatedPresets,
+      solutionMetadata,
+      solutionData,
+      operationWorkflows,
+      solutionOperations,
+      codeComponents,
+      pcfLayers,
+      pcfPlatform,
+      fingerprint,
+      renderer,
+      activeProfiles,
+      solutionScan,
+      solutionInventory,
+      clientResources,
+    } = candidate);
+    store.presetLibrary = generatedPresets;
+    portalSourceEpoch++;
+  }
+  const configuredPortal = async (source, metadata) =>
+    applyPortalOverrides(await environmentBound(source, store.state, metadata), config().portalOverrides);
+  // What a reload reads whatever its scope: the deployment profile, the portal export and what its scripts depend on.
+  async function importReloadSources() {
+    const profiles = await loadDeploymentProfiles(profileConfig, config().deploymentProfilePin ?? null);
+    const records = structuredClone(config().modelDriven?.records);
+    const imported = await importSource(records, profiles);
     if (requirePortalSource) assertPortalSource(imported);
-    const replaced = sourcePortal;
-    const configured = async (source, metadata) =>
-      applyPortalOverrides(await environmentBound(source, store.state, metadata), config().portalOverrides);
-    // Requests are answered from the previous sources until every check that can refuse the new ones has passed.
-    const candidate = await configured(imported);
-    const dependencies = withObservedDependencies({
-      ...(await discoverSourceDependencies(candidate)),
-      compat: localOverrides.compat,
+    const candidate = { ...currentSources(), activeProfiles: profiles, sourcePortal: imported };
+    return publishing.prepare(candidate, async () => {
+      candidate.portal = await configuredPortal(imported);
+      const dependencies = withObservedDependencies({
+        ...(await discoverSourceDependencies(candidate.portal, { sources: scriptSourceCache })),
+        compat: localOverrides.compat,
+      });
+      return { replaced: sourcePortal, imported, records, profiles, dependencies, portal: candidate.portal };
     });
-    const solutions = await readSolutions({ source: candidate });
+  }
+  // The findings of the last full load. A content reload keeps them: it does not repeat the steps that raised them.
+  let loadFindings = new Set();
+  // A finding that a content reload raises again replaces the kept one.
+  const repeatedFindings = (raised) => {
+    const text = ({ time: _time, traceId: _trace, spanId: _span, ...finding }) => JSON.stringify(finding);
+    const again = new Set(raised.map(text));
+    return new Set([...loadFindings].filter((finding) => again.has(text(finding))));
+  };
+  /**
+   * The short reload: only what pages read changed (portal-content-reload.mjs), so the Solutions, the permissions and
+   * the rest of the state are kept, and nothing is saved unless the export gained or lost a record. False when the
+   * change needs the full reload.
+   */
+  async function reloadPortalContent(loaded) {
+    if (portalGroup || sharedOrganization || storageAdapter) return false;
+    const previousFindings = new Set(diagnostics.list());
+    const reloaded = await change(async () => {
+      if (sourcePortal !== loaded.replaced || !isDeepStrictEqual(config().modelDriven?.records, loaded.records))
+        return false;
+      const candidate = {
+        ...currentSources(),
+        activeProfiles: withDefinedVariables(loaded.profiles, solutionData.environmentVariables),
+        sourcePortal: loaded.imported,
+        sourceDependencies: loaded.dependencies,
+      };
+      return publishing.prepare(candidate, async () => {
+        candidate.portal = await configuredPortal(loaded.imported);
+        candidate.generatedPresets = initialState(candidate.portal, bootstrapOptions()).presets;
+        const metadata = contentReloadMetadata(currentSources(), candidate, { savedPresets: store.state.presets });
+        if (!metadata) return false;
+        candidate.solutionMetadata = metadata;
+        const tables = changedProjections(
+          powerPagesTables(portal, modelMetadata()),
+          powerPagesTables(candidate.portal, modelMetadata()),
+          store.state.mappings,
+        );
+        if (!tables) return false;
+        candidate.fingerprint = await calculateFingerprint(undefined, candidate);
+        candidate.renderer = await warmRendererInSteps(buildRenderer());
+        await publishProjectedRows(tables, () => adoptSources(candidate));
+        return true;
+      });
+    });
+    if (reloaded) {
+      const raised = diagnostics.list().filter((finding) => !previousFindings.has(finding));
+      // What this pass raised is not kept by the next one, which raises it again unless it was fixed.
+      loadFindings = loadFindings.difference(repeatedFindings(raised));
+      diagnostics.remove(previousFindings.difference(loadFindings));
+    }
+    return reloaded;
+  }
+  // The rows of the projected portal tables follow the export in memory: a start derives them from the export again.
+  // Only added, removed or moved rows are saved, because the row journal addresses rows by position.
+  async function publishProjectedRows(tables, adopt) {
+    const sameRows = () =>
+      Object.entries(tables).every(([entity, { idColumn, rows }]) =>
+        isDeepStrictEqual(
+          rows.map((row) => row[idColumn]),
+          (store.state.tables[entity] ?? []).map((row) => row[idColumn]),
+        ),
+      );
+    const inMemory = sameRows();
+    const published = await store.transact(
+      () => {
+        // A write that was queued before this transaction changed the rows: choose again.
+        if (inMemory && !sameRows()) return false;
+        managementStorage.materializeRows(tables);
+        if (inMemory && Object.keys(tables).length) store.committed(Object.keys(tables));
+        store.onCommit(adopt);
+        return true;
+      },
+      inMemory ? { lazyReadSnapshot: true, skipSaveIfUnchanged: true } : { incremental: true },
+    );
+    if (!published) await publishProjectedRows(tables, adopt);
+  }
+  /**
+   * The full reload: the Solutions are read and the whole state is composed again. Everything is prepared beside the
+   * sources in force, which answer requests until the state commits; a failure leaves them as they are.
+   */
+  async function reloadPortalAndSolutionSources(loaded) {
+    const solutions = await publishing.prepare({ ...currentSources(), activeProfiles: loaded.profiles }, () =>
+      readSolutions({ source: loaded.portal }),
+    );
     organizationHost.checkSources(solutions.data.layers);
     // Include preliminary checks in the old findings. The final binding below can report a denied or missing
     // secret before the state transaction starts. Keep those findings and the ones raised during publication.
     const previousFindings = diagnostics.list();
-    // The switch queues with configuration changes and takes the overrides in force now. It comes before the publication
-    // below, so a request that read the previous settings is not answered with the new table permissions.
-    await change(async () => {
+    // The switch queues with configuration changes and takes the overrides in force now.
+    await change(() => {
       // A deployment profile switch that finished meanwhile keeps its own import.
-      const source = sourcePortal === replaced ? imported : sourcePortal;
-      const next = await configured(source, solutions.data);
-      const { presets } = initialState(next, { ...bootstrapOptions(), metadata: solutions.data });
-      if (source === imported) sourceDependencies = dependencies;
-      [sourcePortal, portal, generatedPresets] = [source, next, presets];
-      solutions.publish();
-      activeProfiles = withDefinedVariables(activeProfiles, solutionData.environmentVariables);
-      store.presetLibrary = generatedPresets;
+      const own = sourcePortal === loaded.replaced;
+      const candidate = {
+        ...currentSources(),
+        ...solutions.sources,
+        ...(own ? { sourcePortal: loaded.imported, sourceDependencies: loaded.dependencies } : {}),
+      };
+      candidate.activeProfiles = withDefinedVariables(
+        own ? loaded.profiles : activeProfiles,
+        candidate.solutionData.environmentVariables,
+      );
+      return publishing.prepare(candidate, () => publishCandidate(candidate));
     });
-    // Publish the new source fingerprint and renderer before the recompiled
-    // state, so no status read pairs reloaded data with the old fingerprint.
-    fingerprint = await calculateFingerprint();
-    renderer = warmRenderer(buildRenderer());
+    // A full list drops its oldest entries meanwhile, so the previous findings are known by identity.
+    diagnostics.remove(previousFindings);
+    localResources.check();
+    loadFindings = new Set(diagnostics.list());
+  }
+  async function publishCandidate(candidate) {
+    candidate.portal = await configuredPortal(candidate.sourcePortal, candidate.solutionData);
+    candidate.generatedPresets = initialState(candidate.portal, bootstrapOptions(candidate.solutionData)).presets;
+    candidate.fingerprint = await calculateFingerprint(undefined, candidate);
     // One isolated transaction, as in standalone-runtime.mjs: the recompiled state (the new table permissions among it) and
     // the re-registered Solution source modules (custom APIs, duplicate rules, workflows, plug-in registrations) commit
-    // together or not at all.
+    // together or not at all, and the sources that produced them come into force with that commit.
     const publish = () =>
       store.transact(
         async () => {
-          await replaceCompiledState(store.snapshot(undefined, { forkTables: true }));
+          const library = store.presetLibrary;
+          store.onRollback(() => (store.presetLibrary = library));
+          store.presetLibrary = candidate.generatedPresets;
+          await replaceCompiledState(store.state, { expectedRevision: store.revision, inPlace: true });
           if (!sharedOrganization) {
             await organizationHost.refreshSources();
-            await organizationHost.loadCanvas();
+            await organizationHost.loadCanvas({ publish: (use) => store.onCommit(use) });
           }
+          candidate.renderer = await warmRendererInSteps(buildRenderer());
+          store.onCommit(() => adoptSources(candidate));
         },
-        { isolated: true },
+        { isolated: true, concurrentReads: true },
       );
-    // A full list drops its oldest entries meanwhile, so the previous findings are known by identity.
-    await change(() => (storageAdapter ? storageAdapter.bootstrap(publish, () => store.state) : publish()));
-    diagnostics.remove(previousFindings);
+    await (storageAdapter ? storageAdapter.bootstrap(publish, () => store.state) : publish());
   }
   // A pass that changed the set of layers restarts the watcher with the new list.
   async function restartWatcherForLayers(notified) {
@@ -11367,8 +11674,11 @@ async function startSimulator(options) {
     // report it again: one more pass reads those paths.
     if (watchNotified > notified) reloadRequested = true;
   }
-  async function reload({ settle = true } = {}) {
+  // A call always reads everything again. The watcher knows which files changed: it asks for the short reload when it can.
+  let fullReloadRequested = false;
+  async function reload({ settle = true, watched = false } = {}) {
     if (closing) return;
+    if (!watched) fullReloadRequested = true;
     // Settled outside the host change queue (as standalone-runtime.mjs does): a job's api.change would wait on a held queue.
     // A job that reloads (an uninstall) is itself part of what settles: it reloads without that wait.
     try {
@@ -11382,86 +11692,108 @@ async function startSimulator(options) {
     if (closing) return;
     reloadRequested = true;
     if (reloadPromise) return reloadPromise;
-    reloadPromise = publishPortalSource(async () => {
+    reloadPromise = (async () => {
       while (reloadRequested && !closing) {
         reloadRequested = false;
         // The notifications this pass reads; a later one is covered by the next pass.
         const notified = watchNotified;
-        const previous = {
-          portal,
-          sourcePortal,
-          sourceDependencies,
-          generatedPresets,
-          solutionMetadata,
-          solutionData,
-          operationWorkflows,
-          solutionOperations,
-          codeComponents,
-          pcfLayers,
-          pcfPlatform,
-          fingerprint,
-          renderer,
-          activeProfiles,
-          solutionScan,
-          solutionInventory,
-          clientResources,
-          canvasRecords: organizationHost.canvas.records,
-          canvasDiagnostics: organizationHost.canvas.diagnostics,
-        };
+        const changed = [...changedPaths.keys()].sort(compareText);
+        changedPaths.clear();
+        const portalOnly = !fullReloadRequested && portalPathsOnly(changed);
+        const controlsOnly = !fullReloadRequested && controlSourcesOnly(changed);
+        fullReloadRequested = false;
         try {
-          const started = performance.now();
-          const changed = [...changedPaths].sort(compareText);
-          changedPaths.clear();
-          const controlsOnly = controlSourcesOnly(changed);
-          if (controlsOnly) await reloadCodeComponentSources();
-          else await reloadPortalAndSolutionSources();
-          revision++;
-          bootstrapTimings.lastReload = {
-            at: new Date().toISOString(),
-            durationMs: Math.round(performance.now() - started),
-            changed: changed.slice(0, 50),
-            changedCount: changed.length,
-          };
-          recordDiagnostic(sourcesReloadedDiagnostic(revision, changed, controlsOnly));
-          recordReloadNotices(previous.sourcePortal, sourcePortal, revision);
-          await restartWatcherForLayers(notified);
-          watchCovered = Math.max(watchCovered, notified);
-          publishLog('reload', {
-            revision,
-            message: `Sources reloaded (revision ${revision}, ${changed.length} changed path(s)).`,
-          });
-          events.send(`event: reload\ndata: ${revision}\n\n`);
+          await reloadPass({ changed, portalOnly, controlsOnly, notified });
         } catch (err) {
-          portal = previous.portal;
-          sourcePortal = previous.sourcePortal;
-          sourceDependencies = previous.sourceDependencies;
-          generatedPresets = previous.generatedPresets;
-          store.presetLibrary = generatedPresets;
-          solutionMetadata = previous.solutionMetadata;
-          solutionData = previous.solutionData;
-          operationWorkflows = previous.operationWorkflows;
-          solutionOperations = previous.solutionOperations;
-          codeComponents = previous.codeComponents;
-          pcfLayers = previous.pcfLayers;
-          pcfPlatform = previous.pcfPlatform;
-          fingerprint = previous.fingerprint;
-          renderer = previous.renderer;
-          activeProfiles = previous.activeProfiles;
-          ({ solutionScan, solutionInventory, clientResources } = previous);
-          organizationHost.canvas.records = previous.canvasRecords;
-          organizationHost.canvas.diagnostics = previous.canvasDiagnostics;
           watchCovered = Math.max(watchCovered, notified);
           recordDiagnostic({ code: 'RELOAD_FAILED', message: err.message });
+          // What this pass was to read outside the portal export is still unread, whatever changes next.
+          fullReloadRequested ||= !portalOnly;
           // A change reported while this pass read the sources (a checkout still writing, a folder put back) was not
           // read by it: it gets its own pass, as after a pass that published. Only the last pass's failure is thrown.
           reloadRequested ||= watchNotified > notified;
           if (!reloadRequested || closing) throw err;
         }
       }
-    }).finally(() => {
+    })().finally(() => {
       reloadPromise = null;
     });
     return reloadPromise;
+  }
+  async function reloadPass({ changed, portalOnly, controlsOnly, notified }) {
+    const started = performance.now(),
+      previousPortal = sourcePortal;
+    let scope = 'full';
+    if (controlsOnly) {
+      await reloadCodeComponentSources();
+      scope = 'code-components';
+    } else {
+      const loaded = await importReloadSources();
+      if (portalOnly && (await reloadPortalContent(loaded))) scope = 'portal-content';
+      else await reloadPortalAndSolutionSources(loaded);
+    }
+    // A web file edit was announced when it was saved (announceWebFiles): nothing else changed since.
+    const announced = scope === 'portal-content' && fingerprint === announcedFingerprint;
+    announcedFingerprint = null;
+    if (!announced) revision++;
+    bootstrapTimings.lastReload = {
+      at: new Date().toISOString(),
+      durationMs: Math.round(performance.now() - started),
+      scope,
+      changed: changed.slice(0, 50),
+      changedCount: changed.length,
+    };
+    recordDiagnostic(sourcesReloadedDiagnostic(revision, changed, scope));
+    recordReloadNotices(previousPortal, sourcePortal, revision);
+    await restartWatcherForLayers(notified);
+    watchCovered = Math.max(watchCovered, notified);
+    if (announced) return;
+    publishLog('reload', {
+      revision,
+      message: `Sources reloaded (revision ${revision}, ${changed.length} changed path(s)).`,
+    });
+    events.send(`event: reload\ndata: ${revision}\n\n`);
+  }
+  // Files outside the export that the active deployment profile's `pages` section reads.
+  const pagesProfileFiles = () => [
+    ...[activeProfiles.pagesFile ?? []].flat(),
+    ...suppliedWebFiles(portal).map((entry) => entry.file),
+  ];
+  const portalPathsOnly = (changed) =>
+    onlyPortalPaths(changed, {
+      sourceDir,
+      pagesFiles: pagesProfileFiles(),
+      otherSources: [
+        ...(solutionData.layers ?? []).map((layer) => layer.dir),
+        ...solutionRoots.filter((root) => !isWithin(sourceDir, root)),
+        ...(modelDrivenSettingsValue.clientSources ?? []),
+        ...(solutionMetadata.plugins?.sourceFiles ?? []),
+        ...canvasSourceWatch(settingOptionsRest.canvas?.sources, projectRoot).roots,
+        ...(settingOptionsRest.pcf?.sources ?? []).map((source) => source.path),
+        ...(settingOptionsRest.pcf?.platformLibraries ?? []),
+        ...pcfLayers.map((layer) => layer.dir),
+        ...[portal.codeSite?.configFile, portal.codeSite?.compiledDir].filter(Boolean),
+        ...['environmentVariables', 'connectionReferences'].flatMap((section) =>
+          [activeProfiles.enabled[section] ? activeProfiles.sources[section] : []].flat(),
+        ),
+      ],
+    });
+  // The bytes of a web file are read for each request, so the browser is told as soon as the file is saved. The pass that
+  // follows refreshes the source index and the script dependencies.
+  let announcedFingerprint = null;
+  async function announceWebFiles(changed) {
+    const served = new Set(portal.webFiles.map((entry) => entry.file && path.resolve(entry.file)));
+    const edited = changed.filter(([file, event]) => event === 'change' && served.has(path.resolve(file)));
+    if (!edited.length) return;
+    // With another change in the same save, the fingerprint and that change's own event follow with the pass.
+    if (edited.length === changed.length) {
+      const next = await calculateFingerprint();
+      if (closing || next === fingerprint) return;
+      announcedFingerprint = fingerprint = next;
+    }
+    revision++;
+    publishLog('reload', { revision, message: `Web files changed (revision ${revision}).` });
+    events.send(`event: reload\ndata: ${revision}\n\n`);
   }
   // Watch : the portal export plus only the table-metadata parts of each
   // solution layer (Entities, Other, OptionSets, environment variables); a change in
@@ -11475,6 +11807,7 @@ async function startSimulator(options) {
     const pluginSources = [
       ...(solutionMetadata.plugins?.sourceFiles ?? []),
       ...Object.values(profileConfig.profiles).flatMap((sources) => Object.values(sources).flat()),
+      ...suppliedWebFiles(portal).map((entry) => entry.file),
     ];
     const pluginSourceKeys = new Set(pluginSources.map((file) => path.resolve(file).toLowerCase()));
     const clientSources = modelDrivenSettingsValue.clientSources ?? [];
@@ -11533,13 +11866,15 @@ async function startSimulator(options) {
       watched.once('ready', settled);
       watched.once('error', settled);
     });
-    watcher.on('all', (_event, file) => {
+    watcher.on('all', (event, file) => {
       if (closing) return;
       watchNotified++;
-      if (file) changedPaths.add(file);
+      if (file) changedPaths.set(file, event);
       clearTimeout(watcherTimer);
       watcherTimer = setTimeout(() => {
-        if (!closing) reload().catch(() => {});
+        if (closing) return;
+        announceWebFiles([...changedPaths]).catch(() => {});
+        reload({ watched: true }).catch(() => {});
       }, 250);
     });
     watcher.on('error', (err) => recordDiagnostic({ code: 'WATCH_ERROR', message: err.message }));
@@ -11554,6 +11889,8 @@ async function startSimulator(options) {
   if (watch) await restartWatcher().catch(closeAfterStartupFailure);
   startupTableSizes = largestTables(store.state.tables);
   bootstrapTimings.startupMs = bootstrapTimings.listenerMs = Math.round(performance.now() - startedAt);
+  localResources.check();
+  loadFindings = new Set(diagnostics.list());
   startupPhase('listener-ready');
   const simulator = {
     server,
@@ -11624,7 +11961,7 @@ async function startSimulator(options) {
     },
     // The trace store's read and settings methods (docs/design/tracing.md), as the testing client exposes them.
     trace: traceMethods(traces),
-    reload,
+    reload: ({ settle } = {}) => reload({ settle }),
     close,
   };
   if (portalGroup)

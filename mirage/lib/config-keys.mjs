@@ -25,6 +25,7 @@ import { identityProviderSettings } from './identity-provider-settings.mjs';
 import { resolveDeploymentProfiles } from './deployment-profiles.mjs';
 import { contentPolicyDefaults } from './content-policy-defaults.mjs';
 import { validateLocalOverrides } from './local-overrides.mjs';
+import { localResourceSettings } from './local-resources.mjs';
 import { pcfSettings } from './pcf-sources.mjs';
 import { isLoopbackUrl } from './loopback-url.mjs';
 import { destinationAtOrigin } from './runtime-origin.mjs';
@@ -462,6 +463,15 @@ export const MIRAGE_SETTINGS = Object.freeze({
     from: ['catalogue', 'portal', 'project'],
     doc: 'Origins confined pages may frame.',
     parse: policyKey('externalFrameOrigins'),
+  },
+  localResources: {
+    scopes: ['catalogue', 'project'],
+    option: 'localResources',
+    identity: true,
+    doc: 'Local files that pages load instead of external scripts, style sheets and frames, and quiet stand-ins.',
+    parse: (value, label, base) => (value == null ? undefined : localResourceSettings(value, label, base)),
+    resolve: (value, { configDir }) =>
+      value == null ? undefined : localResourceSettings(value, 'mirage.localResources', configDir),
   },
   observed: {
     scopes: ['catalogue', 'portal', 'project'],
