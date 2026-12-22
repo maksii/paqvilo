@@ -144,7 +144,8 @@ test(
   'the .NET SDK builds the compatibility assemblies, also with the packages and the aliased reference below such a folder',
   { skip: !dotnetToolchain() && 'needs a .NET SDK 10 or later' },
   (t) => {
-    const into = folder(t),
+    // .NET answers with long names, also when the temporary folder is given by its short Windows name.
+    const into = fs.realpathSync.native(folder(t)),
       toolchain = dotnetToolchain(),
       odd = path.join(into, 'a=b, c; d');
     // The shared NuGet folder has the packages after this call: a link to it needs no second download.
