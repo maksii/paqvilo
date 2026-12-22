@@ -165,9 +165,14 @@ resultant query exposed by Liquid.
 
 ### Default query shape
 
-Liquid query serialization supplies `mapping="logical"` and a default of `distinct="true"`, including aggregate queries,
-placing order elements before filters and permission filters before links. Generated XML uses CRLF and two-space
-indentation.
+Liquid query serialization supplies `mapping="logical"` and places order elements before filters and permission filters
+before links. Generated XML uses CRLF and two-space indentation. A query of the `fetchxml` tag that a permission grants
+gets three more changes, which `q.xml` shows:
+
+- `count="5000"` and `page="1"` when the query has no `count`, `page` or `top`.
+- `distinct="true"` when no Global permission applies. Under a Global permission the query keeps what it says, and omission
+  means false: a join then returns the root row once per joined row. Add `distinct="true"` where a page needs each row once.
+- The operator `neq` becomes `ne`, which means the same.
 
 A scoped read (every grant that applies is something other than Global) returns each row once. Subgrids, Liquid and the
 portal Web API `fetchXml` option send `distinct="true"`, whatever the query says, so overlapping permission paths add no
@@ -180,14 +185,15 @@ joined row.
 | -------------------------------------------------------------------------------- | ----------------------------- |
 | Parent scope through a many-to-many relationship, with a contact scope above it  | Recorded 2026-12-22, two runs |
 | Authored `distinct="false"`, aggregates and Global grants, in Liquid and Web API | Recorded 2026-10-16           |
+| `count`, `page`, `distinct` and `ne` in `q.xml` of a query without an aggregate  | Recorded 2026-12-22, two runs |
+| `count` and `page` in an aggregate Liquid query                                  | Inferred from other queries   |
 | Contact, account and self scopes without a parent                                | Inferred: no join adds a row  |
 
 A synchronous plug-in step on the read receives the query with the permission joins. For a subgrid that is a
 `FetchExpression` with the page, the view's columns and then `statecode` and `statuscode`. A portal OData read arrives
-as a `FetchExpression` too: `distinct="false"`, with the permission joins as `link-type="any"` inside the filter. Two
-details of the recorded queries are not reproduced. A live subgrid restricts to its parent row through a `link-entity` to
-the parent table, where Mirage uses a condition on the lookup. A live Liquid query has `count="5000"` and `page="1"`, which
-Mirage leaves out.
+as a `FetchExpression` too: `distinct="false"`, with the permission joins as `link-type="any"` inside the filter. One
+detail of the recorded queries is not reproduced: a live subgrid restricts to its parent row through a `link-entity` to the
+parent table, where Mirage uses a condition on the lookup.
 
 A distinct query returns the primary key only when it selects it explicitly; select it when the caller needs
 the identity. Unqualified compiler callers retain explicit DISTINCT. For distinct nonaggregate queries, compiler-owned
@@ -323,7 +329,7 @@ The profile compiles scoped Liquid and Web API FetchXML with `distinct="true"`, 
 `false`. This removes repeated projected tuples from overlapping permission paths; selected linked columns remain part
 of the tuple. Aggregate input rows still include permission-join multiplicity: a root collection and `count` need not
 have the same cardinality. Permission paths and their link-budget cost remain intact. A Global root grant retains
-authored DISTINCT, with omission meaning false for Web API queries. SDK/backend reads retain their separate authored
+authored DISTINCT, with omission meaning false for Web API and Liquid tag queries. SDK/backend reads retain their separate authored
 query contract. The default profile does the same ([default query shape](#default-query-shape)), so native-classic is not
 needed for that; it changes additional authorization and admission behaviour.
 

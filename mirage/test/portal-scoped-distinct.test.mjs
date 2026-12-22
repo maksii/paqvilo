@@ -277,9 +277,12 @@ test('a PreValidation step receives the query the portal sends for each read', a
   assert.deepEqual(grid.fetch, { ...authored, count: '10', page: '1', returntotalrecordcount: 'true' });
   assert.deepEqual(columns(grid), ['x_name', 'x_orderid', 'statecode']);
   joined(grid);
-  for (const read of [site.page, () => site.fetchApi(query())]) {
+  for (const [read, page] of [
+    [site.page, { count: '5000', page: '1' }],
+    [() => site.fetchApi(query()), {}],
+  ]) {
     const { fetch, entity } = await incoming(read);
-    assert.deepEqual(fetch, authored);
+    assert.deepEqual(fetch, { ...authored, ...page });
     joined({ entity });
   }
 

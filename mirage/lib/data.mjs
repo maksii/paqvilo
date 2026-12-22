@@ -9177,8 +9177,10 @@ export class DataStore {
       rules: this.rules.bind(this),
       bypass: this.state.settings.permissionMode === 'permissive',
       grantOrder: this.observed?.tablePermissionGrantOrder,
+      defaultGlobalDistinct: options.liquidTag !== true,
       forceScopedDistinct: !identity.admin,
       seedAliasesFromAuthoredLinks: native,
+      liquidTag: options.liquidTag === true,
       ...this.liquidFetchPermissionOptions(options),
     });
     preview.authoredXml = authoredXml;
@@ -9291,7 +9293,7 @@ export class DataStore {
     }
     // The portal runs every scoped read with distinct="true", also when the author wrote false: a subgrid, Liquid and the
     // Web API returned a row once that two permission paths reach (recorded 2026-10-16 and 2026-12-22).
-    // A Web API read under a Global grant keeps the authored value (recorded 2026-10-16).
+    // A Web API read and the Liquid tag keep the authored value under a Global grant (recorded 2026-10-16, 2026-12-22).
     const permissionQuery = compilePermissionFetchXml(xml, {
       permissions: this.portalPermissions ?? this.state.permissions,
       identity,
@@ -9301,9 +9303,10 @@ export class DataStore {
       linkedPermissionOrdinals,
       grantOrder: this.observed?.tablePermissionGrantOrder,
       defaultDistinct: true,
-      defaultGlobalDistinct: options.profile !== 'webapi',
+      defaultGlobalDistinct: options.profile !== 'webapi' && options.liquidTag !== true,
       forceScopedDistinct: options.portalRequest === true && !identity.admin,
       seedAliasesFromAuthoredLinks: nativeAdmission,
+      liquidTag: options.liquidTag === true,
       ...(options.portalRequest === true ? this.liquidFetchPermissionOptions(options) : {}),
     });
     permissionQuery.authoredXml = authoredXml;
