@@ -66,6 +66,36 @@ test('an abandoned message returns with its changes until its deliveries are use
   );
 });
 
+// @test-kind compatibility: https://learn.microsoft.com/azure/service-bus-messaging/service-bus-dead-letter-queues: messages stay in a dead-letter queue until they are completed, and cannot be dead-lettered from it.
+test('a dead-letter queue keeps its message however often its trigger fails', async () => {
+  const bus = createLocalDispatcher({ maxDeliveryCount: 2 });
+  reader(bus, { queue: 'work' }, () => {});
+  const refused = [];
+  const dead = reader(bus, { queue: 'work/$DeadLetterQueue' }, ({ lockToken }) => {
+    if (dead.length === 2)
+      assert.throws(
+        () => bus.settle(lockToken, 'deadLetter'),
+        (error) => refused.push(error.message),
+      );
+    if (dead.length === 5) bus.settle(lockToken, 'complete');
+  });
+  await bus.send('work', [message('a')]);
+  const state = await settled(bus);
+  // Two deliveries in the queue, the refused third, then those of the dead-letter queue.
+  assert.deepEqual(
+    dead.map((item) => [text(item), item.deliveryCount, item.applicationProperties.DeadLetterReason.value]),
+    [4, 5, 6, 7, 8].map((count) => ['a', count, 'MaxDeliveryCountExceeded']),
+  );
+  assert.deepEqual(refused, ['A dead-lettered message cannot be dead-lettered again.']);
+  assert.deepEqual(
+    state.entities.map(({ name, waiting }) => [name, waiting]),
+    [
+      ['work', 0],
+      ['work/$deadletterqueue', 0],
+    ],
+  );
+});
+
 test('dead-letter and defer take a message out of its queue, and a used lock is refused', async () => {
   const bus = createLocalDispatcher();
   const actions = { a: ['deadLetter', { reason: 'invented', description: 'why' }], b: ['defer'], c: ['complete'] };

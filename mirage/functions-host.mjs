@@ -8,6 +8,7 @@ import { isEntryPoint } from '../lense/entry-point.mjs';
 import { reportCliError } from './cli-output.mjs';
 import { startFunctionsHost } from './lib/functions-host.mjs';
 import { connectRuntimeServiceBus } from './lib/functions-service-bus.mjs';
+import { stopOnSignals } from './lib/functions-shutdown.mjs';
 import { parseToolArgs } from './tool-options.mjs';
 import { assertToolOptions, toolArguments } from './tool-registry.mjs';
 
@@ -120,20 +121,7 @@ async function main() {
       process.exit(1);
     },
   });
-  const stop = () => {
-    stopping.abort(new Error('The local Functions host was stopped.'));
-    let code = 0;
-    starting
-      .then((host) => host.close())
-      .catch((error) => {
-        if (error === stopping.signal.reason) return;
-        process.stderr.write(error.message + '\n');
-        code = 1;
-      })
-      .finally(() => process.exit(code));
-  };
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, stop);
-  whenRuntimeEnds(stop);
+  whenRuntimeEnds(stopOnSignals({ starting, stopping }));
   const host = await starting.catch((error) => {
     if (!stopping.signal.aborted) throw error;
   });

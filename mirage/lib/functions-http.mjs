@@ -195,11 +195,21 @@ function answerFailure(response, status, kept) {
 }
 
 /**
- * Answers a request with an HTTP-triggered function. `invoke(fn, payload)` runs it and its other output bindings. `limit` is
- * the largest request body in bytes.
+ * Answers a request with an HTTP-triggered function. `invoke(fn, payload)` runs it and its other output bindings, and reports
+ * its failures; `failed(fn, error)` receives any other reason for an error answer. `limit` is the largest request body in
+ * bytes.
  */
-export async function runHttpFunction({ route, values, request, response, url, capabilities, invoke, limit }) {
+export async function runHttpFunction({ route, values, request, response, url, capabilities, invoke, failed, limit }) {
   const { fn } = route;
+  let reported = false;
+  const run = async (payload) => {
+    try {
+      return await invoke(fn, payload);
+    } catch (error) {
+      reported = true;
+      throw error;
+    }
+  };
   const kept = { ...response.getHeaders() };
   const invocationId = randomUUID();
   const abandoned = new AbortController();
@@ -218,18 +228,19 @@ export async function runHttpFunction({ route, values, request, response, url, c
       const data = capabilities.RequiresRouteParameters
         ? rpcRequest({ request, url, values, body: Buffer.alloc(0), capabilities })
         : {};
-      const invocation = invoke(fn, { ...base, ...input(data) });
+      const invocation = run({ ...base, ...input(data) });
       await forward({ target: capabilities.HttpUri, request, response, invocationId, invocation, limit });
       return;
     }
     const body = await requestBody(request, limit);
-    const result = await invoke(fn, {
+    const result = await run({
       ...base,
       ...input(rpcRequest({ request, url, values, body, capabilities })),
     });
     writeResult(response, returned(result, fn.bindings));
   } catch (error) {
-    // The host has reported the failure; the caller sees what Azure returns.
+    // A caller that went away gets no answer. Any other one sees what Azure returns.
+    if (!reported && !abandoned.signal.aborted) failed(fn, error);
     answerFailure(response, error.status ?? 500, kept);
   }
 }

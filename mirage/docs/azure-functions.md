@@ -92,6 +92,9 @@ In `runtime` mode, triggers receive what any part of the runtime sends, and outp
 start with the name of the function. The declaration owns filters, delivery counts and lock times, so `--to` and
 `--max-delivery-count` are refused. Messages survive a restart when the runtime has a state file.
 
+A flow's `ContentData` arrives as the flow sends it. The local connector does not decode base64, which Azure does. A plug-in's
+post arrives as the JSON execution context.
+
 The host renews message locks while a function runs, up to `maxAutoLockRenewalDuration` in `host.json` (5 minutes by
 default). At a stop, functions get 2 seconds to finish. The messages of functions that are still running then return to
 their queue. If the runtime's endpoint is gone, the host ends.
@@ -115,6 +118,16 @@ own setting. Point that setting at the runtime with `env: { ServiceBus: '${servi
 `host.json` supplies `extensions.http.routePrefix` and, under `extensions.serviceBus`, `autoCompleteMessages`,
 `maxConcurrentCalls`, `maxMessageBatchSize` and `maxAutoLockRenewalDuration`. As in Core Tools, authorization levels are
 listed but function keys are not checked.
+
+The port listens on `127.0.0.1` only. HTTP functions answer requests with any host name and from any page, because the host
+checks neither the `Host` nor the `Origin` header for them. Only the `/admin` paths are limited to local tools. CORS headers
+come from `Host.CORS` in `local.settings.json`.
+
+An interval never runs a timer function twice at once. When a run takes longer than the interval, the next run starts as soon
+as it ends, as in Azure.
+
+A message in a dead-letter queue stays there until a function completes it. A trigger on a dead-letter queue that keeps
+failing therefore receives the same message again and again, and a drain does not become idle.
 
 A function with another trigger or binding is reported and not started; the others run. Set
 `AzureWebJobs.<name>.Disabled` to `true` to switch a function off.

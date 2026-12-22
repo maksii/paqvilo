@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
 using Azure.Messaging.ServiceBus;
@@ -5,6 +6,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Azure.Functions.Worker.Http;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace Contoso.Orders;
@@ -73,6 +75,33 @@ public sealed class OrderFunctions(OrderLog log, IClock clock, ServiceBusClient 
         var response = request.CreateResponse(HttpStatusCode.OK);
         await response.WriteAsJsonAsync(new { WhoAmI = (int)answer.StatusCode, External = external });
         return response;
+    }
+
+    /// <summary>Starts this program again, with nothing on its standard input.</summary>
+    [Function("Child")]
+    public async Task<HttpResponseData> Child([HttpTrigger(AuthorizationLevel.Anonymous, "get", Route = "child")] HttpRequestData request)
+    {
+        using var child = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, [typeof(OrderFunctions).Assembly.Location, "child"])
+        {
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+        })!;
+        child.StandardInput.Close();
+        var output = await child.StandardOutput.ReadToEndAsync();
+        await child.WaitForExitAsync();
+        var response = request.CreateResponse(HttpStatusCode.OK);
+        await response.WriteAsJsonAsync(new { child.ExitCode, Hooks = output.Trim() });
+        return response;
+    }
+
+    /// <summary>Sends with a client that the project registers per invocation.</summary>
+    [Function("Scoped")]
+    public async Task<HttpResponseData> Scoped([HttpTrigger(AuthorizationLevel.Anonymous, "post", Route = "scoped")] HttpRequestData request, FunctionContext context)
+    {
+        var scoped = context.InstanceServices.GetRequiredKeyedService<ServiceBusClient>("scoped");
+        await using var sender = scoped.CreateSender("scoped");
+        await sender.SendMessageAsync(new ServiceBusMessage("scoped"));
+        return request.CreateResponse(HttpStatusCode.NoContent);
     }
 
     // ASP.NET Core types need ConfigureFunctionsWebApplication.

@@ -12,6 +12,9 @@ const SUCCESS = 1;
 // With the time a broker gives running functions (2 s), below the 5 s after which Mirage kills a companion service.
 const STOP_GRACE_MS = 2500;
 const OUTPUT_CHARS = 16_384;
+const WARNING = 3; // the protocol's log level
+// A Program.cs that hangs before it connects gives no other sign.
+const CONNECT_NOTICE_MS = 10_000;
 
 const failure = (result, fallback) =>
   Object.assign(new Error(result?.exception?.message || fallback), { worker: result?.exception });
@@ -176,8 +179,18 @@ export async function startFunctionsWorker({
       }
     })());
 
+  const notice = setTimeout(() => {
+    const seconds = CONNECT_NOTICE_MS / 1000;
+    const message = `The worker has not connected after ${seconds} seconds. Its Program.cs may still wait for something.`;
+    const lines = crashSummary(output);
+    onLog({
+      category: 'Functions host',
+      level: WARNING,
+      message: lines ? `${message} Its last output:\n${lines}` : message,
+    });
+  }, CONNECT_NOTICE_MS);
   try {
-    await connected.promise;
+    await connected.promise.finally(() => clearTimeout(notice));
     const init = await request({
       workerInitRequest: {
         hostVersion: HOST_VERSION,

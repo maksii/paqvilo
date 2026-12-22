@@ -73,7 +73,7 @@ const SHARED = {
     messaging: {
       local: {
         kind: 'local-queue',
-        queues: { cleanup: {}, poison: { maxDeliveryCount: 2 } },
+        queues: { cleanup: {}, poison: { maxDeliveryCount: 2 }, scoped: {} },
         topics: { orders: { subscriptions: { billing: { filters: [{ to: 'billing' }] }, inspect: {} } } },
       },
     },
@@ -221,6 +221,22 @@ test(NAME, { skip }, async (t) => {
     assert.match(run.err, /System\.InvalidOperationException: invented configuration error/);
   });
 
+  // Windows has no signal to send: kill() ends the process there.
+  if (process.platform !== 'win32')
+    await t.test('a second interrupt lets the stop finish', async (t) => {
+      const temporary = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-functions-gate-'));
+      const run = command(t, [], { TMPDIR: temporary });
+      t.after(() => fs.rm(temporary, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+      await run.ready();
+      run.child.kill('SIGINT');
+      run.child.kill('SIGINT');
+      assert.equal(await run.exited, 0, run.err);
+      assert.deepEqual(
+        (await fs.readdir(temporary)).filter((name) => name.startsWith('paqvilo-functions-')),
+        [],
+      );
+    });
+
   await t.test('the worker ends when its host is killed', async (t) => {
     const run = command(t);
     const { processId } = await (await fetch((await run.ready()) + '/admin/host/status')).json();
@@ -322,6 +338,17 @@ test(NAME, { skip }, async (t) => {
     const reach = await (await fetch(origin + '/api/reach')).json();
     assert.equal(reach.WhoAmI, 200);
     assert.match(reach.External, /loopback only .*contoso\.example\.test/);
+
+    // A program that a function starts keeps the outbound guard, but not the hook that ends the worker with its host.
+    const child = await (await fetch(origin + '/api/child')).json();
+    assert.equal(child.ExitCode, 5);
+    const hooks = child.Hooks.split(path.delimiter).map((file) => path.basename(file));
+    assert.equal(hooks.length, 1, child.Hooks);
+    assert.doesNotMatch(hooks[0], /functions/i);
+
+    // The end of the first invocation's scope does not close the client of the second.
+    for (let count = 0; count < 2; count++)
+      assert.equal((await fetch(origin + '/api/scoped', { method: 'POST' })).status, 204);
 
     // A killed runtime can stop nothing: the host sees the end of its input and ends its worker.
     process.kill(runtime, 'SIGKILL');
