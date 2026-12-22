@@ -261,6 +261,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   case-sensitively. A listed lookup name answers 400 `9004010D`, an unlisted one 403 `90040101`, and `ownerid` 400
   `90040100`. The Dataverse Web API answers 400 `0x80048d19`, or `0x80060888` for `_<lookup>_value`; update tests that
   expect other codes.
+- A `*` beside a column in `Webapi/<table>/fields` is ignored: `x_name,*` works as `x_name`. Correct tests that expect
+  403 `90040122`. A list that is only `*` still refuses reads so, but only after an unknown column, a missing row and a
+  missing table permission.
 - To set `ownerid@odata.bind` on the portal, give the web role a table permission with Append on the user or team table,
   and Append To on the written table.
 - The portal Web API accepts a lookup bind or a lookup's `$ref` that names another existing entity set. Correct tests
