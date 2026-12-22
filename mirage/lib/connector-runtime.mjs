@@ -1715,22 +1715,25 @@ function queueProvider(messaging) {
     if (typeof name !== 'string' || !name) fail('ProviderFailed', 'The queue or topic name is missing.');
     return type === 'DeadLetter' ? name + DEAD_LETTER_SUFFIX : name;
   };
-  const send = (bus, name, m) =>
-    bus.send(entity(name), m.ContentData ?? null, {
-      messageId: m.MessageId,
-      contentType: m.ContentType,
-      label: m.Label,
-      correlationId: m.CorrelationId,
-      to: m.To,
-      replyTo: m.ReplyTo,
-      properties: m.Properties ?? {},
-      scheduledEnqueueTime: m.ScheduledEnqueueTimeUtc,
+  // An exported flow names the fields `message/ContentData` and so on; a `message` object and plain fields work too.
+  const send = (bus, name, m) => {
+    const field = (key) => param(m, key, 'message');
+    return bus.send(entity(name), field('ContentData') ?? null, {
+      messageId: field('MessageId'),
+      contentType: field('ContentType'),
+      label: field('Label'),
+      correlationId: field('CorrelationId'),
+      to: field('To'),
+      replyTo: field('ReplyTo'),
+      properties: field('Properties') ?? {},
+      scheduledEnqueueTime: field('ScheduledEnqueueTimeUtc'),
       nested: true,
     });
+  };
   const settled = { statusCode: 200, body: null };
   const operations = {
     SendMessage: async (bus, p) => {
-      await send(bus, p.entityName, isMap(p.message) ? p.message : p);
+      await send(bus, p.entityName, p);
       return settled;
     },
     // Assumed: the batch body; both a `messages` array and a single message's flat keys are accepted.

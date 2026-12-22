@@ -5,13 +5,15 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { spawnSync } from 'node:child_process';
 import { functionsApp, parseSettingsJson } from '../lib/functions-app.mjs';
 import { createLocalDispatcher } from '../lib/functions-dispatcher.mjs';
 import { startFunctionsHost } from '../lib/functions-host.mjs';
 import { startFunctionsWorker } from '../lib/functions-worker.mjs';
+import { exitOnUnhandledTermination } from '../../lense/signal-forwarding.mjs';
 import { functionsHostOptions } from '../functions-host.mjs';
+import { stopOnSignals } from '../lib/functions-shutdown.mjs';
 import { fake, project, start } from './support/functions-host-fixture.mjs';
 
 test('an HTTP function gets the request and its output binding runs the subscribed functions', async (t) => {
@@ -57,6 +59,167 @@ test('an interval runs a timer repeatedly and an unknown timer is refused', asyn
   const { log } = await start(t, { timers: { Timer: 20 } });
   while ((await log()).filter((entry) => entry.startsWith('timer')).length < 2);
   await assert.rejects(start(t, { timers: { Orders: 20 } }), /no timer function named Orders/);
+});
+
+/** The start options that replace the invocations of the worker: `invoke(run, id, payload)`. */
+const invoking = (invoke) => ({
+  async startWorker(options) {
+    const launch = { ...options.launch, command: process.execPath, args: [fake] };
+    const worker = await startFunctionsWorker({ ...options, launch });
+    return { ...worker, invoke: (id, payload) => invoke(() => worker.invoke(id, payload), id, payload) };
+  },
+});
+
+// @test-kind compatibility: https://learn.microsoft.com/azure/azure-functions/functions-bindings-timer: a function that ran longer than its interval is invoked again immediately after it completes.
+test('an interval never runs its timer twice at once', async (t) => {
+  const every = 54_321;
+  let tick = null;
+  const { setInterval: original } = globalThis;
+  t.mock.method(globalThis, 'setInterval', (listener, ms, ...rest) => {
+    if (ms !== every) return original(listener, ms, ...rest);
+    tick = listener;
+    return undefined;
+  });
+  const runs = [];
+  const begun = new EventEmitter();
+  const { drain, log } = await start(t, {
+    timers: { Timer: every },
+    ...invoking(async (run, id) => {
+      if (id !== 'Timer') return run();
+      const release = Promise.withResolvers();
+      runs.push(release.resolve);
+      begun.emit('run');
+      await release.promise;
+      return run();
+    }),
+  });
+  tick();
+  tick();
+  tick();
+  assert.equal(runs.length, 1, 'the later intervals wait for the open run');
+  const second = once(begun, 'run');
+  runs[0]();
+  await second;
+  assert.equal(runs.length, 2);
+  runs[1]();
+  assert.equal((await drain()).idle, true);
+  assert.equal(runs.length, 2, 'missed intervals are one run, not several');
+  assert.equal((await log()).filter((entry) => entry.startsWith('timer:')).length, 2);
+  tick();
+  assert.equal(runs.length, 3);
+  runs[2]();
+  await drain();
+});
+
+test('a To filter for a subscription without a trigger is refused', async (t) => {
+  await assert.rejects(
+    start(t, { filters: { 'topic/fitlered': 'x' } }),
+    /no Service Bus trigger on the subscription topic\/fitlered\./,
+  );
+  await start(t, { filters: { 'TOPIC/Filtered': 'x' } });
+});
+
+test('an answer that cannot be sent is a 500 whose reason is logged', async (t) => {
+  const { call, lines } = await start(t);
+  assert.equal((await call('GET', '/api/headers?status=99999')).status, 500);
+  assert.equal(lines.filter((line) => /^error The request to Headers failed: .*99999/.test(line)).length, 1);
+  assert.equal((await call('GET', '/api/fail')).status, 500);
+  assert.equal(lines.filter((line) => line.startsWith('error') && line.includes('Fail')).length, 1, 'reported once');
+});
+
+/** A start whose worker runs but never connects. → { starting, worker (its process ID), lines, ... } */
+async function stuck(t, options) {
+  const file = path.join(await project(t), 'worker.pid');
+  const lines = [];
+  const starting = start(t, {
+    env: { FAKE_SILENT: file },
+    log: (level, text) => lines.push(`${level} ${text}`),
+    ...options,
+  });
+  starting.catch(() => {});
+  let worker = 0;
+  while (!worker) worker = Number(await fs.readFile(file, 'utf8').catch(() => 0));
+  return { starting, worker, lines };
+}
+
+test('a broker that is lost during the start ends it', async (t) => {
+  let lose;
+  const { starting, worker } = await stuck(t, {
+    createDispatcher({ failed }) {
+      lose = failed;
+      return createLocalDispatcher();
+    },
+  });
+  lose(new Error('the broker is gone'));
+  await assert.rejects(starting, /the broker is gone/);
+  gone(worker);
+});
+
+test('a broker that is lost while a trigger subscribes ends the start', async (t) => {
+  const subscribing = Promise.withResolvers();
+  let lose;
+  const starting = start(t, {
+    createDispatcher({ failed }) {
+      lose = failed;
+      const subscribe = () => {
+        subscribing.resolve();
+        return new Promise(() => {}); // An answer that never comes.
+      };
+      return { ...createLocalDispatcher(), subscribe };
+    },
+  });
+  starting.catch(() => {});
+  await subscribing.promise;
+  lose(new Error('the broker is gone'));
+  await assert.rejects(starting, /the broker is gone/);
+});
+
+test('a worker that does not connect is reported while the start waits', async (t) => {
+  const { setTimeout: original } = globalThis;
+  let notice = null;
+  t.mock.method(globalThis, 'setTimeout', (listener, ms, ...rest) => {
+    if (ms === 10_000) notice = listener;
+    return original(listener, ms, ...rest);
+  });
+  const stopping = new AbortController();
+  const { starting, lines } = await stuck(t, { signal: stopping.signal });
+  notice();
+  stopping.abort(new Error('stopped by the test'));
+  await assert.rejects(starting, /stopped by the test/);
+  assert.match(lines.join('\n'), /^warn Functions host: The worker has not connected after 10 seconds\./m);
+});
+
+test('a second signal lets the stop finish and the third forces the exit', async () => {
+  const run = () => {
+    const closed = Promise.withResolvers();
+    const exits = [];
+    const written = [];
+    const source = Object.assign(new EventEmitter(), {
+      stderr: { write: (text) => written.push(text) },
+      exit: (code) => exits.push(code) && source.emit('exited'),
+    });
+    const { exit } = source;
+    // As bin/paqvilo.mjs registers it: a signal that nothing else handles ends the process.
+    exitOnUnhandledTermination({ platform: 'linux', source, exit });
+    stopOnSignals({
+      starting: Promise.resolve({ close: () => closed.promise }),
+      stopping: new AbortController(),
+      source,
+    });
+    return { source, closed, exits, written };
+  };
+  const twice = run();
+  twice.source.emit('SIGINT');
+  twice.source.emit('SIGINT');
+  assert.deepEqual(twice.exits, [], 'the cleanup still runs');
+  const exited = once(twice.source, 'exited');
+  twice.closed.resolve();
+  await exited;
+  assert.deepEqual([twice.exits, twice.written], [[0], []]);
+  const forced = run();
+  for (let count = 0; count < 3; count++) forced.source.emit('SIGINT');
+  assert.deepEqual(forced.exits, [130]);
+  assert.match(forced.written.join(''), /Forced exit/);
 });
 
 test('a drain waits for running functions and reports what it stopped waiting for', async (t) => {
@@ -188,15 +351,10 @@ test('an invocation that cannot be encoded fails alone', async (t) => {
   let broken = true;
   const { call, lines, drain, log } = await start(t, {
     filters: { 'topic/filtered': 'nobody' },
-    async startWorker(options) {
-      const launch = { ...options.launch, command: process.execPath, args: [fake] };
-      const worker = await startFunctionsWorker({ ...options, launch });
-      const invoke = (id, payload) => {
-        const data = broken ? { triggerMetadata: { invented: { int: 2.5 } } } : {};
-        return worker.invoke(id, { ...payload, ...data });
-      };
-      return { ...worker, invoke };
-    },
+    ...invoking((run, _id, payload) => {
+      if (broken) payload.triggerMetadata = { invented: { int: 2.5 } };
+      return run();
+    }),
   });
   assert.equal((await call('POST', '/api/orders/7', 'payload')).status, 500);
   assert.ok(
@@ -306,14 +464,10 @@ test('a function result keeps its own headers but none of the connection', async
 
 test('a start that is stopped ends its worker and removes its folder', async (t) => {
   const stopping = new AbortController();
-  const pidFile = path.join(await project(t), 'worker.pid');
-  const starting = start(t, { signal: stopping.signal, env: { FAKE_SILENT: pidFile } });
-  starting.catch(() => {});
-  let pid = 0;
-  while (!pid) pid = Number(await fs.readFile(pidFile, 'utf8').catch(() => 0));
+  const { starting, worker } = await stuck(t, { signal: stopping.signal });
   stopping.abort(new Error('invented stop'));
   await assert.rejects(starting, /invented stop/);
-  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  gone(worker);
   const left = (await fs.readdir(os.tmpdir())).filter((name) => name.startsWith(`paqvilo-functions-${process.pid}-`));
   assert.deepEqual(left, []);
 });

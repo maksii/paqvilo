@@ -14,6 +14,7 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
 export const entityPath = ({ queue, topic, subscription }) =>
   (queue ?? `${topic}/Subscriptions/${subscription}`).toLowerCase();
 
+const isDeadLetter = ({ path }) => path.endsWith(`/${DEAD_LETTER}`);
 const property = (message, name) => message.properties[name]?.value ?? null;
 
 /**
@@ -53,9 +54,13 @@ export function createLocalDispatcher({ filters = new Map(), maxDeliveryCount = 
     enqueue(queueAt(`${queue.path}/${DEAD_LETTER}`), message);
   }
 
-  /** Returns a message to its queue, or moves it on when it has used its deliveries. */
+  /**
+   * Returns a message to its queue, or moves it on when it has used its deliveries. A dead-letter queue has none of its own:
+   * its messages stay until they are completed
+   * (https://learn.microsoft.com/azure/service-bus-messaging/service-bus-dead-letter-queues).
+   */
   function release({ queue, message }, properties) {
-    if (message.deliveryCount < maxDeliveryCount) {
+    if (message.deliveryCount < maxDeliveryCount || isDeadLetter(queue)) {
       change(message, properties);
       enqueue(queue, message);
     } else {
@@ -144,6 +149,8 @@ export function createLocalDispatcher({ filters = new Map(), maxDeliveryCount = 
     const lock = locks.get(lockToken);
     if (!lock) throw new Error(`LockToken ${lockToken} not found.`);
     if (action === 'renew') return; // Locks do not expire here.
+    if (action === 'deadLetter' && isDeadLetter(lock.queue))
+      throw new Error('A dead-lettered message cannot be dead-lettered again.');
     locks.delete(lockToken);
     SETTLEMENTS[action](lock, details);
   }

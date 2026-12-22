@@ -28,6 +28,7 @@ internal static class StartupHook
 {
     public static void Initialize()
     {
+        LeaveChildProcesses();
         ExitWithHost();
         // Generic hosts announce themselves here before they are built; both HostBuilder and the application builders do.
         DiagnosticListener.AllListeners.Subscribe(new Observer<DiagnosticListener>(listener =>
@@ -38,6 +39,17 @@ internal static class StartupHook
                     if (item.Key == "HostBuilding") Paqvilo.Functions.LocalServices.Configure(item.Value);
                 }));
         }));
+    }
+
+    // The hook is for the worker only: a .NET program that a function starts would end with its own standard input. Other
+    // hooks, such as the outbound guard, stay for child processes.
+    private static void LeaveChildProcesses()
+    {
+        const string Variable = "DOTNET_STARTUP_HOOKS";
+        var own = Assembly.GetExecutingAssembly().Location;
+        var others = (Environment.GetEnvironmentVariable(Variable) ?? "").Split(Path.PathSeparator)
+            .Where(hook => hook.Length > 0 && !string.Equals(Path.GetFullPath(hook), own, StringComparison.OrdinalIgnoreCase));
+        Environment.SetEnvironmentVariable(Variable, string.Join(Path.PathSeparator, others));
     }
 
     // The host holds the other end of standard input for as long as it lives, however it ends.
@@ -110,13 +122,14 @@ namespace Paqvilo.Functions
         private static void UseLocalServiceBus(IServiceCollection services, ServiceBusClient client)
         {
             // Keyed registrations keep their key; senders the project registers come from the client that is resolved here.
+            // One client serves them all, so it is a singleton: the end of a scope would dispose it for the others.
             for (var index = 0; index < services.Count; index++)
             {
                 var service = services[index];
                 if (service.ServiceType != typeof(ServiceBusClient)) continue;
                 services[index] = service.IsKeyedService
-                    ? new ServiceDescriptor(typeof(ServiceBusClient), service.ServiceKey, (_, _) => client, service.Lifetime)
-                    : new ServiceDescriptor(typeof(ServiceBusClient), _ => client, service.Lifetime);
+                    ? new ServiceDescriptor(typeof(ServiceBusClient), service.ServiceKey, (_, _) => client, ServiceLifetime.Singleton)
+                    : new ServiceDescriptor(typeof(ServiceBusClient), _ => client, ServiceLifetime.Singleton);
             }
 #if AZURE_CLIENTS
             services.AddSingleton<Microsoft.Extensions.Azure.IAzureClientFactory<ServiceBusClient>>(new LocalClientFactory(client));

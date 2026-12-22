@@ -307,6 +307,21 @@ function requireTimers(functions, names) {
   const unknown = names.find((name) => !timers.has(name));
   if (unknown) throw new Error(`The project has no timer function named ${unknown}.`);
 }
+function requireSubscriptions(functions, names) {
+  const triggers = functions.map((fn) => fn.trigger).filter((trigger) => trigger?.subscriptionName);
+  const known = new Set(
+    triggers.map(({ topicName: topic, subscriptionName }) =>
+      entityPath({ topic, subscription: subscriptionName.split('/')[0] }),
+    ),
+  );
+  const unknown = names.find((name) => !known.has(filterPath(name)));
+  if (unknown) throw new Error(`The project has no Service Bus trigger on the subscription ${unknown}.`);
+}
+/** The entity path of a filter's `topic/subscription`. */
+function filterPath(name) {
+  const [topic, subscription] = name.split('/');
+  return entityPath({ topic, subscription });
+}
 
 /**
  * Starts the host and resolves once every function is loaded and the port answers.
@@ -361,26 +376,28 @@ export async function startFunctionsHost({
   // Ends the host when something it depends on is gone; before it is ready, the start fails with the same error.
   let lost = null,
     ready = false;
+  const starting = new AbortController();
   const fail = (error) => {
     lost ??= error;
     // The first loss is what ended the host, also when closing the rest fails.
-    if (!ready) return;
+    if (!ready) {
+      starting.abort(lost);
+      return;
+    }
     const report = () => onExit(maskedError(lost));
     close().then(report, report);
   };
   // Follows `signal` until the host is ready: what is open then ends through close().
-  const starting = new AbortController();
   const stopStart = () => starting.abort(signal.reason);
   signal?.addEventListener('abort', stopStart, { once: true });
+  const startEnded = new Promise((_resolve, reject) => {
+    starting.signal.addEventListener('abort', () => reject(starting.signal.reason), { once: true });
+  });
+  startEnded.catch(() => {}); // Seen by the step of the start that waits.
   const localDispatcher = () =>
     createLocalDispatcher({
       maxDeliveryCount,
-      filters: new Map(
-        Object.entries(filters).map(([name, to]) => {
-          const [topic, subscription] = name.split('/');
-          return [entityPath({ topic, subscription }), to];
-        }),
-      ),
+      filters: new Map(Object.entries(filters).map(([name, to]) => [filterPath(name), to])),
     });
   const work = workFolder();
   const intervals = [];
@@ -465,6 +482,26 @@ export async function startFunctionsHost({
       inputData: [{ name: fn.trigger.name, data: { json: JSON.stringify(info) } }],
       traceContext: traceContext(),
     });
+  }
+
+  /**
+   * Runs a timer at an interval, never twice at once. As in Azure, a run that took longer than the interval is followed by
+   * the next one immediately (https://learn.microsoft.com/azure/azure-functions/functions-bindings-timer).
+   */
+  function repeat(fn, every) {
+    let open = false,
+      due = false;
+    const ended = () => {
+      open = false;
+      if (due && !closing) tick();
+    };
+    const tick = () => {
+      due = open;
+      if (open) return;
+      open = true;
+      runTimer(fn).then(ended, ended); // Failures are reported by invoke.
+    };
+    return setInterval(tick, every);
   }
 
   const messagePayload = (fn, messages) => ({
@@ -591,7 +628,8 @@ export async function startFunctionsHost({
     const found = findRoute(routes, request.method, url.pathname);
     if (found) {
       const { capabilities } = worker;
-      return runHttpFunction({ ...found, request, response, url, capabilities, invoke, limit: bodyLimit });
+      const failed = (fn, error) => log('error', `The request to ${fn.name} failed: ${error.message}`);
+      return runHttpFunction({ ...found, request, response, url, capabilities, invoke, failed, limit: bodyLimit });
     }
     if (url.pathname === '/' && ['GET', 'HEAD'].includes(request.method))
       return response.writeHead(200, { 'content-type': 'text/plain' }).end('The local Functions host is running.\n');
@@ -650,11 +688,11 @@ export async function startFunctionsHost({
     requireTimers(functions, Object.keys(timers));
     const enabled = (type) => functions.filter((fn) => !fn.error && !fn.disabled && kind(fn.trigger) === type);
     for (const fn of functions.filter((item) => item.error)) log('warn', `${fn.name} is not started: ${fn.error}`);
+    requireSubscriptions(functions, Object.keys(filters));
     for (const fn of enabled('httptrigger')) fn.route = httpRoute(fn, app.host);
-    if (worker.capabilities.HttpUri)
-      await listening(worker.capabilities.HttpUri, () => closing || lost || starting.signal.aborted);
+    if (worker.capabilities.HttpUri) await listening(worker.capabilities.HttpUri, () => starting.signal.aborted);
     // Together, so that a message sent while the worker started reaches every subscription of its topic.
-    await Promise.all(enabled('servicebustrigger').map(subscribe));
+    await Promise.race([startEnded, Promise.all(enabled('servicebustrigger').map(subscribe))]);
     server = http.createServer((request, response) => {
       answer(request, response).catch((error) => refuse(response, error));
     });
@@ -662,17 +700,16 @@ export async function startFunctionsHost({
       server.once('error', reject);
       server.listen(port, '127.0.0.1', resolve);
     });
-    if (lost) throw lost;
     starting.signal.throwIfAborted();
     ready = true;
     signal?.removeEventListener('abort', stopStart);
     await dispatcher.start?.();
-    for (const fn of functions)
-      if (timers[fn.name]) intervals.push(setInterval(() => runTimer(fn).catch(() => {}), timers[fn.name]));
+    for (const fn of functions) if (timers[fn.name]) intervals.push(repeat(fn, timers[fn.name]));
     return { origin: `http://127.0.0.1:${server.address().port}`, functions: functions.map(listed), drain, close };
   } catch (error) {
     signal?.removeEventListener('abort', stopStart);
+    const cause = starting.signal.aborted ? starting.signal.reason : error;
     await close();
-    throw maskedError(starting.signal.aborted ? starting.signal.reason : error);
+    throw maskedError(cause);
   }
 }

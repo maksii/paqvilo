@@ -13,6 +13,14 @@ static void AddOrders(IServiceCollection services)
     services.AddSingleton(_ => new ServiceBusClient(Environment.GetEnvironmentVariable("ServiceBus")));
     services.AddSingleton(provider => provider.GetRequiredService<ServiceBusClient>()
         .CreateSender(Environment.GetEnvironmentVariable("OrdersTopic")));
+    services.AddKeyedScoped("scoped", (_, _) => new ServiceBusClient(Environment.GetEnvironmentVariable("ServiceBus")));
+}
+
+// As the program that the function Child starts: which startup hooks it inherits, and an exit code of its own.
+if (args is ["child"])
+{
+    Console.WriteLine(Environment.GetEnvironmentVariable("DOTNET_STARTUP_HOOKS"));
+    return 5;
 }
 
 var style = Environment.GetEnvironmentVariable("ORDERS_STYLE");
@@ -34,3 +42,4 @@ else
     AddOrders(builder.Services);
     builder.Build().Run();
 }
+return 0;
