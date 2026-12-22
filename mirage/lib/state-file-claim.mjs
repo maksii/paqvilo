@@ -32,6 +32,7 @@ export const STATE_CLAIM = Symbol('state file claim');
 export const OWN_STATE_FOLDER = Symbol('state folder of its own');
 // The name whose claim stands for the folder; no file of this name exists.
 const STATE_FOLDER_CLAIM = '.state-folder';
+const LINGER_MS = 2000; // how long a process that asked for the holder may keep the answer unread once the claim ends
 
 /**
  * The folder of this account's claims: its private folder in /tmp, which does not depend on TMPDIR (two runtimes may have
@@ -210,9 +211,12 @@ export async function claimStateFile(stateFile, { ownFolder = false } = {}) {
   const folder = path.join(path.dirname(path.resolve(stateFile)), STATE_FOLDER_CLAIM);
   const addresses = [...fileAddresses, ...(ownFolder ? await stateFileEndpoints(folder) : [])];
   let info = { pid: process.pid };
+  const sockets = new Set();
   const listen = (address) =>
     new Promise((resolve, reject) => {
       const server = net.createServer((socket) => {
+        sockets.add(socket);
+        socket.on('close', () => sockets.delete(socket));
         socket.on('error', () => {});
         socket.end(`${JSON.stringify(info)}\n`);
       });
@@ -225,8 +229,20 @@ export async function claimStateFile(stateFile, { ownFolder = false } = {}) {
       });
     });
   const servers = [];
-  const release = () =>
-    Promise.all(servers.splice(0).map((server) => new Promise((resolve) => server.close(() => resolve()))));
+  const release = async () => {
+    const closed = servers.splice(0).map((server) => new Promise((resolve) => server.close(() => resolve())));
+    // A process that asked and was suspended since never ends its side, and may not even take the answer.
+    for (const socket of sockets) socket.destroySoon();
+    let late;
+    const cutOff = new Promise((resolve) => {
+      late = setTimeout(() => {
+        for (const socket of sockets) socket.destroy();
+        resolve();
+      }, LINGER_MS);
+    });
+    await Promise.race([Promise.all(closed), cutOff]);
+    clearTimeout(late);
+  };
   /** Listens on every address, or returns the one that somebody else holds. */
   const take = async () => {
     for (const address of addresses) {

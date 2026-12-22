@@ -195,3 +195,23 @@ test('read bounds, explicit batches, seven-day expiry and UTF-8 byte limits', as
   assert.deepEqual(messages(await call('GetMessages_V2')), []);
   await assert.rejects(call('DeleteMessage_V2', deletion(rows[0])), { code: 'MessageNotFound' });
 });
+
+test('listing queues and an empty receive commit nothing', async (t) => {
+  const { call, clock, store } = await organization(t);
+  const unchanged = async (...args) => {
+    const revision = store.dataRevision();
+    const answer = await call(...args);
+    assert.equal(store.dataRevision(), revision);
+    return answer;
+  };
+  assert.deepEqual((await unchanged('ListQueues_V2')).body, []);
+  await call('PutQueue_V2');
+  assert.deepEqual((await unchanged('ListQueues_V2')).body, [{ Name: queueName }]);
+  assert.deepEqual(messages(await unchanged('GetMessages_V2')), []);
+  await assert.rejects(call('GetMessages_V2', { numofmessages: 33 }), { status: 400 });
+  await call('PutMessage_V2', { message: 'one' });
+  assert.equal(messages(await call('GetMessages_V2')).length, 1);
+  assert.deepEqual(messages(await unchanged('GetMessages_V2')), [], 'the message is hidden');
+  clock.advance(31_000);
+  assert.equal(messages(await call('GetMessages_V2')).length, 1);
+});

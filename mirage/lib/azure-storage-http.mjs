@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { authorizeStorage } from './azure-storage-auth.mjs';
 import { AzureStorageError, storageFailureOf } from './azure-storage-errors.mjs';
 import { requestChunks } from './http-body.mjs';
+import { releaseBody } from './storage-provider.mjs';
 
 export const xmlText = (value) =>
   String(value).replace(
@@ -102,7 +103,14 @@ async function stream(res, body) {
   }
   res.end();
 }
-async function writeReply(req, res, { status, headers = {}, body = null, reason }) {
+async function writeReply(req, res, reply) {
+  try {
+    await write(req, res, reply);
+  } finally {
+    releaseBody(reply.body); // a header that Node refuses leaves it unread
+  }
+}
+async function write(req, res, { status, headers = {}, body = null, reason }) {
   for (const [name, value] of Object.entries(headers)) if (value != null) res.setHeader(name, value);
   res.statusCode = status;
   if (reason) res.statusMessage = reason.replace(/[^\x20-\x7e]/g, ' ');
