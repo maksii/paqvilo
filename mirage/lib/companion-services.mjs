@@ -7,6 +7,8 @@ import { companionCredentials, secretMarker } from './companion-credentials.mjs'
 import os from 'node:os';
 import path from 'node:path';
 import { startCodeAppDevServers } from '../../lense/code-app-dev-servers.mjs';
+import { childGroupRecorder, endLeftoverGroups } from '../../lense/child-groups.mjs';
+import { onShutdownSignals } from '../../lense/signal-forwarding.mjs';
 import { takeWriterLock, releaseWriterLock } from './transactional-files.mjs';
 import { holdLoopbackPort } from './loopback-port.mjs';
 
@@ -176,13 +178,12 @@ export async function startCompanions(services, context) {
     context.onFailure();
     if (detach) void close().catch(context.onRestoreFailure);
   };
-  if (context.handleSignals) {
-    process.once('SIGINT', cancel);
-    process.once('SIGTERM', cancel);
-  }
+  const releaseSignals = context.handleSignals ? onShutdownSignals(cancel) : () => {};
   try {
     let plan;
     try {
+      // Services of a killed runtime can still hold a fixed port of this group.
+      if (context.stateDir) await endLeftoverGroups(context.stateDir);
       plan = await prepare(services, reservations, context, controller.signal, revocations);
       supervisor = await startCodeAppDevServers(plan.apps, {
         reuse: false,
@@ -190,6 +191,7 @@ export async function startCompanions(services, context) {
         inheritedEnv: Object.fromEntries(Object.entries(process.env).filter(([key]) => inherited.test(key))),
         releaseReservation: (app) => app.reservation?.launch(),
         output: null,
+        groups: context.stateDir ? childGroupRecorder(context.stateDir) : undefined,
         captureStderr: (app, stream) => captureCompanionStderr(app, stream, plan.apps, context.portals ?? [context]),
         onFailure: unexpectedExit,
       });
@@ -205,7 +207,6 @@ export async function startCompanions(services, context) {
     await close();
     throw error;
   } finally {
-    process.off('SIGINT', cancel);
-    process.off('SIGTERM', cancel);
+    releaseSignals();
   }
 }

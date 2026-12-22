@@ -26,8 +26,9 @@ import { paqviloCommand } from '../command-hint.mjs';
 import { LENSE_OPTIONS, MIRAGE_ACTION_OPTIONS } from '../cli-options.mjs';
 import { persistCommandPayload, pruneCommandPayloads } from '../command-payload.mjs';
 import { withMirageDebugOutput } from '../mirage-debug-output-scope.mjs';
-import { guardShutdownSignals } from '../signal-forwarding.mjs';
+import { guardShutdownSignals, onShutdownSignals } from '../signal-forwarding.mjs';
 import { watchRuntimeGone } from '../runtime-liveness.mjs';
+import { childGroupRecorder, endLeftoverGroups } from '../child-groups.mjs';
 import { describeMirage, identifyMirage, imageName, printable } from '../mirage-identity.mjs';
 // Every identity read of a recorded PID is awaited, so a start keeps its heartbeat and cancellation responsive.
 import {
@@ -1168,6 +1169,7 @@ async function requestShutdown(url, { signal } = {}) {
     const now = await current(entry);
     if (now == null || now === entry.processIdentity) remaining.push(entry);
   }
+  const services = await endLeftoverGroups(ownershipFolder(paths));
   const removedDiscoveries = [];
   for (const { record, file } of await discoveryRecords(paths)) {
     if (elsewhere(record, file) || alive(record.pid)) continue;
@@ -1227,6 +1229,10 @@ async function requestShutdown(url, { signal } = {}) {
       reason,
       ...(foreignHost ? { foreignHost } : {}),
     })),
+    // Companion services and Code App dev servers whose runtime or command was killed: ended here, or left alone because
+    // they could not be identified.
+    ...(services.ended.length ? { endedServices: services.ended } : {}),
+    ...(services.kept.length ? { keptServices: services.kept } : {}),
     removedDiscoveries,
     writesFiles: recorded ? [paths.ownershipFile] : [],
   };
@@ -1668,7 +1674,7 @@ export function endSessionOnRuntimeExit(session, controller, runtimeEnded, { wat
   return state;
 }
 
-async function startProjectCodeApps(cfg, launch, session, controller) {
+async function startProjectCodeApps(cfg, launch, session, controller, paths) {
   const project = launch.project ? await loadProject(launch.project) : null;
   const entries = project?.codeApps ?? cfg.mirageConfig?.codeApps ?? [];
   const root = project ? path.dirname(project.configFile) : cfg.configDir;
@@ -1678,6 +1684,7 @@ async function startProjectCodeApps(cfg, launch, session, controller) {
   const servers = await startCodeAppDevServers(apps, {
     signal: controller.signal,
     mirageUrl: codeAppRuntimeOrigin(session),
+    groups: childGroupRecorder(ownershipFolder(paths)),
     onFailure: (error) => controller.abort(error),
   });
   return { apps, servers };
@@ -1928,11 +1935,14 @@ async function stopSelected(host, paths, pids, projectFile = null) {
     reports.push(await guardShutdownSignals((interrupt) => host.stop({ paths: folder, pids: here, interrupt })));
   }
   const all = (key) => reports.flatMap((report) => report[key] ?? []);
+  const some = (key) => (all(key).length ? { [key]: all(key) } : {});
   return {
     stopped: all('stopped'),
     remaining: all('remaining'),
     pruned: all('pruned'),
     unverified: all('unverified'),
+    ...some('endedServices'),
+    ...some('keptServices'),
     removedDiscoveries: all('removedDiscoveries'),
     writesFiles: [...new Set(all('writesFiles'))],
   };
@@ -2336,8 +2346,7 @@ export async function start(
       }
     }
   };
-  process.on('SIGINT', interrupt);
-  process.on('SIGTERM', interrupt);
+  const releaseSignals = onShutdownSignals(interrupt);
   const check = () => {
     if (interrupted) throw new Error('Mirage startup was interrupted; the starting process was stopped.');
   };
@@ -2384,8 +2393,7 @@ export async function start(
       });
     throw error;
   } finally {
-    process.off('SIGINT', interrupt);
-    process.off('SIGTERM', interrupt);
+    releaseSignals();
   }
 }
 
@@ -2424,6 +2432,11 @@ export async function start(
   const launch = { ...identity, solutionRoots };
   startup.check();
   args.startup?.phase('existing runtime and ownership', cfg.siteName);
+  // A killed runtime or dev command leaves its services running, on ports and files this start may need.
+  const leftover = await endLeftoverGroups(ownershipFolder(paths));
+  if (leftover.ended.length)
+    args.startup?.phase('left-over services', `ended ${leftover.ended.map((item) => item.name).join(', ')}`);
+  startup.check();
   const owned = await ownedSessions(paths);
   // Another host's runtime is never reused: this host cannot reach or judge its process.
   startup.isForeign = await foreignJudge(owned, {
@@ -4666,6 +4679,14 @@ function printStoppedSessions(value) {
   for (const item of value.pruned) console.log(`  removed stale record: pid ${item.pid} (${item.reason})`);
   for (const item of value.unverified ?? [])
     console.log(`  not verified, kept: pid ${item.pid}${item.url ? ' ' + item.url : ''} (${item.reason})`);
+  for (const item of value.endedServices ?? [])
+    console.log(
+      `  ended left-over service ${printable(item.name)} (process group ${item.pid}); its runtime was killed`,
+    );
+  for (const item of value.keptServices ?? [])
+    console.log(
+      `  left-over service ${printable(item.name)} (process group ${item.pid}) was kept: it could not be identified or ended`,
+    );
 }
 
 function startedProfile(session) {
@@ -4857,12 +4878,11 @@ function validateAllowedOptions(args, action, allowedOptions) {
   if (action === 'dev') {
     if (launch.runtime?.kind && launch.runtime.kind !== 'power-pages') {
       const { controller, interrupt, runtimeEnded, interrupted } = codeAppInterrupt();
-      process.once('SIGINT', interrupt);
-      process.once('SIGTERM', interrupt);
+      const releaseSignals = onShutdownSignals(interrupt);
       const codeAppRuntime = endSessionOnRuntimeExit(session, controller, runtimeEnded);
       let servers;
       try {
-        const started = await startProjectCodeApps(cfg, launch, session, controller);
+        const started = await startProjectCodeApps(cfg, launch, session, controller, paths);
         const { apps } = started;
         servers = started.servers;
         return await withMirageDebugOutput([session], async () =>
@@ -4878,8 +4898,7 @@ function validateAllowedOptions(args, action, allowedOptions) {
         if (interrupted(error) || codeAppStartupInterrupted(error)) return 0;
         throw error;
       } finally {
-        process.off('SIGINT', interrupt);
-        process.off('SIGTERM', interrupt);
+        releaseSignals();
         await guardShutdownSignals((interrupt) =>
           stopDevelopmentSession(servers, session, paths, stop, {
             runtime: codeAppRuntime,
@@ -4891,16 +4910,20 @@ function validateAllowedOptions(args, action, allowedOptions) {
       }
     }
     const { controller, interrupt, runtimeEnded, interrupted } = codeAppInterrupt();
-    process.once('SIGINT', interrupt);
-    process.once('SIGTERM', interrupt);
+    const releaseSignals = onShutdownSignals(interrupt);
     const runtime = endSessionOnRuntimeExit(session, controller, runtimeEnded);
     let codeAppServers;
     let codeApps;
     try {
-      ({ apps: codeApps, servers: codeAppServers } = await startProjectCodeApps(cfg, launch, session, controller));
+      ({ apps: codeApps, servers: codeAppServers } = await startProjectCodeApps(
+        cfg,
+        launch,
+        session,
+        controller,
+        paths,
+      ));
     } catch (error) {
-      process.off('SIGINT', interrupt);
-      process.off('SIGTERM', interrupt);
+      releaseSignals();
       runtime.ending = true;
       if (session.started && !runtime.exit)
         await guardShutdownSignals((interrupt) => host.stop({ paths, pids: [session.pid], interrupt }));
@@ -4965,8 +4988,7 @@ function validateAllowedOptions(args, action, allowedOptions) {
       if (controller.signal.aborted && !interrupted()) throw controller.signal.reason;
       return result;
     } finally {
-      process.off('SIGINT', interrupt);
-      process.off('SIGTERM', interrupt);
+      releaseSignals();
       await guardShutdownSignals((interrupt) =>
         stopDevelopmentSession(codeAppServers, session, paths, stop, {
           runtime,

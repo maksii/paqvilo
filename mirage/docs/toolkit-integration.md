@@ -134,8 +134,14 @@ to the folder it was started in: `status` and `stop` without selectors select it
 other toolkit-owned runtimes in the same state folder under `others`, each with the `status` command that selects it.
 These rules still select a runtime left running when its `mirage dev` process was killed.
 
+`stop` also ends the [companion services](data-packs.md#companion-services) and Code App dev servers that a killed
+runtime or `mirage dev` left in the state folder. `--json` lists them under `endedServices`. A process group that
+cannot be identified as the recorded one, or does not end, is left alone and listed under `keptServices`. The next
+`start` does the same.
+
 A foreground `mirage serve` process has no ownership record. `status` labels it `foreground` and `stop` reports its URL
-and PID under `foreground` in `--json` and leaves it running. End it with **Ctrl+C** in its terminal.
+and PID under `foreground` in `--json` and leaves it running. End it with **Ctrl+C** in its terminal, or send `SIGINT`,
+`SIGTERM` or `SIGHUP` to the `paqvilo` process you started (macOS and Linux).
 
 If the `--config` file has since been removed, `status` and `stop` still select the runtimes recorded for it. `stop` prints
 `Stopped 1 toolkit-owned Mirage session(s) for the removed catalogue <path>.` and one `stopped <url>` line per runtime.

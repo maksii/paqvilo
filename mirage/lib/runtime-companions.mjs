@@ -5,13 +5,14 @@ import { editRuleBatch } from './plugin-rule-batch.mjs';
 
 export async function launchRuntimeCompanions(
   portals,
-  { dataverse, applications, store, host, saveState, error, change, diagnostic, onShutdown, startupPhase },
+  { dataverse, applications, store, host, saveState, error, change, diagnostic, onShutdown, startupPhase, stateDir },
 ) {
   const services = portals.flatMap((entry) => entry.services);
   if (!services.length) return;
   startupPhase('companion-services');
   const companions = await startCompanions(services, {
     portals,
+    stateDir,
     dataverse,
     applications,
     attach: (plan) =>

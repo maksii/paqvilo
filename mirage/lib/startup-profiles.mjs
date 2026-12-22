@@ -68,8 +68,9 @@ const reservedPrefix = /^(?:PAQVILO|MIRAGE|LD|DYLD|COMPLUS|DOTNET_STARTUP|NODE)_
 const reservedName =
   /^(?:PORT|__proto__|constructor|prototype|ENV|BASH_ENV|PYTHONPATH|RUBYOPT|PERL5OPT|JAVA_TOOL_OPTIONS|PATH|PATHEXT|COMSPEC|SYSTEMROOT)$/i;
 
-export function companionProcessOptions({ passEnv = [], captureStderr = false, env }, field) {
+export function companionProcessOptions({ passEnv = [], captureStderr = false, stdin = 'ignore', env }, field) {
   if (typeof captureStderr !== 'boolean') throw new Error(field + '.captureStderr must be boolean.');
+  if (!['ignore', 'pipe'].includes(stdin)) throw new Error(field + '.stdin must be ignore or pipe.');
   const taken = new Set(Object.keys(env ?? {}).map((key) => key.toUpperCase()));
   for (const key of list(passEnv, field + '.passEnv')) {
     if (
@@ -83,7 +84,7 @@ export function companionProcessOptions({ passEnv = [], captureStderr = false, e
       throw new Error(field + '.passEnv names must be distinct and cannot also be declared in env.');
     taken.add(key.toUpperCase());
   }
-  return { passEnv: [...passEnv], captureStderr };
+  return { passEnv: [...passEnv], captureStderr, stdin };
 }
 
 function serviceOverrides(entry, field, outbound) {
@@ -147,6 +148,7 @@ export function companions(services, at, base, outbound) {
       'env',
       'passEnv',
       'captureStderr',
+      'stdin',
       'timeoutMs',
       'readinessUrl',
       'readinessPath',

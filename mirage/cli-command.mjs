@@ -794,6 +794,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
             ...selectedPluginSettings(profileMirage),
             configuredSettings: configuredSettingKeys({ project, catalogue: profileMirage }),
             onStartup: reportStartup,
+            stateDir,
             runtime,
             simulation,
             solutionRoots: roots,
@@ -962,6 +963,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
               ...runtimeOptions({ project, portal, catalogue: profileMirage, args }),
               configuredSettings: configuredSettingKeys({ project, portal, catalogue: profileMirage }),
               onStartup: reportStartup,
+              stateDir,
               setup: args.config
                 ? {
                     config: path.resolve(args.config),
@@ -1242,6 +1244,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
             ...selectedPluginSettings(siteMirage),
             configuredSettings: configuredSettingKeys({ project, portal: configuredPortal, catalogue: siteMirage }),
             onStartup: reportStartup,
+            stateDir,
             setup: powerPagesSetup(),
             sourceDir,
             dataPacks: [...(siteMirage?.dataPacks ?? []), ...(args['pack-module'] ?? []).map((module) => ({ module }))],

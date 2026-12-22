@@ -1216,6 +1216,9 @@ export async function createSimulator(options) {
   // Whether this runtime may send any write to the live environment (CLI --allow-live-writes).
   // Without it every live create, update and delete is refused, whatever the /_sim switch says.
   allowLiveWrites = false,
+  // The toolkit's state directory (.paqvilo): companion services record their processes there, so that a later start or
+  // stop can end the ones a killed runtime left behind. Without it nothing is recorded.
+  stateDir,
   // Idle time without body bytes after which close() ends a request whose body stopped arriving (SHUTDOWN_BODY_IDLE_MS).
   shutdownBodyIdleMs = SHUTDOWN_BODY_IDLE_MS,
   // Local time limit (ms) of one exported server-logic run, default 5 s, at most ServerLogic/TimeoutInSeconds.
@@ -11075,6 +11078,7 @@ export async function createSimulator(options) {
         diagnostic: recordDiagnostic,
         onShutdown,
         startupPhase,
+        stateDir,
       });
     };
     if (portalGroup) {

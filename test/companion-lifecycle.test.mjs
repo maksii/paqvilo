@@ -1,0 +1,229 @@
+// @test-kind contract: companion services and dev servers never outlive a killed or hung-up owner unnoticed.
+// Real CLI processes, real detached runtimes and real signals. Windows has no SIGHUP and no process groups; there the
+// launch wrapper ends its own tree when its owner is gone (test/code-app-dev-servers.test.mjs) and the records are
+// covered with an injected platform in test/child-groups.test.mjs.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { isAlive } from '../lense/process-identity.mjs';
+import { holdLoopbackPort } from '../mirage/lib/loopback-port.mjs';
+import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
+import { cli, workspace } from './mirage-stop-workspace.mjs';
+
+const POSIX_ONLY = process.platform === 'win32' && 'SIGHUP and process groups are POSIX';
+
+// Notes its own process, a grandchild that has no output of its own, every SIGTERM it receives and the end of its input.
+const service = `
+import http from 'node:http';
+import fs from 'node:fs';
+import { spawn } from 'node:child_process';
+const note = (line) => fs.appendFileSync(process.env.NOTES, line + '\\n');
+const grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+process.on('SIGTERM', () => { note('SIGTERM'); process.exit(0); });
+if (process.env.COOPERATIVE) {
+  process.stdin.resume();
+  process.stdin.on('end', () => { note('input ended'); grandchild.kill(); process.exit(0); });
+}
+http.createServer((request, response) => response.end('ready')).listen(Number(process.env.PORT), '127.0.0.1', () =>
+  note('pids ' + process.pid + ' ' + grandchild.pid));
+`;
+
+const notes = async (file) => (await fs.readFile(file, 'utf8')).trim().split('\n');
+const pidsOf = (lines) =>
+  lines
+    .findLast((line) => line.startsWith('pids '))
+    .split(' ')
+    .slice(1)
+    .map(Number);
+async function ended(pids) {
+  while (pids.some((pid) => isAlive(pid))) await delay(50);
+}
+const endGroup = (pid) => {
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch {
+    /* it has ended */
+  }
+};
+
+async function site(t) {
+  const { directory, defaults, start, run } = await workspace(t);
+  const file = path.join(directory, 'notes.txt');
+  const config = path.join(directory, 'catalogue.json');
+  await fs.writeFile(path.join(directory, 'service.mjs'), service);
+  const worker = {
+    name: 'worker',
+    command: [process.execPath, 'service.mjs'],
+    port: 0,
+    readinessPath: '/',
+    env: { NOTES: file },
+  };
+  const profiles = {
+    team: { companionServices: [worker] },
+    cooperative: { companionServices: [{ ...worker, stdin: 'pipe', env: { ...worker.env, COOPERATIVE: 'yes' } }] },
+  };
+  await fs.writeFile(
+    config,
+    JSON.stringify({
+      sourceRoot: defaults,
+      sites: {
+        portal: { source: 'portal', environments: { dev: 'https://test.invalid' }, mirage: { port: 0, profiles } },
+      },
+    }),
+  );
+  const target = ['--config', config, '--site', 'portal'];
+  const services = async () => {
+    const pids = pidsOf(await notes(file));
+    // Ended here only when the code under test left it running.
+    ownedFixture(t).add(() => endGroup(pids[0]));
+    return pids;
+  };
+  return { file, target, directory, start, run, services };
+}
+
+test('a hang-up of the runtime ends its companion services with their children', { skip: POSIX_ONLY }, async (t) => {
+  const { target, start, services, file } = await site(t);
+  const { pid } = await start([...target, '--profile', 'team']);
+  const pids = await services();
+  process.kill(pid, 'SIGHUP');
+  await ended([pid, ...pids]);
+  assert.deepEqual((await notes(file)).slice(1), ['SIGTERM'], 'the service was stopped once, by the runtime');
+});
+
+test(
+  'after a kill, stop ends the companion services of the runtime and names them',
+  { skip: POSIX_ONLY },
+  async (t) => {
+    const { target, start, run, services } = await site(t);
+    const { pid } = await start([...target, '--profile', 'team']);
+    const pids = await services();
+    process.kill(pid, 'SIGKILL');
+    await ended([pid]);
+    assert.ok(pids.every(isAlive), 'the killed runtime could not stop its services');
+    const stop = await run(['mirage', 'stop', ...target, '--json']);
+    assert.equal(stop.status, 0, stop.stderr);
+    assert.deepEqual(JSON.parse(stop.stdout).endedServices, [{ name: 'worker', pid: pids[0] }]);
+    assert.deepEqual(pids.map(isAlive), [false, false], 'they have ended when stop returns');
+  },
+);
+
+test('after a kill, the next start ends the companion services of the old runtime', { skip: POSIX_ONLY }, async (t) => {
+  const { target, start, run, services } = await site(t);
+  const { pid } = await start([...target, '--profile', 'team']);
+  const old = await services();
+  process.kill(pid, 'SIGKILL');
+  await ended([pid]);
+  await start([...target, '--profile', 'team']);
+  const current = await services();
+  assert.deepEqual(old.map(isAlive), [false, false]);
+  assert.ok(current.every(isAlive), 'the services of the new runtime run');
+  assert.equal((await run(['mirage', 'stop', ...target])).status, 0);
+  assert.deepEqual(current.map(isAlive), [false, false]);
+});
+
+test('a companion with a stdin pipe sees its end when the runtime is killed', { skip: POSIX_ONLY }, async (t) => {
+  const { target, start, services, file } = await site(t);
+  const { pid } = await start([...target, '--profile', 'cooperative']);
+  const pids = await services();
+  process.kill(pid, 'SIGKILL');
+  await ended(pids);
+  assert.deepEqual((await notes(file)).slice(1), ['input ended']);
+});
+
+async function serve(t) {
+  const { target, directory, services, file } = await site(t);
+  // The launcher leads its own process group, as a job of a shell does.
+  const child = spawn(process.execPath, [cli, 'mirage', 'serve', ...target, '--profile', 'team', '--port', '0'], {
+    cwd: directory,
+    detached: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  ownedFixture(t).add(() => endGroup(child.pid));
+  const closed = once(child, 'close');
+  const output = { stdout: '', stderr: '' };
+  const { promise, resolve } = Promise.withResolvers();
+  for (const name of ['stdout', 'stderr'])
+    child[name].setEncoding('utf8').on('data', (chunk) => {
+      output[name] += chunk;
+      const url = /"url": "([^"]+)"/.exec(output.stdout)?.[1];
+      if (url) resolve(url);
+    });
+  const url = await Promise.race([promise, closed.then(() => assert.fail(output.stdout + output.stderr))]);
+  return { child, closed, output, url, pids: await services(), file };
+}
+
+test('SIGINT sent only to the launcher of mirage serve stops the runtime', { skip: POSIX_ONLY }, async (t) => {
+  const { child, closed, output, url, pids, file } = await serve(t);
+  child.kill('SIGINT');
+  assert.deepEqual(await closed, [0, null], output.stderr);
+  await assert.rejects(fetch(url), /fetch failed/);
+  assert.deepEqual(pids.map(isAlive), [false, false]);
+  assert.deepEqual((await notes(file)).slice(1), ['SIGTERM']);
+});
+
+test('Ctrl+C in a terminal, sent to the whole process group, still cleans up once', { skip: POSIX_ONLY }, async (t) => {
+  const { child, closed, output, pids, file } = await serve(t);
+  // A terminal signals the launcher and the runtime together.
+  process.kill(-child.pid, 'SIGINT');
+  assert.deepEqual(await closed, [0, null], output.stderr);
+  assert.doesNotMatch(output.stderr, /forc/i);
+  assert.deepEqual(pids.map(isAlive), [false, false]);
+  assert.deepEqual((await notes(file)).slice(1), ['SIGTERM'], 'one cleanup');
+});
+
+const devServerOwner = `
+import { startCodeAppDevServers } from ${JSON.stringify(new URL('../lense/code-app-dev-servers.mjs', import.meta.url).href)};
+import { childGroupRecorder } from ${JSON.stringify(new URL('../lense/child-groups.mjs', import.meta.url).href)};
+import { registerRuntimeShutdown } from ${JSON.stringify(new URL('../mirage/lib/runtime-shutdown.mjs', import.meta.url).href)};
+const [dir, port, stateDir, notes] = process.argv.slice(2);
+const servers = await startCodeAppDevServers([{ name: 'app', dir, localAppUrl: 'http://127.0.0.1:' + port + '/',
+  devServer: { command: [process.execPath, 'service.mjs'], env: { PORT: port, NOTES: notes } } }],
+  { reuse: false, output: null, groups: childGroupRecorder(stateDir) });
+registerRuntimeShutdown({ close: () => servers.close(), discovery: dir + '/none.json' });
+console.log('ready');
+setInterval(() => {}, 1000);
+`;
+
+test(
+  'a Code App dev server ends with a hung-up owner, and with the next stop of a killed one',
+  { skip: POSIX_ONLY },
+  async (t) => {
+    const { directory, run } = await workspace(t);
+    const stateDir = path.join(directory, '.paqvilo');
+    await fs.writeFile(path.join(directory, 'service.mjs'), service);
+    await fs.writeFile(path.join(directory, 'owner.mjs'), devServerOwner);
+    const config = path.join(directory, 'catalogue.json');
+    await fs.writeFile(
+      config,
+      JSON.stringify({ sites: { portal: { source: 'portal', environments: { dev: 'https://test.invalid' } } } }),
+    );
+    for (const signal of ['SIGHUP', 'SIGKILL']) {
+      const file = path.join(directory, signal + '.txt');
+      const reservation = await holdLoopbackPort();
+      const { port } = reservation.address();
+      await new Promise((resolve) => reservation.close(resolve));
+      const owner = spawn(process.execPath, ['owner.mjs', directory, String(port), stateDir, file], {
+        cwd: directory,
+        stdio: ['ignore', 'pipe', 'inherit'],
+      });
+      ownedFixture(t).add(() => owner.kill('SIGKILL'));
+      await once(owner.stdout, 'data');
+      const pids = pidsOf(await notes(file));
+      ownedFixture(t).add(() => endGroup(pids[0]));
+      const exit = once(owner, 'exit');
+      owner.kill(signal);
+      await exit;
+      if (signal === 'SIGKILL') {
+        assert.ok(pids.every(isAlive));
+        const stop = await run(['mirage', 'stop', '--config', config, '--site', 'portal']);
+        assert.equal(stop.status, 0, stop.stderr);
+        assert.match(stop.stdout, new RegExp(`ended left-over service app \\(process group ${pids[0]}\\)`));
+      }
+      await ended(pids);
+    }
+  },
+);
