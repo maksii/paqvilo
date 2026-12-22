@@ -34,7 +34,7 @@ import { fileColumnKind } from './dataverse-file-columns.mjs';
 import { collectPackExport } from './pack-exports.mjs';
 import { workflowAssemblies } from './clr-workflow-assemblies.mjs';
 import { inspectAssembly } from './clr-assembly-reader.mjs';
-import { clrToolchain, DOTNET_MIN_MAJOR } from './clr-toolchain.mjs';
+import { buildFailure, clrToolchain, DOTNET_MIN_MAJOR } from './clr-toolchain.mjs';
 import {
   dotnetBuildInputs,
   dotnetCompile,
@@ -165,7 +165,7 @@ function clrTimeout(descriptor) {
   const value = descriptor.timeoutMs;
   if (value !== undefined && (!Number.isSafeInteger(value) || value <= 0))
     fail('CLR timeoutMs must be a positive safe integer in milliseconds.');
-  return descriptor.debug === true
+  return descriptor.debug === true || descriptor.debuggedHost === true
     ? CLR_DEBUG_TIMEOUT_MS
     : Math.max(100, Math.min(value ?? CLR_MAX_TIMEOUT_MS, CLR_MAX_TIMEOUT_MS));
 }
@@ -368,34 +368,39 @@ async function readClrBytes(handle) {
   }
   return Buffer.concat(chunks, total);
 }
-function readClrBytesSync(fd) {
-  const chunks = [];
+/** The bytes of an open file of `size` bytes, read into one buffer: every call of a plug-in reads its files again. */
+function readClrBytesSync(fd, size) {
+  // One byte more, so a file that grew since is noticed.
+  const buffer = Buffer.allocUnsafe(size + 1);
   let total = 0;
   for (;;) {
-    const buffer = Buffer.allocUnsafe(Math.min(65536, CLR_FILE_LIMIT - total + 1));
-    const bytesRead = syncFs.readSync(fd, buffer, 0, buffer.length, null);
-    if (!bytesRead) break;
+    const bytesRead = syncFs.readSync(fd, buffer, total, buffer.length - total, null);
+    if (!bytesRead) return buffer.subarray(0, total);
     total += bytesRead;
-    if (total > CLR_FILE_LIMIT) fail('Trusted CLR bytes changed after preparation.', 'LocalPluginSourceChanged', 409);
-    chunks.push(buffer.subarray(0, bytesRead));
+    if (total > size) fail('Trusted CLR bytes changed after preparation.', 'LocalPluginSourceChanged', 409);
   }
-  return Buffer.concat(chunks, total);
 }
 /** Canonical spelling may differ on Windows; link components other than system links remain forbidden. */
 export async function canonicalClrDirectory(directory) {
   for (const part of pathParts(directory)) {
     const stat = await fs.lstat(part);
     if (systemLink(part, stat)) continue;
-    if (stat.isSymbolicLink() || !stat.isDirectory()) fail('CLR cache root cannot use a symlink.');
+    if (stat.isSymbolicLink() || !stat.isDirectory()) refuseCacheLink(part);
   }
   return fs.realpath(directory);
 }
-function canonicalClrDirectorySync(directory) {
+/** Names the folder only: the local path stays out of responses. */
+function refuseCacheLink(part) {
+  fail(`CLR cache root cannot use a symlink: "${path.basename(part)}" is a link or no folder.`);
+}
+function refuseChangedDirectory() {
+  fail('CLR cache directory or dependencies changed.', 'LocalPluginSourceChanged', 409);
+}
+function canonicalClrDirectorySync(directory, refuse = refuseChangedDirectory) {
   for (const part of pathParts(directory)) {
     const stat = syncFs.lstatSync(part);
     if (systemLink(part, stat)) continue;
-    if (stat.isSymbolicLink() || !stat.isDirectory())
-      fail('CLR cache directory or dependencies changed.', 'LocalPluginSourceChanged', 409);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) refuse(part);
   }
   return syncFs.realpathSync(directory);
 }
@@ -439,7 +444,7 @@ export async function readClrDependency(root, relative) {
   }
 }
 function readClrFileSync(file) {
-  return withClrFileSync(file, readClrBytesSync);
+  return withClrFileSync(file, (fd, stat) => readClrBytesSync(fd, Number(stat.size)));
 }
 function withClrFileSync(file, use) {
   const fd = syncFs.openSync(file, 'r');
@@ -474,7 +479,7 @@ function clrDigestSync(owner, file) {
     const last = known.get(file);
     if (last && sameFileState(last.stat, stat)) return last.sha256;
     const readAtNs = BigInt(Date.now()) * 1_000_000n,
-      sha256 = sha(readClrBytesSync(fd));
+      sha256 = sha(readClrBytesSync(fd, Number(stat.size)));
     known.delete(file);
     if (isSettledFile(stat, readAtNs) && sameFileState(stat, syncFs.fstatSync(fd, { bigint: true })))
       known.set(file, { stat, sha256 });
@@ -655,14 +660,17 @@ function validateClrSymbolFiles(descriptor, symbols) {
       fail('VS Code CLR debugging requires a portable PDB. Build with DebugType=portable.');
   }
 }
-/** Writes each original (assembly, SDK, dependencies, symbols) into the new runtime directory: its runtime file entries. */
+/**
+ * Writes each original (assembly, SDK, dependencies, symbols) into the new runtime directory: its runtime file entries. A
+ * source keeps its real path, since every execution refuses a link in it: a NuGet folder is often moved by a link.
+ */
 function snapshotClrOriginals(directory, originals, nameOf) {
   return originals.map((original) => {
     const destination = path.join(directory, nameOf(original));
     syncFs.writeFileSync(destination, original.bytes, { flag: 'wx' });
     return {
       path: destination,
-      ...(original.path ? { sourcePath: original.path } : {}),
+      ...(original.path ? { sourcePath: syncFs.realpathSync(original.path) } : {}),
       sha256: sha(original.bytes),
     };
   });
@@ -699,7 +707,7 @@ function copyClrToolchainAssemblies(directory, inputs, files) {
       if (error.code === 'EEXIST') fail('CLR dependency filenames must be unique.');
       throw error;
     }
-    files.push({ path: destination, sourcePath: file, sha256: sha(bytes), toolchain: true });
+    files.push({ path: destination, sourcePath: syncFs.realpathSync(file), sha256: sha(bytes), toolchain: true });
   }
 }
 /**
@@ -734,6 +742,14 @@ function buildClrCompat(directory, toolchain, inputs, files, { compileGuardMs })
   });
   for (const file of built) files.push({ path: file.path, sha256: sha(readClrFileSync(file.path)), toolchain: true });
 }
+/** The identity of a runtime file, or null when the reader understands no managed assembly there. */
+function clrFileIdentity(file) {
+  try {
+    return inspectAssembly(readClrFileSync(file.path));
+  } catch {
+    return null;
+  }
+}
 /**
  * The assemblies of a runtime directory for its dependency manifest: the host and every DLL but the plug-in itself
  * (files[0]). The toolchain's have their versions, which place them above the shared framework's copies; a plug-in's
@@ -746,18 +762,78 @@ function clrManifestAssemblies(files, hostName) {
   for (const file of files.slice(1)) {
     const name = path.basename(file.path);
     if (!/\.dll$/i.test(name)) continue;
-    let version = null;
-    try {
-      if (file.toolchain) version = inspectAssembly(readClrFileSync(file.path)).version;
-    } catch {
-      // Not a managed assembly the reader understands: listed without a version, as the folder probe would load it.
-    }
-    assemblies.push({ file: name, version });
+    // One without an identity is listed without a version, as the folder probe would load it.
+    assemblies.push({ file: name, version: (file.toolchain && clrFileIdentity(file)?.version) || null });
   }
   return assemblies;
 }
+const SANDBOX_SDK = ['Microsoft.Xrm.Sdk', 'Microsoft.Xrm.Sdk.Workflow', 'Microsoft.Crm.Sdk.Proxy'];
+/**
+ * .NET Framework: writes the configuration file beside `executable`, which sends an older reference to an SDK assembly to
+ * the one in the runtime directory (Learn: "Redirect assembly versions"). The host's objects have the types of these
+ * assemblies, and a second copy of them would fit none of these objects. The redirect applies before .NET Framework looks
+ * for another copy beside the referencing assembly or asks a handler of the plug-in.
+ */
+function writeSdkRedirects(executable, files) {
+  const redirects = SANDBOX_SDK.flatMap((name) => {
+    const file = files.find((entry) => path.basename(entry.path).toLowerCase() === `${name}.dll`.toLowerCase());
+    const { version, publicKeyToken } = (file && clrFileIdentity(file)) ?? {};
+    // Without a strong name .NET Framework ignores the version.
+    if (!publicKeyToken) return [];
+    return [
+      `<dependentAssembly><assemblyIdentity name="${name}" publicKeyToken="${publicKeyToken}" culture="neutral" />` +
+        `<bindingRedirect oldVersion="0.0.0.0-${version}" newVersion="${version}" /></dependentAssembly>`,
+    ];
+  });
+  const config = executable + '.config';
+  syncFs.writeFileSync(
+    config,
+    `<configuration><runtime><assemblyBinding xmlns="urn:schemas-microsoft-com:asm.v1">${redirects.join('')}</assemblyBinding></runtime></configuration>\n`,
+    { flag: 'wx' },
+  );
+  return config;
+}
+/**
+ * Removes a folder of this process. One that another process still reads (an antivirus or indexer scan) stays, and the
+ * first start after this process ended removes it (clr-cache-owner.mjs): it changes no result.
+ */
+function discardClrDirectory(directory) {
+  try {
+    syncFs.rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 });
+    releaseClrDirectory(directory);
+  } catch {
+    /* The caller's own result or failure stays the reported one. */
+  }
+}
+/**
+ * Runs `compile(names, cwd)` in a private folder of the cache with copies of `files`, whose bare names it gets. The .NET
+ * Framework compiler splits the value of /reference at a comma or a semicolon and reads `name=` as an alias, and quotes
+ * do not change that: a bare name keeps the project path out of it. The folder holds nothing else, because the compiler
+ * looks for the framework's own references in its working folder first.
+ */
+function inCompileFolder(cacheParent, files, compile) {
+  const cwd = makeClrDirectory(cacheParent, 'clr-run-');
+  try {
+    const names = files.map((file) => path.basename(file));
+    for (const [index, file] of files.entries()) syncFs.copyFileSync(file, path.join(cwd, names[index]));
+    return compile(names, cwd);
+  } finally {
+    discardClrDirectory(cwd);
+  }
+}
 /** The host compiler run for `defines` into `folder`: the SDK's csc under .NET, else the .NET Framework compiler. */
-function clrHostCompiler({ toolchain, inputs, compilerFile, run, timeout, sourceFile, sdkFile, hostName, workflow }) {
+function clrHostCompiler({
+  toolchain,
+  inputs,
+  compilerFile,
+  run,
+  timeout,
+  sourceFile,
+  sdkFile,
+  hostName,
+  workflow,
+  cacheParent,
+}) {
   if (inputs)
     return (defines, folder) =>
       dotnetCompile({ ...toolchain, dotnet: compilerFile }, inputs, {
@@ -770,27 +846,23 @@ function clrHostCompiler({ toolchain, inputs, compilerFile, run, timeout, source
         timeout,
       });
   return (defines, folder) =>
-    run(
-      compilerFile,
-      [
-        '/nologo',
-        '/target:exe',
-        ...defines.map((name) => '/define:' + name),
-        '/out:' + path.join(folder, hostName),
-        '/reference:' + sdkFile,
-        ...(workflow.length
-          ? [
-              '/reference:System.Activities.dll',
-              '/reference:System.Xaml.dll',
-              ...workflow.map((file) => '/reference:' + file),
-            ]
-          : []),
-        '/reference:System.Web.Extensions.dll',
-        '/reference:System.Runtime.Serialization.dll',
-        '/reference:System.ServiceModel.dll',
-        sourceFile,
-      ],
-      { shell: false, windowsHide: true, encoding: 'utf8', maxBuffer: 256 * 1024, timeout },
+    inCompileFolder(cacheParent, [sourceFile, sdkFile, ...workflow], ([source, ...references], cwd) =>
+      run(
+        compilerFile,
+        [
+          '/nologo',
+          '/target:exe',
+          ...defines.map((name) => '/define:' + name),
+          '/out:' + path.join(folder, hostName),
+          ...references.map((name) => '/reference:' + name),
+          ...(workflow.length ? ['/reference:System.Activities.dll', '/reference:System.Xaml.dll'] : []),
+          '/reference:System.Web.Extensions.dll',
+          '/reference:System.Runtime.Serialization.dll',
+          '/reference:System.ServiceModel.dll',
+          source,
+        ],
+        { shell: false, windowsHide: true, encoding: 'utf8', maxBuffer: 256 * 1024, timeout, cwd },
+      ),
     );
 }
 /** The compile-cache key of a host: the compiler, its references, the host source, the SDK bytes and its services. */
@@ -821,12 +893,10 @@ function buildClrHostVersion(compile, services, { compilerFile, compileGuardMs, 
       version = 4;
       build = compile(services, folder);
     }
-    if (build.error || build.status !== 0)
-      fail(
-        clrCompileFailure(build, compilerFile, compileGuardMs, path.join(folder, hostName)),
-        'LocalPluginClrBuild',
-        501,
-      );
+    if (build.error || build.status !== 0) {
+      const { message, cause } = clrCompileFailure(build, compilerFile, compileGuardMs, path.join(folder, hostName));
+      throw Object.assign(new DataError(message, 501, 'LocalPluginClrBuild'), { cause });
+    }
     return version;
   };
 }
@@ -835,14 +905,15 @@ const CLR_COMPILE_GUARD_MS = 600_000;
 /**
  * Snapshots already-read bytes into a new owned directory under descriptor.cacheRoot and compiles the host there. Each file is
  * { bytes, path } (read from disk: path is re-verified on every execution) or { bytes, name } (registered content the
- * caller holds). Synchronous, so the plug-in pipeline can prepare a registered uploaded assembly when its step first runs.
+ * caller holds). A dependency with `exactVersion` serves only references to its own version. Synchronous, so the plug-in
+ * pipeline can prepare a registered uploaded assembly when its step first runs.
  */
 export function buildClrRuntime(descriptor, { assembly, sdk, dependencies = [], symbols = [] }, options = {}) {
   validateClrDescriptor(descriptor);
   const toolchain = requireClrPlatform();
   syncFs.mkdirSync(path.resolve(descriptor.cacheRoot), { recursive: true });
   // No link components; the native spelling is the canonical one (as prepareClrRuntime's fs.realpath gives it).
-  canonicalClrDirectorySync(descriptor.cacheRoot);
+  canonicalClrDirectorySync(descriptor.cacheRoot, refuseCacheLink);
   const cacheParent = syncFs.realpathSync.native(descriptor.cacheRoot);
   const {
     compiler,
@@ -855,6 +926,8 @@ export function buildClrRuntime(descriptor, { assembly, sdk, dependencies = [], 
     compileCache = run === spawnSync ? undefined : false,
   } = options;
   const nameOf = (file) => file.name ?? path.basename(file.path);
+  const sdkTypes = declaredTypes(sdk.bytes);
+  requireHostContext(sdkTypes, nameOf(sdk));
   validateClrSymbolFiles(descriptor, symbols);
   const names = [assembly, sdk, ...dependencies, ...symbols].map((f) => nameOf(f).toLowerCase());
   if (new Set(names).size !== names.length) fail('CLR dependency filenames must be unique.');
@@ -873,11 +946,12 @@ export function buildClrRuntime(descriptor, { assembly, sdk, dependencies = [], 
     ];
   const source = readClrFileSync(hostSource),
     signature = sha(Buffer.concat([source, ...originals.map((f) => f.bytes)]));
-  const directory = makeClrDirectory(cacheParent, `clr-${signature.slice(0, 32)}-`);
+  const directory = makeRuntimeDirectory(cacheParent, `clr-${signature.slice(0, 32)}-`);
   try {
     const files = snapshotClrOriginals(directory, originals, nameOf);
     const executable = path.join(directory, 'paqvilo-plugin-host.exe'),
       sourceFile = path.join(directory, 'paqvilo-plugin-host.cs');
+    if (!dotnet && descriptor.persistentHost !== true) requireStartablePath(executable);
     syncFs.writeFileSync(sourceFile, source, { flag: 'wx' });
     const hostName = path.basename(executable),
       compilerFile = compiler ?? toolchain.compiler;
@@ -897,9 +971,10 @@ export function buildClrRuntime(descriptor, { assembly, sdk, dependencies = [], 
       sdkFile: files[1].path,
       workflow: workflowFiles.map((file) => file.path),
       hostName,
+      cacheParent,
     });
     // The ILogger, IFeatureControlService(2) and IManagedIdentityService classes compile when the SDK declares them.
-    const services = clrServiceDefines(sdk.bytes);
+    const services = clrServiceDefines(sdkTypes);
     if (workflow.length) services.push('PAQVILO_WORKFLOW');
     const { meta: contextInterfaceVersion } = compileCached({
       ...(compileCache === undefined ? {} : { root: compileCache }),
@@ -915,10 +990,10 @@ export function buildClrRuntime(descriptor, { assembly, sdk, dependencies = [], 
       into: directory,
       build: buildClrHostVersion(compile, services, { compilerFile, compileGuardMs, hostName }),
     });
+    // dotnet starts the host with .NET 10 or any later runtime, binding the assemblies its manifest lists.
+    const config = dotnet ? writeDotnetRuntimeConfig(executable) : writeSdkRedirects(executable, files);
+    files.push({ path: config, sha256: sha(readClrFileSync(config)), toolchain: true });
     if (dotnet) {
-      // dotnet starts the host with .NET 10 or any later runtime, binding the assemblies its manifest lists.
-      const config = writeDotnetRuntimeConfig(executable);
-      files.push({ path: config, sha256: sha(readClrFileSync(config)), toolchain: true });
       const manifest = writeDotnetDependencyManifest(executable, clrManifestAssemblies(files, hostName));
       files.push({ path: manifest, sha256: sha(readClrFileSync(manifest)), toolchain: true });
     }
@@ -936,6 +1011,8 @@ export function buildClrRuntime(descriptor, { assembly, sdk, dependencies = [], 
       files,
       directory,
       allowedFiles: [...allowed],
+      // The dependencies of which a reference binds the exact version only (plugin-clr-host.cs ResolveNewer).
+      exactAssemblies: dependencies.filter((file) => file.exactVersion).map((file) => path.parse(nameOf(file)).name),
       provenance: {
         kind,
         typeName: descriptor.typeName,
@@ -952,24 +1029,47 @@ export function buildClrRuntime(descriptor, { assembly, sdk, dependencies = [], 
     // This newly created directory belongs only to this preparation attempt.
     // Preserve the original preparation failure if Windows delays handle release.
     const relative = path.relative(cacheParent, directory);
-    if (relative && !relative.startsWith('..') && !path.isAbsolute(relative))
-      try {
-        syncFs.rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 });
-        releaseClrDirectory(directory);
-      } catch {
-        /* The preparation failure stays the reported error. */
-      }
+    if (relative && !relative.startsWith('..') && !path.isAbsolute(relative)) discardClrDirectory(directory);
     throw cause;
   }
 }
+/**
+ * A fresh host runs from the runtime folder (a pooled one from a copy with a shorter path). .NET Framework ends a program
+ * without a word when the path of its configuration file reaches the Windows limit, so the length is reported here.
+ */
+function requireStartablePath(executable) {
+  if (`${executable}.config`.length < 260) return;
+  fail(
+    `The CLR host cannot start: its path is ${executable.length} characters long. Use a shorter project or cache path.`,
+  );
+}
+/** A new runtime directory; a cache path too long for one is reported by its length. */
+function makeRuntimeDirectory(cacheParent, prefix) {
+  try {
+    return makeClrDirectory(cacheParent, prefix);
+  } catch (error) {
+    // The cache folder exists, so a missing path (ENOENT) is Windows' other answer to a name that is too long.
+    if (error.syscall !== 'mkdtemp' || !['ENAMETOOLONG', 'ENOENT'].includes(error.code)) throw error;
+    fail(
+      `The CLR runtime folder cannot be created: its path is ${error.path.length} characters long. Use a shorter project or cache path.`,
+    );
+  }
+}
 // A compiler the guard stopped names itself and the option; every other failure reports the compiler's own output, and
-// csc's CS1619 (it cannot create a temporary file near the Windows path limit) also names the output path's length.
+// csc's CS1619 (it cannot create a temporary file near the Windows path limit) and CS2021 (a file name past it) also name
+// the output path's length.
 function clrCompileFailure(build, compilerFile, compileGuardMs, executable) {
+  const { text, cause } = buildFailure(build, compilerFile),
+    output = text.slice(0, 4000),
+    failed = (reason) => ({ message: `CLR host compilation failed: ${reason}`, cause });
   if (build.error?.code === 'ETIMEDOUT')
-    return `CLR host compilation failed: the compiler ${compilerFile} did not exit within the ${compileGuardMs} ms guard (compileGuardMs option).`;
-  const output = String(build.error?.message ?? build.stdout ?? build.stderr).slice(0, 4000);
-  if (!output.includes('CS1619')) return 'CLR host compilation failed: ' + output;
-  return `CLR host compilation failed: ${output.trimEnd()} The runtime cache path is ${executable.length} characters long; the C# compiler fails near the Windows 260-character path limit. Use a shorter project or cache path.`;
+    return failed(
+      `the compiler ${path.basename(compilerFile)} did not exit within the ${compileGuardMs} ms guard (compileGuardMs option).`,
+    );
+  if (!/CS(?:1619|2021)/.test(output)) return failed(output);
+  return failed(
+    `${output.trimEnd()} The runtime cache path is ${executable.length} characters long; the C# compiler fails near the Windows 260-character path limit. Use a shorter project or cache path.`,
+  );
 }
 const CLR_SERVICE_TYPES = [
   ['PAQVILO_LOGGER', 'Microsoft.Xrm.Sdk.PluginTelemetry.ILogger'],
@@ -977,15 +1077,28 @@ const CLR_SERVICE_TYPES = [
   ['PAQVILO_FEATURE2', 'Microsoft.Xrm.Sdk.IFeatureControlService2'],
   ['PAQVILO_IDENTITY', 'Microsoft.Xrm.Sdk.IManagedIdentityService'],
 ];
-function clrServiceDefines(sdkBytes) {
-  let declared;
+const PLUGIN_INTERFACE = 'Microsoft.Xrm.Sdk.IPlugin';
+// The host always implements it, as buildClrHostVersion's fallback.
+const OLDEST_CONTEXT = 'Microsoft.Xrm.Sdk.IPluginExecutionContext4';
+/** The type names an SDK declares, or null when it is not a readable image: the host build reports that. */
+function declaredTypes(sdkBytes) {
   try {
-    declared = new Set(inspectAssembly(sdkBytes).types.map((type) => type.fullName));
+    return new Set(inspectAssembly(sdkBytes).types.map((type) => type.fullName));
   } catch {
-    return []; // Not a readable SDK image: the host build reports it.
+    return null;
   }
-  return CLR_SERVICE_TYPES.filter(([, name]) => declared.has(name)).map(([define]) => define);
 }
+/** Refuses an SDK that is older than the plug-in context the host always implements. */
+function requireHostContext(sdkTypes, sdkName) {
+  if (sdkTypes?.has(PLUGIN_INTERFACE) && !sdkTypes.has(OLDEST_CONTEXT))
+    fail(
+      `${sdkName} is too old for the plug-in host: it declares no IPluginExecutionContext4. Restore Microsoft.CrmSdk.CoreAssemblies 9.0.2.49 or later, or name its ${sdkName} in PAQVILO_XRM_SDK (sdkRoot in a descriptor).`,
+      'LocalPluginClrBuild',
+      501,
+    );
+}
+const clrServiceDefines = (sdkTypes) =>
+  CLR_SERVICE_TYPES.filter(([, name]) => sdkTypes?.has(name)).map(([define]) => define);
 export function pluginRuntimeDescriptors(packs = []) {
   let collected;
   try {
@@ -994,23 +1107,34 @@ export function pluginRuntimeDescriptors(packs = []) {
     fail(error.message);
   }
   const descriptors = new Map([...collected].map(([key, { value }]) => [key, value]));
-  // One step's symbol declaration must not split the shared assembly/static state of its other steps.
   const groups = new Map();
   for (const entry of descriptors) {
     const key = clrRuntimeFilesKey(entry[1]);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(entry);
   }
-  for (const entries of groups.values()) {
-    const symbols = [
-      ...new Set(entries.flatMap(([, value]) => (Array.isArray(value?.symbols) ? value.symbols : []))),
-    ].sort((left, right) => left.localeCompare(right));
-    if (!symbols.length) continue;
-    for (const [key, value] of entries)
-      if (value && (value.symbols === undefined || Array.isArray(value.symbols)))
-        descriptors.set(key, { ...value, symbols });
-  }
+  for (const entries of groups.values())
+    for (const [key, value] of sharedDebugging(entries)) descriptors.set(key, value);
   return descriptors;
+}
+/**
+ * The descriptors of the steps of one assembly that change because one of them declares symbols. One step's symbol
+ * declaration must not split the shared assembly/static state of its other steps, and a breakpoint of one step holds
+ * every step in their host: the deadline of another one must not end the debugged process.
+ */
+function sharedDebugging(entries) {
+  const symbols = [
+    ...new Set(entries.flatMap(([, value]) => (Array.isArray(value?.symbols) ? value.symbols : []))),
+  ].sort((left, right) => left.localeCompare(right));
+  if (!symbols.length) return [];
+  const sharesHost = (value) => value?.persistentHost !== false;
+  const debugged = entries.some(([, value]) => value?.debug === true && sharesHost(value));
+  return entries
+    .filter(([, value]) => value && (value.symbols === undefined || Array.isArray(value.symbols)))
+    .map(([key, value]) => [
+      key,
+      { ...value, symbols, ...(debugged && sharesHost(value) ? { debuggedHost: true } : {}) },
+    ]);
 }
 const typed = (type, value) => ({ $type: type, value });
 // The stored row of a mapping whose primary key is `id` (case- and brace-insensitive), through the store's row index.
@@ -2431,13 +2555,20 @@ function verifyClrRuntimeFiles(runtime, { read }) {
     syncFs.readdirSync(runtime.directory).some((name) => !runtime.allowedFiles.includes(name))
   )
     fail('CLR cache directory or dependencies changed.', 'LocalPluginSourceChanged', 409);
+  // Each check walks every parent folder, and most files share one: a folder is checked once per call.
+  const checked = new Set([runtime.directory]);
+  const checkFolderOf = (file) => {
+    const folder = path.dirname(file);
+    if (!checked.has(folder)) canonicalClrDirectorySync(folder);
+    checked.add(folder);
+  };
   const verified = [];
   for (const file of runtime.files) {
-    canonicalClrDirectorySync(path.dirname(file.path));
+    checkFolderOf(file.path);
     const bytes = read ? readClrFileSync(file.path) : null;
     if ((bytes ? sha(bytes) : digest(file.path)) !== file.sha256) changed();
     if (file.sourcePath) {
-      canonicalClrDirectorySync(path.dirname(file.sourcePath));
+      checkFolderOf(file.sourcePath);
       if (digest(file.sourcePath) !== file.sha256) changed();
     }
     verified.push({ name: path.basename(file.path), bytes, sha256: file.sha256, toolchain: file.toolchain === true });
@@ -2738,10 +2869,28 @@ export function clrHostPoolStatus() {
     active: session.active > 0,
   }));
 }
-function workerFault(cause) {
-  const fault = new DataError(cause?.message ?? String(cause), 503, 'LocalPluginHostUnavailable');
+function workerFault(cause, message = cause?.message ?? String(cause)) {
+  const fault = new DataError(message, 503, 'LocalPluginHostUnavailable');
   if (cause?.stack) fault.stack += '\nCaused by: ' + cause.stack;
   return fault;
+}
+// How a start that a policy or an antivirus forbids fails; the system's error names no program.
+const REFUSED_START_CODES = new Set(['EACCES', 'EPERM', 'UNKNOWN']);
+/**
+ * The fault of a worker that failed. A host the system did not start names the program: the launcher (dotnet), or the
+ * compiled .NET Framework host, which is a new, unsigned program that a policy can block. The fault reaches API callers,
+ * and Node puts the whole path into some of these errors (`spawn <path> EACCES`): it is worded from the code, and only the
+ * diagnostic has the path.
+ */
+function hostWorkerFault(cause, { executable, launcher }, diagnostic) {
+  if (!cause?.code || !String(cause.syscall).startsWith('spawn')) return workerFault(cause);
+  const program = launcher ?? executable,
+    blocked = !launcher && REFUSED_START_CODES.has(cause.code);
+  const message = (name) =>
+    `spawn ${cause.code}: the system ${blocked ? 'refused to' : 'did not'} start ${name}.` +
+    (blocked ? ' An application control policy or an antivirus may block this program.' : '');
+  diagnostic({ code: 'PLUGIN_CLR_HOST_REFUSED', severity: 'error', message: message(program) });
+  return workerFault(cause, message(path.basename(program)));
 }
 
 function startClrWorker(pooled, data) {
@@ -2854,6 +3003,7 @@ function* executePooledClr(runtime, input, options, verified) {
     sharedVariables: input.sharedVariables ?? { $type: 'ParameterCollection', values: {} },
     outboundRewrites: store?.pluginOutbound?.rewrites ?? [],
     assembly: snapshot.assembly,
+    exactAssemblies: runtime.exactAssemblies ?? [],
     typeName: runtime.descriptor.typeName,
     debug: runtime.descriptor.debug === true,
     ...runtimeConstructorSettings(
@@ -2877,7 +3027,13 @@ function* executePooledClr(runtime, input, options, verified) {
   if (session) {
     session.active++;
     session.backlog.set(invocationId, []);
-    port1.postMessage({ kind: 'invoke', invocationId, input: invocation, timeout });
+    port1.postMessage({
+      kind: 'invoke',
+      invocationId,
+      input: invocation,
+      timeout,
+      debuggedHost: runtime.descriptor.debuggedHost === true,
+    });
   }
   // The step's time starts when its host is ready to serve (the worker arms its own timer then), not while it starts.
   let ready = session ? session.ready : false;
@@ -3097,7 +3253,12 @@ function* executePooledClr(runtime, input, options, verified) {
         } else fail('Unknown CLR protocol result.', 'LocalPluginProtocol', 500);
       }
       if (result) break;
-      if (channel.workerError) throw workerFault(channel.workerError);
+      if (channel.workerError)
+        throw hostWorkerFault(
+          channel.workerError,
+          { executable: snapshot.executable, launcher: hostLauncher(runtime) },
+          diagnostic,
+        );
       if (session?.dead) throw session.dead;
       // A pooled host gone before its process was reported never started: as for a fresh host, that is 503.
       if (session?.hostExited)

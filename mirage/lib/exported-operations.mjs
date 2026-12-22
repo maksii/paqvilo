@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import { modernFlowWorkflows } from './flow-yaml.mjs';
-import { readLocalFile, readLocalFileSync } from '../../lense/local-file.mjs';
+import { readLocalFile, readLocalFileSync, savedText } from '../../lense/local-file.mjs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
@@ -943,8 +943,9 @@ function importWorkflowEntry(layer, entry, byName, result, limit) {
   if (contained.includes(null)) return;
   // A file that does not parse stops the import; the parser's message alone does not say which file it read.
   const parsed = (parse, index, format) => {
+    const text = savedText(contained[index], files[index]);
     try {
-      return parse(contained[index]);
+      return parse(text);
     } catch (error) {
       throw new Error(`Flow definition ${files[index]} is not valid ${format}: ${error.message}`, { cause: error });
     }

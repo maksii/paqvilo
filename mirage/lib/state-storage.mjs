@@ -17,6 +17,7 @@ import { pagedRecordsOf, recordTablesCreated } from './record-tables.mjs';
 import { hasRecordGraph } from './record-clone.mjs';
 import { encodeRecordReferences, decodeRecordReferences, restoreRecordReferences } from './record-state.mjs';
 import { cloneStateData } from './state-clone.mjs';
+import { waitOutSharingHold } from './record-file-lease.mjs';
 import { applyMember, FileSections } from './state-members.mjs';
 import { textLines } from './text-lines.mjs';
 import { keepLength, keepOriginal } from './start-writes.mjs';
@@ -793,7 +794,7 @@ export class StateStorage {
     await this.assertUnchanged();
     if (this.committedBytes >= this.limitBytes) return false;
     await keepLength(this.file, this.committedBytes, { ours: () => this.isUnchanged() });
-    const handle = await open(this.file, 'r+');
+    const handle = await waitOutSharingHold(this.file, () => open(this.file, 'r+'));
     const { committedBytes: previousBytes, sections } = this,
       sectionEntries = [],
       tables = copyOf(this.tables);

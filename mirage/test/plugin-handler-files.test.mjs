@@ -10,6 +10,7 @@ import { once } from 'node:events';
 import { Worker } from 'node:worker_threads';
 import { pathToFileURL } from 'node:url';
 import { closeSyncIoBridge } from '../lib/sync-io-bridge.mjs';
+import { durableState } from '../lib/state-delta.mjs';
 import { readStateFile } from '../lib/state-storage.mjs';
 import { signInHeaders } from '../testing/session.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
@@ -318,7 +319,8 @@ for (const [label, providers] of [
       );
     }
     assert.equal(entries().length, 1);
-    assert.deepEqual(await readStateFile(path.join(dir, 'state.json')), store.snapshot());
+    // The file keeps no findings about the sources; every start makes them again.
+    assert.deepEqual(await readStateFile(path.join(dir, 'state.json')), durableState(store.snapshot()));
   });
 
 test('an asynchronous handler uploads after the triggering Create has committed', async (t) => {

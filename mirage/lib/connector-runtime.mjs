@@ -49,6 +49,7 @@ import { recordHttpError, statusFromHttp } from './trace-store.mjs';
 import { stringifyExactJson } from './exact-numeric.mjs';
 import { contentText, headerValue, isContentObject, readContent, sendContent } from './http-content.mjs';
 import { cloneStateData } from './state-clone.mjs';
+import { sentHeaders } from './sent-header-names.mjs';
 
 // Own properties only, for the maps keyed by flow-author, connector or request text: a name such as constructor, __proto__
 // or toString is then not found, and a write defines that name as data instead of replacing a prototype.
@@ -909,13 +910,15 @@ async function sendLoopback({ method, url, headers, body }, context) {
   } finally {
     disarm();
   }
+  // The Http action of a flow; a code app, a canvas app and a custom connector read the answer in their own way.
+  const flowAction = context.httpAction === true && context.caller === 'flow';
   let answer;
   try {
     // A flow computes with exact numbers; a code app or canvas call reads plain JSON.
     answer = readContent(new Uint8Array(bytes), response.headers.get('content-type'), {
       exact: context.caller === 'flow',
       raw: context.rawContent === true,
-      flow: context.httpAction === true && context.caller === 'flow',
+      flow: flowAction,
     });
   } catch {
     fail('ProviderFailed', 'The local http service answered with invalid JSON.');
@@ -923,7 +926,7 @@ async function sendLoopback({ method, url, headers, body }, context) {
   const nextLink = nextLinkOf(answer);
   return {
     statusCode: response.status,
-    headers: Object.fromEntries(response.headers),
+    headers: flowAction ? sentHeaders(response) : Object.fromEntries(response.headers),
     body: answer,
     ...(nextLink ? { nextLink } : {}),
   };

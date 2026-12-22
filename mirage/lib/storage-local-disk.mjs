@@ -8,6 +8,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 import { ProviderError, STORAGE_OPERATIONS, validateKey } from './storage-provider.mjs';
 import { systemClock, systemIds } from './runtime-clock.mjs';
 import { keepFolder, keepOriginal } from './start-writes.mjs';
+import { waitOutSharingHold } from './record-file-lease.mjs';
 
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const INDEX_VERSION = 1;
@@ -102,7 +103,7 @@ export function createLocalDiskStorage({
     try {
       await durable(temp, JSON.stringify({ version: INDEX_VERSION, sequence, entries: Object.fromEntries(entries) }));
       await keepOriginal(within('index.json'));
-      await fs.rename(temp, within('index.json'));
+      await waitOutSharingHold(within('index.json'), () => fs.rename(temp, within('index.json')));
     } catch (error_) {
       await fs.rm(temp, { force: true }).catch(() => {});
       throw error_;
@@ -205,7 +206,7 @@ export function createLocalDiskStorage({
       // The object of a buffer that was not written may have been released since.
       received.temp ??= (await streamToTemp(received.body)).temp;
       await keepOriginal(target);
-      await fs.rename(received.temp, target);
+      await waitOutSharingHold(target, () => fs.rename(received.temp, target));
       writingTemps.delete(received.temp);
     }
   };
@@ -304,10 +305,11 @@ export function createLocalDiskStorage({
       const dir = stagingDir(key),
         name = blockName(options.blockId);
       const { temp, size } = await streamToTemp(body, options.signal);
+      const target = within('staging', path.basename(dir), name);
       try {
         await keepOriginal(dir);
         await fs.mkdir(dir, { recursive: true });
-        await fs.rename(temp, within('staging', path.basename(dir), name));
+        await waitOutSharingHold(target, () => fs.rename(temp, target));
         writingTemps.delete(temp);
       } finally {
         if (writingTemps.has(temp)) await discard(temp);

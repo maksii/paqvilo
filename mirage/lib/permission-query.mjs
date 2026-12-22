@@ -135,7 +135,7 @@ export function compilePermissionFetchXml(
     forceScopedDistinct = false,
     seedAliasesFromAuthoredLinks = false,
     liquidTag = false,
-    writeLinkedParents = false,
+    writeLinkedPermissions = false,
   } = {},
 ) {
   const tree = parseXmlDocument(xml, { root: 'fetch' });
@@ -200,11 +200,11 @@ export function compilePermissionFetchXml(
   }
   // The classic API lane constrains each authored linked table using
   // existential paths to its principal. The Liquid tag does so for a table under
-  // Parent permissions of a contact (recorded 2026-12-22). These paths come from
-  // source permissions, never a recorded query template.
+  // Contact permissions, or Parent permissions of a contact (recorded 2026-12-22).
+  // These paths come from source permissions, never a recorded query template.
   for (const ordinal of linkedPermissionOrdinals)
     compileLinkedPermission(context, ordinal, (entity, selected) => orderPermissionGrants(context, entity, selected));
-  if (writeLinkedParents && grants.length) writeParentPermissions(context);
+  if (writeLinkedPermissions && grants.length) writeLinkFilters(context);
   if (grants.some((grant) => (grant.scope ?? 'global') === 'global'))
     return finishPermissionQuery(context, true, grants);
   return compileScopedPermissionPaths(context, grants, rank);
@@ -334,12 +334,12 @@ function compileLinkedPermission(context, ordinal, orderedGrants) {
 }
 
 /**
- * Writes the Parent permissions of a joined table into its link, when every grant of the table leads to a contact. Other
- * scopes were not recorded and stay unwritten; the evaluator checks the rows of the table in both cases.
+ * Writes the permissions of a joined table into its link, when every grant of the table is a Contact permission or a
+ * Parent permission that leads to one (recorded 2026-12-22, two runs). Other scopes were not recorded and stay
+ * unwritten: the default pipeline still checks the rows of the table, the native-classic one does not.
  */
-function writeParentPermissions(context) {
-  const leadsToContact = (grant) =>
-    grant.scope === 'parent' && linkedGrantAncestor(grant, context.permissions)?.scope === 'contact';
+function writeLinkFilters(context) {
+  const leadsToContact = (grant) => linkedGrantAncestor(grant, context.permissions)?.scope === 'contact';
   for (const link of context.authoredLinks) {
     const grants = selectPermissionGrants(context, link.attrs.name, 'read');
     if (grants.length && grants.every(leadsToContact)) addLinkedAlternatives(context, link, grants);

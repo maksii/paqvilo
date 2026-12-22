@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { launchOf } from '../../lense/code-app-dev-servers.mjs';
 import { endProcessTree } from '../../lense/process-tree.mjs';
-import { onShutdownSignals, stopOwners } from '../../lense/signal-forwarding.mjs';
+import { exitStatus, onShutdownSignals, stopOwners } from '../../lense/signal-forwarding.mjs';
 import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 
@@ -99,7 +99,13 @@ function interruption({ timeoutMs, signal }) {
 
 /** An interrupted runner ends as it would have without the stage, unless it handles the signal itself. */
 function passOn(signal) {
-  if (!stopOwners(process, signal)) process.kill(process.pid, signal);
+  if (!stopOwners(process, signal)) {
+    try {
+      process.kill(process.pid, signal);
+    } catch {
+      process.exit(exitStatus(null, signal)); // Windows sends no SIGHUP or SIGBREAK to a process
+    }
+  }
   return Object.assign(new Error(`${CALL} was interrupted by ${signal}; the stage was ended.`), {
     code: 'STAGE_INTERRUPTED',
   });

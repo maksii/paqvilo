@@ -58,6 +58,25 @@ async function output(command, args, options) {
   return { status, stdout, stderr };
 }
 
+test(
+  'the Node options and startup hooks of a service keep running in any spelling on Windows (win32 only)',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const directory = await folder(t);
+    const preload = path.join(directory, 'own.cjs');
+    fs.writeFileSync(preload, 'globalThis.contosoPreload = "kept";');
+    const guard = guardFor(t, [], { toolchain: null });
+    const own = { Node_Options: '--require ' + JSON.stringify(preload), DotNet_Startup_Hooks: 'ContosoHook.dll' };
+    const env = guard.environment({ PATH: process.env.PATH, ...own }, [process.execPath]);
+    const call = `fetch(${JSON.stringify(EXTERNAL)}).catch((error) => console.log(JSON.stringify({
+      code: error.cause.code, preload: globalThis.contosoPreload, hooks: process.env.DOTNET_STARTUP_HOOKS })))`;
+    const { stdout, stderr } = await output(process.execPath, ['-e', call], { env });
+    const { hooks, ...result } = JSON.parse(stdout || stderr);
+    assert.deepEqual(result, { code: 'PAQVILO_OUTBOUND_REFUSED', preload: 'kept' });
+    assert.equal(hooks.split(path.delimiter).at(-1), 'ContosoHook.dll');
+  },
+);
+
 // The resolver is replaced, so that an unguarded call is recorded instead of leaving the machine.
 const nodeCalls = `
 import dns from 'node:dns';

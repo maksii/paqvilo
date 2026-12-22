@@ -447,8 +447,8 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
   /**
    * Format one OData entity. `projected` is the store projection (with
    * expanded navigation values); the stored row supplies lookups and version.
-   * Expanded collections carry row ETags. On observed keyed reads only the first
-   * level of single-valued expansions carries the related record's ETag. `listed` marks a row of a list.
+   * Expanded collections carry row ETags. On keyed reads only the first level of single-valued expansions carries
+   * the related record's ETag (recorded live 2026-12-15 and 2026-12-22). `listed` marks a row of a list.
    */
   function formatEntity(projected, mapping, { etag = true, expand = [], keyed = false, listed = false } = {}) {
     if (projected == null) return projected;
@@ -459,8 +459,7 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
       formatEntityProperty(out, mapping.idColumn, projected[mapping.idColumn], mapping, stored, new Map());
     // Only navigation properties named in $expand are expanded entities; a
     // single-valued navigation may share its name with the lookup column.
-    const lookupEtag = keyed && formatting.primaryKeyFirst === true;
-    const expanded = new Map((expand ?? []).map((spec) => [spec.navigation, { ...spec, lookupEtag }]));
+    const expanded = new Map((expand ?? []).map((spec) => [spec.navigation, { ...spec, lookupEtag: keyed }]));
     for (const key of Object.keys(projected)) {
       if (isPrivate(key) || key.includes('@')) continue;
       if (formatting.primaryKeyFirst && key === mapping.idColumn) continue;

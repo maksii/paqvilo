@@ -1,6 +1,6 @@
 // @test-kind contract: companion services and dev servers never outlive a killed or hung-up owner unnoticed.
 // Real CLI processes, real detached runtimes and real signals. Windows has no SIGHUP and no process groups; there the
-// launch wrapper ends its own tree when its owner is gone (test/code-app-dev-servers.test.mjs) and the records are
+// launch wrapper ends its own tree when its owner is gone (test/windows-process-trees.test.mjs) and the records are
 // covered with an injected platform in test/child-groups.test.mjs.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';

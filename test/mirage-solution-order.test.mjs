@@ -20,6 +20,7 @@ import {
 import { toolkitCommandHint } from './toolkit-cli.mjs';
 import { runtimeHost, runMirage } from './helpers/mirage-in-process.mjs';
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
+import { HOLDS_ON_WINDOWS, holdFile, withoutWaits } from '../mirage/test/support/held-file.mjs';
 import { ownStartedRuntimes } from './helpers/mirage-runtimes.mjs';
 import { boundedCommand, RUNTIME_COMMAND_HANG_GUARD_MS, SCENARIO_HANG_GUARD_MS } from './helpers/bounded-command.mjs';
 import { fileURLToPath } from 'node:url';
@@ -97,6 +98,33 @@ test('Solution roots are layered in their dependency order, whatever the order t
     /solutionOrder must be derived .* or explicit/,
   );
   assert.doesNotThrow(() => mirageSettings({ solutionOrder: 'explicit' }, 'sites.site.mirage'));
+});
+
+async function writtenProject(t) {
+  const site = workspace(t, (work) => ({ project: path.join(work, 'projects', 'held.project.yml') }));
+  const cfg = await loadConfig({ config: site.config }, {});
+  const { file } = await initProject(cfg, {});
+  return { cfg, file, written: fs.readFileSync(file, 'utf8') };
+}
+
+// @test-kind contract: mirage init --force replaces a project file that another program has open for a moment
+test('init waits for a program that has the project file open', HOLDS_ON_WINDOWS, async (t) => {
+  const { cfg, file, written } = await writtenProject(t);
+  fs.writeFileSync(file, '# edited\n' + written);
+  const held = holdFile(t, file);
+  await initProject(cfg, { force: true });
+  assert.equal(held.refusals, 2);
+  assert.equal(fs.readFileSync(file, 'utf8'), written);
+});
+
+// @test-kind contract: mirage init --force that cannot replace the project file keeps it and leaves no temporary file
+test('init that cannot replace the project file leaves no temporary file behind', async (t) => {
+  const { cfg, file, written } = await writtenProject(t);
+  withoutWaits(t);
+  holdFile(t, file, { times: Infinity });
+  await assert.rejects(initProject(cfg, { force: true }), { code: 'EPERM' });
+  assert.equal(fs.readFileSync(file, 'utf8'), written);
+  assert.deepEqual(fs.readdirSync(path.dirname(file)), [path.basename(file)]);
 });
 
 test('init writes solutionOrder derived with the solutions in dependency order; an explicit site keeps its list and is told the difference', async (t) => {

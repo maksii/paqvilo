@@ -18,15 +18,27 @@ const aborted = (error) => {
   return true;
 };
 /** The listeners, child processes and file watchers that this process keeps open. */
-async function handles() {
-  // Node lists a closed handle until its close callback has run. Those run after the immediates of a turn, so the
-  // second immediate is the first one that sees the result.
-  for (let turn = 0; turn < 2; turn++) await new Promise((resolve) => setImmediate(resolve));
+const handles = () => {
   const kinds = ['TCPServerWrap', 'ProcessWrap', 'FSEventWrap'];
   return process
     .getActiveResourcesInfo()
     .filter((name) => kinds.includes(name))
     .sort();
+};
+/**
+ * Resolves when no handle is open beyond those of `before`. Node lists a closed handle until the system has returned
+ * its pending request, which takes Windows a varying number of turns, and the helper that reads this process's start
+ * time there ends by itself. A handle that stays open runs into the test's timeout.
+ */
+async function released(t, before, message) {
+  const extra = () => {
+    const known = [...before];
+    return handles().filter((name) => !known.includes(name) || known.splice(known.indexOf(name), 1).length === 0);
+  };
+  while (extra().length) {
+    if (t.signal.aborted) return t.diagnostic(`${message}: ${extra()}`);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
 }
 const files = async (folder) => (await fs.readdir(folder, { recursive: true })).sort();
 
@@ -35,7 +47,7 @@ for (const kind of ['site', 'project'])
     const fixture = await sources(t);
     const stateFile = path.join(fixture.root, 'state', 'state.json');
     const options = { ...fixture[kind], stateFile, stateDir: path.join(fixture.root, 'toolkit') };
-    const before = await handles();
+    const before = handles();
     const phases = [];
     const complete = await createSimulator({ ...options, onStartup: ({ phase }) => phases.push(phase) });
     ownedFixture(t).add(() => complete.close());
@@ -54,7 +66,7 @@ for (const kind of ['site', 'project'])
         assert.equal(error.cleanupErrors, undefined, stopAt);
         return aborted(error);
       });
-      assert.deepEqual(await handles(), before, `no handle stays open after ${stopAt}`);
+      await released(t, before, `still open after ${stopAt}`);
       assert.deepEqual(await files(fixture.temporary), left.temporary, `no temporary file after ${stopAt}`);
       assert.deepEqual(await files(options.stateDir), left.toolkit, `no record of a process after ${stopAt}`);
     }
@@ -84,12 +96,12 @@ for (const kind of ['site', 'project', 'shared organization'])
         }),
     );
     const fixture = await sources(t, [service(`http://127.0.0.1:${gate.address().port}/`, 'never')]);
-    const before = await handles();
+    const before = handles();
     const starting = createSimulator({ ...fixture[kind], watch: false, signal: controller.signal });
     await assert.rejects(starting, aborted);
     assert.ok(pid > 0, 'the service ran');
     assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
-    assert.deepEqual(await handles(), before);
+    await released(t, before, 'still open');
     assert.deepEqual(await files(fixture.temporary), ['.keep']);
   });
 
@@ -169,7 +181,7 @@ test('starts that share a signal leave no listener on it', async (t) => {
 
 test('aborting the start of a second portal closes the first one', async (t) => {
   const { root } = await sources(t);
-  const before = await handles();
+  const before = handles();
   const controller = new AbortController();
   let started = 0;
   const starting = createSimulator({
@@ -181,7 +193,7 @@ test('aborting the start of a second portal closes the first one', async (t) => 
   });
   await assert.rejects(starting, aborted);
   assert.equal(started, 2, 'the first portal was listening');
-  assert.deepEqual(await handles(), before);
+  await released(t, before, 'still open');
 });
 
 test('createMirageContext rejects at each phase, and does not pass its signal to the runtimes it starts', async (t) => {
@@ -205,7 +217,7 @@ test('createMirageContext rejects at each phase, and does not pass its signal to
 
 test('preflight and importSolutionData reject when the signal aborts while they read', async (t) => {
   const { root } = await sources(t);
-  const before = await handles();
+  const before = handles();
   const roots = [path.join(root, 'solution')];
   const reading = new AbortController();
   const pack = {
@@ -225,7 +237,7 @@ test('preflight and importSolutionData reject when the signal aborts while they 
   const imported = importSolutionData(roots, { signal: importing.signal });
   importing.abort(REASON);
   await assert.rejects(imported, aborted);
-  assert.deepEqual(await handles(), before);
+  await released(t, before, 'still open');
 });
 
 test('an aborted signal rejects before anything is read, and another value is refused', async () => {

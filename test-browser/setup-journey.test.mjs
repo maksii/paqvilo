@@ -386,6 +386,10 @@ test('setup journey: template, stage rail, packs, setting editor, restart comman
     .filter({ hasText: 'Power Pages site' })
     .waitFor();
   const verify = page.locator('#guidance');
+  assert.match(
+    await verify.textContent(),
+    /npx paqvilo mirage dev --config paqvilo\.config\.yml --site invented-portal locally, or npx paqvilo lense dev --config/,
+  );
   await stageLink(page, /^Start & check/).click();
   assert.match(
     await verify.getByRole('link', { name: /View simulation capabilities/ }).getAttribute('href'),

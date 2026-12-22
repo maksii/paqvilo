@@ -834,6 +834,75 @@ test('Quick setup keeps a draft through preview start, rejection, a live poll an
   assert.equal(await page.locator('#quick-data [value=local-state]').isChecked(), true, 'Cancel discarded the draft');
 });
 
+// @test-kind contract: a start that takes too long has a way out in the page, and a failed cancel leaves it running.
+test('Quick setup cancels a running start and offers the start again', async (t) => {
+  const server = await quickProject(t);
+  const page = await newPage(t, server.url);
+  const polls = await holdPreviewPolls(t, page);
+  const at = new Date().toISOString();
+  const stopping = { action: 'stop', site: 'example', state: 'running', step: 'stop', pid: 102, at };
+  const answers = [
+    { status: 500, json: { error: { message: 'Fixture could not stop the start.' } } },
+    { status: 202, json: { operation: stopping } },
+  ];
+  const posted = [];
+  await page.route('**/_setup/api/preview', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    posted.push(route.request().postDataJSON());
+    await route.fulfill(answers.shift());
+  });
+  await page.goto(server.url);
+  await opened(page);
+  const running = { action: 'restart', site: 'example', state: 'running', pid: 101, at };
+  const cancel = page.locator('#quick-run').getByRole('button', { name: 'Cancel start' });
+  await polls.handled((data) => ({ ...data, operation: { ...running, step: 'stop', cancellable: false } }));
+  await page.locator('#quick-run').getByText('Stopping the preview…').waitFor();
+  assert.equal(await cancel.count(), 0, 'a stop ends by itself');
+  await polls.handled((data) => ({ ...data, operation: { ...running, step: 'start', cancellable: true } }));
+  await cancel.click();
+  await setupNotice(page, 'Fixture could not stop the start.');
+  await page.locator('#quick-run').getByText('Starting the preview…').waitFor();
+  await cancel.click();
+  await page.locator('#quick-run').getByText('Stopping the preview…').waitFor();
+  await polls.handled((data) => ({ ...data, operation: { ...stopping, state: 'done' } }));
+  await setupNotice(page, 'Preview stopped.');
+  await page.locator('#quick-run [data-preview=start]').waitFor();
+  assert.deepEqual(posted, Array(2).fill({ action: 'stop', site: 'example' }));
+});
+
+// @test-kind contract: a start of another project says whose it is, and only the page of that project can cancel it.
+test('Quick setup names the start of another project and waits for it', async (t) => {
+  const server = await quickProject(t);
+  const page = await newPage(t, server.url);
+  const polls = await holdPreviewPolls(t, page);
+  await page.goto(server.url);
+  await opened(page);
+  const at = new Date().toISOString();
+  const running = {
+    action: 'start',
+    site: 'example',
+    state: 'running',
+    step: 'start',
+    pid: 101,
+    at,
+    cancellable: true,
+  };
+  const run = page.locator('#quick-run');
+  const cancel = run.getByRole('button', { name: 'Cancel start' });
+  await polls.handled((data) => ({ ...data, operation: running }));
+  await cancel.waitFor();
+  await page.locator('#quick-site').selectOption('other');
+  await run.getByText('Starting the preview of example…').waitFor();
+  assert.equal(await cancel.count(), 0);
+  const elsewhere = { ...running, site: null, configuration: 'second.project.json', cancellable: false };
+  await polls.handled((data) => ({ ...data, operation: elsewhere }));
+  await run.getByText('Starting the preview of second.project.json…').waitFor();
+  assert.equal(await cancel.count(), 0);
+  await polls.handled((data) => ({ ...data, operation: { ...running, state: 'done', cancellable: undefined } }));
+  await setupNotice(page, 'Preview of example started.');
+  await run.locator('.quick-busy').waitFor({ state: 'detached' });
+});
+
 test('a preview poll during a Stop press cannot retarget the click to a different profile', async (t) => {
   const work = await temporary(t);
   await prepareProject(work, { name: 'press-stop', sites: ['example'], noPack: true });

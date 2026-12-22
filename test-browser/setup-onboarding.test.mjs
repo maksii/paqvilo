@@ -196,3 +196,31 @@ test('saving a new sourceRoot refreshes the available exports in Quick setup', a
   await page.locator('#quick-files [data-quick-edit=files]').click();
   assert.equal(await page.locator('[data-form=quick-files] [name=solution]').count(), 2);
 });
+
+test(
+  'a folder pasted from "Copy as path" of the Windows Explorer is saved without its quotes',
+  { skip: process.platform !== 'win32' && 'a quote can belong to a folder name on other systems' },
+  async (t) => {
+    const { page, url, directory, read } = await workspace(
+      t,
+      { sourceRoot: '..', sites: { north: { source: 'north', environments: { local: 'http://127.0.0.1:8787' } } } },
+      false,
+    );
+    const root = path.dirname(directory);
+    await page.getByRole('button', { name: 'All settings' }).click();
+    await page.goto(url + '#portals');
+    const form = page.locator('[data-form=files]');
+    await form.locator('[name=source]').fill(`"${path.join(root, 'south')}"`);
+    await form.locator('[name=solutions]').fill(`core\n"${path.join(root, 'extension')}"`);
+    await form.getByRole('button', { name: /^Save/ }).click();
+    await setupNotice(page, /Saved/);
+    const { source, mirage } = (await read()).sites.north;
+    assert.equal(source, path.join(root, 'south'));
+    assert.deepEqual(mirage.solutionRoots, ['core', path.join(root, 'extension')]);
+    await page.goto(url + '#settings');
+    await page.locator('#settings-source-root').fill(`"${root}"`);
+    await page.locator('[data-form=settings] [type=submit]').click();
+    await setupNotice(page, /Saved/);
+    assert.equal((await read()).sourceRoot, root);
+  },
+);

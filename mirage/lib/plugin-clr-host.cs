@@ -508,7 +508,47 @@ public static class PaqviloPluginHost {
  static readonly Dictionary<string,Assembly> Plugins=new Dictionary<string,Assembly>(StringComparer.Ordinal);
  static Assembly LoadPlugin(string file){var full=Path.GetFullPath(file);lock(Plugins){Assembly loaded;if(!Plugins.TryGetValue(full,out loaded))Plugins[full]=loaded=new PluginLoadContext().LoadFromAssemblyPath(full);return loaded;}}
 #else
- static Assembly LoadPlugin(string file){return Assembly.LoadFrom(file);}
+ // UnsafeLoadFrom: LoadFrom refuses a file on a share whose server name has a dot, which Windows counts as the Internet.
+ // The file is a verified copy of an assembly the project already trusts.
+ static Assembly LoadPlugin(string file){return Assembly.UnsafeLoadFrom(file);}
+ // The simple names of the assemblies of a pluginSandboxAssemblies folder: a reference to one binds its exact version only.
+ static volatile string[] ExactVersions=new string[0];
+ // .NET Framework binds a strong-named reference to its exact version. An application redirects older references to the
+ // version it ships in its configuration file (Learn: "Redirect assembly versions"), but a plug-in has none: the sandbox
+ // supplies the SDK in its own version and extracts the assemblies of a plug-in package beside the plug-in (Learn: "Build
+ // and package plug-in code"; it does not say how the sandbox treats versions). Here a reference accepts a newer version
+ // of the same assembly beside the host, as on modern .NET.
+ // This event is raised only for a reference .NET Framework could not bind itself. A configuration file applies before it.
+ // The host's own (plugin-clr.mjs writeSdkRedirects) names the SDK only: a redirect of every assembly would put a package's
+ // System.Net.Http, which can have its own transport, in place of the one the HTTP check covers.
+ //
+ // The host is the last resort: a plug-in that embeds an assembly and loads it in its own handler keeps getting that copy.
+ // .NET Framework asks the handlers in the order they were added, and a plug-in can add one at any time, so each one is
+ // asked from here first. Only the field of the event lists them.
+ static readonly FieldInfo Handlers=typeof(AppDomain).GetField("_AssemblyResolve",BindingFlags.NonPublic|BindingFlags.Instance);
+ static readonly ResolveEventHandler LastResort=ResolveNewer;
+ static Assembly ResolveNewer(object sender,ResolveEventArgs request){
+  try{foreach(ResolveEventHandler handler in ((Delegate)Handlers.GetValue(AppDomain.CurrentDomain)).GetInvocationList()){var own=handler==LastResort?null:handler(sender,request);if(own!=null)return own;}}
+  // As in .NET Framework, no other handler is asked after one that throws, and its exception is the reason of the failure.
+  catch(Exception){var supplied=Newer(request.Name);if(supplied==null)throw;return supplied;}
+  return Newer(request.Name);
+ }
+ static Assembly Newer(string name){
+  // Type.GetType and Assembly.Load take any text. The host has no file for one that is no assembly name or no file name.
+  AssemblyName wanted;try{wanted=new AssemblyName(name);}catch(Exception){return null;}
+  if(wanted.Name.IndexOfAny(Path.GetInvalidFileNameChars())>=0)return null;
+  var file=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,wanted.Name+".dll");AssemblyName found;
+  // .NET Framework finds no assembly at a path of 260 characters or more. Only a reference that is used gets here.
+  if(file.Length>=260&&Directory.GetFiles(AppDomain.CurrentDomain.BaseDirectory).Contains(file,StringComparer.OrdinalIgnoreCase))throw new DependencyPathTooLong("Could not load "+wanted.Name+".dll: its path is "+file.Length+" characters long. Use a shorter project or cache path.");
+  if(wanted.Version==null||ExactVersions.Contains(wanted.Name,StringComparer.OrdinalIgnoreCase))return null;
+  try{found=AssemblyName.GetAssemblyName(file);}catch(Exception){return null;}
+  if(found.Version<=wanted.Version||Token(found)!=Token(wanted))return null;
+  // After a null reference in a handler, a caught one included, .NET Framework ignores the answer. Another exception that is
+  // thrown and caught lifts that.
+  try{throw new FileNotFoundException();}catch(FileNotFoundException){}
+  return Assembly.Load(found);
+ }
+ static string Token(AssemblyName name){return BitConverter.ToString(name.GetPublicKeyToken()??new byte[0]);}
 #endif
  static EntityImageCollection Images(object value){var result=new EntityImageCollection();foreach(var pair in Map(value))result[pair.Key]=(Entity)Decode(pair.Value);return result;}
  public static int Main(string[] args){
@@ -530,6 +570,9 @@ public static class PaqviloPluginHost {
   System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
 #endif
   Input=new StreamReader(Console.OpenStandardInput(),new System.Text.UTF8Encoding(false));Output=new StreamWriter(Console.OpenStandardOutput(),new System.Text.UTF8Encoding(false));Console.SetOut(TextWriter.Null);Console.SetError(TextWriter.Null);
+#if !PAQVILO_CORECLR
+  AppDomain.CurrentDomain.AssemblyResolve+=LastResort;
+#endif
   SandboxCulture();InstallOutboundPolicy();SequentialGuids();Send(new {kind="ready"});
   // The reader routes SDK answers to their waiting callers and runs every invocation on its own thread, so a nested Execute
   // enters this process while its caller waits in an SDK call (native depth: nested steps run on the same worker process).
@@ -814,10 +857,15 @@ public static class PaqviloPluginHost {
 #endif
   System.Net.WebRequest.DefaultWebProxy=proxy;
  }
+ // .NET Framework can wrap the exception of a handler, and a static initializer that needs the dependency hides it.
+ sealed class DependencyPathTooLong:PathTooLongException{public DependencyPathTooLong(string message):base(message){}}
  static int ExecuteLine(Dictionary<string,object> input){
   InvocationLease lease=null;bool pluginExecuting=false;var invocationId=Get(input,"invocationId") as string;try{
    PinUtc();InstallSandboxCultures();var context=Map(Get(input,"context")).ToDictionary(p=>p.Key,p=>Decode(p.Value));context["InputParameters"]=Decode(Get(input,"inputParameters"));context["OutputParameters"]=Decode(Get(input,"outputParameters"));context["SharedVariables"]=Decode(Get(input,"sharedVariables"));context["PreEntityImages"]=Images(Get(input,"preImages"));context["PostEntityImages"]=Images(Get(input,"postImages"));
    Outbound.Value=new OutboundPolicy(invocationId,Get(input,"outboundRewrites"));
+#if !PAQVILO_CORECLR
+   ExactVersions=Array(Get(input,"exactAssemblies")).Cast<string>().ToArray();
+#endif
    lease=new InvocationLease(context,invocationId);var assembly=LoadPlugin(Str(input,"assembly"));lease.Plugin=assembly;var expected=Str(input,"expectedAssemblyName");if(expected.Length>0&&assembly.GetName().Name!=expected)throw Unsupported("CLR assembly identity differs from the exported registration.");var type=assembly.GetType(Str(input,"typeName"),true);
    // Debug is a trusted local descriptor opt-in. Gate before construction so constructor and Execute breakpoints bind.
    if(Object.Equals(Get(input,"debug"),true)&&!Debugger.IsAttached){Send(new {kind="debug-wait",invocationId=invocationId,pid=Process.GetCurrentProcess().Id});while(!Debugger.IsAttached)Thread.Sleep(50);}
@@ -830,7 +878,7 @@ public static class PaqviloPluginHost {
    pluginExecuting=true;((IPlugin)plugin).Execute(new Services(context,lease));
 #endif
    pluginExecuting=false;var parameters=(ParameterCollection)context["InputParameters"];Send(new {kind="result",invocationId=invocationId,target=parameters.Contains("Target")?Wire(parameters["Target"]):null,inputParameters=Wire(parameters),outputParameters=Wire(context["OutputParameters"]),sharedVariables=Wire(context["SharedVariables"]),assemblyFullName=type.Assembly.FullName,sdkFullName=typeof(IPlugin).Assembly.FullName});return 0;
-  }catch(Exception cause){while(cause is TargetInvocationException&&cause.InnerException!=null)cause=cause.InnerException;var plugin=cause as InvalidPluginExecutionException;var fault=cause as FaultException<OrganizationServiceFault>;var detail=fault==null?null:fault.Detail;int callbackCode=0;bool callback=lease!=null&&lease.TryError(cause,out callbackCode);Send(new {kind="failure",invocationId=invocationId,duringPluginExecute=pluginExecuting,pluginException=plugin!=null,code=cause is NotSupportedException&&(!pluginExecuting||IsAdapterUnsupported(cause))?"LocalPluginSdkUnsupported":"PluginValidation",message=cause.Message,exceptionType=cause.GetType().FullName,errorCode=plugin!=null?(object)plugin.ErrorCode:detail!=null?(object)detail.ErrorCode:callback?(object)callbackCode:null,operationStatus=plugin==null?null:plugin.Status.ToString(),exceptionDetails=plugin!=null?(object)plugin.ExceptionDetails:detail!=null?(object)detail.ErrorDetails:null});return 1;}finally{if(lease!=null)lease.Close();}
+  }catch(Exception cause){while(cause is TargetInvocationException&&cause.InnerException!=null)cause=cause.InnerException;if(cause is FileLoadException||cause is TypeInitializationException)cause=cause.GetBaseException() as DependencyPathTooLong??cause;var plugin=cause as InvalidPluginExecutionException;var fault=cause as FaultException<OrganizationServiceFault>;var detail=fault==null?null:fault.Detail;int callbackCode=0;bool callback=lease!=null&&lease.TryError(cause,out callbackCode);Send(new {kind="failure",invocationId=invocationId,duringPluginExecute=pluginExecuting,pluginException=plugin!=null,code=cause is NotSupportedException&&(!pluginExecuting||IsAdapterUnsupported(cause))?"LocalPluginSdkUnsupported":"PluginValidation",message=cause.Message,exceptionType=cause.GetType().FullName,errorCode=plugin!=null?(object)plugin.ErrorCode:detail!=null?(object)detail.ErrorCode:callback?(object)callbackCode:null,operationStatus=plugin==null?null:plugin.Status.ToString(),exceptionDetails=plugin!=null?(object)plugin.ExceptionDetails:detail!=null?(object)detail.ErrorDetails:null});return 1;}finally{if(lease!=null)lease.Close();}
  }
 }
 #if PAQVILO_IDENTITY

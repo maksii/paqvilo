@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DataError } from './data-error.mjs';
-import { restrictToCurrentUser, VAULT_KEY_FILE } from './flow-vault.mjs';
+import { restrictToCurrentUserAsync, VAULT_KEY_FILE } from './flow-vault.mjs';
 import { assertKnownOptions } from './known-options.mjs';
 import { assertOfflineState, SESSION_FILE } from './offline-state.mjs';
 import { copyRecordDirectory, NO_LINKS, renameThroughSharingHoldsAsync } from './record-file-lease.mjs';
@@ -109,7 +109,7 @@ async function copyContent(from, to, durable) {
 async function copyKey(from, to, durable) {
   if (process.platform === 'win32') {
     await fs.writeFile(to, '', { flag: 'wx' });
-    restrictToCurrentUser(to);
+    await restrictToCurrentUserAsync(to);
     await fs.writeFile(to, await fs.readFile(from));
   } else {
     await fs.copyFile(from, to);

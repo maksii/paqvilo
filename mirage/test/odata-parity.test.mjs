@@ -745,7 +745,9 @@ test('$expand of single- and collection-valued navigation properties with nested
     `/_api/accounts(${G(1)})?$select=name&$expand=primarycontactid($select=fullname),contact_customer_accounts($select=fullname;$orderby=fullname desc;$top=1)`,
   );
   assert.equal(body.name, 'Contoso');
-  assert.deepEqual(body.primarycontactid, { fullname: 'Ada Lovelace', contactid: G(11) });
+  const { '@odata.etag': version, ...contact } = body.primarycontactid;
+  assert.deepEqual(contact, { fullname: 'Ada Lovelace', contactid: G(11) });
+  assert.match(version, /^W\/"\d+"$/);
   assert.equal(body.contact_customer_accounts.length, 1);
   assert.equal(body.contact_customer_accounts[0].fullname, 'Bob Stone');
   assert.match(body.contact_customer_accounts[0]['@odata.etag'], /^W\/"\d+"$/);
@@ -836,11 +838,10 @@ test('observed expansion validation preserves the related table permission refus
   assert.equal(response.body.error.code, '90040120');
 });
 
-// @test-kind observation: 2026-12-15 linked portal account and contact reads, expand-parent, expand-primary, expand-recursive and expand-list-parent.
-test('observed keyed reads add the related ETag only to the first lookup level', async (t) => {
-  const { json } = await start(t, {
-    observed: { webApiReadResponse: 'jsonnet-indented', evidence: 'Linked lookup fixture' },
-  });
+// @test-kind observation: 2026-12-15 linked portal account and contact reads, expand-parent, expand-primary, expand-recursive and expand-list-parent; the same on another site 2026-12-22, two runs (replay suite upstream-parent-without-read, line-L1-expand).
+test('keyed reads add the related ETag only to the first lookup level, whatever the JSON format', async (t) => {
+  const indented = { webApiReadResponse: 'jsonnet-indented', evidence: 'Linked lookup fixture' };
+  const { json } = await start(t, { observed: indented });
   const account = `/_api/accounts(${G(1)})`;
   const contact = `/_api/contacts(${G(11)})`;
   const expand = '?$select=name&$expand=primarycontactid($select=fullname;$expand=parentcustomerid($select=name))';
@@ -859,6 +860,12 @@ test('observed keyed reads add the related ETag only to the first lookup level',
   assert.equal(list.status, 200);
   assert.equal(list.body.value[0].primarycontactid.contactid, G(11));
   assert.equal(Object.hasOwn(list.body.value[0].primarycontactid, '@odata.etag'), false);
+  const plain = await start(t);
+  const { primarycontactid } = (await plain.json(account + expand)).body;
+  assert.equal(primarycontactid['@odata.etag'], (await plain.json(contact + '?$select=fullname')).body['@odata.etag']);
+  assert.equal(Object.hasOwn(primarycontactid.parentcustomerid, '@odata.etag'), false);
+  const rows = (await plain.json('/_api/accounts' + expand)).body.value;
+  assert.ok(rows.every((row) => !Object.hasOwn(row.primarycontactid ?? {}, '@odata.etag')));
 });
 
 // @test-kind observation: 2026-12-15 linked portal expand-list-children and expand-children, inverse lookup annotation order.

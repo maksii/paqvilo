@@ -200,9 +200,9 @@ test('ordinary row-filtered Liquid still requires a readable N:N endpoint', asyn
   assert.equal(denied.status, 403, await denied.text());
 });
 
-test('classic portal Web API still checks the row grant on the mapped N:N endpoint', async (t) => {
+test('classic Liquid and portal Web API check the row grant on the mapped N:N endpoint', async (t) => {
   const site = await staffSite(t, nativeClassic, true);
-  assert.deepEqual(await page(site, 'projection'), [{ id: ownContact, label: 'Sample team' }]);
+  assert.deepEqual(await page(site, 'projection'), []);
   const xml = teamQuery({ projection: '<attribute name="x_name"/>' });
   const filtered = await api(site, 'contacts', xml);
   assert.equal(filtered.status, 200);
@@ -210,6 +210,7 @@ test('classic portal Web API still checks the row grant on the mapped N:N endpoi
   await site.sim.store.transact(() => {
     site.sim.store.state.tables.x_team[0].x_ownerid = ownContact;
   });
+  assert.deepEqual(await page(site, 'projection'), [{ id: ownContact, label: 'Sample team' }]);
   const allowed = await api(site, 'contacts', xml);
   assert.equal(allowed.status, 200);
   const [{ contactid, 'team.x_name': name }] = (await allowed.json()).value;

@@ -144,13 +144,26 @@ test('a malformed JSON or YAML input file is refused without quoting its content
   }
 });
 
-test('the JSON file of an option may start with a byte order mark', async (t) => {
-  const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mirage-json-mark-'));
-  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+// @test-kind contract: the JSON file of an option and a project file are read as an editor saved them, or refused by name
+test('a JSON option file and a JSON project file accept a byte order mark and are refused by name as UTF-16', async (t) => {
   const { readJsonOption } = await import('../lib/path-options.mjs');
-  const file = path.join(dir, 'scenario.json');
-  await fs.writeFile(file, '\uFEFF{"steps":[]}');
-  assert.deepEqual(await readJsonOption('scenario', file), { steps: [] });
+  const { loadProjectConfig } = await import('../lib/project-config.mjs');
+  const { readInputJson } = await import('../../lense/dataverse/input-file.mjs');
+  const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mirage-json-encoding-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'mirage.project.json');
+  const text = JSON.stringify({ version: 2, runtime: { kind: 'dataverse-api' } });
+  await fs.writeFile(file, '\uFEFF' + text);
+  assert.deepEqual(await readJsonOption('plan', file), JSON.parse(text));
+  assert.deepEqual(await readInputJson(file, 'manifest'), JSON.parse(text));
+  assert.equal((await loadProjectConfig(file, { checkSources: false })).runtime.kind, 'dataverse-api');
+  await fs.writeFile(file, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]));
+  for (const read of [
+    () => readJsonOption('plan', file),
+    () => readInputJson(file, 'manifest'),
+    () => loadProjectConfig(file, { checkSources: false }),
+  ])
+    await assert.rejects(read(), { message: `${file} is saved as UTF-16. Save it as UTF-8.` });
 });
 
 test('a negative number after a numeric option gets the option validation, not the parser text', async () => {

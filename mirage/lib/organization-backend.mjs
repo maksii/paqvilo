@@ -1,4 +1,5 @@
 import { runPluginPhase, pluginStepMatchesEntity, pluginPhaseRequiresCheckpoint } from './exported-plugins.mjs';
+import { buildFailureNote } from './clr-toolchain.mjs';
 import { prepareClrRuntime, closeClrHostPool, releaseClrRuntime, settleClrReleases } from './plugin-clr.mjs';
 import { releaseUploadedRuntime } from './plugin-uploaded.mjs';
 import { createAsyncPluginRunner } from './plugin-async.mjs';
@@ -104,7 +105,7 @@ export async function createOrganizationBackend({
       runtimes.set(item.id, runtime);
       if (!handedIn.has(runtime)) prepared.add(runtime);
     } catch (error) {
-      diagnostic({ code: 'PLUGIN_CLR_PREPARATION_FAILED', stepId: item.id, message: error.message });
+      diagnostic({ code: 'PLUGIN_CLR_PREPARATION_FAILED', stepId: item.id, message: buildFailureNote(error) });
     }
   // Row-triggered flows reach connector actions through the host's connector runtime (organization-host.mjs).
   const triggerRunner = createFlowTriggerRunner({

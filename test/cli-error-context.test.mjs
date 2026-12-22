@@ -4,8 +4,11 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import net from 'node:net';
+import path from 'node:path';
+import { askWindowsRefusal } from '../mirage/lib/loopback-port.mjs';
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import { unknownNameError } from '../lense/cli-contract.mjs';
+import { workspace } from './helpers/mirage-in-process.mjs';
 import { contosoCatalogue, smallPortal } from './helpers/small-portal.mjs';
 
 const twoProfiles = contosoCatalogue({
@@ -167,6 +170,22 @@ test('a port in use names the port, --port 0 and whoami', async (t) => {
     assert.ok(stderr.includes(`paqvilo mirage whoami --url http://127.0.0.1:${port} `), stderr);
     assert.doesNotMatch(stderr, /EADDRINUSE/);
   }
+});
+
+test('a port that Windows refuses names its causes, not a Mirage session to stop', async (t) => {
+  const work = await workspace(t);
+  work.host.portAvailable = async () => false;
+  work.host.portRefusal = (port) => askWindowsRefusal(port, { platform: 'win32', codeOf: async () => 'EACCES' });
+  const config = path.join(work.directory, 'paqvilo.config.yml');
+  await work.writeCatalogue(config);
+  const { status, stderr } = await work.run(['mirage', 'start', '--config', config, '--port', '50450']);
+  assert.equal(status, 1);
+  assert.match(
+    stderr,
+    /^paqvilo: Windows refuses port 50450 .*another program holds it exclusively.* Pass --port 0 \(any free port\) or another --port\.$/m,
+  );
+  assert.doesNotMatch(stderr, /another process|stop that session/);
+  assert.deepEqual(work.host.launches, []);
 });
 
 test(

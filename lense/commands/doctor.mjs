@@ -7,10 +7,11 @@ import { OverlaySession } from '../session.mjs';
 import { GIT_MISSING_MESSAGE, gitMarkerExists } from '../git.mjs';
 import { mirageReadiness } from './mirage.mjs';
 import { observedText } from '../../mirage/admin/observed-text.mjs';
+import { stripByteOrderMark } from '../local-file.mjs';
 import { duplicateYamlDiagnostics } from '../yaml-diagnostics.mjs';
 import { scaffoldWarning } from '../project-check.mjs';
 import YAML from 'yaml';
-import { jsonErrorLocation } from '../../mirage/lib/json-diagnostics.mjs';
+import { jsonErrorLocation } from '../json-diagnostics.mjs';
 import { validateAnalysisPolicy } from '../analysis/index.mjs';
 import {
   analysisBudget,
@@ -54,7 +55,7 @@ function addProfileDiagnostic(diagnostics, sourceDir, file, bound, code, line = 
 }
 
 function inspectProfileFile(file, sourceDir, bound, diagnostics) {
-  const source = fs.readFileSync(file, 'utf8');
+  const source = stripByteOrderMark(fs.readFileSync(file, 'utf8'));
   if (/\.json$/i.test(file)) {
     try {
       JSON.parse(source);

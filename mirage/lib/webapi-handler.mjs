@@ -2138,7 +2138,8 @@ function shapeEntity(t, policy, mapping, projected, { fill = false, expand = nul
   const formatted = t.formatter.formatEntity(projected, mapping, {
     etag: true,
     expand: specs,
-    keyed: t.target?.kind === 'entity',
+    // The answer to a write that returns its row is not recorded with an expanded lookup and keeps it without a version.
+    keyed: t.target?.kind === 'entity' && t.req.method === 'GET',
     listed,
   });
   if (fill) fillDeclaredColumns(t, formatted, policy, mapping);

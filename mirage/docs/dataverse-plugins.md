@@ -651,7 +651,9 @@ On first run Mirage writes the stored bytes, with the package's other `lib/` ass
 into an owned directory under the project's ignored `.paqvilo/plugin-assemblies`, and compiles the host there. Steps on
 the same content share it; changed content is prepared again; a deleted step, assembly or package closes its runtime and
 removes the directory. A step that runs at that moment ends in the version it started in; new calls run the new one. Only
-the stored bytes (with the package's assemblies) and the SDK are loaded, and every run checks the prepared files again.
+the stored bytes (with the package's assemblies) and the SDK are loaded, and every run checks the prepared files again. The
+project folder may be reached through a link, such as a Windows junction. A link in the project's own path to that
+directory is refused.
 
 A stop removes the directories of its runtime. A killed runtime leaves them, and the next start removes them. An
 `owner-<tag>.json` file beside them records the host, PID and start time of their process, so the directories of a running
@@ -676,8 +678,9 @@ the last start of the system.
 `Microsoft.Xrm.Sdk.dll` is found through `PAQVILO_XRM_SDK` (a path; a missing file fails rather than falling back), then
 the newest `microsoft.crmsdk.coreassemblies/<version>/lib/net462` in the NuGet packages folder (`NUGET_PACKAGES`, else
 `~/.nuget/packages`), then the toolkit checkout's `.paqvilo/ci/sdk-reference/reference/lib/net462` (restored by
-`npm run ci:prepare`). A `Microsoft.Crm.Sdk.Proxy.dll` beside it is supplied too. Microsoft assemblies are not
-distributed with the toolkit.
+`npm run ci:prepare`). A `Microsoft.Crm.Sdk.Proxy.dll` beside it is supplied too. Use version 9.0.2.49 or later of the
+package: the host implements `IPluginExecutionContext4`, which older versions such as 9.0.2.42 do not have. Microsoft
+assemblies are not distributed with the toolkit.
 
 The host is a small C# program. On Windows the .NET Framework 4 compiler builds it and it runs on the .NET Framework, as
 Dataverse runs plug-ins. On macOS and Linux a [.NET SDK](https://dot.net) 10 or later builds it and it runs on .NET 10
@@ -718,6 +721,29 @@ looks in the NuGet global packages folder and uses the .NET SDK to restore that 
 use, or on Windows without a .NET SDK, restore it ahead of time. Windows uses the `net45` DLL and modern .NET uses
 `net6.0`. A package continues to supply its own dependencies.
 
+A reference to an older version of the SDK, of an assembly in the package or of this `Newtonsoft.Json` binds the version
+that is supplied, so a plug-in built with an earlier SDK runs here and a package needs no binding redirects. A reference
+to a newer version than the supplied one is refused. On Windows this applies to assemblies with a strong name only:
+without one, .NET Framework ignores the version and binds the supplied file. An assembly .NET Framework has itself, such
+as `System.Net.Http`, comes from there and not from the package.
+
+A plug-in can embed an assembly and load it in its own `AppDomain.AssemblyResolve` handler. On Windows that handler is
+asked before an older reference with a strong name gets the supplied version, so the plug-in keeps its own copy. On macOS
+and Linux .NET binds the supplied version first and asks the handler only when none fits.
+
+`Microsoft.Xrm.Sdk`, `Microsoft.Xrm.Sdk.Workflow` and `Microsoft.Crm.Sdk.Proxy` are the exception. An older reference to
+one of them gets the supplied version on every platform, also when the plug-in brings its own copy: the host's objects
+have the types of the supplied version only. On Windows a configuration file beside the host redirects these references.
+
+When the plug-in's handler throws an exception, the reference still gets the supplied version. When there is none, that
+exception is the reason why the load fails.
+
+.NET Framework does not load an assembly whose path has 260 characters or more. When a plug-in needs a dependency in such
+a path, the error names the file and the length. Use a shorter project or cache path.
+
+These are the rules of the local host. How the Dataverse sandbox treats versions has not been recorded, so test a package
+with mixed versions in Dataverse.
+
 An explicit sandbox folder replaces the default. Use an empty folder to disable it, or put your required
 `Newtonsoft.Json.dll` there along with any other dependencies. Set
 `pluginSandboxAssemblies` (catalogue `mirage` section or project file, relative to that file) to a folder of those
@@ -725,9 +751,10 @@ assemblies, trusted like data packs: every top-level `*.dll` (at most 100, each 
 links) is a dependency of every uploaded or exported assembly's runtime, except the plug-in itself, the SDK and a file
 name the plug-in's own package supplies (the package's copy wins). A strong-named sandbox assembly must have the version
 the plug-in was compiled against: the .NET Framework host (Windows) binds the reference to that exact version and
-rejects the step with "Could not load file or assembly" for another one. The folder is read when the host starts: restart
-after changing it. A missing folder is `PLUGIN_SANDBOX_ASSEMBLIES_MISSING`, an unusable file
-`PLUGIN_SANDBOX_ASSEMBLY_INVALID` and files past the limit `PLUGIN_SANDBOX_ASSEMBLIES_LIMIT` (warnings).
+rejects the step with "Could not load file or assembly" for another one. This does not apply to the three SDK assemblies
+above. The folder is read when the host starts: restart after changing it. A missing folder is
+`PLUGIN_SANDBOX_ASSEMBLIES_MISSING`, an unusable file `PLUGIN_SANDBOX_ASSEMBLY_INVALID` and files past the limit
+`PLUGIN_SANDBOX_ASSEMBLIES_LIMIT` (warnings).
 
 Paqvilo's `JavaScriptSerializer` reproduces the .NET Framework 4.8 serializer: the JSON it writes and reads (`\/Date(…)\/`
 dates, `"R"` numbers, the characters it escapes, single-quoted strings and unquoted names), member order, conversions to
@@ -771,6 +798,13 @@ When the assembly cannot run (no SDK, neither .NET Framework nor a .NET 10 SDK, 
 cannot load or construct) the step fails with 400 `0x80040224` naming the type and assembly (local wording), its
 operation rolls back, and `PLUGIN_CLR_LOAD_FAILED` records the cause. Choose mock or disabled in `/_sim/` to run without
 the CLR host.
+
+On Windows the compiled host is a new, unsigned program, which a policy or an antivirus can block. On macOS and Linux the
+`dotnet` command starts the host. When the system does not start this program, the step fails with 503. The error names
+the program, and `PLUGIN_CLR_HOST_REFUSED` records its path.
+
+Mirage starts the C# compiler or `dotnet` when it builds the host. When the system does not start this program, the step
+fails with 400 as above. The error names the program, and `PLUGIN_CLR_LOAD_FAILED` records its path.
 
 ## Original assembly registration
 
@@ -904,7 +938,8 @@ This replaces the entire policy for subsequent invocations, including pooled wor
 the state shows the resolved URL. Invalid targets return HTTP 400 and leave the prior policy intact. Send the previous
 object to restore it, `{"pluginOutbound":{"rewrites":[]}}` to clear all rewrites or `{"pluginOutbound":null}` to restore
 startup settings. These changes last until shutdown. Mirage excludes `DOTNET_STARTUP_HOOKS` and HTTP proxy overrides
-from its internal SDK and compiler commands. Plug-in worker processes still inherit the caller's environment.
+from its internal SDK and compiler commands. A plug-in host inherits the caller's environment. On .NET Framework it does
+not get `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY`: the Azure SDK would set such a proxy as its own.
 
 Modern .NET applies the policy when the HTTP handler starts a request, whatever proxy the plug-in sets.
 
@@ -1059,9 +1094,10 @@ share one symbol set and host.
 5. To rebuild, stop Mirage, build, start again and attach to the new PID. A changed DLL or PDB is refused by a prepared
    runtime, so stale bytes never run.
 
-Debug mode gives the invocation a 30-minute deadline instead of the 2-minute one, so turn it off for timing and parity
-checks. All identity, privilege, transaction, integrity, depth and ownership checks stay on. Closing Mirage ends a host
-waiting for the debugger.
+Debug mode gives the invocation a 30-minute deadline instead of the 2-minute one. The other descriptors that share its
+host get the same deadline, because a breakpoint stops the whole host. Turn debug mode off for timing and parity checks.
+All identity, privilege, transaction, integrity, depth and ownership checks stay on. Closing Mirage ends a host waiting
+for the debugger.
 
 ### Daily edit, build and debug loop
 

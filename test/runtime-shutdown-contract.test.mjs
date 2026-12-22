@@ -59,6 +59,22 @@ test('a stop marks the record of the runtime before it closes and never writes o
   await stopped(async () => assert.deepEqual(await fs.readdir(directory), []));
 });
 
+// @test-kind contract: closing the terminal of a runtime, and Ctrl+Break on Windows, stop it as Ctrl+C does
+for (const signal of ['SIGHUP', ...(process.platform === 'win32' ? ['SIGBREAK'] : [])])
+  test(`a runtime closes and removes its discovery file on ${signal}`, async (t) => {
+    const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-shutdown-signal-'));
+    t.after(() => fs.rm(directory, { recursive: true, force: true }));
+    const discovery = path.join(directory, 'owned.json');
+    await fs.writeFile(discovery, '{}');
+    const owner = new EventEmitter();
+    const { promise: exited, resolve } = Promise.withResolvers();
+    let closes = 0;
+    registerRuntimeShutdown({ owner, discovery, close: async () => void closes++, exit: resolve });
+    assert.equal(owner.emit(signal, signal), true, 'without a listener the system ends the process at once');
+    assert.deepEqual([await exited, closes], [0, 1]);
+    await assert.rejects(fs.stat(discovery), { code: 'ENOENT' });
+  });
+
 const interruptedWhileExiting = `
 import { registerRuntimeShutdown } from ${JSON.stringify(new URL('../mirage/lib/runtime-shutdown.mjs', import.meta.url).href)};
 registerRuntimeShutdown({ close: async () => {}, discovery: process.argv[1], input: null });

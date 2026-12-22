@@ -200,12 +200,17 @@ gets three more changes, which `q.xml` shows:
   means false: a join then returns the root row once per joined row. Add `distinct="true"` where a page needs each row once.
 - The operator `neq` becomes `ne`, which means the same.
 
-When a joined table has only Parent permissions that lead to a Contact permission, `q.xml` also shows that path as a filter
-in the join: a `link-type="any"` link to the parent table and an inner link to `contact`. The rows are the same without it.
-The filter is the same for a visitor who owns no parent: such a join has no rows and its count is 0.
-Mirage writes the filter when the visitor's contact row exists in the local data. Joined tables with other scopes were not
-recorded; their rows are checked, but `q.xml` does not show how. When the child is the root table of the query, `q.xml` has
-a condition on `generated_alias_<parent>_0` in a filter with `hint="union"`, and an outer link to the parent at the end.
+When the visitor reads a joined table only through Contact permissions, or through Parent permissions that lead to one,
+`q.xml` also shows those permissions as a filter in the join. For a Contact permission that is a `link-type="any"` link to
+`contact`. For a Parent permission it is a `link-type="any"` link to the parent table with an inner link to `contact`. The
+join then returns only rows in the scope of the permission. The filter is the same for a visitor who owns no parent: such
+a join has no rows and its count is 0. Mirage writes the filter when the visitor's contact row exists in the local data.
+
+Joined tables with other scopes were not recorded. Their rows are checked, but `q.xml` does not show how; the
+[native-classic profile](#native-classic-profile) does not check them.
+
+When the child is the root table of the query, `q.xml` has a condition on `generated_alias_<parent>_0` in a filter with
+`hint="union"`, and an outer link to the parent at the end.
 
 The permission joins follow the joins of the query. Their aliases are `generated_alias_<table>_0`, `_1` and so on; a join
 of the query that names an alias for the same table takes a number first, so the permission join is then `_1`.
@@ -228,6 +233,8 @@ joined row.
 | `count`, `page` and `distinct` in `q.xml` of an aggregate Liquid query           | Recorded 2026-12-22, two runs |
 | A join under Global, Contact and Parent permissions, with and without `distinct` | Recorded 2026-12-22, two runs |
 | The Parent permission of a joined table or of the root table in `q.xml`          | Recorded 2026-12-22           |
+| The Contact permission of a table joined to its child table in `q.xml`           | Recorded 2026-12-22, two runs |
+| The same Contact permission in any other join                                    | Inferred                      |
 | A join from a Global table to a table with a scoped permission                   | Not recorded: read as Global  |
 | An aggregate over rows that two many-to-many permission paths reach              | Recorded 2026-12-22, two runs |
 | Contact, account and self scopes without a parent                                | Inferred: no join adds a row  |
@@ -433,8 +440,9 @@ documentation](https://learn.microsoft.com/en-us/power-apps/developer/data-platf
 existential operator.
 
 In native-classic authored Liquid, a structural N:N traversal reuses the verified endpoint link's backend context.
-The endpoint's authored filters and projections still apply, as do the compiled permissions on the root. An
-intersect without an explicit endpoint uses the usual endpoint row checks.
+The endpoint's authored filters and projections still apply, as do the compiled permissions on the root and the filter
+that Contact permissions write into the endpoint's link ([default query shape](#default-query-shape)). An intersect
+without an explicit endpoint uses the usual endpoint row checks.
 
 The profile compiles scoped Liquid and Web API FetchXML with `distinct="true"`, including when the author supplied
 `false`. This removes repeated projected tuples from overlapping permission paths; selected linked columns remain part
@@ -696,7 +704,8 @@ column `x_file`:
 | `$select` on a single row                   | `x_file_name`          | Absent         |
 | `fetchXml`                                  | `x_file_name`          | Absent         |
 | `fetchXml`, column of a link with alias `d` | `d.x_file_x_file_name` | Absent         |
-| `fetchXml`, attribute with the alias `doc`  | `doc_x_file_name`      | Absent         |
+| `fetchXml`, attribute with the alias `doc`  | `x_file_name`          | Absent         |
+| `fetchXml`, the same attribute in a link    | `doc_x_file_name`      | Absent         |
 
 The context URL of a `fetchXml` read lists the requested columns, the primary key, a column that is only ordered by, and
 the name of the file last. A file column read under an alias follows the name, as `x_file`. Columns of a link are not
@@ -865,7 +874,8 @@ Keyed reads accept and
 ignore `$filter`, `$orderby` and `$top`. A missing row answers 404 `9004010D` "Common Data Service error occurred."
 without `cdscode` or inner error. An `any` or `all` lambda needs no listing of its collection; `all` over an empty
 collection is false. A collection read's collection-valued `$expand` carries, in each child row, the parent lookup with
-its formatted value, navigation and table annotations, and `<navigation>@odata.nextLink`.
+its formatted value, navigation and table annotations, and `<navigation>@odata.nextLink`. In a keyed read, the row of a
+single-valued `$expand` carries its `@odata.etag`; in a collection read, and below the first level, it does not.
 
 ### Portal Web API paging
 

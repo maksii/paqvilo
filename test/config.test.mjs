@@ -142,6 +142,71 @@ test('.env chooses site and environment', async () => {
   assert.equal(cfg.site.markup.baseline, 'origin/beta');
 });
 
+// Windows PowerShell 5.1 writes UTF-16 for `>` and a byte order mark for `-Encoding utf8`.
+const utf16 = (text) => Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]);
+
+test('.env is read without a byte order mark, and one saved as UTF-16 is refused by its name', async () => {
+  const lines = 'PAQVILO_ENV=test\r\nPAQVILO_BROWSER=chrome\r\n';
+  const settings = (text) => loadCatalogue({ config }, {}, text && ((file) => (file.endsWith('.env') ? text : null)));
+  write('.env', lines);
+  const expected = settings().settings.values;
+  assert.deepEqual(expected, { PAQVILO_ENV: 'test', PAQVILO_BROWSER: 'chrome' });
+  write('.env', '\uFEFF' + lines);
+  assert.deepEqual(settings().settings.values, expected);
+  assert.deepEqual(settings('\uFEFF' + lines).settings.values, expected, 'a supplied reader answers decoded text');
+  assert.equal((await load()).envName, 'test');
+  const refused = {
+    code: 'configuration_error',
+    message: `${path.join(dir, '.env')} is saved as UTF-16. Save it as UTF-8.`,
+  };
+  for (const bytes of [utf16(lines), utf16(lines).swap16(), utf16('')]) {
+    write('.env', bytes);
+    assert.throws(() => settings(), refused);
+    assert.throws(() => settings(bytes.toString('utf8')), refused);
+  }
+});
+
+test('a .env that Windows PowerShell 5.1 appended to in UTF-16 is refused by its name', () => {
+  const file = path.join(dir, '.env');
+  for (const text of ['PAQVILO_ENV=test\r\n', '']) {
+    write('.env', Buffer.concat([Buffer.from(text), Buffer.from('PAQVILO_SITE=beta\r\n', 'utf16le')]));
+    assert.throws(() => loadCatalogue({ config }, {}), {
+      code: 'configuration_error',
+      message: `${file} holds UTF-16 text or other NUL characters. Save it as UTF-8.`,
+    });
+  }
+});
+
+test('a Windows path in double quotes in .env keeps a part that starts with n, wherever it stands', () => {
+  const paths = {
+    PAQVILO_REPO: String.raw`D:\new checkout\exports`,
+    PAQVILO_EDITOR: String.raw`C:\Program Files\Contoso\new editor\notes.exe`,
+    PAQVILO_ALPHA_SOURCE: String.raw`D:\exports\new portal`,
+    PAQVILO_BETA_SOURCE: String.raw`\new\exports`,
+    PAQVILO_SOURCE_ROOT: String.raw`D:\exports\n`,
+    PAQVILO_SOURCE: String.raw`..\n`,
+    PAQVILO_USER_DATA_DIR: String.raw`\\contoso\new\n`,
+    PAQVILO_PROFILE_DIR: String.raw`D:\\new\\n`,
+  };
+  const read = (quote) => {
+    write(
+      '.env',
+      Object.entries(paths)
+        .map(([key, value]) => `${key}=${quote}${value}${quote}\n`)
+        .join(''),
+    );
+    return loadCatalogue({ config }, {}).settings.values;
+  };
+  assert.deepEqual(read("'"), paths);
+  assert.deepEqual(read('"'), paths);
+  // A real line break is one: it is dropped at an end, and no text of its own appears in its place.
+  write('.env', 'PAQVILO_REPO="D:\\new\n"\nPAQVILO_BASELINE="a\nb"\n');
+  assert.deepEqual(loadCatalogue({ config }, {}).settings.values, {
+    PAQVILO_REPO: String.raw`D:\new`,
+    PAQVILO_BASELINE: 'a\nb',
+  });
+});
+
 test('precedence: command line > shell > .env > catalogue', async () => {
   write('.env', 'PAQVILO_ENV=test\nPAQVILO_SCOPE=all\n');
   assert.equal((await load()).envName, 'test');

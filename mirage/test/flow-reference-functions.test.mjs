@@ -534,7 +534,7 @@ test('a function without a meaning in a local run is refused with its reason', (
   for (const [expression, reason] of [
     ['action()', /Unsupported local flow function: action\. .*not kept locally/],
     ['listCallbackUrl()', /Unsupported local flow function: listCallbackUrl\. .*no callback URL/],
-    ['inventedFunction()', /Unsupported local flow function: inventedFunction$/],
+    ['actionOutputs()', /Unsupported local flow function: actionOutputs\. .*Use outputs\(\)/],
   ]) {
     assert.throws(() => value(expression), { status: 501, code: 'LocalFlowUnsupported', message: reason });
     const contract = inspectFlowDefinition(

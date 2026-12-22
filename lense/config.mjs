@@ -18,6 +18,7 @@ import { parseEnv } from 'node:util';
 import YAML from 'yaml';
 import { resolveLocalOverrides } from '../mirage/lib/local-overrides.mjs';
 import { detectFormat, portalSourceDir, unsupportedSourceLayout } from './portal-model.mjs';
+import { savedText } from './local-file.mjs';
 import { validateDebuggerMode } from './browser-profile.mjs';
 import { paqviloCommand } from './command-hint.mjs';
 import { fileProblem } from './file-failure.mjs';
@@ -273,11 +274,27 @@ const TOOL_VARIABLES = new Set([
   'PAQVILO_CONTAINER_RELAY_LOG',
 ]);
 
+/**
+ * The variables of a .env file. In double quotes the format reads \n as a line break. No setting holds one: it is a
+ * Windows path such as "D:\new site", so both characters are kept. A real line break in a quoted value stays one.
+ */
+function readEnvFile(file, readText) {
+  const saved = readConfigurationText(file, readText, process.cwd()) ?? '';
+  let text;
+  try {
+    text = savedText(saved, file);
+  } catch (error) {
+    throw configurationError(error.message);
+  }
+  // A NUL character parts the two for the parser; savedText lets none of the file's own through.
+  const variables = parseEnv(text.replaceAll(String.raw`\n`, '\\\0n'));
+  return Object.fromEntries(Object.entries(variables).map(([key, value]) => [key, value.replaceAll('\0', '')]));
+}
+
 /** The .env next to the config file, with the shell's PAQVILO_* variables laid over it. */
 export function readEnvSettings(configDir, processEnv = process.env, readText) {
   const file = path.join(configDir, '.env');
-  // A byte order mark (Windows PowerShell 5.1 writes one) is not part of the first name.
-  const fromFile = parseEnv((readConfigurationText(file, readText, process.cwd()) ?? '').replace(/^\uFEFF/, ''));
+  const fromFile = readEnvFile(file, readText);
   const out = {};
   const origin = {};
   for (const [source, vars] of [

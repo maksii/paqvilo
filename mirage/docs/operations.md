@@ -237,7 +237,7 @@ scheduler or its retry service.
 | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Power Pages Request                                               | Runs from its portal consumer through the [Power Pages flow API](#power-pages-flow-api). The declared trigger schema is enforced at the run's start: input it refuses answers 400 `IncorrectPayload`, fails the run before its first action and reports the warning `FLOW_TRIGGER_SCHEMA_ENFORCED`, because a hosted site runs the flow with whatever was sent; `observed.powerPagesFlowTriggerSchema: not-enforced` reproduces that. A run that waits before its Response holds the request, on the runtime clock, until the resumed run answers its Response or ends, for up to 120 seconds after the request arrived; then the request answers 400 `BadGateway`, the run continues and its Response action fails the run. Without the run store the request answers 202 `Default`. |
 | Manual (`Button`)                                                 | Runs as a child flow or on demand (`POST /_sim/api/flow-runs`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| HTTP Request (`kind: Http`)                                       | On demand through `POST /_sim/api/flow-triggers/<flowId>`; its signed callback URL is served only locally. The body is checked against the schema only with `operationOptions: EnableSchemaValidation` (400 `InvalidRequest`), as for [Schema Validation](https://learn.microsoft.com/en-us/azure/connectors/connectors-native-reqres#add-a-request-trigger); Button triggers always check it. The caller waits up to 120 seconds for the Response, also when the run waits before it; then it gets 504 `ResponseTimeout`, the run continues and its Response fails. A flow without a Response answers 202 at once. [Who can trigger the flow](#who-can-trigger-an-http-flow) follows the exported trigger.                                                                           |
+| HTTP Request (`kind: Http`)                                       | On demand through `POST /_sim/api/flow-triggers/<flowId>`; its signed callback URL is served only locally. Runs as a child flow too, when anyone may trigger it. The body is checked against the schema only with `operationOptions: EnableSchemaValidation` (400 `InvalidRequest`), as for [Schema Validation](https://learn.microsoft.com/en-us/azure/connectors/connectors-native-reqres#add-a-request-trigger); Button triggers always check it. The caller waits up to 120 seconds for the Response, also when the run waits before it; then it gets 504 `ResponseTimeout`, the run continues and its Response fails. A flow without a Response answers 202 at once. [Who can trigger the flow](#who-can-trigger-an-http-flow) follows the exported trigger.                     |
 | `Recurrence`                                                      | Runs on the runtime scheduler once the flow has the exported choice and explicit local activation (rules below).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | Dataverse row trigger                                             | Added, modified, deleted and combined messages, Organization scope, scalar submitted-column selection and saved-row OData filters (rules below).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | Dataverse "When an action is performed" (`BusinessEventsTrigger`) | Each committed run of the named custom API (`catalog`, `category`, `entityname`, `sdkmessagename`; `entityname` `none` for an unbound action) stages a durable job that starts a run (trigger type `Automated`) with body `{ InputParameters, OutputParameters }`. A rolled-back action starts nothing. A trigger without `catalog` and `category` matches by action name. Otherwise the Solution's Dataverse "Catalog" and "Catalog Assignment" rows (`catalog`, `catalogassignment`) must assign the action to that category; when no `catalog` row is loaded it matches by action name and records `FLOW_TRIGGER_CATALOG_UNCHECKED`.                                                                                                                                               |
@@ -245,7 +245,8 @@ scheduler or its retry service.
 
 Without a host, another connector trigger answers `Unsupported trigger <type>/<operation> (<connector>; no pack
 flowTriggers entry hosts it); configure an explicit flow mock or disable it.` Request triggers with splitting,
-concurrency, recurrence, operation options or unsupported inputs are explicit capability errors. A Dataverse row
+concurrency, recurrence, operation options or unsupported inputs are explicit capability errors. An HTTP Request trigger
+accepts `runtimeConfiguration.secureData` for `outputs` only ([secure outputs](#flow-runs-waits-and-approvals)). A Dataverse row
 trigger accepts `runtimeConfiguration.concurrency.runs` (1–100) and no other `runtimeConfiguration`: its committed-event
 runs are durable jobs started one at a time, though a run that waits (a `Wait` or approval) does not hold the next.
 
@@ -426,8 +427,13 @@ The interpreter implements these functions, and refuses an argument count outsid
 `multipartBody`, `triggerFormDataValue`, `triggerFormDataMultiValues`, `triggerMultipartBody`, `getFutureTime`,
 `getPastTime`, `convertFromUtc`, `convertToUtc`, `convertTimeZone`, `dateDifference`, `formatTimeSpan` and
 `parseDateTime`
-([function reference](https://learn.microsoft.com/en-us/azure/logic-apps/expression-functions-reference)). `action` and
-`listCallbackUrl` have no meaning in a local run and are refused with that reason.
+([function reference](https://learn.microsoft.com/en-us/azure/logic-apps/expression-functions-reference)). `action`,
+`listCallbackUrl`, `actionBody`, `actionOutputs` and `appsetting` are refused with their reason.
+
+Any other name is not a function of the language, for example `property`. In the inputs of an action it fails that action
+when it runs, as hosted flows do (`InvalidTemplate`, `The template function 'property' is not defined
+or not valid.`), and `contract.warnings` names it with `FLOW_FUNCTION_UNKNOWN`. In a condition, a trigger condition, a
+`foreach` or the expression of a `Switch` it refuses the flow before it runs; what a hosted flow does there is not recorded.
 
 - **Property names** match in any letter case, with and without `?`, as recorded on hosted flows on 2026-12-22:
   `outputs('Child')?['Body']` and `outputs('Child')?['body']` read the same value, and so do `triggerOutputs()?['Body']`,
@@ -520,7 +526,10 @@ The interpreter implements these functions, and refuses an argument count outsid
   with its whole scope has no `error`. `inputs`, `trackingId`, `billableCount`, `failureCause` and
   `error.messageTemplate` of a hosted entry are not set, and a `secureData` outputs action has no `outputs`. A tracked run keeps
   the times on its volatile tape, so a resume reports the first run's times. An unknown or unfinished scope fails
-  the expression; `result()` of a `Foreach` or `Until` is not approximated (`LocalFlowUnsupported`).
+  the expression.
+- **`result(loop)`** of a completed `Foreach` answers `{ name, outputs }` for each action directly in it; `outputs` lists the
+  results of that action, one per turn in the order of the items, each with the fields above. The shape is recorded for a loop
+  of one turn. A loop without a turn and an `Until` are not recorded and refused (`LocalFlowUnsupported`).
 - **Syntax.** Interpolation keeps literal `@@{...}` escapes and exact numeric digits ([expression
   syntax](https://learn.microsoft.com/en-us/azure/logic-apps/workflow-definition-language-schema#expressions)). Omitted
   arguments, including a trailing comma, are rejected; commas inside quoted strings and zero-argument calls are valid.
@@ -799,6 +808,8 @@ and file actions, and bound and unbound actions: a bound action needs read acces
   as the header `Content-Length`
   ([content types](https://learn.microsoft.com/en-us/azure/logic-apps/logic-apps-content-type)). A code app, a canvas app
   and a custom connector read XML and form data as text.
+- **Header names** of an answer keep the spelling of the server for an `Http` action in a flow (`Content-Type`); an expression
+  finds them in any letter case. A code app, a canvas app and a custom connector get them in lower case.
 - **Authentication** of an `Http` action: `Basic` (`username`, `password`) and `Raw` (`value`) are sent as
   `Authorization`, unless the action sets that header, and only to the action's own request. Any other type needs an
   identity the local runtime does not have: the request goes out without it, and `contract.warnings` of the flow names the
@@ -893,8 +904,9 @@ correlationId, definitionHash }`; `steps` maps every journalled action path (a r
   wait answers 409 `FlowRunNotWaiting`, and the host ignores a repeated answer (`FLOW_RUN_RESUME_IGNORED`), also when the
   run already waits again. An on-demand run without a Response requirement keeps that across resume.
 - **Secure outputs** (`runtimeConfiguration.secureData` covering `outputs`) are sealed in the journal; views show only
-  `{ status, secure: true }`. A memory-only runtime cannot open them after a restart: the resume fails `NotResumable`
-  (`SecureOutputs (action <path>)`).
+  `{ status, secure: true }`. What an HTTP Request trigger with secure outputs received is sealed in the run's state too. A
+  memory-only runtime cannot open them after a restart: the resume fails `NotResumable` (`SecureOutputs (action <path>)` or
+  `SecureOutputs (trigger)`).
 - **Retry.** `inputs.retryPolicy` on a connector action takes `{ type: 'fixed' | 'exponential' | 'none', count: 1–4,
 interval: <ISO 8601, at most one day> }` (`none` takes only `type`); `ProviderUnavailable`, `ProviderTimeout`, 408, 429
   and 5xx are retried up to `count` times after the first attempt on the scheduler (exponential waits
@@ -902,9 +914,12 @@ interval: <ISO 8601, at most one day> }` (`none` takes only `type`); `ProviderUn
   action or with invalid values is 400 `InvalidRequest`.
 - **Child flows.** A `Workflow` action runs its child through the internal `flow` connector (`RunChildFlow`) as its
   own run (trigger type `ChildFlow`) inside the parent's transaction. The child needs an exported definition (404
-  `ChildFlowNotFound`) with a manual `Button` trigger (400 `ChildFlowTriggerUnsupported`) and a Response (else the
-  action fails `LocalFlowFailed`); it needs no exported choice of its own, but a child in mock, disabled or handler
-  mode fails 501 `ChildFlowNotExecutable`. A child Response of 400 or above, or a `Terminate` (`LocalFlowTerminated`),
+  `ChildFlowNotFound`) with a manual `Button` trigger, or an HTTP Request trigger that anyone may call (else 400
+  `ChildFlowTriggerUnsupported`), and a Response (else the action fails `LocalFlowFailed`). It needs no exported choice of
+  its own, but a child in mock, disabled or handler mode fails 501 `ChildFlowNotExecutable`. The answer of a Response of the
+  kind `Http`, and of any child with an HTTP Request trigger, has the `Content-Type` of its body when the Response sets none:
+  text is `text/plain; charset=utf-8`, an object, array, number or yes/no value `application/json; charset=utf-8`, and an
+  empty body has none. A child Response of 400 or above, or a `Terminate` (`LocalFlowTerminated`),
   fails the parent action. A child that answered before waiting answers its
   parent at once and keeps running. A child that waits first suspends its parent (wait kind `child`, `id` the child
   run); when it completes, a still-waiting parent resumes with its Response (400 and above, or a failed, cancelled or

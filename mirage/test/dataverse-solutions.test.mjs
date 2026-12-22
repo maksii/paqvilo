@@ -246,13 +246,14 @@ function exportedArchive(json) {
 const tableXml = (logical, primaryId = '') =>
   `<Entity><Name LocalizedName="${logical}" OriginalName="${logical}">${logical}</Name><EntityInfo><entity Name="${logical}">${primaryId ? `<PrimaryIdAttribute>${primaryId}</PrimaryIdAttribute>` : ''}<LocalizedNames><LocalizedName description="${logical}" languagecode="1033" /></LocalizedNames><attributes><attribute PhysicalName="${logical}_Name"><Type>nvarchar</Type><Name>${logical}_name</Name><LogicalName>${logical}_name</LogicalName><IsCustomField>1</IsCustomField><DisplayMask>PrimaryName|ValidForAdvancedFind|ValidForForm|ValidForGrid|RequiredForForm</DisplayMask><MaxLength>100</MaxLength></attribute></attributes></entity></EntityInfo></Entity>`;
 // A base64 solution zip with the given tables, built the way the Solution reader expects. Managed is 1 or 0 in solution.xml.
-function solutionArchive({ name = SOLUTION, version = '1.0.0.0', managed = false, entities = [] } = {}) {
+function solutionArchive({ name = SOLUTION, version = '1.0.0.0', managed = false, entities = [], files = [] } = {}) {
   const manifest = `<?xml version="1.0" encoding="utf-8"?><ImportExportXml><SolutionManifest><UniqueName>${name}</UniqueName><LocalizedNames><LocalizedName description="${name}" languagecode="1033" /></LocalizedNames><Version>${version}</Version><Managed>${managed ? 1 : 0}</Managed><Publisher><UniqueName>${PUBLISHER}</UniqueName><CustomizationPrefix>new</CustomizationPrefix><CustomizationOptionValuePrefix>10000</CustomizationOptionValuePrefix></Publisher></SolutionManifest></ImportExportXml>`;
   const customizations = `<?xml version="1.0" encoding="utf-8"?><ImportExportXml><Entities>${entities.join('')}</Entities><EntityRelationships></EntityRelationships><optionsets /></ImportExportXml>`;
   return zipOf([
     { name: '[Content_Types].xml', data: Buffer.from('<Types />') },
     { name: 'solution.xml', data: Buffer.from(manifest) },
     { name: 'customizations.xml', data: Buffer.from(customizations) },
+    ...files,
   ]).toString('base64');
 }
 
@@ -361,6 +362,33 @@ describe('Solution export and import', { concurrency: false }, () => {
     assert.equal(fresh.store.state.dataverse?.globalOptionSets?.new_tier, undefined);
     assert.equal(rowsOf(fresh.store, 'solution').length, 0, 'no solution row for a failed import');
     assert.match(rowsOf(fresh.store, 'importjob').at(-1).data, /result="failed"/);
+  });
+
+  it('imports the tables of an archive that also holds a component file saved as UTF-16', async () => {
+    const wide = await startServer();
+    try {
+      const names = [
+        'botcomponents/new_bot.file.data/filedata/data.json',
+        'Connectors/new_api_openapidefinition.json',
+        'environmentvariabledefinitions/new_Url/environmentvariablevalues.json',
+      ];
+      for (const [index, name] of names.entries()) {
+        const table = `new_wide${index}`;
+        const imported = await wide.request('POST', '/ImportSolution', {
+          ...requiredParameters('ImportSolution'),
+          CustomizationFile: solutionArchive({
+            name: `new_widesolution${index}`,
+            entities: [tableXml(table)],
+            files: [{ name, data: Buffer.from('\uFEFF{"value":"invented"}', 'utf16le') }],
+          }),
+        });
+        assert.equal(imported.status, 204, `${name} ${JSON.stringify(imported.json)}`);
+        const definition = await wide.request('GET', `/EntityDefinitions(LogicalName='${table}')?$select=LogicalName`);
+        assert.equal(definition.status, 200, name);
+      }
+    } finally {
+      await wide.close();
+    }
   });
 
   it('ImportSolutionAsync returns an AsyncOperationId and completes the job', async () => {

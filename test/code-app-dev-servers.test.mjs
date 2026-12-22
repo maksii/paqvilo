@@ -410,6 +410,82 @@ async function startWrappedFake(message) {
   return { child, starting };
 }
 
+test('a dev server gets no shared .NET build server unless the shell or the configuration asks for one', async () => {
+  const names = ['MSBUILDDISABLENODEREUSE', 'DOTNET_CLI_USE_MSBUILD_SERVER', 'UseSharedCompilation'];
+  const launched = async (inheritedEnv, env, platform) => {
+    let options;
+    const app = {
+      name: 'ctso-net',
+      dir: os.tmpdir(),
+      localAppUrl: 'http://127.0.0.1:5390/',
+      devServer: { command: ['dotnet', 'run'], env },
+    };
+    const notStarted = new Error('not started');
+    const spawnChild = (file, args, given) => {
+      options = given;
+      throw notStarted;
+    };
+    await assert.rejects(
+      startCodeAppDevServers([app], { output: () => {}, connect: refuseAll, inheritedEnv, spawnChild, platform }),
+      notStarted,
+    );
+    return names.map((name) => options.env[name]);
+  };
+  assert.deepEqual(await launched({}, {}), ['1', '0', 'false']);
+  assert.deepEqual(await launched({ MSBUILDDISABLENODEREUSE: '0' }, { UseSharedCompilation: 'true' }), [
+    '0',
+    '0',
+    'true',
+  ]);
+  // Only Windows reads both spellings as one name.
+  const otherSpelling = [{ msbuildDisableNodeReuse: '0' }, { useSharedCompilation: 'true' }];
+  assert.deepEqual(await launched(...otherSpelling, 'linux'), ['1', '0', 'false']);
+  assert.deepEqual(await launched(...otherSpelling, 'win32'), [undefined, '0', undefined]);
+});
+
+test(
+  'a Windows dev server reads the setting that takes precedence, however each one spells its name (win32 only)',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'code-app-names-')));
+    ownedFixture(t).remove(() => removeFixtureDirectory(root));
+    const written = path.join(root, 'environment.json');
+    await fs.writeFile(
+      path.join(root, 'server.cjs'),
+      ECHO_SCRIPT.replace('process.argv.slice(2)', '{ ...process.env }'),
+    );
+    const env = {
+      ECHO_OUT: written,
+      path: 'contoso-tools',
+      useSharedCompilation: 'true',
+      paqvilo_code_app: 'another-app',
+    };
+    const session = await startCodeAppDevServers(
+      [
+        {
+          name: 'ctso-names',
+          dir: root,
+          localAppUrl: 'http://127.0.0.1:5389/',
+          devServer: { command: [process.execPath, 'server.cjs'], env },
+        },
+      ],
+      {
+        output: () => {},
+        connect: probeAfterFile(written),
+        inheritedEnv: { SystemRoot: process.env.SystemRoot, PATH: 'inherited-tools', msbuildDisableNodeReuse: '0' },
+      },
+    );
+    await session.close();
+    const received = Object.entries(JSON.parse(await fs.readFile(written, 'utf8')));
+    const valuesOf = (wanted) => received.filter(([name]) => name.toUpperCase() === wanted).map(([, value]) => value);
+    assert.deepEqual(valuesOf('PATH'), ['contoso-tools'], 'the app replaces an inherited value');
+    assert.deepEqual(valuesOf('USESHAREDCOMPILATION'), ['true'], 'the app replaces a default');
+    assert.deepEqual(valuesOf('MSBUILDDISABLENODEREUSE'), ['0'], 'the shell replaces a default');
+    assert.deepEqual(valuesOf('DOTNET_CLI_USE_MSBUILD_SERVER'), ['0'], 'a default nobody sets stays');
+    assert.deepEqual(valuesOf('PAQVILO_CODE_APP'), ['ctso-names'], 'the names Paqvilo supplies stay its own');
+  },
+);
+
 test('a wrapped launch reports its exit as the startup failure and sends the command once', async () => {
   const { child, starting } = await startWrappedFake({ type: 'exit', code: 3 });
   await assert.rejects(starting, (error) => error.message.startsWith('Code app wrapped dev server exited (3)'));
@@ -686,6 +762,18 @@ test('a .cmd shim command line names the resolved file and escapes every verbati
     command: [comSpec, '/d', '/s', '/c', `"${line}"`],
     verbatim: true,
   });
+});
+
+// @test-kind contract: Windows ignores the case of a variable name, so a copied environment that says Path finds the same shim.
+test('a .cmd shim is found through an environment that spells PATH, PATHEXT and ComSpec in its own way', () => {
+  const shim = path.join('bin', 'tool.CTSO.CMD');
+  const comSpec = String.raw`C:\invented\cmd.exe`;
+  const launch = launchOf(['tool'], os.tmpdir(), {
+    platform: 'win32',
+    env: { Path: 'bin', PathExt: '.CTSO.CMD', COMSPEC: comSpec },
+    isFile: (file) => file === shim,
+  });
+  assert.deepEqual(launch.message, { command: [comSpec, '/d', '/s', '/c', `"${shim}"`], verbatim: true });
 });
 
 // @test-kind security: a control character is only a shim hazard, so a plain executable keeps its arguments exactly as given.

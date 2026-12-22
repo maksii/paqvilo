@@ -20,12 +20,16 @@ import { readCanvasSource, canvasInventoryRecord } from './canvas-source.mjs';
 import { compileOpenApi, compileConnector } from './custom-connector.mjs';
 import { dotnetSdk, SDK_MISSING } from './custom-connector-script.mjs';
 import { modernFlowFacts } from './flow-yaml.mjs';
+import { savedText } from '../../lense/local-file.mjs';
 
 export const CANVAS_MSAPP_LIMIT = 32 * 1024 * 1024;
 export const TEXT_LIMIT = 16 * 1024 * 1024;
 
 const ANY = /./;
 const DATA = /\.(?:xml|json|ya?ml)$/i;
+// The components whose JSON or YAML is read for their record. A modern flow says itself that a file does not parse; any
+// other file, such as one kept with a bot, only lists its component.
+const READ_COMPONENTS = new Set(['connector', 'connectionreference']);
 /**
  * One row per component kind. `folders`: Solution folder names (classic and YAML, matched case-insensitively);
  * `files`: which files of such a folder describe the component; `name`: 'folder' names a nested file after its first
@@ -874,6 +878,8 @@ function parsedInventoryEntry(file, text, component, name, size) {
 
 function populateDataEntryFacts(extra, text, file, component, name, size, textLimit) {
   if (text == null || !(size <= textLimit)) return null; // NOSONAR: the negated comparison preserves NaN behavior
+  // UTF-16 parses to nothing: a file that is read is refused by name, not listed without its content.
+  if (READ_COMPONENTS.has(component) && DATA.test(file)) text = savedText(text, file);
   if (component === 'connector') {
     Object.assign(extra, connectorFacts(text, file));
     return null;

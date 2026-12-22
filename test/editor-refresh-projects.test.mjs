@@ -158,7 +158,7 @@ test('editor tasks and shortcuts keep the browser settings of a project file, an
 
   const report = await refreshEditor(directory, { processEnv: {} });
   const { tasks } = await readJson(path.join(directory, '.vscode/tasks.json'));
-  const scripts = tasks.filter((task) => task.type === 'npm').map((task) => task.script);
+  const scripts = tasks.filter((task) => task.command === 'npm').map((task) => task.args[1]);
   assert.deepEqual(
     ['pretest', 'posttest', 'pretest:unit', 'prepare:data', 'preview', 'test:unit'].filter((name) =>
       scripts.includes(name),

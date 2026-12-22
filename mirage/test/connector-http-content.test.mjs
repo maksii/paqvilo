@@ -376,6 +376,29 @@ test('the authentication of an Http action is sent and recorded nowhere', async 
   }
 });
 
+// @test-kind observation: a hosted Power Automate environment, recorded 2026-12-22 as the replay case flow-definition/upstream-property-case#child:http, kept the spelling Content-Type that the server sent in the headers of an Http answer. The lower-case names of the other callers are Mirage's own and not recorded.
+test('the answer of an Http action keeps the header names as the server spelled them', async (t) => {
+  const { origin } = await service(t, () => ({
+    body: 'x',
+    headers: { 'Content-Type': 'text/plain', 'X-Invented-ID': '7', 'x-lower': 'b', 'Set-Cookie': ['a=1', 'b=2'] },
+  }));
+  const pick = (headers) =>
+    Object.keys(headers)
+      .filter((name) => /^(content-type|x-|set-cookie)/i.test(name))
+      .sort();
+  const names = ['Content-Type', 'Set-Cookie', 'X-Invented-ID', 'x-lower'];
+  // An address and a host name go through two transports.
+  for (const uri of [origin, origin.replace('127.0.0.1', 'localhost')]) {
+    const answers = await Promise.all([1, 2, 3].map((id) => send({ method: 'GET', uri: `${uri}/${id}` })));
+    for (const { headers } of answers) {
+      assert.deepEqual(pick(headers), names, uri);
+      assert.equal(headers['X-Invented-ID'], '7');
+    }
+    const app = await send({ method: 'GET', uri }, { caller: 'code-app' });
+    assert.deepEqual(pick(app.headers), names.map((name) => name.toLowerCase()).sort(), uri);
+  }
+});
+
 test('the flow contract warns about an authentication that is not sent', () => {
   const connectors = createConnectorRuntime({});
   const inspect = (authentication, steps) =>

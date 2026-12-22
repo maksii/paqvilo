@@ -120,7 +120,22 @@ Three values connect an SDK:
 - **Scope**: `<origin>/.default`. A client that calls [an HTTP flow of the tenant](operations.md#who-can-trigger-an-http-flow)
   asks for `https://service.flow.microsoft.com//.default`.
 
-Request a token with `client_credentials` (the secret goes in the form body, not the URL), then call `WhoAmI`:
+Request a token with `client_credentials` (the secret goes in the form body, not the URL), then call `WhoAmI`. `ORIGIN` is
+the org URL, `TENANT_ID` the tenant in the authority. In PowerShell, with the secret in `SIM_CLIENT_SECRET`:
+
+```powershell
+$ORIGIN = 'http://127.0.0.1:53124'
+$TENANT_ID = '11111111-1111-1111-1111-111111111111'
+$token = Invoke-RestMethod -Method Post "$ORIGIN/$TENANT_ID/oauth2/v2.0/token" -Body @{
+  grant_type = 'client_credentials'
+  client_id = '22222222-2222-2222-2222-222222222222'
+  client_secret = $env:SIM_CLIENT_SECRET
+  scope = "$ORIGIN/.default"
+}
+Invoke-RestMethod "$ORIGIN/api/data/v9.2/WhoAmI" -Headers @{ Authorization = "Bearer $($token.access_token)" }
+```
+
+In Bash, also Git Bash on Windows:
 
 ```sh
 curl -s -X POST "$ORIGIN/$TENANT_ID/oauth2/v2.0/token" \

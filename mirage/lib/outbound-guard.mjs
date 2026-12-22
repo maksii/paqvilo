@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { environmentValue, mergeEnvironments } from '../../lense/environment-names.mjs';
 import { compileCached, compileCacheKey, compilerIdentity } from './compile-cache.mjs';
 import { dotnetCompile } from './clr-dotnet.mjs';
 import { dotnetToolchain } from './clr-toolchain.mjs';
@@ -116,14 +117,17 @@ export function outboundGuard(rewrites, { toolchain = dotnetToolchain(), run = s
       const proxies = new Set(proxyVariables(env));
       const reports = path.join(folder, `reports-${followed.length}.txt`);
       followed.push(followReports(reports, reported));
-      return {
-        ...Object.fromEntries(Object.entries(env).filter(([name]) => !proxies.has(name))),
-        PAQVILO_OUTBOUND_REWRITES: rules,
-        PAQVILO_OUTBOUND_REPORT: reports,
-        // Quoted: the installation folder may contain spaces.
-        NODE_OPTIONS: ['--require ' + JSON.stringify(NODE_GUARD), env.NODE_OPTIONS].filter(Boolean).join(' '),
-        DOTNET_STARTUP_HOOKS: [hook, env.DOTNET_STARTUP_HOOKS].filter(Boolean).join(path.delimiter),
-      };
+      const after = (guard, name, separator) => [guard, environmentValue(env, name)].filter(Boolean).join(separator);
+      return mergeEnvironments([
+        Object.fromEntries(Object.entries(env).filter(([name]) => !proxies.has(name))),
+        {
+          PAQVILO_OUTBOUND_REWRITES: rules,
+          PAQVILO_OUTBOUND_REPORT: reports,
+          // Quoted: the installation folder may contain spaces.
+          NODE_OPTIONS: after('--require ' + JSON.stringify(NODE_GUARD), 'NODE_OPTIONS', ' '),
+          DOTNET_STARTUP_HOOKS: after(hook, 'DOTNET_STARTUP_HOOKS', path.delimiter),
+        },
+      ]);
     },
   };
 }

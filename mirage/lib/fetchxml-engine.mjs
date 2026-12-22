@@ -2191,14 +2191,16 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
       };
       if (claim(name, column)) columns.push(column);
     }
-  // The portal's Web API answers the name of a file beside the file: x_file_name for x_file, and after the key of a linked
-  // or aliased one, d.x_file_x_file_name and doc_x_file_name (recorded live 2026-12-22, two equal runs). A file without an
-  // alias in a cross-applied link, or beside its selected name in a link, is not recorded and keeps its answer.
+  // The portal's Web API answers the name of a file beside the file: x_file_name for x_file of the queried table, also
+  // when the attribute has an alias, and after the key of a linked one, d.x_file_x_file_name, or doc_x_file_name with the
+  // alias doc (recorded live 2026-12-22, two equal runs). A file without an alias in a cross-applied link, or beside its
+  // selected name in a link, is not recorded and keeps its answer.
   const collectFileName = (file) => {
     const name = `${file.attribute}_name`;
-    const linked = file.alias != null && !file.aliased;
-    if (linked && (file.key !== `${file.alias}.${file.attribute}` || outputKeys.has(`${file.alias}.${name}`))) return;
-    const key = linked || file.aliased ? `${file.key}_${name}` : name;
+    const linked = file.alias != null;
+    const plainKey = file.key === `${file.alias}.${file.attribute}` && !outputKeys.has(`${file.alias}.${name}`);
+    if (linked && !file.aliased && !plainKey) return;
+    const key = linked ? `${file.key}_${name}` : name;
     if (outputKeys.has(key)) return;
     const node = aliasNode(file.alias);
     const read = readColumn(node, name);
@@ -2206,6 +2208,7 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
       ...file,
       key,
       attribute: name,
+      aliased: linked && file.aliased,
       fileNameOf: file.attribute,
       definition: definition(node, name) ?? { dataverseType: 'nvarchar' },
       read: (source) => (isEmpty(file.read(source)) ? null : read(source)),

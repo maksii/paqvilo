@@ -79,7 +79,7 @@ test('Setup compares the effective launch sources and preserves explicit flags i
     explicit.restartCommand,
     /mirage serve --config .* --site example --env test --source-profile current --repo /,
   );
-  assert.ok(explicit.restartCommand.includes(main));
+  assert.ok(explicit.restartCommand.includes(process.platform === 'win32' ? main.replaceAll('\\', '/') : main));
   const unsafe = await status({ ...options, explicitSource: path.join(directory, 'data & more') });
   assert.equal(unsafe.restartCommand, null);
 });

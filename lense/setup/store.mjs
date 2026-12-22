@@ -35,6 +35,7 @@ import { runtimeSettings } from '../../mirage/lib/runtime-config.mjs';
 import { simulationSettings } from '../../mirage/lib/simulation-settings.mjs';
 import { projectKeys, runtimeIdentity, runtimeOptions, startupPresetChoice } from '../../mirage/lib/config-keys.mjs';
 import { docsLinks } from '../../mirage/lib/docs-links.mjs';
+import { waitOutSharingHold } from '../../mirage/lib/record-file-lease.mjs';
 import { renderTemplate } from './templates.mjs';
 import { runtimeSources, setupSources, sourceChoiceEdit } from './source-profiles.mjs';
 import {
@@ -1136,7 +1137,15 @@ export class SetupStore {
           withLineEndingsOf(ignores, `\n# Paqvilo local settings and state\n${rules.join('\n')}\n`),
         );
 
-      await fs.rename(temporary, file);
+      let known;
+      await waitOutSharingHold(file, async () => {
+        // An editor may have saved the file while another program kept it open.
+        const current = await textFile(file);
+        if (known !== undefined && current !== known)
+          throw setupError('Configuration changed while saving. Reload before saving.', 409);
+        known = current;
+        await fs.rename(temporary, file);
+      });
     } finally {
       if (temporary) await fs.rm(temporary, { force: true }).catch(() => {});
       for (const lockFile of held.toReversed()) await releaseHeld(lockFile, this.lock.warn);

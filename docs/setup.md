@@ -1,8 +1,10 @@
 # Local setup workspace
 
 ```sh
-npx --no-install paqvilo setup --open     # or `npm run configure` in a generated project or the demo
+npx --no-install paqvilo setup --open
 ```
+
+In a generated project or the demo, `npm run configure` does the same.
 
 `paqvilo setup` serves the local `/_setup/` workspace: a browser editor for the [configuration](configuration.md). It
 works before exports exist and with missing or invalid configuration, and never falls back to the toolkit's bundled
@@ -70,10 +72,16 @@ Preview controls use the saved settings. You can check a preview while editing, 
 Setup starts and stops only local Mirage previews the toolkit owns, through `paqvilo mirage start|stop` in a detached
 runner (`.paqvilo/setup/preview-operation.json` records the last operation). A preview started from a terminal is shown
 with the command to restart it there. A Lense preview is never started, stopped or contacted from setup.
+A start can take as long as its `preStart` commands need; the
+[time limit of a start](configuration.md#start-commands-and-limits) does not count them. **Cancel start** ends a running
+start, its `preStart` command and the runtime it began. A stop that takes longer than three minutes is shown as failed,
+while the preview still finishes its work and ends.
+One operation runs at a time for all projects and settings files in a folder. The page of another project names the one
+that is starting and waits for it; only the page of its own project and settings file offers **Cancel start**.
 
-A start runs for as long as its [`preStart` commands](configuration.md#start-commands-and-limits) and `startupTimeout`
-allow. **Cancel start** ends it, with the commands it runs. When a setting that the preview loaded is changed later, in
-any layer, the page asks for a restart.
+On Windows, you can paste a folder from **Copy as path** into the folder fields; its quotes are removed.
+
+When a setting that the preview loaded is changed later, in any layer, the page asks for a restart.
 
 ## Journey
 
@@ -129,15 +137,15 @@ are redacted in the guided view. The document editor edits every setting and can
 
 ### API
 
-| Route                                                        | Purpose                                                                         |
-| ------------------------------------------------------------ | ------------------------------------------------------------------------------- |
-| `GET /_setup/api/status`                                     | Findings, stages, planned topology and `settingsCatalogue` (every editable key) |
-| `GET /_setup/api/quick`                                      | Exports found in the folder                                                     |
-| `GET /_setup/api/folders?path=`                              | One folder of the folder picker (read-only)                                     |
-| `GET /_setup/api/port`                                       | A free local port                                                               |
-| `GET /_setup/api/preview`                                    | Running previews of this configuration and the last operation                   |
-| `POST /_setup/api/preview`                                   | `{ action: start \| stop \| restart, site }`; setup token required              |
-| `GET /_setup/api/runtime/{dashboard,status,packs,preflight}` | Read-only relay to a Mirage preview on a loopback origin                        |
+| Route                                                        | Purpose                                                                                                                                                                 |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /_setup/api/status`                                     | Findings, stages, planned topology and `settingsCatalogue` (every editable key)                                                                                         |
+| `GET /_setup/api/quick`                                      | Exports found in the folder                                                                                                                                             |
+| `GET /_setup/api/folders?path=`                              | One folder of the folder picker (read-only)                                                                                                                             |
+| `GET /_setup/api/port`                                       | A free local port                                                                                                                                                       |
+| `GET /_setup/api/preview`                                    | Running previews of this configuration and the last operation                                                                                                           |
+| `POST /_setup/api/preview`                                   | `{ action: start \| stop \| restart, site, pid }`; a `stop` during the start of the same site ends that start; `409` while another operation runs; setup token required |
+| `GET /_setup/api/runtime/{dashboard,status,packs,preflight}` | Read-only relay to a Mirage preview on a loopback origin                                                                                                                |
 
 ## During a preview
 

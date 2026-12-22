@@ -11,7 +11,7 @@ change the range. From the folder containing your project's `package.json`, run 
 1.0.0 package is published.
 
 ```sh
-npm install --save-dev paqvilo@^1.0.0
+npm install --save-dev paqvilo@1
 npx --no-install paqvilo doctor --setup --browser msedge
 ```
 
@@ -28,398 +28,729 @@ Then check the lists below for what your project uses.
 #### Sources and data
 
 - A Solution folder or ZIP that does not exist, cannot be read or is corrupt stops the start. Correct the path or remove
-  it from `solutionRoots`. A readable one without a Solution starts with the warning `SOLUTION_ROOT_EMPTY`. `importSolutionData()` rejects with
-  [the same code](../mirage/docs/bootstrap-and-sources.md); pass `{ allowUnreadableRoots: true }` to import the other
-  roots.
-- A Secret environment variable with a plain default, value or override now stops the start, also with a state that
-  started before. `UpsertEnvironmentVariable` refuses it too. Use a
+  it from `solutionRoots`. A readable one without a Solution starts with the warning `SOLUTION_ROOT_EMPTY`.
+  `importSolutionData()` rejects with [the same code](../mirage/docs/bootstrap-and-sources.md); pass
+  `{ allowUnreadableRoots: true }` to import the other roots.
+- A damaged `solutioncomponents.yml` makes its Solution invalid, and a reload or export is refused. Before, every
+  component of the repository was imported. Repair the file.
+- An empty or damaged export file of a page access rule, column permission, publishing state or website language refuses
+  the start or reload and names the file. Repair it, because the portal would otherwise open what the file protects.
+- A portal file that is listed but cannot be read refuses the import with `PORTAL_SOURCE_READ_FAILED`. A running portal
+  keeps its previous version. Make the file readable.
+- A Secret environment variable with a plain default, value or override stops the start, also with a state that started
+  before. `UpsertEnvironmentVariable` refuses it too. Use a
   [Key Vault secret reference](../mirage/docs/deployment-profiles.md#environment-variable-types-effective-values-and-secrets).
 - A site setting bound to an environment variable (`mspp_source` 1) no longer falls back to its static value. Give the
   variable a value in the Solution, a profile or the project.
 - A web file with a Cloud Blob Address keeps its route without an exported attachment. With the storage route
-  `portalWebFiles`, the address must be `<container>/<blob>` and names where the blob is read. Correct other
-  addresses and [seed the blob under that key](../mirage/docs/storage-providers.md#portal-routes).
-- `mirage data generate` with `--site`, `--config`, `--project` or `--source` now imports the selected source. Fix or
-  drop a selection that cannot be imported.
-- A state kept with `presetMode: bootstrap` takes over changed pack rules at the next start. To keep your own version
-  of a rule, edit it in `/_sim/`. The comparison runs a pack's `createOwned` preset factory once at a restart.
-- A reset now brings back the startup preset and the datasets of the startup profile. A test that expects only the
-  imported sources must start without them.
+  `portalWebFiles`, the address must be `<container>/<blob>` and names where the blob is read. Correct other addresses and
+  [seed the blob under that key](../mirage/docs/storage-providers.md#portal-routes).
+- `mirage data generate` with `--site`, `--config`, `--project` or `--source` imports the selected source. Fix or drop a
+  selection that cannot be imported.
+- A state kept with `presetMode: bootstrap` takes over changed pack rules at the next start. To keep your own version of
+  a rule, edit it in `/_sim/`. The comparison runs a pack's `createOwned` preset factory once at a restart.
+- A reset and a preset change bring back the startup preset, the datasets of the startup profile and the workflows,
+  solutions, publishers and components of the sources. A test that expects only the imported sources, or an empty
+  `workflow` or `solution` table, must change.
+- A state import needs `tables`; other bodies answer 400 `InvalidRequest`. Use what `GET /_sim/api/state/export` answers.
+- Several Solution layers that export one component count it once, so `lense list --json` and `mirage status` can report
+  lower numbers. Update a script that compares them.
+- Correct the declarative rule keys that the warning `RULE_KEY_UNKNOWN` names, for example `operation` to `operations`.
+  Such a rule runs on create and update until then.
+- The `platform` values of a project for auditing, plug-in trace logs and search apply, and win over the `organization`
+  row. Remove a value if the row must decide.
+- A preset that already has a `version` field with a string or a number is compared with the kept state. Raise it only when
+  the data of the preset changes.
+- `--state` and `stateFile` do not overwrite other JSON than a state. Name a file that does not exist; `{}` stays an empty
+  state.
 
 #### Commands and scripts
 
-- On a project with one portal, `mirage serve --project` now uses `--state DIR/FILE` as given. Move `DIR/<portal>/`
-  to `DIR/` to keep the local data.
+- On a project with one portal, `mirage serve --project` uses `--state DIR/FILE` as given. Move `DIR/<portal>/` to
+  `DIR/` to keep the local data.
 - Every command refuses an empty option value. In a script, leave the option out when its variable is unset.
+- `mirage serve`, `mirage inspect` and `mirage data` refuse a `--site` or `PAQVILO_SITE` that the catalogue does not
+  have. Name a listed site.
 - A `dry-run` runtime reports `stateFile: null`. A script that passes it to `mirage stop --state` reads `stateKey`
   instead, or stops by `--project`, `--site` or `--port`.
 - `mirage stop` ends a runtime only when its record confirms every option you give, also `--repo` or `PAQVILO_REPO`,
-  `--env` and `--source-profile`. Correct a script that relied on an option being ignored. Stop runtimes of the earlier
-  version before you upgrade, or stop them without `--env`: their record does not name the environment.
+  `--env` and `--source-profile`. Correct a script that relied on an ignored option. Stop runtimes of the earlier version
+  before you upgrade, or stop them without `--env`: their record does not name the environment.
+- `mirage stop` for all portals of a catalogue or project exits with status 2 and `ok: false` when a runtime cannot be
+  verified, as for one site. Handle that status.
 - The stop command that `start` and `dev` print names only what is needed. A script that reads `--state`, `--runtime`,
   `--source` or `--repo` from it reads `stateFile`, `runtime` and `sourceDir` of `--json` instead.
 - `render-sweep` on the state of a running Mirage ends with `StateFileInUse` when that state keeps changing for several
   seconds. Stop that Mirage then.
-- With `mirage.profiles`, run `paqvilo init --refresh-editor` and apply the proposed `mirage:dev` script updates.
-- `analyze` has new Azure checks: `PP-AI-001` to `PP-AI-003`, `PP-SEC-005`, more headers in `FLOW-SEC-002` and Logic
-  Apps in ARM templates. Finding counts can change, and a CI run with `--fail-on warning` can start to fail.
+- With `mirage.profiles`, or for a project linked from a site that names a browser profile, run
+  `paqvilo init --refresh-editor` and apply the proposed script updates.
+- `mirage start`, `dev` and `serve` refuse a repeated single-value option. Remove the extra value. Existing npm scripts
+  keep working: `npm run start -- --preset alt` still replaces the preset of the script. Replace
+  `npm run mirage:dev:debug -- --debug-port <n>` by `npm run mirage:dev -- --debug-port <n>`. Another script runner may
+  need the option removed from the script.
+- `mirage inspect` and `mirage serve` refuse an unknown `--preset-mode`. With `--json`, the failures of `mirage inspect`
+  have the codes `invalid_argument`, `configuration_error` or `command_failed` instead of `MIRAGE_FAILED`. A missing
+  `--config` file is `CONFIG_NOT_FOUND` in every Mirage command that reads it, `mirage capture-shell` included; `status`
+  and `stop` still find the runtimes of a removed catalogue.
+- `paqvilo mirage inspect` is the same command as `lense mirage inspect`. For a site with `mirage.project` it reports that
+  project: pass `--source` to inspect one export. Beside `--source` or `--project` it refuses an unknown `--env` or
+  `--site`, and a `--source` folder that is no portal export fails with `source_not_portal_extract`. Both forms refuse
+  `--portal` without `--project`, and `--source` or `--solution-root` beside `--project`.
+- `mirage demo` refuses a repeated option, and the `mirage capture-*` commands refuse `--preset` also with `--help`. Give
+  each option once and pass `--preset` to `mirage serve`.
+- `analyze` has new Azure checks: `PP-AI-001` to `PP-AI-003`, `PP-SEC-005`, more headers in `FLOW-SEC-002` and Logic Apps
+  in ARM templates. Finding counts can change, and a CI run with `--fail-on warning` can start to fail.
 - `bootstrap-report` lists each finding once. Update a script that counts findings.
-- `generatedAt` and `summary.timings` of `mirage bootstrap-report` and `elapsedMs` of `lense doctor` are printed only
-  with `--timings`. Add it to a script that reads them.
-- Reports list errors first, then warnings, then hints, in JSON and text. Select a finding by rule, code or file, not
-  by its position. The finding lines of the `bootstrap-report` text now start with the severity and the code.
+- `mirage bootstrap-report` does not report an unknown startup preset. Check it with `mirage inspect` or
+  `mirage preflight`.
+- When `mirage preflight` has to judge the plug-in steps, service endpoints and custom APIs of a preset, declare them in
+  its `tables` instead of in `load`.
+- `generatedAt` and `summary.timings` of `mirage bootstrap-report` and `elapsedMs` of `lense doctor` are printed only with
+  `--timings`. Add it to a script that reads them.
+- Reports list errors first, then warnings, then hints, in JSON and text. Select a finding by rule, code or file, not by
+  its position. The finding lines of the `bootstrap-report` text start with the severity and the code.
 - In JSON, `ok` is `true` exactly when the command exits with 0. A strict report with findings has `ok: false` and no
   `error`. Check `error` for a command that could not run.
-- `mirage start`, `dev` and `serve` refuse a repeated single-value option; the last value no longer wins. Remove the
-  extra value from a command or script. Existing npm scripts keep working: `npm run start -- --preset alt` still
-  replaces the preset of the script. Replace `npm run mirage:dev:debug -- --debug-port <n>` by
-  `npm run mirage:dev -- --debug-port <n>`. A script runner other than npm may need the option removed from the script.
-- `mirage inspect` refuses an unknown `--preset-mode`, and so does `mirage serve`. With `--json` its failures now have
-  the codes of `lense mirage inspect`: `invalid_argument`, `configuration_error` or `command_failed` instead of
-  `MIRAGE_FAILED`. A missing `--config` file is `CONFIG_NOT_FOUND` in every Mirage command that reads it; `status` and
-  `stop` still find the runtimes of a removed catalogue. `lense mirage inspect` now also refuses `--portal` without
-  `--project`, and `--source` or `--solution-root` beside `--project`.
-- `paqvilo mirage inspect` resolves the catalogue as `lense mirage inspect` does. For a site with `mirage.project` it now
-  reports that project, not the site's portal source: pass `--source` to inspect one export. Beside `--source` or
-  `--project` it refuses an unknown `--env` or `--site`, and a `--source` folder that is no portal export fails with
-  `source_not_portal_extract` instead of a report. Correct such a call.
-- `mirage demo` refuses a repeated option, and the `mirage capture-*` commands refuse `--preset` also with `--help`.
-  Give each option once and pass `--preset` to `mirage serve`.
-- A file named `<name>.local.yml`, `.local.yaml` or `.local.json` beside a version 2 project file is now read and checked
-  as its personal settings. Rename a file that is not meant as an override.
+- A file named `<name>.local.yml`, `.local.yaml` or `.local.json` beside a version 2 project file is read and checked as
+  its personal settings. Rename a file that is not meant as an override.
 - Add `*.local.yml`, `*.local.yaml` and `*.local.json` to the `.gitignore` of an existing project before you use a local
-  project file. `paqvilo init --check` now fails for a local project file, or a state folder chosen with `stateFile` or
+  project file. `paqvilo init --check` fails for a local project file, or a state folder chosen with `stateFile` or
   `stateDirectory`, that Git does not ignore.
-- A standalone project that names a `catalogue` (or `extends`) and is started with `--project` now takes the
-  `mirage.port` of that site. Set `port` in the project file to keep another port. A site that links the project keeps
-  its own `mirage.port`.
+- A standalone project that names a `catalogue` (or `extends`) and is started with `--project` takes the `mirage.port` of
+  that site. Set `port` in the project file to keep another port. A site that links the project keeps its own port.
+- `mirage render-sweep --strict` or with a baseline, and `portal-matrix --strict`, fail for a successful JSON response that
+  does not parse (`invalid-json`). Correct the response or add it to the baseline.
 
 #### Tests and administration clients
 
 - In `paqvilo/mirage/testing`, a visitor's `json().traceId` is the trace ID. Read the audit ID from `auditId`.
-- The same helpers report a lost or silent runtime as `RuntimeUnreachable`, `RuntimeTimeout` or
-  `RuntimeConnectionLost`. Check `error.code`, not `TypeError` or `fetch failed`.
-- `PATCH /config`, `POST /reset`, `POST /reload` and `POST /presets/<id>/apply` answer a small receipt. Add `?full=1`
-  to read the state from the answer, or `?summary=1` for its summary.
-- `GET /_sim/api/state?summary=1` no longer carries mappings, operations and content snippets. Read
-  `/_sim/api/mappings`, `/_sim/api/operations` and `/_sim/api/portal-snippets`. `status.capabilityReport` is now
-  `capabilityReport`.
-- Through `/_sim/api/records`, declare a column in the table mapping before you write it, also for a table your
-  Solutions export only in part. Owner columns need no declaration, unless the table is organization-owned. Keep `pageSize` at 100 or
-  less for records and audit, and send no unknown query parameters.
-- Administration error codes are PascalCase, such as `NotFound`. Send `content-type: application/json` with every
-  body.
+- The same helpers report a lost or silent runtime as `RuntimeUnreachable`, `RuntimeTimeout` or `RuntimeConnectionLost`.
+  Check `error.code`, not `TypeError` or `fetch failed`.
+- Acceptance flows refuse a step or flow key that nothing reads, and a misspelt key in `expectedConsole` or
+  `expectedPageErrors`. Move notes into the step's `description`.
+- Errors and failed requests of a window that a local acceptance flow opens fail the flow. Fix them; `openedPages` lists
+  the windows.
+- `parity-suite` refuses plan, scenario, probe, discovery, default and rule keys that it does not read. It reports
+  `blocked` when a scenario compared nothing or a page was cut at the snapshot limit, and counts differences beyond that
+  limit. An invalid CSS selector is an error. Correct what it names.
+- `portal-matrix --strict` exits 2 when a page sweep selects no page, and `--preset` or `--env` for an unknown portal or
+  site is refused. Correct the selection.
+- `PATCH /config`, `POST /reset`, `POST /reload` and `POST /presets/<id>/apply` answer a small receipt. Add `?full=1` to
+  read the state from the answer, or `?summary=1` for its summary.
+- `GET /_sim/api/state?summary=1` no longer carries mappings, operations and content snippets. Read `/_sim/api/mappings`,
+  `/_sim/api/operations` and `/_sim/api/portal-snippets`. `status.capabilityReport` is now `capabilityReport`.
+- Through `/_sim/api/records`, declare a column in the table mapping before you write it, also for a table your Solutions
+  export only in part. Owner columns need no declaration, unless the table is organization-owned. Keep `pageSize` at 100
+  or less for records and audit.
+- Every `/_sim/api` route refuses a query parameter it does not declare with 400 `InvalidQueryParameter`. Remove
+  parameters that the route table does not list.
+- In a record list, use `$orderby`, `$top` and `$skip` with OData options or FetchXML; `sort`, `order`, `page`, `pageSize`
+  and `search` are refused beside them, even when empty. Send `order` only with `sort`, and `focus` and `partitionid` only
+  with `search`.
+- Every refusal of the administration API has the form `{ "error": { "code", "message", "parameter"? } }` with a PascalCase
+  code, such as `NotFound`. Read `error.message` instead of `reason` from the 501 answer of
+  `PUT /_sim/api/environment/profiles`. Send `content-type: application/json` with every body.
+- The administration refuses a changed name or ID of an existing entry, an unknown setting in
+  `PATCH /_sim/api/dataverse/environment`, and paging values of outbox, message, trace, activity and audit requests that it
+  cannot read (400). To delete a property through the API, list it in `$remove`.
 - Public functions refuse an option they do not know, or one that would have no effect, with a `TypeError` that
-  [names it](public-api.md). Before, it was ignored. Correct or remove the option and check the test around it: for
-  example `createPortalSession({ contact })` was an anonymous visitor. An entry of `additionalPortals` is checked too, and
-  so are the functions of `paqvilo/dataverse`.
+  [names it](public-api.md). This covers an entry of `additionalPortals`, the functions of `paqvilo/dataverse`, and the
+  methods of testing objects such as a runtime, a portal session and `session.request`. Correct or remove the option and
+  check the test around it: for example `createPortalSession({ contact })` was an anonymous visitor.
+  `runtime.createSession` no longer takes `origin` or `fetchImpl`.
 - Do not pass the parsed options of your own command line to `loadCatalogue`, `loadConfig`, `loadDevTargets` or
   `resolveCatalogue`: pass only the selection options they accept, and `checkSource` and `resolveSources` in the third
-  argument of `loadConfig` and `loadDevTargets`. `resolveMirageConfig` takes `{ configDir, sourceRoot, sourceDir }`
-  and `analysis`, not a whole catalogue: replace `resolveMirageConfig(site.mirage, { ...catalogue, sourceDir })` by
-  `resolveMirageConfig(site.mirage, { configDir: catalogue.configDir, sourceRoot: catalogue.sourceRoot, sourceDir })`.
+  argument of `loadConfig` and `loadDevTargets`. `resolveMirageConfig` takes `{ configDir, sourceRoot, sourceDir }` and
+  `analysis`, not a whole catalogue.
 - A TypeScript project that declared `paqvilo/…` modules itself can remove those declarations. The real types can show
   errors that `any` hid.
+- Code that reads `portal.webFiles` takes the bytes from `content` when `file` is `null`.
+- On macOS and Linux, persisted trace files are readable only by the account that runs Mirage. Read them with that account
+  or change their mode.
+- The parameter of `prepareContext` is typed `any` or your own `BrowserContext`. Declare its type yourself, for example
+  `(context: BrowserContext) => …`, where your code relied on inference.
+- `observeContext` fails, instead of waiting for ever, when a page answers nothing for 15 seconds, and a page whose script
+  never ends does not count as settled. The lifecycle observers reject in the same way. Correct such a page.
 
-#### Pages and forms
+#### Pages and Liquid
 
-- An output encodes text from `request`, `params` and `user` once, before its first filter. Remove `escape` where a page now
-  shows `&amp;lt;`.
-- Mirage now encodes an assigned text as a hosted site does: on each line of a template, the last `assign` that starts with
-  `request`, and the same for `params` and `user`. A search page with `{% assign q = request.params.q | default: '' %}` on
-  its own line now prints and queries `a&amp;b`, and the query finds `a&b`. If a later `assign` on the same line starts with
-  the same object, the earlier value stays as sent.
-- Everything else takes the text as sent, as on a hosted site: filter arguments, `include` parameters, `cycle`, loops over a
-  list of `user`, and every earlier `assign` on a line. Add `escape` to these outputs. Inside `fetchxml`, `a&b` breaks such a
-  query and a visitor can change it. Add `escape` there too. The guide has the whole rule and says which forms were recorded:
+- Mirage encodes text of `request`, `params` and `user` as a hosted site does. The site writes `| encode` into each line
+  of a template before it runs it: into each output that starts with one of the three objects, and for the last `assign`
+  of each object on the line. Remove `escape` where a page shows `&amp;lt;`. See
   [Text from the request and the user](../mirage/docs/liquid-parity.md#text-from-the-request-and-the-user).
-- Write each `assign` of a request or `user` value on a line of its own. With a filter in it, the site writes `| encode`
-  before the first `|` after the first `assign` of the line, also in plain text or a script. A minified page can show that text.
+- Everything else takes this text as sent: conditions, filter arguments, `include` parameters, `cycle`, loops over a list
+  of `user`, and an `assign` that another `assign` of the same object follows on the same line. Move that `assign` to a
+  line of its own, or add `escape` where the page prints the value or puts it into `fetchxml`: there `a&b` or a quote
+  breaks the query, and a visitor can change it.
+- An assigned value of one of the three objects equals only its encoded text (`'a&amp;b'`), also when the `assign` has a
+  filter such as `default`. Compare `request.params.x` directly, or compare the encoded text.
+- When an `assign` with a filter follows a `|` in plain text or script on the same line, the page can show `| encode`,
+  or a script with `||` breaks, as on the hosted site. Put a line break before the `assign`.
+- A `raw` block is no exception: `{% raw %}{{ user.fullname }}{% endraw %}` prints `{{ user.fullname  | encode }}`. In a
+  template that runs in the browser, use a variable with another name.
+- A loop over `request.params` prints no names and no values, and `request.params | json` does not list cookies. Read
+  each parameter or cookie by its name.
 - The Liquid filter `json` does nothing, as on a hosted site: no quotation marks, no escapes, no commas in a list, and
   nothing for a missing value. In a template that builds JSON or JavaScript with it, write the marks and the escapes
   yourself. `paqvilo mirage liquid-inventory --portal <export>` lists the uses. See
   [The json filter](../mirage/docs/liquid-parity.md#the-json-filter).
-- The Liquid filter `currency` takes no culture alone and answers a `Liquid syntax error`, as a hosted site does. Write
-  `format: 'C', 'de-DE'` instead of `currency: 'de-DE'`. `format: 'P'` prints `50.00%` without a space, and
-  `base_currency` uses the symbol of the base currency. There is no `percent` filter: write `format: 'P0'`.
-- After such an `assign`, with or without a filter, a value equals only its encoded text (`'a&amp;b'`), also for `user`
-  text. Compare `request.params.x` directly, or compare the encoded text.
-- A loop over `request.params` prints no names and no values. Read each parameter by its name. `request.params | json` no
-  longer lists cookies; read a cookie by its name too.
+- The Liquid filter `currency` with a culture alone answers a `Liquid syntax error`. Write `format: 'C', 'de-DE'` instead
+  of `currency: 'de-DE'`.
+- There is no `percent` filter; write `format: 'P0'`. `format: 'P'` prints `50.00%` without a space in English, and
+  `base_currency` prints the symbol of the base currency instead of the dollar sign. Update tests that compare these.
+- `format: 'D3'` on a number gives `Format specifier was invalid.`; write `format: '000'`. `#` writes nothing for 0,
+  `#.##` writes `.5` for 0.5, and a comma at the end of a format divides by 1000.
 - A Liquid tag ends at its first `%}`, also inside quotes. Move a `%}` out of a quoted text.
 - A page request with markup in a query value (`<b`, `&#`) or with `<`, `>` or `&` in its path answers 500, as a hosted
-  site does. A web file with `&` in its name is refused too. Correct tests that expect the page. Send a FetchXML paging cookie in a form post. `observed.requestValidation: diagnostic` turns this
+  site does. A web file with `&` in its name is refused too. Correct tests that expect the page. Send a FetchXML paging
+  cookie in a form post. `observed.requestValidation: diagnostic` turns this
   [rule](../mirage/docs/liquid-parity.md#refused-page-addresses) off.
-- A form with an empty required file is saved, and so is one with an empty required lookup when page script removed the
-  client check. Check both on the server, for example in a plug-in. A drop-down lookup is refused.
-- A URL-encoded POST to a page without a form target answers the page, not 400.
-- Update tests that compare the old date format message.
+- A URL-encoded POST to a page without a form target answers the page, not 400. Correct tests that expect the refusal.
 - Ordinary portal pages use browser load timing. If a load handler depends on jQuery ready callbacks, enable
   [`mirage.compat.jqueryReadyBeforeLoad`](configuration.md#local-assets-and-compatibility).
 - A code component's [table metadata request](../mirage/docs/code-components.md#table-metadata) (`getEntityMetadata`)
-  now answers 403 `9004010E` by default. Handle the rejection.
+  answers 403 `9004010E` by default. Handle the rejection.
+- An external sign-in provider whose name differs from another only in punctuation, non-Latin letters or after 48
+  characters gets a new local address and default client ID. Update settings that name the old ones.
+- A workaround that only silences the Application Insights loader can go: `standIn: telemetry` in `localResources`
+  covers it.
+
+#### Forms
+
+- A form save does not check the view of a lookup, as on a live site, and the code `FormLookupOutsideView` is gone. Use
+  table permissions or a plug-in to keep a visitor from choosing a row.
+- A lookup row the visitor may not read brings the form back with a permission message. An ID without a row, or a
+  drop-down value that was not offered, answers the 500 error page. Correct tests that expect another result.
+- A form with an empty required file is saved, and so is one with an empty required lookup when page script removed the
+  client check. Check both on the server, for example in a plug-in.
+- Update tests that compare the old date format message.
 
 #### Queries and Web API
 
 Test portal and Dataverse clients separately. For a write, check the stored row as well as the response.
 
-- Literal FetchXML `ne` and `neq` now match stored nulls in numeric, money, Boolean and choice columns. `not-like`,
-  `not-begin-with`, `not-end-with` and `not-in` return rows with an empty column too. Add a `not-null` condition where
-  a page or plug-in must not get them. In the Dataverse Web API's `fetchXml`, in plug-in queries and in reads of a
-  portal visitor under enhanced authorization, a condition on a column that column security hides now matches no row,
-  also with `null` and `not-null`. `$filter` in the Dataverse Web API follows the same rule.
+- Literal FetchXML `ne` and `neq` match stored nulls in numeric, money, Boolean and choice columns. `not-like`,
+  `not-begin-with`, `not-end-with` and `not-in` return rows with an empty column too. Add a `not-null` condition where a
+  page or plug-in must not get them.
+- A condition on a column that column security hides matches no row, also with `null` and `not-null`. This applies to
+  `fetchXml` and `$filter` in the Dataverse Web API, plug-in queries and portal reads under enhanced authorization.
+- `$orderby` in the Dataverse Web API ignores a column that column security hides, and `DoesNotContain` in a
+  `QueryExpression` answers `0x80041120`.
 - FetchXML that is not well-formed is refused, such as a `<` in an attribute value. Write `&lt;`.
-- A scoped portal read returns each row once. Remove code that filters repeated rows and correct tests that count
-  them. The finding `PERMISSION_QUERY_DISTINCT_FORCED` replaces `PERMISSION_QUERY_ROW_MULTIPLICATION`.
+- A scoped portal read returns each row once. Remove code that filters repeated rows and correct tests that count them.
+  The finding `PERMISSION_QUERY_DISTINCT_FORCED` replaces `PERMISSION_QUERY_ROW_MULTIPLICATION`.
 - A Liquid `fetchxml` query with a join under a Global permission can return a row once per joined row. Add
-  `distinct="true"` where needed. In tests that compare `q.xml`, expect that a query granted by a permission also
-  gets `count="5000"` and `page="1"` when it names no page size or page, and that `neq` is written as `ne`. A joined table
-  under Parent permissions of a contact shows them as a filter in its `link-entity`.
+  `distinct="true"` where needed. In tests that compare `q.xml`, expect `count="5000"` and `page="1"` for a query that a
+  permission grants without them, `neq` written as `ne`, and Contact permissions, also through a Parent permission, as a
+  filter in their `link-entity`. Such a join returns only the visitor's rows of that table.
+- A Parent permission shows its child rows although its parent permission grants no Read. Check each such permission: to
+  hide the rows, turn off Read on the child permission.
+- When a query has its own join to the parent table, the join that a permission adds is named
+  `generated_alias_<table>_1`. Update tests that compare `q.xml`.
 - A plug-in step on a portal `/_api` read receives a `FetchExpression`.
+- A plug-in step on the read of a one-to-many subgrid receives the parent row as a `link-entity`, not as a condition on
+  the lookup. The link counts as one join; raise `QueryLinkEntityLimit` if the view and permissions already use all 15.
 - A portal FetchXML query that uses a column of a table without the Web API enabled answers 403 `90040101`, not 404.
 - A portal FetchXML answer also contains a column that the query uses only for ordering. Correct tests that compare whole
   rows.
-- The portal Web API accepts a lookup bind or a lookup's `$ref` that names another existing entity set. Correct tests that
-  expect 400, or 404 for an unknown entity set. A `$ref` to a missing row answers 404.
+- `startswith`, `endswith` and `contains` in a portal Web API `$filter` ignore `eq false` and `ne true`. Write
+  `not startswith(...)`, and add `<column> ne null` where empty rows must stay out. Check `$filter` in cloud flows,
+  trigger filter rows and server logic too.
+- A lookup or owner given as a bare ID is refused and nothing is written. Write `<navigation>@odata.bind` and list that
+  name in `Webapi/<table>/fields`, exactly as the page sends it, for example `x_Region`. The portal compares these names
+  case-sensitively. A listed lookup name answers 400 `9004010D`, an unlisted one 403 `90040101`, and `ownerid` 400
+  `90040100`. The Dataverse Web API answers 400 `0x80048d19`, or `0x80060888` for `_<lookup>_value`; update tests that
+  expect other codes.
+- To set `ownerid@odata.bind` on the portal, give the web role a table permission with Append on the user or team table,
+  and Append To on the written table.
+- The portal Web API accepts a lookup bind or a lookup's `$ref` that names another existing entity set. Correct tests
+  that expect 400, or 404 for an unknown entity set. A `$ref` to a missing row answers 404.
 - Follow the returned `@odata.nextLink` and repeat `Prefer: odata.maxpagesize=N` on each
   [Dataverse request](../mirage/docs/dataverse-api.md#queries-and-metadata).
   [Portal paging](../mirage/docs/dataverse-parity.md#portal-web-api-paging) depends on permissions and site behaviour.
   Recheck tests that assume a filter or page boundary.
-- Include `@odata.type` on each standard-table target of `CreateMultiple`, `UpdateMultiple` and `UpsertMultiple`, or
-  the request answers 400. See [bulk requests](../mirage/docs/dataverse-api.md#records-and-bulk).
-- Send one `UpdateMultiple` entry per row, with its final values. When entries repeat a row, their columns are merged, the
-  first value of a column stays. A `statecode` counts only when the last entry and an earlier one carry it: in the last entry
-  alone it answers 400, elsewhere it is ignored. A `statuscode` sent without `statecode` must fit the stored state of its
-  row, whatever state another entry sets. `UpsertMultiple` merges the entries of an existing row the same way and answers 412
-  for a new row named twice.
-- A SOAP client that reads the XML itself finds no `i:type` on the `ExecuteResult` of a generic `OrganizationRequest`.
-  Read `ResponseName`. An SDK client needs no change.
+- Read `seriesid` and `stageid` instead of `_seriesid_value` and `_stageid_value`, also in `$select` and
+  `Webapi/<table>/fields`.
+- Code that reads the formatted value of a date grouped by fiscal year as a number reads the value itself.
+- A test that expects 400 for `$orderby`, `groupby`, `sum` or `max` over a masked column gets 200 with masked values, in
+  the order of the stored values.
+- Set `canread` to 4 in the update that sets `canreadunmasked` on a field permission, after the column has its masking
+  rule. Otherwise the update answers 400, or 404 `0x80040217` without a rule.
+- Remove masking links to money, decimal and float columns from your data. Dataverse refuses them.
+- FetchXML, dataset and column checks on a Power Pages runtime find unknown columns of Solution tables whose portal Web
+  API is off. Correct the names they report.
+
+#### Dataverse operations
+
+- Include `@odata.type` on each standard-table target of `CreateMultiple`, `UpdateMultiple` and `UpsertMultiple`, or the
+  request answers 400. See [bulk requests](../mirage/docs/dataverse-api.md#records-and-bulk).
+- Send one `UpdateMultiple` entry per row, with its final `statecode` and `statuscode` together. For repeated rows the
+  columns are merged and the first value of a column stays. A `statecode` counts only when the last entry and an earlier
+  one carry it; in the last entry alone it answers 400. A `statuscode` without `statecode` must fit the stored state.
+  `UpsertMultiple` merges entries of an existing row the same way and answers 412 for a new row named twice.
+- A value for a file column in a portal or Dataverse Web API, SOAP or plug-in write is ignored, `null` and temporary
+  upload IDs included. To remove a file, send `DELETE` to the column (on the portal
+  `DELETE /_api/<set>(<id>)/<column>`) or call `DeleteFile`; a JavaScript handler uses `deleteFile`. To set one, upload the
+  file to the row, on the portal with `PUT` or `PATCH` on the same address.
+- Read `outputs/$value` of a `flowsessions` row and `excelcontent/$value` of a `retaineddataexcels` row. The columns hold
+  files, not text.
+- A sent email without a `TrackingToken` gets one at the end of its subject. Allow for it in tests and queries, or send
+  your own token.
+- A missing column in an elastic delta entry is empty. A client of an elastic delta link accepts the same ID as changed
+  and deleted, or deleted twice, in one answer.
+- `AddToQueue` answers the same `QueueItemId` for a record again. Do not expect a new ID.
+- An `Upsert` with an existing `Id` and an unknown key value, or an unknown `Id` and an existing key value, is refused.
+  Send only one of them, or matching ones.
+- An action or function whose only output is an `EntityReference` answers the row itself; a null one answers 204. Read the
+  key column, for example `body.x_rowid`, not `id`, `logical_name`, `name` or the output's name. With
+  `odata.metadata=full`, a reference beside another output answers 500; ask for minimal metadata.
+- A custom API or process action argument that names no key of its row is refused with 400 `0x80060888`. Pass the key
+  column, an alternate key or `@odata.id`.
+- A custom API step or handler that tests whether an optional parameter was sent compares its value with the default or
+  `null`. A check for a missing parameter does not tell.
+- The designer steps of a [custom process action](../mirage/docs/dataverse-plugins.md#custom-apis-and-dataverse-functions)
+  run, writes included, also Assign Value steps. Remove a pack rule that models the same steps, or its changes are made
+  twice. A `customApis` handler for the action replaces the steps.
+- `BulkDelete` accepts only daily patterns. Replace others with `FREQ=DAILY` and an `INTERVAL`; code that expected 501
+  must expect 400. Jobs saved with another pattern continue, and a monthly one that reached a short month keeps the
+  shorter day.
+- Do not delete the row of a bulk delete job that waits or was canceled before it ran; cancel the job (`statecode` 3).
+- Look up `sdkmessageid` again by name for membership, privilege, role, routing, queue and scheduling messages. Register
+  steps of `AddPrivilegesRole`, `RemovePrivilegeRole` and `ReplacePrivilegesRole` on `AddPrivileges`, `RemovePrivilege`
+  and `ReplacePrivileges`.
+- `Book` of an appointment without times answers `0x80040275`, and one that ends before it starts `0x80040203`, instead
+  of `0x80060914`.
+- `Book`, `Reschedule` and `Validate` find conflicts only when the organization has the `commitment` table. Add it if your
+  tests need conflicts.
+- `Reschedule` of a series with new times or a new pattern makes new instances with new IDs; finished ones of a begun
+  series move to a second, canceled series with the same `groupid`. Read the instances again.
+- `DeleteOpenInstances` cancels the series and deletes all instances after `SeriesEndDate`, whatever their state. Copy
+  those you want to keep first.
+- Security, team, role, queue, work queue and scheduling messages check the caller's own rights, and a caller below an
+  administrator gives only privileges it holds. An impersonated request reaches a shared row only when both users reach
+  it. Grant the missing rights or shares.
+- Run `GenerateSharedLink` again for links made before the upgrade or taken from a state export.
+- Business units, accounts, contacts and users refuse a parent that makes a loop. Correct such data.
+- `SendEmailFromTemplate` refuses an email that is completed, canceled or sent (405 `0x8004023b`), and the subject and
+  description of such an email cannot be changed. Use a new email.
+- Operations of Microsoft's Web API reference that are not simulated, such as `CloseIncident`, answer 501; other names
+  answer 404. Update tests that expect another status.
+- A SOAP client that reads the XML itself finds no `i:type` on the `ExecuteResult` of a generic `OrganizationRequest` or
+  on plain responses inside `ExecuteMultiple` and `ExecuteTransaction`. Read `ResponseName`. The items of an
+  `ExecuteTransaction` are in the `http://schemas.microsoft.com/xrm/7.1/Contracts` namespace. An SDK client needs no
+  change.
+- SOAP answers leave out columns without a value. Check `Entity.Contains` before you read one.
 - Send both `scheduledstart` and `scheduledend` when you move an appointment.
-- A Web API operation of Dataverse or Dynamics 365 that is not simulated, such as `CloseIncident`, answers 501 instead of 404.
 - The `managedidentity.subjectscope` label of value 1 is `EnviornmentScope`, as the table reference spells it.
 - `TriggerServiceEndpointCheck` accepts contracts 7 and 9. Update a test that expects the refusal.
 - When [comparing Dataverse responses](../mirage/docs/dataverse-api.md#record-and-compare-web-api-responses), expect
   generated IDs, timestamps and ETags to differ between runs.
+- A SOAP answer returns a multi-select choice column as `OptionSetValueCollection`, not as comma-separated text. Update
+  tests that compare that XML.
+
+#### SQL endpoint
+
+- A System Administrator gets the stored values of masked columns over SQL. Test masking in SQL with another caller.
+- Money, decimal, bigint and date columns compare, sort, group and add up as numbers and times, not as text. Check queries
+  and tests that relied on the text order.
 
 #### Plug-ins, flows and companions
 
 - The default HTTP clients of CLR plug-ins refuse external destinations. Route them to a local service with
-  [`pluginOutbound`](../mirage/docs/dataverse-plugins.md#clr-plug-in-http). On Windows, also remove a custom proxy
-  setting from a mapped request.
-- When a service called by a synchronous step changes the row that step is writing, the write fails with HTTP 409.
-- The designer steps of a [custom process action](../mirage/docs/dataverse-plugins.md#custom-apis-and-dataverse-functions)
-  now run. Remove a pack rule that models the same steps, or its changes are made twice. A `customApis` handler for the
-  action still replaces the steps.
+  [`pluginOutbound`](../mirage/docs/dataverse-plugins.md#clr-plug-in-http). On Windows this also covers requests with
+  their own proxy setting; remove it from a mapped request.
+- When a service called by a synchronous step changes the row that step is writing, also through a `$batch`, the write
+  fails with HTTP 409.
 - A companion with `managedIdentity` cannot also set `IDENTITY_ENDPOINT`, `IDENTITY_HEADER`, `IMDS_ENDPOINT`,
-  `AZURE_POD_IDENTITY_AUTHORITY_HOST` or `AZURE_CLIENT_ID`. Remove your own token setup.
+  `AZURE_POD_IDENTITY_AUTHORITY_HOST` or `AZURE_CLIENT_ID` in `env` or `passEnv`. Remove your own token setup.
 - A companion that refuses calls to other hosts gets no proxy settings, not even for a proxy on loopback.
-  `COMPANION_PROXY_IGNORED` names the variables. Let such a service connect to its local endpoints directly.
+  `COMPANION_PROXY_IGNORED` names the variables. Let such a service connect to its local endpoints directly. The guard
+  also refuses .NET sockets, name lookups and Node.js datagrams.
 - `POST /_sim/api/flow-runs` answers 403 `LocalBackendPermissionDenied` with the run ID when the grants of a flow refuse
   an action. Update a script that checks for 400 `LocalFlowFailed`.
-- A flow with an invalid `If` or `Until` condition, also on a branch that never ran, is unsupported before it runs.
-  Fix the condition, mock the action or disable the flow.
+- A flow with an invalid `If` or `Until` condition, also on a branch that never ran, is unsupported before it runs. Fix
+  the condition, mock the action or disable the flow.
+- A Wait until takes only a time that ends in `Z`; write it with `Z`, for example with `convertToUtc(...)`. Wait has no
+  outputs, so `outputs('Wait')` is `null`.
+- An Http answer that is not `text/*` or JSON, XML and form data included, is a content object. So is a file from a custom
+  connector. Read it with `string(body('...'))`, `xml(body('...'))` or `formDataValue('...', '...')`. `string()` of a file
+  gives its text, not the JSON of the object.
+- A Response with a missing or `null` body answers an empty body without a content type.
+- A timestamp without a zone gives a result without `Z`. `float()` reads a text as .NET does: `float('1,234.5')` works and
+  `float('0x10')` fails.
+- `concat` reads `null` as empty text, not as the word `null`.
+- An Until loop takes the status of its last iteration, and its timeout counts the waits inside it.
+- Expressions match property names in any letter case, and `addProperty` fails for a name that exists in another case.
+  Check flows that relied on the difference.
+- An action that fails before it calls anything has its error on the action and no outputs. Read `actions('X')?['error']`
+  or `result('Scope')`.
+- A failing expression has the code `InvalidTemplate` instead of `LocalFlowExpression`, and error texts follow Power
+  Automate. Update tests that compare them.
+- `?['name']` on a text, number or yes/no value fails the action, and so does a character read by position. Check the type,
+  parse with `json()` or use `substring`.
+- `json()` of `null`, a number or a yes/no value fails; leave it out there. `xml()` keeps other XML content unread, so
+  content that is no XML fails later, in `xpath()` or `json()`.
+- With the local Dataverse API on, an HTTP trigger limited to the organization or to specific users refuses calls without
+  a valid token (401 or 403). Send a token, or call `POST /_sim/api/flow-triggers/<flowId>` as administrator.
+- A flow that reads Service Bus `ContentData` as plain text needs `base64ToString()`. Text that is itself valid base64
+  needs `base64()` when it is sent.
+
+#### Model-driven and canvas apps
+
+- A user-local column shown as a date is stored as midnight in the user's zone. Enter again dates typed with an earlier
+  release if you are west of UTC: they show one day earlier.
+- Canvas formulas now add a number to a date as a date, refuse to add two dates, and always add a row with
+  `Patch(items, Defaults(items), ...)` on a collection. Check formulas that relied on the old results.
+
+#### Projects that ran a 1.0.0 prerelease build
+
+- Keys in `operations` of startup profiles and companion services start with `cloud-flow:`, `plugin-step:` or
+  `server-logic:`; other keys are refused.
+- `createSimulator` refuses `companionServices` for a portal; pass `startupProfile.companionServices`.
+- A Service Bus session receiver needs `requiresSession: true` on its queue or subscription; otherwise it is refused with
+  `amqp:not-allowed`. A message sent without a message ID is received with a generated one.
+- A blob download link sends the file name in `rscd` as Azure does. Send a name outside Latin-1 percent-encoded, for
+  example `filename*=UTF-8''...`.
 
 ### What changed
 
-#### Setup, projects and commands
+#### Setup, projects and settings
 
-- Choose export folders, check prerequisites and recover an unfinished configuration on a narrow or wide screen.
-  Locked defaults and shared settings stay intact when you edit an individual profile.
-  [Select existing worktrees](configuration.md#choose-an-existing-checkout-for-each-environment) per environment for
-  the portal, Solution exports and plug-in builds. Paqvilo reads local edits and leaves each branch in place.
-- `mirage.startupTimeout`, `mirage.preStart` and `mirage.nodeHeapMb` set the
-  [start-up limit, commands before a start and the heap](configuration.md#start-commands-and-limits).
-- Errors name what they are about and what to do next, and a mistyped command or option names the closest one.
-  `--help` lists exactly the options a command accepts.
-- `preStart` commands run after the services of a killed runtime have ended, and a shutdown request during the start
-  stops the start.
-- Every `--json` result has `schemaVersion` and `ok`, with the other fields where they were, and `--help --json` works for
-  every command ([JSON documents](cli.md#output-and-exit-status)). `paqvilo dataverse --version` prints the toolkit version.
-- `mirage inspect` and `lense mirage inspect` accept the same options and print the same report. With `--project`, it
-  names the sources it cannot read.
-- `mirage status`, `start`, `dev` and `whoami` show [what a runtime runs](../mirage/docs/toolkit-integration.md#what-status-shows):
-  profile, persona, plug-in mode, companions, uptime and version, in JSON under `running`. `status` names the settings
-  that changed since the start and says when a restart is needed. `whoami` also shows the state file.
-- The printed stop command keeps working after you edit the runtime kind, source or project of the site, or rename the
-  site: `mirage stop` with `--port` selects the runtime recorded there.
-- `mirage inspect` checks the same startup preset and settings as `mirage preflight` and reads the same Solutions.
-  `paqvilo mirage` passes Node options such as `--import` to the program it starts.
-- `--browser-profile` selects the browser profile in every command.
-- A command whose output reader closes early ends without a stack trace. A slow stop says what it waits for.
-- `init --refresh-editor --workspace-only` works in a hand-written project, and a refresh adds editor tasks for
-  standalone project files.
-- A version 2 project file can set `port`, `stateFile` and `browser`, so `mirage start`, `dev` and `serve --project` need
-  no options for them ([project settings](configuration.md#port-state-file-and-browser)). Two projects whose `stateFile`
-  lies in one folder are refused with 409 `StateFolderInUse`.
+- Guided Setup chooses export folders, checks prerequisites and recovers an unfinished configuration on a narrow or wide
+  screen. [Select existing worktrees](configuration.md#choose-an-existing-checkout-for-each-environment) per environment;
+  Paqvilo reads local edits and leaves each branch in place.
+- Setup keeps comments, formatting, file permissions, YAML merge keys and aliases when you edit, and does not let two
+  sessions overwrite each other. It handles empty files, number names and symbolic links, asks for a restart after any
+  loaded setting changes, and can cancel a long start.
+- A version 2 project file can set [`port`, `stateFile` and `browser`](configuration.md#port-state-file-and-browser). Two
+  projects whose `stateFile` lies in one folder are refused with 409 `StateFolderInUse`.
 - A [personal `<name>.local.yml`](configuration.md#personal-project-settings) beside a version 2 project file is merged
-  over it. New projects ignore it in Git, and `mirage inspect` and Setup name it.
-- The package contains JSON Schemas for catalogues and project files in `schemas/`. Editors complete settings and mark
-  unknown keys offline through a comment that `paqvilo init` and `mirage init` write into new files.
-- `mirage status` and `mirage stop` find the runtime of a project whose file has a mistake.
-- `paqvilo lense list --settings` prints the port of the linked project file, and resolving a catalogue no longer fails
-  for a standalone site with a linked project.
+  over it. New projects ignore it in Git.
+- The package contains JSON Schemas for catalogues and project files in `schemas/`, so editors complete settings and mark
+  unknown keys.
+- `mirage.startupTimeout`, `mirage.preStart` and `mirage.nodeHeapMb` set the
+  [start-up limit, commands before a start and the heap](configuration.md#start-commands-and-limits); `--startup-timeout`,
+  `--no-pre-start` and `--node-heap <MB>` override them.
+- A Solution ZIP or XML metadata file works as a Solution root everywhere.
+- Editor tasks suit Mirage-only sites, startup profiles and standalone project files, and keep their browser settings.
+  `init --refresh-editor --workspace-only` works in a hand-written project, and `init --check` also names unignored
+  personal files without a usable catalogue.
+
+#### Commands
+
+- Errors name what they are about and what to do next, a mistyped command or option names the closest one, and `--help`
+  lists exactly the options a command accepts.
+- Every `--json` result has `schemaVersion` and `ok`, and `--help --json` works for every command
+  ([JSON documents](cli.md#output-and-exit-status)). `paqvilo dataverse --version` prints the toolkit version.
+- `mirage inspect` and `lense mirage inspect` share options, help, report and errors, and work beside a broken catalogue
+  when you pass `--source` or `--project`. `inspect` checks the same preset and settings as `preflight`.
+- `mirage status`, `start`, `dev` and `whoami` show [what a runtime runs](../mirage/docs/toolkit-integration.md#what-status-shows)
+  and say when a restart is needed. `status` lists a runtime that is shutting down as `stopping`.
+- The printed stop command keeps working after you edit or rename the site. `mirage status` and `stop` also find the
+  runtime of a project file with a mistake, and `stop` ends several runtimes at once.
+- `--browser-profile` selects the browser profile in every command. `lense list` prints the ports of Mirage-only sites and
+  linked project files, and `mirage whoami` asks port 8787 for a site without a `port`.
+- `paqvilo mirage` passes Node options such as `--import` to the program it starts. JSON files and `.env` may start with a
+  byte order mark, and `mirage whoami --url` accepts an address without a scheme.
+- Ctrl+C, a closed terminal or a killed command ends the runtime cleanly with its companion services and dev servers. A
+  slow stop says what it waits for, and the next start cleans up after a killed runtime.
+- A runtime that runs out of heap memory at start reports advice and its log file.
+- Printed commands can be pasted into Command Prompt, PowerShell, Git Bash and POSIX shells, whatever characters a folder
+  or file name has.
+- Ctrl+C while `mirage dev` starts several portals ends the session and stops the portals that already run. With several
+  portals it also starts the Code App dev servers of their projects.
+- Paqvilo reads `--use-env-proxy` and `NODE_USE_ENV_PROXY` as Node.js does, and requests to local runtimes never go
+  through the proxy. `mirage whoami` gives a busy Mirage up to 15 seconds to answer.
 
 #### Lense
 
 - Inspect a selected element, compare sources and return to the originating control with the keyboard. Each panel tab
-  keeps its own search. The [Lense guide](lense.md) explains when a change can be applied in the browser and when it
-  needs deployment. Actions on a live portal can still change live data.
-- Source inspection no longer fails when the selected deployment profile maps no Pages file.
+  keeps its own search. The [Lense guide](lense.md) explains when a change can be applied in the browser and when it needs
+  deployment. Actions on a live portal can still change live data.
+- A changed template line is laid over the right place only, also with Liquid values, repeated lines and loops, and the
+  panel says when it is not applied.
+- Downloads, redirects and very large files pass through without closing the browser, long pages are rewritten much
+  faster, and renamed files are picked up.
+- The panel keeps its state after a download or a stopped navigation and stays usable beside page modals. Saved styles
+  also update frames and web components, and nested or cut-off credentials are redacted.
+- Source inspection works when the selected deployment profile maps no Pages file.
 
-#### Mirage administration and testing
+#### Portal pages and Liquid
 
-- Follow a request in [Activity](../mirage/docs/tracing.md) and check the steps behind a permission decision. Open queue
-  or outbox details on demand. Changing views no longer lets an earlier response replace your current selection.
-- In a Power Pages preview, **Tweaks → Data presets** finds and reviews a preset. **Apply now** replaces the sections
-  it supplies for everyone using that runtime. Check
-  [where edits are saved](../mirage/docs/sim-administration.md#data-presets) before switching.
-- [Switch several rules](../mirage/docs/sim-administration.md#switch-declarative-rules-together) or
-  [several operations](../mirage/docs/operations.md#change-several-operations-at-once) in one request. Persisted
-  runtimes can undo the latest batch after a restart. In dry-run mode, undo before stopping.
-  `PATCH /_sim/api/environment/variables` sets and clears several overrides in one reload.
-- `GET /_sim/api/openapi.json` describes every administration route. A known route answers a wrong method with 405,
-  and a missing record with 404. A request body that is too large gets its 413 answer instead of a closed connection.
-  Every diagnostic has a severity.
-- `connectRuntime` can read and change operations and plug-in rules, also on a standalone runtime.
-- `createSimulator`, `createMirageContext` and `preflight` start or read
-  [a configured site or project](public-api.md#start-a-configured-site-or-project): pass `config` and `site`, or
-  `projectFile`. `profile` applies a startup profile of the site. `loadProjectConfig(file)` returns a resolved project
-  file.
-- A `signal` [cancels a start](public-api.md#cancel-a-start). The call rejects with an `AbortError` and closes what it
-  opened.
-- Every public entry point ships TypeScript declarations, and the [guide](public-api.md#the-simulator-object) lists every
-  member of the object that `createSimulator` returns.
-- `mirage operations list` shows the steps, flows and server logic of a running runtime with their effective mode, and
-  `mirage operations set` [changes one or every uploaded step](../mirage/docs/operations.md#from-the-command-line).
+- Request text, `request.url`, unpaired quotes in Liquid tags and DateOnly postbacks behave as on a hosted site. The
+  [Liquid guide](../mirage/docs/liquid-parity.md#text-from-the-request-and-the-user) says which forms of request and user
+  text were recorded.
+- `format` follows .NET, with the separators and patterns of every culture.
+- A template that includes itself reports `Nesting too deep` instead of ending the runtime, and scripts after large tables
+  keep their nonce or hash.
+- Repeated or simultaneous sign-ins create one contact. Sign-in pages, search filters, shortcuts, snippets and access
+  messages use the page's language, and dates without a time zone are read as UTC.
+- Sign-in under a nonce Content-Security-Policy works for more page copies, and a private site without Microsoft Entra
+  sign-in reports `PRIVATE_SITE_ADMISSION_NO_PROVIDER`.
+- Grids, charts, header notifications, site search and portal chart views handle more real data without failing.
+- `localResources` loads local files or stand-ins for external scripts, style sheets and frames, also ones that page
+  script inserts, with or without `confinePortalPages`. `standIn: telemetry` covers the telemetry loaders.
+- A `pages` entry of a deployment profile can be a module that computes patches, and a profile can hold web file content
+  as `filecontent: { text }` or `{ base64 }`.
+- Edits of portal content reload quickly, without reading the Solutions again or saving state. Pages keep answering during
+  a full reload, `lastReload` names its scope, lost or delayed file events no longer miss a save, and every export change
+  that matters triggers a reload.
 
-#### Data packs, profiles and state
+#### Forms
 
-- [Startup profiles](../mirage/docs/data-packs.md#startup-profiles) apply each dataset once across portals. Each slice
-  can register plug-in rules, record its provenance, patch existing records, refine persona groups and grant
-  permissions. A profile can build on another with `extends`, and catalogue files accept YAML merge keys.
-- The `operations` setting and packs give flows, plug-in steps and server logic
-  [default modes](../mirage/docs/operations.md#default-modes). `operationGroups` names sets that profiles and companions
-  share.
-- A kept state follows the rules of the loaded pack, and a changed dataset is reported.
-  A start that is refused leaves the saved state as it was. `--refresh-dataset <id>` [replaces one dataset](../mirage/docs/data-packs.md#changed-packs-and-kept-state) and keeps
-  the rest. `mirage preflight` compares a saved state with the loaded packs.
-- Dataset errors have stable `DATASET_…` codes and name the row. Dataset functions receive the portal, the metadata and
-  a `records` writer for [paged record storage](../mirage/docs/state-storage.md#paged-record-storage).
-- `copyState(from, to)` copies a closed state with its files, `createSimulator({ seedState, stateFile })` starts from
-  such a copy, and `stateFileHolder(file)` tells which Mirage holds a state file.
-- A pack `flowIdentities` entry can run a flow with the security roles of a local user.
-- `personaGroups` filters only the persona lists. A key, a scenario or a link to a hidden persona works, and **Show all
-  groups** in the pickers and in the Lense panel lists the rest. `extends` also finds a profile in the shared defaults.
-- A `pages` entry of a deployment profile can be a module that computes the patches.
-
-#### Companion and local services
-
-- `localResources` loads local files instead of external scripts, style sheets and frames, with or without
-  `confinePortalPages`.
-- Portal profiles and [standalone projects](../mirage/docs/standalone-organization.md#companion-services) can start
-  trusted [companions](../mirage/docs/data-packs.md#companion-services) on free loopback ports. URL rewrites, operation
-  modes, environment overrides and rule switches last only while the services are attached.
-- A companion can get a local managed identity, write a masked log file, take a standard input that closes with the
-  runtime and refuse calls to other hosts ([outbound guard](../mirage/docs/data-packs.md#outbound-guard)).
-- Companions and Code App dev servers no longer stay behind when a terminal closes or a command is killed. Paqvilo
-  never signals a process it cannot identify.
-- [Azure SDK endpoints](../mirage/docs/azure-sdk-endpoints.md) serve unmodified Azure Blob, Queue, Table and Service
-  Bus clients from the same local data as flows, web hooks and the message bus, without Docker or an emulator.
-  Companions receive the connection strings.
-- A paged blob search by index tags returns every match, and a scheduled message can be cancelled after a data reset.
-- The local message bus declares queues, topics and subscriptions and supports deferral, lock renewal, scheduled
-  messages and time to live.
-
-#### Pages, forms and queries
-
-- Check lookup views, many-to-many subgrids and responsive forms against your export. Distinct queries can page by
-  cookie when the projected row keys are unambiguous.
-- Request text, `request.url`, unpaired quotes in Liquid tags and DateOnly postbacks behave as on a hosted site.
+- Check lookup views, many-to-many subgrids and responsive forms against your export.
+- File and image columns of a form can be chosen, replaced and deleted, and are saved with the record. Attach File handles
+  refused files, several files and the `json` form transport.
+- Refused values show the form again with the message and the entered values. Associations of several rows are all or
+  nothing, and subgrid records keep their parent.
 - A lookup value that a form cannot bind names the column, the table and the candidate relationships.
+
+#### Portal Web API and queries
+
+- Distinct queries can page by cookie when the row keys are unambiguous, and paging by an empty text no longer repeats
+  rows.
+- Masked columns answer as Dataverse answers them, and the knowledge searches do not reveal their values. Masking rules in
+  a Solution are reported as `SOLUTION_MASKING_RULE_INVENTORY` and are not imported.
+- The error of a FetchXML join over the local row limit names the link and `FetchJoinRowLimit`, which a project can set.
+  Other `platform` link and condition limits apply too.
+- `analyze` reports `PP-API-005` when a Web API field list names a navigation property only in another letter case.
 - The [contact access example](../examples/implicit-grant/README.md) shows how to verify a portal ID token and check a
-  contact's current Dataverse permission.
+  contact's permission.
+- A portal `fetchXml` read answers the name of a file (`<column>_name`) when column permissions allow it, and a list read
+  with `$select` answers `null` there for a row without a file.
+- A Liquid query can join a child table to the parent that grants it no Read, `comparePermissionModels` follows this, and
+  the guide states how aggregates count under permissions.
 
 #### Dataverse Web API, SDK and SOAP
 
-- [Create related rows](../mirage/docs/dataverse-api.md#creating-related-rows) with binds to a parent or an earlier
-  sibling. Multipart batches accept LF line endings and spaces in query expressions. Read custom many-to-many links
-  through the intersect entity set and change them through `$ref`. A many-to-many `$expand` reads beside a nested
-  lookup.
-- [Replace a note's attachment](../mirage/docs/dataverse-api.md#files-and-images) with a block upload that keeps the
-  note ID. A customised standard table keeps its image and file columns.
-- The local [managed identity](../mirage/docs/dataverse-api.md#managed-identity-and-federated-credentials) issues
-  tokens for registered applications.
-- SOAP runs `CreateMultiple`, `UpsertMultiple`, `DeleteMultiple` and `RetrievePrincipalAccess`, and accepts a base
-  `OrganizationRequest` and `SdkClientVersion` in any letter case. An SDK client now reads the responses of an
-  `ExecuteTransaction` with `ReturnResponses`; before, its collection was empty.
-- An SDK `EntityReference` with another table's name is accepted where the relationship has one possible target.
-  `UpdateMultiple` works on rows that store `{ value, label }` choices.
-- The error of a FetchXML join that passes the local row limit names the link and the `FetchJoinRowLimit` setting.
-- A Web API call that names a platform message Mirage does not run there still answers 404. `OPERATION_NOT_SIMULATED` in the
-  diagnostics list names it once; a mistyped name has no entry.
+- [Create related rows](../mirage/docs/dataverse-api.md#creating-related-rows) with binds to a parent or earlier sibling.
+  Multipart batches accept LF line endings, many-to-many links read and write through the intersect set and `$ref`, and a
+  many-to-many `$expand` reads beside a nested lookup.
+- [Replace a note's attachment](../mirage/docs/dataverse-api.md#files-and-images) with a block upload that keeps the note
+  ID. Setting an image column to `null` removes the image.
+- The local [managed identity](../mirage/docs/dataverse-api.md#managed-identity-and-federated-credentials) issues tokens
+  for registered applications, and refused token requests appear in the diagnostics.
+- SOAP runs `CreateMultiple`, `UpsertMultiple`, `DeleteMultiple`, `RetrievePrincipalAccess`, bulk delete, sharing, team,
+  role and email requests, and `AddToQueueRequest`. An SDK client reads `ExecuteTransaction` responses.
+- SOAP handles `Upsert` and requests by alternate key, typed numbers, whole-entity updates, more custom API parameter
+  types and typed scheduling responses.
+- An `EntityReference` with another table's name works where the relationship has one possible target.
+- Solution import and export keep more column properties and file and image limits. Several layers of one component apply
+  as one, with the later layer in effect.
+- CSV imports, bulk deletes, duplicate detection, `Restore`, recurring bulk delete schedules and `ExecuteWorkflow`-style
+  jobs follow Dataverse more closely. A Web API action that a plug-in cannot run answers 501 before anything is written.
+- Appointments made through the Web API count as busy, series carry their owner and attendees, and calendar rules handle
+  night shifts and clock changes.
+- Tracked reads and delta links miss no rows written between pages. Changes to Solution-defined columns are refused
+  instead of failing or replacing them.
+- A platform message that Mirage does not run is named once as `OPERATION_NOT_SIMULATED` in the diagnostics.
+- Desktop flow outputs, retained data exports, tracking tokens, email safe descriptions, elastic reads and upserts,
+  reference outputs and SOAP transaction faults answer as Dataverse does.
+- A `PreOperation` step cannot give a row the file of another row.
 
-#### Plug-ins and flows
+#### SQL endpoint
 
-- A CLR plug-in can [call back into Mirage](../mirage/docs/dataverse-plugins.md#service-callbacks-during-clr-execution)
-  to get a token, read committed rows and commit a batch. Each successful SDK write of an asynchronous step survives a
-  later exception in that step. Synchronous steps still roll back with the parent write.
-- Activated custom process actions can be called and run their designer steps as the calling user, also from an SDK
-  `Execute`. When a step cannot be interpreted, none runs and `CUSTOM_PROCESS_ACTION_STEPS_SKIPPED` names the reason.
-- A trusted handler can store, read and clear File and Image columns, also with the Azurite provider. The `secondary`
-  actions of a rule accept `uploadFile` and `deleteFile`.
-  `readSolutionPluginAssemblies(roots)` lists the assemblies registered in Solutions.
-- A plug-in step of a read that writes no longer drops rows that another request commits meanwhile.
-- List source folders of several repositories in `pluginAssemblySources`; `exclude` and `compare: content` narrow the
-  stale-build check, which names the project and only the affected assemblies. The check follows the project's removed and
-  excluded files, conditions and `Directory.Build` files. `PLUGIN_ASSEMBLY_BUILD_UNCERTAIN` names a changed file that only
-  a build can place. A registered assembly without a local build is reported.
-- `${origin}` in `pluginOutbound.rewrites[].to` and `environmentVariables` names the runtime itself, also in a deployment
-  profile file.
-- Cloud flow conditions take one or more operands. An `outbox` connection records Teams and mail actions without a
-  pack. Preflight lists the grants each flow needs. An `execute` grant matches an action name with or without the
-  `Microsoft.Dynamics.CRM.` prefix.
-- Saved background work runs after the next start is complete, so it is no longer lost or cancelled.
-- A start removes the CLR directories that ended runtimes left in `.paqvilo/plugin-assemblies`, also those of an older
-  Mirage. `PLUGIN_CLR_FOLDERS_KEPT` names the ones [a live process may still use](../mirage/docs/dataverse-plugins.md#uploaded-assemblies-run-by-default).
+- `UNION`, `CASE`, `COALESCE`, `ISNULL`, `DATEADD`-style functions, typed parameters, `SELECT @v = ...`, `GROUP BY` and
+  large joins behave as expected.
+
+#### Plug-ins
+
+- A CLR plug-in can [call back into Mirage](../mirage/docs/dataverse-plugins.md#service-callbacks-during-clr-execution) to
+  get a token, read committed rows and commit a batch. Successful writes of an asynchronous step survive a later
+  exception; synchronous steps roll back with the parent write.
+- Activated custom process actions can be called from the Web API, flows, SOAP and the SDK. When a step cannot be
+  interpreted, none runs and `CUSTOM_PROCESS_ACTION_STEPS_SKIPPED` names the reason.
+- Generated table classes work, and plug-ins read `FormattedValues` and date groupings as the Web API answers them.
+- A trusted handler can store, read and clear File and Image columns, and rule `secondary` actions accept `uploadFile` and
+  `deleteFile`. `readSolutionPluginAssemblies(roots)` lists registered assemblies.
+- `pluginAssemblySources` takes folders of several repositories with `exclude` and `compare: content`. Stale-build
+  warnings name only affected assemblies, `PLUGIN_ASSEMBLY_BUILD_UNCERTAIN` marks cases only a build can decide, and a
+  missing build is reported.
+- `${origin}` in `pluginOutbound.rewrites[].to` and `environmentVariables` names the runtime itself.
+- Saved background work runs after the next start is complete, and changed assemblies are accepted while old steps run.
+- A read with a writing step keeps rows that other requests commit. A start removes CLR folders of ended runtimes;
+  `PLUGIN_CLR_FOLDERS_KEPT` names those
+  [still possibly in use](../mirage/docs/dataverse-plugins.md#uploaded-assemblies-run-by-default).
+- A project or NuGet folder may be reached through a link or have a comma, a semicolon or an equals sign in its name. A
+  `Microsoft.Xrm.Sdk` that is too old for the plug-in host is reported with the version to restore.
+- When the plug-in host or its compiler does not start, for example because a policy blocks it, the error says so, and
+  `PLUGIN_CLR_HOST_REFUSED` or `PLUGIN_CLR_LOAD_FAILED` records the path.
+- While one plug-in step is debugged, other steps of the same assembly no longer end its host after two minutes.
+
+#### Flows and connectors
+
+- Flows run the documented expression functions for text, collections, numbers, dates, time, URIs, base64, forms, XML and
+  XPath; `action()` and `listCallbackUrl()` stay refused. Date and number functions take a locale, and large and decimal
+  numbers keep their digits.
+- Http actions send Basic and Raw authentication (others warn `HTTP_AUTHENTICATION_NOT_SENT`), read form and multipart
+  answers and pass files. A Response keeps text, files and its content type.
+- HTTP triggers keep the caller waiting for a Response after a wait, read their authentication settings, and the local
+  authority issues tokens for the flow service.
+- Waits, loops, approvals, child flows and restarts behave correctly; an interrupted run ends `FlowRunInterrupted`.
+- Child flows with an HTTP Request trigger run, and a child's answer names its content type. That trigger accepts secured
+  outputs, `result()` reads an Apply to each, and an `Http` action keeps the header spelling of the server.
+- An unknown function fails only the action that calls it, and the warning `FLOW_FUNCTION_UNKNOWN` names it.
+- Conditions take one or more operands and compare with `null`. An `outbox` connection records Teams and mail actions
+  without a pack. Preflight lists the grants each flow needs, and `flowIdentities` can run a flow as a local user.
+- `RunDesktopFlow` works with a pack handler.
+- `analyze` hints at a flow input that starts with an escaped expression (`FLOW-EXPR-003`).
+- A flow or plug-in that calls a custom API with a pack handler but no definition is told so.
+
+#### Azure services
+
+- [Azure SDK endpoints](../mirage/docs/azure-sdk-endpoints.md) (`providers.azureEndpoints: true`) serve unmodified Blob,
+  Queue, Table and Service Bus clients from the same data as flows, web hooks and the message bus, without Docker or an
+  emulator. Companions receive the connection strings, with keys masked in output.
+- The local message bus declares queues, topics and subscriptions, and supports sessions, subscription rules, deferral,
+  dead-lettering, duplicate detection, lock renewal, scheduling and time to live.
+- The `@azure/service-bus` and `@azure/data-tables` clients for Node.js work against the local endpoints, and an oversized
+  message is refused at once.
+- `paqvilo mirage functions-host` runs a built [Azure Functions](../mirage/docs/azure-functions.md) .NET isolated-worker
+  project with HTTP, timer and Service Bus triggers and bindings.
+- The flow Service Bus connector reads exported `message/...` parameters and session IDs, and sends files as bytes.
+- Blob downloads and uploads, tag searches, queue polling and Arc managed identity are more reliable.
+
+#### Model-driven and canvas apps
+
+- Canvas galleries keep input and selection with their rows and read row controls. Dates, named formulas, writes and
+  connector refreshes behave better, and a gallery inside a gallery is reported as not hosted.
+- Power Fx collections, `Patch`, `Remove`, `Sort`, `LookUp` and `Text` behave more like the platform.
+- Model-driven forms, grids and views keep dates in every time zone, do not block a save on hidden required columns, and
+  keep the order of linked columns.
+
+#### Administration
+
+- Follow a request in [Activity](../mirage/docs/tracing.md) and check the steps behind a permission decision.
+- In a Power Pages preview, **Tweaks → Data presets** finds and reviews a preset. **Apply now** replaces its sections for
+  everyone using that runtime. Check [where edits are saved](../mirage/docs/sim-administration.md#data-presets) first.
+- [Switch several rules](../mirage/docs/sim-administration.md#switch-declarative-rules-together) or
+  [several operations](../mirage/docs/operations.md#change-several-operations-at-once) in one request, with undo.
+  `PATCH /_sim/api/environment/variables` changes several overrides at once.
+- `mirage operations list` shows the effective modes of a running runtime, and `mirage operations set`
+  [changes them](../mirage/docs/operations.md#from-the-command-line).
+- `GET /_sim/api/openapi.json` describes every administration route. Wrong methods answer 405, missing records 404 and
+  large bodies 413. Every diagnostic has a severity.
+- Record lists sort the complete list too, and a state import without a `dataverse` or other section keeps the
+  administration working.
+- The administration keeps large numbers exact, edits and deletes entries reliably, searches text with quotes and
+  backslashes, and no longer fails or loses changes under concurrent jobs or slow requests.
+- Traces, exports, the audit and logs mask more credentials, and a malformed local sign-in request or token answer no
+  longer ends the runtime.
+
+#### Testing and public API
+
+- `createSimulator`, `createMirageContext` and `preflight` start
+  [a configured site or project](public-api.md#start-a-configured-site-or-project), with `profile` for a startup profile.
+  `loadProjectConfig(file)` returns a resolved project file.
+- A `signal` [cancels a start](public-api.md#cancel-a-start) with an `AbortError`. A cancelled or failed start closes what
+  it opened and leaves the state files as they were.
+- Every public entry point ships TypeScript declarations that need no `@types/node`; only the Code Apps entry points need
+  the types of `vite` and `@microsoft/power-apps`. The [guide](public-api.md#the-simulator-object) lists every member of the
+  simulator object.
+- `connectRuntime` reads and changes operations and plug-in rules, and `runtime.logs({ before })` reads earlier lines.
+- `observeContext`, `assertLocalRuntime`, `assertReportOutput` and `runBoundedStage` help your own acceptance runners.
+  `allowQuickViewReloads` accepts quick views that reload, and a crashed page ends the run.
+- Test sessions handle large cookies, downloads and non-JSON answers, and overrides of settings and snippets work in any
+  letter case.
+
+#### Data packs, profiles, state and storage
+
+- [Startup profiles](../mirage/docs/data-packs.md#startup-profiles) apply each dataset once across portals, can build on
+  another with `extends`, and accept plug-in rules. Catalogue files accept YAML merge keys.
+- The `operations` setting and packs give flows, plug-in steps and server logic
+  [default modes](../mirage/docs/operations.md#default-modes); `operationGroups` names sets of them. Wrong keys, modes and
+  personas are refused with close matches.
+- A kept state follows the rules of the loaded pack, and changed datasets are reported.
+  `--refresh-dataset <id>` [replaces one dataset](../mirage/docs/data-packs.md#changed-packs-and-kept-state), and
+  `--refresh-rules` replaces edited rules. `mirage preflight` compares a saved state with the loaded packs.
+- Dataset errors have stable `DATASET_…` codes. Dataset functions receive the portal, metadata and a `records` writer for
+  [paged record storage](../mirage/docs/state-storage.md#paged-record-storage).
+- `personaGroups` filters only the persona lists, and **Show all groups** lists the rest.
+- `copyState(from, to)`, `createSimulator({ seedState, stateFile })` and `stateFileHolder(file)` copy states and tell
+  which Mirage holds one.
+- Portal profiles and [standalone projects](../mirage/docs/standalone-organization.md#companion-services) can start
+  trusted [companions](../mirage/docs/data-packs.md#companion-services) with a local managed identity, a masked log file,
+  a standard input that closes with the runtime and an [outbound guard](../mirage/docs/data-packs.md#outbound-guard).
+- Background jobs, restarts and uploads append to the
+  [state journal](../mirage/docs/state-storage.md#how-the-journal-stays-small) instead of rewriting the state file.
+  `persistence.compactionIdleMs` sets when it is compacted.
+- Reset works on large states, keeps users written during it, and ends shared links. Paged tables work with plug-ins,
+  flows, rules, classic workflows, imports and queues.
+- State exports carry file, image and note content. Large states with unusual characters open again, and failed saves or a
+  full disk keep the previous files.
+- Older states are repaired or completed at start where possible, and a warning names local table permissions that differ
+  from the export.
+- `dry-run`, `simulation` and `deep` levels run multistep forms, sign-in, invitations, web roles, reset and shared
+  organizations without extra mappings.
+- A preset can declare a `version`; `PRESET_DRIFT` and `PRESET_VERSION_UNAVAILABLE` report a kept state that differs.
+- A kept state gains the tables that the sources name since. A file that is no state is refused with `StateFileInvalid`, and
+  a state of a newer release with `StateVersion`.
+- An uploaded or deleted file whose storage index cannot be saved no longer appears as stored or deleted until the next
+  restart. Saving a state file below 16 MiB needs about an eighth of the disk writes.
+- `package.json`, project files, exported flows, environment variable values and local data files may start with a byte
+  order mark. A file saved as UTF-16 is refused by its name; in a Solution ZIP, Mirage names it and uses the rest.
+- A state file may lie in a folder with sources. A journal that cannot be compacted is reported as
+  `STATE_COMPACTION_FAILED`.
 
 #### Checks and reports
 
 - `--summary` on `analyze`, `lense doctor`, `lense audit`, `lense list`, `mirage preflight`, `bootstrap-report` and
-  `liquid-inventory` prints the verdict, the counts and the errors only. `--min-severity` on `analyze` and `lense doctor`
-  leaves out lower findings. Exit codes do not change.
+  `liquid-inventory` prints the verdict, counts and errors. `--min-severity` on `analyze` and `lense doctor` hides lower
+  findings.
+- `mirage preflight` reports a missing .NET SDK, stale or missing plug-in builds and an unset application secret, and
+  accepts a project without Solutions. Reports name each plug-in step that does not run, with the reason.
 - `mirage bootstrap-report` and `lense doctor` each print the same report on every run over the same sources.
-- Text reports print names, messages and paths of a source without control characters.
-- `mirage preflight` reports a missing .NET SDK and a stale or missing plug-in build, and accepts a standalone project
-  without Solutions. `PLUGIN_STEP_UNSUPPORTED` names only the steps that this configuration cannot run.
-- `mirage bootstrap-report` for a portal and `mirage inspect` name every plug-in step that does not run, with its mode
-  and the reason, for example `PLUGIN_STEP_PLACEHOLDER`.
-- `analyze` hints at a flow input that starts with an escaped expression, such as `@@item(` (`FLOW-EXPR-003`).
-- `mirage bootstrap-report` sizes the local tables. It also accepts API and model-driven projects and lists their
-  plug-in assemblies and steps.
-- `mirage render-sweep` takes [expected cases and a baseline of known failures](../mirage/docs/liquid-parity.md#render-sweep-cases-and-baseline), and
-  `--published-only`.
-- `mirage.observed.evidence` accepts one text per setting. An observed value that changes nothing is reported.
+- `mirage bootstrap-report` accepts API and model-driven projects, lists plug-in assemblies and steps and sizes the local
+  tables.
+- `mirage render-sweep` takes
+  [expected cases and a baseline of known failures](../mirage/docs/liquid-parity.md#render-sweep-cases-and-baseline), and
+  `--published-only`. One baseline entry can cover several pages, and `renderSweep` from `paqvilo/mirage/acceptance` runs
+  the sweep from a program.
+- `mirage.observed.evidence` accepts one text per setting, and an observed value that changes nothing is reported.
+- Text reports drop control characters, and baseline, environment variable and configuration errors say what to do.
 
-#### Speed and large projects
+#### Speed and memory
 
-- Page rendering no longer slows down with the number of source records, template lookups take one step, and large
-  Web API and FetchXML reads derive table metadata once.
-- A changed portal file reloads without reading the Solutions again, and pages keep answering during a full source
-  reload.
-- A state file may lie in a folder with sources: edits there reload, and only the files Mirage writes are left out.
-  Before, sources in that folder did not reload.
-- Background jobs, restarts, uploads and a plain `transact()` append changed rows to the
-  [state journal](../mirage/docs/state-storage.md#how-the-journal-stays-small) instead of rewriting the state file. A
-  journal that cannot be compacted is reported as `STATE_COMPACTION_FAILED`.
-  Reset works on large states, and paged tables accept plug-in steps, flows and rules.
-- [Static analysis](static-analysis.md) follows `extends` and `site` in standalone project files and recognizes
-  exported service endpoints. Source inspection bounds file reads; see
-  [runtime loading](../mirage/docs/runtime-performance.md).
+- Page rendering does not slow down with more records or pages. Large Web API, FetchXML, `$apply` and SQL reads, writes,
+  flow runs and deletes are much faster and copy far less of the state.
+- Restarts and reloads reuse parsed sources, state files stay small, and server logic keeps its memory when Node.js
+  preloads modules. Resets, transactions and wide tables use much less time and memory; the
+  [heap rule](../mirage/docs/runtime-performance.md) gives measured values.
+
+#### Windows
+
+- Plug-in packages whose assemblies reference older versions of each other or of the Dataverse SDK load without binding
+  redirects. Plug-ins run from longer project paths, and a path that is too long is reported with its length.
+- Ctrl+Break and closing the terminal window stop `mirage serve` and `mirage dev` with their companion services. Windows
+  ends a closed window after about five seconds, so use Ctrl+C for work that needs longer.
+- `mirage status`, `mirage stop` and the setup page no longer show an ended runtime as running when another program has
+  its process ID, and a state lock left by a killed runtime is taken over.
+- A port that Windows refuses is reported with both causes: another program holds it exclusively, or Windows reserved it.
+- A folder pasted from **Copy as path** works in the setup page. A path in double quotes in `.env` keeps a part that starts
+  with `n`.
+- Generated VS Code tasks also run where PowerShell does not allow scripts. Run `npm run editor:refresh` to update an
+  existing project.
+- Projects opened through a junction, a substituted drive or a share are recognised as the same project by `lense list` and
+  the offline data tools.
+- A record write waits for about two seconds while a virus scanner, a backup, a sync client or an editor has the state file
+  open. If the file is still open then, the request fails and `/_sim/api/diagnostics` names the file.
+- Companion services that run `dotnet run`, PowerShell or Python get the program folders and system names they need, and
+  `env` and `passEnv` accept any spelling. Services, Code App dev servers and `preStart` commands started through npm or
+  another `.cmd` file end when their Mirage process is killed.
+- Proxy variables of the shell no longer let an Azure SDK client inside a plug-in send requests past the loopback-only
+  check.
+- Starting with HTTPS no longer runs PowerShell each time when the account name has letters such as Ł or Cyrillic, and the
+  key file is made private also when PowerShell cannot change permissions.
+
+#### Packaging
+
+- A Docker container runs `mirage start --help` and exits at once, and managed identity works in project paths with
+  non-ASCII characters.
 
 #### Contributors
 
-- [Local checks](../CONTRIBUTING.md#local-validation) can compare a topic against its release branch. If a
-  single-branch clone lacks that history, validation explains how to fetch it before the costly jobs start.
+- [Local checks](../CONTRIBUTING.md#local-validation) can compare a topic against its release branch, and validation
+  explains how to fetch missing history.
 
 ## Earlier releases
 

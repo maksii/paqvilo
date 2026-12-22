@@ -16,6 +16,7 @@ import { packJournalOf, publishTransactionalFiles, recoverTransactionalFiles } f
 import { cloneStateData } from './state-clone.mjs';
 import { keepFolder, keepOriginal } from './start-writes.mjs';
 import { INVITE_REDEMPTION, SITE_MEMBERSHIPS } from './platform-tables.mjs';
+import { savedText } from '../../lense/local-file.mjs';
 
 // Platform infrastructure belongs to the private runtime, independently of the
 // business dataset. These are platform contracts, never project table prefixes.
@@ -529,8 +530,9 @@ function changedRows(active, sourcePublication, baselineRows, rows, schemaDiffer
       state = cloneStateData(state);
       for (const entry of descriptors) {
         const raw = await io.readFile(entry.file);
+        const text = savedText(raw.toString('utf8'), entry.file);
         try {
-          entry.document = JSON.parse(raw.toString('utf8'));
+          entry.document = JSON.parse(text);
         } catch {
           throw fail(`Pack DATA file is not valid JSON: ${entry.file}.`);
         }

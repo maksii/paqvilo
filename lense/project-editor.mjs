@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { DEV_PROBLEM_MATCHER, STANDALONE_PROBLEM_MATCHER } from './dev-messages.mjs';
 import { assertScaffoldPath } from './scaffold.mjs';
+import { readPackageManifest, stripByteOrderMark } from './local-file.mjs';
 import { catalogueFolders, loadCatalogue, resolveMirageConfig } from './config.mjs';
 import { resolveCatalogue } from './resolved-catalogue.mjs';
 import { loadProjectConfig } from '../mirage/lib/project-config.mjs';
@@ -25,7 +26,7 @@ function owned(value) {
 }
 function unedited(body) {
   try {
-    const { paqvilo, ...value } = JSON.parse(body);
+    const { paqvilo, ...value } = JSON.parse(stripByteOrderMark(body));
     return paqvilo?.scaffold === 1 && paqvilo.generatedHash === digest(value);
   } catch {
     return false;
@@ -101,8 +102,11 @@ export function editorFiles({
     .filter(([script]) => !generated.has(script) && !runsWithAnother(scripts, script))
     .map(([script]) => ({
       label: label(script) + (workflows[script] ? ' (project script)' : ''),
-      type: 'npm',
-      script,
+      // VS Code runs a task of type npm in the default terminal; there Windows PowerShell may refuse npm.ps1.
+      type: 'process',
+      command: 'npm',
+      windows: { command: 'npm.cmd' },
+      args: ['run', script],
       options: { cwd: '${workspaceFolder}' },
       problemMatcher: [],
     }));
@@ -263,7 +267,7 @@ async function linkedProjectBrowsers(catalogue) {
   { config, workspaceOnly = false, processEnv = process.env } = {},
 ) {
   const target = await assertScaffoldPath(directory, { directory: true });
-  const manifest = JSON.parse(await fs.readFile(path.join(target, 'package.json'), 'utf8'));
+  const manifest = readPackageManifest(target);
   const { scaffolded, name } = editorProject(manifest, target, workspaceOnly);
   const configFile = path.resolve(target, config ?? 'paqvilo.config.yml');
   const relativeConfig = path.relative(target, configFile).split(path.sep).join('/');

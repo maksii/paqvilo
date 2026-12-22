@@ -40,13 +40,15 @@ import { runtimePort } from '../../mirage/lib/runtime-port.mjs';
 import { assertInputPaths, assertSourceSelection, assertValueChoices } from '../../mirage/cli-options.mjs';
 import { RUNTIME_KINDS } from '../../mirage/lib/runtime-config.mjs';
 import { isSolutionRoot, SOLUTION_ROOT_KINDS, solutionRootKind } from '../../mirage/solution-root-path.mjs';
+import { waitOutSharingHold } from '../../mirage/lib/record-file-lease.mjs';
 import { observedText } from '../../mirage/admin/observed-text.mjs';
 import { RUNTIME_ALIVE, RUNTIME_READY, runtimeStartupEvent } from '../startup-progress.mjs';
 import { START_CHANNEL_ENV, openStartChannel } from '../start-channel.mjs';
 import { ownedRuntimeEnvironment } from '../launcher-link.mjs';
 import { announceStoppingRuntimes, announceWaiting, stopNotice } from '../stop-progress.mjs';
 import { CODE_APP_STARTUP_CANCELLED } from '../code-app-dev-servers.mjs';
-import { readLocalFile } from '../local-file.mjs';
+import { canonicalPath, readLocalFile, samePath } from '../local-file.mjs';
+export { samePath } from '../local-file.mjs';
 import { mirageStopCommand, mirageCommandHint, listenerPort } from '../stop-command.mjs';
 import { paqviloCommand } from '../command-hint.mjs';
 import { inspectionErrors, stateReport, unknownNameError } from '../cli-contract.mjs';
@@ -55,6 +57,7 @@ import { persistCommandPayload, pruneCommandPayloads } from '../command-payload.
 import { withMirageDebugOutput } from '../mirage-debug-output-scope.mjs';
 import { guardShutdownSignals, onShutdownSignals } from '../signal-forwarding.mjs';
 import { watchRuntimeGone } from '../runtime-liveness.mjs';
+import { askWindowsRefusal } from '../../mirage/lib/loopback-port.mjs';
 import { childGroupRecorder, endLeftoverGroups } from '../child-groups.mjs';
 import { companionLogLines, describeMirage, identifyMirage, imageName } from '../mirage-identity.mjs';
 import { printable } from '../printable.mjs';
@@ -87,18 +90,18 @@ const recordedIdentity = (pid, { signal, recorded } = {}) => recordedIdentityNow
  * How the lifecycle commands reach the operating system's processes, as one object a caller may replace in part:
  * `spawnRuntime` starts a runtime, `identityOf` reads the identity of the process that holds a recorded PID,
  * `alive` says whether a PID is running, `kill` signals one, `openChannel` opens the endpoint a starting runtime
- * announces itself on, `portAvailable` says whether a loopback port can be bound, `commandHint` formats the
- * commands a report advertises, and `probeTimeout` replaces the limit a status gives each runtime to answer (`null`:
- * none). The default export `mirage`
- * takes it as its fourth argument and hands it to every start, stop and status it performs, so the selection, reuse
- * and hint logic of a command runs unchanged against runtimes that are not operating-system processes.
+ * announces itself on, `portAvailable` says whether a loopback port can be bound, `portRefusal` why Windows refuses
+ * one that no program uses, `commandHint` formats the commands a report advertises, and `probeTimeout` replaces the
+ * limit a status gives each runtime to answer (`null`: none). The default export `mirage` takes it as its fourth
+ * argument and hands it to every start, stop and status it performs, so the selection, reuse and hint logic of a
+ * command runs unchanged against runtimes that are not operating-system processes.
  */
 const hostOf = (host = {}) => {
   const processes = Object.fromEntries(
     ['identityOf', 'alive', 'kill'].filter((key) => host[key] !== undefined).map((key) => [key, host[key]]),
   );
   const launch = Object.fromEntries(
-    ['spawnRuntime', 'openChannel', 'portAvailable']
+    ['spawnRuntime', 'openChannel', 'portAvailable', 'portRefusal']
       .filter((key) => host[key] !== undefined)
       .map((key) => [key, host[key]]),
   );
@@ -155,11 +158,6 @@ export const DEFAULT_PATHS = Object.freeze(miragePaths());
 const RECORD_FOLDERS = 'record-folders.json';
 const ownershipFolder = (paths) => path.dirname(path.dirname(paths.ownershipFile));
 
-/** A folder as samePath compares it: its real path, letter case ignored on Windows. */
-const canonicalPath = (value) => {
-  const real = realpath(value);
-  return process.platform === 'win32' ? real.toLowerCase() : real;
-};
 /** The folders of `list` without repeats (by canonical path), first spelling kept. */
 const uniqueFolders = (list) => {
   const seen = new Set();
@@ -256,21 +254,6 @@ const abortable = (promise, signal) => {
 };
 
 const resolved = (value) => (value ? path.resolve(value) : null);
-export const samePath = (a, b) => {
-  if (!a || !b) return false;
-  // Node and Windows temp directories may spell the same source through a
-  // short path or junction. Compare existing filesystem identities first.
-  const canonical = (value) => {
-    try {
-      return fsSync.realpathSync.native(value);
-    } catch {
-      return path.resolve(value);
-    }
-  };
-  const left = canonical(a),
-    right = canonical(b);
-  return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right;
-};
 /** Refuses the roots of `roots` the Solution loader cannot read, telling a missing path from a file of another type. */
 function assertSolutionRoots(roots, { label, remedy = '' }) {
   for (const [kind, one, many, problem] of [
@@ -621,6 +604,36 @@ async function lockOwnership(
   const started = await startTimeOf(holder.pid, { signal });
   if (!Number.isFinite(started) || !Number.isFinite(holder.at)) return 'unread';
   return started > holder.at + REUSED_AFTER_MS ? 'reused' : 'held';
+}
+
+/**
+ * The last answer about each live PID of a record and its time: the question starts PowerShell, and the setup page polls.
+ * A reused PID stays reused; a process that still ran is asked about again.
+ */
+const reuseAsked = new Map();
+const REUSE_ASKED_AGAIN_MS = 30_000;
+/** Whether the process with this PID started later than `at`. A start time that cannot be read is no proof. */
+async function startedLater(pid, at, { startTimeOf = processStartTimeMs, platform = process.platform, signal } = {}) {
+  const key = `${pid} ${at}`;
+  const last = reuseAsked.get(key);
+  if (last && (last.reused || Date.now() - last.asked < REUSE_ASKED_AGAIN_MS)) return last.reused;
+  const reused = (await lockOwnership({ pid, at }, { startTimeOf, platform, signal })) === 'reused';
+  reuseAsked.set(key, { reused, asked: Date.now() });
+  return reused;
+}
+/**
+ * Whether another program has the PID of a record written at `at`: the process with that number started later. Asked on
+ * Windows only, where a process keeps the start time it was created with, whatever the clock does since.
+ */
+export async function recordedPidReused(pid, at, options = {}) {
+  const { platform = process.platform } = options;
+  return platform === 'win32' && startedLater(pid, at, options);
+}
+
+/** Whether a runtime that has ended left this discovery file: it is older than the process that has its PID now. */
+async function leftByEarlierRuntime(file, pid, options) {
+  const written = await fs.stat(file).catch(() => null);
+  return Boolean(written) && recordedPidReused(pid, written.mtimeMs, options);
 }
 
 /**
@@ -1105,20 +1118,20 @@ function listens(url) {
 
 /**
  * Whether a discovery file was left behind by a runtime that is gone, while another program now has its PID: nothing
- * listens at its addresses, and the process with that PID started later than the runtime (lockOwnership). Reading the
+ * listens at its addresses, and the process with that PID started later than the runtime (startedLater). Reading the
  * start of a process can start a helper, so a record whose address accepts a connection is never judged; one whose
  * start cannot be read is kept.
  */
-async function leftBehind(record, file, { signal }) {
+async function leftBehind(record, file, options) {
   const urls = [record.url, ...(record.portals ?? []).map((portal) => portal?.url)].filter((url) => loopbackUrl(url));
   for (const url of urls) if (await listens(url)) return false;
   const running = record.running ?? record.portals?.find((portal) => portal?.running)?.running;
   try {
     const written = (await fs.stat(file)).mtimeMs;
     const started = Date.parse(running?.startedAt);
-    const holder = { pid: record.pid, at: Number.isFinite(started) ? started : written };
+    const reused = await startedLater(record.pid, Number.isFinite(started) ? started : written, options);
     // A runtime that took over the PID and the file meanwhile wrote it anew.
-    return (await lockOwnership(holder, { signal })) === 'reused' && (await fs.stat(file)).mtimeMs === written;
+    return reused && (await fs.stat(file)).mtimeMs === written;
   } catch {
     return false;
   }
@@ -1163,6 +1176,9 @@ export async function discoveries(
     hostName = lockHost(),
     isForeign,
     owned = async () => false,
+    // A caller that supplies its own liveness answers for the process: the system's table is not asked about it.
+    startTimeOf = alive === isAlive ? processStartTimeMs : async () => null,
+    platform = process.platform,
   } = {},
 ) {
   const sessions = [];
@@ -1177,10 +1193,10 @@ export async function discoveries(
       continue;
     }
     const listed = await recordSessions(record, file, { probe, signal, probeTimeout });
-    // A caller that supplies its own liveness answers for the process: the system's table is not asked about it.
     const silent = listed.every((session) => [PROBE_NO_ANSWER, PROBE_NOT_PROBED].includes(session.probe));
-    if (silent && alive === isAlive && !(await owned(record, file)) && (await leftBehind(record, file, { signal })))
-      await forget();
+    const left = async () =>
+      !(await owned(record, file)) && (await leftBehind(record, file, { startTimeOf, platform, signal }));
+    if (silent && (await left())) await forget();
     else sessions.push(...listed);
   }
   return sessions.sort((a, b) => a.pid - b.pid);
@@ -1261,6 +1277,8 @@ function requestSignal(signal, interrupt, graceMs) {
   interrupt,
   hostName = lockHost(),
   notice = {},
+  startTimeOf = alive === isAlive ? processStartTimeMs : async () => null,
+  platform = process.platform,
 } = {}) {
   const folders = sourceDirs ?? (sourceDir ? [sourceDir] : []);
   const owned = await ownedSessions(paths);
@@ -1392,7 +1410,10 @@ function requestSignal(signal, interrupt, graceMs) {
   }
   const forget = [...targets.filter((item) => !remaining.includes(item)), ...stale.map((item) => item.entry)];
   for (const entry of forget) {
-    if (!entry.discovery || removedDiscoveries.includes(entry.discovery) || alive(entry.pid)) continue;
+    if (!entry.discovery || removedDiscoveries.includes(entry.discovery)) continue;
+    // A live process with that PID can be a later runtime, whose file this is.
+    const left = { startTimeOf, platform, signal };
+    if (alive(entry.pid) && !(await leftByEarlierRuntime(entry.discovery, entry.pid, left))) continue;
     const relative = path.relative(paths.discoveryRoot, entry.discovery);
     if (
       /^session-\d+\.json$/.test(relative) &&
@@ -1751,6 +1772,8 @@ export function whoamiSiteWarning(cfg, args, identity) {
   return `The Mirage at this address runs site ${printable(served)}, not the selected site ${cfg.siteName}: another runtime holds the port.`;
 }
 
+// whoami asks one named address: a closed port refuses at once, so only a busy or silent server uses this time.
+const WHOAMI_TIMEOUT_MS = 15_000;
 const WHOAMI_ERRORS = {
   'not-mirage': 'NOT_MIRAGE',
   'no-answer': 'NO_ANSWER',
@@ -1814,7 +1837,7 @@ function printWhoami(identity, origin, running) {
  */
 async function whoamiRunning({ origin, identity }, probe) {
   for (const url of new Set([origin, identity.runtime?.origins?.administration].filter(Boolean))) {
-    const { runtime } = await probe(url);
+    const { runtime } = await probe(url, null, { timeout: WHOAMI_TIMEOUT_MS });
     if (runtime?.running && runtime.instance?.id === identity.instance?.id) return runtime.running;
   }
   return null;
@@ -1823,7 +1846,7 @@ async function whoamiRunning({ origin, identity }, probe) {
 /** `mirage whoami`: which Mirage serves an address. Exit status 0 when a Mirage answered, else 1. */
 export async function whoami(cfg, args, { identify = identifyMirage, probe = probeRuntime } = {}) {
   const address = whoamiAddress(cfg, args);
-  const answer = await identify(address);
+  const answer = await identify(address, { timeout: WHOAMI_TIMEOUT_MS });
   const ok = answer.state === 'mirage';
   const running = ok ? await whoamiRunning(answer, probe) : null;
   const warning = ok ? whoamiSiteWarning(cfg, args, answer.identity) : null;
@@ -1958,8 +1981,14 @@ export function codeAppInterrupt() {
 /**
  * Ends a dev session when the runtime it started exits on its own, however it exits. `exit` holds the exit once it happened
  * (null before). `ending` is set when the dev session starts its own teardown: the runtime's exit is then expected.
+ * `othersRun()` says whether the session has other runtimes left; it then goes on without this one, named `site`.
  */
-export function endSessionOnRuntimeExit(session, controller, runtimeEnded, { watch = watchRuntimeGone } = {}) {
+export function endSessionOnRuntimeExit(
+  session,
+  controller,
+  runtimeEnded,
+  { watch = watchRuntimeGone, site, othersRun = () => false } = {},
+) {
   const state = { exit: null, ending: false, stopWatching: () => {} };
   // A runtime this command reused is not its child and carries no exit: its end is observed at its listener. How it
   // ended is then unknown, so the session reports that it no longer runs and ends as after a failed runtime.
@@ -1974,31 +2003,78 @@ export function endSessionOnRuntimeExit(session, controller, runtimeEnded, { wat
     if (state.ending || controller.signal.aborted) return; // Ctrl+C, a failure or the teardown already ends the session.
     let how = exit.code === 0 ? 'stopped' : `exited (${exit.signal ?? 'code ' + exit.code})`;
     if (exit.observed === false) how = 'is no longer running';
-    console.log(`mirage   ${session.url} (pid ${session.pid}) ${how}; ending this development session`);
+    const goesOn = othersRun();
+    const next = goesOn ? 'the other Mirages of this session keep running' : 'ending this development session';
+    console.log(`mirage   ${site ? site + ' ' : ''}${session.url} (pid ${session.pid}) ${how}; ${next}`);
     if (exit.code !== 0) {
       if (session.log) console.log(`mirage   see the runtime log: ${session.log}`);
       process.exitCode ||= 1;
     }
-    runtimeEnded();
+    if (!goesOn) runtimeEnded();
   });
   return state;
 }
 
-async function startProjectCodeApps(cfg, launch, session, controller, paths) {
+/** endSessionOnRuntimeExit for a session with several runtimes: it ends with the last one. */
+function endSessionOnLastRuntimeExit(portals, controller, runtimeEnded) {
+  const runtimes = [];
+  for (const { site, session } of portalProcesses(portals))
+    runtimes.push(
+      endSessionOnRuntimeExit(session, controller, runtimeEnded, {
+        site,
+        othersRun: () => runtimes.some((runtime) => !runtime.exit),
+      }),
+    );
+  return runtimes;
+}
+
+async function declaredCodeApps(cfg, launch) {
   const project = launch.project ? await loadProject(launch.project) : null;
   const entries = project?.codeApps ?? cfg.mirageConfig?.codeApps ?? [];
   const root = project ? path.dirname(project.configFile) : cfg.configDir;
   const { loadCodeApps } = await import('../../mirage/lib/code-apps-config.mjs');
-  const apps = loadCodeApps(entries, root);
+  return loadCodeApps(entries, root);
+}
+
+async function startCodeAppServers(apps, session, controller, paths) {
   const { startCodeAppDevServers } = await import('../code-app-dev-servers.mjs');
-  const servers = await startCodeAppDevServers(apps, {
+  return startCodeAppDevServers(apps, {
     signal: controller.signal,
     mirageUrl: codeAppRuntimeOrigin(session),
     groups: childGroupRecorder(ownershipFolder(paths)),
     onFailure: (error) => controller.abort(error),
   });
-  return { apps, servers };
 }
+
+async function startProjectCodeApps(cfg, launch, session, controller, paths) {
+  const apps = await declaredCodeApps(cfg, launch);
+  return { apps, servers: await startCodeAppServers(apps, session, controller, paths) };
+}
+
+/**
+ * Starts the Code App dev servers that the portals of a session declare and adds them to `started`. Portals of one
+ * project file declare the same apps: they start once, for the runtime of the portal that comes first. An app that
+ * portals of several files declare starts once too; two apps on one address are refused before any server starts.
+ */
+async function startPortalCodeApps(portals, controller, paths, started) {
+  const projects = new Set();
+  const declared = [];
+  for (const { cfg, session } of portals) {
+    const { project } = session.launch;
+    if (project && projects.has(project)) continue;
+    projects.add(project);
+    declared.push({ session, apps: await declaredCodeApps(cfg, session.launch) });
+  }
+  const { refuseSharedListeners } = await import('../code-app-dev-servers.mjs');
+  refuseSharedListeners(
+    declared.flatMap(({ apps }) => apps),
+    (first, app) => path.relative(first.dir, app.dir) === '',
+  );
+  for (const { session, apps } of declared) started.push(await startCodeAppServers(apps, session, controller, paths));
+}
+
+const closeCodeAppServers = (servers) =>
+  announceWaiting(servers.close(), () => stopNotice([{ devServers: servers.owned }]));
 
 /**
  * Applies catalogue Mirage settings (`cfg.mirageConfig`) to the command-line options: a
@@ -2697,6 +2773,8 @@ function identityMatches(left, right) {
 }
 
 // ---- start
+const STARTUP_INTERRUPTED = 'Mirage startup was interrupted; the starting process was stopped.';
+
 export async function start(
   cfg,
   args,
@@ -2713,6 +2791,7 @@ export async function start(
     kill = process.kill,
     openChannel = openStartChannel,
     portAvailable: available = portAvailable,
+    portRefusal = askWindowsRefusal,
     // The host this start records its runtime on (lockHost); another host's records are foreign to it.
     hostName = lockHost(),
   } = {},
@@ -2723,7 +2802,7 @@ export async function start(
   const controller = new AbortController();
   const interrupt = () => {
     interrupted = true;
-    controller.abort(new Error('Mirage startup was interrupted; the starting process was stopped.'));
+    controller.abort(new Error(STARTUP_INTERRUPTED));
     if (child?.exitCode === null && !child.killed) {
       try {
         child.kill('SIGTERM');
@@ -2734,7 +2813,7 @@ export async function start(
   };
   const releaseSignals = onShutdownSignals(interrupt);
   const check = () => {
-    if (interrupted) throw new Error('Mirage startup was interrupted; the starting process was stopped.');
+    if (interrupted) throw new Error(STARTUP_INTERRUPTED);
   };
   try {
     return await startRuntime(cfg, args, paths, {
@@ -2751,6 +2830,7 @@ export async function start(
       kill,
       openChannel,
       available,
+      portRefusal,
       hostName,
       ownershipFile: paths.ownershipFile,
       check,
@@ -2774,10 +2854,7 @@ export async function start(
       }
     }
     await cleanup?.();
-    if (interrupted)
-      throw Object.assign(new Error('Mirage startup was interrupted; the starting process was stopped.'), {
-        writesFiles: error.writesFiles,
-      });
+    if (interrupted) throw Object.assign(new Error(STARTUP_INTERRUPTED), { writesFiles: error.writesFiles });
     throw error;
   } finally {
     releaseSignals();
@@ -2896,10 +2973,13 @@ export async function start(
   }
   await refuseStateFileOwner(owned, identity, startup);
   if (startup.now() >= started + timeout) throw preparationTooLong(startup.now() - started, timeout);
-  if (port !== '0' && !(await startup.available(Number(port))))
+  if (port !== '0' && !(await startup.available(Number(port)))) {
+    const refused = await startup.portRefusal(Number(port));
+    if (refused) throw new Error(`${refused} Pass --port 0 (any free port) or another --port.`);
     throw new Error(
       `Port ${port} is already in use by another process or Mirage session with different settings. Pass --port 0 (any free port) or another --port, or stop that session first. paqvilo mirage whoami --url http://127.0.0.1:${port} shows whether a Mirage uses it.`,
     );
+  }
   const { cli, values } = cliArgs(cfg, 'serve', { ...args, port, state: identity.stateFile }, projectInfo);
   // On the command line, so the operating system can show which process was started with it.
   if (startup.startIdentity) values.push(START_TOKEN_OPTION, startTokenOf(startup.startIdentity));
@@ -3642,7 +3722,7 @@ async function writeWhole(file, content) {
   const temporary = `${file}.${process.pid}-${Date.now()}.tmp`;
   try {
     await fs.writeFile(temporary, content);
-    await fs.rename(temporary, file);
+    await waitOutSharingHold(file, () => fs.rename(temporary, file));
   } catch (error) {
     await fs.rm(temporary, { force: true }).catch(() => {});
     throw error;
@@ -3976,7 +4056,9 @@ export function portAvailable(port, host = '127.0.0.1') {
   const { projectPort } = await import('../../mirage/lib/project-config.mjs');
   const portNumber = projectPort(loaded, configured.port) ?? DEFAULT_PORT;
   const port = { port: portNumber, available: portNumber === 0 ? true : await checkPort(portNumber) };
-  if (!port.available)
+  const refused = port.available ? '' : await askWindowsRefusal(portNumber);
+  if (refused) warnings.push(`${refused} Pass --port 0 (any free port) or set another port.`);
+  else if (!port.available)
     warnings.push(
       `Port ${portNumber} is in use. mirage dev/start reuse a matching toolkit-owned Mirage there; otherwise pass --port 0 (any free port) or another port.`,
     );
@@ -4372,6 +4454,15 @@ export async function portalSelection(cfg, args, running) {
   return { selection: { mode: 'all', initial, targets: [...targets, ...live] }, live: live.length, note };
 }
 
+/** What to do about a portal that did not stop: the command that stops it, or why there is none. */
+async function stopRetryHint(portal, paths, host) {
+  try {
+    return `run: ${await sessionStopHint([portal], paths, { cleanupOnError: false, host })}`;
+  } catch (error) {
+    return `a retry command could not be prepared: ${error.message}`;
+  }
+}
+
 // An organization has a listener per portal but one process to stop.
 function portalProcesses(portals) {
   const processes = new Map();
@@ -4386,12 +4477,13 @@ export async function stopStarted(
   portals,
   paths,
   stop = stopOwnedSessions,
-  { source = process, alive = isAlive, host = SYSTEM_HOST } = {},
+  { source = process, alive = isAlive, host = SYSTEM_HOST, codeAppServers = [] } = {},
 ) {
   const started = portalProcesses(portals.filter((item) => item.session?.started));
-  if (!started.length) return;
+  if (!started.length && !codeAppServers.length) return;
   await guardShutdownSignals(
     async (interrupt) => {
+      const closed = codeAppServers.length ? await Promise.allSettled(codeAppServers.map(closeCodeAppServers)) : [];
       // One stop for all of them: a runtime that does not answer holds up no other.
       const outcome = await stop({ paths, pids: started.map((portal) => portal.session.pid), interrupt }).catch(
         (error) => ({ stopped: [], error }),
@@ -4404,17 +4496,14 @@ export async function stopStarted(
             console.log(`mirage   stopped ${portal.site} ${portal.session.url} (pid ${portal.session.pid})`);
           else console.log(`mirage   ${portal.site} ${portal.session.url} (pid ${portal.session.pid}) already stopped`);
         } else {
-          let retry;
-          try {
-            retry = `run: ${await sessionStopHint([portal], paths, { cleanupOnError: false, host })}`;
-          } catch (error) {
-            retry = `a retry command could not be prepared: ${error.message}`;
-          }
+          const retry = await stopRetryHint(portal, paths, host);
           const errorMessage = report.error ? ': ' + report.error.message : '';
           console.error(`mirage   could not stop ${portal.site} pid ${portal.session.pid}${errorMessage}; ${retry}`);
           process.exitCode ||= 1;
         }
       }
+      const failed = closed.find((result) => result.status === 'rejected');
+      if (failed) throw failed.reason;
     },
     undefined,
     { source },
@@ -4423,42 +4512,76 @@ export async function stopStarted(
 
 /** Starts the planned portals, then reports them (start) or opens them with the live targets (dev). */
 async function runPortals({ cfg, args, action, plans, paths, initialSite, host = SYSTEM_HOST, selection }) {
-  const portals = await startPlans(plans, paths, { host, attached: action === 'dev' });
+  if (action === 'dev') return developPortals({ cfg, args, plans, paths, initialSite, host });
+  const portals = await startPlans(plans, paths, { host });
   const running = portals.filter((portal) => portal.session);
   const stop = await sessionStopHint(running, paths, { host, selection });
-  const summary = portals.map(portalStartSummary);
-  if (action === 'start') {
-    print({ action: 'start', portals: summary, stop }, args.json);
-    if (running.length === portals.length)
-      args.startup?.complete('runtime listeners available; browser application readiness was not requested');
-    else args.startup?.fail('one or more runtime listeners failed; inspect per-site diagnostics');
-    return running.length === portals.length ? 0 : 1;
-  }
-  summary.forEach(printPortalStartSummary);
-  // Mirage-only sites (standalone runtimes) run beside the portals; only portals enter the Lense portal selector.
-  const portalSessions = running.filter(
-    (portal) => !(portal.cfg?.runtime?.kind && portal.cfg.runtime.kind !== 'power-pages'),
-  );
-  printStandalonePortalSessions(running, portalSessions);
+  print({ action: 'start', portals: portals.map(portalStartSummary), stop }, args.json);
+  if (running.length === portals.length)
+    args.startup?.complete('runtime listeners available; browser application readiness was not requested');
+  else args.startup?.fail('one or more runtime listeners failed; inspect per-site diagnostics');
+  return running.length === portals.length ? 0 : 1;
+}
+
+/** One development session over the planned portals, their Code App dev servers and the live targets. */
+async function developPortals({ cfg, args, plans, paths, initialSite, host }) {
+  // From before the first start until the teardown has its own handlers, so an interrupt is never one portal's failure.
+  const { controller, interrupt, runtimeEnded, interrupted } = codeAppInterrupt();
+  const releaseSignals = onShutdownSignals(interrupt);
+  const codeAppServers = [];
+  let portals = [],
+    runtimes = [];
   try {
+    portals = await startPlans(plans, paths, { host, attached: true });
+    if (interrupted()) throw new Error(STARTUP_INTERRUPTED);
+    const running = portals.filter((portal) => portal.session);
+    runtimes = endSessionOnLastRuntimeExit(running, controller, runtimeEnded);
+    portals.map(portalStartSummary).forEach(printPortalStartSummary);
+    // Mirage-only sites (standalone runtimes) run beside the portals; only portals enter the Lense portal selector.
+    const portalSessions = running.filter(
+      (portal) => !(portal.cfg?.runtime?.kind && portal.cfg.runtime.kind !== 'power-pages'),
+    );
+    printStandalonePortalSessions(running, portalSessions);
     if (!portalSessions.length)
       throw new Error(
         `No Mirage portal could start; see the messages above. A Mirage-only site opens its own browser with "${paqviloCommand(['mirage', 'dev'], { config: cfg.configFile, extra: ['--site', '<id>'] })}".`,
       );
+    const first = portalSessions.find((portal) => portal.site === initialSite) ?? portalSessions[0];
+    await startPortalCodeApps(
+      [first, ...running.filter((portal) => portal !== first)],
+      controller,
+      paths,
+      codeAppServers,
+    );
     const { selection, live, note } = await portalSelection({ ...cfg, siteName: initialSite }, args, portalSessions);
     if (note) console.log(`live        not offered: ${note}`);
     console.log(
       `switch      ${portalSessions.length} local Mirage portal(s) and ${live} live target(s) in the panel's portal selector`,
     );
     console.log('stop        Ctrl+C here or close the browser: the browser and the Mirages started here stop');
-    const first = portalSessions.find((portal) => portal.site === initialSite) ?? portalSessions[0];
     const { default: runDev } = await import('./dev.mjs');
-    return await withMirageDebugOutput(
+    const result = await withMirageDebugOutput(
       portalSessions.map((portal) => portal.session),
-      () => runDev(selection.initial, { ...args, ...pick(first.args, ['startup-timeout']), devSelection: selection }),
+      () =>
+        runDev(selection.initial, {
+          ...args,
+          ...pick(first.args, ['startup-timeout']),
+          devSelection: selection,
+          codeAppSignal: controller.signal,
+        }),
     );
+    if (controller.signal.aborted && !interrupted()) throw controller.signal.reason;
+    return result;
+  } catch (error) {
+    if (codeAppStartupInterrupted(error)) return 0;
+    throw error;
   } finally {
-    await stopStarted(portals, paths, host.stop, { alive: host.alive, host });
+    for (const runtime of runtimes) {
+      runtime.ending = true;
+      runtime.stopWatching();
+    }
+    releaseSignals();
+    await stopStarted(portals, paths, host.stop, { alive: host.alive, host, codeAppServers });
   }
 }
 
@@ -5774,8 +5897,7 @@ export async function stopDevelopmentSession(
   if (runtime) runtime.ending = true;
   runtime?.stopWatching?.();
   try {
-    if (codeAppServers)
-      await announceWaiting(codeAppServers.close(), () => stopNotice([{ devServers: codeAppServers.owned }]));
+    if (codeAppServers) await closeCodeAppServers(codeAppServers);
   } finally {
     if (session.started) {
       const outcome = await stopSessions({ paths, pids: [session.pid], interrupt }).catch((error) => ({

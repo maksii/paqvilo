@@ -20,6 +20,7 @@ import { metadataNumeric } from './exact-numeric.mjs';
 import { parseSolutionXml, descendants, child, childText, labelsOf, pickLabel, serializeXml } from './solution-xml.mjs';
 import { classifyYamlPath, yamlNode, yamlEntityNode, yamlComponentNode, YAML_ROOTS } from './solution-yaml.mjs';
 import { parseAnalysisLimits } from '../../lense/analysis/limits.mjs';
+import { EncodingError, savedText, stripByteOrderMark } from '../../lense/local-file.mjs';
 import { SolutionFileCache, fileStamp, mapLimit } from './solution-cache.mjs';
 import { parsePluginDocument } from './exported-plugins.mjs';
 import { hasStepConstructorSettings, copyStepConstructorSettings } from './plugin-constructor-configuration.mjs';
@@ -57,7 +58,7 @@ import {
 } from './solution-standard.mjs';
 
 /** Bump when parsed facts change shape so cached results are never reused. */
-export const SCHEMA_PARSER_ID = 'schema@31';
+export const SCHEMA_PARSER_ID = 'schema@32';
 // Cache JSON and shared structuredClone results deliberately contain no
 // constructor text. Rehydrate just that execution input from the local source;
 // public facts and their cached metadata remain unchanged.
@@ -1013,8 +1014,11 @@ function envValueFacts(text, kind, envDir) {
   return rows;
 }
 
+const documentText = (text) => (typeof text === 'string' ? stripByteOrderMark(text) : text);
 /** Parse one solution document into schema facts. */
 export function parseSchemaDocument(text, info = {}) {
+  // Every reader below takes the content alone; the JSON of a connector or an environment variable value needs it.
+  text = documentText(text);
   const facts = { entities: [], relationships: [], optionSets: [], envDefinitions: [], envValues: [] };
   if (info.kind === 'formula') {
     facts.formulaDefinitions = parseSolutionFormulaDocument(text, info);
@@ -1040,11 +1044,24 @@ export function parseSchemaDocument(text, info = {}) {
     return facts;
   }
   if (info.kind === 'envvalue') {
-    facts.envValues = envValueFacts(text, info.kind, info.envDir);
+    facts.envValues = envValueFacts(savedText(text, info.path ?? info.name), info.kind, info.envDir);
     return facts;
   }
   if (/<!DOCTYPE|<!ENTITY/i.test(text)) throw new Error('XML external declarations are not supported');
   return parseXmlSchemaFacts(text, info, facts);
+}
+
+/**
+ * `{ facts }` of one document of a Solution ZIP. A component file refused as UTF-16 has none and gives its refusal in
+ * `refused`; the rest of the archive stays usable.
+ */
+export function parseZipDocument(text, info) {
+  try {
+    return { facts: parseSchemaDocument(text, info) };
+  } catch (error) {
+    if (!(error instanceof EncodingError)) throw error;
+    return { facts: {}, refused: error.message };
+  }
 }
 
 function parseXmlSchemaFacts(text, info, facts) {
@@ -1464,7 +1481,7 @@ function xmlZipEntry(bytes, member, classified) {
               parsed.push({
                 name: entry.name,
                 kind: entry.kind,
-                facts: parseSchemaDocument(entry.xml, { ...entry, size: Buffer.byteLength(entry.xml), textLimit }),
+                ...parseZipDocument(entry.xml, { ...entry, size: Buffer.byteLength(entry.xml), textLimit }),
                 hash: createHash('sha256').update(entry.xml).digest('hex'),
               });
             }
@@ -1481,12 +1498,22 @@ function xmlZipEntry(bytes, member, classified) {
             if (needsPluginConstructorSettings(entry.facts))
               restorePluginConstructorSettings(entry.facts, entries.get(entry.name)?.xml);
         }
-        return value.map((entry) => ({
-          file: `${file.path}!/${entry.name}`,
-          kind: entry.kind,
-          facts: entry.facts,
-          hash: entry.hash ?? hash,
-        }));
+        for (const { name, kind, refused } of value)
+          if (refused)
+            diagnostics.push({
+              code: solutionReadErrorCode(kind),
+              severity: 'error',
+              source: `${file.path}!/${name}`,
+              message: refused,
+            });
+        return value
+          .filter((entry) => !entry.refused)
+          .map((entry) => ({
+            file: `${file.path}!/${entry.name}`,
+            kind: entry.kind,
+            facts: entry.facts,
+            hash: entry.hash ?? hash,
+          }));
       }
       const { value, hash } = await cache.parse(
         file.path,
@@ -1589,7 +1616,9 @@ export function withoutSolutions(scan, names = []) {
 /** Unique names (lower case) of the managed Solution sources that were uninstalled; their files stay, unread. */
 export const uninstalledSources = (state) => state.dataverse?.uninstalledSources ?? [];
 
-const samePathOrBelow = (file, folder) => file === folder || String(file).startsWith(folder + path.sep);
+/** Whether `file` is `root`, lies in that folder or is an entry of that ZIP (`<zip>!/<entry>`). */
+const samePathOrBelow = (file, root) =>
+  file === root || String(file).startsWith(root + path.sep) || String(file).startsWith(`${root}!/`);
 
 /** Whether a layer brought anything: metadata, a readable manifest, or files the runtime reads outside the scan. */
 function layerSupplies(layer, diagnostics) {

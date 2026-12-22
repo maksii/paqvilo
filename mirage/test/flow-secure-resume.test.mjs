@@ -1,6 +1,7 @@
 // Secured outputs are sealed in the run journal (AES-256-GCM, key file under the state directory), so a run resumes
 // after a host restart over the same state directory; a Wait inside a loop suspends with its iteration's journal key and
 // resumes at that iteration.
+// @test-kind contract: Paqvilo's own run journal and its resume (mirage/docs/operations.md, flow runs, waits and approvals), on invented flows.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -20,7 +21,7 @@ const api = (operationId) => ({ host: { apiId: '/providers/Microsoft.PowerApps/a
 const wait = { type: 'Wait', inputs: { interval: { count: 1, unit: 'Minute' } } };
 
 // One host: a store over `state`, its scheduler, connector runtime and run store on `stateDirectory`.
-async function host(t, { state, definition, operations, stateDirectory }) {
+async function host(t, { state, definition, operations, stateDirectory, input = {} }) {
   const clock = fixedClock(),
     store = await new DataStore({ state, clock, ids: sequentialIds() }).init();
   const scheduler = createScheduler({ clock, manual: true });
@@ -54,7 +55,7 @@ async function host(t, { state, definition, operations, stateDirectory }) {
         processId: FLOW,
         trigger: 'Test',
         definition,
-        input: {},
+        input,
         store,
         connectors,
         context: { background: true },
@@ -104,6 +105,59 @@ test('a run with secured outputs resumes after a restart over the same state dir
   await second.scheduler.advance(60000);
   assert.equal(second.runs.get(answer.runId).status, 'Succeeded');
   assert.deepEqual(received, ['invented-secret-token']);
+});
+
+// @test-kind security: what a trigger with secured outputs received must stay out of the state in clear text, as the secured outputs of an action do; a run whose sealed input cannot be opened must not go on without it.
+test('the input of a trigger with secured outputs is sealed in state and opened by the resume', async (t) => {
+  const stateDirectory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'flow-secure-input-'));
+  ownedFixture(t).remove(() => fs.rm(stateDirectory, { recursive: true, force: true }));
+  const received = [];
+  const operations = {
+    Use: (request) => {
+      received.push(request.parameters.token);
+      return { statusCode: 200, body: {} };
+    },
+  };
+  const secured = (properties) => ({
+    triggers: {
+      manual: {
+        type: 'Request',
+        kind: 'Http',
+        inputs: { schema: {} },
+        ...(properties ? { runtimeConfiguration: { secureData: { properties } } } : {}),
+      },
+    },
+    actions: {
+      pause: wait,
+      use: {
+        type: 'OpenApiConnection',
+        runAfter: { pause: ['Succeeded'] },
+        inputs: { ...api('Use'), parameters: { token: "@triggerBody()?['token']" } },
+      },
+    },
+  });
+  const input = { token: 'invented-secret-input' };
+  const suspended = async (definition, directory) => {
+    const first = await host(t, { state: emptyState(), definition, operations, stateDirectory: directory, input });
+    const { runId, status } = await first.start();
+    assert.equal(status, 'Waiting');
+    const saved = JSON.stringify(first.store.state);
+    first.close();
+    const second = await host(t, { state: JSON.parse(saved), definition, operations, stateDirectory: directory });
+    await second.scheduler.advance(60000);
+    return { saved, run: second.runs.get(runId), after: JSON.stringify(second.store.state) };
+  };
+  const sealed = await suspended(secured(['outputs']), stateDirectory);
+  assert.ok(!sealed.saved.includes('invented-secret-input'));
+  assert.equal(sealed.run.status, 'Succeeded');
+  assert.deepEqual(received, ['invented-secret-input']);
+  assert.ok(!sealed.after.includes('sealedInput'), 'an ended run keeps no input');
+  // Without a state directory the key is gone with its process.
+  const lost = await suspended(secured(['outputs']), null);
+  assert.deepEqual([lost.run.status, received.length], ['Failed', 1]);
+  assert.match(JSON.stringify(lost.run), /NotResumable.*SecureOutputs \(trigger\)/);
+  // The same run without the setting shows that the state would hold the input.
+  assert.ok((await suspended(secured(null), stateDirectory)).saved.includes('invented-secret-input'));
 });
 
 test('a Wait in iteration 3 suspends there and the resume continues at iteration 3', async (t) => {

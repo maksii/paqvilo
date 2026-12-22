@@ -123,15 +123,24 @@ const REVIEWS = (attribute) => ({
 const ofFile = (row) =>
   Object.fromEntries(Object.entries(row).filter(([key]) => /file|doc_|^doc$/.test(key) && !key.includes('@')));
 
-test('fetchXml answers the name of a file after the key of its column, and nothing for an empty column', async (t) => {
+test('fetchXml answers the name of a file by its own name, in a link after the key of its column, and nothing for an empty column', async (t) => {
   const { row, fetchXml } = await site(t);
   const file = row(FULL).x_file;
   const plain = await fetchXml(DOCUMENTS('<attribute name="x_file"/>'));
   assert.deepEqual(plain.map(ofFile), [{ x_file: file, x_file_name: 'summary.json' }, {}]);
   const aliased = await fetchXml(DOCUMENTS('<attribute name="x_file" alias="doc"/>'));
-  assert.deepEqual(aliased.map(ofFile), [{ doc: file, doc_x_file_name: 'summary.json' }, {}]);
+  assert.deepEqual(aliased.map(ofFile), [{ doc: file, x_file_name: 'summary.json' }, {}]);
   const linked = await fetchXml(REVIEWS('<attribute name="x_file"/>'));
   assert.deepEqual(linked.map(ofFile), [{ 'd.x_file': file, 'd.x_file_x_file_name': 'summary.json' }, {}]);
+  const both = await fetchXml(REVIEWS('<attribute name="x_file" alias="doc"/>'));
+  assert.deepEqual(both.map(ofFile), [{ doc: file, doc_x_file_name: 'summary.json' }, {}]);
+  // Only a name of a link, or one after an alias, is annotated with its column.
+  const annotated = (row) => Object.keys(row).filter((key) => /_name@.*AttributeName$/.test(key) && /file/.test(key));
+  assert.deepEqual([...plain, ...aliased].flatMap(annotated), []);
+  assert.deepEqual([...linked, ...both].flatMap(annotated), [
+    'd.x_file_x_file_name@OData.Community.Display.V1.AttributeName',
+    'doc_x_file_name@OData.Community.Display.V1.AttributeName',
+  ]);
 });
 
 const contextColumns = (answer) => /\(([^)]*)\)$/.exec(answer['@odata.context'])[1];
@@ -232,6 +241,7 @@ test('fetchXml answers a file name only with the column permission of the name',
       DOCUMENTS('<attribute name="x_file"/>'),
       DOCUMENTS('<attribute name="x_file" alias="doc"/>'),
       REVIEWS('<attribute name="x_file"/>'),
+      REVIEWS('<attribute name="x_file" alias="doc"/>'),
     ]) {
       const [first] = await fetchXml(query);
       assert.equal(Object.keys(ofFile(first)).length, permission === READ ? 2 : 1, JSON.stringify(first));

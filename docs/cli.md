@@ -64,6 +64,9 @@ In PowerShell, single quotes preserve `$`, `&` and spaces; double an embedded ap
 a POSIX shell, write an embedded apostrophe as `'./O'"'"'Brien'`. Command Prompt uses double quotes and has its own
 expansion rules.
 
+You can paste a command that Paqvilo prints into any of these shells. When a path has a character that the shells read
+differently, such as `$`, `%` or `!` on Windows, the printed command starts with `node -e` and carries the path encoded.
+
 In Git Bash on Windows, set `MSYS_NO_PATHCONV=1` for commands that take a URL path. Otherwise the shell can
 turn a path such as `/` into a Windows filesystem path.
 
@@ -97,6 +100,16 @@ from long-running commands can still appear on stderr, so capture the streams se
 ```sh
 npx --no-install paqvilo lense resources --config './My Portal/paqvilo.config.yml' --limit 100 --offset 0 --json > resources.json 2> resources-errors.log
 npx --no-install paqvilo mirage preflight --project './My Portal/mirage.project.yml' --json > preflight.json 2> preflight-errors.log
+```
+
+The output is UTF-8. PowerShell reads what `npx` prints in the console's code page, also for `>`, which garbles letters
+outside ASCII in paths and names. In Windows PowerShell 5.1 `>` also writes UTF-16, which JSON readers refuse. This form
+works in both versions, also in a folder on a network share:
+
+```powershell
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new()
+$report = npx --no-install paqvilo lense list --json
+[IO.File]::WriteAllLines("$($PWD.ProviderPath)/sites.json", $report)
 ```
 
 Every JSON document has the same two fields, followed by those of the command:
@@ -237,7 +250,8 @@ cause. For a site with `mirage.project` it reports that project, as `mirage star
 - A path that cannot be read names its option: `--source portal cannot be accessed (permission denied); check its
 permissions.`
 - A port in use names the port, `--port 0` and the `paqvilo mirage whoami --url` command that shows whether a Mirage
-  uses it.
+  uses it. A port that Windows refuses is reported with both causes: another program, such as IIS, holds it exclusively,
+  or it is in a range that Windows reserved. The message has the `netsh` command that lists those ranges.
 - A Secret environment variable with a plain value names the Solution file, startup profile, project file or deployment
   profile that holds the value, and never the value.
 
@@ -272,6 +286,8 @@ On a Node.js version older than 26.13.1, every command prints the found and the 
 - `--node-heap` (`mirage start`, `dev`, `serve`) sets the heap limit of the runtime process in MB and wins over
   `mirage.nodeHeapMb`. `--no-pre-start` (`mirage start`, `dev`) skips the `mirage.preStart` commands. See
   [start commands and limits](configuration.md#start-commands-and-limits).
+- With `NODE_USE_ENV_PROXY=1` or `--use-env-proxy`, the commands add `127.0.0.1`, `localhost` and `::1` to `NO_PROXY`, so
+  requests to local runtimes never go to the proxy.
 - Node options of the `paqvilo` process itself, such as `node --import ./hook.mjs node_modules/paqvilo/bin/paqvilo.mjs`,
   also apply to the tools and Mirage commands it starts in a second process. Inspector (`--inspect`) and watch options
   stay with the first process.

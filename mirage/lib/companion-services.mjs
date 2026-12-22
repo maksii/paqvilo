@@ -15,8 +15,27 @@ import { takeWriterLock, releaseWriterLock } from './transactional-files.mjs';
 import { holdLoopbackPort } from './loopback-port.mjs';
 import { keepFolder } from './start-writes.mjs';
 
-const inherited =
-  /^(?:PATH|PATHEXT|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|SystemRoot|ComSpec|TMPDIR|TEMP|TMP|DOTNET_ROOT|LANG|TZ)$/i;
+// What a companion takes from the environment of its runtime; the case is ignored. Every other name stays out, since a
+// shell can hold feed credentials, tokens and connection strings. On Windows, Node itself adds SystemDrive, windir and
+// USERNAME to a child.
+const INHERITED = new Set(
+  [
+    // Finding and running commands.
+    ['PATH', 'PATHEXT', 'SystemRoot', 'ComSpec'],
+    // The user's folders and the temporary folder.
+    ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TMPDIR', 'TEMP', 'TMP'],
+    // Program folders: NuGet fails without them, PowerShell finds its modules there, and a 32-bit child derives its own.
+    ['ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432', 'ProgramData'],
+    // The machine: MSBuild takes the steps of another system without OS, and Python reads the processor here.
+    ['OS', 'PROCESSOR_ARCHITECTURE', 'NUMBER_OF_PROCESSORS'],
+    // Where .NET and the restored packages are.
+    ['DOTNET_ROOT', 'NUGET_PACKAGES'],
+    // Language and time zone.
+    ['LANG', 'TZ'],
+  ]
+    .flat()
+    .map((name) => name.toUpperCase()),
+);
 const closeListener = (listener) => new Promise((resolve) => listener.close(resolve));
 
 // Hold the TCP reservation until spawn. The child binds the port only after close(): the port lies outside the range the
@@ -257,7 +276,9 @@ export async function startCompanions(services, context) {
         reuse: false,
         kind: 'Companion service',
         signal: controller.signal,
-        inheritedEnv: Object.fromEntries(Object.entries(process.env).filter(([key]) => inherited.test(key))),
+        inheritedEnv: Object.fromEntries(
+          Object.entries(process.env).filter(([key]) => INHERITED.has(key.toUpperCase())),
+        ),
         releaseReservation: (app) => app.reservation?.launch(),
         output: null,
         captureOutput: logs.capture,

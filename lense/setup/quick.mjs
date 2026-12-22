@@ -55,6 +55,8 @@ export const sourcePath = (value) =>
   ) || '.';
 export const normalPath = (value) => sourcePath(value).toLowerCase();
 const samePath = (a, b) => sourcePath(a) === sourcePath(b);
+/** A path without the double quotes that "Copy as path" of the Windows Explorer adds; a Windows path never has any. */
+export const copiedPath = (text) => /^\s*"([^"]+)"\s*$/.exec(text)?.[1] ?? text;
 // A path inside the project folder, shown from that folder.
 const shortPath = (directory, file) => {
   const base = stripTrailingCharacter(String(directory ?? '').replaceAll('\\', '/'), '/'),
@@ -719,13 +721,19 @@ function liveRunStep(state, esc) {
   return null;
 }
 
+/** The site or configuration file that an operation belongs to when it is not the project shown, else null. */
+export function otherOwner({ site = null, configuration }, target) {
+  if (!configuration && site === (target?.project ? null : (target?.id ?? null))) return null;
+  return [site, configuration].filter(Boolean).join(' in ') || 'another project';
+}
+
 function operationFailure(operation, target, esc) {
   const reason = String(operation?.message ?? '')
     .replace(/\{[^{}]*\}/g, ' ')
     .replace(/See startup log:\s*\S+/, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  if (operation?.state !== 'failed' || operation.site !== (target.project ? null : target.id)) return '';
+  if (operation?.state !== 'failed' || otherOwner(operation, target)) return '';
   const verb = operation.step === 'stop' ? 'stop' : 'start';
   const details =
     reason !== operation.message
@@ -803,10 +811,15 @@ function renderStartedPreview({ state, esc, target, session, restartHint, preset
 }
 
 function busyStep(operation, target, esc) {
-  const text = operation.step === 'stop' ? 'Stopping the preview…' : 'Starting the preview… this can take a minute.';
-  const own = operation.site === (target.project ? null : target.id);
+  // One operation runs at a time for all projects of the folder: the page of another one names it and waits.
+  const owner = otherOwner(operation, target);
+  const whose = owner ? ` of ${owner}` : '';
+  const text =
+    operation.step === 'stop'
+      ? `Stopping the preview${whose}…`
+      : `Starting the preview${whose}… this can take a minute.`;
   const cancel =
-    operation.cancellable && own
+    operation.cancellable && !owner
       ? '<div class="toolbar"><button type="button" class="button quiet" data-preview="stop">Cancel start</button></div>'
       : '';
   return `<p class="quick-busy" role="status"><span class="quick-spinner" aria-hidden="true"></span>${esc(text)}</p>${cancel}`;

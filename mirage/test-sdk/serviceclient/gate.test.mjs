@@ -189,7 +189,7 @@ test(
 /** Runs both passes of the built client, with `clientEnvironment` deciding how it reaches the simulator. */
 async function runPasses(t, gate, clientEnvironment) {
   const buildStarted = Date.now();
-  const build = spawnSync('dotnet', ['build', project, '-c', 'Release', '-nologo'], {
+  const build = spawnSync('dotnet', ['build', project, '-c', 'Release', '-nologo', '--disable-build-servers'], {
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
   });

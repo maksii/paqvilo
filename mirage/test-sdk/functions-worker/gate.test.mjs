@@ -133,10 +133,11 @@ async function companion(t, { service = {}, dataverse = {}, ...settings } = {}) 
 
 test(NAME, { skip }, async (t) => {
   for (const project of ['App', 'Overrides']) {
-    const build = spawnSync('dotnet', ['build', path.join(here, project), '-c', 'Release', '-nologo'], {
-      encoding: 'utf8',
-      maxBuffer: 64 * 1024 * 1024,
-    });
+    const build = spawnSync(
+      'dotnet',
+      ['build', path.join(here, project), '-c', 'Release', '-nologo', '--disable-build-servers'],
+      { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
+    );
     assert.equal(build.status, 0, `dotnet build ${project} failed:\n${(build.stdout + build.stderr).slice(-4000)}`);
   }
 

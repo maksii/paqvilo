@@ -11,6 +11,9 @@ const usage = (name) => `Please see https://aka.ms/logicexpressions${name && '#'
 export const inputsFailureText = (action, text) =>
   `Unable to process template language expressions in action '${action}' inputs at line '0' and column '0': '${text}'.`;
 
+/** A function that the language does not have. */
+export const unknownFunctionFailure = (name) => failure(`The template function '${name}' is not defined or not valid.`);
+
 /** The type of a value as these texts name it. 'Object', 'Null' and 'String' are recorded; the other names are JTokenType's. */
 function flowTypeName(value) {
   if (value == null) return 'Null';

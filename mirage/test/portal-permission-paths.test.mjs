@@ -264,6 +264,10 @@ const parentFilter = (alias) =>
   `<condition entityname="${alias}" attribute="x_visitor" operator="eq" value="VISITOR" /></filter></filter>`;
 const parentLink = (alias) =>
   `<link-entity name="x_order" from="x_orderid" to="x_order" alias="${alias}" link-type="outer" />`;
+// The permission on the order that grants Read, as the portal writes it into the author's own join.
+const orderFilter =
+  '<filter type="and"><filter type="or"><link-entity name="contact" from="contactid" to="x_visitor" link-type="any">' +
+  '<filter><condition attribute="contactid" operator="eq" value="VISITOR" /></filter></link-entity></filter></filter>';
 const executedLines = (own, alias) =>
   '<fetch mapping="logical" count="5000" page="1" distinct="true"><entity name="x_line"><attribute name="x_name" />' +
   `<order attribute="x_name" />${parentFilter(alias)}${own}${parentLink(alias)}</entity></fetch>`;
@@ -307,7 +311,8 @@ for (const [pipeline, settings] of Object.entries({ default: {}, 'native-classic
       assert.equal(
         await site.executed('joined'),
         executedLines(
-          '<link-entity name="x_order" from="x_orderid" to="x_order" alias="o"><attribute name="x_name" /></link-entity>',
+          '<link-entity name="x_order" from="x_orderid" to="x_order" alias="o"><attribute name="x_name" />' +
+            `${readable ? orderFilter : ''}</link-entity>`,
           'generated_alias_x_order_1',
         ),
       );

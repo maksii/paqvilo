@@ -1,9 +1,9 @@
 import fs from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
 import { newCatalogueSchemaComment } from './config-schema-comment.mjs';
 import { paqviloCommand } from './command-hint.mjs';
+import { readPackageManifest } from './local-file.mjs';
 import { writeScaffold } from './scaffold.mjs';
 import { editorFiles } from './project-editor.mjs';
 import { identifier } from './config-schema.mjs';
@@ -242,7 +242,7 @@ function nextSteps(report, scripts, vscode) {
   let kept = scripts;
   if (report.skipped.includes('package.json'))
     try {
-      kept = JSON.parse(readFileSync(path.join(report.directory, 'package.json'), 'utf8')).scripts ?? {};
+      kept = readPackageManifest(report.directory).scripts ?? {};
     } catch {
       kept = {};
     }

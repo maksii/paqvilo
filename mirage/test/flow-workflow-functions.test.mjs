@@ -294,7 +294,7 @@ test('result() answers the direct children of a completed Scope for a Catch scop
   );
   assert.match(run.actions.Message.outputs, /Division by zero/);
 });
-test('result() refuses an unknown, unfinished or loop scope', () => {
+test('result() refuses an unknown or unfinished scope, an Until and a loop without a turn', () => {
   const store = new DataStore({ state: emptyState(), clock: fixedClock(START), ids: sequentialIds() });
   const run = (actions) =>
     executeFlowDefinition({ definition: button(actions), input: {}, store, context: { background: true } });
@@ -311,12 +311,80 @@ test('result() refuses an unknown, unfinished or loop scope', () => {
     After: { type: 'Compose', runAfter: { Try: ['Failed'] }, inputs: 'caught' },
   }).actions;
   assert.equal(inner.Self.error.code, 'InvalidTemplate');
-  const loop = run({
-    Loop: { type: 'Foreach', foreach: '@createArray(1)', actions: { Each: { type: 'Compose', inputs: 1 } } },
-    Read: { type: 'Compose', runAfter: { Loop: ['Succeeded'] }, inputs: "@result('Loop')" },
-    After: { type: 'Compose', runAfter: { Read: ['Failed'] }, inputs: 'caught' },
-  }).actions;
-  assert.equal(loop.Read.error.code, 'LocalFlowUnsupported');
+  const each = { Each: { type: 'Compose', inputs: 1 } };
+  for (const [Loop, reason] of [
+    [{ type: 'Until', expression: '@true', limit: { count: 1 }, actions: each }, /Until action is not approximated/],
+    [{ type: 'Foreach', foreach: "@json('[]')", actions: each }, /took no turn is not approximated/],
+  ]) {
+    const { Read } = run({
+      Loop,
+      Read: { type: 'Compose', runAfter: { Loop: ['Succeeded'] }, inputs: "@result('Loop')" },
+      After: { type: 'Compose', runAfter: { Read: ['Failed'] }, inputs: 'caught' },
+    }).actions;
+    assert.equal(Read.error.code, 'LocalFlowUnsupported');
+    assert.match(Read.error.message, reason);
+  }
+});
+
+// @test-kind observation: a hosted Power Automate environment, recorded 2026-12-22 as the replay case flow-definition/upstream-property-case#loop, answered one entry for each action directly in the loop, whose outputs hold the result of that action in the one turn it took. The order of several turns, the nested loop and the skipped action follow that shape and are not recorded.
+test('result() of a Foreach lists the turns of each action directly in it', () => {
+  const store = new DataStore({ state: emptyState(), clock: fixedClock(START), ids: sequentialIds() });
+  const loops = (runtimeConfiguration) =>
+    executeFlowDefinition({
+      definition: button({
+        Loop: {
+          type: 'Foreach',
+          foreach: '@createArray(2, 0, 1)',
+          ...(runtimeConfiguration ? { runtimeConfiguration } : {}),
+          actions: {
+            Divide: { type: 'Compose', inputs: "@div(4, items('Loop'))" },
+            Next: { type: 'Compose', runAfter: { Divide: ['Succeeded'] }, inputs: "@outputs('Divide')" },
+            Inner: {
+              type: 'Foreach',
+              foreach: "@createArray('a', 'b')",
+              actions: { Name: { type: 'Compose', inputs: "@concat(items('Inner'), items('Loop'))" } },
+            },
+            Names: { type: 'Compose', runAfter: { Inner: ['Succeeded'] }, inputs: "@result('Inner')" },
+          },
+        },
+        Read: { type: 'Compose', runAfter: { Loop: ['Failed'] }, inputs: "@result('Loop')" },
+      }),
+      input: {},
+      store,
+      context: { background: true },
+    }).actions.Read.outputs;
+  for (const settings of [undefined, { concurrency: { repetitions: 3 } }]) {
+    const all = loops(settings);
+    assert.deepEqual(
+      all.map((entry) => [Object.keys(entry).join(), entry.name]),
+      ['Divide', 'Next', 'Inner', 'Names'].map((name) => ['name,outputs', name]),
+    );
+    const [divide, next, , names] = all.map((entry) => entry.outputs);
+    assert.deepEqual(
+      divide.map(({ name, status, outputs, error }) => [name, status, outputs, error?.code]),
+      [
+        ['Divide', 'Succeeded', 2, undefined],
+        ['Divide', 'Failed', undefined, 'InvalidTemplate'],
+        ['Divide', 'Succeeded', 4, undefined],
+      ],
+    );
+    assert.deepEqual(
+      next.map(({ status, code }) => [status, code]),
+      [
+        ['Succeeded', 'OK'],
+        ['Skipped', 'ActionSkipped'],
+        ['Succeeded', 'OK'],
+      ],
+    );
+    assert.deepEqual(
+      names.map(({ outputs: [{ outputs }] }) => outputs.map((turn) => turn.outputs)),
+      [
+        ['a2', 'b2'],
+        ['a0', 'b0'],
+        ['a1', 'b1'],
+      ],
+    );
+  }
 });
 
 test('result() omits the outputs of a secure action and keeps its timestamps across a resume', async (t) => {
@@ -402,6 +470,28 @@ test('a row trigger accepts a concurrency runs limit, since committed-event runs
   const request = button({ Note: { type: 'Compose', inputs: 1 } });
   request.triggers.manual.runtimeConfiguration = { concurrency: { runs: 1 } };
   assert.equal(inspectFlowTrigger(request).supported, false);
+});
+
+// @test-kind observation: a hosted Power Automate environment, recorded 2026-12-22 as the replay case flow-definition/upstream-property-case#child:http-secured-trigger, ran a flow whose HTTP request trigger secures its outputs. The refused settings are Mirage's own limit: they are not recorded.
+test('an HTTP request trigger accepts secured outputs and no other secured data', () => {
+  const errors = (kind, runtimeConfiguration) =>
+    inspectFlowTrigger({
+      triggers: { manual: { type: 'Request', kind, inputs: { schema: {} }, runtimeConfiguration } },
+      actions: { Note: { type: 'Compose', inputs: 1 } },
+    }).errors;
+  const secured = (...properties) => ({ secureData: { properties } });
+  assert.deepEqual(errors('Http', secured('outputs')), []);
+  for (const [kind, setting] of [
+    ['Http', secured('inputs')],
+    ['Http', secured('inputs', 'outputs')],
+    ['Http', { ...secured('outputs'), concurrency: { runs: 1 } }],
+    ['Button', secured('outputs')],
+  ])
+    assert.match(
+      errors(kind, setting).join(' '),
+      /Unsupported source trigger setting: runtimeConfiguration/,
+      kind + JSON.stringify(setting),
+    );
 });
 
 test('an action accepts a Disabled static result and still runs; an Enabled one stays refused', () => {

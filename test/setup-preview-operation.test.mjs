@@ -1,4 +1,4 @@
-// @test-kind contract: Setup reports a preview operation as it is: a long start keeps running, can be ended, and later saves ask for a restart.
+// @test-kind contract: Setup reports a preview operation as it is: a long start keeps running, can be ended, never blocks the next operation once its runner is gone, and later saves ask for a restart.
 import { makeTemporaryDirectory, ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -8,7 +8,14 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { previewOperation, runPreviewOperation } from '../lense/setup/preview.mjs';
-import { runStep } from '../lense/setup/quick.mjs';
+import {
+  commandReport,
+  endStart,
+  failureReason,
+  runCommand,
+  stopSelectedPreview,
+} from '../lense/setup/preview-command.mjs';
+import { runStep, targetOf } from '../lense/setup/quick.mjs';
 import { startSetupServer } from '../lense/setup/server.mjs';
 import { SetupStore } from '../lense/setup/store.mjs';
 import { isAlive } from '../lense/process-identity.mjs';
@@ -22,6 +29,8 @@ const site = (more = '') => `    mirage:
       runtime: { kind: dataverse-api }
       simulation: { level: dry-run }
 ${more}`;
+/** The recorded identity of a process that has ended. */
+const OTHER_PROCESS = process.platform === 'win32' ? `token:${'0'.repeat(32)}` : 'another start';
 const PRE_START = '      preStart: [[node, build.mjs]]\n';
 
 async function workspace(t, files) {
@@ -46,47 +55,129 @@ async function until(read) {
   }
 }
 const numberIn = (file) => fs.readFile(file, 'utf8').then(Number, () => 0);
+/** A preStart command that never ends by itself; it notes its process ID in build.txt. */
+const ENDLESS =
+  "import fs from 'node:fs';\nfs.writeFileSync('build.tmp', String(process.pid));\nfs.renameSync('build.tmp', 'build.txt');\nsetInterval(() => {}, 1000);\n";
 
-test('a start that still builds is ended by a stop of its site, with the command it runs', async (t) => {
-  const { directory, at, owner } = await workspace(t, {
-    [CONFIG]: `defaultSite: api\nsites:\n  api:\n${site(PRE_START)}  other:\n${site()}`,
-    'build.mjs':
-      "import fs from 'node:fs';\nfs.writeFileSync('build.tmp', String(process.pid));\nfs.renameSync('build.tmp', 'build.txt');\nsetInterval(() => {}, 1000);\n",
-  });
-  const server = await startSetupServer({ directory, processEnv: {} });
-  owner.add(() => server.close());
-  const { csrf } = await (await fetch(new URL('api/status', server.url))).json();
-  const operation = async () => (await (await fetch(new URL('api/preview', server.url))).json()).operation;
-  const post = (body) =>
-    fetch(new URL('api/preview', server.url), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Origin: new URL(server.url).origin,
-        'X-Paqvilo-Setup-CSRF': csrf,
-      },
-      body: JSON.stringify(body),
-    });
-  assert.equal((await post({ action: 'start', site: 'api' })).status, 202);
+/** The process ID of the running ENDLESS command, which ends with the test even when no stop ends it. */
+async function endlessBuild({ at, owner }) {
   const build = await until(() => numberIn(at('build.txt')));
-  // The recorded runner ends with the test even when the stop below does not end it.
   owner.add(async () => {
     if (isAlive(build)) process.kill(build);
   });
-  const running = await until(async () => {
+  return build;
+}
+
+/** A setup server: its status, its preview operation, requests for one, and the Run it step that its page shows. */
+async function setupPage({ directory, owner }, options) {
+  const server = await startSetupServer({ directory, processEnv: {}, ...options });
+  owner.add(() => server.close());
+  const state = await (await fetch(new URL('api/status', server.url))).json();
+  const operation = async () => (await (await fetch(new URL('api/preview', server.url))).json()).operation;
+  return {
+    operation,
+    post: (body) =>
+      fetch(new URL('api/preview', server.url), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: new URL(server.url).origin,
+          'X-Paqvilo-Setup-CSRF': state.csrf,
+        },
+        body: JSON.stringify(body),
+      }),
+    async shown(id) {
+      const html = runStep({ state, esc: String, target: targetOf(state, id), operation: await operation() });
+      return Array.from(html.matchAll(/>([^<>]+)</g), ([, text]) => text);
+    },
+  };
+}
+/** The operation once it can be cancelled: its runner has recorded itself. */
+const cancellable = (operation) =>
+  until(async () => {
     const value = await operation();
-    return value.cancellable && value;
+    return value?.cancellable && value;
   });
+/** The operation once it no longer runs. A record that is being written reads as none. */
+const settled = (operation) =>
+  until(async () => {
+    const value = await operation();
+    return value && value.state !== 'running' && value;
+  });
+
+test('a start that still builds is ended by a stop of its site, with the command it runs', async (t) => {
+  const work = await workspace(t, {
+    [CONFIG]: `defaultSite: api\nsites:\n  api:\n${site(PRE_START)}  other:\n${site()}`,
+    'build.mjs': ENDLESS,
+  });
+  const { operation, post } = await setupPage(work);
+  assert.equal((await post({ action: 'start', site: 'api' })).status, 202);
+  const build = await endlessBuild(work);
+  const running = await cancellable(operation);
   for (const key of ['identity', 'revision', 'process']) assert.equal(Object.hasOwn(running, key), false, key);
   assert.equal((await post({ action: 'stop', site: 'other' })).status, 409, 'another site waits');
   assert.equal((await post({ action: 'start', site: 'api' })).status, 409, 'a second start waits');
   assert.equal((await post({ action: 'stop', site: 'api' })).status, 202);
-  const ended = await until(async () => {
-    const value = await operation();
-    return value.state !== 'running' && value;
-  });
+  const ended = await settled(operation);
   assert.deepEqual([ended.action, ended.state], ['stop', 'done'], ended.message);
   assert.equal(isAlive(build), false, 'the preStart command has ended');
+  assert.equal(isAlive(running.pid), false, 'the runner of the start has ended');
+  assert.equal((await post({ action: 'stop', site: 'other' })).status, 202, 'the next operation may run');
+  assert.equal((await settled(operation)).state, 'done');
+});
+
+test('setup of another project file in the folder names a running start and leaves it alone', async (t) => {
+  const project = { version: 2, portals: [{ path: 'portal' }], solutions: [] };
+  const work = await workspace(t, {
+    'a.project.json': JSON.stringify({ ...project, preStart: [['node', 'build.mjs']] }),
+    'b.project.json': JSON.stringify(project),
+    'build.mjs': ENDLESS,
+  });
+  const a = await setupPage(work, { project: 'a.project.json' });
+  const b = await setupPage(work, { project: 'b.project.json' });
+  assert.equal((await a.post({ action: 'start' })).status, 202);
+  const build = await endlessBuild(work);
+  const { pid } = await cancellable(a.operation);
+  assert.deepEqual(await a.shown(), ['Starting the preview… this can take a minute.', 'Cancel start']);
+  assert.deepEqual(await b.shown(), ['Starting the preview of a.project.json… this can take a minute.']);
+  const waiting = await b.operation();
+  assert.deepEqual([waiting.pid, waiting.configuration, waiting.cancellable], [pid, 'a.project.json', false]);
+  for (const action of ['stop', 'start', 'restart']) assert.equal((await b.post({ action })).status, 409, action);
+  assert.ok([pid, build].every(isAlive), 'the start of the other project goes on');
+  assert.equal((await a.post({ action: 'stop' })).status, 202);
+  const ended = await settled(a.operation);
+  assert.deepEqual([ended.action, ended.state], ['stop', 'done'], ended.message);
+  assert.deepEqual([pid, build].filter(isAlive), []);
+  assert.equal(await b.operation(), null, 'a finished operation is shown only for its own file');
+});
+
+test('setup of a catalogue names the start of another site, and only its own site ends it', async (t) => {
+  const work = await workspace(t, { [CONFIG]: `sites:\n  alpha:\n${site()}  beta:\n${site()}` });
+  const page = await setupPage(work);
+  // This process has the PID of the record, but not its identity: the runner has ended, so a stop ends nothing here.
+  const running = {
+    site: 'alpha',
+    state: 'running',
+    pid: process.pid,
+    process: OTHER_PROCESS,
+    began: new Date().toISOString(),
+    at: new Date().toISOString(),
+  };
+  // A record of an earlier version names no file.
+  for (const configuration of [undefined, CONFIG]) {
+    await recorded(work, { ...running, configuration });
+    assert.deepEqual(await page.shown('alpha'), ['Starting the preview… this can take a minute.', 'Cancel start']);
+    assert.deepEqual(await page.shown('beta'), ['Starting the preview of alpha… this can take a minute.']);
+    assert.equal((await page.post({ action: 'stop', site: 'beta' })).status, 409);
+    assert.equal((await page.operation()).state, 'running');
+    assert.equal((await page.post({ action: 'stop', site: 'alpha' })).status, 202);
+    const ended = await settled(page.operation);
+    assert.deepEqual([ended.site, ended.action, ended.state], ['alpha', 'stop', 'done'], ended.message);
+  }
+  await recorded(work, { ...running, configuration: 'other.config.yml' });
+  assert.deepEqual(await page.shown('alpha'), [
+    'Starting the preview of alpha in other.config.yml… this can take a minute.',
+  ]);
 });
 
 test('of two operations requested at once only one begins', async (t) => {
@@ -95,10 +186,7 @@ test('of two operations requested at once only one begins', async (t) => {
   const [first, second] = await Promise.allSettled([stop(), stop()]);
   assert.equal(first.value?.state, 'running');
   assert.equal(second.reason?.status, 409);
-  const ended = await until(async () => {
-    const value = await previewOperation(file, configuration);
-    return value.state !== 'running' && value;
-  });
+  const ended = await settled(() => previewOperation(file, configuration));
   assert.deepEqual([ended.state, ended.pid], ['done', first.value.pid], ended.message);
 });
 
@@ -121,30 +209,24 @@ test('a start may take longer than the limit of a stop', async (t) => {
     else process.env.NODE_OPTIONS = options;
   });
   await runPreviewOperation({ kind: 'catalogue', file, site: 'api', action: 'start', configuration });
-  const failed = await until(async () => {
-    const value = await previewOperation(file, configuration);
-    return value.state !== 'running' && value;
-  });
+  const failed = await settled(() => previewOperation(file, configuration));
   assert.equal(failed.state, 'failed');
   assert.match(failed.message, /preStart.*\b3\b/s, 'the command ended by itself');
-  assert.doesNotMatch(failed.message, /did not finish|"type"/);
+  assert.doesNotMatch(failed.message, /has not stopped yet|"type"/);
 });
 
 test('the reason of a failed command is its error, its limit or its last line, never a progress record', async () => {
-  const { failureReason, runCommand } = await import('../lense/setup/preview-command.mjs');
   const progress = JSON.stringify({ type: 'startup', status: 'waiting', phase: 'preStart' });
   const result = (more) => ({ status: 1, signal: null, stdout: '', stderr: '', ...more });
   const reported = JSON.stringify({ ok: false, errors: [{ message: 'Port 8787 is in use.' }] });
   assert.equal(failureReason('start', result({ stdout: reported, stderr: progress })), 'Port 8787 is in use.');
-  assert.equal(failureReason('start', result({ stderr: `Cannot read x.yml\n${progress}\n` })), 'Cannot read x.yml');
+  assert.equal(failureReason('start', result({ stderr: `Cannot read x.yml\r\n${progress}\r\n` })), 'Cannot read x.yml');
   assert.equal(
     failureReason('start', result({ stderr: progress })),
     'paqvilo mirage start failed in the phase "preStart".',
   );
-  assert.equal(
-    failureReason('stop', result({ status: null, signal: 'SIGTERM', limitMs: 180_000 })),
-    'paqvilo mirage stop did not finish within 180 seconds.',
-  );
+  const url = 'http://127.0.0.1:8787';
+  assert.equal(commandReport(result({ stdout: JSON.stringify({ ok: true, url }), stderr: progress })).url, url);
   assert.match(failureReason('start', result({ status: null, signal: 'SIGKILL' })), /was ended \(SIGKILL\)/);
   const node = (code, options) => runCommand(['-e', code], { cwd: os.tmpdir(), ...options });
   const limited = await node('setInterval(() => {}, 1000)', { limitMs: 100 });
@@ -154,10 +236,114 @@ test('the reason of a failed command is its error, its limit or its last line, n
   assert.ok(loud.stdout.endsWith('end'));
 });
 
-/** Records an operation that has ended, as the runner leaves it. */
+test('a stop that takes too long ends the wait with a readable reason, not the preview', async () => {
+  const limited = {
+    status: null,
+    signal: 'SIGTERM',
+    limitMs: 180_000,
+    stdout: '',
+    stderr: 'Waiting for the runtime\n',
+  };
+  assert.equal(
+    failureReason('stop', limited),
+    'The preview has not stopped yet: it is still finishing its work. Check its status again in a moment.',
+  );
+  const file = path.resolve(CONFIG);
+  const identity = { env: 'test', scope: { configFile: file, siteName: 'sample' } };
+  const startedAt = new Date().toISOString();
+  const stops = [];
+  const lifecycle = {
+    miragePaths: () => ({}),
+    ownedSessions: async () => [{ pid: 4321, url: 'http://127.0.0.1:8787', identity, startedAt }],
+    stopOwnedSessions(options) {
+      stops.push(options);
+      return new Promise(() => {});
+    },
+  };
+  const stop = (selected) =>
+    stopSelectedPreview({ env: 'test', ...selected }, { file, site: 'sample', limit: Promise.resolve(), lifecycle });
+  await assert.rejects(stop({ pid: 4321, port: '8787' }), /has not stopped yet/);
+  await assert.rejects(stop({ since: startedAt }), /has not stopped yet/, 'what an ended start left running');
+  const asked = { paths: {}, pids: [4321] };
+  assert.deepEqual(stops, [asked, asked], 'an aborted stop would end the preview while it saves');
+  await assert.rejects(stop({ pid: 4321, port: '8788' }), /The selected preview changed/);
+  await stop({ since: new Date(Date.parse(startedAt) + 1).toISOString() });
+  assert.equal(stops.length, 2, 'a preview started before the ended start stays');
+});
+
+test('an operation whose runner died is failed, also when Windows gave its PID to another program', async (t) => {
+  const work = await workspace(t, {});
+  const written = Date.now() - 3_600_000;
+  // The shared answer is remembered per PID and record time, so each case has a record of its own.
+  const shown = async (index, startTimeOf, platform = 'win32') => {
+    await recorded(work, { state: 'running', pid: process.pid, at: new Date(written + index).toISOString() });
+    return (await previewOperation(work.file, null, { platform, startTimeOf })).state;
+  };
+  assert.equal(await shown(1, async () => written - 5_000), 'running', 'the runner itself');
+  assert.equal(await shown(2, async () => null), 'running', 'an unreadable start time proves nothing');
+  assert.equal(await shown(3, async () => written + 60_000), 'failed', 'a later program has the PID');
+  assert.equal(await shown(4, async () => written + 60_000, 'linux'), 'running');
+});
+
+test(
+  'a system process with the PID of an ended runner is not the runner',
+  { skip: process.platform !== 'win32' && 'only Windows refuses a signal to PID 4, its System process' },
+  async (t) => {
+    const work = await workspace(t, {});
+    const read = await recorded(work, { action: 'stop', state: 'running', step: 'stop', pid: 4 });
+    assert.equal((await read()).state, 'failed');
+  },
+);
+
+test('a page that polls asks Windows once whether an ended runner lost its PID', async (t) => {
+  const work = await workspace(t, {});
+  const written = Date.now() - 7_200_000;
+  await recorded(work, { state: 'running', pid: process.pid, at: new Date(written).toISOString() });
+  let asked = 0;
+  const startTimeOf = async () => {
+    asked += 1;
+    return written + 60_000;
+  };
+  for (let poll = 0; poll < 3; poll += 1)
+    assert.equal((await previewOperation(work.file, null, { platform: 'win32', startTimeOf })).state, 'failed');
+  assert.equal(asked, 1);
+});
+
+test('a stop ends only the recorded runner of a start, and never another stop', async (t) => {
+  const work = await workspace(t, { [CONFIG]: `sites:\n  api:\n${site()}` });
+  const stop = (more) =>
+    runPreviewOperation({
+      kind: 'catalogue',
+      file: work.file,
+      site: 'api',
+      action: 'stop',
+      configuration: work.configuration,
+      ...more,
+    });
+  const running = { action: 'restart', state: 'running', pid: process.pid, process: OTHER_PROCESS };
+  let read = await recorded(work, { ...running, step: 'stop' });
+  await assert.rejects(stop(), { status: 409 });
+  assert.equal((await read()).state, 'running', 'the stop goes on');
+  read = await recorded(work, { ...running, process: null });
+  assert.equal((await read()).cancellable, false, 'no identity');
+  await assert.rejects(stop(), { status: 409 });
+  await recorded(work, { state: 'done' });
+  await assert.rejects(stop({ selection: { env: 'test', profile: 'default' } }), {
+    status: 409,
+    message: 'The start has just finished. Refresh, then stop the preview.',
+  });
+  // This process has the PID, but not the identity: the runner has ended, and nothing is ended here.
+  await endStart({ pid: process.pid, process: OTHER_PROCESS });
+  await assert.rejects(
+    endStart({ pid: process.pid, process: null }),
+    new RegExp(`could not be ended\\. End process ${process.pid} yourself`),
+  );
+});
+
+/** Records an operation as its runner leaves it, by default one that has ended, and returns a read of it. */
 async function recorded(work, more) {
   const record = {
-    identity: await work.configuration.identity('api'),
+    identity: await work.configuration.identity('api').catch(() => null),
     revision: await work.configuration.revision(),
     action: 'start',
     site: 'api',
@@ -215,7 +401,7 @@ test('an operation of another configuration in the same folder is waited for and
   await recorded(work, { configuration: CONFIG, state: 'running', pid: process.pid, process: 'token:0' });
   assert.equal((await own()).cancellable, true);
   const waiting = await other();
-  assert.deepEqual([waiting.state, waiting.cancellable], ['running', false]);
+  assert.deepEqual([waiting.state, waiting.configuration, waiting.cancellable], ['running', CONFIG, false]);
   await assert.rejects(
     runPreviewOperation({ kind: 'catalogue', file: work.at('other.yml'), site: 'api', action: 'stop', configuration }),
     { status: 409 },

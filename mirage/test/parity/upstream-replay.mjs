@@ -21,9 +21,14 @@
 //   { lane: 'access', path }                        RetrievePrincipalAccess of the Dataverse Web API -> rights or error
 //   { lane: 'reference', api, id, headers }         a custom API that answers a reference to that row -> the JSON answer
 //   { lane: 'sequence', before, request, after }    requests that set the stage, the request of the case and reads after
-//                                                  it, each of the Dataverse Web API or a SOAP envelope -> its answer and
-//                                                  theirs; <id 1> is the first id the service made in the answers so far
+//                                                  it, each of the Dataverse Web API, a SOAP envelope or, with `via: 'portal'`,
+//                                                  of the portal Web API -> its answer and theirs, a portal's with its
+//                                                  annotations; <id 1> is the first id the service made in the answers so far
 //   { lane: 'request', method, path, body, signedIn } one page request -> status, and what kind of error page it is
+//   { lane: 'answer', path }                        one read of one row, or with a count, through the portal Web API ->
+//                                                  status, error, counts and the row or rows
+//   { lane: 'write', method, path, body, row }      one write through the portal Web API -> its answer, and whether that
+//                                                  row holds the sent text (PATCH) or exists (POST)
 // A case may name the parent and child tables' permissions (`family`), the visitor's web roles (`roles`) and the rows of
 // the later recording (`named`).
 import { randomUUID } from 'node:crypto';
@@ -64,6 +69,17 @@ export function projectRead(status, body) {
       Object.fromEntries(Object.entries(row).filter(([name]) => name !== '@odata.etag')),
     ),
   };
+}
+
+/** One whole answer of the portal Web API; the site's origin and the numbers of row and metadata versions are named. */
+export function projectPortalAnswer(status, body) {
+  const error = errorOf(body);
+  if (error) return { status, error };
+  const text = JSON.stringify(body)
+    .replace(/https?:\/\/[^/"]+(?=\/_api\/)/g, '<origin>')
+    .replace(/W\/\\"\d+\\"/g, '<version>')
+    .replace(/(globalmetadataversion":")\d+/, '$1<version>');
+  return { status, error: null, body: JSON.parse(text) };
 }
 
 /** The bound lookup of the row a write left, or null when there is no such row. */
@@ -325,8 +341,9 @@ const withoutAnnotations = (value) => {
  * One answer of a sequence: its error, or its body without annotations; a download's body is its text. Of the rows of an
  * answer a step may compare some columns (`columns`), the names of all (`names`) or their number (`count`).
  */
-export function projectStep({ envelope, columns, names, count }, status, text) {
+export function projectStep({ envelope, via, columns, names, count }, status, text) {
   if (envelope) return unstamped(projectSoap(status, text));
+  if (via === 'portal') return projectPortalStep(status, text);
   let body = text || null;
   try {
     body = JSON.parse(text);
@@ -342,6 +359,16 @@ export function projectStep({ envelope, columns, names, count }, status, text) {
   if (names) body.value = body.value.map((row) => Object.keys(row).sort());
   if (count) body = { rows: body.value.length };
   return { status, error: null, body: unstamped(body) };
+}
+// The whole answer of the portal, its error too; a download's body is its text.
+function projectPortalStep(status, text) {
+  let body = text || null;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    // An empty answer or the text of a file.
+  }
+  return body?.error ? { status, error: body.error } : projectPortalAnswer(status, body);
 }
 const IDS = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g;
 /** Names the ids the service made <id 1>, <id 2>, … as they appear; `made` keeps them for the sequence. */
@@ -425,17 +452,19 @@ Object.assign(lanes, {
         .replaceAll('<now>', new Date().toISOString())
         .replaceAll('<delta link>', deltaLink)
         .replace(/<id (\d+)>/g, (_, n) => made[n - 1]);
-    const send = async (step) => {
+    const answerTo = (step) => {
       const { method, path: target, body, file, headers } = step;
-      const { status, text } = step.envelope
-        ? await site.soap(fill(step.envelope))
-        : await site.organization(method, fill(target), {
-            ...(body ? { body: JSON.parse(fill(JSON.stringify(body))) } : {}),
-            ...(file ? { rawBody: file.text } : {}),
-            headers: file
-              ? { 'content-type': 'application/octet-stream', 'x-ms-file-name': file.name }
-              : (headers ?? {}),
-          });
+      if (step.envelope) return site.soap(fill(step.envelope));
+      const sent = body && JSON.parse(fill(JSON.stringify(body)));
+      if (step.via === 'portal') return site.portal(method, fill(target), sent);
+      return site.organization(method, fill(target), {
+        ...(sent ? { body: sent } : {}),
+        ...(file ? { rawBody: file.text } : {}),
+        headers: file ? { 'content-type': 'application/octet-stream', 'x-ms-file-name': file.name } : (headers ?? {}),
+      });
+    };
+    const send = async (step) => {
+      const { status, text } = await answerTo(step);
       deltaLink = /"@odata\.deltaLink":"[^"]*\/v9\.2\/([^"]*)"/.exec(text)?.[1] ?? deltaLink;
       return nameIds(projectStep(step, status, text), made);
     };
@@ -465,6 +494,20 @@ Object.assign(lanes, {
       headers: { prefer: '', ...input.headers },
     });
     return projectAnswer(status, text);
+  },
+  async answer(site, input) {
+    const { status, body } = await site.portal('GET', input.path);
+    return projectPortalAnswer(status, body);
+  },
+  async write(site, input) {
+    const sent = await site.portal(input.method, input.path, input.body);
+    const { status, body } = await site.organization('GET', input.row);
+    const created = input.method === 'POST';
+    const stored =
+      status === 200 && (created || Object.entries(input.body).every(([name, value]) => body[name] === value));
+    // The next create finds no such row.
+    if (created && stored) await site.organization('DELETE', input.row);
+    return { ...projectWrite(sent.status, sent.body), stored };
   },
   async request(site, input) {
     const response = await fetch(site.app.url + input.path, {

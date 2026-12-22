@@ -510,14 +510,16 @@ async function buildHost({ dir, dll, sdk, script, command, spawnImpl, tree, sign
   if (fs.existsSync(dll)) return dll;
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   writeHostSources(dir, sdk, script);
+  // No worker node and no compiler server stays behind. It would answer the user's later builds with the trimmed
+  // environment of this one.
+  const alone = ['-nodeReuse:false', '-p:UseSharedCompilation=false'];
   let output;
   try {
-    output = await execute(
-      command,
-      ['build', '-c', 'Release', '-o', 'out', '--nologo', '-v', 'q', '-nodeReuse:false'],
-      dir,
-      { signal, spawnImpl, tree },
-    );
+    output = await execute(command, ['build', '-c', 'Release', '-o', 'out', '--nologo', '-v', 'q', ...alone], dir, {
+      signal,
+      spawnImpl,
+      tree,
+    });
   } catch (error) {
     removeOutput(dir);
     throw error;

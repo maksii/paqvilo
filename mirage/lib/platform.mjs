@@ -1,5 +1,6 @@
 import { redactUrlQuery, redactUrlUserinfo } from './query-redaction.mjs';
 import { debugScript, exportFieldFile } from './source-debug.mjs';
+import { savedText } from '../../lense/local-file.mjs';
 import { decodeXml, portalField } from './importer.mjs';
 import { formMetadataApplies } from './portal-field.mjs';
 import { xmlAttributes } from './xml-text.mjs';
@@ -6865,7 +6866,7 @@ async function richTextRuntime(fields, { portal, managedControls, richTextCompat
     let configuration = {};
     if (resource) {
       try {
-        configuration = JSON.parse((await webFileBytes(resource)).toString('utf8'));
+        configuration = JSON.parse(savedText((await webFileBytes(resource)).toString('utf8'), basename));
       } catch (error) {
         throw componentError(`Rich text configuration ${configUrl}: ${error.message}`, 501, 'RICHTEXT_CONFIG_INVALID');
       }

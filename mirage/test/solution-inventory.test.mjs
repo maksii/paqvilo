@@ -538,6 +538,54 @@ test('a corrupted .msapp in a Solution ZIP reports SOLUTION_INVENTORY_READ_FAILE
   }
 });
 
+test('a UTF-16 component file in a Solution ZIP costs only its own record, and none when its text is not read', async (t) => {
+  // The second scan reads facts cached moments ago.
+  settleFileTimes(t);
+  const root = await tempDir(t);
+  const utf16 = (text) => Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]);
+  const refused = {
+    'Connectors/x_InventedConnector_openapidefinition.json': 'SOLUTION_XML_INVALID',
+    'connectionreferences/x_ref/connectionreference.json': 'SOLUTION_XML_INVALID',
+    'environmentvariabledefinitions/x_Url/environmentvariablevalues.json': 'SOLUTION_ENVVAR_INVALID',
+  };
+  const files = {
+    ...CLASSIC,
+    ...Object.fromEntries(Object.keys(refused).map((name) => [name, utf16('{"value":"invented"}')])),
+    'botcomponents/x_bot.file.data/filedata/data.json': utf16('{"value":"invented"}'),
+  };
+  const archive = path.join(root, 'solution.zip');
+  await fs.writeFile(
+    archive,
+    writeSolutionAssetEntries(Object.entries(files).map(([name, content]) => ({ name, data: Buffer.from(content) }))),
+  );
+  const cacheFile = path.join(root, 'cache.json');
+  const findings = Object.entries(refused).map(([name, code]) => [
+    code,
+    `${archive}!/${name}`,
+    `${name} is saved as UTF-16. Save it as UTF-8.`,
+  ]);
+  for (const label of ['parsed', 'cached']) {
+    const scan = await scanSolutionSources([archive], { cacheFile });
+    assert.equal(scan.cache.stats.hits, label === 'cached' ? 1 : 0, label);
+    await scan.cache.save();
+    const failed = scan.diagnostics.filter((item) => item.severity === 'error' && !item.inventory);
+    assert.deepEqual(failed.map((item) => [item.code, item.source, item.message]).sort(), findings.sort(), label);
+    assert.equal(buildSolutionSchema(scan).tables.x_item.origin, 'solution', label);
+    const records = byKey(scan.inventory);
+    assert.ok(records['botcomponent:x_bot.file.data'], label);
+    assert.ok(records['role:Invented Role'], label);
+  }
+  // A ZIP that holds nothing else is a root that cannot be read, as a folder is.
+  const [name] = Object.keys(refused);
+  const alone = path.join(root, 'alone.zip');
+  await fs.writeFile(alone, writeSolutionAssetEntries([{ name, data: files[name] }]));
+  const { diagnostics } = await scanSolutionSources([alone]);
+  assert.deepEqual(
+    diagnostics.map((item) => [item.code, item.source, item.root]),
+    [['SOLUTION_XML_INVALID', `${alone}!/${name}`, alone]],
+  );
+});
+
 test('a compiled connector rises to contract; a blocking compilation diagnostic is an error its preflight row names', () => {
   const openapi = JSON.stringify({
     swagger: '2.0',

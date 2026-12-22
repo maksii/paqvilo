@@ -1,5 +1,6 @@
-// Terminal interrupts reach the wrapper and its child together on Windows, so the wrapper must not kill the child.
-const WINDOWS_KEEP_ALIVE_SIGNALS = ['SIGINT', 'SIGBREAK'];
+// Ctrl+C, Ctrl+Break and a closed window reach the wrapper and its child together on Windows, so the wrapper must not
+// kill the child. It stays until the child has ended: the child would end with it.
+const WINDOWS_KEEP_ALIVE_SIGNALS = ['SIGINT', 'SIGBREAK', 'SIGHUP'];
 // On POSIX a terminal sends these to the child's process group as well, while a script reaches the wrapper alone. The
 // child therefore gets a moment to end by itself; the signal is then forwarded once to a child that still runs.
 const POSIX_TERMINAL_SIGNALS = ['SIGINT', 'SIGHUP'];
@@ -45,7 +46,7 @@ export function forwardTerminationSignals(
   };
 }
 
-const SIGNAL_EXIT_CODES = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 };
+const SIGNAL_EXIT_CODES = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143, SIGBREAK: 149 };
 
 /** The exit status of a process that ended with `code`, or else by `signal` (130 for SIGINT, 143 for SIGTERM). */
 export const exitStatus = (code, signal) => code ?? SIGNAL_EXIT_CODES[signal] ?? 1;
@@ -82,11 +83,11 @@ export function exitOnUnhandledTermination({
 }
 
 /**
- * The signals that ask a long-running command to shut down. A closed terminal sends SIGHUP on POSIX; Windows ends the
- * process itself soon after a console closes.
+ * The signals that ask a long-running command to shut down. A closed terminal sends SIGHUP, on Windows as well, where the
+ * system ends the process a few seconds later. Ctrl+Break (SIGBREAK) exists on Windows only.
  */
 const shutdownSignals = (platform = process.platform) =>
-  platform === 'win32' ? ['SIGINT', 'SIGTERM'] : ['SIGINT', 'SIGTERM', 'SIGHUP'];
+  platform === 'win32' ? ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'] : ['SIGINT', 'SIGTERM', 'SIGHUP'];
 
 // After a hang-up the terminal is gone, so a write to it fails. That failure must not end the cleanup.
 const tolerated = new WeakSet();

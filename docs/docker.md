@@ -32,8 +32,7 @@ to the build and set `--variant` to `slim` or `msedge` in the smoke test.
 ## Try the demo
 
 ```sh
-docker run --rm -it --sysctl net.ipv4.ip_local_port_range="8800 8899" \
-  -p 127.0.0.1:8787:8787 -p 127.0.0.1:8800-8899:8800-8899 ghcr.io/maksii/paqvilo
+docker run --rm -it --sysctl net.ipv4.ip_local_port_range="8800 8899" -p 127.0.0.1:8787:8787 -p 127.0.0.1:8800-8899:8800-8899 ghcr.io/maksii/paqvilo
 ```
 
 Open <http://127.0.0.1:8787/>. The container copies the [demo](demo.md) to `/workspace/demo/paqvilo-example` and
@@ -56,11 +55,12 @@ your `paqvilo.config.yml` as `compose.yaml`, then run `docker compose up`. Adjus
 3. **The ports.** Publish each fixed port of the configuration (every site's `mirage.port`, any `dataverse.port`) as
    `127.0.0.1:P:P`, plus the whole ephemeral range.
 
-Any other command runs with the same mounts, such as `docker compose run --rm mirage npm test`. Without compose:
+Any other command runs with the same mounts, such as `docker compose run --rm mirage npm test`. Without compose, run
+this in the project folder. It needs Docker Engine 23 or later. In Git Bash on Windows, write `MSYS_NO_PATHCONV=1` before
+it, or the shell changes the container path:
 
 ```sh
-docker run --rm -v "$PWD:/workspace/project" --tmpfs /workspace/project/node_modules:mode=1777 \
-  ghcr.io/maksii/paqvilo mirage preflight --config paqvilo.config.yml
+docker run --rm -v .:/workspace/project --tmpfs /workspace/project/node_modules:mode=1777 ghcr.io/maksii/paqvilo mirage preflight --config paqvilo.config.yml
 ```
 
 `docker run … help` lists the container's commands.

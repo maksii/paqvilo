@@ -308,8 +308,8 @@ A classic workflow's `trace()` lines are events on its `workflow` span and its r
   real upsert), `connector: 'commondataserviceforapps'`, `statusCode`, `rowCount`, `message` for an action and the
   created `recordId`; at `full` the parameters (written values as `item`) and
   `{ statusCode, id, rowCount, moreRecords }`. The write happens inside it, with no second `dataverse` span.
-- **Sealed runs.** A run with a `Secret` parameter or any `secureData` action marks its `flow-run`, `flow-action` and
-  `connector` spans `secure: true` and records no input or output on them at any level; its child flows and resumes are
+- **Sealed runs.** A run with a `Secret` parameter or a `secureData` trigger or action marks its `flow-run`, `flow-action`
+  and `connector` spans `secure: true` and records no input or output on them at any level; its child flows and resumes are
   sealed too.
 
 ### Model-driven, canvas and code apps

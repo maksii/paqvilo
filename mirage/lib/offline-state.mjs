@@ -4,26 +4,26 @@ import path from 'node:path';
 import { hashStateFile } from './state-stream.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { isAlive, isForeignHost, lockHost } from '../../lense/process-identity.mjs';
+import { canonicalPath, nearestRealPath, otherServer, samePath } from '../../lense/local-file.mjs';
 
 /** The discovery file name of a runtime. */
 export const SESSION_FILE = /^session-\d+\.json$/;
 
 function discoveryDirectories(stateFile) {
   const directories = new Set([path.join(process.cwd(), '.paqvilo/simulator')]);
-  let ancestor = path.dirname(path.resolve(stateFile));
-  while (true) {
-    directories.add(path.join(ancestor, '.paqvilo/simulator'));
-    if (path.basename(ancestor) === '.paqvilo') directories.add(path.join(ancestor, 'simulator'));
-    const parent = path.dirname(ancestor);
-    if (parent === ancestor) break;
-    ancestor = parent;
+  // The project folder may lie above the real folder only: a drive or link can start at the state folder itself.
+  for (const file of [path.resolve(stateFile), nearestRealPath(stateFile)]) {
+    let ancestor = path.dirname(file);
+    while (true) {
+      directories.add(path.join(ancestor, '.paqvilo/simulator'));
+      if (path.basename(ancestor) === '.paqvilo') directories.add(path.join(ancestor, 'simulator'));
+      const parent = path.dirname(ancestor);
+      if (parent === ancestor) break;
+      ancestor = parent;
+    }
   }
   return [...directories];
 }
-const samePath = (left, right) => {
-  const normalize = (value) => (process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value));
-  return normalize(left) === normalize(right);
-};
 
 /** The parsed discovery file, or null when it is gone or not complete yet. */
 async function readDiscovery(file) {
@@ -46,6 +46,16 @@ async function sessionFiles(directory) {
 }
 
 /**
+ * Whether a runtime recorded `stateFile` as `recorded`. A path on a server that does not hold `stateFile` names another
+ * state, and that server is not asked: it may be gone, and this tool, which works offline, would wait for it.
+ */
+function recordsState(recorded, stateFile) {
+  const server = otherServer(recorded);
+  if (server && ![stateFile, canonicalPath(stateFile)].some((file) => otherServer(file) === server)) return false;
+  return samePath(recorded, stateFile);
+}
+
+/**
  * The discovery file in `candidate` of a runtime that may use `stateFile`, or null. A runtime stamped with another
  * host than `host` may be running there: its PID says nothing here, so it counts as using the state.
  */
@@ -56,12 +66,13 @@ async function candidateUsesState(candidate, stateFile, isRunning, host, isForei
     const states = [session.stateFile, ...(session.portals ?? []).map((portal) => portal.stateFile)].filter(
       (value) => typeof value === 'string',
     );
-    if (!states.some((value) => samePath(value, stateFile))) continue;
     const elsewhere = typeof session.host === 'string' && session.host !== host;
+    // The paths of a runtime that ended here are not looked up.
+    if (!elsewhere && !isRunning(session.pid)) continue;
+    if (!states.some((value) => recordsState(value, stateFile))) continue;
     // A container that ended took its processes with it; a process of its PID here is another one.
-    const foreign = elsewhere && isForeign(session.host, host);
-    if (foreign || (!elsewhere && isRunning(session.pid)))
-      return { file: path.join(candidate, file), host: foreign ? session.host : null };
+    if (elsewhere && !isForeign(session.host, host)) continue;
+    return { file: path.join(candidate, file), host: elsewhere ? session.host : null };
   }
   return null;
 }

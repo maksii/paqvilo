@@ -22,7 +22,13 @@ export function reportHostProcessExit(code) {
 export function reportWorkerFailure(error) {
   if (reported) return;
   reported = true;
-  send({ kind: 'worker-failed', message: error?.message ?? String(error), stack: error?.stack });
+  send({
+    kind: 'worker-failed',
+    message: error?.message ?? String(error),
+    stack: error?.stack,
+    code: error?.code,
+    syscall: error?.syscall,
+  });
 }
 
 process.once('uncaughtExceptionMonitor', reportWorkerFailure);

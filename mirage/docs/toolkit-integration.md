@@ -45,7 +45,8 @@ state file.
 - `--portals all` starts one runtime per site or shared organization. Each portal uses its own port (`sites.<id>.mirage.port`, or `0` for any
   free port). `--site` chooses the first browser tab; the panel selector switches between local portals and configured
   live references, leaving out `caution` environments unless the catalogue sets `includeCaution: true`. Each portal
-  opened in the browser gets its own agent discovery file.
+  opened in the browser gets its own agent discovery file. When one runtime ends by itself, the terminal names it and
+  `mirage dev` goes on with the others; it ends with the last one.
 - `--portals selected` starts the selected site and any members of its organization. It is the default unless the catalogue sets `portals: all` or
   `PAQVILO_PORTALS`; a run with `--project` and no `--config` always starts only the project's selected `--portal`.
 - `--port`, `--state`, `--preset` and `--solution-root` on the command line apply to the selected site; other sites keep
@@ -175,7 +176,9 @@ other toolkit-owned runtimes in the same state folder under `others`, each with 
 
 A runtime ends with the command that owns it. When a `mirage dev`, `mirage serve` or `mirage demo` command is killed, its
 runtime saves its state, releases the state file and ends its companion services and the Code App dev servers of that
-command, as it does when its terminal closes. A runtime of `mirage start`, or one that another program started with
+command, as it does when its terminal closes. Windows ends the runtime of a killed `mirage serve` or `mirage demo`
+together with the command, without that order: its services then end by themselves, and the next start takes over the
+state file. A runtime of `mirage start`, or one that another program started with
 `mirage/cli.mjs`, has no such owner and keeps running.
 
 `stop` also ends the [companion services](data-packs.md#companion-services) and Code App dev servers that a killed
@@ -184,7 +187,10 @@ as the recorded one, or does not end, is left alone and listed under `keptServic
 
 A foreground `mirage serve` process has no ownership record. `status` labels it `foreground` and `stop` reports its URL
 and PID under `foreground` in `--json` and leaves it running. End it with **Ctrl+C** in its terminal, or send `SIGINT`,
-`SIGTERM` or `SIGHUP` to the `paqvilo` process you started (macOS and Linux).
+`SIGTERM` or `SIGHUP` to the `paqvilo` process you started (macOS and Linux). On Windows **Ctrl+Break** stops
+`mirage serve` and `mirage dev` like **Ctrl+C**. Closing the terminal window stops them too, but Windows gives
+`mirage serve` only about five seconds to end. Requests, background jobs and saves that need longer are cut off, and the
+discovery file `session-<pid>.json` can stay. Use **Ctrl+C** to let `mirage serve` finish its work.
 
 A graceful stop finishes the background jobs and saves that are pending. When it takes longer than a few seconds,
 `mirage serve`, `mirage dev` and `mirage stop` say on stderr what they wait for, with a count: requests, background

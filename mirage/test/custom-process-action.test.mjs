@@ -61,7 +61,7 @@ const source = `
   // Leaves one contact per run, named by the message, stage and mode it ran in.
   public class Mark : Step { protected override void Run(IPluginExecutionContext ctx, IOrganizationService svc) {
     var target = ctx.InputParameters.Contains("Target") ? ((EntityReference)ctx.InputParameters["Target"]).Id.ToString() : "none";
-    svc.Create(new Entity("contact") { ["lastname"] = ctx.MessageName + "/" + ctx.Stage + "/" + ctx.Mode, ["description"] = target });
+    svc.Create(new Entity("contact") { Attributes = { { "lastname", ctx.MessageName + "/" + ctx.Stage + "/" + ctx.Mode }, { "description", target } } });
   } }
   public class Repeat : Step { protected override void Run(IPluginExecutionContext ctx, IOrganizationService svc) {
     var times = (int)ctx.InputParameters["Times"];
@@ -71,9 +71,9 @@ const source = `
   public class Caller : Step { protected override void Run(IPluginExecutionContext ctx, IOrganizationService svc) {
     var target = (Entity)ctx.InputParameters["Target"];
     if (target.GetAttributeValue<string>("description") != "execute") return;
-    svc.Execute(new OrganizationRequest("x_DoWork") { ["Target"] = new EntityReference("account", target.Id) });
-    var answer = svc.Execute(new OrganizationRequest("x_Tally") { ["Subject"] = "ab", ["Times"] = 3 });
-    svc.Update(new Entity("account", target.Id) { ["accountnumber"] = (string)answer.Results["Reply"] });
+    svc.Execute(new OrganizationRequest("x_DoWork") { Parameters = { { "Target", new EntityReference("account", target.Id) } } });
+    var answer = svc.Execute(new OrganizationRequest("x_Tally") { Parameters = { { "Subject", "ab" }, { "Times", 3 } } });
+    svc.Update(new Entity("account", target.Id) { Attributes = { { "accountnumber", (string)answer.Results["Reply"] } } });
   } }`;
 
 async function host(t, { steps: designerSteps, handlers = '' } = {}) {

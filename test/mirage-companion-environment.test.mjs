@@ -2,10 +2,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { parseSetting } from '../mirage/lib/config-keys.mjs';
+import { startCompanions } from '../mirage/lib/companion-services.mjs';
 import { captureCompanionStderr } from '../mirage/lib/companion-stderr.mjs';
+import { makeTemporaryDirectory, ownedFixture, removeFixtureDirectory } from '../mirage/testing/owned-fixture.mjs';
+import { companionEnvironment } from '../mirage/lib/companion-environment.mjs';
+import { tempDir } from './fixture.mjs';
 import { workspace } from './mirage-stop-workspace.mjs';
 
 const worker = { name: 'worker', command: [process.execPath, 'start.mjs'], port: 0 };
@@ -82,6 +87,95 @@ test('capture redacts split, encoded and cross-service credentials before clippi
   assert.equal(capture.text(), '');
   assert.equal(stream.listenerCount('data'), 0);
   stream.end();
+});
+
+const report = `
+import fs from 'node:fs';
+import http from 'node:http';
+fs.writeFileSync('environment.json', JSON.stringify(process.env));
+http.createServer((request, response) => response.end()).listen(process.env.PORT, '127.0.0.1');
+`;
+
+test('a companion gets the program folders and the machine names of its runtime, and none of its credentials', async (t) => {
+  const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-companion-env-'));
+  ownedFixture(t).remove(() => removeFixtureDirectory(directory));
+  await fs.writeFile(path.join(directory, 'start.mjs'), report);
+  const kept = [
+    ...['ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432', 'ProgramData', 'NUGET_PACKAGES'],
+    ...['OS', 'PROCESSOR_ARCHITECTURE', 'NUMBER_OF_PROCESSORS'],
+  ];
+  const credentials = [
+    ...['NuGetPackageSourceCredentials_contoso', 'NUGET_API_KEY', 'VSS_NUGET_EXTERNAL_FEED_ENDPOINTS'],
+    ...['CTSO_TOKEN', 'AZURE_STORAGE_CONNECTION_STRING'],
+  ];
+  for (const name of [...kept, ...credentials]) {
+    if (Object.hasOwn(process.env, name)) continue;
+    process.env[name] = 'invented value of ' + name;
+    ownedFixture(t).add(() => delete process.env[name]);
+  }
+  const service = { ...parse({ env: { MSBUILDDISABLENODEREUSE: '0' } }), dir: directory };
+  const companions = await startCompanions([service], {
+    attach: async () => {},
+    onFailure() {},
+    onRestoreFailure() {},
+  });
+  await companions.close();
+  const received = JSON.parse(await fs.readFile(path.join(directory, 'environment.json'), 'utf8'));
+  // The case of a name can differ between two Windows processes.
+  const values = new Map(Object.entries(received).map(([name, value]) => [name.toUpperCase(), value]));
+  for (const name of kept) assert.equal(values.get(name.toUpperCase()), process.env[name], name);
+  for (const name of credentials) assert.equal(values.has(name.toUpperCase()), false, name);
+  if (process.platform === 'win32')
+    for (const name of ['SystemDrive', 'windir', 'USERNAME'])
+      assert.equal(values.get(name.toUpperCase()), process.env[name]);
+  assert.equal(values.get('DOTNET_CLI_USE_MSBUILD_SERVER'), '0');
+  assert.equal(values.get('MSBUILDDISABLENODEREUSE'), '0', 'the env of the service wins');
+});
+
+test(
+  'a Windows companion reads its own settings in any spelling (win32 only)',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-companion-names-'));
+    ownedFixture(t).remove(() => removeFixtureDirectory(directory));
+    await fs.writeFile(path.join(directory, 'start.mjs'), report);
+    await fs.writeFile(path.join(directory, '.env'), 'Ctso_File_Setting=file\n');
+    const shared = process.env.DOTNET_CLI_USE_MSBUILD_SERVER;
+    ownedFixture(t).add(() => {
+      delete process.env.DOTNET_CLI_USE_MSBUILD_SERVER;
+      if (shared !== undefined) process.env.DOTNET_CLI_USE_MSBUILD_SERVER = shared;
+    });
+    process.env.DOTNET_CLI_USE_MSBUILD_SERVER = 'shell';
+    const passEnv = ['dotnet_Cli_Use_Msbuild_Server', 'CTSO_FILE_SETTING'];
+    const env = { path: 'contoso-tools', useSharedCompilation: 'true', port: '1', mirage_csrf: 'own' };
+    const companions = await startCompanions([{ ...parse({ passEnv, env }), dir: directory }], {
+      csrf: 'issued',
+      attach: async () => {},
+      onFailure() {},
+      onRestoreFailure() {},
+    });
+    await companions.close();
+    const received = Object.entries(JSON.parse(await fs.readFile(path.join(directory, 'environment.json'), 'utf8')));
+    const valuesOf = (wanted) => received.filter(([name]) => name.toUpperCase() === wanted).map(([, value]) => value);
+    assert.deepEqual(valuesOf('PATH'), ['contoso-tools'], 'env replaces an inherited name');
+    assert.deepEqual(valuesOf('USESHAREDCOMPILATION'), ['true'], 'env replaces a default');
+    assert.deepEqual(valuesOf('DOTNET_CLI_USE_MSBUILD_SERVER'), ['shell'], 'passEnv replaces a default');
+    assert.deepEqual(valuesOf('CTSO_FILE_SETTING'), ['file'], 'passEnv finds the name in the .env file');
+    assert.notDeepEqual(valuesOf('PORT'), ['1'], 'the allocated port stays');
+    assert.deepEqual(valuesOf('MIRAGE_CSRF'), ['issued'], 'the names Mirage supplies stay its own');
+  },
+);
+
+// @test-kind contract: passEnv reads the companion's .env as its editor saved it, or refuses the file by name
+test('passEnv reads a .env with a byte order mark and refuses one saved as UTF-16', async (t) => {
+  const dir = await tempDir('paqvilo-companion-env-');
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const service = { name: 'worker', dir, command: worker.command, passEnv: ['CTSO_FIRST', 'CTSO_KEY'], devServer: {} };
+  const file = path.join(dir, '.env');
+  await fs.writeFile(file, '\uFEFFCTSO_FIRST=one\nCTSO_KEY="line\\nbreak"\n');
+  assert.deepEqual({ ...companionEnvironment(service) }, { CTSO_FIRST: 'one', CTSO_KEY: 'line\nbreak' });
+  await fs.writeFile(file, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('CTSO_FIRST=one', 'utf16le')]));
+  assert.throws(() => companionEnvironment(service), { message: `${file} is saved as UTF-16. Save it as UTF-8.` });
 });
 
 const script = `

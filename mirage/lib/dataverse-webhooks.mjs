@@ -34,6 +34,7 @@ import { delegatedPluginParent } from './plugin-delegation.mjs';
 import { bridgeTargetInputs, multipleMessage } from './plugin-single-multiple.mjs';
 import { exactNumeric, parseExactJson, stringifyExactJson } from './exact-numeric.mjs';
 import { CONTENT_REQUEST_HEADER, isLoopbackUrl } from './loopback-url.mjs';
+import { fetchWithHeaderNames, rememberHeaderNames } from './sent-header-names.mjs';
 
 const WEBHOOK_CONTRACT = 8;
 const MAX_BODY = 256 * 1024; // above 256 KB four optional properties are removed and the size header is sent
@@ -95,7 +96,7 @@ const redirectRefusal = () =>
 
 // Native fetch does not follow a redirect: the 3xx answer is read here and refused as fetchAtAddresses refuses it.
 async function fetchRefusingRedirects(url, init) {
-  const response = await fetch(url, { ...init, redirect: 'manual' });
+  const response = await fetchWithHeaderNames(url, { ...init, redirect: 'manual' });
   if (!REDIRECT_STATUSES.has(response.status)) return response;
   await response.body?.cancel().catch(() => {});
   throw redirectRefusal();
@@ -146,7 +147,7 @@ function fetchAtAddresses(url, init, addresses) {
           headers,
         });
         Object.defineProperty(response, 'url', { value: request.url });
-        resolve(response);
+        resolve(rememberHeaderNames(response, incoming.rawHeaders));
       },
     );
     outgoing.on('error', (error) => reject(request.signal.aborted ? request.signal.reason : error));

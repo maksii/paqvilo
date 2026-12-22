@@ -361,6 +361,104 @@ test('a child flow that waits suspends its parent, is never cancelled, and its c
   });
 });
 
+const asks = { http: { type: 'Request', kind: 'Http', inputs: { schema: {} } } };
+const callChild = (done) => ({
+  triggers: manual,
+  actions: {
+    child: { type: 'Workflow', inputs: { host: { workflowReferenceName: CHILD }, body: { from: 'parent' } } },
+    done: reply('child', done, ['Succeeded', 'Failed']),
+  },
+});
+
+// @test-kind observation: a hosted Power Automate environment, recorded 2026-12-22 as the replay case flow-definition/upstream-property-case#child:workflow, ran a child flow with an HTTP request trigger and gave its parent the header Content-Type 'text/plain; charset=utf-8' for a text body. The types of the other bodies are the recorded ones of a Response to an HTTP caller; the answers around a wait and of a child with a Button trigger follow the same rule. None of these is recorded for a child.
+test('a child flow names the content type of its HTTP Response', async (t) => {
+  const pause = { type: 'Wait', inputs: { interval: { count: 1, unit: 'Minute' } } },
+    answers = (body, headers) => ({
+      ...reply('start', body),
+      inputs: { statusCode: 200, body, ...(headers ? { headers } : {}) },
+    }),
+    start = { type: 'Compose', inputs: 1 };
+  const child = async (actions, triggers = asks) => {
+    const {
+      scheduler,
+      runs,
+      start: run,
+    } = await unit(t, {
+      [FLOW]: callChild("@outputs('child')"),
+      [CHILD]: { triggers, actions },
+    });
+    const answer = await run(FLOW);
+    if (answer.status !== 'Waiting') return answer.body;
+    await scheduler.advance(60000);
+    return runs.get(answer.runId).journal.child.outputs;
+  };
+  const text = { statusCode: 200, headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body: 'ran' };
+  assert.deepEqual(await child({ start, done: answers('ran') }), text, 'at once');
+  assert.deepEqual(
+    await child({ start, done: answers('ran'), pause: { ...pause, runAfter: { done: ['Succeeded'] } } }),
+    text,
+  );
+  assert.deepEqual(await child({ start: pause, done: answers('ran') }), text, 'after a wait');
+  const json = await child({ start, done: answers('@triggerBody()') });
+  assert.deepEqual(json.headers, { 'Content-Type': 'application/json; charset=utf-8' });
+  assert.deepEqual(json.body, { from: 'parent' });
+  assert.deepEqual((await child({ start, done: answers('a,b', { 'content-type': 'text/csv' }) })).headers, {
+    'content-type': 'text/csv',
+  });
+  assert.deepEqual((await child({ start, done: answers(null) })).headers, {});
+  // With a Button trigger the kind of the Response decides, also inside a condition.
+  const http = { ...answers('ran'), kind: 'Http' };
+  assert.deepEqual(await child({ start, done: http }, manual), text, 'an HTTP Response after a Button trigger');
+  const branch = { done: { ...http, runAfter: {} } },
+    condition = { type: 'If', expression: { equals: [1, 1] }, runAfter: { start: ['Succeeded'] }, actions: {} };
+  assert.deepEqual(await child({ start, choice: { ...condition, actions: branch } }, manual), text, 'in a condition');
+  const powerApp = await child({ start, done: { ...http, kind: 'PowerApp' } }, manual);
+  assert.deepEqual(powerApp.headers, {}, 'the headers of a Power App answer are not recorded');
+});
+
+// @test-kind contract: Mirage refuses what no recording shows of a child flow with an HTTP request trigger: a trigger that names its callers, and a parent action that succeeds without a Response of its child.
+test('a child flow with an HTTP request trigger needs a trigger open to anyone and a Response', async (t) => {
+  const outcome = async (triggers, actions) => {
+    const { start, runs } = await unit(t, {
+      [FLOW]: callChild("@actions('child')"),
+      [CHILD]: { triggers, actions },
+    });
+    const { body } = await start(FLOW);
+    return { status: body.status, code: body.outputs?.error?.code, children: runs.list({ processId: CHILD }).length };
+  };
+  const answer = { done: { type: 'Response', inputs: { statusCode: 200, body: 'ran' } } };
+  for (const triggerAuthenticationType of ['Tenant', 'User']) {
+    const http = { ...asks.http, inputs: { schema: {}, triggerAuthenticationType } };
+    assert.deepEqual(await outcome({ http }, answer), {
+      status: 'Failed',
+      code: 'ChildFlowTriggerUnsupported',
+      children: 0,
+    });
+  }
+  assert.deepEqual(
+    await outcome({ daily: { type: 'Recurrence', recurrence: { frequency: 'Day', interval: 1 } } }, answer),
+    {
+      status: 'Failed',
+      code: 'ChildFlowTriggerUnsupported',
+      children: 0,
+    },
+  );
+  const silent = await outcome(asks, { note: { type: 'Compose', inputs: 1 } });
+  assert.deepEqual(silent, { status: 'Failed', code: 'LocalFlowFailed', children: 1 });
+  // The same child, when it waits first.
+  const { scheduler, start, runs } = await unit(t, {
+    [FLOW]: callChild("@actions('child')"),
+    [CHILD]: {
+      triggers: asks,
+      actions: { pause: { type: 'Wait', inputs: { interval: { count: 1, unit: 'Minute' } } } },
+    },
+  });
+  const { runId } = await start(FLOW);
+  await scheduler.advance(60000);
+  assert.equal(runs.list({ processId: CHILD })[0].status, 'Failed');
+  assert.equal(runs.get(runId).journal.child.outputs.error.code, 'LocalFlowFailed');
+});
+
 // A cancelled parent is left alone when its child completes.
 test('a parent cancelled while its child waits is not resumed by the child', async (t) => {
   const flows = {

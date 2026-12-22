@@ -118,8 +118,9 @@ async function devFixture(t) {
       await runtimes.note();
       const { browser } = started;
       if (browser?.isConnected()) {
-        const cdp = await browser.newBrowserCDPSession();
-        await cdp.send('Browser.close').catch(() => {});
+        // On Windows the browser ends with a killed command, and its connection can still look open for a moment.
+        const cdp = await browser.newBrowserCDPSession().catch(() => null);
+        await cdp?.send('Browser.close').catch(() => {});
         await browser.close().catch(() => {});
       } else if (child.exitCode === null) {
         if (process.platform === 'win32') {

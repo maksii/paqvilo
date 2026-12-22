@@ -71,6 +71,16 @@ export function decodeContent(value) {
   };
 }
 
+/**
+ * The content type of a flow's Response that names none, from its body, as recorded 2026-12-22; undefined for an empty one.
+ * `content` is the decoded content object of the body, or null.
+ */
+export function responseContentType(body, content = isContentObject(body) ? decodeContent(body) : null) {
+  if (body == null) return undefined;
+  if (content) return content.type;
+  return typeof body === 'string' ? 'text/plain; charset=utf-8' : 'application/json; charset=utf-8';
+}
+
 /** The bytes to send for a content object; `headers` take its content type unless they name one. */
 export function sendContent(value, headers) {
   const content = decodeContent(value);

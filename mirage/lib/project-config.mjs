@@ -25,6 +25,7 @@ import { loadOrganizationSources } from './solution-runtime-source.mjs';
 import { parseSetting, projectKeys } from './config-keys.mjs';
 import { deepMerge } from './merge-settings.mjs';
 import { withoutReplacedBrowser } from '../../lense/browser-settings.mjs';
+import { savedText } from '../../lense/local-file.mjs';
 import { expandOperationGroups } from './startup-profiles.mjs';
 import { jsonErrorPosition, withoutContent } from './path-options.mjs';
 import './provider-modules.mjs';
@@ -997,8 +998,9 @@ function normalizeDataPack(entry, index) {
 const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
 /** The document of a project file or of its local file. */
-function parseProjectText(source, file) {
+function parseProjectText(saved, file) {
   const json = /\.json$/i.test(file);
+  const source = savedText(saved, file);
   try {
     return json ? JSON.parse(source) : YAML.parse(source, { merge: true });
   } catch (error) {

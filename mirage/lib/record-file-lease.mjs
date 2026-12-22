@@ -254,6 +254,8 @@ const sharingErrors = new Set(['EPERM', 'EACCES', 'EBUSY']);
 const SHARING_RETRY_ATTEMPTS = 100;
 // A request's write path waits at most about 0.4 s for a sharing hold.
 const PROTECT_RETRY_ATTEMPTS = 10;
+// The write of a whole file waits at most about two seconds: every other write waits behind it.
+const WRITE_RETRY_ATTEMPTS = 25;
 /** Rename through sharing holds: retry sharing errors with capped exponential backoff, up to `attempts`
  * attempts (SHARING_RETRY_ATTEMPTS by default), then rethrow the last error. `beforeRetry(attempt)` runs before
  * each retry and returns false to stop without renaming. Backoff is at most 100 ms per attempt. */
@@ -273,13 +275,42 @@ function renameThroughSharingHolds(io, from, to, beforeRetry = () => true, attem
 /** renameThroughSharingHolds for fs/promises-shaped io: the same codes, ceiling and backoff, without blocking
  * the event loop. A replaced file closed a moment ago can still be open in a scanner or indexer. */
 export async function renameThroughSharingHoldsAsync(io, from, to, attempts = SHARING_RETRY_ATTEMPTS) {
+  return throughSharingHolds(() => io.rename(from, to), attempts);
+}
+async function throughSharingHolds(action, attempts, codes = sharingErrors) {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await io.rename(from, to);
+      return await action();
     } catch (error) {
-      if (!sharingErrors.has(error?.code) || attempt === attempts - 1) throw error;
+      if (!codes.has(error?.code) || attempt === attempts - 1) throw error;
       await delay(Math.min(2 ** Math.min(attempt + 1, 7), 100));
     }
+  }
+}
+// How a system answers for a file that a Windows program holds. Linux answers EACCES for a file in a Windows folder (WSL
+// below /mnt, a Docker Desktop bind mount). EBUSY is a mount point there and EPERM a protected file: neither ends.
+const holdErrors = new Map([
+  ['win32', sharingErrors],
+  ['linux', new Set(['EACCES'])],
+]);
+/** Runs `action`, which replaces `file` or opens it for writing. It runs again while a Windows program holds the file (a
+ * virus scanner, a backup, a sync client), for at most about two seconds. A longer hold fails: on Windows with a message
+ * that names the file, on Linux with the system's own error, because a missing permission is answered the same there.
+ * Any other refusal is final. */
+export async function waitOutSharingHold(file, action, platform = process.platform) {
+  const codes = holdErrors.get(platform);
+  if (!codes) return action();
+  try {
+    return await throughSharingHolds(action, WRITE_RETRY_ATTEMPTS, codes);
+  } catch (error) {
+    if (platform !== 'win32' || !codes.has(error?.code)) throw error;
+    throw Object.assign(
+      new Error(
+        `${file} cannot be written (${error.code}): another program, such as a virus scanner, a backup or an editor, keeps it open, or it is read-only. Close that program or make the file writable, then try again.`,
+        { cause: error },
+      ),
+      { code: error.code },
+    );
   }
 }
 function replaceRecordOwner(directory, temporary, owner, location, io) {

@@ -269,6 +269,20 @@ export function holdStartToken(token, platform = process.platform) {
   return server;
 }
 
+/**
+ * Whether nothing has the pipe of `token` any more, so the thread that held it has ended. Only the system's answer that
+ * the name does not exist says so; any other answer counts as held.
+ */
+export const startTokenReleased = (token) =>
+  new Promise((resolve) => {
+    const socket = net.connect(PIPE_ROOT + pipeName(token));
+    socket.once('error', (error) => resolve(error.code === 'ENOENT'));
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve(false);
+    });
+  });
+
 /** Whether a process holds the pipe of `token` now. */
 async function startTokenHeld(token) {
   try {

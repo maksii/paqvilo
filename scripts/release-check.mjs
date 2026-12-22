@@ -625,8 +625,11 @@ function checkEditorTasks(root) {
 function validateEditorTask(task, labels, pkg, root) {
   for (const dependency of [task.dependsOn ?? []].flat())
     if (!labels.has(dependency)) throw new Error(`Missing editor task: ${dependency}`);
-  if (task.type === 'npm' && !pkg.scripts[task.script])
-    throw new Error(`Missing npm script in editor task: ${task.script}`);
+  // Generated tasks run `npm run <script>`; the tasks of this checkout use the task type npm.
+  const generated = task.command === 'npm' && task.args?.[0] === 'run';
+  const script = generated ? task.args[1] : task.script;
+  if ((generated || task.type === 'npm') && !pkg.scripts[script])
+    throw new Error(`Missing npm script in editor task: ${script}`);
   if (
     task.command === 'node' &&
     task.args[0] !== '${workspaceFolder}/node_modules/paqvilo/bin/paqvilo.mjs' &&

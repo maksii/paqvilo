@@ -125,6 +125,18 @@ test('simulation updates the existing DATA file directly and survives a clean re
   assert.deepEqual(await fs.readFile(packModule), source);
 });
 
+test('a DATA file with a byte order mark loads and is written back without it; UTF-16 is refused by name', async (t) => {
+  const { open, dataFile } = await workspace(t, 'simulation');
+  const text = await fs.readFile(dataFile, 'utf8');
+  await fs.writeFile(dataFile, '\uFEFF' + text);
+  const store = await open();
+  assert.equal(store.tableRows('item')[0].name, 'Original');
+  await store.update('item', id, { name: 'Persisted' });
+  assert.equal(JSON.parse(await fs.readFile(dataFile, 'utf8')).records[0].name, 'Persisted');
+  await fs.writeFile(dataFile, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]));
+  await assert.rejects(open(), { message: `${dataFile} is saved as UTF-16. Save it as UTF-8.` });
+});
+
 test('simulation rejects all schema changes and undeclared business tables without partial state', async (t) => {
   const { store, dataFile } = await workspace(t, 'simulation');
   const before = await fs.readFile(dataFile),

@@ -26,7 +26,7 @@ import { checkTriggerCaller } from './flow-trigger-callers.mjs';
 import { flowTriggersOf, flowCallbackUrl, verifyFlowCallback } from './flow-triggers.mjs';
 import { runOwned } from './dataverse-transaction-context.mjs';
 import { isExactNumeric, parseExactJson, stringifyExactJson } from './exact-numeric.mjs';
-import { decodeContent, isContentObject } from './http-content.mjs';
+import { decodeContent, isContentObject, responseContentType } from './http-content.mjs';
 import { recordHttpError, statusFromHttp } from './trace-store.mjs';
 import { setTraceHeaders } from './trace-hosts.mjs';
 import { requestChunks } from './http-body.mjs';
@@ -91,16 +91,10 @@ function flowAnswer(response) {
     if (FORWARDED.test(name) && !RESERVED.test(name)) headers[name.toLowerCase()] = value;
   const value = response.body ?? null,
     content = isContentObject(value) ? decodeContent(value) : null;
-  let bytes = value ?? undefined,
-    type = content?.type;
+  let bytes = value ?? undefined;
   if (content) bytes = content.bytes;
-  else if (value === null) type = undefined;
-  else if (typeof value === 'string') type = 'text/plain; charset=utf-8';
-  else {
-    bytes = stringifyExactJson(value);
-    type = 'application/json; charset=utf-8';
-  }
-  type = headers['content-type'] || type;
+  else if (value !== null && typeof value !== 'string') bytes = stringifyExactJson(value);
+  const type = headers['content-type'] || responseContentType(value, content);
   return {
     headers: {
       ...headers,

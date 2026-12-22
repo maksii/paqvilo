@@ -11,9 +11,10 @@
 // so completed connector calls are not executed again. The run's non-secret flow parameter values are frozen at start and
 // replayed on resume; a replay that reaches a live provider call before every journalled path is consumed fails the run
 // NotResumable (ReplayDiverged, flow-runtime.mjs). Journal keys carry the occurrence ('path#2'), so a loop body replays each
-// iteration. Secure outputs (journalled actions and secure waiting actions) are sealed in state (AES-256-GCM, flow-vault.mjs, key
-// file under the state directory): a resume, also after a restart over the same state directory, replays them; without a state
-// directory the key lives in this process, so a resume after a restart is NotResumable naming the action.
+// iteration. Secure outputs (journalled actions, secure waiting actions and, as sealedInput, what a secured trigger received)
+// are sealed in state (AES-256-GCM, flow-vault.mjs, key file under the state directory): a resume, also after a restart over
+// the same state directory, replays them; without a state directory the key lives in this process, so a resume after a restart
+// is NotResumable naming the action or the trigger.
 // An open run has an AbortSignal (signalOf); cancel() aborts it, so the interpreter schedules nothing more and provider calls
 // in flight are aborted.
 // A parent waiting on a child run (wait kind child) is resumed by the child's completion.
@@ -359,6 +360,7 @@ export function createFlowRunStore({
     /** parameters: the run's resolved non-secret flow parameter values (never a Secret one); resume() answers them. */
     /** background: an on-demand run that completes without a Response (resume() answers it back). */
     /** sealed: the run captures no trace payloads (flow-runtime.mjs flowSealed, or a sealed parent); its resume keeps it. */
+    /** secureInput: the trigger keeps what it received secret, so state has the input only sealed. */
     /** depth, chain ({ id, depth }): the run's child flow nesting and its row-trigger chain (resume() answers them back). */
     async start({
       processId,
@@ -370,6 +372,7 @@ export function createFlowRunStore({
       parameters = null,
       background = false,
       sealed = false,
+      secureInput = false,
       depth = 0,
       chain = null,
     } = {}) {
@@ -397,7 +400,7 @@ export function createFlowRunStore({
           processId,
           ...(recurring ? { trigger: triggerName } : {}),
           definitionHash,
-          input: clone(input),
+          ...(secureInput ? { input: null, sealedInput: vault.seal(clone(input)) } : { input: clone(input) }),
           parameters: clone(parameters),
           steps: clone(steps),
           journal: {},
@@ -511,8 +514,10 @@ export function createFlowRunStore({
           .map(([path, done]) => [path, vault.open(done.sealed)]),
       );
       const secureAt = Object.entries(opened).find(([, value]) => value === undefined)?.[0];
+      const input = entry.sealedInput ? vault.open(entry.sealedInput) : entry.input;
       const reason =
         entry.notResumable ??
+        (entry.sealedInput && input === undefined ? 'SecureOutputs (trigger)' : null) ??
         (secureAt ? 'SecureOutputs (action ' + secureAt + ')' : null) ??
         (definitionHash && entry.definitionHash && definitionHash !== entry.definitionHash
           ? 'DefinitionChanged'
@@ -560,7 +565,7 @@ export function createFlowRunStore({
           steps: { ...clone(live.steps ?? {}), ...mocks },
           configured: clone(live.steps ?? {}),
           journal,
-          input: clone(live.input),
+          input: clone(input),
           parameters: clone(live.parameters ?? null),
           replay: Object.keys(live.journal),
           processId: live.processId,
@@ -599,6 +604,7 @@ export function createFlowRunStore({
             : {}),
         });
         Object.assign(entry, { wait: null, input: null, parameters: null });
+        delete entry.sealedInput;
         delete entry.answer;
         // Only a parent still Waiting on this child run is resumed (a cancelled parent is left alone).
         const owner = entry.parent ? runEntry(entry.parent.runId) : null,

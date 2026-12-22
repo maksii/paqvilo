@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import { jsonErrorPosition, withoutContent } from '../../mirage/lib/path-options.mjs';
+import { savedText } from '../local-file.mjs';
 
 /**
  * The text of an input file, without the byte order mark Windows PowerShell 5.1 and some editors write. A failed read can
@@ -20,7 +21,7 @@ export async function readInputFile(file, option = null) {
  * a credential.
  */
 export async function readInputJson(file, option) {
-  const text = await readInputFile(file, option);
+  const text = savedText(await readInputFile(file, option), file);
   let value;
   try {
     value = JSON.parse(text);

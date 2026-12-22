@@ -46,7 +46,8 @@ internal static class StartupHook
     private static void LeaveChildProcesses()
     {
         const string Variable = "DOTNET_STARTUP_HOOKS";
-        var own = Assembly.GetExecutingAssembly().Location;
+        // Both as full paths: that also writes a short Windows name (CONTOS~1) out.
+        var own = Path.GetFullPath(Assembly.GetExecutingAssembly().Location);
         var others = (Environment.GetEnvironmentVariable(Variable) ?? "").Split(Path.PathSeparator)
             .Where(hook => hook.Length > 0 && !string.Equals(Path.GetFullPath(hook), own, StringComparison.OrdinalIgnoreCase));
         Environment.SetEnvironmentVariable(Variable, string.Join(Path.PathSeparator, others));

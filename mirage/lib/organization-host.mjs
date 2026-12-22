@@ -2,6 +2,7 @@
 // runtimes): pack handler maps, the memoised operation catalogues, the providers object, the organization runtime, its
 // backend, the Dataverse API with managed identity, operation-mode selection (CLR prepared on demand), settle and close.
 // Host-specific parts (portal renderer, personas, live bridge, watcher, status payloads) stay in the hosts.
+import fs from 'node:fs';
 import path from 'node:path';
 import { immutableStatus } from './immutable-status.mjs';
 import { pluginHandlers, pluginCatalogue } from './exported-plugins.mjs';
@@ -1423,7 +1424,7 @@ async function hostContext({
       customApis: customApiHandlers(packs),
       addons: addonHandlers(packs),
     },
-    descriptors: pluginRuntimeDescriptors(packs),
+    descriptors: projectClrDescriptors(packs, projectRoot),
     runtimes: new Map(),
     organization: null,
     backend: null,
@@ -1767,7 +1768,36 @@ function sandboxAssemblies(c) {
 }
 
 // The project's folder of prepared CLR assemblies and their running copies (plugin-clr.mjs).
-const uploadedClrFolder = (c) => path.join(c.projectRoot ?? process.cwd(), '.paqvilo', 'plugin-assemblies');
+const uploadedClrFolder = (c) =>
+  inRealProject(c.projectRoot, path.join(c.projectRoot ?? process.cwd(), '.paqvilo', 'plugin-assemblies'));
+
+/**
+ * A folder of the project below the project's real path. The CLR cache refuses every link in its path; a project that is
+ * itself reached through one (a Windows junction) is the user's own choice, a link inside the project is still refused.
+ */
+function inRealProject(projectRoot, folder) {
+  const project = path.resolve(projectRoot ?? process.cwd());
+  const relative = path.relative(project, folder);
+  if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return folder;
+  try {
+    return path.join(fs.realpathSync(project), relative);
+  } catch {
+    return folder; // A project folder that does not exist yet has no link.
+  }
+}
+
+/** The packs' CLR descriptors, with a cache folder inside the project below its real path. */
+function projectClrDescriptors(packs, projectRoot) {
+  const descriptors = pluginRuntimeDescriptors(packs);
+  for (const [id, descriptor] of descriptors) {
+    // An invalid one is refused where the descriptor is validated.
+    if (typeof descriptor?.cacheRoot !== 'string' || !path.isAbsolute(descriptor.cacheRoot)) continue;
+    const cacheRoot = inRealProject(projectRoot, descriptor.cacheRoot);
+    if (path.resolve(cacheRoot) !== path.resolve(descriptor.cacheRoot))
+      descriptors.set(id, { ...descriptor, cacheRoot });
+  }
+  return descriptors;
+}
 
 /** The CLR folders of an older version that stay because a live process may use them, with their paths. */
 function keptClrFolders(root, kept) {

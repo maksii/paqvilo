@@ -15,7 +15,7 @@ import { RecordPageSession, pagedRecordsOf, readRecordValues } from './record-ta
 import { recordSources } from './record-sources.mjs';
 import { compactRecordGraph } from './record-compaction.mjs';
 import { privateRecordEqual } from './record-clone.mjs';
-import { collectRecordGarbage } from './record-file-lease.mjs';
+import { collectRecordGarbage, waitOutSharingHold } from './record-file-lease.mjs';
 import { syncDirectory } from './record-page-file.mjs';
 import { encodeRecordReferences } from './record-state.mjs';
 import { releaseStamps, stampMs, systemClock, systemIds } from './runtime-clock.mjs';
@@ -2744,12 +2744,14 @@ export class DataStore {
           return;
         }
         const prepared = await this.storage.prepareCheckpoint(temp, selectedState, { signal: compaction });
-        compaction?.throwIfAborted();
-        // Recheck immediately before replacement to catch non-cooperating edits
-        // made while the temporary snapshot was being prepared.
-        await this.storage.assertUnchanged();
-        await this.storage.keepOriginal();
-        await rename(temp, this.file);
+        await waitOutSharingHold(this.file, async () => {
+          compaction?.throwIfAborted();
+          // Recheck immediately before every replacement to catch non-cooperating edits
+          // made while the temporary snapshot was being prepared or another program held the file.
+          await this.storage.assertUnchanged();
+          await this.storage.keepOriginal();
+          await rename(temp, this.file);
+        });
         syncDirectory(dirname(this.file));
         await this.storage.checkpointCommitted(prepared);
         this.#unsavedTables.clear();
@@ -9648,10 +9650,10 @@ export class DataStore {
     return { operation, unscopedCreate: operation === 'create' };
   }
   /**
-   * Whether the Liquid tag writes the Parent permissions of a joined table into the query. The path ends at the row of the
+   * Whether the Liquid tag writes the permissions of a joined table into the query. The path ends at the row of the
    * visitor's contact: without one in the data the query would lose rows that the permissions allow, so it stays unwritten.
    */
-  writesLinkedParents(identity, options) {
+  writesLinkedPermissions(identity, options) {
     if (options.liquidTag !== true || !identity.contactId || !this.state.mappings.contact) return false;
     const mapping = this.resolveMapping('contact');
     const rows =
@@ -9684,7 +9686,7 @@ export class DataStore {
       forceScopedDistinct: !identity.admin,
       seedAliasesFromAuthoredLinks: native || options.liquidTag === true,
       liquidTag: options.liquidTag === true,
-      writeLinkedParents: this.writesLinkedParents(identity, options),
+      writeLinkedPermissions: this.writesLinkedPermissions(identity, options),
       ...this.liquidFetchPermissionOptions(options),
     });
     preview.authoredXml = authoredXml;
@@ -9811,7 +9813,7 @@ export class DataStore {
       forceScopedDistinct: options.portalRequest === true && !identity.admin,
       seedAliasesFromAuthoredLinks: nativeAdmission || options.liquidTag === true,
       liquidTag: options.liquidTag === true,
-      writeLinkedParents: this.writesLinkedParents(identity, options),
+      writeLinkedPermissions: this.writesLinkedPermissions(identity, options),
       ...(options.portalRequest === true ? this.liquidFetchPermissionOptions(options) : {}),
     });
     permissionQuery.authoredXml = authoredXml;

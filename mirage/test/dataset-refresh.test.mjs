@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { runMirageCommand } from '../cli-command.mjs';
 import { applyStartupDatasets, refreshDataset } from '../lib/data-generation.mjs';
 import { contactId, contoso, mappings, packStateFixture, rule } from './fixtures/pack-state.mjs';
@@ -297,7 +298,7 @@ export default { id: 'contoso', name: 'Contoso', description: 'Invented', matche
   await fs.writeFile(module1, source('1', true));
   await fs.writeFile(path.join(root, 'pack-2.mjs'), source('2', true));
   await fs.writeFile(path.join(root, 'pack-3.mjs'), source('3', false));
-  const { default: first } = await import(module1);
+  const { default: first } = await import(pathToFileURL(module1));
   await (await start(first, { datasets: profile })).close();
   const before = await fs.readFile(stateFile, 'utf8');
   const preflight = async (version, ...args) => {

@@ -251,7 +251,8 @@ test(
 test('foreground publication failure closes services that already answered readiness', async (t) => {
   const app = await fixture(t, 'model-driven');
   const blocked = path.join(app.directory, 'blocked');
-  await fs.writeFile(blocked, 'not a directory');
+  await fs.mkdir(blocked);
+  await fs.writeFile(path.join(blocked, 'simulator'), 'not a directory');
   const result = await app.run([
     'mirage',
     'serve',

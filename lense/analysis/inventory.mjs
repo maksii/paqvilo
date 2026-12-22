@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
 import { createHash } from 'node:crypto';
-import { readLocalFileSync, realLocalPath } from '../local-file.mjs';
+import { readLocalFileSync, realLocalPath, stripByteOrderMark } from '../local-file.mjs';
 import { componentPayload, componentContentSpan, componentIdentity, componentEnvelope } from '../portal-model.mjs';
 import { COMPONENT_KINDS } from '../../mirage/lib/portal-component-types.mjs';
 import {
@@ -200,11 +200,6 @@ function skip(state, file, reason) {
   state.gaps++;
   // The file budget also bounds diagnostic output, even for a huge ignored/unreadable tree.
   if (state.skipped.length < state.limits.files) state.skipped.push({ file, reason });
-}
-
-/** Editors write a UTF-8 byte order mark; it is not content, so analysis reads the text after it. */
-export function stripByteOrderMark(text) {
-  return text.startsWith(String.fromCodePoint(0xfeff)) ? text.slice(1) : text;
 }
 
 function addSourceBytes(state, bytes, file, type, relativeFile = file, archiveDepth = 0, rootId = state.rootId) {

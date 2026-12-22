@@ -6,6 +6,7 @@ import {
   exitStatus,
   forwardTerminationSignals,
   guardShutdownSignals,
+  onShutdownSignals,
   shutdownSignalCounter,
 } from '../lense/signal-forwarding.mjs';
 import { registerRuntimeShutdown } from '../mirage/lib/runtime-shutdown.mjs';
@@ -92,6 +93,37 @@ test('on Windows neither SIGINT nor SIGTERM is forwarded to the child', () => {
   stop();
 });
 
+test('on Windows the wrapper stays until its child has ended after Ctrl+C, Ctrl+Break and a closed window', () => {
+  const source = new EventEmitter();
+  const { kills, child } = childRecorder();
+  const stop = forwardTerminationSignals(child, { platform: 'win32', source });
+  // Without a listener the system ends the wrapper, and its child with it.
+  for (const signal of ['SIGINT', 'SIGBREAK', 'SIGHUP']) assert.equal(source.emit(signal, signal), true, signal);
+  assert.deepEqual(kills, []);
+  stop();
+  assert.deepEqual(source.eventNames(), []);
+});
+
+test('Ctrl+Break and a closed window ask for a shutdown on Windows; elsewhere Ctrl+Break does not exist', () => {
+  const heard = (platform) => {
+    const source = new EventEmitter();
+    const signals = [];
+    const stop = onShutdownSignals((signal) => signals.push(signal), { source, platform });
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']) source.emit(signal, signal);
+    stop();
+    assert.deepEqual(source.eventNames(), []);
+    return signals;
+  };
+  assert.deepEqual(heard('win32'), ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']);
+  assert.deepEqual(heard('linux'), ['SIGINT', 'SIGTERM', 'SIGHUP']);
+});
+
+test('a third Ctrl+Break forces the exit with the status of that signal', () => {
+  const { onSignal, records } = counterWithRecords();
+  for (let count = 0; count < 3; count++) onSignal('SIGBREAK');
+  assert.deepEqual(records.exits, [149]);
+});
+
 /** A schedule whose timers fire only when the test says so. */
 function heldTimers() {
   const timers = new Set();
@@ -154,25 +186,21 @@ test('repeated hang-ups of one closing terminal never force the exit', () => {
   assert.deepEqual(records, { first: ['SIGHUP'], lines: [], exits: [] });
 });
 
-test(
-  'a hang-up interrupts guarded work, and a lost terminal does not end its cleanup',
-  { skip: process.platform === 'win32' && 'Windows has no hang-up signal' },
-  async () => {
-    const source = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
-    await guardShutdownSignals(
-      async (signal) => {
-        source.emit('SIGHUP');
-        assert.equal(signal.aborted, true);
-        // Without a listener this event would be thrown, as a write to a closed terminal is in a real process.
-        source.stdout.emit('error', new Error('EIO'));
-        source.stderr.emit('error', new Error('EIO'));
-      },
-      () => {},
-      { source, exit: () => assert.fail('the work ends by itself') },
-    );
-    assert.equal(source.listenerCount('SIGHUP'), 0);
-  },
-);
+test('a hang-up interrupts guarded work, and a lost terminal does not end its cleanup', async () => {
+  const source = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+  await guardShutdownSignals(
+    async (signal) => {
+      source.emit('SIGHUP');
+      assert.equal(signal.aborted, true);
+      // Without a listener this event would be thrown, as a write to a closed terminal is in a real process.
+      source.stdout.emit('error', new Error('EIO'));
+      source.stderr.emit('error', new Error('EIO'));
+    },
+    () => {},
+    { source, exit: () => assert.fail('the work ends by itself') },
+  );
+  assert.equal(source.listenerCount('SIGHUP'), 0);
+});
 
 test('a runtime closes once on repeated signals and keeps them handled until it has closed', async () => {
   const owner = Object.assign(new EventEmitter(), { stderr: { write: () => {} } });

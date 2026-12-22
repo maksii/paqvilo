@@ -141,4 +141,10 @@ export const LOCALLY_UNAVAILABLE_FUNCTIONS = Object.freeze({
   action:
     'Tracked properties, a webhook unsubscribe request and the current action of a loop condition are not kept locally.',
   listcallbackurl: 'A local run has no callback URL that a service could call.',
+  actionbody: 'It is an older name; whether a hosted flow still has it is not recorded. Use body().',
+  actionoutputs: 'It is an older name; whether a hosted flow still has it is not recorded. Use outputs().',
+  appsetting: 'It reads an app setting of a Standard logic app, which a local run does not have.',
 });
+/** Whether the language has a function of this name, also one that no local run can answer. */
+export const isLanguageFunction = (name) =>
+  [FLOW_EXPRESSION_ARITY, LOCALLY_UNAVAILABLE_FUNCTIONS].some((known) => Object.hasOwn(known, name.toLowerCase()));

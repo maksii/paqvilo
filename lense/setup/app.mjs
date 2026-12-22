@@ -1605,15 +1605,17 @@ let previewTimer = null,
   previewPolling = false,
   previewWrite = false,
   previewActionVersion = 0;
+const PREVIEW_DONE = { start: 'started', restart: 'restarted with your saved settings', stop: 'stopped' };
+function previewDoneText(operation) {
+  const owner = quickUi.otherOwner(operation, quickTarget());
+  const whose = owner ? ` of ${owner}` : '';
+  return `Preview${whose} ${PREVIEW_DONE[operation.action]}.`;
+}
 function handlePreviewTransition(before, now) {
   if (before !== 'running' || now === 'running') return null;
   if (now === 'done') {
     restartHint = false;
-    notice(
-      { start: 'Preview started.', restart: 'Preview restarted with your saved settings.', stop: 'Preview stopped.' }[
-        preview.operation.action
-      ] ?? 'Done.',
-    );
+    notice(previewDoneText(preview.operation));
   }
   if (liveRuntime()) return 'reload';
   dashboard = null;
@@ -1876,8 +1878,7 @@ async function quickSave(edits, saveForm) {
   finishQuickEdit(step);
 }
 function previewStep(action) {
-  if (action === 'stop' || action === 'restart') return 'stop';
-  return 'start';
+  return action === 'start' ? 'start' : 'stop';
 }
 // Settings saved since this page's project was started; the last operation can be of another project.
 function operationOutdated() {
@@ -1899,12 +1900,13 @@ async function previewAction(action, pid) {
   const previousOperation = preview?.operation ?? null;
   previewWrite = true;
   previewActionVersion++;
+  const site = target.project ? null : target.id;
   // The step shows the operation at once, before the runner answers.
   preview = {
     ...preview,
     operation: {
       action,
-      site: target?.project ? null : target?.id,
+      site,
       state: 'running',
       step: previewStep(action),
       at: new Date().toISOString(),
@@ -1916,17 +1918,15 @@ async function previewAction(action, pid) {
     const data = await request('/_setup/api/preview', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Paqvilo-Setup-CSRF': state.csrf },
-      body: JSON.stringify({
-        action,
-        site: target?.project ? null : target?.id,
-        pid: pid ? Number(pid) : undefined,
-      }),
+      body: JSON.stringify({ action, site, pid: pid ? Number(pid) : undefined }),
     });
     preview = { ...preview, operation: data.operation };
     previewError = '';
   } catch (error) {
     preview = { ...preview, operation: previousOperation };
-    previewError = error.message;
+    // A start that goes on shows no error in its step.
+    if (previousOperation?.state === 'running') notice(error.message, true);
+    else previewError = error.message;
   } finally {
     previewWrite = false;
   }
@@ -2874,11 +2874,9 @@ function advancedBody() {
   );
 }
 function guidanceBody() {
-  // Arguments quoted by the server (status.commandArgs), as the restart command quotes them; the command prefix for
-  // the served folder from status.commands.
+  // The server writes each whole command (status.guide), so a file name of any spelling is safe to copy.
   const project = state.kind === 'project',
-    arg = esc(state.commandArgs?.file ?? ''),
-    at = state.commandArgs?.site ? ` ${esc(state.commandArgs.site)}` : '',
+    guide = state.guide ?? {},
     run = esc(state.commands.prefix);
   const steps = [
     // The server names the project's npm script only when the project defines it (lense/command-hint.mjs).
@@ -2888,27 +2886,21 @@ function guidanceBody() {
       (project ? '' : '<code>' + run + ' init --check</code> lists remaining scaffold tasks. ') +
         `<code>${run} mirage demo</code> copies the shipped example project.`,
     ],
-    [
-      'Inspect',
-      project ? `<code>${run} mirage inspect ${arg}</code>` : `<code>${run} lense doctor ${arg} --all</code>`,
-    ],
-    [
-      'Generate data (optional)',
-      `<code>${run} mirage data scaffold --profile smoke --state .paqvilo/smoke-state.json ${arg}${at}</code>`,
-    ],
+    ['Inspect', `<code>${esc(guide.inspect)}</code>`],
+    ['Generate data (optional)', `<code>${esc(guide.data)}</code>`],
     ...(project
       ? []
       : [
           [
             'Standalone project (optional)',
-            `<code>${run} mirage init ${arg}${at}</code>, then <code>${run} setup --project &lt;file&gt;</code>`,
+            `<code>${esc(guide.project)}</code>, then <code>${run} setup --project &lt;file&gt;</code>`,
           ],
         ]),
     [
       'Start a preview',
       project
-        ? `<code>${run} mirage serve ${arg}</code>`
-        : `<code>${run} mirage dev ${arg}${at}</code> locally, or <code>${run} lense dev ${arg}${at}</code> for an authorized environment`,
+        ? `<code>${esc(guide.preview)}</code>`
+        : `<code>${esc(guide.preview)}</code> locally, or <code>${esc(guide.live)}</code> for an authorized environment`,
     ],
   ];
   // One row per guide: several keys can name the same document.
@@ -3415,8 +3407,18 @@ function handleRuntimePartChange(target) {
 }
 // Address and variable are distinct drafts despite sharing the same input on screen.
 const otherServiceAddress = new WeakMap();
+// A folder pasted from "Copy as path" is saved without its quotes. On Windows only: elsewhere they can belong to a name.
+function handleCopiedPath(target) {
+  if (!target.matches('.pick-field input, .pick-field textarea, [name=sourceRoot]')) return;
+  if (!/^(?:[a-z]:|\\\\)/i.test(state.directory)) return;
+  const text = target.value.split('\n').map(quickUi.copiedPath).join('\n');
+  if (text === target.value) return;
+  target.value = text;
+  target.dispatchEvent(new Event('input', { bubbles: true }));
+}
 function handleContentChange(event) {
   const target = event.target;
+  handleCopiedPath(target);
   if (target.matches('[name=svc-kind]')) {
     const row = target.closest('[data-service]');
     const bus = target.value === 'service-bus';

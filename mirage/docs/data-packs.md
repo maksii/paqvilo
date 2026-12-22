@@ -304,11 +304,15 @@ profiles:
 - In a service's `env`, `environmentVariables`, operation responses and rewrite destinations, `${origin}` names its origin.
   `${relay.origin}` names the service called `relay`. Each `rewriteFrom` prefix routes CLR HTTP to the service's
   loopback origin, preserving the remaining path and query. Use `pluginOutbound.rewrites` for a different base path.
-- The child gets its declared string `env` and a limited system environment for paths, home, temporary files,
-  language and time zone. `MIRAGE_ORIGIN` is the administration origin, `MIRAGE_CSRF` supplies the `x-sim-csrf`
-  header, `MIRAGE_PORTAL_ORIGIN` is the portal and `MIRAGE_COMPANION_ORIGIN` is the service itself.
-  `MIRAGE_DATAVERSE_ORIGIN`, `MIRAGE_TENANT_ID` and `MIRAGE_AUTHORITY_URL` are empty when the API is disabled. Set `admin: false`
-  to omit `MIRAGE_CSRF` from the child environment. The process still runs as trusted local code.
+- The child gets its declared string `env` and a limited system environment: command paths, the home, temporary and
+  program folders, `DOTNET_ROOT`, `NUGET_PACKAGES`, the names of the system and processor, language and time zone.
+  `MIRAGE_ORIGIN` is the administration origin, `MIRAGE_CSRF` supplies the `x-sim-csrf` header, `MIRAGE_PORTAL_ORIGIN`
+  is the portal and `MIRAGE_COMPANION_ORIGIN` is the service itself. `MIRAGE_DATAVERSE_ORIGIN`, `MIRAGE_TENANT_ID` and
+  `MIRAGE_AUTHORITY_URL` are empty when the API is disabled. Set `admin: false` to omit `MIRAGE_CSRF` from the child
+  environment. The process still runs as trusted local code.
+- A .NET build in a service starts no shared build server: Mirage sets `MSBUILDDISABLENODEREUSE=1`,
+  `DOTNET_CLI_USE_MSBUILD_SERVER=0` and `UseSharedCompilation=false`. A value in `env` or `passEnv` takes precedence.
+- On Windows the case of a name in `env`, `passEnv` and the `.env` file does not matter.
 - With [Azure SDK endpoints](azure-sdk-endpoints.md) on, the child also gets `MIRAGE_AZURE_STORAGE_CONNECTION_STRING` and
   `MIRAGE_SERVICEBUS_CONNECTION_STRING`. `${storageConnectionString}` and `${serviceBusConnectionString}` place them in
   `env` or `environmentVariables`. Mirage masks them like the client secret.
@@ -371,10 +375,11 @@ profiles:
   If a child exits unexpectedly, Mirage stops its peers, restores the previous values and outbound policy, and
   reports `startupPreset.companionServices: stopped`. Stop Mirage before restarting the profile.
 - Services stop with the runtime, together with the processes they started. This also applies when a terminal closes
-  (`SIGHUP` on macOS and Linux) or when the `mirage dev` or `mirage serve` command is killed. If the runtime is killed,
-  the next `mirage start`, `mirage dev` or `mirage stop` in the same state folder ends the services it left behind.
-  Paqvilo ends a process group only when its start time or its private marker matches the record. Otherwise it leaves
-  the group running and reports it.
+  (`SIGHUP`) or when the `mirage dev` or `mirage serve` command is killed. Windows gives `mirage serve` only about
+  five seconds after its window is closed. Work that needs longer is cut off, so stop it with **Ctrl+C**. If the runtime
+  is killed, its services end with it on Windows. On macOS and Linux, the next `mirage start`, `mirage dev` or
+  `mirage stop` in the same state folder ends the services it left behind. Paqvilo ends a process group only when its
+  start time or its private marker matches the record. Otherwise it leaves the group running and reports it.
 - `outbound: loopback-only` refuses calls of a service, and of the Node.js and .NET processes it starts, to other hosts.
   See [Outbound guard](#outbound-guard).
 - `stdin: pipe` lets a service end by itself when the runtime is killed: its standard input stays open, without data,

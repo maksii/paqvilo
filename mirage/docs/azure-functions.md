@@ -85,7 +85,7 @@ companionServices:
 - `environmentVariables` sets a variable that plug-ins and flows read. A selected Solution must contain the definition of
   `sample_OrdersUrl`, otherwise the start stops and names it. Leave the line out when nothing reads the address.
 - `stdin: pipe` ends the host and its worker when the runtime is killed. Without it, the next start or stop of the runtime
-  ends them.
+  ends them on macOS and Linux; on Windows they end with the runtime either way.
 - `env` replaces settings of `local.settings.json`, here with the local [storage endpoints](azure-sdk-endpoints.md).
 
 ## Service Bus

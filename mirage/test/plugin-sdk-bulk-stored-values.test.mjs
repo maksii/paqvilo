@@ -18,10 +18,10 @@ const source = `
       var target = (Entity)ctx.InputParameters["Target"];
       var id = Guid.Parse(target.GetAttributeValue<string>("accountnumber"));
       if (target.GetAttributeValue<string>("description") == "single") {
-        svc.Update(new Entity("contact", id) { ["firstname"] = "SingleUpdated" });
+        svc.Update(new Entity("contact", id) { Attributes = { { "firstname", "SingleUpdated" } } });
       } else {
         var request = new OrganizationRequest("UpdateMultiple");
-        request["Targets"] = new EntityCollection(new[] { new Entity("contact", id) { ["firstname"] = "BulkUpdated" } }) { EntityName = "contact" };
+        request["Targets"] = new EntityCollection(new[] { new Entity("contact", id) { Attributes = { { "firstname", "BulkUpdated" } } } }) { EntityName = "contact" };
         svc.Execute(request);
       }
     }

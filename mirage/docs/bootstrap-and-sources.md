@@ -36,10 +36,11 @@ stop the start. The warning `SOLUTION_ROOT_EMPTY` names it in `diagnostics` and 
 finds a root emptied since the last one is rejected, as for a root that cannot be read.
 
 The finding carries the path in `root`. A malformed file beside metadata that can be read is a finding without `root` and
-does not stop the start. `importSolutionData(roots, { allowUnreadableRoots: true })` imports the other roots and lists
-the finding in `diagnostics`, as `bootstrap-report`, `webapi-inventory` and [preflight](capabilities-and-preflight.md),
-where it blocks, do. Roots that Mirage discovers next to the portal repository were not selected: one that supplies
-nothing is left out.
+does not stop the start. In a ZIP this holds for a connector, connection reference or environment variable value file saved
+as UTF-16: the rest of the ZIP is used. `importSolutionData(roots, { allowUnreadableRoots: true })` imports the other
+roots and lists the finding in `diagnostics`, as `bootstrap-report`, `webapi-inventory` and
+[preflight](capabilities-and-preflight.md), where it blocks, do. Roots that Mirage discovers next to the portal
+repository were not selected: one that supplies nothing is left out.
 
 `importSolutionData()` (also its `schema`) and `importSolutionMetadata()` expose `contentFingerprint`, a SHA-256 of
 selected layer order, exported logical Solution name/version, normalized relative filenames and file byte hashes,

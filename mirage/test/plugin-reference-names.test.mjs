@@ -29,7 +29,7 @@ const source = `
       var a = new Guid("${A}");
       var link = new Relationship("${LINK}");
       var related = new EntityReferenceCollection { reference };
-      var written = new Entity("account") { ["name"] = "Written", ["primarycontactid"] = reference };
+      var written = new Entity("account") { Attributes = { { "name", "Written" }, { "primarycontactid", reference } } };
       if (parts[0].StartsWith("Update")) written.Id = a;
       switch (parts[0]) {
         case "Update": svc.Update(written); break;
@@ -43,10 +43,10 @@ const source = `
           break;
         case "Associate": svc.Associate("account", a, link, related); return;
         case "Disassociate": svc.Disassociate("account", a, link, related); return;
-        case "Customer": svc.Update(new Entity("contact", new Guid("${C2}")) { ["parentcustomerid"] = reference }); return;
+        case "Customer": svc.Update(new Entity("contact", new Guid("${C2}")) { Attributes = { { "parentcustomerid", reference } } }); return;
       }
       var stored = svc.Retrieve("account", written.Id, new Microsoft.Xrm.Sdk.Query.ColumnSet("primarycontactid")).GetAttributeValue<EntityReference>("primarycontactid");
-      svc.Update(new Entity("account", target.Id) { ["accountnumber"] = stored.LogicalName });
+      svc.Update(new Entity("account", target.Id) { Attributes = { { "accountnumber", stored.LogicalName } } });
     }
   }`;
 const files = {

@@ -10,6 +10,7 @@ import { detectSourceDialect } from '../../mirage/lib/source-dialect.mjs';
 import { solutionTreeAt } from '../../mirage/lib/solution-schema.mjs';
 import { portalSourceDir } from '../portal-model.mjs';
 import { isAlive, newStartIdentity, START_TOKEN_OPTION, startTokenOf } from '../process-identity.mjs';
+import { copiedPath } from './quick.mjs';
 
 const SKIP = new Set(['node_modules', 'dist', 'coverage', 'bin', 'obj']);
 const posix = (file) => file.split(path.sep).join('/');
@@ -229,8 +230,14 @@ const holds = async (file, pattern) => {
  * One folder of the setup folder picker: its subfolders (dot folders and build output hidden, at most 500), each with what
  * it holds, and the folder written as the configuration writes it (`value`, from the source root). Read-only.
  */
-export async function listFolders({ directory, sourceRoot = directory, folder, files = null }) {
-  const current = path.resolve(directory, folder || '.');
+export async function listFolders({
+  directory,
+  sourceRoot = directory,
+  folder,
+  files = null,
+  platform = process.platform,
+}) {
+  const current = path.resolve(directory, (platform === 'win32' ? copiedPath(folder) : folder) || '.');
   let entries;
   try {
     entries = await fs.readdir(current, { withFileTypes: true });
@@ -417,20 +424,42 @@ async function changedSince(value, file, configuration, settings) {
   if (revision) return revision !== value.revision;
   return Date.parse(value.at) < (await savedAt(file));
 }
+/** Whether Windows refuses this user a signal to `pid`: the process belongs to another account. */
+function signalRefused(pid) {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
+}
+/** Whether the runner of a `running` record still runs. Windows can give the PID of an ended one to another program. */
+async function runnerAlive({ pid, at }, { platform = process.platform, startTimeOf } = {}) {
+  if (!isAlive(pid)) return false;
+  if (platform !== 'win32') return true;
+  // The runner belongs to this user, so a process that refuses the signal is another program.
+  if (signalRefused(pid)) return false;
+  const { recordedPidReused } = await import('../commands/mirage.mjs');
+  return !(await recordedPidReused(pid, Date.parse(at), { platform, startTimeOf }));
+}
 /**
  * The last start, stop or restart: { action, site, state: running | done | failed, step, message, at, cancellable,
- * settingsChanged }. `configuration` answers the current `identity(site)` and `revision()` (SetupStore), or null.
+ * settingsChanged }. The configurations of a folder share one record: an operation of another one is shown only while
+ * it runs, with the name of its file as `configuration`, and is never cancellable from here.
+ * `configuration` answers the current `identity(site)` and `revision()` (SetupStore), or null. `system` replaces how
+ * the process of the runner is read (platform, startTimeOf).
  */
-export async function previewOperation(file, configuration) {
+export async function previewOperation(file, configuration = null, system = {}) {
   try {
     const value = JSON.parse(await fs.readFile(operationFile(file), 'utf8'));
     // The page needs neither the digests nor the identity of the runner.
     const { process: runner, configuration: owner, ...shown } = value;
     for (const key of ['identity', 'revision', 'began']) delete shown[key];
-    // The configurations of a folder share this file: what another one started is only waited for.
-    const own = owner === undefined || owner === path.basename(file);
-    if (value.state === 'running' && isAlive(value.pid))
-      return { ...shown, cancellable: own && value.step === 'start' && Boolean(runner) };
+    const own = owner === undefined || samePath(owner, path.basename(file));
+    if (value.state === 'running' && (await runnerAlive(value, system)))
+      return own
+        ? { ...shown, cancellable: value.step === 'start' && Boolean(runner) }
+        : { ...shown, configuration: owner, cancellable: false };
     if (!own) return null;
     if (value.state === 'running') {
       // A runner that died without a final record failed.

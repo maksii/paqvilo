@@ -161,6 +161,43 @@ test('q.xml writes the Parent permission of a joined table into its link, and th
   assert.equal(counted.n?.value ?? counted.n, 4);
 });
 
+const parent =
+  '<link-entity name="widget" from="widgetid" to="widgetref" alias="w"><attribute name="name" /></link-entity>';
+const partsWithParent = (type) =>
+  `<fetch><entity name="part"><attribute name="partid"/><order attribute="partid"/>${parent.replace(' alias', ` link-type="${type}" alias`)}</entity></fetch>`;
+const OWNER_FILTER =
+  '<filter type="and"><filter type="or"><link-entity name="contact" from="contactid" to="owner" link-type="any">' +
+  '<filter><condition attribute="contactid" operator="eq" value="person" /></filter></link-entity></filter></filter>';
+const parentRows = (result) => result.entities.map((row) => `${row.partid}/${row['w.name'] ?? ''}`).join(' ');
+
+test('q.xml writes the Contact permission of a joined table into its link, and the rows stay', () => {
+  for (const observed of [undefined, nativeClassic])
+    for (const type of ['inner', 'outer']) {
+      const store = withContact('parent');
+      if (observed) store.setObserved(observed);
+      const result = store.fetchXml(partsWithParent(type), reader, liquid);
+      const [written] = /<link-entity name="widget"[^>]*alias="w".*?<\/filter><\/filter><\/link-entity>/s.exec(
+        result.xml.replaceAll(/>\s+</g, '><'),
+      );
+      assert.equal(
+        written,
+        `<link-entity name="widget" from="widgetid" to="widgetref" alias="w" link-type="${type}"><attribute name="name" />${OWNER_FILTER}</link-entity>`,
+      );
+      assert.equal(parentRows(result), 'p0/W1 p1/W1 p2/W1 p3/W2');
+    }
+});
+
+// @test-kind unproven: the recorded filter under a Global permission on the queried table, which has no recording of its own; both pipelines then hide the parents of other contacts
+test('a joined table with a Contact permission shows no row of another contact under a Global root', () => {
+  for (const observed of [undefined, nativeClassic]) {
+    const store = withContact('contact');
+    if (observed) store.setObserved(observed);
+    const rows = (type) => parentRows(store.fetchXml(partsWithParent(type), reader, liquid));
+    assert.equal(rows('inner'), 'p0/W1 p1/W1 p2/W1 p3/W2');
+    assert.equal(rows('outer'), 'p0/W1 p1/W1 p2/W1 p3/W2 p4/');
+  }
+});
+
 const childCount = (inner = '') =>
   `<fetch aggregate="true"><entity name="part"><attribute name="partid" aggregate="count" alias="n"/>${inner}</entity></fetch>`;
 const counts = (result) => result.entities.map((row) => row.n?.value ?? row.n);
