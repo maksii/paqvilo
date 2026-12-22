@@ -93,6 +93,30 @@ test('a percent format has no space in English and an ordinary one in German and
   assert.deepEqual(await printed(rows), rows);
 });
 
+// @test-kind observation: recorded on an English Power Pages site, 2026-12-22, two runs: optional digits, the scaling comma, D and D3, and N with a precision of two and of three digits
+test('optional digits, a scaling comma, D and a precision of three digits print as a portal prints them', async () => {
+  const refused = 'Liquid error: Format specifier was invalid.';
+  const rows = [
+    ["0 | format: '#'", ''],
+    ["0.4 | format: '#'", ''],
+    ["0.5 | format: '#.##'", '.5'],
+    ["-0.5 | format: '#.##'", '-.5'],
+    ["0 | format: '#.##'", ''],
+    ["12345 | format: '0,'", '12'],
+    ["499 | format: '0,'", '0'],
+    ["12500 | format: '0,'", '13'],
+    ["13500 | format: '0,'", '14'],
+    ["5 | format: 'D'", refused],
+    ["5 | format: 'D3'", refused],
+    ["1.5 | format: 'D'", refused],
+    ["1.5 | format: 'D3'", refused],
+    ["1.5 | format: 'N99'", `1.5${'0'.repeat(98)}`],
+    ["1.5 | format: 'N100'", 'N102'],
+    ["1 | format: 'N100'", 'N101'],
+  ];
+  assert.deepEqual(await printed(rows), rows);
+});
+
 // @test-kind observation: recorded on an English Power Pages site whose base currency is not the dollar, 2026-12-22, two runs: format C by culture, and the text for an unknown culture
 test('a currency format follows the culture argument, and an unknown culture is refused', async () => {
   const rows = [

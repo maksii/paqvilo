@@ -91,6 +91,8 @@ those of the .NET Framework, recorded in the Dataverse plug-in sandbox. A portal
 unknown name gives `Culture is not supported.` `format` follows `decimal.ToString`: the standard formats `C`, `E`, `F`,
 `G`, `N` and `P`, and custom formats with zero padding (`00000`), sections, `%`, scaling commas and literal text. `D`,
 `X` and `R` are not formats of a decimal and give `Format specifier was invalid.`; write `000` instead of `D3`.
+A precision has at most two digits: `N100` is a custom format, and `1.5` prints `N102`. `#` prints nothing for `0`, and
+`0,` divides by 1000 and rounds: `12500` prints `13`.
 `max_decimals` follows the published portal source, which removes zeros only when the text holds a `.`, the en-US
 separator: in de-DE `1234.5` gives `1.234,5`, and `1.5` keeps `1,50`.
 
