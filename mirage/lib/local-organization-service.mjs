@@ -14,7 +14,16 @@ const fail = (message, code = 'LocalOrganizationServiceUnsupported', status = 50
 };
 // Use the same XML grammar for service grants, SDK dispatch and the query engine.
 export function sdkFetchTables(xml) {
-  const fetch = parseXmlDocument(xml, { root: 'fetch' });
+  let fetch;
+  try {
+    fetch = parseXmlDocument(xml, { root: 'fetch' });
+  } catch (error) {
+    // The organization service answers a query that is not XML as the Dataverse Web API does (live 2026-12-22, a plug-in
+    // FetchExpression).
+    if (error.details?.malformedXml)
+      throw new DataError('Invalid XML.', 400, 'InvalidRequest', { innerCode: '0x80040201' });
+    throw error;
+  }
   const root = fetch.children.find((node) => node.name === 'entity');
   if (!root?.attrs.name) fail('FetchXML entity is missing.');
   const tables = [root.attrs.name];

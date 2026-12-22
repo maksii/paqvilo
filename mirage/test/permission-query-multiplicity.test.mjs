@@ -82,7 +82,7 @@ test('the default Web API compiler deduplicates omitted DISTINCT across pages an
     identity,
     api,
   );
-  const cookie = String(first.paging_cookie).replaceAll('&', '&amp;').replaceAll('"', '&quot;');
+  const cookie = String(first.paging_cookie).replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
   const second = store.fetchXml(
     `<fetch count="2" page="2" paging-cookie="${cookie}"><entity name="item"><attribute name="itemid"/><order attribute="itemid"/></entity></fetch>`,
     identity,

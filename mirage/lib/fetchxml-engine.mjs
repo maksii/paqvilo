@@ -295,25 +295,81 @@ const entityReference = (entity) => {
   if (entity === '&') fail('Undefined XML entity reference', 400, 'InvalidRequest');
   return XML_ENTITIES[entity.toLowerCase()] ?? characterReference(entity);
 };
-export const xmlDecode = (value) =>
-  String(value).replace(/&(?:amp|lt|gt|quot|apos);|&#(?:x[\da-f]+|\d+);|&/gi, entityReference);
+const XML_REFERENCES = /&(?:amp|lt|gt|quot|apos);|&#(?:x[\da-f]+|\d+);|&/gi;
+export const xmlDecode = (value) => String(value).replace(XML_REFERENCES, entityReference);
+
+const XML_NAME = /[\p{L}_][\p{L}\p{N}\p{M}._-]*/uy;
+const xmlNameAt = (source, at) => {
+  XML_NAME.lastIndex = at;
+  return XML_NAME.exec(source)?.[0] ?? null;
+};
+
+/**
+ * Refuse a query that is not well-formed XML with the text of the platform's XmlReader, which ends in the line and the
+ * position of the character at `at`, both counted from 1. A Liquid page shows the text (live 2026-12-22: `<` in a value,
+ * a quote that ends a value early, `&` before a name without `;`); the Web APIs answer their own, which
+ * `details.malformedXml` selects. The remaining texts are those of the .NET XmlReader.
+ */
+function failMalformedXml(message, source, at) {
+  const lines = source.slice(0, at).split(/\r\n|\r|\n/);
+  fail(`${message} Line ${lines.length}, position ${lines.at(-1).length + 1}.`, 400, 'InvalidRequest', {
+    malformedXml: true,
+  });
+}
+const badNameStart = (source, at) => {
+  const code = source.codePointAt(at).toString(16).toUpperCase().padStart(2, '0');
+  failMalformedXml(`Name cannot begin with the '${source[at]}' character, hexadecimal value 0x${code}.`, source, at);
+};
+// The '&' at `at` starts none of the references XML defines.
+function failReference(source, at) {
+  if (source[at + 1] === '#') entityReference('&');
+  const name = xmlNameAt(source, at + 1);
+  if (!name) failMalformedXml('An error occurred while parsing EntityName.', source, at + 1);
+  const end = at + 1 + name.length;
+  if (source[end] === ';') failMalformedXml(`Reference to undeclared entity '${name}'.`, source, at + 1);
+  if (end >= source.length) entityReference('&');
+  failMalformedXml(`'${source[end]}' is an unexpected token. The expected token is ';'.`, source, end);
+}
+// xmlDecode of the part of a document that starts at `start`.
+const decodeAt = (text, source, start) =>
+  text.replace(XML_REFERENCES, (entity, index) =>
+    entity === '&' ? failReference(source, start + index) : entityReference(entity),
+  );
+function decodeAttributeValue(raw, source, start) {
+  const markup = raw.indexOf('<');
+  if (markup < 0) return decodeAt(raw, source, start);
+  // The reader stops at the first fault, which can be a reference before the '<'.
+  decodeAt(raw.slice(0, markup), source, start);
+  return failMalformedXml("'<', hexadecimal value 0x3C, is an invalid attribute character.", source, start + markup);
+}
 export const xmlEscapeAttribute = (value) =>
   String(value).replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
-function parseXmlAttributes(attributeText, elementName) {
+// Only white space separates two attributes: a quote inside a value ends it, and what follows starts no attribute.
+function assertAttributeStart(source, at, separated) {
+  if (/[/>]/.test(source[at])) return;
+  const name = xmlNameAt(source, at);
+  if (name === null && source[at] !== ':') badNameStart(source, at);
+  if (!separated) failMalformedXml(`'${name ?? ':'}' is an unexpected token. Expecting white space.`, source, at);
+}
+// The attributes of an element, whose text starts at `start` of the document.
+function parseXmlAttributes(attributeText, elementName, source, start) {
   const attrs = Object.create(null);
   const attribute = /([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/y;
   let at = 0;
   while (at < attributeText.length) {
+    const before = at;
     while (at < attributeText.length && /\s/.test(attributeText[at])) at++;
     if (at === attributeText.length) break;
+    assertAttributeStart(source, start + at, at > before);
     attribute.lastIndex = at;
     const parsed = attribute.exec(attributeText);
     if (!parsed) fail(`Malformed attributes on ${elementName}`, 400, 'InvalidRequest');
     // An attribute named twice is not well-formed XML.
     if (Object.hasOwn(attrs, parsed[1])) fail(`Duplicate attribute on ${elementName}`, 400, 'InvalidRequest');
-    attrs[parsed[1]] = xmlDecode(parsed[2] ?? parsed[3]);
     at = attribute.lastIndex;
+    const raw = parsed[2] ?? parsed[3];
+    attrs[parsed[1]] = decodeAttributeValue(raw, source, start + at - 1 - raw.length);
   }
   return attrs;
 }
@@ -337,7 +393,7 @@ function closeXmlElement(token, stack) {
   const closed = stack.pop();
   if (closed.children.length) spacingOf(closed).after = spacingOf(closed).pending;
 }
-function appendXmlToken(token, stack, maxDepth) {
+function appendXmlToken(token, stack, maxDepth, source, start) {
   if (token.startsWith('</')) {
     closeXmlElement(token, stack);
     return;
@@ -350,8 +406,9 @@ function appendXmlToken(token, stack, maxDepth) {
   }
   if (!token.startsWith('<')) {
     if (stack.length === 1 && token.trim()) fail('Unexpected text outside FetchXML', 400, 'InvalidRequest');
-    stack.at(-1).text = (stack.at(-1).text ?? '') + xmlDecode(token);
-    spacingOf(stack.at(-1)).pending += xmlDecode(token);
+    const text = decodeAt(token, source, start);
+    stack.at(-1).text = (stack.at(-1).text ?? '') + text;
+    spacingOf(stack.at(-1)).pending += text;
     return;
   }
   const match = /^<([\w:-]+)/.exec(token);
@@ -359,7 +416,8 @@ function appendXmlToken(token, stack, maxDepth) {
   const content = token.slice(match[0].length, -1).trimEnd();
   const selfClosing = content.endsWith('/');
   const attributeText = selfClosing ? content.slice(0, -1) : content;
-  const node = { name: match[1], attrs: parseXmlAttributes(attributeText, match[1]), children: [], text: '' };
+  const attrs = parseXmlAttributes(attributeText, match[1], source, start + match[0].length);
+  const node = { name: match[1], attrs, children: [], text: '' };
   const parent = spacingOf(stack.at(-1));
   spacingOf(node).before = parent.pending;
   parent.pending = '';
@@ -383,10 +441,12 @@ export function parseXmlDocument(source, { root, maxDepth = FETCH_LIMITS.xmlDept
   if (/<!DOCTYPE|<!ENTITY/i.test(source))
     fail('FetchXML declarations and external entities are not supported', 400, 'InvalidRequest');
   const document = { name: '#document', attrs: {}, children: [] };
-  const stack = [document];
-  for (const token of xmlTokens(String(source))) {
-    if (token.startsWith('<!--') || token.startsWith('<?')) continue;
-    appendXmlToken(token, stack, maxDepth);
+  const stack = [document],
+    text = String(source);
+  let start = 0;
+  for (const token of xmlTokens(text)) {
+    if (!token.startsWith('<!--') && !token.startsWith('<?')) appendXmlToken(token, stack, maxDepth, text, start);
+    start += token.length;
   }
   if (stack.length !== 1 || document.children.length !== 1 || (root && document.children[0].name !== root))
     fail(
@@ -401,8 +461,9 @@ export function parseXmlDocument(source, { root, maxDepth = FETCH_LIMITS.xmlDept
 
 // Never restart matching inside an unterminated tag/comment. Each input character
 // is scanned once, including quoted '>' values and malformed adversarial XML.
-function scanXmlTag(source, at) {
-  let quote = null;
+function scanXmlTag(source, start) {
+  let at = start,
+    quote = null;
   for (at++; at < source.length; at++) {
     const char = source[at];
     if (quote) {
@@ -411,10 +472,23 @@ function scanXmlTag(source, at) {
     else if (char === '>') {
       at++;
       break;
-    } else if (char === '<') fail('Malformed FetchXML element', 400, 'InvalidRequest');
+    } else if (char === '<') failXmlTag(source, start, 'Malformed FetchXML element');
   }
-  if (source[at - 1] !== '>' || quote) fail('Unterminated FetchXML element', 400, 'InvalidRequest');
+  if (source[at - 1] !== '>' || quote) failXmlTag(source, start, 'Unterminated FetchXML element');
   return at;
+}
+// A quote inside a value moves the end of the tag, so the fault of an attribute comes first when there is one.
+function failXmlTag(source, start, message) {
+  const name = /^<([\w:-]+)/.exec(source.slice(start, start + 256));
+  if (name) {
+    const attributes = start + name[0].length;
+    try {
+      parseXmlAttributes(source.slice(attributes), name[1], source, attributes);
+    } catch (error) {
+      if (error.details?.malformedXml) throw error;
+    }
+  }
+  fail(message, 400, 'InvalidRequest');
 }
 
 /* NOSONAR: single-pass routine, splitting it would change shared state */ function* xmlTokens(source) {

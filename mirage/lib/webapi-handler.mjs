@@ -2800,7 +2800,10 @@ function fetchTotalRequested(xml) {
 // A FetchXML text that does not parse, or a condition naming an alias the query does not have, is the portal's own
 // failure: 500 9004010A (dec17-portal spare-more fetchxml-malformed and fetchxml-unknown-alias, runs a and b).
 function unreadableFetch(cause) {
-  const malformed = cause?.code === 'InvalidRequest' && /^(?:Malformed|Unterminated) FetchXML/.test(cause.message);
+  // `<` in an attribute value: live 2026-12-22.
+  const malformed =
+    cause?.code === 'InvalidRequest' &&
+    (cause.details?.malformedXml === true || /^(?:Malformed|Unterminated) FetchXML/.test(cause.message));
   const alias = cause?.code === 'InvalidFetchXml' && cause.details?.innerCode === '0x8004110a';
   // A column the table does not have, as an attribute or in a condition (dec17-portal r6-spare-fetch-a-1797654827444 and
   // r6-spare-fetch-b-1797654899301 fetchxml-portal-unknown-column).
