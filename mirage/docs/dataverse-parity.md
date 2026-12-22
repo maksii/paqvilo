@@ -177,6 +177,11 @@ gets three more changes, which `q.xml` shows:
   means false: a join then returns the root row once per joined row. Add `distinct="true"` where a page needs each row once.
 - The operator `neq` becomes `ne`, which means the same.
 
+When a joined table has only Parent permissions that lead to a Contact permission, `q.xml` also shows that path as a filter
+in the join: a `link-type="any"` link to the parent table and an inner link to `contact`. The rows are the same without it.
+Mirage writes the filter when the visitor's contact row exists in the local data. Joined tables with other scopes were not
+recorded; their rows are checked, but `q.xml` does not show how.
+
 A scoped read (every grant that applies is something other than Global) returns each row once. Subgrids, Liquid and the
 portal Web API `fetchXml` option send `distinct="true"`, whatever the query says, so overlapping permission paths add no
 duplicate rows. The row count, the page count and `MoreRecords` follow. A query that says `distinct="false"` reports
@@ -192,6 +197,7 @@ joined row.
 | `count`, `page`, `distinct` and `ne` in `q.xml` of a query without an aggregate  | Recorded 2026-12-22, two runs |
 | `count`, `page` and `distinct` in `q.xml` of an aggregate Liquid query           | Recorded 2026-12-22, two runs |
 | A join under Global, Contact and Parent permissions, with and without `distinct` | Recorded 2026-12-22, two runs |
+| The Parent permission of a joined table in `q.xml`                               | Recorded 2026-12-22           |
 | A join from a Global table to a table with a scoped permission                   | Not recorded: read as Global  |
 | Contact, account and self scopes without a parent                                | Inferred: no join adds a row  |
 
@@ -532,8 +538,9 @@ finds the empty rows, and `ne` and `not-in` include them (recorded 2026-12-22, t
 column from visitors only under enhanced authorization.
 
 In the Dataverse Web API's `fetchXml` and in plug-in queries, a FetchXML or `QueryExpression` condition on a hidden column
-matches no row, also with `null` and `not-null` and in a comparison of two columns (`valueof`). Another branch of an `or`
-filter can still match (recorded). A visitor under enhanced authorization follows the same rule, in Liquid `fetchxml` and in
+matches no row, also with `null` and `not-null` and in a comparison of two columns (`valueof`). `$filter` of the Dataverse
+Web API does the same, also with `eq null`, `ne` and `not contains`, and `$orderby` ignores the column. Another branch of an
+`or` filter can still match (recorded). A visitor under enhanced authorization follows the same rule, in Liquid `fetchxml` and in
 the portal Web API with `fetchXml`, `$filter`, `$apply` and the filter of an `$expand`. This case was not recorded; it
 follows the Dataverse recording, because it tells the visitor nothing about the column. A hidden column has no value in an
 order, a join or a `distinct` query either, and an aggregate or a group of it is refused.

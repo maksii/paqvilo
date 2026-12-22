@@ -123,6 +123,7 @@ Then check the lists below for what your project uses.
   argument, after an `assign` with a filter and as an `include` parameter: `a&b` breaks such a query, and a visitor can change
   it. Add `escape` there too. See
   [Text from the request and the user](../mirage/docs/liquid-parity.md#text-from-the-request-and-the-user).
+- `json` prints a text of the request or of `user` without quotation marks, also after an `assign`, as a hosted site does.
 - After a plain `assign`, a value equals only its encoded text (`'a&amp;b'`). Compare `request.params.x` directly, or
   compare the encoded text.
 - A loop over `request.params` prints no names and no values. Read each parameter by its name. `request.params | json` no
@@ -148,13 +149,14 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   `not-begin-with`, `not-end-with` and `not-in` return rows with an empty column too. Add a `not-null` condition where
   a page or plug-in must not get them. In the Dataverse Web API's `fetchXml`, in plug-in queries and in reads of a
   portal visitor under enhanced authorization, a condition on a column that column security hides now matches no row,
-  also with `null` and `not-null`.
+  also with `null` and `not-null`. `$filter` in the Dataverse Web API follows the same rule.
 - FetchXML that is not well-formed is refused, such as a `<` in an attribute value. Write `&lt;`.
 - A scoped portal read returns each row once. Remove code that filters repeated rows and correct tests that count
   them. The finding `PERMISSION_QUERY_DISTINCT_FORCED` replaces `PERMISSION_QUERY_ROW_MULTIPLICATION`.
 - A Liquid `fetchxml` query with a join under a Global permission can return a row once per joined row. Add
   `distinct="true"` where needed. In tests that compare `q.xml`, expect that a query granted by a permission also
-  gets `count="5000"` and `page="1"` when it names no page size or page, and that `neq` is written as `ne`.
+  gets `count="5000"` and `page="1"` when it names no page size or page, and that `neq` is written as `ne`. A joined table
+  under Parent permissions of a contact shows them as a filter in its `link-entity`.
 - A plug-in step on a portal `/_api` read receives a `FetchExpression`.
 - A portal FetchXML query that uses a column of a table without the Web API enabled answers 403 `90040101`, not 404.
 - A portal FetchXML answer also contains a column that the query uses only for ordering. Correct tests that compare whole
@@ -171,6 +173,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   first value of a column stays. A state counts only when the last entry and an earlier one carry it: in the last entry alone
   it answers 400, elsewhere it is ignored. `UpsertMultiple` merges the entries of an existing row the same way and answers 412
   for a new row named twice.
+- A SOAP client that reads the XML itself finds no `i:type` on the `ExecuteResult` of a generic `OrganizationRequest`.
+  Read `ResponseName`. An SDK client needs no change.
 - Send both `scheduledstart` and `scheduledend` when you move an appointment.
 - A Web API operation of Dataverse or Dynamics 365 that is not simulated, such as `CloseIncident`, answers 501 instead of 404.
 - The `managedidentity.subjectscope` label of value 1 is `EnviornmentScope`, as the table reference spells it.

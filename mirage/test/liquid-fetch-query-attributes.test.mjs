@@ -136,6 +136,46 @@ test('an aggregate names its page, takes distinct from a scoped table and counts
   assert.deepEqual(run('global', count('widget', byKind)), ['2,2,1', false]);
 });
 
+const PARENT_FILTER =
+  '<filter type="and"><filter type="or"><link-entity name="widget" from="widgetid" to="widgetref" link-type="any">' +
+  '<link-entity name="contact" from="contactid" to="owner" link-type="inner"><filter>' +
+  '<condition attribute="contactid" operator="eq" value="person" /></filter></link-entity></link-entity></filter></filter>';
+function withContact(permissions) {
+  const store = joined(permissions);
+  store.state.mappings.contact = { entitySet: 'contacts', idColumn: 'contactid', fields: {} };
+  store.state.tables.contact = [{ contactid: 'person' }];
+  return store;
+}
+const linkOf = (xml) =>
+  /<link-entity name="part"[^>]*?(?:\/>|>.*<\/link-entity>)/s.exec(xml)[0].replaceAll(/>\s+</g, '><');
+
+test('q.xml writes the Parent permission of a joined table into its link, and the rows stay', () => {
+  const store = withContact('parent');
+  const written = `${parts.replace('/>', '>')}${PARENT_FILTER}</link-entity>`;
+  const result = store.fetchXml(query('', parts), reader, liquid);
+  assert.equal(linkOf(result.xml), written);
+  assert.equal(linkOf(store.previewPermissionFetchXml(query('', parts), reader, liquid).xml), written);
+  assert.equal(result.entities.map((row) => row.name).join(','), 'W1,W2');
+  const count = `<fetch aggregate="true"><entity name="widget"><attribute name="widgetid" aggregate="count" alias="n"/>${parts}</entity></fetch>`;
+  const [counted] = store.fetchXml(count, reader, liquid).entities;
+  assert.equal(counted.n?.value ?? counted.n, 4);
+});
+
+// @test-kind contract: only the recorded shape is written: a joined table under a Global permission and the portal Web API keep their link, and so does a visitor whose contact has no row, because the filter would hide rows the permissions allow
+test('the link of a joined table stays as written outside the recorded case', () => {
+  for (const [permissions, lane] of [
+    ['global', liquid],
+    ['contact', liquid],
+    ['parent', webApi],
+  ]) {
+    const { xml } = withContact(permissions).fetchXml(query('', parts), reader, lane);
+    assert.doesNotMatch(linkOf(xml), /<filter/, permissions);
+  }
+  const alone = joined('parent').fetchXml(query('', parts), reader, liquid);
+  assert.doesNotMatch(linkOf(alone.xml), /<filter/);
+  assert.equal(alone.entities.map((row) => row.name).join(','), 'W1,W2');
+});
+
 // @test-kind contract: a count, page or top the author wrote stays as written, and only a granted query of the Liquid tag gets the page
 test('authored paging, refused queries and other portal reads keep their attributes', () => {
   const store = siteStore();
