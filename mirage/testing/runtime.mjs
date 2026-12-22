@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createPortalSession } from './sessions.mjs';
 import { createPersonaSession } from './personas.mjs';
 import { eventLineParts } from './event-line.mjs';
+import { CONNECTION_LOST, runtimeFailure } from './transport-failure.mjs';
 
 function requestError(status, value, label = 'Local runtime request') {
   const detail = value?.error?.message ?? value?.message ?? (typeof value?.error === 'string' ? value.error : '');
@@ -37,8 +38,12 @@ async function mirageStatus(request, origin) {
   );
 }
 
-// Socket failures after the runtime accepted the connection (undici and Node codes).
-const CONNECTION_LOST = new Set(['UND_ERR_SOCKET', 'UND_ERR_CLOSED', 'ECONNRESET', 'EPIPE', 'ECONNABORTED']);
+// Why identifyMirage found no Mirage: no answer in time, no answer at all, or an answer of something else.
+function identityFailureCode({ state, detail }) {
+  if (state !== 'no-answer') return 'RuntimeNotMirage';
+  if (CONNECTION_LOST.has(detail)) return 'RuntimeConnectionLost';
+  return /TimeoutError|in time/.test(detail ?? '') ? 'RuntimeTimeout' : 'RuntimeUnreachable';
+}
 
 // An unknown trace or span answers null, like the in-process trace store.
 const unretained = (error) => {
@@ -203,33 +208,13 @@ export async function connectRuntime({
       return assign();
     }
   };
-  // A fetch TypeError named for what happened instead of a bare "fetch failed": a connection the runtime accepted and
-  // then closed or reset (undici `terminated`, UND_ERR_SOCKET, ECONNRESET, EPIPE; any failure while reading a body) is
-  // RuntimeConnectionLost; no connection at all (refused, unresolvable, a bad port) is RuntimeUnreachable.
-  const lost = (cause) =>
-    cause?.message === 'terminated' || CONNECTION_LOST.has(cause?.code) || CONNECTION_LOST.has(cause?.cause?.code);
-  const unreachable = () =>
-    givenOrigin
-      ? `No Mirage runtime answers at ${origin}, the given origin; start the runtime there or give the origin of a running one.`
-      : `No Mirage runtime answers at ${origin}; start one or pass --origin.`;
-  const fetchFailure = (cause, { reading = false } = {}) =>
-    reading || lost(cause)
-      ? Object.assign(
-          new Error(`The Mirage runtime at ${origin} closed the connection before the response completed.`, { cause }),
-          { code: 'RuntimeConnectionLost' },
-        )
-      : Object.assign(new Error(unreachable(), { cause }), { code: 'RuntimeUnreachable' });
-  const reach = (url, init) =>
-    fetchImpl(url, init).catch((error) => {
-      if (init.signal?.aborted || !(error instanceof TypeError)) throw error;
-      throw fetchFailure(error);
-    });
-  // A response body, with a connection lost while reading it reported as RuntimeConnectionLost.
-  const bodyOf = (response, read, signal) =>
-    response[read]().catch((error) => {
-      if (signal?.aborted || !(error instanceof TypeError)) throw error;
-      throw fetchFailure(error, { reading: true });
-    });
+  // Transport failures are named for what happened instead of a bare "fetch failed" (transport-failure.mjs). `context`
+  // is the client deadline of the call, or the signal that stops it on purpose.
+  const named = (context) => (error) => {
+    throw runtimeFailure(error, { origin, givenOrigin, ...context });
+  };
+  const reach = (url, init, context) => fetchImpl(url, init).catch(named(context ?? { signals: [init.signal] }));
+  const bodyOf = (response, read, context) => response[read]().catch(named({ ...context, reading: true }));
   const decodeResponse = (response, text, captureReport) => {
     let value = null;
     try {
@@ -255,25 +240,30 @@ export async function connectRuntime({
     // Status carries the current CSRF token without a full implementation-evidence walk. Explicit
     // state() calls retain that fresh evidence contract independently of configuration writes.
     if (method !== 'GET') headers['x-sim-csrf'] = (await request('/status')).csrf;
-    const signal = requestTimeoutMs > 0 ? AbortSignal.timeout(requestTimeoutMs) : undefined;
+    const deadline = requestTimeoutMs > 0 ? AbortSignal.timeout(requestTimeoutMs) : undefined;
+    const limit = { deadline, timeoutMs: requestTimeoutMs };
     try {
-      const response = await reach(`${origin}/_sim/api${route}`, {
-        method,
-        headers: {
-          ...(cookie ? { cookie } : {}),
-          ...headers,
-          ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+      const response = await reach(
+        `${origin}/_sim/api${route}`,
+        {
+          method,
+          headers: {
+            ...(cookie ? { cookie } : {}),
+            ...headers,
+            ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+          },
+          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+          redirect: 'error',
+          ...(deadline ? { signal: deadline } : {}),
         },
-        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-        redirect: 'error',
-        ...(signal ? { signal } : {}),
-      });
+        limit,
+      );
       if (response.status === 204) return null;
       // A body that is not JSON reads as null; a connection lost mid-body is RuntimeConnectionLost.
-      const text = await bodyOf(response, 'text', signal);
+      const text = await bodyOf(response, 'text', limit);
       return decodeResponse(response, text, captureReport);
     } catch (cause) {
-      if (captureReport && signal?.aborted)
+      if (captureReport && deadline?.aborted)
         throw Object.assign(
           new Error(
             `Shell capture client stopped waiting after ${requestTimeoutMs} ms. Increase captureShell(path, { timeoutMs }) or capture-shell --timeout <milliseconds> (0 disables the timeout). The server may still be working.`,
@@ -415,7 +405,7 @@ export async function connectRuntime({
       const answer = await identifyMirage(origin, { timeout: timeoutMs || 30_000 });
       if (answer.state === 'mirage') return answer.identity;
       throw Object.assign(new Error(`No Mirage identity at ${origin}: ${answer.detail ?? answer.state}.`), {
-        code: answer.state === 'no-answer' ? 'RuntimeUnreachable' : 'RuntimeNotMirage',
+        code: identityFailureCode(answer),
       });
     },
     state: ({ summary = false } = {}) => request(`/state${summary ? '?summary=1' : ''}`),
@@ -489,10 +479,15 @@ export async function connectRuntime({
         );
       const body = { contactId, ...(roles !== undefined ? { roles } : {}) };
       if (context) {
-        const response = await context.request.post(`${origin}/_sim/api/session/sign-in`, {
-          headers: { 'x-sim-csrf': state.csrf },
-          data: body,
-        });
+        let response;
+        try {
+          response = await context.request.post(`${origin}/_sim/api/session/sign-in`, {
+            headers: { 'x-sim-csrf': state.csrf },
+            data: body,
+          });
+        } catch (error) {
+          named()(error);
+        }
         if (!response.ok())
           throw requestError(response.status(), await response.json().catch(() => null), 'Local sign-in');
         return response.json();
