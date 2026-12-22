@@ -78,7 +78,7 @@ test('streamed presets retain CRUD, query, FetchXML, isolated rollback, checkpoi
   await store.init();
   await store.applyPreset('invented', { returnSnapshot: false });
   assert.ok(pagedRecordsOf(store.state.tables.item));
-  assert.match(await fs.readFile(file, 'utf8'), /^\{"\$paqvilo":"mirage-state-journal-v2"\}/);
+  assert.match(await fs.readFile(file, 'utf8'), /^\{"\$paqvilo":"mirage-state-journal-v3"\}/);
   assert.equal(store.get('items', 'row-5000', admin).name, 'Invented 5000');
   assert.deepEqual(
     store.query('items', { $select: 'name', $filter: 'quantity ge 5998' }, admin).value.map((row) => row.name),

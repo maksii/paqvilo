@@ -1884,7 +1884,12 @@ export async function createSimulator(options) {
     );
   startupPhase('state-restore');
   bootstrapStageAt = performance.now();
-  if (!sharedOrganization) await store.init({ restoredState, restoredStorage });
+  if (!sharedOrganization)
+    await store.init({
+      restoredState,
+      restoredStorage,
+      importDiagnostics: (initial ?? bootstrapState).simulator?.importDiagnostics,
+    });
   // eslint-disable-next-line no-useless-assignment -- Release bootstrap snapshots before long-lived route closures.
   restoredState = restoredStorage = undefined; // NOSONAR: reviewed, a rewrite would not preserve behaviour
   bootstrapTimings.stateRestoreMs =
@@ -2021,7 +2026,8 @@ export async function createSimulator(options) {
       { isolated: true },
     );
   } else {
-    await store.initialize(() => replaceCompiledState(store.state));
+    // The organization adds again what this stage resets; its stage saves both.
+    await store.initialize(() => replaceCompiledState(store.state), { deferSave: true });
     await organizationHost.loadCanvas();
   }
   bootstrapTimings.stateCompositionMs = Math.round(performance.now() - bootstrapStageAt);
@@ -2345,6 +2351,7 @@ export async function createSimulator(options) {
           await attempt(() => companions.close());
         }
         await attempt(() => organizationHost.close());
+        await attempt(() => store.stopCompaction());
         await attempt(() => store.closeRecordStorage());
       }
       events.end();

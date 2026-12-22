@@ -7,6 +7,7 @@ import { createChangeLog } from './dataverse-changes.mjs';
 import { hashSecret, verifySecret } from './dataverse-auth.mjs';
 import { seedManagedIdentityRows } from './dataverse-managed-identity.mjs';
 import { pagedRecordsOf } from './record-tables.mjs';
+import { untrackedEntries } from './state-tracking.mjs';
 import { createOperationRegistry } from './dataverse-operations.mjs';
 import { createServiceProtection } from './dataverse-limits.mjs';
 import { mergedGlobalOptionSets, fieldsWithStandard } from './dataverse-standard.mjs';
@@ -163,7 +164,7 @@ function extensionDiagnostics(forward) {
 
 function maxRowVersion(state) {
   let max = 0;
-  for (const rows of Object.values(state.tables ?? {})) {
+  for (const [, rows] of untrackedEntries(state.tables ?? {})) {
     const stored = pagedRecordsOf(rows);
     if (stored) {
       max = Math.max(max, stored.maximumVersion());
@@ -185,7 +186,7 @@ export async function createOrganizationRuntime(options) {
     // business dataset, even during an unchanged-state restart. No listener is
     // published until this commits; failed composition restores the old state.
     const compose = async () => (organization = await composeOrganizationRuntime(options));
-    if (options.initializing) return await options.store.initialize(compose);
+    if (options.initializing) return await options.store.initialize(compose, { deferSave: options.deferSave });
     return await options.store.transact(compose, {
       isolated: true,
       cloneResult: false,

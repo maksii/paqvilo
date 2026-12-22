@@ -668,6 +668,7 @@ function profileDefaultLocation({ setup, project }) {
         await cleanup(() => companions.close());
       }
       await cleanup(() => organizationHost.close());
+      await cleanup(() => store.stopCompaction());
       await cleanup(() => store.closeRecordStorage());
       adminServer?.closeAllConnections();
       await adminStopped;
@@ -679,7 +680,7 @@ function profileDefaultLocation({ setup, project }) {
   const restoreAndCompose = async () => {
     let stageAt = performance.now();
     startupPhase('state-restore');
-    await store.init();
+    await store.init({ importDiagnostics: (options.initial?.simulator ?? boot.state.simulator)?.importDiagnostics });
     bootstrapTimings.stateRestoreMs = Math.round(performance.now() - stageAt);
     stageAt = performance.now();
     bootstrapTimings.stateRestore = {
@@ -693,23 +694,27 @@ function profileDefaultLocation({ setup, project }) {
     profile = await loadProfile();
     await organizationHost.loadCanvas();
     // Keep the existing checkpoint intact if the selected pack disappeared or fails to load.
-    await store.initialize(async () => {
-      await store.replaceState(
-        applySolutionData(store.state, sources.solutionData, {
-          ...solutionDataOptions(sources),
-          owned: store.isInitializing(),
-        }),
-        {
-          returnSnapshot: false,
-          cloneInput: false,
-          skipSaveIfUnchanged: true,
-        },
-      );
-      const presetAt = performance.now();
-      startupPhase('preset');
-      if (startupPreset.applied) await store.applyPreset(options.preset, { returnSnapshot: false, startup: true });
-      bootstrapTimings.presetMs = Math.round(performance.now() - presetAt);
-    });
+    await store.initialize(
+      async () => {
+        await store.replaceState(
+          applySolutionData(store.state, sources.solutionData, {
+            ...solutionDataOptions(sources),
+            owned: store.isInitializing(),
+          }),
+          {
+            returnSnapshot: false,
+            cloneInput: false,
+            skipSaveIfUnchanged: true,
+          },
+        );
+        const presetAt = performance.now();
+        startupPhase('preset');
+        if (startupPreset.applied) await store.applyPreset(options.preset, { returnSnapshot: false, startup: true });
+        bootstrapTimings.presetMs = Math.round(performance.now() - presetAt);
+        // The organization and the source components add again what this stage resets; the last stage saves them all.
+      },
+      { deferSave: true },
+    );
     bootstrapTimings.stateCompositionMs = Math.round(performance.now() - stageAt) - bootstrapTimings.presetMs;
   };
   try {
@@ -722,6 +727,7 @@ function profileDefaultLocation({ setup, project }) {
     startupPhase('organization');
     organization = await organizationHost.createOrganization({
       initializing: true,
+      deferSave: true,
       settings: liveSettings,
       change,
       schema: () => sources.schema,

@@ -1784,6 +1784,7 @@ function hostLifecycle(c) {
           message: String(args[0]?.message ?? args[0]),
         }),
       initializing = false,
+      deferSave = false,
     }) {
       if (c.pluginOutbound.entraAuthority && !settings.enabled)
         throw new Error('pluginOutbound.entraAuthority requires the local Dataverse API listener.');
@@ -1792,6 +1793,7 @@ function hostLifecycle(c) {
       c.organization = await createOrganizationRuntime({
         store,
         initializing,
+        deferSave,
         settings,
         change,
         schema,
