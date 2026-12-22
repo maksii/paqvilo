@@ -1,6 +1,7 @@
 // @test-kind contract: Paqvilo's ${origin} placeholder in pluginOutbound.rewrites[].to and environmentVariables, the runtime's own loopback origin
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { createSimulator } from '../server.mjs';
@@ -195,6 +196,58 @@ test('${origin} opens no destination outside loopback', async (t) => {
     () => parseSetting('pluginOutbound', { rewrites: [{ from: '${origin}/', to: 'http://127.0.0.1/' }] }),
     /pluginOutbound\.rewrites\[0\]\.from/,
   );
+});
+
+for (const [host, options] of [
+  ['Power Pages', {}],
+  ['standalone', { sourceDir: undefined, runtime: { kind: 'dataverse-api' }, dataverse: { port: 0, tls: false } }],
+])
+  test(`a deployment profile file names the origin of the ${host} host with \${origin}`, async (t) => {
+    const { app, root } = await start(t, (folder) => {
+      writeFileSync(
+        path.join(folder, 'local.json'),
+        JSON.stringify({ EnvironmentVariables: [{ SchemaName: VARIABLE, Value: '${origin}/profile' }] }),
+      );
+      return {
+        ...options,
+        projectRoot: folder,
+        pluginOutbound: undefined,
+        environmentVariables: undefined,
+        deploymentProfiles: { default: 'local', profiles: { local: { environmentVariables: 'local.json' } } },
+      };
+    });
+    assert.equal(variableOf(app), `${originOf(app)}/profile`);
+    assert.match(readFileSync(path.join(root, 'local.json'), 'utf8'), /\$\{origin\}/);
+  });
+
+test('a deployment profile selected later resolves ${origin} to the port in use', async (t) => {
+  const { app } = await start(t, (folder) => {
+    for (const [name, value] of [
+      ['plain', 'https://functions.invalid/'],
+      ['local', '${origin}/profile'],
+    ])
+      writeFileSync(
+        path.join(folder, `${name}.json`),
+        JSON.stringify({ EnvironmentVariables: [{ SchemaName: VARIABLE, Value: value }] }),
+      );
+    return {
+      projectRoot: folder,
+      pluginOutbound: undefined,
+      environmentVariables: undefined,
+      deploymentProfiles: {
+        default: 'plain',
+        profiles: { plain: { environmentVariables: 'plain.json' }, local: { environmentVariables: 'local.json' } },
+      },
+    };
+  });
+  assert.equal(variableOf(app), 'https://functions.invalid/');
+  const response = await fetch(app.url + '/_sim/api/environment/profiles', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json', 'x-sim-csrf': app.csrf },
+    body: JSON.stringify({ profile: 'local' }),
+  });
+  assert.equal(response.status, 200, await response.text());
+  assert.equal(variableOf(app), `${originOf(app)}/profile`);
 });
 
 test('a start that fails before it listens releases the port it reserved', async () => {

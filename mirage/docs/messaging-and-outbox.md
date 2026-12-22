@@ -188,6 +188,8 @@ connector ID for an action without a reference. Read the entries with `GET /_sim
   value. A card is stored as its JSON text. The action answers `{ id }` with the entry ID.
 - **Mail.** `to`, `cc` and `bcc` are split at `;` (the Mail connector also at `,`). Attachments follow the
   [attachment rules](#outbox). The action answers no content.
+- **Parameters.** The names follow the connector reference. No recorded export confirms them for the deprecated actions,
+  such as `SendEmail` or `PostMessageToChannel`. If a flow of yours uses other names, the send fails as described below.
 - **Failures.** A send without a recipient, message or (mail) subject fails with 400 and records nothing.
 - Other actions of these connectors, the ones that wait for a response included, stay unsupported. Mock or disable
   them, or serve them with a [pack connector](operations.md#connections-and-connectors).

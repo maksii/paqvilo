@@ -102,6 +102,20 @@ test('a scheduled message stays invisible until it is due', async () => {
   assert.equal((await bus.receive('fx-orders', { mode: 'receiveAndDelete' }))[0].body.n, 1);
 });
 
+test('a cancelled number of a replaced state does not keep a new scheduled message from being cancelled', async () => {
+  const { bus, store, clock } = busFixture();
+  const schedule = () => bus.send('fx-orders', { n: 1 }, { scheduledEnqueueTime: new Date(clock.now() + 60_000) });
+  const empty = structuredClone(store.state);
+  const { sequenceNumber } = await schedule();
+  await bus.cancelScheduled('fx-orders', [sequenceNumber]);
+  await bus.cancelScheduled('fx-orders', [sequenceNumber]); // cancelling twice succeeds
+  await store.replaceState(empty);
+  assert.equal((await schedule()).sequenceNumber, sequenceNumber, 'the numbers start again');
+  await bus.cancelScheduled('fx-orders', [sequenceNumber]);
+  assert.deepEqual(bus.peek('fx-orders'), []);
+  await assert.rejects(bus.cancelScheduled('fx-orders', [sequenceNumber + 1]), { code: 'MessageNotFound' });
+});
+
 test('send is idempotent by messageId while the bus holds the message', async () => {
   const { bus } = busFixture();
   const first = await bus.send('fx-orders', { n: 1 }, { messageId: 'dup' });

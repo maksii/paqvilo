@@ -251,6 +251,8 @@ export async function sourceOrganizationExtensions({
           prepareRuntime,
           timeoutMs: timeoutMs,
           uploadedAssemblies,
+          // The workflow extension, which installs later, runs the designer steps of a custom process action.
+          processActionSteps: (request) => api.processActionSteps?.(request),
         },
       );
       syncCustomApis = installation.sync;

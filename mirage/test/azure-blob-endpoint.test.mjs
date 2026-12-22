@@ -81,6 +81,38 @@ test('conflicts, conditions, ranges and missing resources answer as the service 
 });
 
 // @test-kind observation: index tag rules recorded from Azure Blob Storage with its .NET client on 2026-12-22.
+test('a search by tags pages through containers whose names share a beginning', async (t) => {
+  const { blob } = await startEndpoints(t);
+  const headers = { ...text, 'x-ms-tags': 'state=open' };
+  for (const container of ['abc', 'abc-d', 'abc0']) {
+    await blob('PUT', `/${container}?restype=container`);
+    for (const name of ['1', '2']) await blob('PUT', `/${container}/${name}`, { headers, body: 'x' });
+  }
+  const where = encodeURIComponent(`"state" = 'open'`);
+  const found = [];
+  let marker = '';
+  do {
+    const page = await blob('GET', `/?comp=blobs&where=${where}&maxresults=1&marker=${marker}`);
+    found.push(`${names(page.text, 'ContainerName')}/${names(page.text, 'Name')}`);
+    [marker] = names(page.text, 'NextMarker');
+  } while (marker);
+  assert.deepEqual(found, ['abc-d/1', 'abc-d/2', 'abc/1', 'abc/2', 'abc0/1', 'abc0/2']);
+});
+
+test('a blob may have the name of a prototype property', async (t) => {
+  const { blob } = await withContainer(t);
+  for (const name of ['__proto__', 'constructor']) {
+    const headers = { ...text, 'x-ms-tags': 'state=open', 'x-ms-meta-Owner': 'Contoso' };
+    await blob('PUT', `/orders/${name}`, { headers, body: name });
+    const got = await blob('GET', `/orders/${name}`);
+    assert.deepEqual([got.text, got.headers['x-ms-meta-owner'], got.headers['x-ms-tag-count']], [name, 'Contoso', '1']);
+  }
+  const found = await blob('GET', `/?comp=blobs&where=${encodeURIComponent(`"state" = 'open'`)}`);
+  assert.deepEqual(names(found.text, 'Name'), ['__proto__', 'constructor']);
+  assert.equal((await blob('DELETE', '/orders/__proto__')).status, 202);
+  assert.equal((await blob('GET', '/orders/__proto__')).status, 404);
+});
+
 test('index tags replace each other, keep the ETag and act as conditions', async (t) => {
   const { blob } = await withContainer(t);
   const { etag } = (await blob('PUT', '/orders/a', { headers: { ...text, 'x-ms-tags': 'state=open&n=1' }, body: 'x' }))

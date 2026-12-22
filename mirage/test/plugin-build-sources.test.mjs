@@ -120,6 +120,145 @@ test('files a project links from elsewhere belong to it', async (t) => {
   assert.deepEqual(await stale(), []);
 });
 
+const sdk = (content) =>
+  `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><AssemblyName>Contoso.A</AssemblyName></PropertyGroup>${content}</Project>`;
+const uncertain = async (fixture) =>
+  (await fixture.diagnostics())
+    .filter(({ code }) => code === 'PLUGIN_ASSEMBLY_BUILD_UNCERTAIN')
+    .map((note) => [path.basename(note.file), path.basename(note.sourceFile), note.severity]);
+
+test('a nested Directory.Build.props can import the one above it', async (t) => {
+  const { diagnostics, edit } = await project(t, {
+    files: {
+      'src/Directory.Build.props':
+        '<Project><PropertyGroup><DefaultItemExcludes>$(DefaultItemExcludes);Samples/**</DefaultItemExcludes></PropertyGroup></Project>',
+      'src/B/Directory.Build.props':
+        "<Project><Import Project=\"$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))\" /></Project>",
+      'src/B/Samples/One.cs': 'class One { }\n',
+    },
+  });
+  edit('src/B/Samples/One.cs');
+  const doubts = (await diagnostics()).filter(({ code }) => /BUILD_(?:STALE|UNCERTAIN)/.test(code));
+  assert.deepEqual(doubts, []);
+});
+
+test('a file the project removes from its build never makes the build stale', async (t) => {
+  for (const [name, content, more = {}] of [
+    ['Compile Remove', '<ItemGroup><Compile Remove="Samples\\**\\*.cs;Old?.cs" /></ItemGroup>'],
+    [
+      'default excludes',
+      '<PropertyGroup><DefaultItemExcludes>$(DefaultItemExcludes);samples/**;Old1.cs</DefaultItemExcludes></PropertyGroup>',
+    ],
+    [
+      'no default files',
+      '<PropertyGroup><EnableDefaultCompileItems>false</EnableDefaultCompileItems></PropertyGroup><ItemGroup><Compile Include="**/*.cs" Exclude="Samples/**;Old1.cs" /></ItemGroup>',
+    ],
+    [
+      'Directory.Build.targets',
+      '',
+      {
+        'src/Directory.Build.targets':
+          '<Project><ItemGroup><Compile Remove="Samples/**;Old1.cs" /></ItemGroup></Project>',
+      },
+    ],
+    [
+      'a property of Directory.Build.props',
+      '<ItemGroup><Compile Remove="$(LeftOut)/**;Old1.cs" /></ItemGroup>',
+      {
+        'src/Directory.Build.props':
+          '<Project><Import Project="build/names.props" Condition="Exists(\'$(MSBuildThisFileDirectory)build/names.props\')" /></Project>',
+        'src/build/names.props':
+          "<Project><PropertyGroup><LeftOut Condition=\"'$(LeftOut)' == ''\">Samples</LeftOut></PropertyGroup></Project>",
+      },
+    ],
+    [
+      'no SDK',
+      null,
+      {
+        'src/A/A.csproj':
+          '<Project ToolsVersion="15.0"><PropertyGroup><AssemblyName>Contoso.A</AssemblyName></PropertyGroup><ItemGroup><Compile Include="Plugin.cs" /></ItemGroup><Import Project="$(MSBuildToolsPath)\\Microsoft.CSharp.targets" /></Project>',
+      },
+    ],
+  ]) {
+    const fixture = await project(t, {
+      files: {
+        'src/A/Samples/deep/Sample.cs': '// sample\n',
+        'src/A/Old1.cs': '// old\n',
+        ...(content !== null && { 'src/A/A.csproj': sdk(content) }),
+        ...more,
+      },
+    });
+    fixture.edit('src/A/Samples/deep/Sample.cs');
+    fixture.edit('src/A/Old1.cs');
+    assert.deepEqual(await fixture.stale(), [], name);
+    assert.deepEqual(await uncertain(fixture), [], name);
+    fixture.edit('src/A/Plugin.cs');
+    assert.deepEqual(await fixture.stale(), [['Contoso.A.dll', 'src/A/Plugin.cs', 'newer']], name);
+  }
+});
+
+test('a Remove that MSBuild applies before the default files takes nothing away', async (t) => {
+  const fixture = await project(t, {
+    files: {
+      'src/A/Samples/Sample.cs': '// sample\n',
+      'src/A/A.csproj': sdk(''),
+      'src/A/Directory.Build.props': '<Project><ItemGroup><Compile Remove="Samples/**" /></ItemGroup></Project>',
+    },
+  });
+  fixture.edit('src/A/Samples/Sample.cs');
+  assert.deepEqual(await fixture.stale(), [['Contoso.A.dll', 'src/A/Samples/Sample.cs', 'newer']]);
+});
+
+test('a file that only a build can decide about is named as uncertain, not as stale', async (t) => {
+  const removal = '<Compile Remove="Samples/**" />';
+  for (const [name, content] of [
+    ['a condition on the item', removal.replace(' />', ` Condition="'$(TargetFramework)' == 'net462'" />`)],
+    ['an unknown property', '<Compile Remove="$(LeftOut)" />'],
+    [
+      'an unknown default',
+      null,
+      '<PropertyGroup><DefaultItemExcludes>$(DefaultItemExcludes);$(LeftOut)</DefaultItemExcludes></PropertyGroup>',
+    ],
+    [
+      'a choice',
+      null,
+      `<Choose><When Condition="'$(Slim)' == 'true'"><ItemGroup>${removal}</ItemGroup></When></Choose>`,
+    ],
+    ['an import', null, '<Import Project="$(SharedBuild)/common.props" />'],
+  ].map(([label, item, whole]) => [label, whole ?? `<ItemGroup>${item}</ItemGroup>`])) {
+    const fixture = await project(t, {
+      files: { 'src/A/Samples/Sample.cs': '// s\n', 'src/A/A.csproj': sdk(content) },
+    });
+    assert.deepEqual(await uncertain(fixture), [], name);
+    fixture.edit('src/A/Samples/Sample.cs');
+    assert.deepEqual(await fixture.stale(), [], name);
+    assert.deepEqual(await uncertain(fixture), [['Contoso.A.dll', 'Sample.cs', 'info']], name);
+  }
+});
+
+test('conditions the files themselves decide count, and a conditional reference is uncertain', async (t) => {
+  const fixture = await project(t, {
+    files: {
+      'src/Directory.Build.props':
+        '<Project><PropertyGroup><Slim>true</Slim><Prefix>Contoso</Prefix></PropertyGroup></Project>',
+      'src/A/A.csproj':
+        '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><AssemblyName>$(Prefix).$(MSBuildProjectName)</AssemblyName></PropertyGroup>' +
+        `<ItemGroup Condition="'$(Slim)' == 'true'"><Compile Remove="Samples/**" /></ItemGroup>` +
+        `<ItemGroup Condition="'$(Slim)' != 'true'"><Compile Remove="Plugin.cs" /></ItemGroup>` +
+        `<ItemGroup Condition="'$(Configuration)' == 'Debug'"><ProjectReference Include="../Shared/Shared.csproj" /></ItemGroup></Project>`,
+      'src/A/Samples/Sample.cs': '// sample\n',
+    },
+  });
+  fixture.edit('src/A/Samples/Sample.cs');
+  assert.deepEqual(await fixture.stale(), []);
+  fixture.edit('src/A/Plugin.cs');
+  assert.deepEqual(await fixture.stale(), [['Contoso.A.dll', 'src/A/Plugin.cs', 'newer']]);
+  fixture.edit('src/A/Plugin.cs', 1);
+  fixture.edit('src/Shared/Rules.cs');
+  assert.deepEqual(await fixture.stale(), [['Contoso.B.dll', 'src/Shared/Rules.cs', 'newer']]);
+  assert.deepEqual(await uncertain(fixture), [['Contoso.A.dll', 'Rules.cs', 'info']]);
+});
+
 test('an excluded folder never makes a build stale', async (t) => {
   // Without projects every folder is one build unit, so a test folder counts unless it is excluded.
   const { at, stale, edit } = await project(t);

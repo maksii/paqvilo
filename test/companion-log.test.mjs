@@ -86,6 +86,29 @@ test('a request-time error reaches the log with declared values masked; start an
   assert.equal((await run(['mirage', 'stop', ...target])).status, 0);
 });
 
+test('mirage dev names the log file before it opens the browser', async (t) => {
+  const { directory, defaults, launchCli } = await workspace(t);
+  await fs.promises.writeFile(path.join(directory, 'service.mjs'), service);
+  const config = path.join(directory, 'catalogue.json');
+  const sites = {
+    portal: {
+      source: 'portal',
+      environments: { dev: 'https://test.invalid' },
+      mirage: { port: 0, profiles: { logged: { companionServices: [{ ...worker, logFile: true }] } } },
+    },
+  };
+  await fs.promises.writeFile(config, JSON.stringify({ sourceRoot: defaults, sites }));
+  // No browser starts: the development session ends right after the runtime it announces is ready.
+  const browser = path.join(directory, 'no-browser');
+  const { result } = launchCli(
+    ['mirage', 'dev', '--config', config, '--site', 'portal', '--profile', 'logged', '--headless'],
+    { PLAYWRIGHT_BROWSERS_PATH: browser, PAQVILO_BROWSER: 'chromium' },
+  );
+  const { stdout, stderr } = await result;
+  const file = path.join(directory, '.paqvilo', 'mirage', 'companions', 'portal', 'worker.log');
+  assert.ok(stdout.includes(`log of worker: ${file}`), stdout + stderr);
+});
+
 function fakeChild() {
   return Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
 }

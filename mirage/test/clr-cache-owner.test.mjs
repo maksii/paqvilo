@@ -62,7 +62,9 @@ test('a folder names its owner, and the owner record goes with the last folder',
   const tag = record.slice(6, -5);
   assert.match(path.basename(pool), new RegExp(`^clr-pool-${tag}-.{6}$`));
   assert.match(path.basename(run), new RegExp(`^clr-run-${tag}-.{6}$`));
-  assert.deepEqual(JSON.parse(await fs.readFile(path.join(root, record), 'utf8')), {
+  const { machine, ...written } = JSON.parse(await fs.readFile(path.join(root, record), 'utf8'));
+  assert.equal(typeof machine, process.platform === 'darwin' ? 'string' : 'undefined');
+  assert.deepEqual(written, {
     host: lockHost(),
     pid: process.pid,
     identity: processIdentity(process.pid),
@@ -100,6 +102,28 @@ test('only the folders of a process that ended are removed: a reused PID neither
   await sweepClrDirectories(root);
   assert.deepEqual(await tags(), ['00000005', 'clr-pool-notes', 'keep']);
 });
+
+test(
+  'after the host name of a Mac changed, the folders of its ended processes are removed and no others',
+  { skip: process.platform !== 'darwin' && 'only macOS changes the host name with the network' },
+  async (t) => {
+    const { root, left, tags } = await cache(t);
+    const live = await runningProcess(t);
+    const own = makeClrDirectory(root, 'clr-pool-');
+    const record = (await fs.readdir(root)).find((name) => name.startsWith('owner-'));
+    const { machine } = JSON.parse(await fs.readFile(path.join(root, record), 'utf8'));
+    await fs.rmdir(own);
+    releaseClrDirectory(own);
+    const host = 'darwin/contoso-earlier-name';
+    await left('00000001', { host, machine, pid: 2 ** 30, identity: 'ended' });
+    await left('00000002', { host, machine, pid: live.pid, identity: live.identity });
+    // Another Mac on a shared folder: its processes cannot be judged here.
+    await left('00000003', { host, machine: 'f'.repeat(32), pid: 2 ** 30, identity: 'ended' });
+    await left('00000004', { host, pid: 2 ** 30, identity: 'ended' });
+    await sweepClrDirectories(root);
+    assert.deepEqual(await tags(), ['00000002', '00000003', '00000004']);
+  },
+);
 
 test('a folder without a readable owner record is removed only when no process of its time can still run', async (t) => {
   const { root, folder, left, tags } = await cache(t);

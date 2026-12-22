@@ -581,10 +581,11 @@ export function createLocalMessageBus({
         const at = now();
         for (const sequenceNumber of new Set(sequenceNumbers)) {
           const id = `${entity}/${sequenceNumber}`;
-          if (cancelled.has(id)) continue; // cancelling twice succeeds
           const index = rows.findIndex(
             (row) => row.entity === entity && row.sequencenumber === sequenceNumber && row.visibleat > at,
           );
+          // Cancelling twice succeeds. The rows come first: a reset state counts from 1 again.
+          if (index < 0 && cancelled.has(id)) continue;
           if (index < 0)
             throw new DataError('No scheduled message has the requested sequence number.', 404, 'MessageNotFound');
           store.removeRow(QUEUE_MESSAGE_TABLE, rows, index);

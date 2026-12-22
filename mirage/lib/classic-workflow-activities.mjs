@@ -4,6 +4,7 @@ import { inspectAssembly } from './clr-assembly-reader.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
 import { sdkValueToRecord } from './local-organization-service.mjs';
 import { clrContext, dispatchSdkCall, executeClrPlugin } from './plugin-clr.mjs';
+import { awaitPluginIo, drivePluginIo } from './plugin-io.mjs';
 import { uploadedAssemblyOfType, uploadedClrRuntime } from './plugin-uploaded.mjs';
 
 const inspected = new WeakMap();
@@ -67,7 +68,7 @@ function argument(value) {
   return value;
 }
 
-async function executeActivity({ store, config, run, context, trace }, step, values) {
+function* activitySteps({ store, config, run, context, trace }, step, values) {
   const item = registration(store, step);
   if (config.uploadedAssemblies !== 'clr' || !item) throw new Error(`CodeActivity ${step.typeName} is unavailable.`);
   const runtime = uploadedClrRuntime({
@@ -102,45 +103,49 @@ async function executeActivity({ store, config, run, context, trace }, step, val
   input.inputParameters.values = Object.fromEntries(
     Object.entries(values).map(([name, value]) => [name, argument(value)]),
   );
-  const result = await executeClrPlugin(runtime, input, {
+  const call = executeClrPlugin(runtime, input, {
     store,
-    awaitIo: true,
+    awaitIo: !run.synchronous,
     diagnostic: (entry) => {
       if (entry.code === 'PLUGIN_CLR_TRACE') trace(entry.message);
       config.diagnostic?.(entry);
     },
   });
+  const result = yield* awaitPluginIo(call);
   return Object.fromEntries(
     Object.entries(result.outputParameters.values).map(([name, value]) => [name, sdkValueToRecord(value)]),
   );
 }
 
+/** The activities of a run. All but sendEmail answer a value, not a promise, in a synchronous run (run.synchronous). */
 export function workflowActivities(api, config, run, context, trace, portalWrite) {
   const { store } = api;
+  function* assignSteps(table, id, owner) {
+    const userId = context.user.systemuserid;
+    const values = { Target: reference(table, id), Assignee: reference(owner.logical_name, owner.id) };
+    const answer = dispatchSdkCall({
+      store,
+      profile: { userId, evidence: 'Classic workflow AssignEntity', grants: [] },
+      diagnostic: config.diagnostic,
+      message: {
+        method: 'Execute',
+        userId,
+        arguments: [
+          {
+            $type: 'OrganizationRequest',
+            requestName: 'Assign',
+            parameters: { $type: 'ParameterCollection', values },
+          },
+        ],
+      },
+    });
+    yield* awaitPluginIo(answer);
+    const { idColumn } = store.resolveMapping(table);
+    return store.tableRows(table).find((row) => row[idColumn] === id);
+  }
   return {
-    activity: (step, values) => executeActivity({ store, config, run, context, trace }, step, values),
-    async assign(table, id, owner) {
-      const userId = context.user.systemuserid;
-      const values = { Target: reference(table, id), Assignee: reference(owner.logical_name, owner.id) };
-      await dispatchSdkCall({
-        store,
-        profile: { userId, evidence: 'Classic workflow AssignEntity', grants: [] },
-        diagnostic: config.diagnostic,
-        message: {
-          method: 'Execute',
-          userId,
-          arguments: [
-            {
-              $type: 'OrganizationRequest',
-              requestName: 'Assign',
-              parameters: { $type: 'ParameterCollection', values },
-            },
-          ],
-        },
-      });
-      const { idColumn } = store.resolveMapping(table);
-      return store.tableRows(table).find((row) => row[idColumn] === id);
-    },
+    activity: (step, values) => drivePluginIo(activitySteps({ store, config, run, context, trace }, step, values)),
+    assign: (table, id, owner) => drivePluginIo(assignSteps(table, id, owner)),
     async sendEmail(id, data) {
       const mapping = store.resolveMapping('email');
       const draft = id

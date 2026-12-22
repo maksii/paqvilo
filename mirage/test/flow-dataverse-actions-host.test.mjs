@@ -18,7 +18,7 @@ const USER = '77777777-7777-4777-8777-0000000000d3',
   NOBODY = '77777777-7777-4777-8777-0000000000d5';
 const DV = '/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps';
 const button = { manual: { type: 'Request', kind: 'Button', inputs: { schema: {} } } };
-const flowFiles = (id, name, action) => ({
+const flowFiles = (id, name, action, after = ['Succeeded', 'Failed']) => ({
   [`Workflows/${name}.json`]: JSON.stringify({
     properties: {
       definition: {
@@ -31,7 +31,7 @@ const flowFiles = (id, name, action) => ({
           },
           Reply: {
             type: 'Response',
-            runAfter: { Act: ['Succeeded', 'Failed'] },
+            runAfter: { Act: after },
             inputs: { statusCode: 200, body: { status: "@actions('Act')['status']", outputs: "@outputs('Act')" } },
           },
         },
@@ -46,22 +46,27 @@ const customApi = (name, bound) => ({
   [`customapis/${name}/customapiresponseproperties/${name}.Result/customapiresponseproperty.xml`]: `<customapiresponseproperty uniquename="Result"><name>${name}.Result</name><type>10</type></customapiresponseproperty>`,
 });
 // prefix is the namespace of the exported action names.
-const solutionFiles = (prefix) => ({
+const solutionFiles = (prefix, after) => ({
   'Other/Solution.xml':
     '<ImportExportXml><SolutionManifest><UniqueName>InventedFlowActions</UniqueName><Version>1.0.0.0</Version></SolutionManifest></ImportExportXml>',
   ...customApi('x_Echo', false),
   ...customApi('x_Close', true),
-  ...flowFiles(UNBOUND, 'Unbound', {
-    operationId: 'PerformUnboundAction',
-    parameters: { actionName: prefix + 'x_Echo', 'item/Text': 'hi' },
-  }),
+  ...flowFiles(
+    UNBOUND,
+    'Unbound',
+    {
+      operationId: 'PerformUnboundAction',
+      parameters: { actionName: prefix + 'x_Echo', 'item/Text': 'hi' },
+    },
+    after,
+  ),
   ...flowFiles(BOUND, 'Bound', {
     operationId: 'PerformBoundAction',
     parameters: { entityName: 'x_widgets', recordId: WIDGET, actionName: prefix + 'x_Close', 'item/Text': 'bye' },
   }),
 });
 
-async function host(t, profile, { prefix = '' } = {}) {
+async function host(t, profile, { prefix = '', after } = {}) {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'flow-dv-actions-'));
   ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
   const write = async (dir, entries) => {
@@ -70,7 +75,7 @@ async function host(t, profile, { prefix = '' } = {}) {
       await fs.writeFile(path.join(dir, name), text);
     }
   };
-  await write(path.join(root, 'solution'), solutionFiles(prefix));
+  await write(path.join(root, 'solution'), solutionFiles(prefix, after));
   await write(path.join(root, 'portal'), {
     'website.yml': 'adx_websiteid: 77777777-7777-4777-8777-0000000000d6\nadx_name: Invented actions',
   });
@@ -188,6 +193,17 @@ test('a grant for another message does not authorize a qualified action name', a
   const denied = await run(UNBOUND);
   assert.equal(denied.body.response.body.status, 'Failed');
   assert.equal(denied.body.response.body.outputs.error.code, 'LocalBackendPermissionDenied');
+  // A flow that does not handle the refusal: the request that started the run answers it.
+  const { sim: strict, run: runStrict } = await host(t, owner([read, execute('x_Echo2')]), {
+    ...qualified,
+    after: ['Succeeded'],
+  });
+  const refused = await runStrict(UNBOUND);
+  assert.equal(refused.status, 403);
+  assert.equal(refused.body.error.code, 'LocalBackendPermissionDenied');
+  assert.match(refused.body.error.message, /at Act: Local backend profile denied execute on .*x_Echo\./);
+  const kept = await (await fetch(`${strict.url}/_sim/api/flow-runs/${refused.body.runId}`)).json();
+  assert.equal(kept.status, 'Failed');
   // The action's own refusal is the 403 an organization message call answers.
   await assert.rejects(
     async () =>

@@ -138,11 +138,19 @@ Mirage maps sources to assemblies by project. It takes the `.csproj` files in th
 (default: the file name) is the registered assembly, and follows their `ProjectReference` entries, also outside the
 listed folders. The `.cs` files in those project folders, linked `Compile` files and imported `.projitems` folders belong
 to the assembly. A nested folder with its own project belongs to that project. So an edited plug-in project warns for its
-own DLL, and an edited shared project for every DLL that references it. Mirage only reads the project files: it applies
-no conditions, `Compile Remove` entries or `Directory.Build.props`.
+own DLL, and an edited shared project for every DLL that references it.
 
-Without a matching project, or when a reference uses another MSBuild property or names a missing project, Mirage compares
-that DLL with every listed folder.
+Mirage does not run MSBuild. It reads the project, the nearest `Directory.Build.props` and `Directory.Build.targets`, and
+the files they import. It applies `Compile` items with `Include`, `Exclude` and `Remove`, `EnableDefaultItems`,
+`EnableDefaultCompileItems`, `DefaultItemExcludes`, properties those files set, and conditions those files decide
+(`==`, `!=`, `Exists`). A value that only a build knows, such as `$(Configuration)`, a `Choose`, a `Target` or an import
+that cannot be read, leaves the affected files undecided. A newer undecided file gives the information
+`PLUGIN_ASSEMBLY_BUILD_UNCERTAIN`, never the stale warning. Mirage assumes that a `Directory.Build.*` file applies as in
+an SDK project; property values from the command line, the environment and NuGet packages are not known.
+
+Without a matching project, or when a reference uses a property that these files do not set or names a missing project,
+Mirage compares that DLL with every listed folder. This can warn about a file of another project; list narrower folders
+or `exclude` some.
 
 Use the object form to leave folders out or to compare content:
 
@@ -419,7 +427,8 @@ dictionaries and `OrganizationRequest`/`Response` keep their SDK types; unknown 
 in that table and ignores the table name of the `EntityReference`, as Dataverse does. The value reads back with the real
 table. This covers Create, Update, CreateMultiple, UpdateMultiple, Associate and Disassociate from CLR plug-ins, JavaScript
 handlers and the SOAP endpoint. A name that is no table fails with `0x80041102`; an ID the real table does not have fails with
-`0x80040217` and names the real table. Lookups to several tables (Customer, Owner, regarding and other polymorphic lookups)
+`0x80040217` and names the real table. The answer to an unknown table name is recorded for lookups; for Associate and
+Disassociate it is a local model. Lookups to several tables (Customer, Owner, regarding and other polymorphic lookups)
 and one-to-many associations use the name.
 
 **Portal context.** An explicit trusted portal transport supplies `IsPortalsClientCall` and `PortalsContactId` from the
@@ -816,8 +825,8 @@ environmentVariables:
   contoso_ServiceUrl: ${origin}/__sim/hook/
 ```
 
-`environmentVariables` of the project, of `createSimulator` and of a persona context accept `${origin}` anywhere in a
-value. Mirage resolves it at each start, before it writes the variable rows. Portals that share an organization use the
+`environmentVariables` of the project, of `createSimulator`, of a persona context and the `EnvironmentVariables` of a
+[deployment profile](deployment-profiles.md) file accept `${origin}` anywhere in a value. Mirage resolves it at each start, before it writes the variable rows. Portals that share an organization use the
 first portal's origin. A persona instance uses its own. In a companion service, `${origin}` names
 [the service](data-packs.md#companion-services) instead.
 
@@ -886,9 +895,15 @@ guard (`0x8004419a`) is a separate local contract and not ownership proof.
   `<publisher prefix>_<UniqueName>`. It is bound to its `PrimaryEntity`, or unbound for `none`, and runs stages 10/20/40
   and asynchronous steps for Web API calls, the flow actions `PerformBoundAction` and `PerformUnboundAction`, SOAP and
   the SDK `Execute`. Its parameters and response properties are the arguments declared in its XAML; without XAML it has
-  none. The designer steps in the XAML are not run: a call reports `CUSTOM_PROCESS_ACTION_STEPS_SKIPPED`, and a pack
-  `customApis` handler of the message name can supply the main operation. A draft or unknown action answers 404
-  `0x80060888`.
+  none. The designer steps in the XAML are the main operation. They run as the calling user, inside the transaction,
+  when every step is in the interpreted subset of classic workflows and none waits; steps read and set the arguments by
+  name. When one step is outside the subset, such as the designer's Assign Value step, no step runs and the call reports
+  `CUSTOM_PROCESS_ACTION_STEPS_SKIPPED` with the reason. The same holds for a step that uses an `Entity` or
+  `EntityCollection` argument, and for a custom workflow activity in an unbound action. A pack `customApis` handler of the
+  message name replaces the main operation. An SDK call that runs synchronously, such as one from a plug-in on a
+  synchronous SDK write, runs the steps too. It leaves them out, with the same diagnostic, when a step sends an e-mail or
+  starts a real-time child workflow that a pack handler runs, because those cannot finish before the call returns. An
+  action with "Enable rollback" switched off still rolls back here. A draft or unknown action answers 404 `0x80060888`.
 - **Dataverse Functions.** A custom API whose `fxexpressionid` names an `fxexpression` row evaluates its expression with
   the core Power Fx engine ([Power Fx](canvas-apps.md#power-fx)); inputs are named values and the result record fills
   the response. It reads and writes tables (`Filter`, `LookUp`, `Collect`, `Patch`, `Remove`, `CountRows`, `Sort`) as
@@ -1045,8 +1060,8 @@ the rows. Values are store records (a lookup is `{ id, logical_name }`). File an
 id, column)` answers `{ fileName, contentType, bytes }` or `null` for an empty column, and `deleteFile(table, id,
 column)` clears it. The Web API then reads the file as usual (`<column>/$value`, `<column>_name`). An upload passes the
 checks of a Web API upload: size, blocked extension, image format, table privilege and column security. The bytes move
-to the [storage provider](storage-providers.md) after the commit. A download of bytes that a provider without `readSync`
-holds (Azurite, or a pack provider) fails with `SdkFileDownloadUnsupported`. Each call is one SDK request, as from a CLR
+to the [storage provider](storage-providers.md) after the commit. A download of bytes that a pack provider without
+`readSync` holds fails with `SdkFileDownloadUnsupported`. Each call is one SDK request, as from a CLR
 plug-in: the run-as user's security roles authorize it (`0x80040220` without the privilege; SYSTEM is not checked), and
 it runs the record pipeline, including declarative rules, synchronous steps and asynchronous jobs one level deeper. A
 synchronous handler's writes join the triggering transaction and roll back with it. An asynchronous handler runs from

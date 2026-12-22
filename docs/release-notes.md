@@ -126,8 +126,15 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   [`pluginOutbound`](../mirage/docs/dataverse-plugins.md#clr-plug-in-http). On Windows, also remove a custom proxy
   setting from a mapped request.
 - When a service called by a synchronous step changes the row that step is writing, the write fails with HTTP 409.
+- The designer steps of a [custom process action](../mirage/docs/dataverse-plugins.md#custom-apis-and-dataverse-functions)
+  now run. Remove a pack rule that models the same steps, or its changes are made twice. A `customApis` handler for the
+  action still replaces the steps.
 - A companion with `managedIdentity` cannot also set `IDENTITY_ENDPOINT`, `IDENTITY_HEADER`, `IMDS_ENDPOINT`,
   `AZURE_POD_IDENTITY_AUTHORITY_HOST` or `AZURE_CLIENT_ID`. Remove your own token setup.
+- A companion that refuses calls to other hosts gets no proxy settings, not even for a proxy on loopback.
+  `COMPANION_PROXY_IGNORED` names the variables. Let such a service connect to its local endpoints directly.
+- `POST /_sim/api/flow-runs` answers 403 `LocalBackendPermissionDenied` with the run ID when the grants of a flow refuse
+  an action. Update a script that checks for 400 `LocalFlowFailed`.
 - A flow with an invalid `If` or `Until` condition, also on a branch that never ran, is unsupported before it runs.
   Fix the condition, mock the action or disable the flow.
 
@@ -143,6 +150,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   [start-up limit, commands before a start and the heap](configuration.md#start-commands-and-limits).
 - Errors name what they are about and what to do next, and a mistyped command or option names the closest one.
   `--help` lists exactly the options a command accepts.
+- `preStart` commands run after the services of a killed runtime have ended, and a shutdown request during the start
+  stops the start.
 - `mirage inspect` checks the same startup preset and settings as `mirage preflight` and reads the same Solutions.
   `paqvilo mirage` passes Node options such as `--import` to the program it starts.
 - `--browser-profile` selects the browser profile in every command.
@@ -170,7 +179,7 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   `PATCH /_sim/api/environment/variables` sets and clears several overrides in one reload.
 - `GET /_sim/api/openapi.json` describes every administration route. A known route answers a wrong method with 405,
   and a missing record with 404. Every diagnostic has a severity.
-- `connectRuntime` can read and change operations and plug-in rules.
+- `connectRuntime` can read and change operations and plug-in rules, also on a standalone runtime.
 
 #### Data packs, profiles and state
 
@@ -205,6 +214,7 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - [Azure SDK endpoints](../mirage/docs/azure-sdk-endpoints.md) serve unmodified Azure Blob, Queue, Table and Service
   Bus clients from the same local data as flows, web hooks and the message bus, without Docker or an emulator.
   Companions receive the connection strings.
+- A paged blob search by index tags returns every match, and a scheduled message can be cancelled after a data reset.
 - The local message bus declares queues, topics and subscriptions and supports deferral, lock renewal, scheduled
   messages and time to live.
 
@@ -238,13 +248,18 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - A CLR plug-in can [call back into Mirage](../mirage/docs/dataverse-plugins.md#service-callbacks-during-clr-execution)
   to get a token, read committed rows and commit a batch. Each successful SDK write of an asynchronous step survives a
   later exception in that step. Synchronous steps still roll back with the parent write.
-- Activated custom process actions can be called. A trusted handler can store, read and clear File and Image columns.
+- Activated custom process actions can be called and run their designer steps as the calling user, also from an SDK
+  `Execute`. When a step cannot be interpreted, none runs and `CUSTOM_PROCESS_ACTION_STEPS_SKIPPED` names the reason.
+- A trusted handler can store, read and clear File and Image columns, also with the Azurite provider. The `secondary`
+  actions of a rule accept `uploadFile` and `deleteFile`.
   `readSolutionPluginAssemblies(roots)` lists the assemblies registered in Solutions.
 - A plug-in step of a read that writes no longer drops rows that another request commits meanwhile.
 - List source folders of several repositories in `pluginAssemblySources`; `exclude` and `compare: content` narrow the
-  stale-build check, which names the project and only the affected assemblies. A registered assembly without a local
-  build is reported.
-- `${origin}` in `pluginOutbound.rewrites[].to` and `environmentVariables` names the runtime itself.
+  stale-build check, which names the project and only the affected assemblies. The check follows the project's removed and
+  excluded files, conditions and `Directory.Build` files. `PLUGIN_ASSEMBLY_BUILD_UNCERTAIN` names a changed file that only
+  a build can place. A registered assembly without a local build is reported.
+- `${origin}` in `pluginOutbound.rewrites[].to` and `environmentVariables` names the runtime itself, also in a deployment
+  profile file.
 - Cloud flow conditions take one or more operands. An `outbox` connection records Teams and mail actions without a
   pack. Preflight lists the grants each flow needs. An `execute` grant matches an action name with or without the
   `Microsoft.Dynamics.CRM.` prefix.

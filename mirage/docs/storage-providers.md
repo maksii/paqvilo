@@ -32,7 +32,7 @@ whose `id` is the configured id) and the operations it declares:
 | `sas(key, { permission: 'r' \| 'w' \| 'rw', expiresOn })`, `verifySas(url, opts)`  | Signed URL and its server-side check (`{ key, permission, expiresOn }`).                                                                                                          |
 | `close()`                                                                          | Releases handles; later calls answer `Unavailable`.                                                                                                                               |
 | `preflight({ signal, progress })` (optional)                                       | `{ ready, reason? }`. Without it the provider is reported declared (`placeholder`), never satisfied.                                                                              |
-| `readSync(key)` (optional)                                                         | The whole object as a Buffer, at once. A plug-in handler's `downloadFile` needs it. Local disk and in memory have it; Azurite cannot.                                             |
+| `readSync(key)` (optional)                                                         | The whole object as a Buffer, at once. A plug-in handler's `downloadFile` needs it. Local disk, in memory and Azurite have it.                                                    |
 
 **Preflight probes** run under an idle guard: a probe that makes no progress for 30 seconds
 (`PREFLIGHT_IDLE_TIMEOUT_MS`) ends `unknown` with `PROVIDER_PREFLIGHT_TIMEOUT`; each `progress()` call restarts the
@@ -336,7 +336,10 @@ Core implements the contract against Azurite's Blob REST API with native `fetch`
   prefix: the toolkit refuses any `PAQVILO_` variable it does not know (`Unknown setting <NAME>`, exit 2). Accepted forms:
   `UseDevelopmentStorage=true` (the documented `devstoreaccount1` at `http://127.0.0.1:10000/devstoreaccount1`) and
   `AccountName=…;AccountKey=…;BlobEndpoint=…`. A non-loopback endpoint is refused without network
-  (`PROVIDER_NOT_LOOPBACK`). The account key never leaves the provider's memory.
+  (`PROVIDER_NOT_LOOPBACK`). The account key never leaves the process's memory.
+- **Synchronous read.** A plug-in handler's `downloadFile` blocks the runtime while a worker thread reads the object, at
+  most `timeoutMs`. The worker reads the connection string from the process environment, so a provider that an embedding
+  program gives another `env` has no `readSync`. An Azurite that runs in the runtime's own thread cannot answer.
 - **Level.** `behaviour` with a usable connection string. Unset (`PROVIDER_SECRET_MISSING`), invalid
   (`PROVIDER_CONNECTION_STRING_INVALID`, `PROVIDER_ENDPOINT_INVALID`) or non-loopback makes it `contract`, and every
   operation answers 503 `Unavailable` with that reason. A request without response headers within `timeoutMs` answers

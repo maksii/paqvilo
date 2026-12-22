@@ -43,13 +43,20 @@ function buildHook(toolchain, into, run) {
   return path.join(into, HOOK_FILE);
 }
 
+const PROXY_VARIABLE = /^(?:(?:https?|all)_proxy|node_use_env_proxy)$/i;
+/** The proxy settings in `env` the guard takes away: a proxy, also one on loopback, forwards requests to other hosts. */
+export const proxyVariables = (env) =>
+  Object.keys(env)
+    .filter((name) => PROXY_VARIABLE.test(name) && env[name])
+    .sort((a, b) => (a < b ? -1 : 1));
+
 const isDotnet = (command) => /^dotnet(?:\.exe)?$/i.test(path.basename(command.replaceAll('\\', '/')));
 
 /**
  * Prepares the guard for a set of child processes. `rewrites` is an ordered list of { from, to } URL prefixes, as
  * pluginOutboundSettings returns it. `environment(env, command)` returns `env` with the guard switched on; startup hooks
- * and Node options that `env` already sets keep running, after the guard. `close()` removes the compiled hook once the
- * processes have ended.
+ * and Node options that `env` already sets keep running, after the guard. Its proxy settings are left out; the caller reports
+ * them (proxyVariables). `close()` removes the compiled hook once the processes have ended.
  */
 export function outboundGuard(rewrites, { toolchain = dotnetToolchain(), run = spawnSync } = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'paqvilo-outbound-guard-'));
@@ -76,8 +83,9 @@ export function outboundGuard(rewrites, { toolchain = dotnetToolchain(), run = s
     environment(env, command = []) {
       if (!toolchain && command[0] && isDotnet(command[0]))
         throw new Error('outbound: loopback-only needs a .NET SDK 10 or later to guard a .NET companion service.');
+      const proxies = new Set(proxyVariables(env));
       return {
-        ...env,
+        ...Object.fromEntries(Object.entries(env).filter(([name]) => !proxies.has(name))),
         PAQVILO_OUTBOUND_REWRITES: rules,
         // Quoted: the installation folder may contain spaces.
         NODE_OPTIONS: ['--require ' + JSON.stringify(NODE_GUARD), env.NODE_OPTIONS].filter(Boolean).join(' '),

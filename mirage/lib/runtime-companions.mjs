@@ -5,7 +5,20 @@ import { editRuleBatch } from './plugin-rule-batch.mjs';
 
 export async function launchRuntimeCompanions(
   portals,
-  { dataverse, applications, store, host, saveState, error, change, diagnostic, onShutdown, startupPhase, stateDir },
+  {
+    dataverse,
+    applications,
+    store,
+    host,
+    saveState,
+    error,
+    change,
+    diagnostic,
+    onShutdown,
+    startupPhase,
+    stateDir,
+    signal,
+  },
 ) {
   const services = portals.flatMap((entry) => entry.services);
   if (!services.length) return;
@@ -18,6 +31,7 @@ export async function launchRuntimeCompanions(
     azure: host.providers?.azureEndpoints?.environment() ?? {},
     outboundPolicy: (plan) => companionPolicy(host.pluginOutbound(), plan),
     managedIdentity: host.managedIdentity,
+    diagnostic,
     attach: (plan) =>
       change(() =>
         attachCompanionOverrides(plan, {
@@ -35,6 +49,7 @@ export async function launchRuntimeCompanions(
         message: 'Could not restore the runtime after a companion service exited.',
       }),
     handleSignals: Boolean(onShutdown),
+    signal,
     onFailure: () => {
       for (const entry of portals) {
         if (portals.length > 1) entry.startupPreset.organizationCompanions = 'stopped';

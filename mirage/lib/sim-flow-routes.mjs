@@ -166,6 +166,14 @@ function flowRoot(traces, req, url, { origin, route, signed }) {
   });
 }
 
+// A run an administrator starts answers a missing grant of the flow's identity as the 403 of the refused call. A caller of
+// the signed callback URL gets the failure of the run.
+const DENIED = 'LocalBackendPermissionDenied';
+const startError = (error, route) =>
+  route !== 'flow-callback' && error.failedAction?.code === DENIED
+    ? Object.assign(failure(403, DENIED, error.message), { runId: error.runId })
+    : error;
+
 /** createFlowRoutes({ api, csrf, resumeRun, origin }) -> (req, res, url) => Promise<boolean>. api.flowRuns is the run store
  * (flow-runs.mjs); api.providers.connectors.approvals answers approval responses. origin: the serving host's
  * { host, portal, preset } (or a function answering it) for the http roots of run-starting requests; default host 'sim'. */
@@ -441,7 +449,8 @@ function flowRoot(traces, req, url, { origin, route, signed }) {
           return true;
         }
         throw failure(405, 'MethodNotAllowed', 'Unsupported flow run operation.');
-      } catch (error) {
+      } catch (error_) {
+        const error = startError(error_, route);
         reply(
           error.status ?? 500,
           {

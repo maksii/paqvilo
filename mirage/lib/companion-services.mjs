@@ -4,7 +4,7 @@ import { companionEnvironment } from './companion-environment.mjs';
 import { captureCompanionStderr } from './companion-stderr.mjs';
 import { companionLogs } from './companion-log.mjs';
 import { effectiveRewrites, pluginOutboundSettings } from './config-keys.mjs';
-import { outboundGuard } from './outbound-guard.mjs';
+import { outboundGuard, proxyVariables } from './outbound-guard.mjs';
 import { companionCredentials, secretMarker } from './companion-credentials.mjs';
 import os from 'node:os';
 import path from 'node:path';
@@ -184,7 +184,17 @@ function guardOutbound(plan, context) {
   const guarded = plan.apps.filter((app) => app.outbound);
   if (!guarded.length) return undefined;
   const guard = outboundGuard(effectiveRewrites(context.outboundPolicy(plan), context.dataverse?.origin));
-  for (const { devServer } of guarded) devServer.env = guard.environment(devServer.env, devServer.command);
+  for (const { name, devServer } of guarded) {
+    const proxies = proxyVariables(devServer.env);
+    if (proxies.length)
+      context.diagnostic?.({
+        code: 'COMPANION_PROXY_IGNORED',
+        message:
+          `Companion service ${name} does not get ${proxies.join(', ')}: outbound: loopback-only allows no proxy, ` +
+          'because a proxy forwards requests to other hosts.',
+      });
+    devServer.env = guard.environment(devServer.env, devServer.command);
+  }
   return guard;
 }
 
@@ -217,6 +227,8 @@ export async function startCompanions(services, context) {
     if (detach) void close().catch(context.onRestoreFailure);
   };
   const releaseSignals = context.handleSignals ? onShutdownSignals(cancel) : () => {};
+  // The runtime was closed while the services start.
+  context.signal?.addEventListener('abort', cancel);
   try {
     let plan;
     try {
@@ -262,6 +274,7 @@ export async function startCompanions(services, context) {
     logs?.close();
     throw error;
   } finally {
+    context.signal?.removeEventListener('abort', cancel);
     releaseSignals();
   }
 }

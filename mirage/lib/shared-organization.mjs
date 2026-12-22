@@ -206,7 +206,10 @@ export function sharedPortalOptions(primary, portal) {
   ])
     options[key] = portal[key];
   // The socket belongs to the first portal, whose origin the shared settings name.
-  if (options[OWN_ORIGIN]) options[OWN_ORIGIN] = { written: options[OWN_ORIGIN].written };
+  if (options[OWN_ORIGIN]) {
+    const { written, profile } = options[OWN_ORIGIN];
+    options[OWN_ORIGIN] = { written, profile };
+  }
   return { ...options, port: portal.port ?? 0, preset: null, initial: undefined };
 }
 

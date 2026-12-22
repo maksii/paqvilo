@@ -6,7 +6,10 @@ import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { once } from 'node:events';
+import { Worker } from 'node:worker_threads';
 import { pathToFileURL } from 'node:url';
+import { closeSyncIoBridge } from '../lib/sync-io-bridge.mjs';
 import { readStateFile } from '../lib/state-storage.mjs';
 import { signInHeaders } from '../testing/session.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
@@ -216,6 +219,50 @@ test('a download from a provider without a synchronous read fails the write and 
   assert.equal(refusal.code, 'SdkFileDownloadUnsupported');
   assert.match(refusal.message, /readSync/);
   assert.equal(report(), undefined);
+});
+
+// The Azurite stand-in runs on its own thread: the runtime waits while its synchronous read is answered.
+async function azuriteThread(t) {
+  const code = `import(${JSON.stringify(pathToFileURL(path.join(import.meta.dirname, '../testing/azurite-fake.mjs')).href)})
+    .then((module) => module.startAzuriteFake())
+    .then((fake) => require('node:worker_threads').parentPort.postMessage(fake.connectionString()));`;
+  const worker = new Worker(code, { eval: true });
+  ownedFixture(t).add(() => worker.terminate());
+  t.after(() => closeSyncIoBridge());
+  const [connection] = await once(worker, 'message');
+  const variable = 'FX_HANDLER_AZURITE';
+  process.env[variable] = connection;
+  t.after(() => delete process.env[variable]);
+  return { worker, variable };
+}
+
+test('a handler reads a file that Azurite holds, and an Azurite that is gone fails the write', async (t) => {
+  const { worker, variable } = await azuriteThread(t);
+  const seen = [];
+  const { app, call, create, entries, report } = await site(
+    t,
+    ({ service }) => void seen.push(service.downloadFile('contoso_report', STORED, DOCUMENT).bytes.toString()),
+    {
+      providers: {
+        storage: { blobs: { kind: 'azurite', connectionString: `env:${variable}`, container: 'handler-files' } },
+        routes: { dataverseFiles: 'blobs' },
+      },
+    },
+  );
+  const uploaded = await call('PATCH', `contoso_reports(${STORED})/${DOCUMENT}`, Buffer.from('from the page'), {
+    'content-type': 'application/octet-stream',
+    'x-ms-file-name': 'page.txt',
+  });
+  assert.equal(uploaded.status, 204, await uploaded.text());
+  await app.store.recordPipeline.organizationApi.storageRouting.settle();
+  assert.equal(entries()[0].data, undefined, 'the bytes are in Azurite only');
+  const created = await create('Read');
+  assert.equal(created.status, 204, await created.text());
+  assert.deepEqual(seen, ['from the page']);
+  await worker.terminate();
+  const failed = await create('Unread');
+  assert.ok(failed.status >= 400, await failed.text());
+  assert.equal(report('Unread'), undefined);
 });
 
 test('the uploads of a failed operation roll back with it', async (t) => {

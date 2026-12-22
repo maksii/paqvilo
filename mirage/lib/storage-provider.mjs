@@ -19,6 +19,7 @@ const STATUS = Object.freeze({
   Unauthorized: 401,
   Unsupported: 501,
 });
+export const isProviderErrorCode = (code) => Object.hasOwn(STATUS, code);
 export const STORAGE_OPERATIONS = Object.freeze(['put', 'commit', 'get', 'head', 'delete', 'list', 'sas']);
 const LEVELS = ['inventory', 'contract', 'behaviour', 'native-qualified'];
 

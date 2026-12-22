@@ -43,7 +43,8 @@ import { operationLayers } from './lib/operation-defaults.mjs';
 import { activeRuleSwitches, chooseRules, installRuleSwitches } from './lib/rule-switches.mjs';
 import { assertKnownNames } from './lib/known-names.mjs';
 import { launchRuntimeCompanions } from './lib/runtime-companions.mjs';
-import { assertConfigurationIdentifier, editRuleBatch } from './lib/plugin-rule-batch.mjs';
+import { startupStop } from './lib/runtime-shutdown.mjs';
+import { applyRuleBatch, assertConfigurationIdentifier } from './lib/plugin-rule-batch.mjs';
 import { preserveDataOwnedTables, preserveOrganizationPresetSections } from './lib/organization-presets.mjs';
 import { createModelDrivenRecordService, createModelDrivenWebApi } from './lib/dataverse-model-driven.mjs';
 import { createStaffSessions, createStaffSessionHandler } from './lib/staff-session.mjs';
@@ -1124,6 +1125,10 @@ async function createPortalGroup(options, runtime) {
   );
   Object.assign(primary, settings);
   const members = [];
+  // The group starts until its services run: a shutdown request before that closes the owner, which ends the start.
+  const requested = primary.onShutdown;
+  let ready = false;
+  if (requested) primary.onShutdown = () => (ready ? requested() : owner.close());
   const owner = await createSimulator({ ...primary, [PORTAL_GROUP]: group });
   try {
     for (const portal of additionalPortals) {
@@ -1144,9 +1149,12 @@ async function createPortalGroup(options, runtime) {
     // All listeners and scoped datasets must be ready before starting any service.
     await group.launchCompanions(group.companionPortals);
     group.organizationHost.resume();
+    ready = true;
     return Object.assign(owner, { additionalPortals: members });
   } catch (error_) {
     await owner.close();
+    // A member that attached while the owner was closing.
+    await Promise.allSettled(group.closeMembers.map((closeMember) => closeMember()));
     throw error_;
   }
 }
@@ -1391,7 +1399,11 @@ async function startSimulator(options) {
   }
   const pinFromState = stateFile && personaInstance?.deploymentProfile === undefined && persistedPin !== null;
   if (personaInstance?.deploymentProfile !== undefined) persistedPin = personaInstance.deploymentProfile;
-  let activeProfiles = await loadDeploymentProfiles(profileConfig, persistedPin, {
+  const loadProfiles = async (pin, pinOptions) => {
+    const loaded = await loadDeploymentProfiles(profileConfig, pin, pinOptions);
+    return ownOrigin ? ownOrigin.profile(loaded) : loaded;
+  };
+  let activeProfiles = await loadProfiles(persistedPin, {
     pinStateFile: pinFromState ? path.resolve(stateFile) : null,
   });
   // Bootstrap : portal export + ordered solution layers -> mappings, schemas,
@@ -2490,10 +2502,13 @@ async function startSimulator(options) {
   // GET observers may commit SDK writes too. Drain every accepted handler
   // before stopping its services; event-stream handlers finish on registration.
   const activeRequests = new Map();
-  let companions;
+  let companions,
+    ready = false;
+  const startup = startupStop();
   const close = () => {
     if (closePromise) return closePromise;
     closing = true;
+    startup.stop();
     releaseProjectCodeFaults();
     releasePackFiles();
     // The listener stays open until the end so new requests still get SIMULATOR_CLOSING. A body still arriving is
@@ -2532,6 +2547,7 @@ async function startSimulator(options) {
       await attempt(() => closeModelDriven?.());
       // One close order (lib/organization-host.mjs): backend (settles committed work, closes CLR hosts), organization, API, managed identity.
       if (!sharedOrganization) {
+        await startup.settled();
         if (companions) {
           await attempt(() => organizationHost.settle());
           await attempt(() => companions.close());
@@ -4304,7 +4320,7 @@ async function startSimulator(options) {
         recordsChanged ||
         (managementStorage && !isDeepStrictEqual(state.simulator?.modelDriven?.records ?? {}, appliedManagementRecords))
       ) {
-        activeProfiles = await loadDeploymentProfiles(profileConfig, deploymentPin.read(state.simulator));
+        activeProfiles = await loadProfiles(deploymentPin.read(state.simulator));
         sourcePortal = await importSource(state.simulator?.modelDriven?.records);
         if (requirePortalSource) assertPortalSource(sourcePortal);
       }
@@ -6241,7 +6257,8 @@ async function startSimulator(options) {
     if (method === 'POST' && relative === '/shutdown') {
       void json(res, 202, { accepted: true, message: 'Mirage shutdown accepted.' });
       setImmediate(() => {
-        if (typeof onShutdown === 'function')
+        // Until the start has returned, its caller cannot stop the runtime: closing it ends the start.
+        if (ready && typeof onShutdown === 'function')
           Promise.resolve()
             .then(onShutdown)
             .catch(() => close());
@@ -6940,16 +6957,7 @@ async function startSimulator(options) {
         if (action === 'apply' && kind === 'presets' && method === 'POST') return applyPresetRequest(req, res, url, id);
         const pluginPatch = kind === 'plugins' && !id && method === 'PATCH' ? await jsonObjectBody(req) : null;
         if (pluginPatch && (Object.hasOwn(pluginPatch, 'rules') || Object.hasOwn(pluginPatch, 'undo'))) {
-          store.companionScope?.assertWritable(
-            'plugins',
-            Object.keys(
-              (Object.hasOwn(pluginPatch, 'undo') ? store.state.pluginBatchUndo?.rules : pluginPatch.rules) ?? {},
-            ),
-          );
-          const result = await store.transact(() => editRuleBatch(store.state, pluginPatch, error, { choose: true }), {
-            incremental: true,
-            isolated: true,
-          });
+          const result = await applyRuleBatch(store, pluginPatch, error);
           notifyConfigurationReload();
           return json(res, 200, result);
         }
@@ -11423,6 +11431,7 @@ async function startSimulator(options) {
     startupPhase('listener');
     await listenOn(server, ownOrigin?.listenOptions?.() ?? { host, port }, 'portal');
     localOrigin = `http://${host === '::1' ? '[::1]' : host}:${server.address().port}`;
+    ownOrigin?.bound?.(localOrigin);
     // The administration listens on its own ephemeral port of the same host; its origin is announced once it listens.
     await listenOn(adminServer, { host, port: 0 }, 'admin');
     adminOrigin = `http://${host === '::1' ? '[::1]' : host}:${adminServer.address().port}`;
@@ -11441,21 +11450,23 @@ async function startSimulator(options) {
       csrf: adminToken,
       startupPreset,
     };
-    const launchCompanions = async (portals) => {
-      companions = await launchRuntimeCompanions(portals, {
-        dataverse,
-        applications: dataverseConfig.applications,
-        store,
-        host: organizationHost,
-        saveState,
-        error,
-        change,
-        diagnostic: recordDiagnostic,
-        onShutdown,
-        startupPhase,
-        stateDir,
+    const launchCompanions = (portals) =>
+      startup.launch(async (signal) => {
+        companions = await launchRuntimeCompanions(portals, {
+          dataverse,
+          applications: dataverseConfig.applications,
+          store,
+          host: organizationHost,
+          saveState,
+          error,
+          change,
+          diagnostic: recordDiagnostic,
+          onShutdown,
+          startupPhase,
+          stateDir,
+          signal,
+        });
       });
-    };
     if (portalGroup) {
       portalGroup.companionPortals.push(companionPortal);
       if (!sharedOrganization) portalGroup.launchCompanions = portalGroup.bind(launchCompanions);
@@ -11529,7 +11540,7 @@ async function startSimulator(options) {
     applyPortalOverrides(await environmentBound(source, store.state, metadata), config().portalOverrides);
   // What a reload reads whatever its scope: the deployment profile, the portal export and what its scripts depend on.
   async function importReloadSources() {
-    const profiles = await loadDeploymentProfiles(profileConfig, config().deploymentProfilePin ?? null);
+    const profiles = await loadProfiles(config().deploymentProfilePin ?? null);
     const records = structuredClone(config().modelDriven?.records);
     const imported = await importSource(records, profiles);
     if (requirePortalSource) assertPortalSource(imported);
@@ -11906,6 +11917,12 @@ async function startSimulator(options) {
   }
   // The watcher starts after the listeners and shares the startup cleanup: a failure closes what the startup opened.
   if (watch) await restartWatcher().catch(closeAfterStartupFailure);
+  try {
+    startup.throwIfStopped();
+  } catch (error_) {
+    await closeAfterStartupFailure(error_);
+  }
+  ready = true;
   startupTableSizes = largestTables(store.state.tables);
   bootstrapTimings.startupMs = bootstrapTimings.listenerMs = Math.round(performance.now() - startedAt);
   localResources.check();

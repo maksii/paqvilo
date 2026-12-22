@@ -5,6 +5,7 @@
 // host, PID and start identity (the PID alone may name another process later). The record is written before the first folder,
 // so a folder that another start can see always has its record. It is not inside the folder, because the content of a CLR
 // folder is checked against an exact list of files before every run.
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
@@ -25,6 +26,18 @@ const recordFile = (root, tag) => path.join(root, `owner-${tag}.json`);
 // than the start of this computer. The age covers a process outside this container or virtual machine.
 const UNOWNED_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
+let machine;
+/** macOS changes its host name with the network, so a record there also carries a hash of the hardware identity. */
+function machineOf() {
+  if (process.platform !== 'darwin') return null;
+  if (machine === undefined) {
+    const read = spawnSync('/usr/sbin/sysctl', ['-n', 'kern.uuid'], { encoding: 'utf8' });
+    const id = read.status === 0 && read.stdout.trim();
+    machine = id ? crypto.createHash('sha256').update(`paqvilo-clr-cache ${id}`).digest('hex').slice(0, 32) : null;
+  }
+  return machine;
+}
+
 // The tag this process uses in each cache folder.
 const tags = new Map();
 
@@ -32,7 +45,13 @@ function ownTag(root) {
   const known = tags.get(root);
   if (known && fsSync.existsSync(recordFile(root, known))) return known;
   const tag = crypto.randomBytes(4).toString('hex');
-  const record = { host: lockHost(), pid: process.pid, identity: processIdentity(process.pid) };
+  const own = machineOf();
+  const record = {
+    host: lockHost(),
+    ...(own && { machine: own }),
+    pid: process.pid,
+    identity: processIdentity(process.pid),
+  };
   fsSync.writeFileSync(recordFile(root, tag), JSON.stringify(record), { flag: 'wx' });
   tags.set(root, tag);
   return tag;
@@ -66,9 +85,10 @@ async function readRecord(root, tag) {
 
 /** Whether the recorded process has ended. A process in doubt counts as running. */
 async function ownerEnded(record) {
-  if (isForeignHost(record.host)) return false;
+  const here = record.host === lockHost() || (Boolean(record.machine) && record.machine === machineOf());
+  if (!here && isForeignHost(record.host)) return false;
   // Another host name that is not foreign: a container that has ended (process-identity.mjs).
-  if (record.host !== lockHost() || !isAlive(record.pid)) return true;
+  if (!here || !isAlive(record.pid)) return true;
   if (!record.identity) return false;
   const identity = await processIdentityAsync(record.pid);
   // Null: the process ended meanwhile, or its start could not be read.

@@ -10,7 +10,10 @@ const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 const named = (value) => typeof value === 'string' && value.includes(ORIGIN);
 const listOf = (value) => (Array.isArray(value) ? value : []);
 
-/** `{ listenOptions, written }`: what the HTTP server listens on, and the settings as the caller wrote them. */
+/**
+ * `{ listenOptions, bound, profile, written }`: what the HTTP server listens on, where it reports its origin, the resolver
+ * of a deployment profile's variables, and the settings as the caller wrote them.
+ */
 export const OWN_ORIGIN = Symbol('ownOrigin');
 
 const listenerOrigin = (host, port) => `http://${host === '::1' ? '[::1]' : host}:${port}`;
@@ -59,23 +62,41 @@ async function reserveOrigin(host, port) {
 export async function atOwnOrigin(options, start) {
   const host = options.host ?? '127.0.0.1';
   // The runtime itself refuses another host.
-  if (options[OWN_ORIGIN] || !namesOrigin(options) || !LOOPBACK_HOSTS.has(host)) return start(options);
-  const { pluginOutbound, environmentVariables, personaInstance } = options;
-  const reserved = await reserveOrigin(host, runtimePort(options.port, 0));
+  if (options[OWN_ORIGIN] || !LOOPBACK_HOSTS.has(host)) return start(options);
+  let reserving, reserved, bound;
+  const originOf = async () => {
+    if (bound) return bound;
+    reserving ??= reserveOrigin(host, runtimePort(options.port, 0));
+    reserved = await reserving;
+    return reserved.origin;
+  };
+  const ownOrigin = {
+    // Null while nothing named the origin: the HTTP server then binds as usual.
+    listenOptions: () => reserved?.listenOptions() ?? null,
+    bound: (origin) => (bound = origin),
+    // A deployment profile file is read during the start and again when the administrator selects another profile.
+    async profile(active) {
+      if (!Object.values(active?.environmentVariables ?? {}).some(named)) return active;
+      return { ...active, environmentVariables: variablesAtOrigin(active.environmentVariables, await originOf()) };
+    },
+  };
   try {
+    if (!namesOrigin(options)) return await start({ ...options, [OWN_ORIGIN]: ownOrigin });
+    const { pluginOutbound, environmentVariables, personaInstance } = options;
+    const origin = await originOf();
     return await start({
       ...options,
-      pluginOutbound: outboundAtOrigin(pluginOutbound, reserved.origin),
-      environmentVariables: variablesAtOrigin(environmentVariables, reserved.origin),
+      pluginOutbound: outboundAtOrigin(pluginOutbound, origin),
+      environmentVariables: variablesAtOrigin(environmentVariables, origin),
       ...(personaInstance && {
         personaInstance: {
           ...personaInstance,
-          environmentVariables: variablesAtOrigin(personaInstance.environmentVariables, reserved.origin),
+          environmentVariables: variablesAtOrigin(personaInstance.environmentVariables, origin),
         },
       }),
-      [OWN_ORIGIN]: { listenOptions: reserved.listenOptions, written: { pluginOutbound, environmentVariables } },
+      [OWN_ORIGIN]: { ...ownOrigin, written: { pluginOutbound, environmentVariables } },
     });
   } finally {
-    await reserved.close();
+    await reserved?.close();
   }
 }
