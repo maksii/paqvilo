@@ -202,15 +202,19 @@ export const POWER_PAGES_TABLES = new Map(
         if (['lookup', 'customer', 'owner'].includes(columnType(field.name))) fields.add(`_${field.name}_value`);
       }
   }
-  if (fields.has('*') && !wildcardExempt)
-    denied(
-      `Webapi/${mapping.logicalName}/fields uses the deprecated wildcard value (*); requests for this table fail until explicit columns are configured.`,
-      'WebApiWildcardDeprecated',
-      403,
-      { table: mapping.logicalName },
-    );
+  // A star beside a column is ignored: every answer of x_name,* and *,x_name equals the one of x_name (recorded live
+  // 2026-12-23 on two sites).
+  if (!wildcardExempt && fields.size > 1) fields.delete('*');
   return fields;
 }
+
+const wildcardDenied = (mapping) =>
+  denied(
+    `Webapi/${mapping.logicalName}/fields uses the deprecated wildcard value (*); reads of this table fail until explicit columns are configured.`,
+    'WebApiWildcardDeprecated',
+    403,
+    { table: mapping.logicalName },
+  );
 
 // A list enables a lookup's wire property (_x_value) only when it names it (hosted session F1, 2026-11-26, two runs:
 // _x_value in $select, $filter and $orderby, /$count, $apply and every select-less read answered 403 90040101 while the
@@ -379,8 +383,12 @@ const settingOn = (value) =>
  * enabled or not (dec17-portal r10-spare-expand-ab-1797681411644, phases contact.a and contact.b: with
  * Webapi/contact/fields listing fullname,contactid and no Webapi/contact/enabled, $expand=pqpcf_contact($select=fullname)
  * answered 200; scope-item-contact-parent: with no contact list the same expansion named fullname as not enabled).
+ *
+ * wildcard: what a list that is only `*` does to the request. It refuses reads alone (recorded live 2026-12-23), so a
+ * write passes 'write' and every column is enabled. A read is refused after its unknown columns and its table permission:
+ * a route that checks those passes 'deferred' and calls assertWildcard() after them. 'refused' refuses at once.
  */
-export function webApiPolicy(portal, store, entity, { expansion = false } = {}) {
+export function webApiPolicy(portal, store, entity, { expansion = false, wildcard = 'refused' } = {}) {
   const mapping = store.resolveMapping(entity),
     prefix = `Webapi/${mapping.logicalName}/`,
     settings = webApiSettings(portal, prefix);
@@ -401,13 +409,18 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
     portal.observed?.webApiWildcard === 'exempt' &&
     (expiry === undefined || Date.parse(expiry) > Number(store.clock?.now() ?? Date.now()));
   const fields = configuredWebApiFields(portal, mapping, prefix, settings, columnType, wildcardExempt, expansion);
+  const everyColumn = fields.has('*');
+  const assertWildcard = () => {
+    if (everyColumn && !wildcardExempt && wildcard !== 'write') wildcardDenied(mapping);
+  };
+  if (wildcard === 'refused') assertWildcard();
   // The configured list in its own order: a select-less read reads these columns (selectLessColumns).
   const listed = [...fields];
   // A custom activity's inherited columns (activityid, subject, description, ...) are checked against
   // Webapi/activitypointer/fields, never the table's own list, and Webapi/activitypointer/enabled is not needed (hosted
   // session F1, API-01c phases A to E, two runs: 403 90040101 "Attribute subject in table activitypointer is not
   // enabled for Web Api." although the table's own list named subject).
-  const inherited = customActivityColumns(portal, mapping, wildcardExempt);
+  const inherited = customActivityColumns(portal, mapping, wildcardExempt || everyColumn);
   const pointerFields = inherited ? new Set(listedNames(settings['Webapi/activitypointer/fields'])) : null;
   const fromView = settingOn(settings[prefix + 'UseFieldsFromView']);
   assertActivityList(listed, mapping, portal, inherited, { fromView });
@@ -989,7 +1002,7 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
     assertWriteDateValue(column, value, dateDefinition);
     if (rel && !name.endsWith('@odata.bind') && value && typeof value === 'object') {
       assertRelatedRecords(mapping, column, rel, value);
-      const target = webApiPolicy(portal, store, rel.entity);
+      const target = webApiPolicy(portal, store, rel.entity, { wildcard: 'write' });
       for (const row of Array.isArray(value) ? value : [value]) target.assertWrite(row, operation);
     }
   };
@@ -1045,11 +1058,12 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
     if (isFileValue(name) || (rel?.many !== true && isIgnoredWrite(operation, physical, definition)))
       return { skip: true };
     let written = value;
-    if (rel && !name.endsWith('@odata.bind') && value && typeof value === 'object')
+    if (rel && !name.endsWith('@odata.bind') && value && typeof value === 'object') {
+      const target = webApiPolicy(portal, store, rel.entity, { wildcard: 'write' });
       written = Array.isArray(value)
-        ? value.map((row) => webApiPolicy(portal, store, rel.entity).prepareWrite(row, operation))
-        : webApiPolicy(portal, store, rel.entity).prepareWrite(value, operation);
-    else if (
+        ? value.map((row) => target.prepareWrite(row, operation))
+        : target.prepareWrite(value, operation);
+    } else if (
       value != null &&
       fieldKind(definition ?? store.fieldDefinition(mapping.logicalName, physical)) === 'datetime' &&
       isDateOnlyField(definition ?? store.fieldDefinition(mapping.logicalName, physical))
@@ -1143,6 +1157,7 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
     mapping,
     fields: [...fields],
     customActivity: Boolean(inherited),
+    assertWildcard,
     allowed,
     allowedFetch,
     readable,
@@ -1195,7 +1210,7 @@ function joinsByRelationship(store, mapping, column) {
 }
 function linkPolicy(portal, store, node) {
   try {
-    return webApiPolicy(portal, store, node.attrs.name);
+    return webApiPolicy(portal, store, node.attrs.name, { wildcard: 'deferred' });
   } catch (error) {
     if (node.name !== 'link-entity' || error?.code !== 'WebApiTableNotEnabled') throw error;
     const mapping = store.resolveMapping(node.attrs.name);
@@ -1402,6 +1417,7 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
     walkOtherChildren(node, parent);
   }
   walk(root, null);
+  for (const checked of nodePolicies.values()) checked.assertWildcard?.();
   // The evaluator returns no column of a semi-join link, so an alias there admits none.
   const admitReturnedAliases = (node) => {
     for (const child of node.children) {
