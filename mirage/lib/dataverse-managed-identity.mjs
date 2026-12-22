@@ -2,8 +2,9 @@
 // the App Service endpoint (/msi/token, header secret), the IMDS endpoint (/metadata/identity/oauth2/token, Metadata header) and,
 // when a secret directory is given, the Arc challenge on that same IMDS path. Pure: no sockets; the server mounts handle() and reads env().
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { arcKeyFolder, privateKeyFolder } from './arc-key-folder.mjs';
 import { uuidV5 } from './dataverse-security.mjs';
 import { GUID_PATTERN } from './dataverse-values.mjs';
 import { resourceKey } from './dataverse-settings.mjs';
@@ -38,9 +39,11 @@ export function createManagedIdentityEndpoints({
   secretFile,
   mode,
   randomBytes = nodeRandomBytes,
+  privateFolder = privateKeyFolder,
 }) {
   const identityHeader = randomBytes(24).toString('hex'); // per-run X-IDENTITY-HEADER value, published through env()
   const pending = new Map(); // secret -> file path of the unused Arc challenges
+  const keys = secretFile === undefined ? null : arcKeyFolder(secretFile, privateFolder, randomBytes);
   const identities = () => settings.managedIdentities ?? [];
   const aliases = new Set((settings.resourceAliases ?? []).map(resourceKey));
   const namesOrganization = (resource) => PORTLESS_LOOPBACK.test(resource) || aliases.has(resourceKey(resource));
@@ -99,9 +102,10 @@ export function createManagedIdentityEndpoints({
   // Arc: an unauthenticated call gets a challenge naming a fresh single-use secret file; the re-call presents the file's contents.
   // ponytail: Map lookup, not constant-time; loopback simulator only.
   const challenge = () => {
+    const folder = keys.open();
+    if (!folder) return failure(500, 'server_error', keys.problem());
     const secret = randomBytes(32).toString('hex');
-    mkdirSync(secretFile, { recursive: true });
-    const path = join(secretFile, `identity-${randomBytes(6).toString('hex')}.key`);
+    const path = join(folder, `identity-${randomBytes(6).toString('hex')}.key`);
     writeFileSync(path, secret, { mode: 0o600 });
     // ponytail: FIFO cap of 16 unused challenges, not expiry; a loopback simulator's clients redeem theirs at once.
     while (pending.size >= PENDING_LIMIT) {
@@ -119,7 +123,7 @@ export function createManagedIdentityEndpoints({
     if (req.headers.metadata !== 'true')
       return failure(400, 'invalid_request', 'Required metadata header not specified');
     if (!req.searchParams.has('api-version')) return missingApiVersion();
-    if (secretFile !== undefined) {
+    if (keys) {
       const auth = req.headers.authorization ?? '';
       const secret = auth.startsWith('Basic ') ? auth.slice(6) : null;
       const path = secret === null ? undefined : pending.get(secret);
@@ -177,8 +181,11 @@ export function createManagedIdentityEndpoints({
   const close = () => {
     for (const file of pending.values()) rmSync(file, { force: true });
     pending.clear();
+    keys?.close();
   };
-  return { handle, env, processEnv, close };
+  /** Why no Arc challenge can be issued in this project; null when nothing stands in the way. */
+  const problem = () => keys?.problem() ?? null;
+  return { handle, env, processEnv, problem, close };
 }
 
 // The managedidentity table: one row per configured identity; an identity's application user is created by the security

@@ -292,8 +292,9 @@ an official fix is available, the advisory is withdrawn or a pinned input change
   Long suites are split into `--shard <index>/<total>` jobs; the gate requires every shard. Mirage and example lanes
   install the .NET SDK from `global.json`.
 - Documentation changes keep quality and applicable release checks. A guide that a test reads can also select its
-  runtime suite. For PRs that omit the Lense suite, the static job checks documented CLI commands and runs the
-  site and guide tests for release-branch site changes. On PRs to `main`, Pages covers those site tests.
+  runtime suite. For PRs that omit the Lense suite, the static job checks the CLI commands and configuration samples
+  of all guides, as a scoped local run does when a guide changed, and runs the site and guide tests for release-branch
+  site changes. On PRs to `main`, Pages covers those site tests.
   Editing a PR's title, base or description reruns CI. The required `CI gate` name stays the same
   and accepts only successes or intended skips. Never use CI skip tokens to bypass required gates.
 - Security runs CodeQL (`security-extended`) for `actions`, `csharp` and `javascript-typescript` on every PR, including

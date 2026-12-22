@@ -933,7 +933,12 @@ columns are normalized to lower case.
 
 - `appservice`: `/msi/token` with the identity header secret (shown on the first `GET /_sim/api/dataverse` only).
 - `imds`: `/metadata/identity/oauth2/token` with the `Metadata` header.
-- `arc`: the Arc challenge on the IMDS path; each challenge secret is a single-use file under `.paqvilo/mirage`.
+- `arc`: the Arc challenge on the IMDS path; each challenge secret is a single-use file under `.paqvilo/mirage`. The
+  challenge names the file in a header, which carries only ASCII. When the project path has other characters, the files
+  are in a private folder of your account instead: `/tmp/paqvilo-<uid>` on macOS and Linux, the temporary or local
+  application data folder of your profile on Windows. If that folder cannot be used either, the diagnostic
+  `MANAGED_IDENTITY_KEY_FOLDER` says so at the start and token requests answer 500 with the reason. Read the file name
+  from the `WWW-Authenticate` header; do not build it from the project path.
 
 The optional `resourceId` on a configured or locally registered identity selects that identity by its Azure Resource
 Manager path. Use an invented path such as

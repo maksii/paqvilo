@@ -407,6 +407,13 @@ test('the option guards a started service with the configured rewrites, and with
     entraAuthority: 'local',
     pluginOutbound: { rewrites: [{ from: 'https://worker.contoso.invalid/', to: local + 'worker/' }] },
   };
+  // A machine behind a proxy: neither profile may show its value.
+  const machineProxy = process.env.HTTPS_PROXY;
+  t.after(() => {
+    if (machineProxy === undefined) delete process.env.HTTPS_PROXY;
+    else process.env.HTTPS_PROXY = machineProxy;
+  });
+  process.env.HTTPS_PROXY = 'http://127.0.0.1:9/machine';
   const profiles = {
     open: { companionServices: [worker] },
     guarded: { companionServices: [{ ...worker, outbound: 'loopback-only' }] },
@@ -455,9 +462,11 @@ test('the option guards a started service with the configured rewrites, and with
     own: 'GET /worker/b',
     entra: guarded.entra,
     resolved: [],
-    proxy: process.env.HTTPS_PROXY ?? null,
+    proxy: null, // neither the service's own nor the machine's
     switches: ['NODE_OPTIONS', 'DOTNET_STARTUP_HOOKS', 'PAQVILO_OUTBOUND_REWRITES'],
   });
+  assert.deepEqual(ignored.open, []);
+  assert.match(ignored.guarded.find((message) => message.includes('service worker ')) ?? '', /\bHTTPS_PROXY\b/);
   if (toolchain)
     assert.deepEqual((await fs.promises.readFile(path.join(directory, 'dotnet.txt'), 'utf8')).trim().split(/\r?\n/), [
       'hook none',

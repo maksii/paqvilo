@@ -167,6 +167,7 @@ function initialScope() {
     localCodeql: false,
     sonar: false,
     policyOnly: false,
+    guides: false,
     // Required code-scanning comparisons need the same configurations as main,
     // including PRs that change only documentation or one source language.
     codeql: true,
@@ -191,6 +192,7 @@ function expandChange(file, scope, reverse) {
 }
 
 function setInitialChangeFlags(files, scope) {
+  scope.guides = files.some((file) => file.endsWith('.md'));
   scope.package = files.some((file) => !/^(?:site\/|\.github\/|SECURITY\.md$|CODE_OF_CONDUCT\.md$)/.test(file));
   scope.dependencies = files.some((file) => dependencyFile.test(file));
   scope.site = files.some((file) =>
@@ -224,6 +226,9 @@ function classifyOneChange(file, scope, getReverse) {
     expandChange(file, scope, getReverse());
     // These browser modules are also served through URL mappings, not only filesystem imports.
     if (/^(?:lense\/setup\/|mirage\/admin\/)/.test(file)) scope.lense = scope.mirage = true;
+    // The Lense suite compares every public declaration with its module. It finds them through package.json exports,
+    // so no import names them.
+    if (/\.d\.[cm]?ts$/.test(file)) scope.lense = true;
   } else {
     // Dependencies, templates, build/workflow changes and new paths remain shared until classified.
     scope.lense = scope.mirage = scope.examples = scope.smoke = true;

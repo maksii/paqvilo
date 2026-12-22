@@ -1986,6 +1986,8 @@ function hostLifecycle(c) {
         mode: managedIdentityMode,
         secretFile: managedIdentityMode === 'arc' ? secretDirectory : undefined,
       });
+      const problem = c.managedIdentity.problem();
+      if (problem) diagnostic({ code: 'MANAGED_IDENTITY_KEY_FOLDER', severity: 'warning', message: problem });
       return c.dataverse;
     },
     applyOperationOverrides: (next, commit) => applyOperationOverrides(c, next, commit),

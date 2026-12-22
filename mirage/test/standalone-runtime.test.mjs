@@ -13,6 +13,7 @@ import { dataverseHostStatus } from '../lib/dataverse-settings.mjs';
 import { readLocalFile } from '../../lense/local-file.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
+import { asciiTemporaryFolder } from './support/ascii-folder.mjs';
 
 const APP = '77777777-7777-4777-8777-777777777777';
 const CLIENT = '99999999-9999-4999-8999-999999999999';
@@ -79,7 +80,7 @@ async function readOwnedArcSecret(challenge) {
 }
 // Writes the invented Solution only; tests that start their own runtime (or CLI) need no fixture runtime.
 async function solutionSources(t, sourceOverrides = {}) {
-  const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mirage-organization-'));
+  const root = await makeTemporaryDirectory(path.join(asciiTemporaryFolder(), 'mirage-organization-'));
   ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
   const solution = path.join(root, 'solution');
   const files = {

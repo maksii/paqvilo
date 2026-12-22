@@ -207,12 +207,13 @@ test(
     const mark = recorder.launch();
     const script = `const {spawn}=require('node:child_process');
       const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});
-      console.log(child.pid);if(process.argv[1]==='leave')child.once('spawn',()=>process.exit(0));else setInterval(()=>{},1000);`;
+      process.stdout.write(String(child.pid));if(process.argv[1]==='leave')child.once('spawn',()=>process.exit(0));else setInterval(()=>{},1000);`;
     const start = (...args) =>
       spawn(process.execPath, ['-e', script, ...args], {
         detached: true,
         stdio: ['ignore', 'pipe', 'ignore'],
-        env: { ...process.env, ...mark.env },
+        // Forced colours, as some terminals and CI systems set, must not reach the printed number.
+        env: { ...process.env, FORCE_COLOR: '1', ...mark.env },
       });
     const owner = ownedFixture(t);
     // The first process of the recorded tree ends by itself, so only the marker can identify what is left of the group.

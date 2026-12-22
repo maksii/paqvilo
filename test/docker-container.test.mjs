@@ -333,6 +333,22 @@ test('container arguments choose the demo, a Paqvilo command, a supervised start
   assert.deepEqual(plan(['npm', 'test']), { kind: 'program', command: 'npm', args: ['test'] });
 });
 
+// @test-kind contract: the help of `mirage start` starts nothing, so its exit code is the container's.
+test('the help of a start is a plain command: nothing is supervised and nothing serves', () => {
+  for (const argv of [
+    ['mirage', 'start', '--help'],
+    ['mirage', 'start', '-h'],
+    ['paqvilo', 'mirage', 'start', '--help'],
+    ['lense', 'mirage', 'start', '-h'],
+    ['mirage', 'start', '--config', 'c.yml', '--help'],
+  ]) {
+    const args = argv.slice(argv.indexOf('mirage'));
+    assert.deepEqual(plan(argv), { kind: 'paqvilo', command: 'paqvilo', args }, argv.join(' '));
+    assert.equal(servesRuntimes(argv), false, argv.join(' '));
+  }
+  assert.equal(plan(['mirage', 'start', '--site=--help']).kind, 'start', 'a value is not the option');
+});
+
 test('a supervised start is stopped with exactly its runtime selection', () => {
   assert.deepEqual(
     stopArguments([

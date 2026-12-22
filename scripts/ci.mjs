@@ -28,6 +28,13 @@ import { stopCodeAppDevServer } from '../lense/code-app-dev-stop.mjs';
 import { guardShutdownSignals } from '../lense/signal-forwarding.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// Tests of the Lense suite that read every guide. They list the folders themselves, so no suite is selected for a guide
+// that only they read: ci.yml and the scoped local run start them without the suite.
+export const GUIDE_TESTS = [
+  'test/cli-docs.test.mjs',
+  'test/config-schemas.test.mjs',
+  'test/settings-contracts.test.mjs',
+];
 const SDK_VERSION = '9.0.2.60'; // NOSONAR: version string or loopback address, not a network target
 const SDK_SHA256 = '59650574cdc89c1f506fabd7275fe6325a59a8bae9fa9f92c5b5c2cbe31d5e1f';
 // SHA-256 of lib/net462/Microsoft.Xrm.Sdk.dll inside that verified public archive.
@@ -837,6 +844,7 @@ function appendAdditionalSteps(steps, { scope, platform, npmRun }) {
     if (!parts.every(Boolean)) throw new Error('The quality script must be a chain of `npm run <script>` steps.');
     for (const part of parts) steps.push({ label: part, commands: [npmRun(part)] });
   }
+  if (scope.guides && !scope.lense) steps.push({ label: 'guides', commands: [['--test', ...GUIDE_TESTS]] });
   if (scope.runtime) steps.push({ label: 'check', commands: [npmRun('check')] });
   if (scope.package) steps.push({ label: 'release:check', commands: [npmRun('release:check')] });
   if (scope.site) steps.push({ label: 'site:build', commands: [npmRun('site:build')] });
