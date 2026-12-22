@@ -49,15 +49,14 @@ test('a navigation that replaces another one brings back the page both were star
     [`${ORIGIN}/first`]: { ...html, body: '<!doctype html><title>First</title>' },
     [`${ORIGIN}/second`]: { ...html, body: '<!doctype html><title>Second</title>' },
   });
-  const { page, cdp } = browser.openTab(`${ORIGIN}/`);
+  const { page, cdp, pause } = browser.openTab(`${ORIGIN}/`);
   t.after(await interceptOrigin(browser.context, ORIGIN, session.route));
   const ends = [];
   for (const state of ['committed', 'cancelled'])
     session.on(`navigation-${state}`, (event) => ends.push([state, event.page === page]));
   const ask = async (path, type, networkId) => {
     const answered = new Promise((resolve) => session.once('hit', resolve));
-    const request = { url: ORIGIN + path, method: 'GET', headers: {} };
-    cdp.emit('Fetch.requestPaused', { requestId: path, networkId, frameId: 'main', resourceType: type, request });
+    pause(path, ORIGIN + path, { type, networkId });
     return answered;
   };
   const cancel = (requestId) => cdp.emit('Network.loadingFailed', { requestId, errorText: 'net::ERR_ABORTED' });

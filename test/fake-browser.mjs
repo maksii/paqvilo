@@ -95,10 +95,15 @@ export function fakeBrowser(online = {}) {
     const tab = {
       page,
       cdp,
-      pause: (requestId, url, { type = 'XHR', method = 'GET', frameId = 'main', headers = {}, postData } = {}) => {
+      pause: (
+        requestId,
+        url,
+        { type = 'XHR', method = 'GET', frameId = 'main', headers = {}, postData, networkId } = {},
+      ) => {
         pausedUrls.set(requestId, url);
         return cdp.emit('Fetch.requestPaused', {
           requestId,
+          networkId,
           frameId,
           resourceType: type,
           request: { url, method, headers, postData, hasPostData: postData != null },

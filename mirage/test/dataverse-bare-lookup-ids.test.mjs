@@ -92,6 +92,26 @@ test('a bare id for a lookup or the owner is refused by the name it is sent unde
   assert.deepEqual(await orders(), before);
 });
 
+// @test-kind contract: `transactioncurrencyid` is a lookup on other tables and the key of the currency table; a key is sent as a plain id on every table
+test('a currency is created with the id sent for it', async (t) => {
+  const { call } = await fixture(t);
+  const id = randomUUID();
+  const body = {
+    transactioncurrencyid: id,
+    currencyname: 'Euro',
+    isocurrencycode: 'EUR',
+    currencysymbol: 'E',
+    currencyprecision: 2,
+    exchangerate: 2,
+  };
+  const created = await call('transactioncurrencies', { method: 'POST', body });
+  assert.equal(created.status, 204, JSON.stringify(created.body));
+  const { body: stored } = await call(`transactioncurrencies(${id})?$select=isocurrencycode`);
+  assert.equal(stored.isocurrencycode, 'EUR');
+  const refused = await call('x_orders', { method: 'POST', body: { x_name: 'Order', transactioncurrencyid: id } });
+  assert.equal(refused.status, 400);
+});
+
 // @test-kind contract: the bulk messages, a nested record and a change set read their records with the recorded reader; their own answers to a bare id were not recorded
 test('a bulk message, a nested record and a change set refuse a bare id and write nothing', async (t) => {
   const { call, request, region, parent, order, orders } = await fixture(t);

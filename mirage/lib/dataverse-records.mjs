@@ -2498,7 +2498,8 @@ export function createRecordHandlers({
   const isBindable = (mapping, nav) =>
     Boolean(navigationOf(mapping, nav)) ||
     (LOOKUP_SYSTEM.has(nav) && isMember(mapping, nav)) ||
-    nav === 'transactioncurrencyid' ||
+    // On the currency table itself this name is the key.
+    (nav === 'transactioncurrencyid' && nav !== mapping.idColumn) ||
     undeclaredLookup(mapping, nav);
   const undeclared = (set, nav) =>
     invalid(
