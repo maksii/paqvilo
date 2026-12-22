@@ -505,112 +505,112 @@
     "/parts/O2": "With default encoding on, size counts the characters of the encoded request parameter; Mirage counts the raw text (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L0-plain:asked": {
-    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+    "/parts/T1": "An output that starts with params is encoded once; Mirage prints it raw (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L0-plain:percent": {
-    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+    "/parts/T1": "An output that starts with params is encoded once; Mirage prints it raw (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L0-plain:plain": {
-    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+    "/parts/T1": "An output that starts with params is encoded once; Mirage prints it raw (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L1-append:asked": {
-    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+    "/parts/T1": "An output that starts with params is encoded once, before its first filter; Mirage prints it raw (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L1-append:percent": {
-    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+    "/parts/T1": "An output that starts with params is encoded once, before its first filter; Mirage prints it raw (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L1-append:plain": {
-    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+    "/parts/T1": "An output that starts with params is encoded once, before its first filter; Mirage prints it raw (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L1-assigned-json:asked": {
-    "/parts/T1": "json prints a text without quotation marks around it, encoded once when it comes straight from the request and raw after an assignment; Mirage prints a raw JSON string (recorded 2026-12-22, two runs)."
+    "/parts/T1": "json prints a text without quotation marks around it, here raw, because later assigns of the page's line start with params too; Mirage prints a JSON string (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L1-assigned-json:percent": {
-    "/parts/T1": "json prints a text without quotation marks around it, encoded once when it comes straight from the request and raw after an assignment; Mirage prints a raw JSON string (recorded 2026-12-22, two runs)."
+    "/parts/T1": "json prints a text without quotation marks around it, here raw, because later assigns of the page's line start with params too; Mirage prints a JSON string (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L1-assigned-json:plain": {
-    "/parts/T1": "json prints a text without quotation marks around it, encoded once when it comes straight from the request and raw after an assignment; Mirage prints a raw JSON string (recorded 2026-12-22, two runs)."
+    "/parts/T1": "json prints a text without quotation marks around it, here raw, because later assigns of the page's line start with params too; Mirage prints a JSON string (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L1-decode:asked": {
-    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+    "/parts/T1": "An output that starts with params is encoded once, before its first filter; Mirage prints it raw (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L1-decode:percent": {
-    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+    "/parts/T1": "An output that starts with params is encoded once, before its first filter; Mirage prints it raw (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L1-decode:plain": {
-    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+    "/parts/T1": "An output that starts with params is encoded once, before its first filter; Mirage prints it raw (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L1-default:asked": {
-    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+    "/parts/T1": "An output that starts with params is encoded once, before its first filter; Mirage prints it raw (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L1-default:percent": {
-    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+    "/parts/T1": "An output that starts with params is encoded once, before its first filter; Mirage prints it raw (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L1-default:plain": {
-    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+    "/parts/T1": "An output that starts with params is encoded once, before its first filter; Mirage prints it raw (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L1-json:asked": {
-    "/parts/T1": "json prints a text without quotation marks around it, encoded once when it comes straight from the request and raw after an assignment; Mirage prints a raw JSON string (recorded 2026-12-22, two runs)."
+    "/parts/T1": "An output that starts with params is encoded once before its first filter, and json prints the text without quotation marks; Mirage prints a raw JSON string (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L1-json:percent": {
-    "/parts/T1": "json prints a text without quotation marks around it, encoded once when it comes straight from the request and raw after an assignment; Mirage prints a raw JSON string (recorded 2026-12-22, two runs)."
+    "/parts/T1": "An output that starts with params is encoded once before its first filter, and json prints the text without quotation marks; Mirage prints a raw JSON string (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L1-json:plain": {
-    "/parts/T1": "json prints a text without quotation marks around it, encoded once when it comes straight from the request and raw after an assignment; Mirage prints a raw JSON string (recorded 2026-12-22, two runs)."
+    "/parts/T1": "An output that starts with params is encoded once before its first filter, and json prints the text without quotation marks; Mirage prints a raw JSON string (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L1-plain-json:asked": {
-    "/parts/T1": "json prints a text without quotation marks around it, encoded once when it comes straight from the request and raw after an assignment; Mirage prints a raw JSON string (recorded 2026-12-22, two runs)."
+    "/parts/T1": "An output that starts with params is encoded once before its first filter, and json prints the text without quotation marks; Mirage prints a raw JSON string (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L1-plain-json:percent": {
-    "/parts/T1": "json prints a text without quotation marks around it, encoded once when it comes straight from the request and raw after an assignment; Mirage prints a raw JSON string (recorded 2026-12-22, two runs)."
+    "/parts/T1": "An output that starts with params is encoded once before its first filter, and json prints the text without quotation marks; Mirage prints a raw JSON string (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L1-plain-json:plain": {
-    "/parts/T1": "json prints a text without quotation marks around it, encoded once when it comes straight from the request and raw after an assignment; Mirage prints a raw JSON string (recorded 2026-12-22, two runs)."
+    "/parts/T1": "An output that starts with params is encoded once before its first filter, and json prints the text without quotation marks; Mirage prints a raw JSON string (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L1-strip-html:asked": {
-    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+    "/parts/T1": "An output that starts with params is encoded once, before its first filter; Mirage prints it raw (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L1-strip-html:percent": {
-    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+    "/parts/T1": "An output that starts with params is encoded once, before its first filter; Mirage prints it raw (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L1-strip-html:plain": {
-    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+    "/parts/T1": "An output that starts with params is encoded once, before its first filter; Mirage prints it raw (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L1-twice:asked": {
-    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+    "/parts/T1": "An output that starts with params is encoded once, before its first filter; Mirage prints it raw (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L1-twice:percent": {
-    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+    "/parts/T1": "An output that starts with params is encoded once, before its first filter; Mirage prints it raw (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L1-twice:plain": {
-    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+    "/parts/T1": "An output that starts with params is encoded once, before its first filter; Mirage prints it raw (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L1-upcase:asked": {
-    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+    "/parts/T1": "An output that starts with params is encoded once, before its first filter; Mirage prints it raw (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L1-upcase:percent": {
-    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+    "/parts/T1": "An output that starts with params is encoded once, before its first filter; Mirage prints it raw (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L1-upcase:plain": {
-    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+    "/parts/T1": "An output that starts with params is encoded once, before its first filter; Mirage prints it raw (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L14-append:asked": {
-    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+    "/parts/T1": "This is the last assign of the page's line that starts with params, so the site encodes its value, also as the argument of append; Mirage prints it raw (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L14-append:percent": {
-    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+    "/parts/T1": "This is the last assign of the page's line that starts with params, so the site encodes its value, also as the argument of append; Mirage prints it raw (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L14-append:plain": {
-    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+    "/parts/T1": "This is the last assign of the page's line that starts with params, so the site encodes its value, also as the argument of append; Mirage prints it raw (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L15-json:asked": {
-    "/parts/T1": "json prints a text without quotation marks around it, encoded once when it comes straight from the request and raw after an assignment; Mirage prints a raw JSON string (recorded 2026-12-22, two runs)."
+    "/parts/T1": "json prints a text without quotation marks around it, and a parameter that is the argument of a filter is raw; Mirage prints a JSON string (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L15-json:percent": {
-    "/parts/T1": "json prints a text without quotation marks around it, encoded once when it comes straight from the request and raw after an assignment; Mirage prints a raw JSON string (recorded 2026-12-22, two runs)."
+    "/parts/T1": "json prints a text without quotation marks around it, and a parameter that is the argument of a filter is raw; Mirage prints a JSON string (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L15-json:plain": {
-    "/parts/T1": "json prints a text without quotation marks around it, encoded once when it comes straight from the request and raw after an assignment; Mirage prints a raw JSON string (recorded 2026-12-22, two runs)."
+    "/parts/T1": "json prints a text without quotation marks around it, and a parameter that is the argument of a filter is raw; Mirage prints a JSON string (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L18-plain:asked": {
     "/parts/T1": "request.url prints \" and < encoded and | decoded and keeps %26 and %27, and url_decode turns those two into a raw & and an apostrophe; Mirage keeps every character percent-encoded and encodes the decoded text (recorded 2026-12-22, two runs)."
@@ -631,34 +631,34 @@
     "/parts/T1": "request.url prints \" and < encoded and | decoded and keeps %26 and %27, and url_decode turns those two into a raw & and an apostrophe; Mirage keeps every character percent-encoded and encodes the decoded text (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L19:asked": {
-    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+    "/parts/T1": "This is the last assign of the page's line that starts with params, so the site encodes its value, and a loop runs over the characters of the encoded text; Mirage prints it raw (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L19:percent": {
-    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+    "/parts/T1": "This is the last assign of the page's line that starts with params, so the site encodes its value, and a loop runs over the characters of the encoded text; Mirage prints it raw (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L19:plain": {
-    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+    "/parts/T1": "This is the last assign of the page's line that starts with params, so the site encodes its value, and a loop runs over the characters of the encoded text; Mirage prints it raw (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L21-now:asked": {
     "/parts/T1": "date with a format that opens a quotation mark prints the .NET message about the missing quote; Mirage prints another .NET message (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L21:asked": {
-    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+    "/parts/T1": "An output that starts with params is encoded once, before its first filter; Mirage prints it raw (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L21:percent": {
-    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+    "/parts/T1": "An output that starts with params is encoded once, before its first filter; Mirage prints it raw (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L21:plain": {
-    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+    "/parts/T1": "An output that starts with params is encoded once, before its first filter; Mirage prints it raw (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L5-capture:asked": {
-    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+    "/parts/T1": "An output that starts with params is encoded once, before its first filter, also inside a capture; Mirage prints it raw (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L5-capture:percent": {
-    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+    "/parts/T1": "An output that starts with params is encoded once, before its first filter, also inside a capture; Mirage prints it raw (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L5-capture:plain": {
-    "/parts/T1": "With default encoding on, the top-level params object prints a parameter encoded once, also through a filter, a capture, a loop over its characters or as the argument of append after an assignment; Mirage prints it raw (recorded 2026-12-22, two runs)."
+    "/parts/T1": "An output that starts with params is encoded once, before its first filter, also inside a capture; Mirage prints it raw (recorded 2026-12-22, two runs)."
   },
   "upstream-text-output#L5-fetchxml-direct:asked": {
     "/parts/T1": "A request parameter written into fetchxml with params or through url_decode is HTML-encoded and therefore well-formed, and a decoded tag fails with the .NET XML reader message; Mirage inserts the raw text (recorded 2026-12-22, two runs)."
@@ -700,13 +700,13 @@
     "/parts/text": "An unclosed quotation mark inside a tag ends with the tag: the block prints nothing and the page goes on; Mirage fails the page (recorded 2026-12-22, two runs)."
   },
   "upstream-visitor-text#L6-assigned-json:ctso_upnotb": {
-    "/parts/T1": "json prints an assigned text without quotation marks, raw, and encoded once when it holds a tag; Mirage prints it as a JSON string (recorded 2026-12-22, two runs)."
+    "/parts/T1": "json prints a text without quotation marks around it, here raw, because later assigns of the page's line start with user too; Mirage prints a JSON string (recorded 2026-12-22, two runs)."
   },
   "upstream-visitor-text#L6-assigned-json:ctso_upnotc": {
-    "/parts/T1": "json prints an assigned text without quotation marks, raw, and encoded once when it holds a tag; Mirage prints it as a JSON string (recorded 2026-12-22, two runs)."
+    "/parts/T1": "json prints a text without quotation marks around it, here raw, because later assigns of the page's line start with user too; Mirage prints a JSON string (recorded 2026-12-22, two runs)."
   },
   "upstream-visitor-text#L6-assigned-json:ctso_upnote": {
-    "/parts/T1": "json prints an assigned text without quotation marks, raw, and encoded once when it holds a tag; Mirage prints it as a JSON string (recorded 2026-12-22, two runs)."
+    "/parts/T1": "This is the last assign of the page's line that starts with user, so the site encodes its value, and json prints the text without quotation marks; Mirage prints a raw JSON string (recorded 2026-12-22, two runs)."
   },
   "upstream-visitor-text#L6-decode-json:ctso_upnotb": {
     "/parts/T1": "url_decode decodes the encoded text of a visitor column, so a percent-encoded tag reaches the page as markup while quotation marks and ampersands stay encoded; Mirage encodes the decoded text (recorded 2026-12-22, two runs)."
@@ -724,7 +724,7 @@
     "/parts/T1": "size of a text column of the visitor counts its encoded text; Mirage counts the stored text (recorded 2026-12-22, two runs)."
   },
   "upstream-visitor-text#L7-compare:ctso_upnotc": {
-    "/parts/T1": "A comparison reads an assigned text column of the visitor as its encoded text, although it prints raw; Mirage compares the stored text (recorded 2026-12-22, two runs)."
+    "/parts/T1": "This is the last assign of the page's line that starts with user, so the site encodes its value and the comparison reads the encoded text; Mirage compares the stored text (recorded 2026-12-22, two runs)."
   },
   "upstream-fetchxml-values#fetchxml-append:amp": {
     "/parts/text": "Raw text inside fetchxml that breaks the XML prints the message of the .NET XML reader with its position; Mirage prints its own wording (recorded 2026-12-22, two runs)."
@@ -733,10 +733,10 @@
     "/parts/text": "Raw text inside fetchxml that breaks the XML prints the message of the .NET XML reader with its position; Mirage prints its own wording (recorded 2026-12-22, two runs)."
   },
   "upstream-fetchxml-values#fetchxml-decode:amp": {
-    "/parts/text": "Raw text inside fetchxml that breaks the XML prints the message of the .NET XML reader with its position; Mirage prints its own wording (recorded 2026-12-22, two runs)."
+    "/parts/text": "The assign has a filter, so its encoding goes before the first bar after the first assign of the page's line, into another branch, and the raw value breaks the XML: the site prints the message of the .NET XML reader with its position; Mirage prints its own wording (recorded 2026-12-22, two runs)."
   },
   "upstream-fetchxml-values#fetchxml-decode:quote": {
-    "/parts/text": "Raw text inside fetchxml that breaks the XML prints the message of the .NET XML reader with its position; Mirage prints its own wording (recorded 2026-12-22, two runs)."
+    "/parts/text": "The assign has a filter, so its encoding goes before the first bar after the first assign of the page's line, into another branch, and the raw value breaks the XML: the site prints the message of the .NET XML reader with its position; Mirage prints its own wording (recorded 2026-12-22, two runs)."
   },
   "upstream-fetchxml-values#fetchxml-include:amp": {
     "/parts/text": "Raw text inside fetchxml that breaks the XML prints the message of the .NET XML reader with its position; Mirage prints its own wording (recorded 2026-12-22, two runs)."
@@ -751,13 +751,13 @@
     "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element and distinct only as the query wrote it, for a Global permission; Mirage writes distinct=\"true\" and no count or page (recorded 2026-12-22, two runs)."
   },
   "upstream-fetchxml-values#fetchxml-user:ctso_upnotb": {
-    "/parts/N": "An assigned text column of the visitor is encoded in fetchxml when it holds a quotation mark and raw when it holds an ampersand; Mirage inserts the raw text (recorded 2026-12-22, two runs).",
-    "/parts/ROWS": "An assigned text column of the visitor is encoded in fetchxml when it holds a quotation mark and raw when it holds an ampersand; Mirage inserts the raw text (recorded 2026-12-22, two runs).",
-    "/parts/XML": "An assigned text column of the visitor is encoded in fetchxml when it holds a quotation mark and raw when it holds an ampersand; Mirage inserts the raw text (recorded 2026-12-22, two runs).",
-    "/parts/text": "An assigned text column of the visitor is encoded in fetchxml when it holds a quotation mark and raw when it holds an ampersand; Mirage inserts the raw text (recorded 2026-12-22, two runs)."
+    "/parts/N": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), so the text is well-formed inside fetchxml and the query finds its row; Mirage inserts the raw text and prints an XML error (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), so the text is well-formed inside fetchxml and the query finds its row; Mirage inserts the raw text and prints an XML error (recorded 2026-12-22, two runs).",
+    "/parts/XML": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), so the text is well-formed inside fetchxml and the query finds its row; Mirage inserts the raw text and prints an XML error (recorded 2026-12-22, two runs).",
+    "/parts/text": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), so the text is well-formed inside fetchxml and the query finds its row; Mirage inserts the raw text and prints an XML error (recorded 2026-12-22, two runs)."
   },
   "upstream-fetchxml-values#fetchxml-user:ctso_upnote": {
-    "/parts/text": "An assigned text column of the visitor is encoded in fetchxml when it holds a quotation mark and raw when it holds an ampersand; Mirage inserts the raw text (recorded 2026-12-22, two runs)."
+    "/parts/text": "A later assign of the page's line starts with user too, so this value stays raw and breaks the XML: the site prints the message of the .NET XML reader with its position; Mirage prints its own wording (recorded 2026-12-22, two runs)."
   },
   "upstream-request-values#append-url": {
     "/parts/T1": "request.url as the argument of append prints its query with quotation marks and markup decoded; Mirage keeps them percent-encoded (recorded 2026-12-22, two runs)."
@@ -1177,5 +1177,483 @@
   },
   "upstream-number-formats#max-decimals-de": {
     "/parts/T1": "A number filter with a culture prints the separators, the percent sign and the currency sign of that culture; Mirage prints the English form (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-filters#url_decode:percent": {
+    "/parts/P": "The site encodes the value once before url_decode, so a percent-encoded tag reaches the page as markup; Mirage encodes the decoded text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-filters#url_decode:percent-amp": {
+    "/parts/P": "The site encodes the value once before url_decode, so a percent-encoded tag reaches the page as markup while the ampersand and the quotation mark stay encoded; Mirage encodes the decoded text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-filters#url_decode-json:percent-amp": {
+    "/parts/P": "The site encodes the value once before url_decode, so a percent-encoded tag reaches the page as markup while the ampersand and the quotation mark stay encoded; Mirage encodes the decoded text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-filters#url_decode-size:percent-amp": {
+    "/parts/S": "The site encodes the value before url_decode, so size counts the encoded ampersand and quotation mark; Mirage counts the decoded raw text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-filters#url_decode-of-an-indexed-parameter:percent-amp": {
+    "/parts/P": "The site encodes the value once before url_decode, so a percent-encoded tag reaches the page as markup while the ampersand and the quotation mark stay encoded; Mirage encodes the decoded text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-filters#url_decode-of-params.q:percent-amp": {
+    "/parts/P": "The site encodes the value once before url_decode, so a percent-encoded tag reaches the page as markup while the ampersand and the quotation mark stay encoded; Mirage prints the decoded text raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-filters#fetchxml-plain:amp": {
+    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element and distinct only as the query wrote it, for a Global permission; Mirage writes distinct=\"true\" and no count or page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-filters#fetchxml-plain:lt": {
+    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element and distinct only as the query wrote it, for a Global permission; Mirage writes distinct=\"true\" and no count or page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-filters#fetchxml-url_decode:percent": {
+    "/parts/B": "The site encodes the value before url_decode, which then brings out a raw less-than sign that the .NET XML reader refuses inside fetchxml; Mirage inserts the decoded tag encoded and runs the query (recorded 2026-12-22, two runs).",
+    "/parts/N": "The site encodes the value before url_decode, which then brings out a raw less-than sign that the .NET XML reader refuses inside fetchxml; Mirage inserts the decoded tag encoded and runs the query (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "The site encodes the value before url_decode, which then brings out a raw less-than sign that the .NET XML reader refuses inside fetchxml; Mirage inserts the decoded tag encoded and runs the query (recorded 2026-12-22, two runs).",
+    "/parts/XML": "The site encodes the value before url_decode, which then brings out a raw less-than sign that the .NET XML reader refuses inside fetchxml; Mirage inserts the decoded tag encoded and runs the query (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-filters#fetchxml-url_decode:percent-amp": {
+    "/parts/B": "The site encodes the value before url_decode, which then brings out a raw less-than sign that the .NET XML reader refuses inside fetchxml; Mirage inserts the decoded tag encoded and runs the query (recorded 2026-12-22, two runs).",
+    "/parts/N": "The site encodes the value before url_decode, which then brings out a raw less-than sign that the .NET XML reader refuses inside fetchxml; Mirage inserts the decoded tag encoded and runs the query (recorded 2026-12-22, two runs).",
+    "/parts/XML": "The site encodes the value before url_decode, which then brings out a raw less-than sign that the .NET XML reader refuses inside fetchxml; Mirage inserts the decoded tag encoded and runs the query (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-in-assigns#plain:amp": {
+    "/parts/P": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the variable prints encoded text; Mirage prints it raw (recorded 2026-12-22, two runs).",
+    "/parts/R": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so a condition does not find the raw characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/E": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so a condition finds the encoded characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/S": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, and size counts the encoded text; Mirage counts the raw text (recorded 2026-12-22, two runs).",
+    "/parts/B": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the text is well-formed inside fetchxml; Mirage inserts the raw text and prints an XML error (recorded 2026-12-22, two runs).",
+    "/parts/N": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/XML": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-in-assigns#plain:lt": {
+    "/parts/P": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the variable prints encoded text; Mirage prints it raw (recorded 2026-12-22, two runs).",
+    "/parts/S": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, and size counts the encoded text; Mirage counts the raw text (recorded 2026-12-22, two runs).",
+    "/parts/B": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the text is well-formed inside fetchxml; Mirage inserts the raw text and prints an XML error (recorded 2026-12-22, two runs).",
+    "/parts/N": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/XML": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-in-assigns#plain:percent": {
+    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element and distinct only as the query wrote it, for a Global permission; Mirage writes distinct=\"true\" and no count or page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-in-assigns#default:amp": {
+    "/parts/P": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the variable prints encoded text; Mirage prints it raw (recorded 2026-12-22, two runs).",
+    "/parts/R": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so a condition does not find the raw characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/E": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so a condition finds the encoded characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/S": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, and size counts the encoded text; Mirage counts the raw text (recorded 2026-12-22, two runs).",
+    "/parts/B": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the text is well-formed inside fetchxml; Mirage inserts the raw text and prints an XML error (recorded 2026-12-22, two runs).",
+    "/parts/N": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/XML": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-in-assigns#default:lt": {
+    "/parts/P": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the variable prints encoded text; Mirage prints it raw (recorded 2026-12-22, two runs).",
+    "/parts/S": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, and size counts the encoded text; Mirage counts the raw text (recorded 2026-12-22, two runs).",
+    "/parts/B": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the text is well-formed inside fetchxml; Mirage inserts the raw text and prints an XML error (recorded 2026-12-22, two runs).",
+    "/parts/N": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/XML": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-in-assigns#replace:amp": {
+    "/parts/P": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the variable prints encoded text; Mirage prints it raw (recorded 2026-12-22, two runs).",
+    "/parts/R": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so a condition does not find the raw characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/E": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so a condition finds the encoded characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/S": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, and size counts the encoded text; Mirage counts the raw text (recorded 2026-12-22, two runs).",
+    "/parts/B": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the text is well-formed inside fetchxml; Mirage inserts the raw text and prints an XML error (recorded 2026-12-22, two runs).",
+    "/parts/N": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/XML": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-in-assigns#replace:lt": {
+    "/parts/P": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the variable prints encoded text; Mirage prints it raw (recorded 2026-12-22, two runs).",
+    "/parts/S": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, and size counts the encoded text; Mirage counts the raw text (recorded 2026-12-22, two runs).",
+    "/parts/B": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the text is well-formed inside fetchxml; Mirage inserts the raw text and prints an XML error (recorded 2026-12-22, two runs).",
+    "/parts/N": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/XML": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-in-assigns#strip:amp": {
+    "/parts/P": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the variable prints encoded text; Mirage prints it raw (recorded 2026-12-22, two runs).",
+    "/parts/R": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so a condition does not find the raw characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/E": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so a condition finds the encoded characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/S": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, and size counts the encoded text; Mirage counts the raw text (recorded 2026-12-22, two runs).",
+    "/parts/B": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the text is well-formed inside fetchxml; Mirage inserts the raw text and prints an XML error (recorded 2026-12-22, two runs).",
+    "/parts/N": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/XML": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-in-assigns#strip:lt": {
+    "/parts/P": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the variable prints encoded text; Mirage prints it raw (recorded 2026-12-22, two runs).",
+    "/parts/S": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, and size counts the encoded text; Mirage counts the raw text (recorded 2026-12-22, two runs).",
+    "/parts/B": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the text is well-formed inside fetchxml; Mirage inserts the raw text and prints an XML error (recorded 2026-12-22, two runs).",
+    "/parts/N": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/XML": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-in-assigns#append:amp": {
+    "/parts/P": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the variable prints encoded text; Mirage prints it raw (recorded 2026-12-22, two runs).",
+    "/parts/R": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so a condition does not find the raw characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/E": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so a condition finds the encoded characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/S": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, and size counts the encoded text; Mirage counts the raw text (recorded 2026-12-22, two runs).",
+    "/parts/B": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the text is well-formed inside fetchxml; Mirage inserts the raw text and prints an XML error (recorded 2026-12-22, two runs).",
+    "/parts/N": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/XML": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-in-assigns#append:lt": {
+    "/parts/P": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the variable prints encoded text; Mirage prints it raw (recorded 2026-12-22, two runs).",
+    "/parts/S": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, and size counts the encoded text; Mirage counts the raw text (recorded 2026-12-22, two runs).",
+    "/parts/B": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the text is well-formed inside fetchxml; Mirage inserts the raw text and prints an XML error (recorded 2026-12-22, two runs).",
+    "/parts/N": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/XML": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-in-assigns#downcase:amp": {
+    "/parts/P": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the variable prints encoded text; Mirage prints it raw (recorded 2026-12-22, two runs).",
+    "/parts/R": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so a condition does not find the raw characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/E": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so a condition finds the encoded characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/S": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, and size counts the encoded text; Mirage counts the raw text (recorded 2026-12-22, two runs).",
+    "/parts/B": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the text is well-formed inside fetchxml; Mirage inserts the raw text and prints an XML error (recorded 2026-12-22, two runs).",
+    "/parts/N": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/XML": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-in-assigns#downcase:lt": {
+    "/parts/P": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the variable prints encoded text; Mirage prints it raw (recorded 2026-12-22, two runs).",
+    "/parts/S": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, and size counts the encoded text; Mirage counts the raw text (recorded 2026-12-22, two runs).",
+    "/parts/B": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the text is well-formed inside fetchxml; Mirage inserts the raw text and prints an XML error (recorded 2026-12-22, two runs).",
+    "/parts/N": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/XML": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-in-assigns#downcase:percent": {
+    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element and distinct only as the query wrote it, for a Global permission; Mirage writes distinct=\"true\" and no count or page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-in-assigns#url_decode:amp": {
+    "/parts/P": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the variable prints encoded text; Mirage prints it raw (recorded 2026-12-22, two runs).",
+    "/parts/R": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so a condition does not find the raw characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/E": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so a condition finds the encoded characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/S": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, and size counts the encoded text; Mirage counts the raw text (recorded 2026-12-22, two runs).",
+    "/parts/B": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the text is well-formed inside fetchxml; Mirage inserts the raw text and prints an XML error (recorded 2026-12-22, two runs).",
+    "/parts/N": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/XML": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-in-assigns#url_decode:lt": {
+    "/parts/P": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the variable prints encoded text; Mirage prints it raw (recorded 2026-12-22, two runs).",
+    "/parts/S": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, and size counts the encoded text; Mirage counts the raw text (recorded 2026-12-22, two runs).",
+    "/parts/B": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the text is well-formed inside fetchxml; Mirage inserts the raw text and prints an XML error (recorded 2026-12-22, two runs).",
+    "/parts/N": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/XML": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-in-assigns#url_decode:percent": {
+    "/parts/B": "The site encodes the value before url_decode, which then brings out a raw less-than sign that the .NET XML reader refuses inside fetchxml; Mirage inserts the decoded tag encoded and runs the query (recorded 2026-12-22, two runs).",
+    "/parts/N": "The site encodes the value before url_decode, which then brings out a raw less-than sign that the .NET XML reader refuses inside fetchxml; Mirage inserts the decoded tag encoded and runs the query (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "The site encodes the value before url_decode, which then brings out a raw less-than sign that the .NET XML reader refuses inside fetchxml; Mirage inserts the decoded tag encoded and runs the query (recorded 2026-12-22, two runs).",
+    "/parts/XML": "The site encodes the value before url_decode, which then brings out a raw less-than sign that the .NET XML reader refuses inside fetchxml; Mirage inserts the decoded tag encoded and runs the query (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-in-assigns#split:amp": {
+    "/parts/P": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the variable prints encoded text; Mirage prints it raw (recorded 2026-12-22, two runs).",
+    "/parts/F": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the variable prints encoded text; Mirage prints it raw (recorded 2026-12-22, two runs).",
+    "/parts/R": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so a condition does not find the raw characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/E": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so a condition finds the encoded characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/S": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, and size counts the encoded text; Mirage counts the raw text (recorded 2026-12-22, two runs).",
+    "/parts/T": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, and size counts the encoded text; Mirage counts the raw text (recorded 2026-12-22, two runs).",
+    "/parts/B": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the text is well-formed inside fetchxml; Mirage inserts the raw text and prints an XML error (recorded 2026-12-22, two runs).",
+    "/parts/N": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/XML": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-in-assigns#split:lt": {
+    "/parts/P": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the variable prints encoded text; Mirage prints it raw (recorded 2026-12-22, two runs).",
+    "/parts/F": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the variable prints encoded text; Mirage prints it raw (recorded 2026-12-22, two runs).",
+    "/parts/S": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, and size counts the encoded text; Mirage counts the raw text (recorded 2026-12-22, two runs).",
+    "/parts/T": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, and size counts the encoded text; Mirage counts the raw text (recorded 2026-12-22, two runs).",
+    "/parts/B": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the text is well-formed inside fetchxml; Mirage inserts the raw text and prints an XML error (recorded 2026-12-22, two runs).",
+    "/parts/N": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/XML": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-in-assigns#split:percent": {
+    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element and distinct only as the query wrote it, for a Global permission; Mirage writes distinct=\"true\" and no count or page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-in-assigns#plain-contains:lt": {
+    "/parts/R2": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so a condition does not find the raw characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/E2": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so a condition finds the encoded characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-in-assigns#url_decode-contains:lt": {
+    "/parts/R2": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so a condition does not find the raw characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/E2": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so a condition finds the encoded characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-in-assigns#split-index-contains:lt": {
+    "/parts/R2": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so a condition does not find the raw characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/E2": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so a condition finds the encoded characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-in-assigns#split-first-assigned:amp": {
+    "/parts/P": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the variable prints encoded text; Mirage prints it raw (recorded 2026-12-22, two runs).",
+    "/parts/R": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so a condition does not find the raw characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/E": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so a condition finds the encoded characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/S": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, and size counts the encoded text; Mirage counts the raw text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-in-assigns#split-first-assigned:lt": {
+    "/parts/P": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the variable prints encoded text; Mirage prints it raw (recorded 2026-12-22, two runs).",
+    "/parts/R2": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so a condition does not find the raw characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/E2": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so a condition finds the encoded characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/S": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, and size counts the encoded text; Mirage counts the raw text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-parameters#include-part:asked": {
+    "/parts/F": "The site encodes the request value once in the assign of a, and split, the parameter of the include and the outer capture hand the encoded text on; Mirage hands on the raw text (recorded 2026-12-22, two runs).",
+    "/parts/B": "The site encodes the request value once in the assign of a, and split, the parameter of the include and the outer capture hand the encoded text on, so the text is well-formed inside fetchxml; Mirage inserts the raw text and prints an XML error (recorded 2026-12-22, two runs).",
+    "/parts/N": "The site encodes the request value once in the assign of a, and split, the parameter of the include and the outer capture hand the encoded text on, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "The site encodes the request value once in the assign of a, and split, the parameter of the include and the outer capture hand the encoded text on, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/XML": "The site encodes the request value once in the assign of a, and split, the parameter of the include and the outer capture hand the encoded text on, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-parameters#include-alone:asked": {
+    "/parts/F": "The site encodes the request value once in the assign of a, and split, the parameter of the include and the outer capture hand the encoded text on; Mirage hands on the raw text (recorded 2026-12-22, two runs).",
+    "/parts/B": "The site encodes the request value once in the assign of a, and split, the parameter of the include and the outer capture hand the encoded text on, so the text is well-formed inside fetchxml; Mirage inserts the raw text and prints an XML error (recorded 2026-12-22, two runs).",
+    "/parts/N": "The site encodes the request value once in the assign of a, and split, the parameter of the include and the outer capture hand the encoded text on, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "The site encodes the request value once in the assign of a, and split, the parameter of the include and the outer capture hand the encoded text on, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/XML": "The site encodes the request value once in the assign of a, and split, the parameter of the include and the outer capture hand the encoded text on, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-parameters#include-part-whole-piece:asked": {
+    "/parts/F": "The site encodes the request value once in the assign of a, and split, the parameter of the include and the outer capture hand the encoded text on; Mirage hands on the raw text (recorded 2026-12-22, two runs).",
+    "/parts/B": "The site encodes the request value once in the assign of a, and split, the parameter of the include and the outer capture hand the encoded text on, so the text is well-formed inside fetchxml; Mirage inserts the raw text and prints an XML error (recorded 2026-12-22, two runs).",
+    "/parts/N": "The site encodes the request value once in the assign of a, and split, the parameter of the include and the outer capture hand the encoded text on, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/XML": "The site encodes the request value once in the assign of a, and split, the parameter of the include and the outer capture hand the encoded text on, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-parameters#include-alone-whole-piece:asked": {
+    "/parts/F": "The site encodes the request value once in the assign of a, and split, the parameter of the include and the outer capture hand the encoded text on; Mirage hands on the raw text (recorded 2026-12-22, two runs).",
+    "/parts/B": "The site encodes the request value once in the assign of a, and split, the parameter of the include and the outer capture hand the encoded text on, so the text is well-formed inside fetchxml; Mirage inserts the raw text and prints an XML error (recorded 2026-12-22, two runs).",
+    "/parts/N": "The site encodes the request value once in the assign of a, and split, the parameter of the include and the outer capture hand the encoded text on, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/XML": "The site encodes the request value once in the assign of a, and split, the parameter of the include and the outer capture hand the encoded text on, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-parameters#cycle:asked": {
+    "/parts/F": "The site encodes the request value once in the assign of a, and split, cycle and the outer capture hand the encoded text on; Mirage hands on the raw text (recorded 2026-12-22, two runs).",
+    "/parts/B": "The site encodes the request value once in the assign of a, and split, cycle and the outer capture hand the encoded text on, so the text is well-formed inside fetchxml; Mirage inserts the raw text and prints an XML error (recorded 2026-12-22, two runs).",
+    "/parts/N": "The site encodes the request value once in the assign of a, and split, cycle and the outer capture hand the encoded text on, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "The site encodes the request value once in the assign of a, and split, cycle and the outer capture hand the encoded text on, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/XML": "The site encodes the request value once in the assign of a, and split, cycle and the outer capture hand the encoded text on, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-parameters#capture:asked": {
+    "/parts/F": "The site encodes the request value once in the assign of a, and split, the inner capture and the outer capture hand the encoded text on; Mirage hands on the raw text (recorded 2026-12-22, two runs).",
+    "/parts/B": "The site encodes the request value once in the assign of a, and split, the inner capture and the outer capture hand the encoded text on, so the text is well-formed inside fetchxml; Mirage inserts the raw text and prints an XML error (recorded 2026-12-22, two runs).",
+    "/parts/N": "The site encodes the request value once in the assign of a, and split, the inner capture and the outer capture hand the encoded text on, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "The site encodes the request value once in the assign of a, and split, the inner capture and the outer capture hand the encoded text on, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/XML": "The site encodes the request value once in the assign of a, and split, the inner capture and the outer capture hand the encoded text on, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-parameters#output:asked": {
+    "/parts/F": "The site encodes the request value once in the assign of a, and split and the outer capture hand the encoded text on; Mirage hands on the raw text (recorded 2026-12-22, two runs).",
+    "/parts/B": "The site encodes the request value once in the assign of a, and split and the outer capture hand the encoded text on, so the text is well-formed inside fetchxml; Mirage inserts the raw text and prints an XML error (recorded 2026-12-22, two runs).",
+    "/parts/N": "The site encodes the request value once in the assign of a, and split and the outer capture hand the encoded text on, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "The site encodes the request value once in the assign of a, and split and the outer capture hand the encoded text on, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/XML": "The site encodes the request value once in the assign of a, and split and the outer capture hand the encoded text on, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-parameters#include-part:delimiter-at-the-end": {
+    "/parts/F": "The site encodes the request value once in the assign of a, and split, the parameter of the include and the outer capture hand the encoded text on; Mirage hands on the raw text (recorded 2026-12-22, two runs).",
+    "/parts/B": "The site encodes the request value once in the assign of a, and split, the parameter of the include and the outer capture hand the encoded text on, so the text is well-formed inside fetchxml; Mirage inserts the raw text and prints an XML error (recorded 2026-12-22, two runs).",
+    "/parts/N": "The site encodes the request value once in the assign of a, and split, the parameter of the include and the outer capture hand the encoded text on, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "The site encodes the request value once in the assign of a, and split, the parameter of the include and the outer capture hand the encoded text on, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/XML": "The site encodes the request value once in the assign of a, and split, the parameter of the include and the outer capture hand the encoded text on, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-parameters#include-alone-whole-piece:delimiter-at-the-end": {
+    "/parts/F": "The site encodes the request value once in the assign of a, and split, the parameter of the include and the outer capture hand the encoded text on; Mirage hands on the raw text (recorded 2026-12-22, two runs).",
+    "/parts/B": "The site encodes the request value once in the assign of a, and split, the parameter of the include and the outer capture hand the encoded text on, so the text is well-formed inside fetchxml; Mirage inserts the raw text and prints an XML error (recorded 2026-12-22, two runs).",
+    "/parts/N": "The site encodes the request value once in the assign of a, and split, the parameter of the include and the outer capture hand the encoded text on, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/XML": "The site encodes the request value once in the assign of a, and split, the parameter of the include and the outer capture hand the encoded text on, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-parameters#include-part:plain": {
+    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element and distinct only as the query wrote it, for a Global permission; Mirage writes distinct=\"true\" and no count or page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#one-name-in-three-branches:3": {
+    "/parts/P": "Of the assigns on a line that start with request the site encodes the value of the last one and of no other; Mirage encodes none (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#visitor-in-three-branches:3": {
+    "/parts/P": "Of the assigns on a line that start with user the site encodes the value of the last one and of no other; Mirage encodes none (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#one-name-twice": {
+    "/parts/B": "Of the assigns on a line that start with request the site encodes the value of the last one and of no other; Mirage encodes none (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#two-names": {
+    "/parts/B": "Of the assigns on a line that start with request the site encodes the value of the last one and of no other; Mirage encodes none (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#then-a-literal-same-name": {
+    "/parts/A": "The site encodes the last assign of a line that starts with request, also when a literal is assigned to the same name after it; Mirage encodes none (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#then-a-filter-of-it": {
+    "/parts/A": "The site encodes the assigned request value; Mirage encodes nothing (recorded 2026-12-22, two runs).",
+    "/parts/B": "The site encodes the assigned request value, and a filter over the variable keeps the encoded text; Mirage encodes nothing (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#request-then-user": {
+    "/parts/A": "The site counts the assigns that start with request and with user apart and encodes the last of each; Mirage encodes none (recorded 2026-12-22, two runs).",
+    "/parts/B": "The site counts the assigns that start with request and with user apart and encodes the last of each; Mirage encodes none (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#another-way-to-name-it": {
+    "/parts/A": "The site counts the assigns that start with request and with params apart and encodes the last of each; Mirage encodes none (recorded 2026-12-22, two runs).",
+    "/parts/B": "The site counts the assigns that start with request and with params apart and encodes the last of each; Mirage encodes none (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#filter-in-assign-then-another": {
+    "/parts/B": "Of the assigns on a line that start with request the site encodes the value of the last one and of no other; Mirage encodes none (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#two-parameters": {
+    "/parts/C": "Of the assigns on a line that start with request the site encodes the value of the last one and of no other; Mirage encodes none (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#one-column-twice-and-a-parameter": {
+    "/parts/B": "The site counts the assigns that start with request and with user apart and encodes the last of each; Mirage encodes none (recorded 2026-12-22, two runs).",
+    "/parts/C": "The site counts the assigns that start with request and with user apart and encodes the last of each; Mirage encodes none (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#split-then-decoded-parameter:lt": {
+    "/parts/B": "The site encodes the one assign that starts with request; Mirage encodes nothing (recorded 2026-12-22, two runs).",
+    "/parts/C": "The assign that starts with params has a filter, so its encoding goes before the first bar after the first assign of the line, into the split of the value already encoded, whose parts are encoded twice; Mirage prints them raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#filtered-output-filtered-assign": {
+    "/parts/A": "The encoding of an assign with a filter goes before the first bar after the first assign of the line, here its own; Mirage encodes nothing. The bar of the output in front of it does not count (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#filtered-literal-assign-filtered-assign": {
+    "/parts/Z": "The encoding of the later assign, which has a filter, goes before the first bar after the first assign of the line, and that is the bar of this expression; Mirage encodes nothing (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#filtered-assign-filtered-output": {
+    "/parts/A": "The encoding of an assign with a filter goes before the first bar after the first assign of the line, here its own; Mirage encodes nothing. The bar of the later output does not count (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#bars-in-text-and-in-a-literal-filtered-assign": {
+    "/parts/A": "The encoding of an assign with a filter goes before the first bar after the first assign of the line, here its own; Mirage encodes nothing. The bars in the page text and in literals in front of it do not count (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#filtered-output-filtered-user-assign": {
+    "/parts/A": "The encoding of an assign with a filter goes before the first bar after the first assign of the line, here its own; Mirage encodes nothing. The bar of the output in front of it does not count (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#filtered-output-filtered-params-assign": {
+    "/parts/A": "The encoding of an assign with a filter goes before the first bar after the first assign of the line, here its own; Mirage encodes nothing. The bar of the output in front of it does not count (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#two-objects-both-filtered": {
+    "/parts/A": "Both assigns have a filter, so both encodings go before the first bar after the first assign of the line: the first value is encoded twice and the second not at all; Mirage encodes neither (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#one-object-both-filtered": {
+    "/parts/A": "The encoding belongs to the last assign that starts with request, but goes before the first bar after the first assign of the line, into the first value; Mirage encodes nothing (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#two-columns-of-the-visitor": {
+    "/parts/B": "Of the assigns on a line that start with user the site encodes the value of the last one and of no other; Mirage encodes none (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#parameter-then-the-query": {
+    "/parts/B": "The last assign of a line that starts with request is encoded, request.query too; Mirage encodes none (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#query-then-a-parameter": {
+    "/parts/A": "Of the assigns on a line that start with request the site encodes the value of the last one and of no other; Mirage encodes none (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#assign-then-as-an-argument": {
+    "/parts/A": "A request value as the argument of a filter is no assign that starts with request, so the assign in front of it is the last one and is encoded; Mirage encodes nothing (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#assign-then-a-filtered-output-of-the-value": {
+    "/parts/A": "The encoding of an assign with a filter goes before the first bar after the first assign of the line, here its own; Mirage encodes nothing. The later output is encoded for itself (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#assign-here-and-in-an-include": {
+    "/parts/A": "The page and the template it includes are rewritten apart, and the last assign of each that starts with request is encoded; Mirage encodes neither (recorded 2026-12-22, two runs).",
+    "/parts/E": "The page and the template it includes are rewritten apart, and the last assign of each that starts with request is encoded; Mirage encodes neither (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#variable-output-with-append": {
+    "/parts/Z": "The encoding of the later assign, which has a filter, goes before the first bar after the first assign of the line, and that is the bar of this expression; Mirage encodes nothing (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#variable-output-with-escape": {
+    "/parts/Z": "The encoding of the later assign, which has a filter, goes before the first bar after the first assign of the line, and that is the bar of this expression, so the escape encodes the text a second time; Mirage encodes it once (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#literal-output-with-escape": {
+    "/parts/A": "The encoding of an assign with a filter goes before the first bar after the first assign of the line, here its own; Mirage encodes nothing. The bar of the output in front of it does not count (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#variable-assign-with-append": {
+    "/parts/Z": "The encoding of the later assign, which has a filter, goes before the first bar after the first assign of the line, and that is the bar of this expression; Mirage encodes nothing (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#assign-with-two-filters": {
+    "/parts/Z": "The encoding of the later assign, which has a filter, goes before the first bar after the first assign of the line, and that is the bar of this expression; Mirage encodes nothing (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#row-output-with-escape": {
+    "/parts/A": "The encoding of an assign with a filter goes before the first bar after the first assign of the line, here its own; Mirage encodes nothing. The bar of the output in front of it does not count (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#rows-parameter-and-two-columns:k": {
+    "/parts/Z": "The assign with a filter in another branch is encoded before the first bar after the first assign of the line, the escape of this output, so the name of the row is encoded twice; Mirage encodes it once (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#rows-parameter-and-two-columns:v": {
+    "/parts/A": "Of the assigns on a line that start with user the site encodes the value of the last one and of no other; Mirage encodes none (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#an-assign-literal-output-with-filter": {
+    "/parts/Z": "The encoding of the later assign, which has a filter, goes before the first bar after the first assign of the line, and that is the bar of this expression; Mirage encodes nothing (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#an-assign-a-bar-in-the-page-text": {
+    "/parts/T": "The encoding of the later assign, which has a filter, goes before the first bar after the first assign of the line; that bar stands in the page text here, so the inserted words are printed; Mirage prints the page text as it is (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#a-bar-inside-a-literal-of-the-first-assign": {
+    "/parts/T": "The encoding of the later assign, which has a filter, goes before the first bar after the first assign of the line; that bar stands inside a literal here, so the inserted words become part of its text; Mirage prints the literal as it is (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#many-at-once": {
+    "/parts/V": "An output that starts with params is encoded before its first filter; Mirage prints the decoded value raw (recorded 2026-12-22, two runs).",
+    "/parts/H": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), so a condition does not find the raw characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/J": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), and json prints that text without quotation marks around it; Mirage prints the raw text as a JSON string (recorded 2026-12-22, two runs).",
+    "/parts/I": "Of the assigns on the line that start with request only the last one, a, is encoded, and split and the include hand the encoded text on; Mirage hands on the raw text (recorded 2026-12-22, two runs).",
+    "/parts/C": "Of the assigns on the line that start with request only the last one, a, is encoded, and split, the loop and the capture hand the encoded text on; Mirage hands on the raw text (recorded 2026-12-22, two runs).",
+    "/parts/B": "The value of d is raw, because later assigns of the line start with request too, and it breaks the XML: the site prints the message of the .NET XML reader with its position; Mirage prints its own wording (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#first-assign-alone": {
+    "/parts/D": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the variable prints encoded text; Mirage prints it raw (recorded 2026-12-22, two runs).",
+    "/parts/B": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the text is well-formed inside fetchxml; Mirage inserts the raw text and prints an XML error (recorded 2026-12-22, two runs).",
+    "/parts/N": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/XML": "The site HTML-encodes a request value once where it is assigned (the last assign of a line that starts with request), before the filter, so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs)."
+  },
+  "upstream-text-positions#assigns-on-two-lines": {
+    "/parts/C0": "The site rewrites a template line by line, so v is encoded although a later line assigns the request value again, and well-formed inside fetchxml; Mirage inserts the raw text and prints an XML error (recorded 2026-12-22, two runs).",
+    "/parts/C1": "The site rewrites a template line by line, so v is encoded although a later line assigns the request value again, and the query runs; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/C2": "The site rewrites a template line by line, so v is encoded although a later line assigns the request value again, and the query runs; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/E": "An output that starts with request is encoded before its first filter, so xml_escape encodes it a second time; Mirage encodes it once (recorded 2026-12-22, two runs).",
+    "/parts/G": "A request value as the argument of default is printed raw; Mirage encodes it (recorded 2026-12-22, two runs).",
+    "/parts/N": "An output that starts with request is encoded before its first filter, so split cuts at the ampersand of the entity; Mirage splits the raw text (recorded 2026-12-22, two runs).",
+    "/parts/O1": "An output that starts with request is encoded before its first filter, so url_encode encodes the entity; Mirage encodes the raw text (recorded 2026-12-22, two runs).",
+    "/parts/O2": "An output that starts with request is encoded before its first filter, and size counts the encoded text; Mirage counts the raw text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-visitor-conditions#direct-fetchxml:note": {
+    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element and distinct only as the query wrote it, for a Global permission; Mirage writes distinct=\"true\" and no count or page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-visitor-conditions#assigned-all:note": {
+    "/parts/P": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), so the variable prints encoded text; Mirage prints it raw (recorded 2026-12-22, two runs).",
+    "/parts/R": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), so a condition does not find the raw characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/E": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), so a condition finds the encoded characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/J": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), and json prints that text without quotation marks around it; Mirage prints the raw text as a JSON string (recorded 2026-12-22, two runs).",
+    "/parts/S": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), and size counts the encoded text; Mirage counts the raw text (recorded 2026-12-22, two runs).",
+    "/parts/A": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), so the variable prints encoded text; Mirage prints it raw (recorded 2026-12-22, two runs).",
+    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element and distinct only as the query wrote it, for a Global permission; Mirage writes distinct=\"true\" and no count or page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-visitor-conditions#assigned-with-append:note": {
+    "/parts/P": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), so the variable prints encoded text; Mirage prints it raw (recorded 2026-12-22, two runs).",
+    "/parts/R": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), so a condition does not find the raw characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/E": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), so a condition finds the encoded characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/S": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), and size counts the encoded text; Mirage counts the raw text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-visitor-conditions#direct-fetchxml:firm": {
+    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element and distinct only as the query wrote it, for a Global permission; Mirage writes distinct=\"true\" and no count or page (recorded 2026-12-22, two runs)."
+  },
+  "upstream-visitor-conditions#assigned-all:firm": {
+    "/parts/P": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), so the variable prints encoded text; Mirage prints it raw (recorded 2026-12-22, two runs).",
+    "/parts/R": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), so a condition does not find the raw characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/E": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), so a condition finds the encoded characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/J": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), and json prints that text without quotation marks around it; Mirage prints the raw text as a JSON string (recorded 2026-12-22, two runs).",
+    "/parts/S": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), and size counts the encoded text; Mirage counts the raw text (recorded 2026-12-22, two runs).",
+    "/parts/A": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), so the variable prints encoded text; Mirage prints it raw (recorded 2026-12-22, two runs).",
+    "/parts/B": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), so the text is well-formed inside fetchxml; Mirage inserts the raw text and prints an XML error (recorded 2026-12-22, two runs).",
+    "/parts/N": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs).",
+    "/parts/XML": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), so the query runs with the text as it was sent; Mirage inserts the raw text and prints an XML error, without a query (recorded 2026-12-22, two runs)."
+  },
+  "upstream-visitor-conditions#assigned-with-append:firm": {
+    "/parts/P": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), so the variable prints encoded text; Mirage prints it raw (recorded 2026-12-22, two runs).",
+    "/parts/R": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), so a condition does not find the raw characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/E": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), so a condition finds the encoded characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/S": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), and size counts the encoded text; Mirage counts the raw text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-visitor-conditions#assigned-equals:note": {
+    "/parts/R": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), so a condition does not find the raw characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/E": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), so a condition finds the encoded characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-visitor-conditions#assigned-capture:note": {
+    "/parts/P": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), so the variable prints encoded text; Mirage prints it raw (recorded 2026-12-22, two runs)."
+  },
+  "upstream-visitor-conditions#assigned-contains-apostrophe:note": {
+    "/parts/H": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), so a condition does not find the raw characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/E": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), so a condition finds the encoded characters in the variable; Mirage compares the raw text (recorded 2026-12-22, two runs).",
+    "/parts/J": "The site HTML-encodes a text column of the visitor once where it is assigned (the last assign of a line that starts with user), and json prints that text without quotation marks around it; Mirage prints the raw text as a JSON string (recorded 2026-12-22, two runs)."
   }
 }

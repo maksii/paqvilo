@@ -102,7 +102,37 @@ const VISITOR_TEXT = {
   ctso_upnote: `<b>"x"&'y'</b>`,
   ctso_upnotb: `%3Cb%3E"x"&'y'%3C/b%3E`,
   ctso_upnotc: 'A&B"c',
+  // The two of the pages that hold one expression each (paqvilo-developer online-behaviour-parity/list-g-text).
+  ctso_uptnote: "O'Brien <b>",
+  ctso_uptnotb: 'A&B"c',
 };
+// The rows those pages look for: a text as it is and HTML-encoded once and twice, so that the rows found tell which of
+// them a condition held. The code names the text; one row fails a condition on the code.
+const encoded = (value) =>
+  value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+const inThreeForms = (code, value) => [
+  [`${code} raw`, value],
+  [`${code} once`, encoded(value)],
+  [`${code} twice`, encoded(encoded(value))],
+];
+const TEXT_ROWS = [
+  ...inThreeForms('x amp', 'a&b"c'),
+  ...inThreeForms('x lt', `"<&'|tail`),
+  ...inThreeForms('x bold', '<b>'),
+  ...inThreeForms('x brien', "O'Brien <b>"),
+  ...inThreeForms('x abc', 'A&B"c user'),
+  ['x percent', '%3Cb%3E'],
+  ['x control', 'control'],
+  ['no amp', 'a&b"c'],
+];
+// The rows added before the last pages (family `piped`).
+const PIPED_ROWS = inThreeForms('x piped', 'a&b"c|d').slice(0, 2);
+const textRow = ([code, name], index) => row('ctso_upttext', 7001 + index, { ctso_code: code, ctso_name: name });
 // A later recording: other texts in those columns, two parents named like them, and a child whose code is a parent's name.
 const NAMED_TEXT = { ctso_upnote: 'a&b', ctso_upnotb: 'a"b', ctso_upnotc: '%3Cb%3E' };
 const NAMED = {
@@ -121,7 +151,11 @@ const mappings = () => ({
     entitySet: 'contacts',
     idColumn: 'contactid',
     nameColumn: 'fullname',
-    fields: { fullname: text, statecode: STATE, ctso_upnote: text, ctso_upnotb: text, ctso_upnotc: text },
+    fields: {
+      fullname: text,
+      statecode: STATE,
+      ...Object.fromEntries(Object.keys(VISITOR_TEXT).map((name) => [name, text])),
+    },
   },
   account: { logicalName: 'account', entitySet: 'accounts', idColumn: 'accountid', nameColumn: 'name' },
   ctso_upitem: table('ctso_upitem', 'ctso_upitems', {
@@ -129,6 +163,7 @@ const mappings = () => ({
     ctso_secret: { ...text, columnMetadata: { isSecured: true } },
   }),
   ctso_upregion: table('ctso_upregion', 'ctso_upregions'),
+  ctso_upttext: table('ctso_upttext', 'ctso_upttexts', { ctso_code: text }),
   ctso_upreq: table(
     'ctso_upreq',
     'ctso_upreqs',
@@ -250,6 +285,49 @@ const mappings = () => ({
     alternateKeys: [builtInKey('ctso_uptrackid')],
     dataverseMetadata: { ChangeTrackingEnabled: true },
   },
+  // The tables of the permission recordings (paqvilo-developer online-behaviour-parity/list-g-data): bills and their
+  // charges, and deals linked to the crews the visitor leads.
+  ctso_upbill: table(
+    'ctso_upbill',
+    'ctso_upbills',
+    { ctso_note: text, ctso_payer: lookup('contact') },
+    one('ctso_payer', 'contact'),
+  ),
+  ctso_upcharge: table(
+    'ctso_upcharge',
+    'ctso_upcharges',
+    { ctso_bill: lookup('ctso_upbill') },
+    one('ctso_bill', 'ctso_upbill'),
+  ),
+  ctso_upcrew: table('ctso_upcrew', 'ctso_upcrews', { ctso_lead: lookup('contact') }, one('ctso_lead', 'contact')),
+  ctso_updeal: table(
+    'ctso_updeal',
+    'ctso_updeals',
+    { ctso_qty: { dataverseType: 'int' }, ctso_kind: text },
+    {
+      ctso_updeal_upcrew: {
+        entity: 'ctso_upcrew',
+        from: 'ctso_updealid',
+        to: 'ctso_upcrewid',
+        many: true,
+        intersect: { entity: 'ctso_updeal_upcrew', from: 'ctso_updealid', to: 'ctso_upcrewid' },
+      },
+    },
+  ),
+  ctso_updeal_upcrew: {
+    logicalName: 'ctso_updeal_upcrew',
+    entitySet: 'ctso_updeal_upcrewset',
+    idColumn: 'ctso_updeal_upcrewid',
+    fields: { ctso_updealid: lookup('ctso_updeal'), ctso_upcrewid: lookup('ctso_upcrew') },
+  },
+  // The tables of the file column recordings (the same folder): papers with a file, and the folders they belong to.
+  ctso_upfolder: table('ctso_upfolder', 'ctso_upfolders'),
+  ctso_uppaper: table(
+    'ctso_uppaper',
+    'ctso_uppapers',
+    { ctso_folder: lookup('ctso_upfolder'), ctso_file: { dataverseType: 'file', MaxSizeInKB: 1024 } },
+    one('ctso_folder', 'ctso_upfolder'),
+  ),
 });
 
 const ref = (n, logicalName, name) => ({ id: upstreamId(n), logical_name: logicalName, name });
@@ -272,6 +350,7 @@ const tables = () => ({
   ],
   ctso_upreq: [],
   ctso_upreqb: [],
+  ctso_upttext: TEXT_ROWS.map(textRow),
   ctso_upcustomer: [row('ctso_upcustomer', ROW.C1, { ctso_name: 'C1' })],
   ctso_upteam: ['T1', 'T2'].map((name) =>
     row('ctso_upteam', ROW[name], { ctso_name: name, ctso_lead: ref(9001, 'contact', 'Invented visitor') }),
@@ -345,6 +424,43 @@ const tables = () => ({
   ctso_upsub: [],
   ctso_upnode: [],
   ctso_uptrack: [],
+  // O1 with its charge L1 is the visitor's, O2 with L2 nobody's.
+  ctso_upbill: [
+    row('ctso_upbill', 201, {
+      ctso_name: 'O1',
+      ctso_note: 'before',
+      ctso_payer: ref(9001, 'contact', 'Invented visitor'),
+    }),
+    row('ctso_upbill', 202, { ctso_name: 'O2', ctso_note: 'before', ctso_payer: null }),
+  ],
+  ctso_upcharge: [1, 2].map((n) =>
+    row('ctso_upcharge', 210 + n, { ctso_name: `L${n}`, ctso_bill: ref(200 + n, 'ctso_upbill', `O${n}`) }),
+  ),
+  // The visitor leads both crews. D1 is linked to both, D2 to one, D3 to none.
+  ctso_upcrew: [1, 2].map((n) =>
+    row('ctso_upcrew', 220 + n, { ctso_name: `T${n}`, ctso_lead: ref(9001, 'contact', 'Invented visitor') }),
+  ),
+  ctso_updeal: [
+    [1, 10, 'a'],
+    [2, 5, 'b'],
+    [3, 100, 'c'],
+  ].map(([n, quantity, kind]) =>
+    row('ctso_updeal', 230 + n, { ctso_name: `D${n}`, ctso_qty: quantity, ctso_kind: kind }),
+  ),
+  ctso_updeal_upcrew: [
+    [1, 1],
+    [1, 2],
+    [2, 1],
+  ].map(([deal, crew], index) => ({
+    ctso_updeal_upcrewid: upstreamId(241 + index),
+    ctso_updealid: upstreamId(230 + deal),
+    ctso_upcrewid: upstreamId(220 + crew),
+  })),
+  // F1 belongs to C1 and F2 to C2; a case uploads the file of F1. C3 has no paper.
+  ctso_upfolder: [1, 2, 3].map((n) => row('ctso_upfolder', 300 + n, { ctso_name: `C${n}` })),
+  ctso_uppaper: [1, 2].map((n) =>
+    row('ctso_uppaper', 310 + n, { ctso_name: `F${n}`, ctso_folder: ref(300 + n, 'ctso_upfolder', `C${n}`) }),
+  ),
 });
 
 const READ = ['read'],
@@ -356,6 +472,16 @@ const permission = (n, entity, operations, extra = { scope: 'global' }) => ({
   operations,
   ...extra,
 });
+// The visitor's bills with the rights the recording gave them, and the charges read through that permission.
+const bills = (operations) => () => [
+  ...FAMILY.global(),
+  permission(251, 'ctso_upbill', operations, { scope: 'contact', field: 'ctso_payer' }),
+  permission(252, 'ctso_upcharge', READ, {
+    scope: 'parent',
+    parentPermissionId: upstreamId(251),
+    relationship: { entity: 'ctso_upbill', from: 'ctso_bill', to: 'ctso_upbillid' },
+  }),
+];
 // The permissions on the parent and child tables, which the recordings changed between their phases.
 const FAMILY = {
   global: () => [permission(130, 'ctso_upparent', EDIT), permission(131, 'ctso_upchild', READ)],
@@ -372,6 +498,7 @@ const FAMILY = {
     }),
   ],
   writable: () => [permission(130, 'ctso_upparent', EDIT), permission(131, 'ctso_upchild', EDIT)],
+  piped: () => FAMILY.global(),
   // The parent scope for a visitor who owns no parent (UNOWNED clears the owners).
   unowned: () => FAMILY.parent(),
   // The visitor reads their own parents, P5 among them, and writes children: the forms with a lookup to the parent.
@@ -379,10 +506,15 @@ const FAMILY = {
     permission(130, 'ctso_upparent', EDIT, { scope: 'contact', field: 'ctso_owner' }),
     permission(131, 'ctso_upchild', EDIT),
   ],
+  'bills-write': bills(['update']),
+  'bills-write-read': bills(['update', 'read']),
+  'bills-create': bills(['create']),
+  'bills-nothing': bills([]),
 };
 const permissions = (family) => [
   permission(101, 'ctso_upitem', READ),
   permission(102, 'ctso_upregion', EDIT),
+  permission(160, 'ctso_upttext', READ),
   permission(103, 'ctso_upreq', EDIT),
   permission(110, 'ctso_upcustomer', EDIT),
   permission(111, 'ctso_upteam', READ, { scope: 'contact', field: 'ctso_lead' }),
@@ -403,6 +535,19 @@ const permissions = (family) => [
   permission(116, 'ctso_uplabel', READ),
   permission(120, 'ctso_upreqb', EDIT),
   permission(137, 'ctso_upkind', EDIT),
+  permission(253, 'ctso_upcrew', READ, { scope: 'contact', field: 'ctso_lead' }),
+  permission(254, 'ctso_updeal', READ, {
+    scope: 'parent',
+    parentPermissionId: upstreamId(253),
+    relationship: {
+      entity: 'ctso_upcrew',
+      from: 'ctso_updealid',
+      to: 'ctso_upcrewid',
+      intersect: { entity: 'ctso_updeal_upcrew', from: 'ctso_updealid', to: 'ctso_upcrewid' },
+    },
+  }),
+  permission(261, 'ctso_upfolder', READ),
+  permission(262, 'ctso_uppaper', EDIT),
   ...FAMILY[family](),
 ];
 
@@ -416,6 +561,12 @@ const SETTINGS = {
   ...web('ctso_upline', 'ctso_uplineid,ctso_name,ctso_code,ctso_batch'),
   ...web('ctso_uplabel', 'ctso_uplabelid,ctso_name,ctso_text,ctso_grade'),
   ...web('ctso_upparent', 'ctso_upparentid,ctso_name,ctso_secret'),
+  ...web('ctso_upbill', 'ctso_upbillid,ctso_name,ctso_note,ctso_payer'),
+  ...web('ctso_upcharge', 'ctso_upchargeid,ctso_name,ctso_bill'),
+  ...web('ctso_upcrew', 'ctso_upcrewid,ctso_name,ctso_lead'),
+  ...web('ctso_updeal', 'ctso_updealid,ctso_name,ctso_qty,ctso_kind'),
+  ...web('ctso_upfolder', 'ctso_upfolderid,ctso_name'),
+  ...web('ctso_uppaper', 'ctso_uppaperid,ctso_name,ctso_folder,ctso_file,ctso_file_name,createdon'),
 };
 
 // ---- The forms
@@ -651,6 +802,11 @@ const steppedForm = (id, name) => ({
   }),
 });
 
+// A web template that a recorded page includes.
+const textPart = (id, name, source) => ({
+  [`${id}.webtemplate.yml`]: yaml({ adx_webtemplateid: id, adx_name: name }),
+  [`${id}.webtemplate.source.html`]: source,
+});
 // The one that holds a whole query, with the given text as its condition value.
 export const UPSTREAM_QUERY_PART =
   '{% fetchxml r %}<fetch><entity name="ctso_upparent"><attribute name="ctso_name" /><order attribute="ctso_name" /><filter><condition attribute="ctso_name" operator="eq" value="{{ given }}" /></filter></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]';
@@ -678,6 +834,9 @@ export async function writeUpstreamFixtureSite(directory, { settings = {}, pages
     // The one the text recordings include with `given:` or `with`.
     'textpart.webtemplate.yml': yaml({ adx_webtemplateid: 'textpart', adx_name: 'ctso_up_part' }),
     'textpart.webtemplate.source.html': 'P[{{ given }}|{{ ctso_up_part }}]',
+    ...textPart('uptpart', 'ctso_upt_part', "{% assign e = v | replace: 'zz', '' %}{{ e }}"),
+    ...textPart('uptalone', 'ctso_upt_alone', '{{ v }}'),
+    ...textPart('uptown', 'ctso_upt_own', '{% assign e = request.params.w %}E[{{ e }}]'),
     'ctso-up.css.webfile.yml': yaml({
       adx_webfileid: 'stylesheet',
       adx_name: 'ctso-up.css',
@@ -698,6 +857,7 @@ export async function writeUpstreamFixtureSite(directory, { settings = {}, pages
 function siteTables(family, named) {
   const all = named ? namedTables() : tables();
   if (family === 'unowned') for (const parent of all.ctso_upparent) parent.ctso_owner = null;
+  if (family === 'piped') all.ctso_upttext = [...TEXT_ROWS, ...PIPED_ROWS].map(textRow);
   if (family === 'lookup') {
     const visitor = ref(9001, 'contact', 'Invented visitor');
     all.ctso_upparent.push(row('ctso_upparent', 35, { ctso_name: 'a&b', ctso_secret: null, ctso_owner: visitor }));

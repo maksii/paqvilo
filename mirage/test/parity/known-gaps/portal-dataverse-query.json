@@ -699,5 +699,184 @@
   },
   "upstream-parent-scope-unowned#outer:unset:liquid": {
     "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element and the filter of the Parent-scope permission inside the joined child; Mirage writes neither (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#write:lines:portal": {
+    "/rows": "A Parent-scope permission grants its rows whatever the rights of its parent permission; here the parent permission has only Write and the portal answers the visitor's charge, Mirage no row (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#write:lines-fetch:portal": {
+    "/rows": "A Parent-scope permission grants its rows whatever the rights of its parent permission; here the parent permission has only Write and the portal answers the visitor's charge, Mirage no row (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#write:line-L1:portal": {
+    "/status": "A Parent-scope permission grants its rows whatever the rights of its parent permission; here the parent permission has only Write and the portal answers the charge with 200, Mirage refuses it with 403 90040120 (recorded 2026-12-22, two runs).",
+    "/error": "A Parent-scope permission grants its rows whatever the rights of its parent permission; here the parent permission has only Write and the portal answers the charge with 200, Mirage refuses it with 403 90040120 (recorded 2026-12-22, two runs).",
+    "/body": "A Parent-scope permission grants its rows whatever the rights of its parent permission; here the parent permission has only Write and the portal answers the charge with 200, Mirage refuses it with 403 90040120 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#write:lines:liquid": {
+    "/parts/N": "Liquid fetchxml finds the visitor's charge although the parent permission has only Write; Mirage finds none (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "Liquid prints the visitor's charge although the parent permission has only Write; Mirage finds no row (recorded 2026-12-22, two runs).",
+    "/parts/XML": "q.xml: the portal writes the filter of the parent permission's Contact scope, distinct=\"true\", count and page although the parent permission has only Write; Mirage takes the charges for unreadable and writes the query without them (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#write:lines-orders-inner:liquid": {
+    "/parts/N": "Liquid fetchxml finds the visitor's charge although the parent permission has only Write; Mirage finds none (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "Liquid prints the visitor's charge although the parent permission has only Write; Mirage finds no row (recorded 2026-12-22, two runs).",
+    "/parts/XML": "q.xml: the portal writes the filter of the parent permission's Contact scope, distinct=\"true\", count and page although the parent permission has only Write; Mirage takes the charges for unreadable and writes the query without them (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#write:lines-orders-inner-column:liquid": {
+    "/parts/N": "Liquid fetchxml finds the visitor's charge although the parent permission has only Write; Mirage finds none (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "Liquid prints the visitor's charge and the name of its joined bill, although the parent permission has only Write and the bills cannot be read; Mirage finds no row (recorded 2026-12-22, two runs).",
+    "/parts/XML": "q.xml: the portal writes the filter of the parent permission's Contact scope, distinct=\"true\", count and page although the parent permission has only Write; Mirage takes the charges for unreadable and writes the query without them (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#write:lines-orders-outer-column:liquid": {
+    "/parts/N": "Liquid fetchxml finds the visitor's charge although the parent permission has only Write; Mirage finds none (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "Liquid prints the visitor's charge and the name of its joined bill, although the parent permission has only Write and the bills cannot be read; Mirage finds no row (recorded 2026-12-22, two runs).",
+    "/parts/XML": "q.xml: the portal writes the filter of the parent permission's Contact scope, distinct=\"true\", count and page although the parent permission has only Write; Mirage takes the charges for unreadable and writes the query without them (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#write:entity-line:L1:liquid": {
+    "/parts/text": "entities answers the visitor's charge although the parent permission has only Write; Mirage answers nothing (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#write:entity-line-assigned:L1:liquid": {
+    "/parts/text": "entities answers the visitor's charge and the name of its bill although the parent permission has only Write; Mirage answers nothing (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#write-read:line-L1-expand:portal": {
+    "/body/ctso_bill/@odata.etag": "The expanded row of a single-row read has its own @odata.etag; Mirage writes only the one of the row itself (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#write-read:lines:liquid": {
+    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element of a paged Liquid query; Mirage writes neither, and both answer the same rows (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#write-read:lines-orders-inner:liquid": {
+    "/parts/XML": "q.xml: the portal also filters the authored link to the bills by their own Contact scope, with a link of type any inside it, and writes count=\"5000\" page=\"1\"; Mirage adds only the joined parent of the charges. The rows are the same (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#write-read:lines-orders-inner-column:liquid": {
+    "/parts/XML": "q.xml: the portal also filters the authored link to the bills by their own Contact scope, with a link of type any inside it, and writes count=\"5000\" page=\"1\"; Mirage adds only the joined parent of the charges. The rows are the same (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#write-read:lines-orders-outer-column:liquid": {
+    "/parts/XML": "q.xml: the portal also filters the authored link to the bills by their own Contact scope, with a link of type any inside it, and writes count=\"5000\" page=\"1\"; Mirage adds only the joined parent of the charges. The rows are the same (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#write-read:orders:liquid": {
+    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element of a paged Liquid query; Mirage writes neither, and both answer the same rows (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#create:lines:portal": {
+    "/rows": "A Parent-scope permission grants its rows whatever the rights of its parent permission; here the parent permission has only Create and the portal answers the visitor's charge, Mirage no row (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#create:lines-fetch:portal": {
+    "/rows": "A Parent-scope permission grants its rows whatever the rights of its parent permission; here the parent permission has only Create and the portal answers the visitor's charge, Mirage no row (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#create:line-L1:portal": {
+    "/status": "A Parent-scope permission grants its rows whatever the rights of its parent permission; here the parent permission has only Create and the portal answers the charge with 200, Mirage refuses it with 403 90040120 (recorded 2026-12-22, two runs).",
+    "/error": "A Parent-scope permission grants its rows whatever the rights of its parent permission; here the parent permission has only Create and the portal answers the charge with 200, Mirage refuses it with 403 90040120 (recorded 2026-12-22, two runs).",
+    "/body": "A Parent-scope permission grants its rows whatever the rights of its parent permission; here the parent permission has only Create and the portal answers the charge with 200, Mirage refuses it with 403 90040120 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#create:lines:liquid": {
+    "/parts/N": "Liquid fetchxml finds the visitor's charge although the parent permission has only Create; Mirage finds none (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "Liquid prints the visitor's charge although the parent permission has only Create; Mirage finds no row (recorded 2026-12-22, two runs).",
+    "/parts/XML": "q.xml: the portal writes the filter of the parent permission's Contact scope, distinct=\"true\", count and page although the parent permission has only Create; Mirage takes the charges for unreadable and writes the query without them (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#create:lines-orders-inner:liquid": {
+    "/parts/N": "Liquid fetchxml finds the visitor's charge although the parent permission has only Create; Mirage finds none (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "Liquid prints the visitor's charge although the parent permission has only Create; Mirage finds no row (recorded 2026-12-22, two runs).",
+    "/parts/XML": "q.xml: the portal writes the filter of the parent permission's Contact scope, distinct=\"true\", count and page although the parent permission has only Create; Mirage takes the charges for unreadable and writes the query without them (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#create:lines-orders-inner-column:liquid": {
+    "/parts/N": "Liquid fetchxml finds the visitor's charge although the parent permission has only Create; Mirage finds none (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "Liquid prints the visitor's charge and the name of its joined bill, although the parent permission has only Create and the bills cannot be read; Mirage finds no row (recorded 2026-12-22, two runs).",
+    "/parts/XML": "q.xml: the portal writes the filter of the parent permission's Contact scope, distinct=\"true\", count and page although the parent permission has only Create; Mirage takes the charges for unreadable and writes the query without them (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#create:lines-orders-outer-column:liquid": {
+    "/parts/N": "Liquid fetchxml finds the visitor's charge although the parent permission has only Create; Mirage finds none (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "Liquid prints the visitor's charge and the name of its joined bill, although the parent permission has only Create and the bills cannot be read; Mirage finds no row (recorded 2026-12-22, two runs).",
+    "/parts/XML": "q.xml: the portal writes the filter of the parent permission's Contact scope, distinct=\"true\", count and page although the parent permission has only Create; Mirage takes the charges for unreadable and writes the query without them (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#create:entity-line:L1:liquid": {
+    "/parts/text": "entities answers the visitor's charge although the parent permission has only Create; Mirage answers nothing (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#create:entity-line-assigned:L1:liquid": {
+    "/parts/text": "entities answers the visitor's charge and the name of its bill although the parent permission has only Create; Mirage answers nothing (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#create:create-own:portal": {
+    "/error/message": "The refused binding of the contact is worded with a typographic apostrophe; Mirage writes a straight one in the same text (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#nothing:lines:portal": {
+    "/rows": "A Parent-scope permission grants its rows whatever the rights of its parent permission; here the parent permission has no rights and the portal answers the visitor's charge, Mirage no row (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#nothing:lines-fetch:portal": {
+    "/rows": "A Parent-scope permission grants its rows whatever the rights of its parent permission; here the parent permission has no rights and the portal answers the visitor's charge, Mirage no row (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#nothing:line-L1:portal": {
+    "/status": "A Parent-scope permission grants its rows whatever the rights of its parent permission; here the parent permission has no rights and the portal answers the charge with 200, Mirage refuses it with 403 90040120 (recorded 2026-12-22, two runs).",
+    "/error": "A Parent-scope permission grants its rows whatever the rights of its parent permission; here the parent permission has no rights and the portal answers the charge with 200, Mirage refuses it with 403 90040120 (recorded 2026-12-22, two runs).",
+    "/body": "A Parent-scope permission grants its rows whatever the rights of its parent permission; here the parent permission has no rights and the portal answers the charge with 200, Mirage refuses it with 403 90040120 (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#nothing:lines:liquid": {
+    "/parts/N": "Liquid fetchxml finds the visitor's charge although the parent permission has no rights; Mirage finds none (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "Liquid prints the visitor's charge although the parent permission has no rights; Mirage finds no row (recorded 2026-12-22, two runs).",
+    "/parts/XML": "q.xml: the portal writes the filter of the parent permission's Contact scope, distinct=\"true\", count and page although the parent permission has no rights; Mirage takes the charges for unreadable and writes the query without them (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#nothing:lines-orders-inner:liquid": {
+    "/parts/N": "Liquid fetchxml finds the visitor's charge although the parent permission has no rights; Mirage finds none (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "Liquid prints the visitor's charge although the parent permission has no rights; Mirage finds no row (recorded 2026-12-22, two runs).",
+    "/parts/XML": "q.xml: the portal writes the filter of the parent permission's Contact scope, distinct=\"true\", count and page although the parent permission has no rights; Mirage takes the charges for unreadable and writes the query without them (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#nothing:lines-orders-inner-column:liquid": {
+    "/parts/N": "Liquid fetchxml finds the visitor's charge although the parent permission has no rights; Mirage finds none (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "Liquid prints the visitor's charge and the name of its joined bill, although the parent permission has no rights and the bills cannot be read; Mirage finds no row (recorded 2026-12-22, two runs).",
+    "/parts/XML": "q.xml: the portal writes the filter of the parent permission's Contact scope, distinct=\"true\", count and page although the parent permission has no rights; Mirage takes the charges for unreadable and writes the query without them (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#nothing:lines-orders-outer-column:liquid": {
+    "/parts/N": "Liquid fetchxml finds the visitor's charge although the parent permission has no rights; Mirage finds none (recorded 2026-12-22, two runs).",
+    "/parts/ROWS": "Liquid prints the visitor's charge and the name of its joined bill, although the parent permission has no rights and the bills cannot be read; Mirage finds no row (recorded 2026-12-22, two runs).",
+    "/parts/XML": "q.xml: the portal writes the filter of the parent permission's Contact scope, distinct=\"true\", count and page although the parent permission has no rights; Mirage takes the charges for unreadable and writes the query without them (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#nothing:entity-line:L1:liquid": {
+    "/parts/text": "entities answers the visitor's charge although the parent permission has no rights; Mirage answers nothing (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-without-read#nothing:entity-line-assigned:L1:liquid": {
+    "/parts/text": "entities answers the visitor's charge and the name of its bill although the parent permission has no rights; Mirage answers nothing (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-aggregates#count:liquid": {
+    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element of an aggregate too; Mirage writes neither, and both answer the same numbers (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-aggregates#countcolumn-distinct:liquid": {
+    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element of an aggregate too; Mirage writes neither, and both answer the same numbers (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-aggregates#countcolumn:liquid": {
+    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element of an aggregate too; Mirage writes neither, and both answer the same numbers (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-aggregates#sum:liquid": {
+    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element of an aggregate too; Mirage writes neither, and both answer the same numbers (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-aggregates#avg:liquid": {
+    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element of an aggregate too; Mirage writes neither, and both answer the same numbers (recorded 2026-12-22, two runs)."
+  },
+  "upstream-parent-aggregates#groupby:liquid": {
+    "/parts/XML": "q.xml: the portal writes count=\"5000\" page=\"1\" on the fetch element of an aggregate too; Mirage writes neither, and both answer the same numbers (recorded 2026-12-22, two runs)."
+  },
+  "upstream-file-column-names#fetch-file": {
+    "/body/@odata.context": "The context names every column of the rows, ctso_file_name too; Mirage's names only the columns of the query (recorded 2026-12-22, two runs).",
+    "/body/value/0/ctso_file_name": "A FetchXML attribute that is a file column brings the file's name as ctso_file_name; Mirage answers the file id alone (recorded 2026-12-22, two runs)."
+  },
+  "upstream-file-column-names#fetch-file-only": {
+    "/body/@odata.context": "The context names every column of the rows, ctso_file_name and the ordered ctso_name too; Mirage's names only the columns of the query (recorded 2026-12-22, two runs).",
+    "/body/value/0/ctso_file_name": "A FetchXML attribute that is a file column brings the file's name as ctso_file_name; Mirage answers the file id alone (recorded 2026-12-22, two runs).",
+    "/body/value/0/ctso_name": "A FetchXML order brings its column into the rows although no attribute names it; Mirage leaves ctso_name out (recorded 2026-12-22, two runs).",
+    "/body/value/1/ctso_name": "A FetchXML order brings its column into the rows although no attribute names it; Mirage leaves ctso_name out (recorded 2026-12-22, two runs)."
+  },
+  "upstream-file-column-names#fetch-file-alias": {
+    "/body/@odata.context": "The context names every column of the rows, ctso_file_name and ctso_file under its own name too; Mirage's names only the columns of the query (recorded 2026-12-22, two runs).",
+    "/body/value/0/ctso_file_name": "A FetchXML attribute that is a file column brings the file's name as ctso_file_name, which the alias of the attribute does not rename; Mirage answers the file id alone (recorded 2026-12-22, two runs)."
+  },
+  "upstream-file-column-names#linked-inner": {
+    "/body/value/0/d.ctso_file_ctso_file_name@OData.Community.Display.V1.AttributeName": "A file column of a linked table brings the file's name as d.ctso_file_ctso_file_name with an AttributeName annotation; Mirage answers the file id alone (recorded 2026-12-22, two runs).",
+    "/body/value/0/d.ctso_file_ctso_file_name": "A file column of a linked table brings the file's name as d.ctso_file_ctso_file_name with an AttributeName annotation; Mirage answers the file id alone (recorded 2026-12-22, two runs)."
+  },
+  "upstream-file-column-names#linked-outer": {
+    "/body/value/0/d.ctso_file_ctso_file_name@OData.Community.Display.V1.AttributeName": "A file column of a linked table brings the file's name as d.ctso_file_ctso_file_name with an AttributeName annotation; Mirage answers the file id alone (recorded 2026-12-22, two runs).",
+    "/body/value/0/d.ctso_file_ctso_file_name": "A file column of a linked table brings the file's name as d.ctso_file_ctso_file_name with an AttributeName annotation; Mirage answers the file id alone (recorded 2026-12-22, two runs)."
+  },
+  "upstream-file-column-names#linked-inner-attribute-alias": {
+    "/body/value/0/doc_ctso_file_name@OData.Community.Display.V1.AttributeName": "A file column of a linked table brings the file's name as doc_ctso_file_name with an AttributeName annotation; Mirage answers the file id alone (recorded 2026-12-22, two runs).",
+    "/body/value/0/doc_ctso_file_name": "A file column of a linked table brings the file's name as doc_ctso_file_name with an AttributeName annotation; Mirage answers the file id alone (recorded 2026-12-22, two runs)."
+  },
+  "upstream-file-column-names#select-file": {
+    "/body/value/1/ctso_file_name": "A list with $select of a file column has the name column of a row without a file as null; Mirage leaves the property out (recorded 2026-12-22, two runs)."
   }
 }
