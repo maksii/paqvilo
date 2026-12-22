@@ -656,17 +656,11 @@ function applySeparateEdits(fragment, edits) {
     }
     const add = (start, end) => {
       if (start >= end) return;
-      const from = span.sourceSpan.start - span.start;
-      intervals.push({
-        ...span,
-        start: start + moved[index],
-        end: end + moved[index],
-        sourceSpan: {
-          ...span.sourceSpan,
-          ...(start > span.start ? { start: from + start } : {}),
-          ...(end < span.end ? { end: from + end } : {}),
-        },
-      });
+      const cut = cutSpan(span, { start, end }, ({ sourceSpan }) => ({
+        ...(start > span.start ? { start: sourceSpan.start + start - span.start } : {}),
+        ...(end < span.end ? { end: sourceSpan.start + end - span.start } : {}),
+      }));
+      intervals.push({ ...cut, start: start + moved[index], end: end + moved[index] });
     };
     let start = span.start;
     for (; index < limit && edits[index].start < span.end; index++) {
