@@ -27,6 +27,7 @@ import * as asyncModule from '../lib/dataverse-async.mjs';
 import { DataError } from '../lib/data-error.mjs';
 import { readStateFile } from '../lib/state-storage.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.mjs';
+import { workOf } from '../lib/work-counter.mjs';
 import { install as installDataMessages } from '../lib/dataverse-data-messages.mjs';
 
 const ORIGIN = 'http://127.0.0.1:5555';
@@ -697,13 +698,35 @@ test('a failure row carries the Dataverse error number, the operation, the query
   assert.equal(failed.orderedqueryindex, 1, 'the second query of the QuerySet');
 });
 
+// @test-kind contract: Paqvilo's own cost of a job: it does not grow with the rows the job does not touch. Counted, never timed.
+test('a bulk delete job and a background operation copy no state', async () => {
+  const t = await setup();
+  await t.widget('Old A', 2);
+  await t.widget('Kept', 1);
+  const op = echoApi(t);
+  const before = workOf(t.store).stateCopies;
+  const { JobId } = (await t.submit({ QuerySet: [retire(2)] })).body;
+  const id = (await runInBackground(t.api, t.callOf(op), op)).headers['x-ms-dyn-backgroundoperationid'];
+  await t.flush();
+  assert.equal(job(t, JobId).statuscode, 30);
+  assert.equal(bgRow(t, id).backgroundoperationstatuscode, 30);
+  assert.deepEqual(
+    t.store.state.tables.widget.map((row) => row.name),
+    ['Kept'],
+  );
+  assert.equal(workOf(t.store).stateCopies, before);
+});
+
 test('a job that fails stores the Dataverse error number in errorcode', async () => {
   const t = await setup();
   await t.widget('Old A', 2);
   const { JobId } = (await t.submit({ QuerySet: [retire(2)] })).body;
-  t.store.state.tables.systemuser = t.store.state.tables.systemuser.filter(
-    (row) => row.systemuserid !== t.admin.systemuserid,
-  );
+  // Written in a transaction, as every write of the runtime is: one beside it is not seen by the principal index.
+  await t.store.transact(() => {
+    t.store.state.tables.systemuser = t.store.state.tables.systemuser.filter(
+      (row) => row.systemuserid !== t.admin.systemuserid,
+    );
+  });
   await t.flush();
   assert.equal(job(t, JobId).statuscode, 31);
   assert.equal(

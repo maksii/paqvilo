@@ -13,6 +13,7 @@ import {
 import { offsetAt, wallToUtc } from './portal-query-time-zone.mjs';
 import { FISCAL_OPERATORS, fiscalCalendar, fiscalOperatorPredicate, fiscalPeriodOf } from './fiscal-calendar.mjs';
 import { compileFormattedTimeZone } from './formatted-time-zone.mjs';
+import { untrackedEntries } from './state-tracking.mjs';
 
 export const own = (obj, key) => obj != null && Object.hasOwn(obj, key);
 
@@ -20,10 +21,11 @@ export const own = (obj, key) => obj != null && Object.hasOwn(obj, key);
  * The logical name of the table an entity set name routes to. Tables may share a set name (the metadata Web API accepts a
  * create that reuses one); the table registered last takes it, for every kind of request (live cov7-operations
  * 1797658618437 r7-table-entity-set-name.reuse.*: read by id, list, change tracking, create and delete all address the newer
- * table). undefined when no mapping has it.
+ * table). undefined when no mapping has it. The search hands no mapping out (state-tracking.mjs): a write transaction
+ * would otherwise copy and compare every table's mapping.
  */
 export function entitySetOwner(mappings, set) {
-  return Object.keys(mappings ?? {}).findLast((name) => mappings[name]?.entitySet === set);
+  return untrackedEntries(mappings ?? {}).findLast(([, mapping]) => mapping?.entitySet === set)?.[0];
 }
 
 /** The mapping of the table an entity set name routes to (entitySetOwner), or undefined. */

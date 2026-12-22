@@ -14,6 +14,7 @@ import {
 } from './dataverse-values.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
 import { OWNER_COLUMNS, SYSTEM_COLUMNS, ownershipKind, standardTableDef } from './dataverse-standard.mjs';
+import { untrackedValues } from './state-tracking.mjs';
 import { attachODataReaderDetails, odataConversionDetails } from './webapi-error-details.mjs';
 import { navigationValueMessage } from './dataverse-payload-reader.mjs';
 import {
@@ -513,8 +514,17 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
     mapping.fieldMetadata,
     portal.webApiEntities?.[mapping.logicalName]?.fields,
   ].filter((value) => value && typeof value === 'object');
-  const fetchLookup = (name) =>
+  const lookupDisplay = (name) =>
     store.fetchLookupDisplayField(mapping, name, (logical) => portal.webApiEntities?.[logical]?.fields);
+  // A read asks for each column of each answered row, and the answer can need a scan of the table: once per column of the
+  // request. A linked column (<alias>.<column>) is no column of this table. A write asks lookupDisplay itself, because its
+  // own row can change the answer.
+  const readLookups = new Map();
+  const fetchLookup = (name) => {
+    if (String(name ?? '').includes('.')) return null;
+    if (!readLookups.has(name)) readLookups.set(name, lookupDisplay(name));
+    return readLookups.get(name);
+  };
   // A column name is exact: $select=PQPCF_NAME is no column of a table with pqpcf_name, listed or not (dec17-portal
   // r11-spare-fields-spelling-ab-1797694779138 fields-setting-spelling:upper-select, every phase: 400 9004010A, also
   // with Webapi/<table>/fields naming PQPCF_NAME).
@@ -549,7 +559,7 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
     // A read naming a column metadata knows in another case names no column, also when the list names it (fieldInAnyCase);
     // a write in another case is not recorded and keeps the list fallback.
     const otherCase = !write && fieldInAnyCase(column) !== undefined;
-    if (!known && mapping.schemaComplete !== true && !(write && fetchLookup(physical)) && !otherCase) {
+    if (!known && mapping.schemaComplete !== true && !(write && lookupDisplay(physical)) && !otherCase) {
       // A wildcard allow-list can't prove that a written column is absent:
       // the first row written to an empty table introduces its columns.
       if (write && fields.has('*')) return;
@@ -1170,7 +1180,7 @@ function joinsByRelationship(store, mapping, column) {
   const table = mapping.logicalName;
   if (column === mapping.idColumn) return true;
   if (Object.values(mapping.relationships ?? {}).some((rel) => rel.from === column)) return true;
-  return Object.values(store.state.mappings).some((other) =>
+  return untrackedValues(store.state.mappings).some((other) =>
     Object.values(other.relationships ?? {}).some(
       (rel) =>
         (rel.entity === table && !rel.intersect && rel.to === column) ||

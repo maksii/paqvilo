@@ -1198,7 +1198,7 @@ function runCloudFlow(api, config, run) {
     processId: bare(run.row.workflowid),
     name: flow.name ?? run.row.name ?? null,
     trigger: 'ExecuteWorkflow',
-    wrap: (fn) => api.change(() => api.store.transact(async () => await fn(), { cloneResult: false })),
+    wrap: (fn) => api.change(() => api.store.transact(async () => await fn(), { cloneResult: false, tracked: true })),
     definition: flow.definition,
     input,
     store: api.store,

@@ -9,6 +9,7 @@ import { createConnectorRuntime } from '../lib/connector-runtime.mjs';
 import { createFlowRunStore, createHostFlowRuns } from '../lib/flow-runs.mjs';
 import { createFlowRoutes } from '../lib/sim-flow-routes.mjs';
 import { redactSecrets } from '../lib/sim-messaging-routes.mjs';
+import { workOf } from '../lib/work-counter.mjs';
 import { serveRoutes } from './support/route-server.mjs';
 import { serveFlowRoutes } from './support/flow-fixtures.mjs';
 
@@ -279,7 +280,7 @@ async function signedHttpTrigger(t, { schema, operationOptions }) {
     headers: { 'x-sim-csrf': CSRF },
   });
   const { url } = await issued.json();
-  return async (body) => {
+  const post = async (body) => {
     const response = await fetch(url, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -288,7 +289,16 @@ async function signedHttpTrigger(t, { schema, operationOptions }) {
     const text = await response.text();
     return { status: response.status, body: text ? JSON.parse(text) : null };
   };
+  return Object.assign(post, { store });
 }
+
+test('a run that an HTTP Request trigger starts copies no state', async (t) => {
+  const post = await signedHttpTrigger(t, {});
+  const before = workOf(post.store).stateCopies;
+  assert.deepEqual(await post({ x_name: 'Invented' }), { status: 200, body: { hello: 'Invented' } });
+  assert.equal(post.store.tableRows('flowrun').at(-1).status, 'Succeeded');
+  assert.equal(workOf(post.store).stateCopies, before);
+});
 
 test('an HTTP Request trigger checks its signed callback body against the schema only with EnableSchemaValidation', async (t) => {
   const schema = { type: 'object', required: ['x_name'], properties: { x_name: { type: 'string' } } };

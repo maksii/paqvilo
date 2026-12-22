@@ -152,7 +152,7 @@ async function startRun(api, processId, input, { kinds, trigger }) {
   if (!input || typeof input !== 'object' || Array.isArray(input) || isExactNumeric(input))
     throw failure(400, 'InvalidRequest', 'The flow input must be a JSON object.');
   const store = api.store,
-    transact = (fn) => store.transact(fn, { cloneResult: false });
+    transact = (fn) => store.transact(fn, { cloneResult: false, tracked: true });
   let runId = null;
   const result = await runTrackedFlow({
     runs,

@@ -332,8 +332,9 @@ export function applySolutionPayloads(
   { overwrite = false, definitionOf, entityId, stamp } = {},
 ) {
   state.dataverse ??= {};
-  state.dataverse.solutionPayloads ??= {};
-  const bag = state.dataverse.solutionPayloads;
+  // Replaced, not changed: a metadata memo tells by the object that no payload was added or removed.
+  const bag = { ...state.dataverse.solutionPayloads };
+  state.dataverse.solutionPayloads = bag;
   const membership = (state.tables.solutioncomponent ??= []);
   const origin = (state.dataverse.componentOrigin ??= {});
   for (const component of withSolutionAppMembers(components, state, entityId)) {
@@ -400,7 +401,9 @@ function removePayloadRecord(state, id, record, removed, bag) {
 
 export function removeSolutionPayloads(state, solutionIds) {
   const removed = new Set([...solutionIds].map(lower));
-  const bag = state.dataverse?.solutionPayloads ?? {};
+  if (!state.dataverse?.solutionPayloads) return;
+  const bag = { ...state.dataverse.solutionPayloads };
+  state.dataverse.solutionPayloads = bag;
   for (const [id, record] of Object.entries(bag)) removePayloadRecord(state, id, record, removed, bag);
 }
 

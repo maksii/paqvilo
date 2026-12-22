@@ -47,7 +47,7 @@ function addressOf(store, party) {
   const column = PARTY_ADDRESS[logical];
   if (!column) return null;
   const mapping = store.state.mappings?.[logical];
-  const row = mapping ? store.findByKey(mapping, idOf(party.partyid)) : null;
+  const row = mapping ? store.findByKey(mapping, idOf(party.partyid), { readOnly: true }) : null;
   return row?.[column] ?? null;
 }
 

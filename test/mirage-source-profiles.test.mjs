@@ -95,6 +95,35 @@ async function directProfile(t) {
   return { directory, config, roots, site, save };
 }
 
+test('preflight compares the state of the site and source profile that serve selects, also without --site', async (t) => {
+  const { directory, config, roots, site, save } = await directProfile(t);
+  site.source = site.sourceProfiles.current.portal.repo;
+  site.mirage = { solutionRoots: [roots[0]] };
+  const stateRoot = path.join(directory, '.paqvilo', 'simulator');
+  const preflight = async (...args) => {
+    const errors = [];
+    const code = await runMirageCommand(['preflight', '--config', config, ...args], {
+      cwd: directory,
+      stdout: { write() {} },
+      stderr: { write: (line) => errors.push(line) },
+    });
+    return { code, text: errors.join('') };
+  };
+  const reads = async (state, ...args) => {
+    await fs.mkdir(path.dirname(state), { recursive: true });
+    await fs.writeFile(state, '{broken');
+    for (const selection of [args, ['--site', 'sample', ...args]]) {
+      const { code, text } = await preflight(...selection);
+      assert.equal(code, 2, text);
+      assert.ok(text.includes(state), `${selection.join(' ')}: ${text}`);
+    }
+    await fs.rm(state);
+  };
+  await save();
+  await reads(catalogueStateFile(stateRoot, await loadConfig({ config, site: 'sample' }, {}), [roots[0]]));
+  await reads(path.join(stateRoot, 'sample', 'state.json'), '--source-profile', 'default');
+});
+
 test('direct render keeps state separate for different reference origins and reversed explicit Solution layers', async (t) => {
   const { directory, config, roots, save } = await directProfile(t);
   await save();

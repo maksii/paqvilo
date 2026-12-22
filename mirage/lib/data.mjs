@@ -82,6 +82,8 @@ import {
   stateTrackingChecks,
   untracked,
   untrackedEntries,
+  untrackedMember,
+  untrackedValues,
 } from './state-tracking.mjs';
 import { jsonChunks, stateDigest } from './state-stream.mjs';
 import { belongsToActivity, stampActivityAddresses } from './dataverse-activity-parties.mjs';
@@ -221,6 +223,8 @@ const ACTIVITY_OWNER_PARTY = 9,
   ACTIVITY_REGARDING_PARTY = 8;
 export const uncheckedLookup = (table, column, target) => UNCHECKED_LOOKUPS[table]?.[column] === target;
 const clone = cloneStateData;
+// A table or mapping of the state: handed out to the running transaction, or only read (state-tracking.mjs).
+const memberOf = (container, name, readOnly) => (readOnly ? untrackedMember(container, name) : container[name]);
 const cloneInternal = (value) => cloneStateData(value, { forkTables: true });
 /**
  * The state a journaled transaction began on, once it was promoted (DataStore#promoteRowTransaction) while the store
@@ -3283,9 +3287,9 @@ export class DataStore {
     return [logical, 'read', permissionId];
   }
   /** Provider snapshots never enter the stored rows or the write path. */
-  portalReadRows(logical) {
+  portalReadRows(logical, options) {
     const scope = portalRowSources.getStore();
-    return (scope?.store === this ? scope.tables.get(logical) : undefined) ?? this.tableRows(logical);
+    return (scope?.store === this ? scope.tables.get(logical) : undefined) ?? this.tableRows(logical, options);
   }
   /** Only a host-owned store with no published readers may initialize in place.
    * Nested saves are deferred; a failed stage discards this store and leaves its
@@ -4133,8 +4137,9 @@ export class DataStore {
    * order; null when the caller must scan (site/expiring tables, non-string keys).
    */
   primaryKeySubset(mapping, ids, { portalRequest = false } = {}) {
-    const rows = portalRequest ? this.portalReadRows(mapping.logicalName) : this.tableRows(mapping.logicalName);
-    if (rows !== this.state.tables[mapping.logicalName] || !ids.every((id) => typeof id === 'string')) return null;
+    const name = mapping.logicalName,
+      rows = portalRequest ? this.portalReadRows(name, { readOnly: true }) : this.tableRows(name, { readOnly: true });
+    if (rows !== untrackedMember(this.state.tables, name) || !ids.every((id) => typeof id === 'string')) return null;
     if (
       !pagedRecordsOf(rows)?.keyTree &&
       this.rowKeyIndex(rows, `id\u0000${mapping.idColumn}`, primaryKeyOf(mapping.idColumn)).linear
@@ -4335,6 +4340,7 @@ export class DataStore {
         // intact while removing every failed request's transactional write.
         if (boundary.backup !== null) restoreBackupInPlace(this.state, boundary.backup);
         else savepoint.rollback(this.state, restoreInPlace);
+        this.stateTracker?.restored();
         this.rowIndexes = null;
         this.restorePluginTraceLogs(boundary);
         if (this.committedEventCandidates) this.committedEventCandidates.length = boundary.eventCount;
@@ -4964,18 +4970,21 @@ export class DataStore {
     scope.tables.set(logical, rows);
     return true;
   }
-  /** Rows of a table: a virtual site table when the host supplies one, else local data. */
-  tableRows(logical) {
+  /**
+   * Rows of a table: a virtual site table when the host supplies one, else local data. `readOnly` is for a caller that
+   * keeps no row and changes none: the transaction then does not take the table (state-tracking.mjs).
+   */
+  tableRows(logical, { readOnly = false } = {}) {
     if (this.requestRowTables?.has(logical)) {
       const scope = requestRowSources.getStore();
       if (scope?.store === this && scope.tables.has(logical)) return scope.tables.get(logical);
     }
     const computed = this.computedTables?.get(logical);
     if (computed) return computed();
-    const local = own(this.state.tables, logical) ? this.state.tables[logical] : undefined;
+    const local = own(this.state.tables, logical) ? memberOf(this.state.tables, logical, readOnly) : undefined;
     const rows = this.virtualTable(logical)?.rows ?? local ?? [];
     // Elastic tables only: rows past their time to live are hidden from every reader (dataverse-elastic.mjs installs expiryFilter).
-    return this.expiryFilter && this.state.mappings?.[logical]?.tableType === 'Elastic'
+    return this.expiryFilter && untrackedMember(this.state.mappings, logical)?.tableType === 'Elastic'
       ? this.expiryFilter(logical, rows)
       : rows;
   }
@@ -5025,12 +5034,13 @@ export class DataStore {
     const wanted = String(name ?? '')
       .trim()
       .toLowerCase();
-    for (const [logical, mapping] of Object.entries(this.state.mappings ?? {}))
+    for (const [logical, mapping] of untrackedEntries(this.state.mappings ?? {}))
       if (logical.toLowerCase() === wanted || String(mapping?.entitySet ?? '').toLowerCase() === wanted)
         return [logical.toLowerCase(), ...(mapping?.entitySet ? [String(mapping.entitySet).toLowerCase()] : [])];
     return [wanted];
   }
-  resolveMapping(entity) {
+  /** The mapping of a table by its logical or set name. `readOnly`: as for tableRows, for a caller that changes nothing of it. */
+  resolveMapping(entity, { readOnly = false } = {}) {
     // A missing or empty name matches no table; an absent logical name is an invalid argument, not a table lookup.
     if (typeof entity !== 'string' || entity === '')
       throw new DataError(`Invalid entity or field name: ${entity}`, 400, 'InvalidRequest', {
@@ -5038,14 +5048,14 @@ export class DataStore {
       });
     safeName(entity);
     let logical = entity;
-    let m = own(this.state.mappings, entity) ? this.state.mappings[entity] : undefined;
+    let m = own(this.state.mappings, entity) ? memberOf(this.state.mappings, entity, readOnly) : undefined;
     if (!m) {
       // The scan reads every mapping; only the one it finds is handed out (state-tracking.mjs). Of tables sharing a set name
       // the last registered takes it (dataverse-values.mjs entitySetOwner).
       const name = untrackedEntries(this.state.mappings).findLast(([, value]) => value.entitySet === entity)?.[0];
       if (name) {
         logical = name;
-        m = this.state.mappings[name];
+        m = memberOf(this.state.mappings, name, readOnly);
       }
     }
     if (!m && !own(this.state.tables, logical)) {
@@ -5136,7 +5146,9 @@ export class DataStore {
       const key = `${logical}\u0000${column}`;
       if (!indexes.has(key)) {
         const index = new Map();
-        const rows = portalRead ? this.portalReadRows(logical) : this.tableRows(logical);
+        const rows = portalRead
+          ? this.portalReadRows(logical, { readOnly: true })
+          : this.tableRows(logical, { readOnly: true });
         for (const item of rows) {
           const raw = field(item, column);
           if (raw == null) continue;
@@ -5441,7 +5453,7 @@ export class DataStore {
       } catch {
         continue;
       }
-      const rows = this.portalReadRows(target.logicalName),
+      const rows = this.portalReadRows(target.logicalName, { readOnly: true }),
         hit = rows[this.rowIndex(target, rows, id)];
       if (!hit && wanted.length > 1) continue;
       out[column] = {
@@ -5505,8 +5517,11 @@ export class DataStore {
   }
   /* NOSONAR */ *readRecordSteps(entity, id, identity, options) {
     const m = this.resolveMapping(entity);
+    // The answer is a copy of the stored row, so this read alone gives a step's transaction nothing to copy or compare.
     const sourceRows = () =>
-      options.portalRequest ? this.portalReadRows(m.logicalName) : this.tableRows(m.logicalName);
+      options.portalRequest
+        ? this.portalReadRows(m.logicalName, { readOnly: true })
+        : this.tableRows(m.logicalName, { readOnly: true });
     const read = (key, columns = options.sdkColumns) => {
       const rows = options.readRow ? null : sourceRows();
       let row = options.readRow ? options.readRow(key) : rows[this.rowIndex(m, rows, key, options)];
@@ -5774,7 +5789,8 @@ export class DataStore {
       const related = relationships.filter((rel) => rel?.many === false && rel.from === column && !rel.intersect);
       // Without a definition or a relationship, a typed stored value identifies the lookup, as in webapi-format.mjs.
       const storedLookup = () =>
-        !definition && this.tableRows(mapping.logicalName).some((row) => columnValue(row, column)?.logical_name);
+        !definition &&
+        this.tableRows(mapping.logicalName, { readOnly: true }).some((row) => columnValue(row, column)?.logical_name);
       if (fieldKind(definition) !== 'lookup' && !related.length && !storedLookup()) return null;
       const targets = [].concat(
         definition?.targets ?? definition?.lookupTargets ?? [],
@@ -5814,7 +5830,7 @@ export class DataStore {
       } catch {
         continue;
       }
-      const rows = this.portalReadRows(mapping.logicalName);
+      const rows = this.portalReadRows(mapping.logicalName, { readOnly: this.readsOnly });
       const index = this.rowIndex(mapping, rows, id, {
         partitionId: row[`${column}pid`] ?? reference?.partitionid,
       });
@@ -5990,12 +6006,18 @@ export class DataStore {
     const provider = this.computedColumns(logical)?.get(column);
     return provider?.sortable ? provider.sortable(logical, column) !== false : true;
   }
+  /** A read changes no row, unless a store of its own decides row access: a transaction then copies the tables it reads. */
+  get readsOnly() {
+    return this.allowed === DataStore.prototype.allowed;
+  }
   queryContext(identity = {}, options = {}) {
     // Enhanced authorization: the visitor's field security profiles mask every read (portal-authorization.mjs rowMasker).
     const portalMask = !options.backendRowsMask && this.portalAuthorization?.rowMasker(identity);
     if (portalMask) options = { ...options, backendRowsMask: portalMask };
     const portalSource = options.portalRequest === true && portalRowSources.getStore()?.store === this;
-    const sourceRows = (name) => (portalSource ? this.portalReadRows(name) : this.tableRows(name));
+    const readOnly = this.readsOnly;
+    const sourceRows = (name) =>
+      portalSource ? this.portalReadRows(name, { readOnly }) : this.tableRows(name, { readOnly });
     const readable =
       options.fetchCache && !portalSource && !options.backendRowsFilter && !options.backendRowsMask
         ? options.fetchCache.readable(this, identity)
@@ -6133,7 +6155,7 @@ export class DataStore {
       const edgeMapping = this.resolveMapping(rel.intersect.entity);
       const edges = indexBy(
         `e\u0000${edgeMapping.logicalName}\u0000${rel.intersect.from}`,
-        this.tableRows(edgeMapping.logicalName),
+        this.tableRows(edgeMapping.logicalName, { readOnly }),
         rel.intersect.from,
       );
       return joinedTargets(edges.get(value) ?? [], targets, (edge) => key(columnValue(edge, rel.intersect.to)));
@@ -6184,6 +6206,8 @@ export class DataStore {
       if (saved !== undefined && isElastic(mapping)) return saved;
       return currentName(mapping, identifier) ?? saved;
     };
+    // A filter asks for the definition of its columns at each row it reads; a query reads one version of them.
+    const definitions = new Map();
     return {
       dialect: options.dialect ?? 'extended',
       odataNullEquality: options.odataNullEquality === true,
@@ -6229,7 +6253,11 @@ export class DataStore {
           ? { mapping: target, value: rows[0] ?? null, many: false }
           : { mapping: target, value: rows, many: true };
       },
-      definition: (logical, attribute) => this.fieldDefinition(logical, attribute, options.metadata),
+      definition: (logical, attribute) => {
+        const key = `${logical}\u0000${attribute}`;
+        if (!definitions.has(key)) definitions.set(key, this.fieldDefinition(logical, attribute, options.metadata));
+        return definitions.get(key);
+      },
       // columnMetadata: the organization schema an SDK caller's column checks use (local-organization-service.mjs), without
       // changing how its values are coerced or formatted.
       column: (logical, attribute) => this.columnStatus(logical, attribute, options.columnMetadata ?? options.metadata),
@@ -6287,7 +6315,8 @@ export class DataStore {
     if (/* NOSONAR */ !entry || entry.revision !== revision) {
       // NOSONAR: retain the existing falsy-value guard and short circuit
       const columns = new Set();
-      for (const row of this.tableRows(mapping.logicalName)) for (const key of Object.keys(row)) columns.add(key);
+      for (const row of this.tableRows(mapping.logicalName, { readOnly: true }))
+        for (const key of Object.keys(row)) columns.add(key);
       entry = { revision, columns };
       this.storedColumns.set(mapping.logicalName, entry);
     }
@@ -7249,7 +7278,7 @@ export class DataStore {
             ).toLowerCase(),
           ) ||
             fieldKind(metadata?.(mapping.logicalName)?.[navigation]) === 'lookup' ||
-            Object.values(this.state.mappings ?? {}).some((other) =>
+            untrackedValues(this.state.mappings ?? {}).some((other) =>
               Object.values(other?.relationships ?? {}).some(
                 (rel) =>
                   rel?.many === true && !rel.intersect && rel.to === navigation && rel.entity === mapping.logicalName,
@@ -7297,7 +7326,8 @@ export class DataStore {
                 { admin: true },
                 { partitionId: row[`${field}pid`], skipPluginRead: true },
               )
-            : (this.findByKey(target, reference.id) ?? pendingParent?.(target, reference.id, field));
+            : (this.findByKey(target, reference.id, { readOnly: true }) ??
+              pendingParent?.(target, reference.id, field));
         // Elastic lookups without the custom partition are allowed to persist, but remain unresolved.
         // Never substitute a record from another partition (or its display name).
         if (!hit && isElastic(target) && !reference.id.includes('=') && row[`${field}pid`] == null) {
@@ -7324,22 +7354,25 @@ export class DataStore {
     }
     return row;
   }
-  /** The activity row an activitypointer id names: { mapping, row } of the activity table that holds it, else null. */
+  /** The activity row an activitypointer id names: { mapping, row } of the activity table that holds it, else null. For reading. */
   activityOf(id) {
     if (parseKeySegment(id)) return null;
-    for (const mapping of Object.values(this.state.mappings ?? {})) {
-      if (mapping.logicalName === ACTIVITY_VIEW || standardTableDef(mapping.logicalName)?.isActivity !== true) continue;
-      const row = this.findByKey(mapping, id);
+    for (const [name, { logicalName }] of untrackedEntries(this.state.mappings ?? {})) {
+      if (logicalName === ACTIVITY_VIEW || standardTableDef(logicalName)?.isActivity !== true) continue;
+      const mapping = this.state.mappings[name];
+      const row = this.findByKey(mapping, id, { readOnly: true });
       if (row) return { mapping, row };
     }
     return null;
   }
   /**
    * Resolve a key segment: a primary key (GUID with or without braces) or an
-   * alternate key (attr='v',attr2=1) declared in mapping.alternateKeys.
+   * alternate key (attr='v',attr2=1) declared in mapping.alternateKeys. `readOnly` as for tableRows.
    */
-  findByKey(mapping, key, { portalRequest = false } = {}) {
-    const rows = portalRequest ? this.portalReadRows(mapping.logicalName) : this.tableRows(mapping.logicalName);
+  findByKey(mapping, key, { portalRequest = false, readOnly = false } = {}) {
+    const rows = portalRequest
+      ? this.portalReadRows(mapping.logicalName, { readOnly })
+      : this.tableRows(mapping.logicalName, { readOnly });
     const parts = parseKeySegment(key);
     if (!parts) return rows[this.rowIndex(mapping, rows, key)];
     const names = Object.keys(parts).sort(/* NOSONAR: preserve default string coercion */);
@@ -7876,7 +7909,7 @@ export class DataStore {
   }
   bindingTargetHolds(relationship, row, id) {
     const target = this.resolveMapping(relationship.entity);
-    const rows = this.tableRows(target.logicalName);
+    const rows = this.tableRows(target.logicalName, { readOnly: true });
     return this.rowIndex(target, rows, id, { partitionId: row[`${relationship.from}pid`] }) >= 0;
   }
   validateBindingRelationship(mapping, relationship, changed, row, context) {
@@ -7896,7 +7929,7 @@ export class DataStore {
       String(bound.logical_name).toLowerCase() !== String(targetMapping.logicalName).toLowerCase()
     )
       return;
-    const candidates = this.tableRows(targetMapping.logicalName);
+    const candidates = this.tableRows(targetMapping.logicalName, { readOnly: this.readsOnly });
     const target =
       candidates[
         this.rowIndex(targetMapping, candidates, id, {
@@ -8039,11 +8072,11 @@ export class DataStore {
         { innerCode: '0x80060882' },
       );
   }
-  /** All field definitions for a table (explicit mapping plus caller metadata). */
-  fieldDefinitions(logical, metadata) {
+  /** All field definitions for a table (explicit mapping plus caller metadata). `readOnly`: as for resolveMapping. */
+  fieldDefinitions(logical, metadata, options) {
     let mapping;
     try {
-      mapping = this.resolveMapping(logical);
+      mapping = this.resolveMapping(logical, options);
     } catch {
       mapping = null;
     }
@@ -8738,7 +8771,7 @@ export class DataStore {
         if (error.code !== 'UnknownEntity') throw error;
       }
       if (owner) {
-        assigneeName = primaryNameValue(owner, this.findByKey(owner, row.ownerid.id)) ?? '';
+        assigneeName = primaryNameValue(owner, this.findByKey(owner, row.ownerid.id, { readOnly: true })) ?? '';
         target.ownerid = { ...clone(row.ownerid), name: assigneeName };
       }
     }
@@ -9183,7 +9216,7 @@ export class DataStore {
   }
   deleteIntersectRows(mapping, row, identity, deleting) {
     const graph = this.relationshipGraph(deleting);
-    graph.intersects ??= Object.entries(this.state.mappings ?? {}).flatMap(([owner, ownerMapping]) =>
+    graph.intersects ??= untrackedEntries(this.state.mappings ?? {}).flatMap(([owner, ownerMapping]) =>
       Object.values(this.relationshipsFor(ownerMapping ?? {}, identity))
         .filter((rel) => rel?.intersect?.entity)
         .map((rel) => [owner, rel]),
@@ -9246,10 +9279,13 @@ export class DataStore {
     graph?.references.set(logical, references);
     return references;
   }
-  /** referencesTo of every table (or of `only`) from one pass over the relationships: Map logical -> references. */
+  /**
+   * referencesTo of every table (or of `only`) from one pass over the relationships: Map logical -> references. The pass
+   * hands no mapping out (state-tracking.mjs), so a reference only reads what it shares with one (`cascade`).
+   */
   referencesByTable(identity = {}, only) {
     const tables = new Map();
-    for (const [owner, ownerMapping] of Object.entries(this.state.mappings ?? {}))
+    for (const [owner, ownerMapping] of untrackedEntries(this.state.mappings ?? {}))
       for (const rel of Object.values(this.relationshipsFor(ownerMapping ?? {}, identity)))
         addReferenceTableEntry(tables, owner, rel, only);
     return new Map([...tables].map(([logical, found]) => [logical, [...found.values()]]));
@@ -9985,7 +10021,7 @@ export class DataStore {
       permissionTerminalConditions: options.permissionQuery?.generatedTerminalConditions ?? [],
       nativePagingCookies:
         options.portalRequest === true && this.observed?.tablePermissionQueryPipeline === 'native-classic',
-      tableRows: (logical) => this.tableRows(logical),
+      tableRows: (logical) => this.tableRows(logical, { readOnly: this.readsOnly }),
       datasourceRows: (source, logical) => this.readDatasourceRows(source, logical, identity, plan, options),
       definition: lookupNames
         ? (logical, attribute) =>

@@ -1,6 +1,7 @@
 // The rows a function call names in a parameter alias, read by the URI parser before the operation runs: a JSON object with an
 // @odata.id link, or with @odata.type and the row's key (live cov-operations ref-*).
 import { DataError } from './data-error.mjs';
+import { entitySetOwner } from './dataverse-values.mjs';
 
 const CRM_TYPE = /^#?Microsoft\.Dynamics\.CRM\.([a-z_]\w*)$/i;
 const DATA_ROOT = /^[a-z][a-z\d+.-]*:\/\/[^/]+\/api\/data\/v\d+(?:\.\d+)?\//i;
@@ -59,8 +60,7 @@ export function referenceLink(value, store) {
 }
 
 const entitySetKnown = (store, name) =>
-  Object.values(store.state.mappings ?? {}).some((mapping) => mapping?.entitySet === name) ||
-  store.virtualTable?.(name)?.mapping?.entitySet === name;
+  entitySetOwner(store.state.mappings, name) !== undefined || store.virtualTable?.(name)?.mapping?.entitySet === name;
 
 // An alternate key in a link: the parser reads a quoted value as a token, which is no literal.
 function assertLinkKey(key) {

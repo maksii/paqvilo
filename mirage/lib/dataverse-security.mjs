@@ -9,7 +9,7 @@ import { cascadeAction } from './relationship-cascade.mjs';
 import { guidKey } from './dataverse-values.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { uuidV5 } from './uuid-v5.mjs';
-import { untrackedMember } from './state-tracking.mjs';
+import { untrackedEntries, untrackedMember } from './state-tracking.mjs';
 import { RECORD_FILTER_DEPTH, recordFilterAdmits } from './record-filter.mjs';
 
 export { uuidV5 };
@@ -1054,7 +1054,7 @@ function tableInfo(store, schema) {
   return [...names]
     .filter((logical) => !INTERSECT_PARENT[logical] && hasTablePrivileges(logical))
     .map((logical) => {
-      const mapping = store.state.mappings[logical],
+      const mapping = untrackedMember(store.state.mappings, logical),
         meta = mapping?.dataverseMetadata;
       // A table made through the metadata API has no schema entry: its SchemaName is kept on the mapping.
       const table = byName.get(logical) ?? (meta?.schemaName ? { schemaName: meta.schemaName } : undefined);
@@ -1600,7 +1600,7 @@ const revisionOf = (store, tables) =>
 
 function buildShares(store) {
   const shares = new Map(),
-    rows = store.tableRows('principalobjectaccess');
+    rows = store.tableRows('principalobjectaccess', { readOnly: true });
   countWork(store, 'rowsVisited', rows.length);
   for (const s of rows) {
     const k = key(s.objectid);
@@ -1669,7 +1669,8 @@ function buildIndex(store) {
   indexDirectRolesAndMemberships(store, idx, add);
   // Group teams (type 2 security or 3 office group) have members derived from the user's Entra group ids, not from teammembership rows.
   indexGroupMemberships(store, idx, add);
-  for (const t of store.tableRows('teamroles')) add(idx.teamRoles, key(refId(t.teamid)), key(refId(t.roleid)));
+  for (const t of store.tableRows('teamroles', { readOnly: true }))
+    add(idx.teamRoles, key(refId(t.teamid)), key(refId(t.roleid)));
   indexBusinessUnitChildren(store, idx, add);
   // Org settings (hierarchySecurity) live on the organization row.
   const org = organizationRecord(store),
@@ -1692,13 +1693,14 @@ function indexTeamsAndRoles(store, idx) {
   for (const t of store.tableRows('team')) idx.teamRows.set(key(t.teamid), t);
   for (const r of store.tableRows('role')) idx.roles.set(key(r.roleid), r);
 }
+// Only values of these rows are kept, not the rows: a transaction does not take the tables for the index.
 function indexPrivilegesAndGrants(store, idx, add) {
-  for (const p of store.tableRows('privilege')) {
+  for (const p of store.tableRows('privilege', { readOnly: true })) {
     idx.privNames.set(key(p.privilegeid), p.name);
     if (p.localonly) idx.localPrivileges.add(key(p.privilegeid));
     add(idx.spellings, privilegeKey(p.name), p.name);
   }
-  for (const g of store.tableRows('roleprivileges'))
+  for (const g of store.tableRows('roleprivileges', { readOnly: true }))
     add(idx.grants, key(refId(g.roleid)), {
       privilegeId: key(refId(g.privilegeid)),
       mask: Number(g.privilegedepthmask),
@@ -1706,8 +1708,10 @@ function indexPrivilegesAndGrants(store, idx, add) {
     });
 }
 function indexDirectRolesAndMemberships(store, idx, add) {
-  for (const a of store.tableRows('systemuserroles')) add(idx.direct, key(refId(a.systemuserid)), key(refId(a.roleid)));
-  for (const m of store.tableRows('teammembership')) add(idx.teams, key(refId(m.systemuserid)), key(refId(m.teamid)));
+  for (const a of store.tableRows('systemuserroles', { readOnly: true }))
+    add(idx.direct, key(refId(a.systemuserid)), key(refId(a.roleid)));
+  for (const m of store.tableRows('teammembership', { readOnly: true }))
+    add(idx.teams, key(refId(m.systemuserid)), key(refId(m.teamid)));
 }
 /* NOSONAR */ function indexGroupMemberships(store, idx, add) {
   const groupTeams = new Map();
@@ -2281,7 +2285,7 @@ function removeUserRoleAssignments(store, uid) {
 // The platform writes the business unit as part of the change the caller already authorised, so the write runs as the platform
 // (admin), not under row security; the caller's audit columns, when given, are stamped on each row.
 function moveUserOwnedRecords(store, uid, unitRef, systemColumns) {
-  for (const [logical, mapping] of Object.entries(store.state.mappings)) {
+  for (const [logical, mapping] of untrackedEntries(store.state.mappings)) {
     if (ownershipOf(logical, null, mapping) !== 'user') continue;
     for (const row of store.state.tables[logical] ?? []) {
       if (sameId(refId(row.ownerid), uid))

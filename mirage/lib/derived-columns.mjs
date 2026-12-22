@@ -25,7 +25,8 @@ const merged = (definition, metadata, key) => {
 /** Formula text of the columns whose effective metadata has the requested source type. */
 export function derivedColumnsOf(api, logical, sourceType) {
   const result = {};
-  for (const [name, definition] of Object.entries(api.store.fieldDefinitions(logical, api.metadataFields) ?? {})) {
+  const definitions = api.store.fieldDefinitions(logical, api.metadataFields, { readOnly: true }) ?? {};
+  for (const [name, definition] of Object.entries(definitions)) {
     const metadata = definition?.columnMetadata;
     const type = merged(definition, metadata, 'sourceType') ?? merged(definition, metadata, 'SourceType');
     if (Number(type !== null && typeof type === 'object' ? type.Value : type) === sourceType)

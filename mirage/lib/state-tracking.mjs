@@ -166,6 +166,27 @@ class Tracked {
     if (descriptor.get && descriptor.get === this.getters.get(name)) return this.value(name);
     return Object.hasOwn(descriptor, 'value') ? descriptor.value : this.container[name];
   }
+  /** The names of the members that may differ from when the tracking began: handed out, replaced, added or removed. */
+  reached() {
+    const keys = Object.keys(this.container);
+    // A member added without the accessor is the last key until another one is, and without one the same number of keys
+    // means that none is gone: then only what was handed out can differ.
+    if (keys.length === this.values.size && (!keys.length || this.intact(keys.at(-1)))) return this.handed;
+    const names = new Set(this.handed);
+    let kept = 0;
+    for (const name of keys) {
+      if (!this.intact(name)) names.add(name);
+      if (this.values.has(name)) kept++;
+    }
+    if (kept < this.values.size)
+      for (const name of this.values.keys()) if (!Object.hasOwn(this.container, name)) names.add(name);
+    return names;
+  }
+  /** Whether a member of the container is still the accessor this tracking installed. */
+  intact(name) {
+    const get = Object.getOwnPropertyDescriptor(this.container, name)?.get;
+    return get !== undefined && get === this.getters.get(name);
+  }
   /** A plain object of the current members, without handing any out. */
   plain() {
     return plainMembers(this);
@@ -426,6 +447,8 @@ function forkContainer(container, view) {
   return result;
 }
 
+let trackers = 0;
+
 /** The tracking of one state object for one transaction. */
 export class StateTracker {
   // [container key, member name, current value] of every member that existed at the start and was never handed out.
@@ -485,6 +508,8 @@ export class StateTracker {
     this.tracked = tracked;
     this.options = options;
     this.released = false;
+    // Names this tracking for a memo that must not keep the state alive (reached).
+    this.id = ++trackers;
   }
   /** True while `state` still holds the containers this tracker installed. */
   covers(state) {
@@ -507,6 +532,19 @@ export class StateTracker {
   reach(key, name) {
     const entry = this.tracked.get(key);
     if (entry && !this.released && entry.values.has(name) && !entry.handed.has(name)) entry.hand(name);
+  }
+  /**
+   * The names of the members of `key` that may differ from when this tracking began, or null when it does not track that
+   * container. A memo that compared every member once under this tracker (`id`) only has to compare these again: at each
+   * read, because whoever took a member may change it later.
+   */
+  reached(key) {
+    const entry = this.tracked.get(key);
+    return entry && !this.released && this.state[key] === entry.container ? entry.reached() : null;
+  }
+  /** The state was restored in place (a savepoint): a memo that compared it under this tracking compares it whole again. */
+  restored() {
+    this.id = ++trackers;
   }
   /** A backup of one tracked container alone (`key`), or null. */
   part(key) {
@@ -551,6 +589,9 @@ export function untrackedEntries(container) {
   if (!tracked) return Object.entries(container);
   return Object.keys(container).map((name) => [name, tracked.current(name)]);
 }
+
+/** The members of a tracked container without handing any out; its plain values otherwise. */
+export const untrackedValues = (container) => untrackedEntries(container).map(([, value]) => value);
 
 /**
  * `value` for code that only reads it: a tracked container, or an object holding one as `tables` or `mappings`,

@@ -135,7 +135,7 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     if (subset) return subset.findLast((row) => rowKey(row[mapping.idColumn]) === key) ?? null;
     if (!storedRows.has(mapping.logicalName)) {
       const index = new Map();
-      for (const row of store.tableRows(mapping.logicalName))
+      for (const row of store.tableRows(mapping.logicalName, { readOnly: true }))
         index.set(indexKey(mapping, rowKey(row[mapping.idColumn]), row.partitionid), row);
       storedRows.set(mapping.logicalName, index);
     }
@@ -407,6 +407,14 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
       );
   };
 
+  // Whether a column is the generated label of a lookup, asked once per column of a page: the answer can scan its table.
+  const lookupLabels = new WeakMap();
+  const isLookupLabel = (info, mapping, attribute) => {
+    const labels = lookupLabels.get(info),
+      key = `${mapping.logicalName}\u0000${attribute}`;
+    if (!labels.has(key)) labels.set(key, Boolean(store.fetchLookupDisplayField(mapping, attribute, metadata)));
+    return labels.get(key);
+  };
   const formatFetchValue = (out, key, value, column, info, authoredPortalFetchXml) => {
     const { entity, attribute, rootColumn } = fetchColumnInfo(key, column, info);
     if (!rootColumn) out[`${key}${ATTRIBUTE_NAME}`] = attribute;
@@ -425,7 +433,7 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     // A generated lookup label is text even when the export has no field definition for it.
     const columnDefinition =
       definition(entity, attribute) ??
-      (authoredPortalFetchXml && column && store.fetchLookupDisplayField(mapping, attribute, metadata)
+      (authoredPortalFetchXml && column && isLookupLabel(info, mapping, attribute)
         ? { dataverseType: 'nvarchar' }
         : undefined);
     const text = formatted(value, columnDefinition, attribute);
@@ -473,6 +481,7 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
    * AttributeName; only root lookups name their navigation property.
    */
   function formatFetchRow(row, info, { authoredPortalFetchXml = false } = {}) {
+    if (!lookupLabels.has(info)) lookupLabels.set(info, new Map());
     const rootMapping = mappingFor(info.root);
     const out = {};
     if (!info.aggregate && row[info.idColumn] != null && rowVersioned(rootMapping)) {

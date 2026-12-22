@@ -2170,7 +2170,7 @@ function nullProviderLookups(t, mapping, row, specs) {
 function locate(t, mapping, key) {
   const text = String(key).trim();
   if (text.includes('=')) {
-    const row = t.store.findByKey(mapping, text, { portalRequest: t.method === 'GET' });
+    const row = t.store.findByKey(mapping, text, { portalRequest: t.method === 'GET', readOnly: true });
     return { id: row ? row[mapping.idColumn] : null, alternate: parseKeySegment(text) };
   }
   return {
@@ -3258,7 +3258,7 @@ function checkReferenceOrigin(t, value, name, lookupTable = null) {
   }
   if (observed) {
     const target = t.store.resolveMapping(lookupTable ?? reference.set);
-    if (!t.store.findByKey(target, reference.id)) throw missingReference();
+    if (!t.store.findByKey(target, reference.id, { readOnly: true })) throw missingReference();
   }
   return reference;
 }
@@ -3520,7 +3520,7 @@ async function patchEntity(t) {
   const body = await readBody(t);
   assertBindOrigins(t, body);
   const located = locate(t, mapping, target.key);
-  const exists = located.id != null && Boolean(store.findByKey(mapping, String(located.id)));
+  const exists = located.id != null && Boolean(store.findByKey(mapping, String(located.id), { readOnly: true }));
   const options = writeOptions(t);
   if (!exists && options.ifMatch != null) throw recordNotFound(mapping, target.key);
   // A gateway that drops the write preconditions does not upsert either: PATCH on an absent key answers the plain
@@ -4156,7 +4156,8 @@ async function setSingleReference(t, id, single, referenced, targetMapping) {
     await portalWrite(t, () => portalUpdate(t, mapping, id, prepared, { coerce: false }));
   } catch (error) {
     // The write looks the row up before it checks the association grants, as for a bind; only the status differs here.
-    if (error?.code === 'InvalidLookup' && !t.store.findByKey(targetMapping, ref.id)) throw missingReference();
+    if (error?.code === 'InvalidLookup' && !t.store.findByKey(targetMapping, ref.id, { readOnly: true }))
+      throw missingReference();
     throw error;
   }
   return sendNoContent(t);

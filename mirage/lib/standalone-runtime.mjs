@@ -485,7 +485,7 @@ function profileDefaultLocation({ setup, project }) {
   // Findings of the project file (an unknown key of a version-1 project is ignored and reported) at startup.
   for (const entry of options.project?.diagnostics ?? []) diagnostic(entry);
   for (const entry of observedRedundancies(observedConfig(options.observed))) diagnostic(entry);
-  const overlay = createSolutionMetadataOverlay({ appsOf: solutionApps }),
+  const overlay = createSolutionMetadataOverlay({ appsOf: solutionApps, tracker: () => store.stateTracker }),
     metadata = () => overlay(sources.metadata, store.state);
   const settings = standaloneDataverseSettings(runtime.kind, options.dataverse, { localeId: lcid });
   const liveSettings = liveDataverseSettings(settings, projectRoot, () => store);

@@ -248,7 +248,8 @@ On a Node.js version older than 26.13.1, every command prints the found and the 
 - `mirage inspect` checks the startup preset and the same settings as `mirage preflight` (observed behaviour, data packs,
   operation modes, connections) and fails with the same message. It reads the Solutions a start would use, from
   `--solution-root`, the catalogue or discovery, and reports them in `solutionLayers`, `solutionData`,
-  `solutionMetadata` and `diagnostics`.
+  `solutionMetadata` and `diagnostics`. Like `mirage preflight`, it reads the parsed Solution files that an earlier start
+  stored beside its state and writes none; `solutionData.cache` counts them.
 - `--state FILE` is used as given by `mirage start` and `mirage serve`. Only a `mirage serve --project` that runs several
   portals at once gives each its own folder: `DIR/FILE` becomes `DIR/<portal>/FILE`. `mirage preflight` without
   `--portal` checks the file of the default portal there.

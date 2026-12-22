@@ -1634,7 +1634,7 @@ const responderOf = (value) =>
 function approvalsProvider(store, { now, uuid }) {
   const requireStore = () =>
     store?.transact ? store : fail('ProviderUnavailable', 'The approvals provider needs the organization store.');
-  const write = (fn) => requireStore().transact(() => fn(approvalsOf(store)), { nested: true });
+  const write = (fn) => requireStore().transact(() => fn(approvalsOf(store)), { nested: true, tracked: true });
   // A stored date, held across a small backward step of the wall clock (runtime-clock.mjs stampMs).
   const stamp = () => new Date(stampMs(store, now)).toISOString();
   const canWait = (context) => context.canSuspend || fail501();

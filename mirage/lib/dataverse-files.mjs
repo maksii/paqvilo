@@ -1136,7 +1136,7 @@ export function install(api) {
   };
   // A row named by an alternate key takes the same requests; the records layer answers for one it does not find.
   const streamRowId = (mapping, key, named) =>
-    named?.id ?? (named && store.findByKey(mapping, key)?.[mapping.idColumn]);
+    named?.id ?? (named && store.findByKey(mapping, key, { readOnly: true })?.[mapping.idColumn]);
 
   async function stream(c) {
     const route = c.route;
