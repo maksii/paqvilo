@@ -28,6 +28,7 @@ export const STORAGE_CONTRACT_CASES = Object.freeze([
   'body-types',
   'content-type-default',
   'preflight-settles',
+  'read-sync',
 ]);
 
 async function bytesOf(body) {
@@ -350,5 +351,19 @@ export function runStorageContract(
       () => 'settled',
     );
     assert.equal(outcome, 'settled');
+  });
+
+  // readSync is optional: without it a synchronous plug-in handler cannot read a stored file.
+  run('read-sync', 'readSync answers the whole object, and NotFound without one', async (s, t) => {
+    if (typeof s.readSync !== 'function') {
+      t.skip('the provider has no readSync()');
+      return;
+    }
+    await s.put('contract/sync', Buffer.from('sync bytes'));
+    assert.equal(Buffer.from(s.readSync('Contract/Sync')).toString(), 'sync bytes');
+    await s.put('contract/empty', Buffer.alloc(0));
+    assert.equal(s.readSync('contract/empty').length, 0);
+    assert.throws(() => s.readSync('contract/none'), providerError('NotFound'));
+    assert.throws(() => s.readSync('../escape'), providerError('InvalidKey'));
   });
 }

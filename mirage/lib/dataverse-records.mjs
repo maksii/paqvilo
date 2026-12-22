@@ -33,6 +33,7 @@ import { isConnectorDataverseSpan } from './connector-definition.mjs';
 import { handoffPluginResponse } from './plugin-response.mjs';
 import { executeBulkRecordsAsync } from './plugin-bulk.mjs';
 import { associationRequestBinding, navigationRole } from './plugin-association.mjs';
+import { missingLookup, missingReference } from './reference-target.mjs';
 import { recordToSdkEntity, recordToSdkReadEntity } from './plugin-clr.mjs';
 import { objectTypeCode, relationshipSchemaName, unreadableField } from './dataverse-metadata.mjs';
 import { odataToSdkQuery } from './plugin-query.mjs';
@@ -5905,6 +5906,7 @@ export function createRecordHandlers({
     // writes.r9-attachment-create-with-body.absent-parent: objecttypecode email names Entity 'email').
     const typed = target.logicalName === ACTIVITY_VIEW && store.state.mappings[String(data.objecttypecode ?? '')];
     if (typed && standardTableDef(typed.logicalName)?.isActivity) throw notFoundRecord(typed.logicalName, ref.id);
+    if (c.sdkReferences) throw missingLookup(mapping, rel?.from ?? nav, target, ref.id);
     throw notFoundRecord(target.logicalName, ref.id);
   }
   function authorizeOwnerBind(c, mapping, nav, existing) {
@@ -7852,9 +7854,9 @@ export function createRecordHandlers({
       bypassCustomAsync: c.bypassCustomAsync === true,
       bypassStepIds: c.bypassStepIds,
       systemParameters: c.systemParameters,
-      authorize: (operation, values, previous) => {
+      authorize: (operation, values, previous, written) => {
         authorize(c, mapping.logicalName, operation, mapping, previous ?? values);
-        authorizeLookups(c, mapping, values);
+        authorizeLookups(c, mapping, written);
       },
       write: async (_update, id, data, options) => {
         if (!update) {
@@ -8141,10 +8143,10 @@ export function createRecordHandlers({
     return bindsOf(c, mapping, data, existing);
   }
   // The stored row a write addresses, as the hooks' `existing`; the store write itself checks the caller's identity.
-  const existingRow = (mapping, id, partitionId) => {
+  const existingRow = (mapping, id, partitionId, missing = (table, key) => notFoundRecord(table.logicalName, key)) => {
     const rows = store.tableRows(mapping.logicalName);
     const row = rows[store.rowIndex(mapping, rows, id, partitionId === undefined ? {} : { partitionId })];
-    if (!row) throw notFoundRecord(mapping.logicalName, id);
+    if (!row) throw missing(mapping, id);
     return cloneStateData(row);
   };
 
@@ -8355,6 +8357,9 @@ export function createRecordHandlers({
     let mapping = store.resolveMapping(logical);
     const operation = associate ? 'associate' : 'disassociate';
     const { partitionId, sdkResponseToken, portalRequest } = extra;
+    // An SDK request's related reference has the SDK's own refusal (reference-target.mjs).
+    const relatedRow = (table, relatedId) =>
+      existingRow(table, relatedId, relatedPartitionId, suppliedParameters ? missingReference : undefined);
     let existing = existingRow(mapping, id, partitionId ?? undefined);
     let rowId = existing[mapping.idColumn];
     let rel = null,
@@ -8368,7 +8373,7 @@ export function createRecordHandlers({
           'InvalidAssociation',
         );
       target = store.resolveMapping(rel.entity);
-      const related = relatedIds.map((relatedId) => existingRow(target, relatedId, relatedPartitionId));
+      const related = relatedIds.map((relatedId) => relatedRow(target, relatedId));
       if (c.user && !authorized) {
         authorize(c, mapping.logicalName, rel.many === false ? 'append' : 'appendto', mapping, existing);
         for (const row of related)
@@ -8522,7 +8527,7 @@ export function createRecordHandlers({
         relatedIds = effective.related.values.map((reference) => reference.id);
         existing = existingRow(mapping, rowId, partitionId ?? undefined);
         target = store.resolveMapping(rel.entity);
-        const related = relatedIds.map((relatedId) => existingRow(target, relatedId, relatedPartitionId));
+        const related = relatedIds.map((relatedId) => relatedRow(target, relatedId));
         if (c.user && !authorized) {
           authorize(c, mapping.logicalName, rel.many === false ? 'append' : 'appendto', mapping, existing);
           for (const row of related)

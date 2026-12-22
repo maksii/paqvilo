@@ -444,6 +444,7 @@ import { solutionWatchFilter } from './lib/solution-roots.mjs';
 import { observedConfig } from './lib/project-config.mjs';
 import { createEdgeAccess, edgeDiagnostics } from './lib/edge-access.mjs';
 import { runtimePort } from './lib/runtime-port.mjs';
+import { atOwnOrigin, OWN_ORIGIN } from './lib/runtime-origin.mjs';
 import { createFrameReadiness } from './lib/frame-readiness.mjs';
 import { formWriteError } from './lib/form-error-presentation.mjs';
 import { assertPortalSource, portalSourceDir } from './lib/source-dialect.mjs';
@@ -1111,6 +1112,10 @@ async function createPortalGroup(options, runtime) {
 
 export async function createSimulator(options) {
   requireRuntimeSources('createSimulator(options)', options);
+  return atOwnOrigin(options, startSimulator);
+}
+
+async function startSimulator(options) {
   const runtime = runtimeSettings(options.runtime);
   // A runtime that persists its state (every level but dry-run, organization-host.mjs) holds its state file for as
   // long as it runs (lib/state-file-claim.mjs): a second runtime on the same file is refused before it reads or
@@ -1163,6 +1168,7 @@ export async function createSimulator(options) {
   [RECORD_OWNERS]: recordOwners,
   [STATE_CLAIM]: stateClaim = null,
   [SHARED_TRACES]: sharedTraces = null,
+  [OWN_ORIGIN]: ownOrigin = null,
   runtime: runtimeOption,
   modelDriven: modelDrivenOption,
   sourceDir,
@@ -4495,6 +4501,8 @@ export async function createSimulator(options) {
         localOverrides,
         identityProvider: identityProviderOption,
         environmentVariables,
+        // The instance has its own origin.
+        ...ownOrigin?.written,
         observed: observedOption,
         render: renderOption,
         platform: platformOption,
@@ -11049,7 +11057,7 @@ export async function createSimulator(options) {
     deferSourceIndexWarm = false;
     renderer = warmRenderer(renderer);
     startupPhase('listener');
-    await listenOn(server, { host, port }, 'portal');
+    await listenOn(server, ownOrigin?.listenOptions?.() ?? { host, port }, 'portal');
     localOrigin = `http://${host === '::1' ? '[::1]' : host}:${server.address().port}`;
     // The administration listens on its own ephemeral port of the same host; its origin is announced once it listens.
     await listenOn(adminServer, { host, port: 0 }, 'admin');

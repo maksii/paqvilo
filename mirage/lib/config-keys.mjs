@@ -20,6 +20,7 @@ import { contentPolicyDefaults } from './content-policy-defaults.mjs';
 import { validateLocalOverrides } from './local-overrides.mjs';
 import { pcfSettings } from './pcf-sources.mjs';
 import { isLoopbackUrl } from './loopback-url.mjs';
+import { destinationAtOrigin } from './runtime-origin.mjs';
 import { implicitGrantSettings } from './implicit-grant-settings.mjs';
 import { nodeHeapSetting, preStartSetting, startupTimeoutSetting } from './launch-settings.mjs';
 
@@ -62,6 +63,24 @@ function pluginSourceFolders(value, label, base, sourceRoot = base) {
   return Array.from(value, (folder, index) => pluginSourceFolder(folder, label + '[' + index + ']', base, sourceRoot));
 }
 
+/** A folder, a list of folders, or `{ folders, exclude, compare }` with the same folder forms. */
+function pluginSourceSettings(value, label, base, sourceRoot = base) {
+  if (!isPlainObject(value) || Object.hasOwn(value, 'sourceRoot'))
+    return pluginSourceFolders(value, label, base, sourceRoot);
+  if (Object.keys(value).some((key) => !['folders', 'exclude', 'compare'].includes(key)))
+    throw new Error(label + ' accepts only folders, exclude and compare, or only sourceRoot');
+  if (value.folders == null) throw new Error(label + '.folders must name at least one source folder');
+  if (value.compare !== undefined && !['time', 'content'].includes(value.compare))
+    throw new Error(label + '.compare must be time or content');
+  return {
+    folders: pluginSourceFolders(value.folders, label + '.folders', base, sourceRoot),
+    ...(value.exclude != null && {
+      exclude: pluginSourceFolders(value.exclude, label + '.exclude', base, sourceRoot),
+    }),
+    ...(value.compare && { compare: value.compare }),
+  };
+}
+
 function pluginPrefix(input, label, target) {
   text(input, label);
   const url = URL.parse(input);
@@ -81,8 +100,17 @@ function pluginPrefix(input, label, target) {
   return url.href;
 }
 
+// The origin of a runtime that does not listen yet: any loopback origin proves the rest of the prefix.
+const UNBOUND_ORIGIN = 'http://127.0.0.1:0';
+
+/** `${origin}/…` names the runtime's own origin. A configuration read before it listens keeps the text it checked. */
+function outboundDestination(input, label, origin) {
+  const url = pluginPrefix(destinationAtOrigin(input, origin ?? UNBOUND_ORIGIN), label, true);
+  return origin || destinationAtOrigin(input, UNBOUND_ORIGIN) === input ? url : input;
+}
+
 /** A rule replaces a complete origin and path prefix. The CLR host checks the resulting destination again. */
-export function pluginOutboundSettings(value, label = 'pluginOutbound') {
+export function pluginOutboundSettings(value, label = 'pluginOutbound', { origin } = {}) {
   if (value == null) return undefined;
   if (
     !isPlainObject(value) ||
@@ -99,7 +127,10 @@ export function pluginOutboundSettings(value, label = 'pluginOutbound') {
     const field = label + '.rewrites[' + index + ']';
     if (!isPlainObject(rule) || Object.keys(rule).some((key) => !['from', 'to'].includes(key)))
       throw new Error(field + ' accepts only from and to');
-    return { from: pluginPrefix(rule.from, field + '.from', false), to: pluginPrefix(rule.to, field + '.to', true) };
+    return {
+      from: pluginPrefix(rule.from, field + '.from', false),
+      to: outboundDestination(rule.to, field + '.to', origin),
+    };
   });
   return { allow: 'loopback', rewrites, ...(value.entraAuthority && { entraAuthority: value.entraAuthority }) };
 }
@@ -550,10 +581,10 @@ export const MIRAGE_SETTINGS = Object.freeze({
     scopes: ['catalogue', 'project'],
     option: 'pluginAssemblySources',
     identity: true,
-    doc: 'C# source folder or list of folders for stale build warnings. Use { sourceRoot: path } to follow a checkout.',
-    parse: (value, label, base) => pluginSourceFolders(value, label, base),
+    doc: 'C# source folder, list of folders or { folders, exclude, compare } for stale build warnings. Use { sourceRoot: path } to follow a checkout.',
+    parse: (value, label, base) => pluginSourceSettings(value, label, base),
     resolve: (value, { configDir, sourceRoot }) =>
-      pluginSourceFolders(value, 'mirage.pluginAssemblySources', configDir, sourceRoot),
+      pluginSourceSettings(value, 'mirage.pluginAssemblySources', configDir, sourceRoot),
   },
   // Trusted project content, as dataPacks are: every top-level *.dll joins each uploaded-assembly CLR runtime as an
   // assembly the platform sandbox supplies (plugin-uploaded.mjs readSandboxAssemblies), read once per host start.
