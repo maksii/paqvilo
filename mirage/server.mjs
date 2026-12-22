@@ -947,6 +947,9 @@ function guardStalledBody(req, idleMs) {
   return stop;
 }
 const MAX_RAW_BODY = 8 * 1024 * 1024;
+// A form postback carries the files of its file and image columns, whose largest size the column sets: the bound of all
+// files of one hosted form post.
+const MAX_FORM_BODY = 128 * 1024 * 1024;
 async function rawBody(req, limit = MAX_RAW_BODY) {
   // A request that is bound again to published sources reads the body it has already received.
   if (req[requestBody]?.length <= limit) return req[requestBody];
@@ -955,7 +958,7 @@ async function rawBody(req, limit = MAX_RAW_BODY) {
   for await (const chunk of requestChunks(req)) {
     size += chunk.length;
     if (size > limit) {
-      const limitLabel = limit === MAX_RAW_BODY ? '8 MiB' : limit / 1024 + ' KiB';
+      const limitLabel = limit >= 1024 * 1024 ? limit / (1024 * 1024) + ' MiB' : limit / 1024 + ' KiB';
       throw error(`Request body exceeds ${limitLabel}.`, 413);
     }
     chunks.push(chunk);
@@ -963,8 +966,8 @@ async function rawBody(req, limit = MAX_RAW_BODY) {
   req[requestBody] = Buffer.concat(chunks);
   return req[requestBody];
 }
-async function jsonBody(req, { allowEmpty = true, odataErrorDetails = false } = {}) {
-  const bytes = await rawBody(req);
+async function jsonBody(req, { allowEmpty = true, odataErrorDetails = false, limit = undefined } = {}) {
+  const bytes = await rawBody(req, limit);
   if (!bytes.length) {
     if (!allowEmpty)
       throw Object.assign(error('Passed entity object cannot be null or empty.'), {
@@ -2442,6 +2445,7 @@ async function startSimulator(options) {
       const entry = stagedUploads.get(String(id).toLowerCase());
       if (
         !entry?.owner ||
+        entry.failed ||
         entry.owner !== uploadOwner() ||
         entry.received !== entry.size ||
         Date.now() - entry.created > 3600000
@@ -2464,6 +2468,21 @@ async function startSimulator(options) {
       };
     });
   };
+  const withStagedAttachments = async (staged, save) => {
+    for (const item of staged) item.attachment.content = await stagedContent(item.id, item.entry);
+    const result = await save(staged.map((item) => item.attachment));
+    for (const item of staged) if (stagedUploads.get(item.id) === item.entry) dropStaged(item.id);
+    return result;
+  };
+  // The JSON transport names its uploaded files as the postback's hidden field does.
+  const submitStagedJson = (body, save) => {
+    const ids = body?.action === 'submit' ? body.stagedAttachments : null;
+    const staged =
+      ids == null
+        ? []
+        : stagedAttachments(new URLSearchParams({ AttachFile_HiddenField_AnnotationIds: JSON.stringify(ids) }));
+    return withStagedAttachments(staged, save);
+  };
   const submitStagedNativePostback = (entries, collected, options, files) =>
     change(async () => {
       const submission = resolveNativeFormSubmission(entries, collected, options.requestUrl);
@@ -2472,13 +2491,9 @@ async function startSimulator(options) {
       )?.descriptor.ids.names;
       const staged =
         submission.body.action === 'submit' ? stagedAttachments(new URLSearchParams(entries), { prefix }) : [];
-      for (const item of staged) item.attachment.content = await stagedContent(item.id, item.entry);
-      const result = await submitNativePostback(entries, collected, {
-        ...options,
-        attachments: [...files, ...staged.map((item) => item.attachment)],
-      });
-      for (const item of staged) if (stagedUploads.get(item.id) === item.entry) dropStaged(item.id);
-      return result;
+      return withStagedAttachments(staged, (attachments) =>
+        submitNativePostback(entries, collected, { ...options, attachments: [...files, ...attachments] }),
+      );
     });
   const retainStagedAttachments = (state, entries, collected) => {
     if (!state) return;
@@ -3733,6 +3748,18 @@ async function startSimulator(options) {
       if (response.status >= 400)
         throw error(`Live form association returned HTTP ${response.status}.`, response.status, 'LIVE_BRIDGE');
     };
+    // A request of its own after the record's: the live site has no transaction over both.
+    const writeFormFile = async (entity, id, column, { operation, name, content }) => {
+      const query = operation === 'upload' ? `?x-ms-file-name=${encodeURIComponent(name)}` : '';
+      const response = await live.request(
+        `/_api/${liveMapping(entity).entitySet}(${encodeURIComponent(id)})/${encodeURIComponent(column)}${query}`,
+        operation === 'upload'
+          ? { method: 'PUT', body: Buffer.from(content, 'base64'), contentType: 'application/octet-stream' }
+          : { method: 'DELETE' },
+      );
+      if (response.status >= 400)
+        throw error(`Live form file write returned HTTP ${response.status}.`, response.status, 'LIVE_BRIDGE');
+    };
     return {
       portal,
       store,
@@ -3794,6 +3821,7 @@ async function startSimulator(options) {
               },
               update: writeFormRecord,
               associate: associateFormRecord,
+              file: writeFormFile,
             });
           } catch (cause) {
             for (const row of created.toReversed()) {
@@ -8477,7 +8505,7 @@ async function startSimulator(options) {
       if (req.method !== 'POST') throw error('Native form submission requires POST.', 405);
       assertPortalToken(req.headers.__requestverificationtoken, headerToken(req));
       const sourceEpoch = portalSourcePublications ? null : portalSourceEpoch;
-      const body = await jsonBody(req);
+      const body = await jsonBody(req, { limit: MAX_FORM_BODY });
       const formIdentity = currentIdentity();
       // An anonymous visitor's advanced form session belongs to its browser session: the
       // first submission without a visitor cookie starts one (lib/visitor-session.mjs).
@@ -8502,14 +8530,17 @@ async function startSimulator(options) {
             ? () => requirePortalSourceEpoch(sourceEpoch)
             : null;
         ensureActionSource?.();
-        const result = await submitPortalForm(formRoute[1], formRoute[2], body, {
-          ...formSubmissionOptions(formIdentity, visitor, pageTarget),
-          ensureActionSource,
-          runFormWorkflow: workflowAction ? runFormWorkflow : null,
-          runFormMessage: messageAction && config().mode !== 'live' ? runFormMessage : null,
-          hostChange: change,
-          workflowIdentity: workflowAction ? currentIdentity : null,
-        });
+        const result = await submitStagedJson(body, (staged) =>
+          submitPortalForm(formRoute[1], formRoute[2], body, {
+            ...formSubmissionOptions(formIdentity, visitor, pageTarget),
+            stagedAttachments: staged,
+            ensureActionSource,
+            runFormWorkflow: workflowAction ? runFormWorkflow : null,
+            runFormMessage: messageAction && config().mode !== 'live' ? runFormMessage : null,
+            hostChange: change,
+            workflowIdentity: workflowAction ? currentIdentity : null,
+          }),
+        );
         return json(
           res,
           result.operation === 'create' ? 201 : 200,
@@ -9406,7 +9437,12 @@ async function startSimulator(options) {
       }
       if (req.method !== 'PUT') throw error('File block upload requires PUT.', 405);
       const entry = stagedUploads.get(String(url.searchParams.get('noteId') ?? '').toLowerCase());
-      if (!entry || entry?.owner !== uploadOwner() || req.headers['x-ms-file-continuation-token'] !== entry.token)
+      if (
+        !entry ||
+        entry.failed ||
+        entry.owner !== uploadOwner() ||
+        req.headers['x-ms-file-continuation-token'] !== entry.token
+      )
         throw error('Unknown file upload.', 404);
       if (Number(url.searchParams.get('offset')) !== entry.received)
         throw error('The file block offset does not continue the upload.', 400);
@@ -9451,7 +9487,9 @@ async function startSimulator(options) {
       try {
         await entry.writing;
       } catch (error_) {
-        if (stagedUploads.get(noteId) === entry) stagedUploads.delete(noteId);
+        // The upload has ended, but its staged note is still the visitor's to delete.
+        entry.failed = true;
+        entry.blocks = [];
         throw error_;
       }
       // Hosted session F2 (attach runs k and l, max1-none:one-file): the upload writes its file into the staged note
@@ -9630,11 +9668,14 @@ async function startSimulator(options) {
     // Exported Liquid AJAX pages often use POST for DataTables filters. Rendering
     // those pages is a read operation; record mutations remain on the Web API.
     if (postedPage && (postedTemplate?.useHeaderFooter === false || nativePostbackEnabled)) {
-      const bytes = await rawBody(req);
       const contentType = (req.headers['content-type'] ?? 'application/x-www-form-urlencoded')
         .split(';')[0]
         .trim()
         .toLowerCase();
+      const bytes = await rawBody(
+        req,
+        nativePostbackEnabled && contentType === 'multipart/form-data' ? MAX_FORM_BODY : undefined,
+      );
       // A WebForms page whose form carries a file input posts multipart/form-data (live
       // item-edit captures); its text controls decode like the URL-encoded postback.
       const multipart =
@@ -9710,9 +9751,15 @@ async function startSimulator(options) {
       req.method === 'POST' &&
       /^\/_portal\/modal-form-template-path(?:\/[^/]+)?\/?$/i.test(url.pathname)
     ) {
-      if (!String(req.headers['content-type']).startsWith('application/x-www-form-urlencoded'))
-        throw error('Native form postback requires URLencoded controls.', 415);
-      const controls = new URLSearchParams((await rawBody(req)).toString('utf8'));
+      const contentType = String(req.headers['content-type']);
+      // The dialog's form posts multipart controls once it holds a file input, as a page's form does.
+      const multipart = /^multipart\/form-data\s*;/i.test(contentType);
+      if (!multipart && !contentType.startsWith('application/x-www-form-urlencoded'))
+        throw error('Native form postback requires URLencoded or multipart controls.', 415);
+      const controls = multipart
+        ? await multipartControls(await rawBody(req, MAX_FORM_BODY), contentType)
+        : new URLSearchParams((await rawBody(req)).toString('utf8'));
+      nativeFiles = controls.files ?? [];
       // The same rule as a page postback: a body token, or the document's own __VIEWSTATE key.
       const tokens = controls.getAll('__RequestVerificationToken');
       const verified = tokens.length

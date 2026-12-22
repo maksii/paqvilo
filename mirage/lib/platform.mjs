@@ -57,6 +57,7 @@ import { documentAnchors, insertAt, scriptMarker } from './document-injection.mj
 import { portalLanguage } from './portal-languages.mjs';
 import { clientPortalObjectRuntime } from './portal-client-object.mjs';
 import { parseDateValue, choiceFieldOptions } from './dataverse-values.mjs';
+import { maxBytes } from './dataverse-files.mjs';
 import {
   nativeFormActions,
   nativeFormActionApplies,
@@ -4140,6 +4141,11 @@ function prepopulateValue(row, identity, now) {
       case 'image':
         return fileColumnInput(field, {
           id,
+          limit: maxBytes(field.control, store?.fieldDefinition?.(schema.entity, field.name) ?? field),
+          preview:
+            field.control === 'image' && scalar
+              ? await imageColumnPreview(store, schema.entity, id, field.name, String(scalar))
+              : null,
           entity: schema.entity,
           record,
           scalar,
@@ -5735,15 +5741,15 @@ function prepopulateValue(row, identity, now) {
   // JavaScript first inside the control, validator expandos after the markup.
   const runtime = kind === 'webform' ? '' : ENTITY_FORM_CLIENT_VALIDATE;
   if (options.onNativePostbackDescriptor) {
-    const writable = fields.filter(
+    const editable = fields.filter(
       (field) =>
         renderedFields.has(field.name) &&
         !pcfUnposted.has(field.name) &&
         !field.readOnly &&
         !field.ownerHidden &&
-        !field.disabled &&
-        !['file', 'image'].includes(field.control),
+        !field.disabled,
     );
+    const writable = editable.filter((field) => !['file', 'image'].includes(field.control));
     const descriptor = nativeFormPostbackDescriptor({
       kind,
       formId: definition?.id ?? name,
@@ -5751,6 +5757,8 @@ function prepopulateValue(row, identity, now) {
         if (pcfFields.has(field.name)) return { ...field, control: 'pcf' };
         return { ...field, control: controlForSubmit(field), numberLocale: numberBoxLocale(field) };
       }),
+      // Their files are parts of the post, not values; a record that is not created yet takes none.
+      fileColumns: id ? editable.filter((field) => ['file', 'image'].includes(field.control)) : [],
       actions: renderedActions,
       modal,
       pageControl,
@@ -6240,8 +6248,6 @@ function notesControlV5({ id, entity, websiteId, settings, page, addEnabled, bs,
   return `<div class="col-lg-8 entity-notes"${settings.attachmentToken ? ' data-add-accept-types="*"' : ''} data-add-enabled="${addEnabled ? 'True' : 'False'}"${settings.attachmentToken ? ' data-attachmentsettings="' + attr(settings.attachmentToken) + '"' : ''} data-bs-target="${attr(JSON.stringify(regarding))}" data-delete-enabled="${settings.DeleteEnabled === true ? 'True' : 'False'}" data-edit-enabled="${settings.EditEnabled === true ? 'True' : 'False'}" data-hide-field-label="False" data-is-timeline="${timeline ? 'True' : 'False'}" data-orders="${attr(JSON.stringify(orders))}" data-pagesize="${pageSize}" data-rte-enabled="${editor ? 'True' : 'False'}" data-url-add="${urls.add}" data-url-delete="${urls.delete}" data-url-edit="${urls.edit}" data-url-get="${urls.get}" data-url-get-attachments="" data-url-get-attachments-count="" data-use-scrolling-pagination="False" disable-validation="false">${page('ListTitle', '') ? '<div class="col-md-12 page-header mr-0"><h3>' + escape(page('ListTitle', '')) + '</h3></div>' : ''}${template}${message('notes-empty message', 'EmptyMessage', '<div class="alert alert-block alert-warning">There are no notes to display.</div>')}${message('notes-access-denied message', 'AccessDeniedMessage', '<div class="alert alert-block alert-danger">You don\'t have permissions to view notes.</div>')}${message('notes-error message', 'ErrorMessage', '<div class="alert alert-block alert-danger">Error completing request. <span class="details"></span></div>')}<div class="notes-loading message text-center" role="presentation" tabindex="0">${loading}</div><div class="notes"></div><div class="notes-loading-more message text-center">${loading}</div><div class="note-actions row">${addEnabled ? '<div class="col-md-3"><a class="addnote btn btn-default" href="#" role="button">' + escape(page('AddNoteButtonLabel', 'Add a note')) + '</a></div>' : ''}<div class="notes-pagination col-md-9" data-current-page="1" data-pages="1" data-pagesize="${pageSize}"></div></div>${dialogs}${editor?.script ?? ''}</div>`;
 }
 
-// The platform file and image controls' upload size argument (KB) as the platform controls render it.
-const FILE_CONTROL_MAX_KB = 1048576;
 /** Selected option values of a multi-select column: a record array, a comma list or the control's posted JSON array. */
 export function multiSelectValues(current) {
   if (Array.isArray(current)) return current.map((item) => String(scalarValue(item)));
@@ -6664,9 +6670,32 @@ function fieldValidatorsMarkup(fieldLevelReadOnly, resolved, validators, readOnl
   return `<div class="validators">${validatorMarkup(validators, { readonly: readOnly })}</div>`;
 }
 
-function imageDeleteMarkup(readOnly, fieldId, trash) {
+function imageDeleteMarkup(readOnly, fieldId, trash, stored) {
   if (readOnly) return '';
-  return `<div><button type="button" class="buttonfordeleteimage btn btn-default btnforimage" onclick="deleteImage(this, '${attr(jsText(fieldId))}');" style="display:none">${trash}</button></div>`;
+  return `<div><button type="button" class="buttonfordeleteimage btn btn-default btnforimage" onclick="deleteImage(this, '${attr(jsText(fieldId))}');"${stored ? '' : ' style="display:none"'}>${trash}</button></div>`;
+}
+
+// The stored image of a column the visitor's own read returned, as the thumbnail's data URI: a local column value is the
+// file id, a live answer's the thumbnail itself. An empty text is an image whose bytes are not at hand.
+async function imageColumnPreview(store, entity, id, column, value) {
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(canonicalId(value)))
+    return /^[a-z0-9+/]+=*$/i.test(value) ? `data:image/jpeg;base64,${value}` : '';
+  try {
+    const answer = await store.recordPipeline.fileContentInternal({
+      principal: {
+        userId: EMPTY_GUID,
+        evidence: 'the form read of the record (platform.mjs)',
+        grants: [{ entity, operations: ['read'] }],
+      },
+      operation: 'download',
+      entity,
+      id: canonicalId(id),
+      column,
+    });
+    return answer.statusCode === 200 ? `data:${answer.body['$content-type']};base64,${answer.body.$content}` : '';
+  } catch {
+    return '';
+  }
 }
 
 function fileColumnValidator(image, fieldId, readOnly) {
@@ -6685,12 +6714,27 @@ function fileDeleteMarkup(fileName, fieldId, hide, trash) {
   return `<div><button id="${attr(fieldId)}_delete_button" type="button" class="btn btn-default btn-for-delete btn-without-border" onclick="deleteFile(this, '${attr(jsText(fieldId))}');"${hide}>${trash}</button></div>`;
 }
 
+const sizeInMb = (bytes) => {
+  const megabytes = bytes / 1048576;
+  return megabytes >= 1 ? Math.round(megabytes * 10) / 10 : Number(megabytes.toPrecision(2));
+};
+
+// The image column's control: the hidden file input, the choose and delete buttons and the stored image.
+function imageColumnMarkup(field, { limit, limitMb, preview, nameAttr, readOnly, hide, none, trash, hidden }) {
+  const fieldId = field.id;
+  const stored = preview !== null;
+  return `<div><input name="${nameAttr(field, '_input_file')}" type="file" accept="image/*" id="${attr(fieldId)}" aria-label="${attr(field.name)}" style="display:none" onchange="imageLoad(this, '${limitMb}', '${limit}');"><div><button id="${attr(fieldId)}_input_image" type="button" class="btn btn-default btn-for-image-input btn-for-inputofimage" onclick="chooseImage(this, '${attr(jsText(fieldId))}');"${hide}>Choose File</button><div class="gap-between-vertical-element break-image-name">${none}</div></div></div><div><div class="image-inline"${stored ? '' : ' style="display:none"'}><a target="_blank"><img src="${attr(preview ?? '')}" height="144px" width="144px" class="image-render" alt="${attr(field.label)}"></a></div>${imageDeleteMarkup(readOnly, fieldId, trash, stored)}</div>${hidden}`;
+}
+
 /**
  * File and image column controls: before the record exists a notice; afterwards the platform's
  * hidden file input, choose/delete buttons and the hidden state inputs the upload script fills.
  * The platform names the file input after a generated control index; the column id is used here.
  */
-function fileColumnInput(field, { id, entity, record, scalar, nameAttr, readOnly = false, origin = '' }) {
+function fileColumnInput(
+  field,
+  { id, entity, record, scalar, limit, preview, nameAttr, readOnly = false, origin = '' },
+) {
   const fieldId = field.id;
   const image = field.control === 'image';
   const hiddenNames = image
@@ -6715,13 +6759,15 @@ function fileColumnInput(field, { id, entity, record, scalar, nameAttr, readOnly
   if (!id)
     return `<div><div>${escape(image ? "This record hasn't been created yet. To enable image upload, create this record" : "This record hasn't been created yet. To enable file upload, create this record.")}</div></div>${hidden}${validator}`;
   const trash = "<span class='fa fa-trash iconforimage'></span>Delete";
+  // The upload script checks the chosen file against the column's Maximum file size, in bytes and as shown in MB.
+  const limitMb = sizeInMb(limit);
   if (image)
-    return `<div><input name="${nameAttr(field, '_input_file')}" type="file" accept="image/*" id="${attr(fieldId)}" aria-label="${attr(field.name)}" style="display:none" onchange="imageLoad(this, '1', '${FILE_CONTROL_MAX_KB}');"><div><button id="${attr(fieldId)}_input_image" type="button" class="btn btn-default btn-for-image-input btn-for-inputofimage" onclick="chooseImage(this, '${attr(jsText(fieldId))}');"${hide}>Choose File</button><div class="gap-between-vertical-element break-image-name">${none}</div></div></div><div><div class="image-inline" style="display:none"><a target="_blank"><img src="" height="144px" width="144px" class="image-render" alt="${attr(field.label)}"></a></div>${imageDeleteMarkup(readOnly, fieldId, trash)}</div>${hidden}`;
+    return imageColumnMarkup(field, { limit, limitMb, preview, nameAttr, readOnly, hide, none, trash, hidden });
   // The download link is absolute on the request origin.
   const download = fileName
     ? `${origin}/File/download.aspx?Entity=${encodeURIComponent(entity ?? '')}&Attribute=${encodeURIComponent(field.name)}&Id=${canonicalId(id)}`
     : '';
-  return `${validator}<div class="file-control-container"><div${readOnly ? '' : ' class="container-file-input"'}><div><input type="file" name="${nameAttr(field, '_input_file')}"${readOnly ? ' disabled="disabled" class="aspNetDisabled"' : ''} id="${attr(fieldId)}_input_file" aria-label="${attr(field.label)}" onchange="fileLoad(this, '${attr(jsText(fieldId))}', '${FILE_CONTROL_MAX_KB}', '1');"${readOnly ? ' value=" " readonly="readonly"' : ''} style="display:none"><button id="${attr(fieldId)}" type="button" class="btn btn-default btn-for-file-input " onclick="chooseFile(this, '${attr(jsText(fieldId))}');" aria-labelledby="Choose File" aria-label="Choose File for ${attr(field.label)}"${hide}>${fileName ? 'Change File' : 'Choose File'}</button></div></div><div class="container-filelink-delete file-link-and-delete"><div class="break-file-name file-name-container">${fileNameMarkup(fileName, download, fieldId, none)}</div>${fileDeleteMarkup(fileName, fieldId, hide, trash)}</div></div>${hidden}`;
+  return `${validator}<div class="file-control-container"><div${readOnly ? '' : ' class="container-file-input"'}><div><input type="file" name="${nameAttr(field, '_input_file')}"${readOnly ? ' disabled="disabled" class="aspNetDisabled"' : ''} id="${attr(fieldId)}_input_file" aria-label="${attr(field.label)}" onchange="fileLoad(this, '${attr(jsText(fieldId))}', '${limit}', '${limitMb}');"${readOnly ? ' value=" " readonly="readonly"' : ''} style="display:none"><button id="${attr(fieldId)}" type="button" class="btn btn-default btn-for-file-input " onclick="chooseFile(this, '${attr(jsText(fieldId))}');" aria-labelledby="Choose File" aria-label="Choose File for ${attr(field.label)}"${hide}>${fileName ? 'Change File' : 'Choose File'}</button></div></div><div class="container-filelink-delete file-link-and-delete"><div class="break-file-name file-name-container">${fileNameMarkup(fileName, download, fieldId, none)}</div>${fileDeleteMarkup(fileName, fieldId, hide, trash)}</div></div>${hidden}`;
 }
 
 // The hidden value is the editor's HTML as a JSON string. An empty column leaves it without a value, as hosted

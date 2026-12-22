@@ -2986,11 +2986,7 @@ async function writeOperation(context, operation, entity, id, values) {
     fail(`Live ${operation} returned HTTP ${response.status}.`, response.status, 'LIVE_BRIDGE');
 }
 
-async function associationOperation(context, associate, entity, id, navigation, targetEntity, targetId) {
-  if (context.config?.mode !== 'live')
-    return associate
-      ? context.store.associate(entity, id, navigation, targetId, context.identity)
-      : context.store.disassociate(entity, id, navigation, targetId, context.identity);
+async function liveAssociation(context, associate, entity, id, navigation, targetEntity, targetId) {
   const mapping = context.liveMapping(entity),
     target = context.liveMapping(targetEntity);
   const base = `/_api/${mapping.entitySet}(${encodeURIComponent(id)})/${navigation}/$ref`;
@@ -3006,6 +3002,33 @@ async function associationOperation(context, associate, entity, id, navigation, 
       );
   if (response.status >= 400)
     fail(`Live association returned HTTP ${response.status}.`, response.status, 'LIVE_BRIDGE');
+}
+
+// The associate dialog's and the subgrid's Disassociate request for all its rows. A local request is one store
+// transaction: a row that is refused leaves none of the others changed (the hosted service was not recorded). The live
+// bridge sends one request per row, in order, and stops at the first refusal; the rows before it stay changed there.
+async function changeRelatedRecords(context, { associate, target, mapping, navigation: [name, relation], ids }) {
+  const lookup = () =>
+    Object.entries(mappingFor(context.store, relation.entity).relationships ?? {}).find(
+      ([, rel]) => rel.many === false && rel.from === relation.to && rel.entity === canonical(target.LogicalName),
+    )?.[0] ?? relation.to;
+  const values = relation.intersect
+    ? null
+    : { [`${lookup()}@odata.bind`]: associate ? `/${mapping.entitySet}(${target.Id})` : null };
+  if (context.config?.mode === 'live') {
+    for (const id of ids)
+      if (relation.intersect)
+        await liveAssociation(context, associate, target.LogicalName, target.Id, name, relation.entity, id);
+      else await writeOperation(context, 'update', relation.entity, id, values);
+    return;
+  }
+  const { store, identity } = context;
+  await portalWrite(context, async (writes) => {
+    for (const id of ids)
+      if (relation.intersect)
+        await store.changeAssociationRecordAsync(target.LogicalName, target.Id, name, id, identity, associate);
+      else await writes.update(relation.entity, id, values, identity);
+  });
 }
 
 function defaultStatus(metadata, entity, state) {
@@ -4304,26 +4327,18 @@ export function antiForgeryCookie(csrf) {
         ([name, rel]) => rel.many && (name === relationship.SchemaName || rel.schemaName === relationship.SchemaName),
       );
       if (!navigation) fail('Missing_Permissions_For_Operation_Exception', 403, 'RelationshipNotMapped');
-      await context.change(async () => {
-        for (const entry of related) {
-          if (!GUID.test(String(entry.Id ?? ''))) fail('Invalid_Request', 400, 'Invalid_Request');
-          if (navigation[1].intersect)
-            await associationOperation(
-              context,
-              normalized === 'entity-lookup-associate',
-              target.LogicalName,
-              target.Id,
-              navigation[0],
-              navigation[1].entity,
-              entry.Id,
-            );
-          else
-            await writeOperation(context, 'update', navigation[1].entity, entry.Id, {
-              [`${Object.entries(mappingFor(context.store, navigation[1].entity).relationships ?? {}).find(([, rel]) => rel.many === false && rel.from === navigation[1].to && rel.entity === canonical(target.LogicalName))?.[0] ?? navigation[1].to}@odata.bind`]:
-                normalized === 'entity-lookup-associate' ? `/${mapping.entitySet}(${target.Id})` : null,
-            });
-        }
-      });
+      // Every entry is read before the first write: a malformed one changes nothing.
+      const ids = related.map((entry) => String(entry?.Id ?? ''));
+      if (!ids.every((id) => GUID.test(id))) fail('Invalid_Request', 400, 'Invalid_Request');
+      await context.change(() =>
+        changeRelatedRecords(context, {
+          associate: normalized === 'entity-lookup-associate',
+          target,
+          mapping,
+          navigation,
+          ids,
+        }),
+      );
       res.writeHead(204);
       res.end();
       return true;

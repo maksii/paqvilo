@@ -450,6 +450,8 @@
       if (input.__ppOriginalValue != null) input.value = input.__ppOriginalValue;
     }
   }
+  // The attach-file control gives a waiting Submit back when an upload fails (fileuploadcontrol-compat.js).
+  w.__ppRestoreButtons = restoreButtons;
   document.addEventListener(
     'click',
     (event) => {
@@ -700,9 +702,12 @@
     panel.style.display = '';
     if (hide) for (const node of form.querySelectorAll('#EntityFormPanel, #WebFormPanel')) node.style.display = 'none';
   }
+  // The hidden fields of a file or image column describe its chosen file, which a reload drops: kept without the file, an
+  // image's change would read as a deletion at the next save.
+  const describesChosenFile = (node) => Boolean(node.closest('.control')?.querySelector('input[name$="_input_file"]'));
   function preservePostedControls(form) {
     return [...form.querySelectorAll('input, select, textarea')]
-      .filter((node) => node.id && !['file', 'submit', 'button'].includes(node.type))
+      .filter((node) => node.id && !['file', 'submit', 'button'].includes(node.type) && !describesChosenFile(node))
       .map((node) => ({
         id: node.id,
         value: node.value,
@@ -929,6 +934,35 @@
     if (target.href === location.href) location.reload();
     else location.assign(target.href);
   }
+  // The file and image columns the visitor changed: the chosen file, or a deletion marked by the upload script
+  // (crmentityformview-compat.js) in the column's hidden fields.
+  async function submittedFileColumns(form) {
+    const columns = [];
+    for (const input of form.querySelectorAll('input[type="file"][name$="_input_file"]:not(:disabled)')) {
+      const wireName = input.name.slice(0, -'_input_file'.length);
+      const field = wireName.slice(wireName.lastIndexOf('$') + 1);
+      const hidden = (suffix) => form.querySelector(`input[name="${CSS.escape(wireName + suffix)}"]`)?.value;
+      // A file input of the page's own markup has no hidden fields of a column.
+      if (hidden('hidden_file_change') === undefined && hidden('hidden_image_change') === undefined) continue;
+      const [file] = input.files ?? [];
+      if (file) columns.push({ field, operation: 'upload', ...(await readFile(file)) });
+      else if (
+        hidden('hidden_file_change') === 'delete' ||
+        (hidden('hidden_image_change') === 'true' && !hidden('hidden'))
+      )
+        columns.push({ field, operation: 'delete' });
+    }
+    return columns;
+  }
+  // The ids of the files the attach-file control has uploaded: its input is empty by then.
+  function uploadedAttachments(form) {
+    try {
+      const ids = JSON.parse(form.querySelector('#AttachFile_HiddenField_AnnotationIds')?.value || '[]');
+      return Array.isArray(ids) ? ids : [];
+    } catch {
+      return [];
+    }
+  }
   function fixtureCaptchaProof(form) {
     const challengeId = form.querySelector('[data-pp-captcha-challenge]')?.value;
     const answer = form.querySelector('[data-pp-captcha-answer]')?.value;
@@ -951,6 +985,8 @@
           'input[type="file"][data-pp-attach-file], input[type="file"]#AttachFile',
         ))
           for (const file of input.files ?? []) attachments.push(await readFile(file));
+      const stagedAttachments = action === 'submit' ? uploadedAttachments(form) : [];
+      const fileColumns = action === 'submit' ? await submittedFileColumns(form) : [];
       const tokenValue = await postbackToken();
       const response = await fetch(config.submitUrl, {
         method: 'POST',
@@ -962,6 +998,8 @@
           ...(button?.dataset?.ppActionIndex != null ? { actionIndex: Number(button.dataset.ppActionIndex) } : {}),
           values,
           attachments,
+          ...(stagedAttachments.length ? { stagedAttachments } : {}),
+          ...(fileColumns.length ? { fileColumns } : {}),
           captchaProofToken: fixtureCaptchaProof(form),
           query: Object.fromEntries(new URLSearchParams(location.search)),
           pageUrl: location.pathname + location.search,
@@ -1040,7 +1078,11 @@
   function restoreNativeSuccessControls(form, state) {
     if (state.controls) {
       // The form stays visible: it re-renders with the posted values, still in insert mode.
-      restorePostedControls(form, state.controls);
+      // The files uploaded for the saved record are its notes now, and the next save of an insert form creates another record.
+      const controls = state.controls.filter(
+        ({ id }) => id !== 'AttachFile_HiddenField_AnnotationIds' && !(state.insert && id.endsWith('_EntityID')),
+      );
+      restorePostedControls(form, controls);
       if (state.insert) postbackInsertRender(form);
       return;
     }
