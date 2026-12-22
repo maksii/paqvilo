@@ -368,6 +368,12 @@ resolved inputs and journalled like connector actions, see [data packs](data-pac
   Any action accepts `runtimeConfiguration.staticResult` with `staticResultOptions` `Disabled` (and its `name`), which
   has no effect: the action runs.
 
+- **Conditions.** `If` and `Until` take an expression string or a condition object, `{ "<function>": operands }`, whose
+  operands can be condition objects. An `and` or `or` object takes one or more operands (the designer writes one row as
+  `{ "and": [predicate] }`), stops at the first operand that decides and needs Boolean operands. The `and()` and `or()`
+  expression functions take two or more arguments. An unknown function, a wrong operand count or another value in a
+  condition refuses the flow before it runs.
+
 ### Expressions
 
 The interpreter implements these functions, and refuses an argument count outside each one's range before execution:
@@ -518,7 +524,8 @@ defaults:
 
 A standalone project uses the same `dataverse` and `connections` keys at its root. To vary the local
 user by deployment, set `ConnectionId` in the profile's [connection references](deployment-profiles.md)
-and key the connection by that ID. A bound ID takes precedence, including when that ID is missing from
+and key the connection by that ID. An `outbox` connection keyed by a reference's logical name also needs no deployment
+row. A bound ID takes precedence, including when that ID is missing from
 the local configuration. Unresolved users and unbound external connectors keep flows in placeholder
 mode. An explicit `flowIdentities` entry for a flow still wins over its Dataverse connections.
 
@@ -551,6 +558,7 @@ and binds Dataverse actions on its own. Portal role access and flow connection i
 | `azure-tables`            | behaviour (native envelope: contract)                 | [Azure Table Storage V2 actions](azure-tables-connector.md) on a configured local table.                                                                                                                                                                                                                                                                                                                                                             |
 | `memory-queue`            | behaviour (native envelope: contract)                 | Service Bus queue actions `SendMessage`, `SendMessages`, `GetMessagesFromQueueWithPeekLock`, `CompleteMessageInQueue`, `AbandonMessageInQueue`, `DeadLetterMessageInQueue` over the [local bus](messaging-and-outbox.md#local-message-bus); `queueType: DeadLetter` reads the dead-letter queue. Inside a run they join its transaction (a nested receive cannot wait: 400). Without a bus: 503 `ProviderUnavailable`. Topic actions are not mapped. |
 | `approvals`               | behaviour (native envelope: contract)                 | `CreateAnApproval`, `StartAndWaitForAnApproval`, `WaitForAnApproval`; see [flow runs](#flow-runs-waits-and-approvals).                                                                                                                                                                                                                                                                                                                               |
+| `outbox`                  | behaviour (native envelope: contract)                 | Capture only: the chat and mail send actions of the Teams, Outlook and Mail connectors become [outbox entries](messaging-and-outbox.md#connector-send-actions); nothing is sent. Used only when a connection names it.                                                                                                                                                                                                                               |
 | `custom-connector:<name>` | contract                                              | A Solution custom connector compiled from its OpenAPI 2.0 definition ([below](#custom-connectors)).                                                                                                                                                                                                                                                                                                                                                  |
 
 ```yaml
@@ -600,7 +608,8 @@ action unsupported.
 
 Each request uses the registered `flowIdentities` backend profile, else the principal of its bound connection.
 Local users selected by `objectId` use the organization's roles and row access checks for trigger reads and
-record actions. Pack principals use their explicit backend grants.
+record actions. Pack principals use their explicit backend grants;
+[preflight](capabilities-and-preflight.md#flow-grants) lists the grants a flow needs.
 
 - `CreateRecord` (Add a new row), `UpdateRecord` (Upsert: updates the row with that id or creates it with that id),
   `UpdateOnlyRecord` (a missing row fails `NotFound`) and `DeleteRecord` run the organization record pipeline (state
@@ -627,8 +636,9 @@ record actions. Pack principals use their explicit backend grants.
 - `GetEntityFileImageFieldContent` and `UpdateEntityFileImageFieldContent` use the profile's read and update grants.
 - `PerformBoundAction` and `PerformUnboundAction` run the registered message (custom API, Function, built-in or pack
   message) as the profile's systemuser, never SYSTEM: the profile needs an `execute` grant naming the message
-  (`grants: [{ message: 'x_Echo', operations: ['execute'] }]`, else 403 `LocalBackendPermissionDenied`), a bound action
-  also `read` on its row, and a `userId` that is no systemuser answers 403 `LocalBackendIdentityRequired`. A custom API
+  (`grants: [{ message: 'x_Echo', operations: ['execute'] }]`, else 403 `LocalBackendPermissionDenied`; grant and
+  `actionName` compare without the `Microsoft.Dynamics.CRM.` prefix and without case), a bound action also `read` on its
+  row, and a `userId` that is no systemuser answers 403 `LocalBackendIdentityRequired`. A custom API
   handler joins the run's transaction. Without an organization these four answer 501 `OperationUnsupported`.
 - Not run: `GetRelevantRows` (no relevance index; 501), background operations, the `…WithOrganization` operations and
   the MCP operations. Connector headers and generated service identifiers can differ.

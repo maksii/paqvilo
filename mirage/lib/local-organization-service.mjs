@@ -257,6 +257,18 @@ const ROLE_OPERATION = { associate: 'appendto', disassociate: 'appendto' };
 const BULK_MESSAGES = new Set(['CreateMultiple', 'UpdateMultiple']);
 const tableName = (value) => /^[a-z][a-z0-9_]*$/i.test(value ?? '');
 const evidenced = (value) => typeof value === 'string' && Boolean(value.trim());
+// Message names compare without the Web API namespace and without case: the flow designer writes
+// Microsoft.Dynamics.CRM.<name>.
+export const messageName = (name) => String(name).replace(/^Microsoft\.Dynamics\.CRM\./i, '');
+const messageKey = (name) => messageName(name).toLowerCase();
+/** Whether a profile's grants include execute on the message. */
+export const grantsMessage = (grants, name) =>
+  grants.some(
+    (grant) =>
+      typeof grant.message === 'string' &&
+      messageKey(grant.message) === messageKey(name) &&
+      grant.operations.includes('execute'),
+  );
 // A message grant ({ message, operations: ['execute'] }) authorizes executeMessageInternal (dataverse-customapi.mjs).
 const messageGrant = (grant) =>
   typeof grant?.message === 'string' &&
@@ -646,14 +658,7 @@ export function localOrganizationService(store, profile, records, { diagnostic =
     const principal = profile.dataverseSecurity
       ? { ...profile, grants: [{ message: name, operations: ['execute'] }] }
       : profile;
-    if (
-      !principal.grants.some(
-        (grant) =>
-          typeof grant.message === 'string' &&
-          grant.message.toLowerCase() === name.toLowerCase() &&
-          grant.operations.includes('execute'),
-      )
-    )
+    if (!grantsMessage(principal.grants, name))
       fail('Local backend profile denied execute on ' + name, 'LocalBackendPermissionDenied', 403);
     const execute = awaitIo ? records?.executeSdkMessageAsyncInternal : records?.executeMessageSyncInternal;
     if (!execute)
