@@ -1,0 +1,137 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "dataverse-webapi",
+  "suite": "upstream-update-multiple",
+  "oracle": {
+    "kind": "native",
+    "name": "Power Pages site and its Dataverse organization",
+    "version": "9.8.9.29",
+    "scope": "UpdateMultiple whose Targets hold one row twice with different names and states, through the Dataverse Web API and from a synchronous plug-in step: the first entry's name and the last entry's state stay. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-update-multiple-a",
+      "sha256": "514264b838ef8a0736610a5d8d17bb685451e77bbd98b6e808baee6a5c55e35c",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-update-multiple-b",
+      "sha256": "d529910b62f2c76c6e4921446a28c8182e40b3d8dca9f18e09261586f6794f9e",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "sdk:inactive-active",
+      "input": {
+        "lane": "update-multiple",
+        "via": "sdk",
+        "targets": [
+          {
+            "ctso_name": "plugin first inactive",
+            "statecode": 1,
+            "statuscode": 2
+          },
+          {
+            "ctso_name": "plugin second active",
+            "statecode": 0,
+            "statuscode": 1
+          }
+        ]
+      },
+      "output": {
+        "error": null,
+        "row": {
+          "name": "plugin first inactive",
+          "statecode": 0,
+          "statuscode": 1
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi:active-inactive",
+      "input": {
+        "lane": "update-multiple",
+        "via": "webapi",
+        "targets": [
+          {
+            "ctso_name": "first active",
+            "statecode": 0,
+            "statuscode": 1
+          },
+          {
+            "ctso_name": "second inactive",
+            "statecode": 1,
+            "statuscode": 2
+          }
+        ]
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "row": {
+          "name": "first active",
+          "statecode": 1,
+          "statuscode": 2
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi:inactive-active",
+      "input": {
+        "lane": "update-multiple",
+        "via": "webapi",
+        "targets": [
+          {
+            "ctso_name": "first inactive",
+            "statecode": 1,
+            "statuscode": 2
+          },
+          {
+            "ctso_name": "second active",
+            "statecode": 0,
+            "statuscode": 1
+          }
+        ]
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "row": {
+          "name": "first inactive",
+          "statecode": 0,
+          "statuscode": 1
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi:names",
+      "input": {
+        "lane": "update-multiple",
+        "via": "webapi",
+        "targets": [
+          {
+            "ctso_name": "first"
+          },
+          {
+            "ctso_name": "second"
+          }
+        ]
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "row": {
+          "name": "first",
+          "statecode": 0,
+          "statuscode": 1
+        }
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

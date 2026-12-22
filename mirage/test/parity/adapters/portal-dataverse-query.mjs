@@ -21,12 +21,14 @@
 // user, initiating }: the conditions of the criteria and its nested filters as one list without the recorder's
 // attribution marker (a `qa_name NotEqual mk-<case>` condition that matches no row), the users as roles
 // ('<application-user>' for the site's application user).
+// The upstream-* suites run on their own invented site (upstream-replay.mjs describes their lanes and projections).
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../../../server.mjs';
 import { signInHeaders } from '../../../testing/session.mjs';
 import { makeTemporaryDirectory, removeFixtureDirectory } from '../../../testing/owned-fixture.mjs';
+import { openUpstreamReplay } from '../upstream-replay.mjs';
 
 const id = (n) => `a1a1a1a1-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const SITE = id(9001),
@@ -330,7 +332,8 @@ async function writeSite(directory) {
 
 const ROLES = { [APPLICATION_USER]: '<application-user>' };
 
-export async function open() {
+export async function open(context) {
+  if (context?.suite?.startsWith('upstream-')) return openUpstreamReplay();
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mirage-replay-portal-query-'));
   let app = null,
     observed = null,
