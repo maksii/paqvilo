@@ -659,6 +659,25 @@ actions POST. Without a handler, response properties take their defaults. A trus
 ([custom API handlers](../../docs/project-extensions.md#custom-api-handlers)); a Dataverse Function or an uploaded or
 trusted plug-in can be the main operation ([plug-ins](dataverse-plugins.md#custom-apis-and-dataverse-functions)).
 
+The Web API has no `EntityReference`. An output of that type answers the row it names with only its key column. The row
+is not looked up, so an id without a row answers the same. This holds for a custom API and a custom process action:
+
+| Outputs                                 | Answer                                                                                                                                |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Only the reference                      | 200, `{"@odata.context":"…/$metadata#x_rows/$entity","x_rowid":"<id>"}`                                                               |
+| Only the reference, no table declared   | The same, with `"@odata.type":"#Microsoft.Dynamics.CRM.x_row"` before the key                                                         |
+| Only the reference, without a value     | 204 without a body                                                                                                                    |
+| The reference `Row` and a string `Text` | 200, `{"@odata.context":"…#Microsoft.Dynamics.CRM.x_NameResponse","Text":"…","Row":{"x_rowid":"<id>"}}`; `"Row":null` without a value |
+
+With `odata.metadata=full`, a reference beside another output answers 500 `0x0` "Unable to cast object of type
+'Microsoft.OData.Edm.EdmUnknownEntitySet' to type 'Microsoft.OData.Edm.IEdmEntitySet'.", as Dataverse does. The
+operation has run by then.
+
+The response has no `id`, `logical_name` or `name`. Read the key column, for example `body.x_rowid`; a flow reads
+`outputs('<action>')?['body/x_rowid']`. SOAP and the SDK answer an `EntityReference` under the output's name. A
+background operation (`Prefer: respond-async`) also keeps the output's name, with the key column, `id` and
+`logical_name`; no recording shows that form.
+
 ### Add-on messages
 
 Messages of other Power Platform services are registered with their platform signatures and are stand-ins: a trusted
@@ -780,8 +799,10 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
   with or without the trailing attribute type), an EntityReference whose row id is a variable, Add (a text join),
   RetrieveCurrentTime, SelectFirstNonNull and ConvertCrmXrmTypes; variables with defaults of their own type (GUID text,
   numbers, `[Nothing]`) in sequences, composites and `mxswa:Workflow.Variables`; GetEntityProperty from the primary
-  row and N:1 related rows (`related_<lookup>#<table>`), SetEntityProperty on created entities, UpdateEntity,
-  CreateEntity and SetState; TerminateWorkflow is Stop workflow with Succeeded or Canceled, in the designer's form (the
+  row, N:1 related rows (`related_<lookup>#<table>`) and the row an argument of a process action names
+  (`<argument>#<table>`), SetEntityProperty on created entities, UpdateEntity, CreateEntity and SetState; Assign of an
+  output argument from a variable by `ToString()`, `CBool`, `CInt`, `CDate` or a `DirectCast` to `System.Decimal` or
+  `Microsoft.Xrm.Sdk.EntityReference`; TerminateWorkflow is Stop workflow with Succeeded or Canceled, in the designer's form (the
   status in a one-argument exception, the message in `Reason="[DirectCast(…, System.String)]"`) or with the message in
   the exception. VB expressions are never evaluated beyond these literal forms, and XAML is bounded in length, element
   count and nesting. XAML outside the subset keeps the placeholder and also records `WORKFLOW_XAML_UNSUPPORTED` naming the

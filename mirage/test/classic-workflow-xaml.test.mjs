@@ -925,6 +925,17 @@ test('malformed, oversized, deep or expression-bearing XAML is refused with a re
       ),
       /not a workflow variable/,
     ],
+    // Only the casts of an output argument are read, and only an argument of a process action names a row.
+    ...['Shell(V)', 'CInt(V + 1)', 'DirectCast(V, System.IO.File)', 'V.ToString().Trim()'].map((value) => [
+      workflowXaml(`<Assign x:TypeArguments="x:String" To="[Text]" Value="[${value}]" />`),
+      /not an entity reference/,
+    ]),
+    [
+      workflowXaml(
+        `<mxswa:GetEntityProperty Attribute="x_name" Entity="${PRIMARY.replace('primaryEntity', 'Item#x_widget')}" EntityName="x_widget" Value="[V]" />`,
+      ),
+      /reads InputEntities\("Item#x_widget"\)/,
+    ],
     [`<Workflow />`, /root is <Workflow>/],
     [12, /no XAML/],
   ];

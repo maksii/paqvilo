@@ -107,7 +107,8 @@ const TIMEOUT_MS = 120000;
 const executionConfigurations = new WeakMap();
 // A call's request, resolved and validated before it was queued as a background operation: its run uses this resolution.
 const preparedInvocations = new WeakMap();
-const SINGLE = new Set(['Entity', 'EntityCollection']); // a lone response property of these types is the response itself
+// A lone response property of these types is the response itself.
+const SINGLE = new Set(['Entity', 'EntityCollection', 'EntityReference']);
 const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const FILE_KINDS = {
   'customapi.xml': 'customapi',
@@ -144,8 +145,7 @@ const httpOutputDefault = (type) => (type === 'StringArray' || type === 'EntityC
 // SDK DateTime roundtrip strings retain Kind/ticks internally. Native declared
 // DateTime HTTP outputs omit fractional seconds, unlike String outputs of the
 // same CLR value; never round the input or the internal SDK representation.
-function httpOutputValue(store, type, value, scales) {
-  if (type === 'EntityReference') return httpReference(store, value);
+function httpOutputValue(type, value, scales) {
   if ((type === 'Decimal' || type === 'Money') && scales?.has(value)) return lexicalNumeric(value, scales.get(value));
   if (type !== 'DateTime' || typeof value !== 'string') return value;
   const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,7}))?(Z)?$/.exec(value);
@@ -620,43 +620,66 @@ const structuralFirst = (properties) => [
   ...properties.filter((p) => NAVIGATION_TYPES.has(typeOf(p.type))),
 ];
 
-// An EntityReference property is an entity of its table with the key column (Learn, Use Web API actions: the Web API
-// has no EntityReference type). `id`, `logical_name` and `name` are the names earlier versions answered.
-function httpReference(store, value) {
-  if (!value?.id || !value.logical_name) return value;
-  const mapping = store.state.mappings[value.logical_name];
-  return {
-    '@odata.type': `#Microsoft.Dynamics.CRM.${value.logical_name}`,
-    [mapping?.idColumn ?? `${value.logical_name}id`]: value.id,
-    ...value,
-  };
-}
+const isReference = (value) => isObject(value) && Boolean(value.logical_name);
+const rowTypeOf = (value) => ({ '@odata.type': `#Microsoft.Dynamics.CRM.${value.logical_name}` });
+const rowKeyOf = (store, value) => ({
+  [store.state.mappings[value.logical_name]?.idColumn ?? `${value.logical_name}id`]: value.id ?? INPUT_DEFAULTS.Guid,
+});
+// The Web API has no EntityReference: it answers the row with nothing but its key, never looked up, and names the table
+// only where the property does not declare it (recorded 2026-12-22).
+const referencedRow = (store, property, value) => ({
+  ...(key(property.logicalentityname) === key(value.logical_name) ? {} : rowTypeOf(value)),
+  ...rowKeyOf(store, value),
+});
 
-// Response values come from the handler's outputs; an output it leaves out is the native default.
+// The outputs by name; an output the handler leaves out is the native default.
+const namedOutputs = (c, properties, outputs, referenceOf) =>
+  Object.fromEntries(
+    structuralFirst(properties).map((p) => {
+      const type = typeOf(p.type);
+      const value = outputs[p.uniquename];
+      if (value === undefined) return [p.uniquename, httpOutputDefault(type)];
+      if (type === 'EntityReference' && isReference(value)) return [p.uniquename, referenceOf(p, value)];
+      return [p.uniquename, httpOutputValue(type, value, c.decimalScales)];
+    }),
+  );
+
 function responseBody(store, c, row, properties, outputs = {}) {
   const single = properties.length === 1 && SINGLE.has(typeOf(properties[0].type)) ? properties[0] : null;
   if (single) {
+    const value = outputs[single.uniquename];
+    if (typeOf(single.type) === 'EntityReference' && isReference(value)) {
+      const set = store.state.mappings[value.logical_name]?.entitySet ?? `${value.logical_name}s`;
+      return {
+        '@odata.context': contextUrl(c.origin, c.version, `${set}/$entity`),
+        ...referencedRow(store, single, value),
+      };
+    }
     // Assumed: @odata.context and body of a lone Entity or EntityCollection response.
     const body = { '@odata.context': contextUrl(c.origin, c.version, edmOf(single)) };
-    const value = outputs[single.uniquename];
     // A lone EntityCollection left without a value answers no body too (live cov5-operations 1797647698206
     // r5-custom-api-csdl-accept-xml.call.lone-collection: 204).
     if (typeOf(single.type) === 'EntityCollection') return Array.isArray(value) ? { ...body, value } : null;
-    // A lone Entity left without a value answers no body (live cov2-operations-defs temp-custom-api-lone-entity-response).
+    // A lone Entity left without a value answers no body (live cov2-operations-defs temp-custom-api-lone-entity-response),
+    // and so does a lone EntityReference (recorded 2026-12-22).
     return isObject(value) ? { ...body, ...value } : null;
   }
   return {
     '@odata.context': contextUrl(c.origin, c.version, `Microsoft.Dynamics.CRM.${row.uniquename}Response`),
-    ...Object.fromEntries(
-      structuralFirst(properties).map((p) => [
-        p.uniquename,
-        outputs[p.uniquename] !== undefined
-          ? httpOutputValue(store, typeOf(p.type), outputs[p.uniquename], c.decimalScales)
-          : httpOutputDefault(typeOf(p.type)),
-      ]),
-    ),
+    ...namedOutputs(c, properties, outputs, (property, value) => referencedRow(store, property, value)),
   };
 }
+
+// A background operation keeps its outputs by name, a lone reference too. No recording shows the form of a reference
+// there, so it stays the one earlier versions answered: type, key column, `id`, `logical_name` and `name`.
+const backgroundOutputs = (store, c, properties, outputs) =>
+  properties.some((p) => typeOf(p.type) === 'EntityReference')
+    ? namedOutputs(c, properties, outputs, (_property, value) => ({
+        ...rowTypeOf(value),
+        ...rowKeyOf(store, value),
+        ...value,
+      }))
+    : undefined;
 
 // Runs the trusted handler as one store transaction in the change slot: a throw or a timeout rolls its writes back.
 // The invocation lifetime fences late SDK/API continuations after completion or
@@ -1181,7 +1204,16 @@ function finalizeCustomApiResponse({
   // Assumed: an action with no response properties returns 204.
   const body = properties.length ? responseBody(store, c, row, properties, outputs) : null;
   const response = body ? { status: 200, body } : { status: 204 };
-  Object.defineProperty(response, 'sdkOutputs', { value: sdkOutputs });
+  Object.defineProperties(response, {
+    sdkOutputs: { value: sdkOutputs },
+    backgroundOutputs: { get: () => backgroundOutputs(store, c, properties, outputs) },
+    // Whether the body holds a row below another output, which the Web API cannot write with full metadata.
+    nestsRow: {
+      value:
+        properties.length > 1 &&
+        properties.some((p) => typeOf(p.type) === 'EntityReference' && isReference(outputs[p.uniquename])),
+    },
+  });
   return response;
 }
 
