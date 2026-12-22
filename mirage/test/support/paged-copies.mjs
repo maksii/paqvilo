@@ -1,5 +1,6 @@
 // Started by paged-tables.test.mjs: hands a paged row or table to functions of the runtime that copy plain data, so the
 // preloaded guard (paged-tables.mjs) has each kind of copy to report.
+import { Worker } from 'node:worker_threads';
 import { DataStore } from '../../lib/data.mjs';
 import { recordPresetRules } from '../../lib/pack-rules.mjs';
 import { mergeShellProfile } from '../../lib/shell-profile.mjs';
@@ -17,9 +18,14 @@ const copies = {
   column: () => mergeShellProfile({}, { ...rows[0] }),
   json: () => digest(rows[0]),
   table: () => digest(rows),
+  // Room for an empty worker, not for the modules of the runtime.
+  worker: () => {
+    const worker = new Worker(new URL('data:text/javascript,'), { resourceLimits: { maxOldGenerationSizeMb: 16 } });
+    return new Promise((resolve, reject) => worker.once('error', reject).once('exit', resolve));
+  },
 };
 try {
-  copies[process.argv[2]]();
+  await copies[process.argv[2]]();
 } catch (error) {
   if (error.name !== 'DataCloneError') throw error;
 }

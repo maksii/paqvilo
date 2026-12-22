@@ -704,7 +704,8 @@ cloudFlows: {
   invocation context, site settings, user information and permission-scoped local Dataverse helpers. Writes need a
   verified HTTP write request; Liquid `serverlogic` calls are read-only and return `success`, `status_code`, `data` and
   `raw_result`. External HTTP, connectors and custom APIs need a project handler. The worker limits resources; it is not
-  a sandbox for untrusted code.
+  a sandbox for untrusted code. It has 32 MB of memory. It does not load the preloads of the process (`--import`,
+  `--require` or `NODE_OPTIONS`), except under the Node.js permission model.
 - `runExportedCloudFlow()` interprets supported request flows and activated Dataverse row triggers. Unsupported
   connectors, expressions and settings need project handlers or per-action mocks; see [operations](operations.md).
 
