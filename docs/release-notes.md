@@ -95,6 +95,15 @@ Then check the lists below for what your project uses.
   less for records and audit, and send no unknown query parameters.
 - Administration error codes are PascalCase, such as `NotFound`. Send `content-type: application/json` with every
   body.
+- Public functions refuse an option they do not know, or one that would have no effect, with a `TypeError` that
+  [names it](public-api.md). Before, it was ignored. Correct or remove the option and check the test around it: for
+  example `createPortalSession({ contact })` was an anonymous visitor. An entry of `additionalPortals` is checked too.
+- Do not pass the parsed options of your own command line to `loadCatalogue`, `loadConfig`, `loadDevTargets` or
+  `resolveCatalogue`: pass only the selection options they accept, and `checkSource` and `resolveSources` in the third
+  argument of `loadConfig` and `loadDevTargets`. `resolveMirageConfig` takes `{ configDir, sourceRoot, sourceDir }`, not
+  a whole catalogue.
+- A TypeScript project that declared `paqvilo/…` modules itself can remove those declarations. The real types can show
+  errors that `any` hid.
 
 #### Pages and forms
 
@@ -226,6 +235,14 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   and a missing record with 404. A request body that is too large gets its 413 answer instead of a closed connection.
   Every diagnostic has a severity.
 - `connectRuntime` can read and change operations and plug-in rules, also on a standalone runtime.
+- `createSimulator`, `createMirageContext` and `preflight` start or read
+  [a configured site or project](public-api.md#start-a-configured-site-or-project): pass `config` and `site`, or
+  `projectFile`. `profile` applies a startup profile of the site. `loadProjectConfig(file)` returns a resolved project
+  file.
+- A `signal` [cancels a start](public-api.md#cancel-a-start). The call rejects with an `AbortError` and closes what it
+  opened.
+- Every public entry point ships TypeScript declarations, and the [guide](public-api.md#the-simulator-object) lists every
+  member of the object that `createSimulator` returns.
 - `mirage operations list` shows the steps, flows and server logic of a running runtime with their effective mode, and
   `mirage operations set` [changes one or every uploaded step](../mirage/docs/operations.md#from-the-command-line).
 

@@ -1,7 +1,7 @@
 import { requireRuntimeSources, selectsConfiguration } from './lib/required-argument.mjs';
 import { assertKnownOptions } from './lib/known-options.mjs';
-import { SIMULATOR_OPTIONS } from './lib/runtime-option-names.mjs';
-import { abortable, assertSignal, firstSignal, throwIfAborted } from './lib/start-signal.mjs';
+import { assertPortalEntries, SIMULATOR_OPTIONS } from './lib/runtime-option-names.mjs';
+import { abortable, assertSignal, firstSignal, startSignal, throwIfAborted } from './lib/start-signal.mjs';
 import { trailingParenthesized } from './lib/trailing-parenthesized.mjs';
 import {
   dataverseEnvironmentValue,
@@ -1190,14 +1190,24 @@ async function createPortalGroup(options, runtime) {
 export async function createSimulator(options) {
   const call = 'createSimulator(options)';
   assertKnownOptions(call, options, SIMULATOR_OPTIONS);
-  const signal = options?.signal;
-  assertSignal(call, signal);
-  return abortable(
+  assertPortalEntries(call, options);
+  assertSignal(call, options?.signal);
+  // The portals of a group start one after another, then their services: the call for the group ends that start.
+  if (options?.[PORTAL_GROUP]) return startWith(options.signal, call, options);
+  const start = startSignal(options?.signal);
+  try {
+    return await startWith(start.signal, call, start.signal ? { ...options, signal: start.signal } : options);
+  } finally {
+    start.release();
+  }
+}
+
+const startWith = (signal, call, options) =>
+  abortable(
     signal,
     () => startConfigured(call, options),
     (simulator) => simulator.close(),
   );
-}
 
 async function startConfigured(call, options) {
   // config and site, or projectFile: the options a started runtime of that configuration gets (configured-runtime.mjs).

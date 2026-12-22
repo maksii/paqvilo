@@ -6,9 +6,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import { ITEM_ENTITY } from '../mirage/test/support/simulation-pack-fixture.mjs';
-import { acceptedNames, CALLS, emptyFolder, failureOf } from './public-calls.mjs';
+import { optionLists } from './option-lists.mjs';
+import { CALLS, emptyFolder } from './public-calls.mjs';
 import { withoutToolkitEnvironment } from './fixture.mjs';
 import { tsc } from './tsc.mjs';
+import { describeType, FITS } from './type-descriptions.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const FLAGS = ['--noEmit', '--strict', '--target', 'es2022', '--module', 'nodenext', '--moduleResolution', 'nodenext'];
@@ -77,11 +79,10 @@ function optionsType(module, call) {
 
 for (const [entry, calls] of Object.entries(CALLS))
   test(`the declared options of ${entry} are the accepted ones`, async (t) => {
-    const api = await import(entry);
-    const dir = await emptyFolder(t);
+    const lists = await optionLists();
     const lines = [`import * as api from '${entry}';`];
-    for (const [call, run] of Object.entries(calls)) {
-      const accepted = union(acceptedNames((await failureOf(() => run(api, { __typo: true }, dir))).message));
+    for (const call of Object.keys(calls)) {
+      const accepted = union(lists.get(call).accepted);
       const declared = optionsType('api', call);
       lines.push(
         `// ${call}`,
@@ -114,6 +115,8 @@ async function runtimes(t) {
     return sim;
   };
   return {
+    dir,
+    write,
     portal: await start({ sourceDir: path.join(dir, 'portal') }),
     standalone: await start({ runtime: { kind: 'dataverse-api' }, solutionRoots: [path.join(dir, 'solution')] }),
     context: await createMirageContext(),
@@ -155,6 +158,203 @@ test('the declared members of the runtimes, sessions and clients are the real on
     ].join('\n'),
   );
   assert.equal(status, 0, output);
+});
+
+const NAMESPACES = {
+  Mirage: 'paqvilo/mirage',
+  Fixtures: 'paqvilo/mirage/fixtures',
+  Packs: 'paqvilo/mirage/packs',
+  Testing: 'paqvilo/mirage/testing',
+  Acceptance: 'paqvilo/mirage/acceptance',
+  Lense: 'paqvilo/lense',
+};
+const PACK = `export default { id: 'invented', name: 'Invented', description: 'Invented', matches: () => true,
+  presets: () => ({ core: { name: 'Core', tables: { x_item: [] }, mappings: {}, permissions: [], webRoles: [] } }) };`;
+const PLUGIN_XML = `<PluginAssembly FullName="Invented.Rules, Version=1.0.0.0, Culture=neutral, PublicKeyToken=0123456789abcdef" PluginAssemblyId="33333333-3333-4333-8333-333333333333">
+<FileName>/PluginAssemblies/Rules/Invented.Rules.dll</FileName><PluginTypes><PluginType AssemblyQualifiedName="Invented.Rules.Check, Invented.Rules" PluginTypeId="44444444-4444-4444-8444-444444444444" Name="Invented.Rules.Check"/></PluginTypes></PluginAssembly>`;
+
+/** Type-checks each `[declared type, real value]`. */
+const checkValues = (t, values) =>
+  check(
+    t,
+    [
+      ...Object.entries(NAMESPACES).map(([name, entry]) => `import type * as ${name} from '${entry}';`),
+      FITS,
+      ...values.map(
+        ([declared, value], index) =>
+          `export const value${index}: { ${JSON.stringify(declared)}: Fits<${describeType(value)}, ${declared}> } = { ${JSON.stringify(declared)}: true };`,
+      ),
+    ].join('\n'),
+  );
+
+test('what the entry points return has the declared types', async (t) => {
+  const { dir, write, portal, standalone, context } = await runtimes(t);
+  const at = (name) => path.join(dir, name);
+  write('pack.mjs', PACK);
+  write('solution/PluginAssemblies/Rules/Invented.Rules.dll.data.xml', PLUGIN_XML);
+  write(
+    'solution/Other/Solution.xml',
+    '<ImportExportXml><SolutionManifest><UniqueName>Invented</UniqueName></SolutionManifest></ImportExportXml>',
+  );
+  write(
+    'mirage.project.yml',
+    'version: 2\nportals: [{ id: main, path: ./portal }]\nsolutions: [./solution]\nreferences: [{ id: reference, origin: "https://contoso.example" }]\ndataPacks: [./pack.mjs]\n',
+  );
+  write(
+    'paqvilo.config.yml',
+    'sites: { main: { source: ./portal, environments: { local: "http://127.0.0.1:8787" }, mirage: { solutionRoots: [./solution] } } }',
+  );
+  const api = {};
+  for (const [name, entry] of Object.entries(NAMESPACES)) api[name] = await import(entry);
+  const values = [];
+  const add = (declared, value) => (values.push([declared, value]), value);
+  /** Calls a public function and keeps what it returned. */
+  const call = async (name, ...args) => {
+    const [namespace, member] = name.split('.');
+    return add(`Awaited<ReturnType<typeof ${name}>>`, await api[namespace][member](...args));
+  };
+  const member = async (type, object, name, ...args) =>
+    add(`Awaited<ReturnType<NonNullable<${type}['${name}']>>>`, await object[name](...args));
+
+  const project = await call('Mirage.loadProjectConfig', at('mirage.project.yml'));
+  assert.equal(project.references.length, 1);
+  const metadata = await call('Mirage.importSolutionData', [at('solution')]);
+  assert.equal(metadata.roots.length, 1);
+  const [assembly] = await call('Mirage.readSolutionPluginAssemblies', [at('solution')]);
+  assert.ok(assembly.publicKeyToken);
+  await call('Mirage.resolveSolutionRoots', { explicitRoots: [at('solution')] });
+  await call('Mirage.discoverSolutionRoots', at('portal'));
+  await call('Mirage.loadSourceGraph', { sourceDir: at('portal'), solutionRoots: [at('solution')] });
+  const imported = await call('Fixtures.importPortal', at('portal'));
+  const initial = await call('Mirage.initialState', imported, { metadata });
+  const state = await call('Mirage.applySolutionData', initial, metadata);
+  const pack = await call('Mirage.loadPack', at('pack.mjs'));
+  await call('Mirage.discoverPacks', { portal: imported, explicit: [at('pack.mjs')] });
+  const library = await call('Mirage.presetLibrary', { portal: imported, packs: [pack] });
+  await call('Mirage.migrateScenarioState', structuredClone(state), { latest: { id: 'core', ...library.core } });
+  await call('Mirage.preflight', { sourceDir: at('portal'), solutionRoots: [at('solution')] });
+  const store = new api.Mirage.DataStore({ file: at('state.json'), state });
+  await store.init();
+  ownedFixture(t).add(() => store.close());
+  await call('Mirage.readStateFile', at('state.json'));
+  await call('Mirage.stateFileHolder', at('state.json'));
+
+  const simulator = 'Mirage.PowerPagesSimulator';
+  add(simulator, portal);
+  add('Mirage.StandaloneSimulator', standalone);
+  add('Mirage.MirageContext', context);
+  add('Mirage.DataStore', store);
+  add('Mirage.DataError', new api.Mirage.DataError('Invented', 404));
+  for (const name of ['identity', 'state', 'preflight', 'pendingWork']) {
+    await member(simulator, portal, name);
+    await member('Mirage.StandaloneSimulator', standalone, name);
+  }
+  await member('Mirage.StandaloneSimulator', standalone, 'status');
+  await member('Mirage.LiveConnection', portal.live, 'status');
+  await member(simulator, portal, 'signIn', 'invented', { roles: ['Reader'], browserSession: true });
+  for (const name of ['query', 'spans', 'stats', 'settings', 'status', 'export'])
+    await member('Mirage.TraceMethods', portal.trace, name);
+  await member('Mirage.DataStore', store, 'summary');
+  await member('Mirage.DataStore', store, 'snapshot');
+  await member('Mirage.DataStore', store, 'create', 'x_item', { x_name: 'Invented' }, { admin: true });
+  await member('Mirage.DataStore', store, 'query', 'x_item', {}, { admin: true });
+  await member('Mirage.MirageContext', context, 'discoverPacks');
+
+  const { schema } = metadata;
+  const dataset = await call('Fixtures.generateDataset', { schema, counts: { x_item: 2 } });
+  await call('Fixtures.summarizeDataset', { schema, tables: dataset.tables });
+  await call('Fixtures.remapDatasetIdentities', dataset, { schema, identities: {} });
+  await call('Fixtures.mergeDataset', state, { tables: dataset.tables });
+  await call('Fixtures.findDanglingLookups', state);
+  await call('Fixtures.generateSchemaDeclarations', schema);
+  const permissions = await call('Fixtures.buildPermissionModel', imported, state);
+  await call('Fixtures.comparePermissionModels', permissions, permissions);
+  const registrations = await call('Fixtures.parsePluginDocument', PLUGIN_XML);
+  const plugins = await call('Fixtures.importSolutionPlugins', [
+    { documents: [{ file: 'Rules.xml', facts: { plugins: registrations } }] },
+  ]);
+  await call('Fixtures.comparePluginRegistrations', plugins, plugins);
+  await call('Fixtures.inspectFlowExpression', "@equals('a', 'b')");
+  await call('Fixtures.fieldIndexFromMappings', state.mappings);
+  const index = { tables: { x_item: { schemaComplete: true, fields: { x_name: null } } } };
+  await call('Fixtures.schemaFieldIndex', schema, ['x_item']);
+  const violations = await call('Fixtures.schemaViolations', { x_item: [{ x_unknown: 1 }] }, index);
+  assert.equal(violations.length, 1);
+  await call('Fixtures.formatViolations', violations);
+  await call('Fixtures.stateFileFingerprint', at('state.json'));
+  await call('Fixtures.createPortalRenderer', imported, { clock: api.Testing.fixedClock() });
+
+  await call('Packs.presetDescriptor', library, 'core');
+  await call('Packs.listPresets', { state, library });
+  await call('Packs.resolvePreset', state, 'core', library);
+  await call('Packs.bootstrapPresetLibrary', { packs: [pack] });
+  await call('Packs.packProvides', [pack]);
+  await call('Packs.validatePackExports', pack);
+  await call('Packs.configurationPresetDiagnostics', pack);
+  await call('Packs.validatePersonaCatalog', { version: 1, personas: [], groups: [] });
+
+  const runtime = await call('Testing.connectRuntime', { origin: portal.url });
+  for (const name of ['status', 'identity', 'state', 'personas', 'logs', 'siteSettings', 'operations'])
+    await member('Testing.RuntimeClient', runtime, name);
+  await member('Testing.RuntimeClient', runtime, 'witness', { tables: ['contact'] });
+  const session = await call('Testing.createPortalSession', { origin: portal.url });
+  ownedFixture(t).add(() => session.close());
+  await member('Testing.PortalSession', session, 'session');
+  await member('Testing.PortalSession', session, 'json', '/.well-known/paqvilo');
+  await call('Testing.runSessionMatrix', { sessions: [session], cases: [{ id: 'one', run: () => 'done' }] });
+  await call('Testing.signInHeaders', portal, 'invented', { roles: [] });
+  await call('Testing.sequentialIds');
+  const scheduler = await call('Testing.createScheduler', { manual: true });
+  scheduler.schedule(() => {}, 10, { name: 'invented' });
+  await member('Mirage.Scheduler', scheduler, 'pending');
+  await member('Mirage.Scheduler', scheduler, 'status');
+  const recipes = await call('Testing.createFixtureRecipes', { one: { state: { rows: 1 } } });
+  add("ReturnType<ReturnType<typeof Testing.createFixtureRecipes>['create']>", recipes.create('one'));
+  await call('Testing.diffParityOutput', { a: 1 }, { a: 2 });
+
+  await call('Acceptance.browserLaunchOptions', { headless: true });
+  await call('Acceptance.captureLaunchOptions', 'msedge', 9222);
+  await call('Acceptance.extractManagedRichTextControls', '<div></div>');
+  await call('Acceptance.implementationEvidence', 'a', 'b');
+  await call('Acceptance.classifyNavigationObservations', {
+    failedRequests: [],
+    calls: [],
+    consoleErrors: [],
+    failedResponses: [],
+    blockedRequests: [],
+  });
+  await call('Acceptance.runBoundedStage', { command: process.execPath, args: ['--version'], timeoutMs: 60_000 });
+
+  const catalogue = { cwd: dir, site: 'main' };
+  await call('Lense.loadCatalogue', catalogue, {});
+  await call('Lense.loadConfig', catalogue, {});
+  await call('Lense.resolveCatalogue', catalogue, {});
+  await call('Lense.analyzeProject', at('portal'));
+  add('typeof Lense.analysisRules', api.Lense.analysisRules);
+  add('typeof Lense.analysisCapabilities', api.Lense.analysisCapabilities);
+
+  const { status, output } = await checkValues(t, values);
+  assert.equal(status, 0, output);
+});
+
+test('a returned value of another type than the declared one fails the check and is located', async (t) => {
+  const { status, output } = await checkValues(t, [
+    ['Mirage.JsonObject & { roots: Mirage.JsonObject[] }', { roots: ['./solution'] }],
+    ['Mirage.JsonObject & { references: Mirage.JsonObject }', { references: [{ id: 'schema' }] }],
+    ['{ token: string }', { token: null }],
+    ['{ absent: number }', {}],
+    ['{ order: Mirage.SolutionOrder; port?: number }', { order: 'explicit' }],
+  ]);
+  assert.notEqual(status, 0);
+  const errors = output.split(/\r?\n/).filter((line) => line.includes('error TS'));
+  assert.equal(errors.length, 4, output);
+  for (const [index, place] of [
+    'roots: Wrong<string,',
+    'references: Wrong<{',
+    'token: Wrong<null, string>',
+    'missing: "absent"',
+  ].entries())
+    assert.ok(errors[index].includes(place), errors[index]);
 });
 
 test('the declared members of the public classes exist', async (t) => {

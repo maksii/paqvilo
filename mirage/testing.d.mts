@@ -59,7 +59,7 @@ export interface RuntimeClient {
   status(): Promise<JsonObject>;
   identity(): Promise<JsonObject>;
   state(options?: { summary?: boolean }): Promise<JsonObject>;
-  witness(options?: { tables?: string[] }): Promise<VerificationWitness>;
+  witness(options: { tables: string[] }): Promise<VerificationWitness>;
   audit(filters?: JsonObject): Promise<any>;
   exportAudit(filters?: JsonObject): Promise<any>;
   readonly trace: RemoteTraceMethods;
@@ -134,7 +134,7 @@ export interface PortalSession {
   readonly id: string;
   readonly origin: string;
   session(): Promise<SessionDescription>;
-  witness(options?: { tables?: string[] }): Promise<VerificationWitness>;
+  witness(options: { tables: string[] }): Promise<VerificationWitness>;
   signIn(contactId: string, options?: { roles?: string[] }): Promise<SessionDescription>;
   signOut(): Promise<SessionDescription>;
   setRoles(roles: string[]): Promise<SessionDescription>;

@@ -9,7 +9,7 @@ import { pipeline } from 'node:stream/promises';
 import { assertPortalSource } from './lib/source-dialect.mjs';
 import { shareSolutionParses } from './lib/solution-cache.mjs';
 import { catalogueStateFile, sourceBinding, selectedPluginSettings } from './lib/source-state.mjs';
-import { additionalPortalOptions } from './lib/shared-organization.mjs';
+import { additionalPortalOptions, portalEntryOptions } from './lib/shared-organization.mjs';
 import { runtimePort } from './lib/runtime-port.mjs';
 import { RUNTIME_KINDS, choiceMessage, runtimeSettings } from './lib/runtime-config.mjs';
 import { SIMULATION_LEVELS, simulationSettings } from './lib/simulation-settings.mjs';
@@ -1480,7 +1480,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
           const members = command === 'serve' ? await additionalPortalOptions(selectedConfig, args, cwd) : [];
           const configurationCheck = await configurationCheckFor(command, args, cwd, args.site);
           const simulator = await createSimulator({
-            additionalPortals: members,
+            additionalPortals: members.map(portalEntryOptions),
             configurationCheck,
             // Settings of every registered key (config-keys.mjs: project portal, project, catalogue site).
             ...runtimeOptions({ project, portal: configuredPortal, catalogue: siteMirage, args }),

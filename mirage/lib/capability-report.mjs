@@ -10,7 +10,7 @@ import { globMatcher } from './capability-registry.mjs';
 import { pluginBuildFindings, pluginReadinessRequirements } from './plugin-readiness.mjs';
 import { requireRuntimeSources, selectsConfiguration } from './required-argument.mjs';
 import { assertKnownOptions } from './known-options.mjs';
-import { PREFLIGHT_OPTIONS } from './runtime-option-names.mjs';
+import { assertPortalEntries, PREFLIGHT_OPTIONS } from './runtime-option-names.mjs';
 import { abortable, assertSignal, throwIfAborted } from './start-signal.mjs';
 import { observedRedundancies } from './observed-settings.mjs';
 
@@ -417,16 +417,17 @@ export function preflightExitCode(report) {
 export async function preflight(options) {
   const call = 'preflight(options)';
   assertKnownOptions(call, options, PREFLIGHT_OPTIONS);
+  assertPortalEntries(call, options);
   const signal = options?.signal;
   assertSignal(call, signal);
   return abortable(signal, () => runPreflight(call, options));
 }
 
 async function runPreflight(call, options) {
-  if (!selectsConfiguration(options))
-    return composePreflight(requireRuntimeSources(call, options, { solutionRoots: true }));
   // `env` is the environment that references resolve in, not the catalogue environment of the same name.
-  const { env, ...selected } = options;
+  const { env, ...selected } = options ?? {};
+  if (!selectsConfiguration(selected))
+    return composePreflight(requireRuntimeSources(call, options, { solutionRoots: true }));
   const { expandConfiguredOptions } = await import('./configured-runtime.mjs');
   // A missing Solution folder is a finding of the report, as for the command.
   const configured = await expandConfiguredOptions(call, selected, { allowMissingSolutions: true });
